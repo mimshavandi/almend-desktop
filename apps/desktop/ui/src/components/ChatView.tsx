@@ -135,6 +135,38 @@ export interface ArtifactCardInfo {
   version: number;
 }
 
+/**
+ * What a message shows for its tool calls, in the order the calls happened: a call that made or
+ * changed an artifact becomes that artifact's card (once), every other call a tool card. Cards
+ * the calls don't point to (an artifact from the stored versions only) come last.
+ */
+export function orderCards<C extends { name: string; status: string; summary: string }>(
+  calls: C[],
+  artifacts: ArtifactCardInfo[],
+): Array<{ kind: "call"; call: C } | { kind: "artifact"; artifact: ArtifactCardInfo }> {
+  const out: Array<{ kind: "call"; call: C } | { kind: "artifact"; artifact: ArtifactCardInfo }> = [];
+  const placed = new Set<Id>();
+  for (const c of calls) {
+    if (c.name.startsWith("artifact_") && c.status === "done") {
+      let id: unknown;
+      try {
+        id = (JSON.parse(c.summary) as { id?: unknown }).id;
+      } catch {
+        id = undefined;
+      }
+      const a = artifacts.find((x) => x.id === id);
+      if (a !== undefined && !placed.has(a.id)) {
+        placed.add(a.id);
+        out.push({ kind: "artifact", artifact: a });
+      }
+    } else {
+      out.push({ kind: "call", call: c });
+    }
+  }
+  for (const a of artifacts) if (!placed.has(a.id)) out.push({ kind: "artifact", artifact: a });
+  return out;
+}
+
 interface ToolResult {
   text: string;
   isError: boolean;
@@ -656,7 +688,7 @@ function Message({
         }))
       : live;
   // Artifact tool calls that worked are shown as artifact cards instead of tool cards.
-  const shownCalls = calls.filter((c) => !(c.name.startsWith("artifact_") && c.status === "done"));
+  const cards = orderCards(calls, artifacts);
   const text = raw;
   if (m.role === "user") {
     return (
@@ -666,6 +698,9 @@ function Message({
     );
   }
   const retry = isLast && canRetry;
+  // A step that only made artifact calls whose cards sit on another message has nothing to show:
+  // no empty gap in the chat.
+  if (text === "" && cards.length === 0 && !streaming && m.status === "complete" && !isLast) return null;
   return (
     <article
       className="msg msg-assistant"
@@ -693,18 +728,25 @@ function Message({
       ) : (
         (m.model ?? "").startsWith("byok:gemini:") && (m.web_citations ?? []).length > 0 && <NoSearchSuggestions />
       )}
-      {artifacts.map((a) => (
-        <ArtifactCard key={a.id} title={a.title} type={a.type} version={a.version} onOpen={() => onOpenArtifact(a.id)} />
-      ))}
-      {shownCalls.map((c) => (
-        <ToolCallCard
-          key={c.call_id}
-          name={c.name}
-          args={c.arguments}
-          status={c.status}
-          result={c.summary}
-        />
-      ))}
+      {cards.map((c) =>
+        c.kind === "artifact" ? (
+          <ArtifactCard
+            key={`a-${c.artifact.id}`}
+            title={c.artifact.title}
+            type={c.artifact.type}
+            version={c.artifact.version}
+            onOpen={() => onOpenArtifact(c.artifact.id)}
+          />
+        ) : (
+          <ToolCallCard
+            key={c.call.call_id}
+            name={c.call.name}
+            args={c.call.arguments}
+            status={c.call.status}
+            result={c.call.summary}
+          />
+        ),
+      )}
       {m.status === "complete" && m.finish_reason === "length" && isLast && (
         <InlineMessage tone="info">The answer hit the length limit.</InlineMessage>
       )}
