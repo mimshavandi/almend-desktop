@@ -23,6 +23,7 @@ function catalog(): ModelCatalog {
     models: [m("local:long", `${LONG} · IQ4_NL`), m("local:short", "Phi-4-mini · Q4_K_M")],
     providers: [],
     remote_servers: [],
+    local_models: [],
   } as unknown as ModelCatalog;
 }
 
