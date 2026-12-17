@@ -712,10 +712,20 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 @media (max-width: 1279px) {
   .app.artifacts-open:not(.sidebar-collapsed) { grid-template-columns: var(--dn-sidebar-width) minmax(0, 1fr) minmax(var(--dn-artifact-min-width), 0.6fr); }
 }
+/* The back button exists only where the pane is an overlay (below). */
+.artifacts-back { display: none; }
+
+/* Under 1024 the artifact pane is a full-width overlay with a back button, so the grid has no
+   third column. These selectors must be as specific as the 1279 rule above (which has a :not()),
+   or its three columns stay and the title bar spans only the first two of them. */
 @media (max-width: 1023px) {
-  .app.artifacts-open, .app.artifacts-open.sidebar-collapsed { grid-template-columns: var(--dn-sidebar-width) minmax(0, 1fr); grid-template-areas: "title title" "side main"; }
+  .app.artifacts-open:not(.sidebar-collapsed) { grid-template-columns: var(--dn-sidebar-width) minmax(0, 1fr); grid-template-areas: "title title" "side main"; }
   .app.artifacts-open.sidebar-collapsed { grid-template-columns: minmax(0, 1fr); grid-template-areas: "title" "main"; }
-  .artifacts { position: fixed; inset: var(--dn-titlebar-height) 0 0 0; z-index: var(--dn-z-sticky); }
+  .artifacts {
+    position: fixed; inset: var(--dn-titlebar-height) 0 0 0; z-index: var(--dn-z-sticky);
+    padding-top: calc(var(--dn-hit-target) + var(--dn-space-4));
+  }
+  .artifacts-back { display: inline-flex; position: absolute; top: var(--dn-space-2); left: var(--dn-space-3); }
 }
 
 @media (prefers-reduced-motion: reduce) {
