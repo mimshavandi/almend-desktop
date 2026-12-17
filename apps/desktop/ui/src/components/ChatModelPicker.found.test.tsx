@@ -28,6 +28,7 @@ describe("models found on this computer (#1049)", () => {
     expect(cachedName("google/gemma-3-4b-it")).toBe("gemma-3-4b-it");
     expect(cachedOwner("bartowski/Qwen_Qwen3-30B-A3B-GGUF")).toBe("bartowski");
     expect(uploadLine("bartowski/Qwen_Qwen3-30B-A3B-GGUF")).toBe("From bartowski on Hugging Face");
+    expect(cachedName("owner/")).toBe("");
     expect(uploadLine("loose-file")).toBe("From a file on this computer");
   });
 

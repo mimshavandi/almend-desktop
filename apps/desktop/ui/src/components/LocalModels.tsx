@@ -385,7 +385,7 @@ function LocalModelRowView({
     <div className="row local-row" data-testid="local-model-row" data-state={s.state}>
       <div className="row-main">
         <span className="row-title" id={nameId}>
-          {row.origin === "hf_cache" ? cachedName(row.repo) : row.name} <span className="dn-help">{row.quant} · {formatBytes(row.size)}</span>
+          {row.origin === "hf_cache" ? cachedName(row.repo) || row.name : row.name} <span className="dn-help">{row.quant} · {formatBytes(row.size)}</span>
           {row.recommended && (
             <>
               {" "}
@@ -399,7 +399,7 @@ function LocalModelRowView({
             {row.location !== null ? (
               <>
                 {" · "}
-                <code>{row.location}</code>
+                <code>{row.origin === "hf_cache" ? row.location.split(/[\\/]/).pop() : row.location}</code>
               </>
             ) : null}
           </span>
