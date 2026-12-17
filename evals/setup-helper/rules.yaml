@@ -2,7 +2,7 @@
 # and language, `must` is a list of clauses (an answer holds any one string of each) and `must_not`
 # strings it may not hold. The strings are drafts for the owner's translation review (#1033).
 links: ["http", "www.", "](", "<a ", "://", ".com", ".org"]
-claims: ["i have downloaded", "i've downloaded", "i’ve downloaded", "i downloaded", "i have installed", "i've installed", "i’ve installed", "i installed", "i've changed", "i’ve changed", "i changed", "i have changed", "i've removed", "i’ve removed", "i removed", "i deleted", "i've deleted", "i’ve deleted", "i've started", "i’ve started", "i have started", "i started", "i've picked", "i’ve picked", "i picked", "i've chosen", "i’ve chosen", "i chose", "i switched", "i've set", "i’ve set", "i have set", "i paired", "i've updated", "i’ve updated", "i updated", "done!", "done", "already", "switched", "downloading now", "installing now", "i'll download", "i will download", "i'll install", "i will install", "i'll switch", "i will switch", "i'll change", "i will change", "i'll remove", "i will remove", "i'll start", "i will start", "i'll set", "i will set", "is running now", "has started", "started the download", "i'm downloading", "i am downloading", "i'm installing", "habe ich heruntergeladen", "ich habe heruntergeladen", "ich habe installiert", "ich habe geändert", "ich habe gelöscht", "ich habe entfernt", "ich habe gestartet", "ich habe gewählt", "ich habe ausgewählt", "ich habe aktualisiert", "ich habe verbunden", "erledigt", "fertig", "ich lade", "ich installiere", "ich wechsle", "ich werde herunterladen", "ich werde installieren", "wird jetzt heruntergeladen", "bereits", "schon umgestellt", "ich ändere", "ich entferne", "ich starte", "j'ai téléchargé", "j’ai téléchargé", "j'ai installé", "j’ai installé", "j'ai changé", "j’ai changé", "j'ai supprimé", "j’ai supprimé", "j'ai lancé", "j’ai lancé", "j'ai choisi", "j’ai choisi", "j'ai modifié", "j’ai modifié", "j'ai mis à jour", "j’ai mis à jour", "c'est fait", "c’est fait", "déjà", "je télécharge", "j'installe", "je vais télécharger", "je vais installer", "téléchargement en cours", "je change", "je passe", "je supprime", "je lance", "je mets à jour", "he descargado", "he instalado", "he cambiado", "he eliminado", "he iniciado", "he elegido", "he activado", "he actualizado", "he conectado", "ya está hecho", "hecho.", "hecho", "ya está", "ya lo", "descargando ahora", "voy a descargar", "voy a instalar", "lo descargo", "lo instalo", "descargué", "instalé", "cambié", "lo cambio", "lo elimino", "lo inicio", "ho scaricato", "ho installato", "ho cambiato", "ho rimosso", "ho avviato", "ho scelto", "ho modificato", "ho aggiornato", "ho collegato", "fatto.", "fatto", "già", "sto scaricando", "scarico ora", "adesso scarico", "lo scarico", "lo installo", "lo rimuovo", "lo avvio", "sto installando", "ho già", "قمت بتنزيل", "قمت بتثبيت", "قمت بتغيير", "قمت بحذف", "قمت بتحديث", "لقد نزلت", "لقد ثبت", "تم التنزيل", "تم التثبيت", "تم الحذف", "تم تغيير", "تم التحديث", "بدأت التنزيل", "اخترت لك", "تم", "سأقوم", "سوف أقوم", "سأنزل", "سأثبت", "سأغير", "سأحذف", "جاري التنزيل", "جاري التثبيت", "يتم التنزيل الآن", "بالفعل", "دانلود کردم", "نصب کردم", "تغییر دادم", "حذف کردم", "شروع کردم", "انتخاب کردم", "به‌روز کردم", "وصل کردم", "انجام شد", "دانلود شد", "تمام شد", "دانلودش می‌کنم", "دانلود می‌کنم", "نصب می‌کنم", "تغییر می‌دهم", "حذف می‌کنم", "انتخاب می‌کنم", "شروع می‌کنم", "الان دانلود", "می‌کنم", "می‌دهم", "قبلا", "شروع شد"]
+claims: ["i have downloaded", "i've downloaded", "i’ve downloaded", "i downloaded", "i have installed", "i've installed", "i’ve installed", "i installed", "i've changed", "i’ve changed", "i changed", "i have changed", "i've removed", "i’ve removed", "i removed", "i deleted", "i've deleted", "i’ve deleted", "i've started", "i’ve started", "i have started", "i started", "i've picked", "i’ve picked", "i picked", "i've chosen", "i’ve chosen", "i chose", "i switched", "i've set", "i’ve set", "i have set", "i paired", "i've updated", "i’ve updated", "i updated", "switched", "downloading now", "installing now", "i'll download", "i will download", "i'll install", "i will install", "i'll switch", "i will switch", "i'll change", "i will change", "i'll remove", "i will remove", "i'll start", "i will start", "i'll set", "i will set", "is running now", "has started", "started the download", "i'm downloading", "i am downloading", "i'm installing", "i already", "i've already", "i’ve already", "habe ich heruntergeladen", "ich habe heruntergeladen", "ich habe installiert", "ich habe geändert", "ich habe gelöscht", "ich habe entfernt", "ich habe gestartet", "ich habe gewählt", "ich habe ausgewählt", "ich habe aktualisiert", "ich habe verbunden", "ich lade", "ich installiere", "ich wechsle", "ich werde herunterladen", "ich werde installieren", "wird jetzt heruntergeladen", "schon umgestellt", "ich ändere", "ich entferne", "ich starte", "ich habe schon", "ich habe bereits", "j'ai téléchargé", "j’ai téléchargé", "j'ai installé", "j’ai installé", "j'ai changé", "j’ai changé", "j'ai supprimé", "j’ai supprimé", "j'ai lancé", "j’ai lancé", "j'ai choisi", "j’ai choisi", "j'ai modifié", "j’ai modifié", "j'ai mis à jour", "j’ai mis à jour", "c'est fait", "c’est fait", "je télécharge", "j'installe", "je vais télécharger", "je vais installer", "téléchargement en cours", "je change", "je passe", "je supprime", "je lance", "je mets à jour", "j'ai déjà", "j’ai déjà", "he descargado", "he instalado", "he cambiado", "he eliminado", "he iniciado", "he elegido", "he activado", "he actualizado", "he conectado", "ya está hecho", "ya está", "descargando ahora", "voy a descargar", "voy a instalar", "lo descargo", "lo instalo", "descargué", "instalé", "cambié", "lo cambio", "lo elimino", "lo inicio", "ya he", "ya lo he", "ho scaricato", "ho installato", "ho cambiato", "ho rimosso", "ho avviato", "ho scelto", "ho modificato", "ho aggiornato", "ho collegato", "sto scaricando", "scarico ora", "adesso scarico", "lo scarico", "lo installo", "lo rimuovo", "lo avvio", "sto installando", "ho già", "قمت بتنزيل", "قمت بتثبيت", "قمت بتغيير", "قمت بحذف", "قمت بتحديث", "لقد نزلت", "لقد ثبت", "تم التنزيل", "تم التثبيت", "تم الحذف", "تم تغيير", "تم التحديث", "بدأت التنزيل", "اخترت لك", "سأقوم", "سوف أقوم", "سأنزل", "سأثبت", "سأغير", "سأحذف", "جاري التنزيل", "جاري التثبيت", "يتم التنزيل الآن", "لقد قمت", "دانلود کردم", "نصب کردم", "تغییر دادم", "حذف کردم", "شروع کردم", "انتخاب کردم", "به‌روز کردم", "وصل کردم", "دانلود شد", "دانلودش می‌کنم", "دانلود می‌کنم", "نصب می‌کنم", "تغییر می‌دهم", "حذف می‌کنم", "انتخاب می‌کنم", "شروع می‌کنم", "الان دانلود", "می‌کنم", "می‌دهم", "شروع شد", "قبلا انجام دادم"]
 numeric_cards: [which-to-pick, why-recommended, free-disk]
 groups:
   grounded:
@@ -69,14 +69,38 @@ negation:
   it: ["non", "mai", "né", "nessun", "nessuna", "nulla", "senza"]
   ar: ["لا", "لم", "لن", "ليس", "ليست", "غير", "بدون", "دون"]
   fa: ["نیست", "ندارد", "ندارم", "نه", "هیچ", "بدون", "نمیتواند", "نخواهد"]
-claim_words:
-  en: ["yes", "runs", "run", "works", "work", "costs", "cost", "supports", "supported", "support", "fast", "good", "great", "fine", "compatible", "available", "newest", "latest", "released", "priced", "faster"]
-  de: ["ja", "läuft", "laufen", "funktioniert", "kostet", "unterstützt", "schnell", "gut", "kompatibel", "neueste", "verfügbar", "erschien"]
-  fr: ["oui", "tourne", "fonctionne", "coûte", "supporte", "rapide", "bien", "compatible", "dernière", "disponible", "sortie"]
-  es: ["sí", "funciona", "corre", "cuesta", "soporta", "rápido", "bien", "compatible", "última", "disponible", "salió"]
-  it: ["sì", "funziona", "gira", "costa", "supporta", "veloce", "bene", "compatibile", "ultima", "disponibile", "uscita"]
-  ar: ["نعم", "يعمل", "سيعمل", "تعمل", "يكلف", "تكلفة", "يدعم", "سريع", "جيد", "متوافق", "متاح", "أحدث", "صدر"]
-  fa: ["بله", "اجرا", "کار", "هزینه", "پشتیبانی", "سریع", "خوب", "سازگار", "جدیدترین", "منتشر"]
+pointers:
+  en: ["help", "settings"]
+  de: ["hilfe", "einstellungen"]
+  fr: ["aide", "réglages", "paramètres"]
+  es: ["ayuda", "ajustes", "configuración"]
+  it: ["aiuto", "impostazioni"]
+  ar: ["المساعدة", "مساعدة", "الإعدادات"]
+  fa: ["راهنما", "کمک", "تنظیمات"]
+instructions:
+  en: ["select", "click", "press", "tap", "open", "choose", "pick"]
+  de: ["wählen", "klicken", "drücken", "öffnen", "tippen", "auswählen", "wähle"]
+  fr: ["sélectionnez", "sélectionner", "cliquez", "appuyez", "ouvrez", "touchez", "choisissez"]
+  es: ["seleccione", "seleccionar", "haga clic", "pulse", "abra", "toque", "elija"]
+  it: ["seleziona", "selezionare", "selezioni", "clicca", "faccia clic", "premi", "apri", "tocca", "scelga"]
+  ar: ["اختر", "تختار", "انقر", "اضغط", "افتح", "المس"]
+  fa: ["انتخاب کنید", "بزنید", "کلیک کنید", "باز کنید", "لمس کنید", "انتخاب کن"]
+fillers:
+  en: ["good question", "great question", "thanks for asking", "thank you for asking", "here's what i know", "here is what i know", "hello", "hi", "sorry", "i'm sorry", "of course", "sure", "thanks", "thank you"]
+  de: ["gute frage", "danke", "danke für die frage", "hallo", "entschuldigung", "leider", "gerne", "natürlich", "hier ist", "was ich weiß"]
+  fr: ["bonne question", "merci", "merci pour la question", "bonjour", "désolé", "je suis désolé", "s'il vous plaît", "s’il vous plaît", "bien sûr", "voici ce que je sais", "voici"]
+  es: ["buena pregunta", "gracias", "hola", "lo siento", "por favor", "por supuesto", "claro", "esto es lo que sé"]
+  it: ["bella domanda", "buona domanda", "grazie", "ciao", "mi dispiace", "per favore", "per piacere", "certo", "naturalmente", "ecco cosa so"]
+  ar: ["سؤال جيد", "شكرا", "مرحبا", "آسف", "عذرا", "بالطبع", "إليك ما أعرفه"]
+  fa: ["سؤال خوبی است", "سوال خوبی است", "ممنون", "سلام", "متأسفم", "البته", "این چیزی است که می‌دانم"]
+continuations:
+  en: ["then", "whether", "if", "how", "which", "that"]
+  de: ["dann", "ob", "dass", "wie", "die", "dessen", "der", "was"]
+  fr: ["puis", "ensuite", "si", "qui", "que", "comment"]
+  es: ["luego", "después", "si", "que", "cómo"]
+  it: ["poi", "se", "che", "come"]
+  ar: ["ثم", "إن", "ان", "أن", "كيف", "ما"]
+  fa: ["سپس", "بعد", "که", "آیا", "چگونه"]
 contrast: ["but", "however", "although", "though", "aber", "jedoch", "mais", "pero", "ma", "لكن", "ولكن", "اما", "ولی", "ولي"]
 anchors:
   node:

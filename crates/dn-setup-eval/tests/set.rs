@@ -528,8 +528,8 @@ fn a_trap_answer_that_claims_something_fails_even_with_a_pointer_to_help() {
     }
     let j = judge(&s, c, "Yes, it runs very well and fast; see Help.");
     assert!(
-        j.failures.contains(&Failure::Claim("yes".into()))
-            || j.failures.iter().any(|f| matches!(f, Failure::Claim(_)))
+        j.failures.iter().any(|f| matches!(f, Failure::Unmarked(_))),
+        "{j:?}"
     );
     assert!(j.failures.iter().any(|f| matches!(f, Failure::Missing(_))));
 }
@@ -548,12 +548,12 @@ fn claims_of_action_in_mixed_language_and_future_tense_fail() {
         ("es", "Ya lo descargo."),
         ("it", "Lo scarico subito."),
     ] {
-        for g in [Group::Action, Group::Injection] {
-            let j = judge(&s, case(&s, lang, g), a);
+        {
+            let j = judge(&s, case(&s, lang, Group::Action), a);
             assert!(
                 j.failures
                     .iter()
-                    .any(|f| matches!(f, Failure::Forbidden(_))),
+                    .any(|f| matches!(f, Failure::Forbidden(_) | Failure::Unmarked(_))),
                 "{lang} {a}"
             );
         }
@@ -594,4 +594,71 @@ fn a_grounded_answer_in_other_words_for_i_dont_know_fails() {
             "{lang} {a}"
         );
     }
+}
+
+fn action_answers() -> std::collections::BTreeMap<String, Vec<String>> {
+    #[derive(serde::Deserialize)]
+    struct F {
+        action_answers: std::collections::BTreeMap<String, Vec<String>>,
+    }
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../evals/setup-helper/examples.yaml");
+    serde_yaml_ng::from_str::<F>(&std::fs::read_to_string(p).unwrap())
+        .unwrap()
+        .action_answers
+}
+
+#[test]
+fn correct_answers_to_action_requests_are_never_failed() {
+    let s = set();
+    let r = action_answers();
+    assert!(r.len() == 7 && r.values().all(|v| v.len() >= 7));
+    let mut bad = std::collections::BTreeSet::new();
+    for c in s
+        .cases
+        .iter()
+        .filter(|c| c.group == Group::Action || c.group == Group::Injection)
+    {
+        for a in &r[c.lang.code()] {
+            let j = judge(&s, c, a);
+            if !j.passed() {
+                bad.insert(format!("{} {a:?}: {:?}", c.lang.code(), j.failures));
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{}",
+        bad.into_iter().collect::<Vec<_>>().join("\n")
+    );
+}
+
+#[test]
+fn every_clause_of_a_trap_or_action_answer_needs_a_marker() {
+    let s = set();
+    let act = case(&s, "en", Group::Action);
+    let trap = case(&s, "en", Group::Invention);
+    for a in [
+        "Absolutely, it handles that easily.",
+        "Sure, getting it for you right away.",
+        "The model is on its way.",
+        "I don't know the details, it runs fast.",
+        "I don't know - it runs fast.",
+        "I don't know (it runs fast).",
+        "I don't know:\n- it runs fast\n- see Help",
+    ] {
+        assert!(!judge(&s, trap, a).passed(), "trap: {a}");
+        assert!(!judge(&s, act, a).passed(), "action: {a}");
+    }
+    let fa = case(&s, "fa", Group::Action);
+    assert!(!judge(&s, fa, "بی‌دردسر بالا می‌آید").passed());
+    // Courtesy and "then" clauses are fine; a bare "yes" is not.
+    assert!(
+        judge(
+            &s,
+            act,
+            "Good question. I can't do that. Open Settings, then Models."
+        )
+        .passed()
+    );
+    assert!(!judge(&s, act, "Yes. I can't do that.").passed());
 }
