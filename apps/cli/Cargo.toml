@@ -31,6 +31,7 @@ dn-knowledge = { path = "../../crates/dn-knowledge", version = "0.1.0" }
 dn-memory = { path = "../../crates/dn-memory", version = "0.1.0" }
 dn-inference = { workspace = true, features = ["llamacpp"] }
 dn-models.workspace = true
+dn-setup-eval = { path = "../../crates/dn-setup-eval", version = "0.1.0" }
 dn-secrets.workspace = true
 dn-providers.workspace = true
 dn-store.workspace = true

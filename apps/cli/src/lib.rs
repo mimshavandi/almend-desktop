@@ -11,6 +11,7 @@ mod node;
 mod quality;
 mod report;
 mod search_eval;
+mod setup_eval;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use dn_core::chat::{ChatMessage, ChatRequest, Role, StreamEvent};
@@ -60,6 +61,9 @@ enum Cmd {
     /// Measure what Almend does with a model through its own pipeline: golden prompts,
     /// LongMemEval, speed. Writes one JSON report per run; sends nothing anywhere.
     Eval(eval::EvalArgs),
+    /// Run a candidate helper model over the setup-helper golden set (ADR-0029 §6) and judge
+    /// every answer by the fixed rules.
+    SetupEval(setup_eval::SetupEvalArgs),
     /// The curated model catalogue.
     Models {
         #[command(subcommand)]
@@ -1514,6 +1518,7 @@ pub async fn main_with_addons(addons: Vec<Arc<dyn dn_plugin_api::Plugin>>) -> Ex
         Cmd::BenchReport(a) => report::run(a),
         Cmd::BenchEmbed(a) => embed_eval::run(a).await,
         Cmd::BenchSearch(a) => search_eval::run(a).await,
+        Cmd::SetupEval(a) => setup_eval::run(a).await,
         Cmd::Eval(a) => eval::run(a).await,
         Cmd::Models { cmd } => models_cmd(cmd).await,
         Cmd::Node { cmd } => node::command(cmd, addons).await,
