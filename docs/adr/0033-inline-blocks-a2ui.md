@@ -6,7 +6,7 @@ This is a design with a spike. The spike is a separate draft pull request (see S
 
 ## Context
 
-[ADR-0004](0004-artifacts-runtime.md) says chart, KPI, table, status and action blocks "stay as lightweight in-message blocks, not artifacts". Nothing was built. Today a model that wants to show five numbers has two choices: a Markdown table (no chart, no buttons, no form), or an artifact (a sandboxed page in a side pane, written as code, slow for a small model, and heavy for a number).
+[ADR-0004](0004-artifacts-runtime.md) says chart, KPI, table, status and action blocks "stay as lightweight in-message blocks — not artifacts". Nothing was built. Today a model that wants to show five numbers has two choices: a Markdown table (no chart, no buttons, no form), or an artifact (a sandboxed page in a side pane, written as code, slow for a small model, and heavy for a number).
 
 The need is real and small: a cost breakdown as a chart, a headline number, a table, a status line, a button that asks for the next step, a form that asks for two facts. These should appear in the message, be safe by construction, and be writable by a 3-billion-parameter model on a laptop.
 
@@ -14,8 +14,8 @@ The need is real and small: a cost breakdown as a chart, a headline number, a ta
 
 1. **The catalog is the host's.** A surface names a `catalogId`; every component and function is validated against that catalog's JSON Schema. The shipped "basic" catalog has text, layout and input components but no chart, KPI or table, so we need our own catalog whatever else we choose.
 2. **The messages are plain JSON with a published schema** (`agent_to_renderer.json`). Validation does not need a renderer.
-3. **Actions are named events.** A button carries `{"event": {"name": ..., "context": ...}}`; the host decides what a name does. Functions that touch the world (`openUrl`) must run only from a user gesture and may not be called by the agent directly.
-4. **v1.0 has no executable content:** no script, no HTML, no styles from the model.
+3. **Actions are named events.** A button carries `{"event": {"name": ..., "context": ...}}` (or a `functionCall`); the host decides what a name does. Upstream, an event goes to the agent as a `renderer_to_agent` `action` message; **ours differ on purpose**: a handler of ours ends as a chat message from the person (§5), so a third-party A2UI renderer would not behave the same way as ours for the same block. Functions that touch the world (`openUrl`) must run only from a user gesture and may not be called by the agent directly.
+4. **v1.0 has no executable content:** no script, no HTML, no styles from the model. (The basic catalog's `Text` allows simple Markdown; our catalog does not, §5.)
 
 ## Decision
 
@@ -37,18 +37,20 @@ One block is one A2UI `createSurface` message with one component, `id: "root"`. 
 | `KPI` | `label`, `value`, `unit`, `delta`, `trend` up, down or flat | A large number with a label and a coloured change | Success and danger tokens for the trend; the arrow is also text, never colour alone |
 | `Table` | `title`, `columns` (1–12), `rows` (≤100, one cell per column) | A table that scrolls sideways when wide | Styled like the Markdown tables in chat; the Design System unifies them |
 | `Status` | `level` ok, warning, error or info; `title`; `text` | A bordered message | The same four tones as `InlineMessage` |
-| `ActionButton` | `label`, `action.event.name` = `send_message`, `context.text` | A small button | The existing `Button` |
+| `ActionButton` | `label` (≤40 characters), `action.event.name` = `send_message`. No `context` in v1 | A small button. A click sends the **label** as the person's message, so what the person reads is what is sent | The existing `Button` |
 | `Form` | `title`, `fields` of `{name, label, kind text, email, number or choice, required, options}` (1–10), `submitLabel`, `action.event.name` = `submit_form` | Labelled inputs and one button | The existing input and select styles |
 
-Limits (all in the schema): a block is at most 32 KiB; text fields at most 200 characters (a status body 1,000); no field accepts anything but plain text.
+Limits: text fields are at most 200 characters (a status body 1,000) and every list has a maximum, all in the schema; the 32 KiB cap on a whole block is checked in code before parsing. No field accepts anything but plain text.
 
 ## 3. Validation
 
 - **Where:** the Rust engine, before the UI sees a block. The UI asks the engine to check a block and draws the component it gets back. A block that fails is never handed to the renderer.
 - **Against what:** the pinned JSON Schema (bundled in the binary; no network, no remote `$ref`) through the `jsonschema` crate the workspace already uses for manifests ([docs/dependencies.md](../dependencies.md)), then the rules a schema cannot say (a table row has one cell per column).
 - **Anything the app must not accept goes in the schema.** The spike's first schema left the handler name and the form's choice options to code; a model under constrained decoding then wrote 5 of 20 blocks that the grammar allowed and the app refused. Putting both in the schema (a `const` per handler, two field shapes) fixed all five (see Spike). The constrained decoder can only write what the schema says, so the schema must say everything.
-- **What the person sees on failure:** an error block with the first problems (path and reason), nothing from the block drawn, and the message's other content unchanged. A block still being streamed (an unclosed fence) shows as text until the fence closes.
-- **Conformance:** a follow-up adds the upstream `agent_to_renderer.json` and `common_types.json` (about 45 KB, Apache-2.0) as test fixtures and checks that every block our schema accepts also validates against them.
+- **3a. We publish a real A2UI catalog.** Our schema today is a merged message schema with the components under `$defs`, which is not an A2UI catalog (the spec requires components under a top-level `components`, `anyComponent` and `anyFunction` in `$defs`, and a `protocolVersion`). The implementation PR publishes `catalog.json` for `almend.app:inline-blocks/v1`, checks it against upstream `catalog_definition.json`, and **generates** the validation schema from it, so that a phone or Open Model Link renderer gets the same catalog we validate with. Until then the portability claim in §7 is a goal, not a fact.
+- **`surfaceId`.** Upstream makes it an error to create a surface whose id is still active. Models reuse ids across messages, so each block is its own isolated surface and its `surfaceId` is ignored for conflicts (the block is not updated or deleted by later messages). A later streaming version needs unique ids per chat.
+- **What the person sees on failure:** an error block with the first problems (path and reason), nothing from the block drawn, and the message's other content unchanged. A block still being streamed (an unclosed fence) shows as text until the fence closes; if generation ends with the fence unclosed, the message is marked as an incomplete block, not left as raw JSON.
+- **Conformance:** a follow-up adds the upstream `agent_to_renderer.json` and `common_types.json` (about 23 KB, Apache-2.0) as test fixtures and checks that every block our schema accepts also validates against them. That alone proves little, because upstream's `Component` checks only the envelope (`ComponentCommon`, `component` not `Surface`); the stronger check is §3a.
 
 ## 4. Generation
 
@@ -62,16 +64,16 @@ How a model is asked for a block is left to the implementation PR: a system-prom
 
 ## 5. Security
 
-**Rules.** (1) A block is data: JSON, validated, drawn with React text nodes. No HTML, no `dangerouslySetInnerHTML`, no URL, no image, no style or class from the block. (2) Text in a block is plain text. If a later version allows inline Markdown in a status body, it goes through the same DOMPurify path as chat messages ([ADR-0009](0009-security-baseline.md)); links open only through the existing link handler. (3) An action names a handler; the handler list is the app's, in the schema. The spike has two, and both end as a message the person sends: `send_message` puts the button's text in the chat as if typed, and `submit_form` sends the form's answers as one message. Nothing runs without the person's click, and what runs afterwards goes through the normal chat and tool-approval path ([ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0020](0020-agent-runtime.md)). A handler that does more (opens a link, calls a tool, writes a file) must be its own entry in this ADR's catalog with its own risk tier and approval, never a free-form name. (4) Block content is model output: it is untrusted for the data-origin rules ([ADR-0022](0022-data-origin-and-retention.md)) and is not an instruction.
+**Rules.** (1) A block is data: JSON, validated, drawn with React text nodes. No HTML, no `dangerouslySetInnerHTML`, no URL, no image, no style or class from the block. (2) Text in a block is plain text. If a later version allows inline Markdown in a status body, it goes through the same DOMPurify path as chat messages (`apps/desktop/ui/src/markdown.ts`, under [ADR-0009](0009-security-baseline.md)); links open only through the existing link handler. (3) An action names a handler; the handler list is the app's, in the schema. The spike has two, and both end as a message the person sends: `send_message` sends **the label the person clicked**, nothing hidden (there is no text field the block could send instead of what is shown), and `submit_form` sends the form's visible labels and the values the person typed as one message. Nothing runs without the person's click, and what runs afterwards goes through the normal chat and tool-approval path ([ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0020](0020-agent-runtime.md)). A handler that does more (opens a link, calls a tool, writes a file) must be its own entry in this ADR's catalog with its own risk tier and approval, never a free-form name. (4) Block content is model output, never an instruction to the app. **A message sent from a block keeps the origin set of the message that held the block** ([ADR-0022](0022-data-origin-and-retention.md): text written after a tagged tool result inherits that origin, and a person's own messages do not). Without this a block written after, say, a mail result could carry that mail's content in a label and one click would turn it into an untagged message from the person that escapes expiry and revocation. The spike does not implement this yet; the implementation PR must, with a test.
 
 | Threat | How it is met |
 |---|---|
 | Model (or injected text it read) writes HTML or script into a field | Text nodes only; the spike's test renders `<img onerror>` as text and asserts no element is created |
 | Unknown component or extra property to smuggle behaviour | The schema is closed (`additionalProperties: false`, one `oneOf` over six components); unknown means refused |
-| A button that does something the person did not expect | The handler is a schema constant. `send_message` only puts the button's text into the chat as a message from the person, visible in the history, and any tool that message makes the model call asks for approval as usual |
-| A form that harvests data | A form can only send its answers back into this chat as a message. It cannot post anywhere. Field kinds are limited (no password, no file), and labels are text |
+| A button that sends something the person did not read | The handler is a schema constant and it sends the button's label, which is what the person sees; there is no hidden text. The message appears in the history, keeps the block's origin (rule 4), and any tool it makes the model call asks for approval as usual. A long label is cut by the schema (40 characters) |
+| A form that harvests data | A form can only send its answers back into this chat as a message. It cannot post anywhere. Field kinds are limited (no password, no file). A text field labelled "PIN" is still possible, and the answer goes to whatever backend runs the chat, a cloud one included: the same cloud-consent and origin rules apply to the message as to any typed one, and the form block draws a fixed line "This goes to the chat's model" above its button |
 | Oversized or deeply nested block (cost, hang) | 32 KiB cap before parsing; closed schema with no recursion; item caps per component |
-| A block that imitates a system dialog or an approval card | Blocks draw inside the message bubble with the AI-generated marking, in the block frame; approval prompts and permission dialogs are a different surface and are never a block |
+| A block that imitates a system dialog or an approval card | Blocks draw inside the message bubble with the AI-generated marking (`docs/ai-literacy.md`), in the block frame; approval prompts and permission dialogs are a different surface and are never a block |
 | Chart or table that misleads | A legend and table carry the same numbers as text; the person can copy them. Charts show what the model gave, as the model's output, like any message |
 | Supply chain through a renderer package | Our renderer adds no npm dependency (§9) |
 | Link or image exfiltration | There is no link, image or URL field in v1 |
@@ -119,11 +121,11 @@ The A2UI choice does not depend on any of the others being worse in general; it 
 
    | | Own renderer (recommended) | `@a2ui/react` + `@a2ui/web_core` |
    |---|---|---|
-   | New npm packages | 0 | 26 (the Lit stack, `markdown-it`, `zod`, `zod-to-json-schema`, `@preact/signals-core`, `validate-color`, `clsx`, `dompurify`, `react`/`react-dom` as peers, and transitive packages) |
+   | New npm packages | 0 | 26 resolved, of which about 22 are new to the app: the two `@a2ui` packages and `@a2ui/markdown-it` 0.2.6, the Lit stack, `markdown-it` and its helpers, `zod`, `zod-to-json-schema`, `@preact/signals-core`, `validate-color`, `clsx`. (`react`, `react-dom`, `scheduler` and `dompurify` are already in the app.) |
    | Install scripts in the published packages | none | none (the repository's `web_core` has a `prepare` build step, which does not run for a package install) |
    | Licences | ours | Apache-2.0, MIT, BSD-2/3-Clause, ISC, MPL-2.0 OR Apache-2.0 (`dompurify`), Python-2.0 (`argparse`, a `markdown-it` dependency) |
-   | Size | about 300 lines of TSX for six blocks | `@a2ui/react` 0.97 MB unpacked; `@a2ui/web_core` 11.5 MB unpacked (its source tree holds the earlier protocol versions as well) |
-   | `npm audit` on the resolved tree | not applicable | 4 findings flagged high, all pointing at one advisory in `zod` 3.25.76 (memory use on oversized collections) reached through the package chain |
+   | Size | about 300 lines of TSX for six blocks | `@a2ui/react` 0.97 MB unpacked; `@a2ui/web_core` 11.5 MB unpacked (npm registry `dist.unpackedSize`, read 2026-12-17) (its source tree holds the earlier protocol versions as well) |
+   | `npm audit` on the resolved tree (run 2026-12-17; it changes over time) | not applicable | 4 findings flagged high, all pointing at one advisory in `zod` 3.25.76 (memory use on oversized collections) reached through the package chain |
    | Components we need | We write the six | The basic catalog has none of chart, KPI or table; the one chart catalog (`catalog-vegachart`) is Lit and pulls Vega, a much larger tree |
    | What we get | Exactly the six blocks, drawn with our tokens | A general renderer for the full basic catalog, data binding and the message stream |
 
