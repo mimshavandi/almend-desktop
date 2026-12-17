@@ -19,6 +19,7 @@ pub mod hub;
 pub mod kind;
 pub mod link;
 pub mod official;
+pub mod setup;
 pub mod speech;
 pub mod speed;
 pub mod template;
