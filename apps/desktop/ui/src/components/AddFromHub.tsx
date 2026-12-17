@@ -17,7 +17,7 @@ import {
   type HubVariant,
   type ModelTraits,
 } from "../ipc/types";
-import { FIT, RecommendedBadge, SMALL, formatBytes } from "./LocalModels";
+import { FIT, FitReason, RecommendedBadge, SMALL, formatBytes } from "./LocalModels";
 import { Badge, Button, ICON, IconButton, InlineMessage, Skeleton, TextField } from "./primitives";
 import { useToast } from "./toast";
 
@@ -369,7 +369,7 @@ function RepoDetail({
                               {fit.label}
                               {v.fit.estimated ? " (estimate)" : ""}
                             </Badge>
-                            <span className="dn-help">{v.fit.reason}</span>
+                            <FitReason status={v.fit.status} reason={v.fit.reason} />
                           </>
                         ) : (
                           <span className="dn-help">Fit unknown: its details couldn't be read.</span>

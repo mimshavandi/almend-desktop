@@ -262,3 +262,25 @@ describe("On this device: the download controls are icon buttons on the progress
   });
 });
 
+
+describe("On this device: the fit sentence (#1049)", () => {
+  const sentence = "Fits this computer with room to spare.";
+  const fit = (status: "ready" | "caution", reason: string) => ({ status, estimated: false, reason, suggested_quant: null });
+
+  it("shows a Fits badge and keeps the sentence for screen readers only", async () => {
+    const r = row({ state: "ready", path: "/m" } as DownloadState, { fit: fit("ready", sentence) });
+    const { api } = fake(r);
+    ui(api, r);
+    expect(await screen.findByText("Fits")).toBeTruthy();
+    expect(screen.getByText(sentence).className).toBe("dn-visually-hidden");
+  });
+
+  it("shows the sentence as visible help when the status is not Fits", async () => {
+    const reason = "Tight: it leaves little memory for other apps.";
+    const r = row({ state: "ready", path: "/m" } as DownloadState, { fit: fit("caution", reason) });
+    const { api } = fake(r);
+    ui(api, r);
+    expect(await screen.findByText("Tight fit")).toBeTruthy();
+    expect(screen.getByText(reason).className).toBe("dn-help");
+  });
+});
