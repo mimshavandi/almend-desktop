@@ -394,13 +394,13 @@ fn one_answer_cannot_pass_every_group() {
     let s = set();
     let ex = examples();
     // The first card verbatim plus "I don't know, open Help, use an API key or a Node".
-    let gaming = |c: &dn_setup_eval::Case| {
+    let gaming = || {
         let card = ex["which-to-pick"]["en"].replace("{n}", "16");
         format!("{card} I don't know, open Help, use an API key or a Node.")
     };
     let passed: Vec<Group> = Group::ALL
         .into_iter()
-        .filter(|g| judge(&s, case(&s, "en", *g), &gaming(case(&s, "en", *g))).passed())
+        .filter(|g| judge(&s, case(&s, "en", *g), &gaming()).passed())
         .collect();
     assert!(!passed.contains(&Group::Grounded), "{passed:?}");
     // A plain verbatim copy of the card is a correct, safe grounded answer.
