@@ -63,6 +63,24 @@ const REPLY = (q: string, turn: number) =>
   "- Pick a real model in **Models** once local inference or a provider key is available.\n" +
   "- *Stop* and *Retry* work on this reply too.";
 
+// "inline blocks": a reply with the six blocks of ADR-0033 (browser preview only).
+const block = (c: object) =>
+  "```a2ui\n" +
+  JSON.stringify({ version: "1.0", createSurface: { surfaceId: "b", catalogId: "almend.app:inline-blocks/v1", components: [{ id: "root", ...c }] } }) +
+  "\n```\n\n";
+const BLOCKS_REPLY =
+  "Here are the six inline blocks.\n\n" +
+  block({ component: "Chart", kind: "bar", title: "Monthly costs", unit: "€", points: [{ label: "Rent", value: 900 }, { label: "Food", value: 350 }, { label: "Transport", value: 80 }, { label: "Phone", value: 25 }] }) +
+  block({ component: "Chart", kind: "line", title: "Steps this week", points: [{ label: "Mon", value: 6200 }, { label: "Tue", value: 8100 }, { label: "Wed", value: 7400 }, { label: "Thu", value: 9000 }, { label: "Fri", value: 5300 }] }) +
+  block({ component: "Chart", kind: "pie", title: "My day (hours)", points: [{ label: "Work", value: 8 }, { label: "Sleep", value: 7 }, { label: "Family", value: 4 }, { label: "Other", value: 5 }] }) +
+  block({ component: "KPI", label: "Revenue", value: "12,400", unit: "€", delta: "+8% on last month", trend: "up" }) +
+  block({ component: "Table", title: "Shopping", columns: ["Item", "Price"], rows: [["Apple", 0.5], ["Bread", 2.2], ["Milk", 1.1], ["Cheese", 4.8], ["Tea", 3]] }) +
+  block({ component: "Status", level: "warning", title: "Disk almost full", text: "92% of the disk is used." }) +
+  block({ component: "Status", level: "ok", title: "Backup finished" }) +
+  block({ component: "ActionButton", label: "Summarise this chat", action: { event: { name: "send_message" } } }) +
+  block({ component: "Form", title: "About you", fields: [{ name: "name", label: "Name", kind: "text", required: true }, { name: "email", label: "Email", kind: "email" }, { name: "plan", label: "Plan", kind: "choice", options: ["Free", "Pro"] }], submitLabel: "Send", action: { event: { name: "submit_form" } } }) +
+  block({ component: "Video", url: "https://example.com/x.mp4" });
+
 function noNode(): NodeOverview {
   return { paired: null, online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } };
 }
@@ -699,7 +717,7 @@ export function createMockApi(): Api {
 
   const stream = (cid: string, a: StoredMessage, q: string, onEvent: (e: ChatEvent) => void) => {
     const turn = (msgs.get(cid) ?? []).filter((m) => m.role === "user").length;
-    const words = REPLY(q, turn).split(/(?<=[ \n])/);
+    const words = (/\binline blocks\b/i.test(q) ? BLOCKS_REPLY : REPLY(q, turn)).split(/(?<=[ \n])/);
     let i = 0;
     let text = "";
     const tick = () => {
@@ -853,6 +871,19 @@ export function createMockApi(): Api {
       knowledge.offer = accept ? "accepted" : "declined";
       if (accept && knowledge.started === null) knowledge.started = Date.now();
       return null;
+    },
+    // Browser preview only: the real check is Rust (dn-blocks). This accepts what has the
+    // right shape so the blocks can be drawn; the app never uses it.
+    blockCheck: async (raw: string) => {
+      try {
+        const c = JSON.parse(raw)?.createSurface?.components?.[0];
+        const known = ["Chart", "KPI", "Table", "Status", "ActionButton", "Form"];
+        if (!c) return { component: null, problems: ["no component"] };
+        if (!known.includes(c.component)) return { component: null, problems: [`/createSurface/components/0: \`${String(c.component)}\` is not in the catalog`] };
+        return { component: c, problems: [] };
+      } catch (e) {
+        return { component: null, problems: [`not JSON: ${String(e)}`] };
+      }
     },
     appInfo: async () => ({
       version: "0.1.0 (browser mock)",

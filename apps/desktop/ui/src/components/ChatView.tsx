@@ -27,6 +27,7 @@ import type { Api } from "../ipc/commands";
 import { Sources } from "./Sources";
 import { NoSearchSuggestions, SearchSuggestions } from "./SearchSuggestions";
 import { WebSources } from "./WebSources";
+import { InlineBlock, splitBlocks } from "./InlineBlock";
 import { Markdown } from "./Markdown";
 import { RateLimitedMessage, type RateLimit } from "./RateLimited";
 import { ModelBadge } from "./ModelBadge";
@@ -396,6 +397,7 @@ export function ChatView(p: Props) {
                   newChat={p.newChatFor?.includes(m.id) ? p.onNewChat : undefined}
                   rateLimited={p.rateLimited?.[m.id]}
                   onChooseModel={p.onChooseModel}
+                  onBlockSend={(t) => void p.onSend(t)}
                   switched={m.model != null && p.model !== null && m.model !== p.model}
                 />
                 </Fragment>
@@ -653,6 +655,7 @@ export function Message({
   skill,
   rateLimited,
   onChooseModel,
+  onBlockSend,
   switched = false,
 }: {
   /** Label of the skill this answer was written with. */
@@ -669,6 +672,7 @@ export function Message({
   newChat: (() => void) | undefined;
   rateLimited?: { limit: RateLimit; at: number } | undefined;
   onChooseModel?: (() => void) | undefined;
+  onBlockSend?: ((text: string) => void) | undefined;
   /** The chat has another model than this answer's (#878). */
   switched?: boolean;
   /** This failed answer's model has no known context size (design ContextSize). */
@@ -723,7 +727,13 @@ export function Message({
       ) : (
         text !== "" && (
           <div className="msg-body">
-            <Markdown source={text} {...(onOpenLink !== undefined ? { onOpenLink } : {})} />
+            {splitBlocks(text).map((seg, i) =>
+              seg.kind === "text" ? (
+                <Markdown key={i} source={seg.text} {...(onOpenLink !== undefined ? { onOpenLink } : {})} />
+              ) : (
+                <InlineBlock key={i} raw={seg.raw} onSend={onBlockSend} />
+              ),
+            )}
             {streaming && <span className="caret" aria-hidden="true" />}
           </div>
         )

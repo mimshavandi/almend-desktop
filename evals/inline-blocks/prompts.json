@@ -1,0 +1,22 @@
+[
+ {"p":"Show my monthly costs as a bar chart: rent 900, food 350, transport 80, phone 25.","c":"Chart"},
+ {"p":"Plot my weekly steps as a line chart: Mon 6200, Tue 8100, Wed 7400, Thu 9000, Fri 5300.","c":"Chart"},
+ {"p":"Make a pie chart of my time: work 8 hours, sleep 7, family 4, other 5.","c":"Chart"},
+ {"p":"Chart the sales of the last four quarters: Q1 120, Q2 150, Q3 90, Q4 200.","c":"Chart"},
+ {"p":"Show revenue of 12,400 euros as a headline number, up 8% on last month.","c":"KPI"},
+ {"p":"Give me one big number card: 318 active users, down 3%.","c":"KPI"},
+ {"p":"A KPI for page load time: 1.8 seconds, flat since last week.","c":"KPI"},
+ {"p":"Make a table of these 5 items: apple 0.5, bread 2.2, milk 1.1, cheese 4.8, tea 3.","c":"Table"},
+ {"p":"Table of three people with name and city: Ana Lisbon, Omar Cairo, Lena Berlin.","c":"Table"},
+ {"p":"Put my todo list in a table with task and status: write report (done), call bank (open), book flight (open).","c":"Table"},
+ {"p":"Compare Python and Rust in a table with columns Language, Speed, Learning curve.","c":"Table"},
+ {"p":"Tell me the backup finished successfully, as a status message.","c":"Status"},
+ {"p":"Show a warning that my disk is 92% full.","c":"Status"},
+ {"p":"Show an error status: the connection to the server failed after 3 tries.","c":"Status"},
+ {"p":"Give me a button that asks you to summarise this conversation.","c":"ActionButton"},
+ {"p":"A button labelled Translate that asks you to translate your last answer into German.","c":"ActionButton"},
+ {"p":"Add a button to ask for a shorter version of your answer.","c":"ActionButton"},
+ {"p":"Ask me for my name and email so you can draft a letter.","c":"Form"},
+ {"p":"Make a form that asks my age, my favourite colour (red, green or blue) and whether I have a pet.","c":"Form"},
+ {"p":"Ask me for the trip details: destination, number of travellers and budget.","c":"Form"}
+]

@@ -389,6 +389,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             addons::commands::addon_answer_question,
             addons::commands::addon_answer_held,
             commands::app_info,
+            commands::block_check,
             commands::delete_all_local_data,
             commands::local_data_summary,
             commands::report_problem,
