@@ -32,6 +32,7 @@ import type {
   ModelCatalog,
   RemoteServerView,
   Settings,
+  TourState,
   StoredMessage,
   LocalModelEvent,
   LocalModelRow,
@@ -591,6 +592,7 @@ export function createMockApi(): Api {
   const removedMcp = new Map<string, { server: McpServerView; at: number }>();
   const removals = new Map<string, { slots: [string, string][]; timer: number }>();
   let settings: Settings = { slots: {}, telemetry_enabled: false };
+  let tour: TourState = { status: "new", done: [], hidden: false, collapsed: false };
   // Context sizes the person set (design ContextSize).
   const contextSizes: Record<string, number> = {};
   let nodeView: NodeOverview = noNode();
@@ -1460,6 +1462,11 @@ export function createMockApi(): Api {
       return false;
     },
     getSettings: async () => settings,
+    getTour: async () => tour,
+    setTour: async (t) => {
+      tour = t;
+      return tour;
+    },
     modelContext: async (ref) => {
       const set = contextSizes[ref];
       if (set !== undefined) return { tokens: set, source: "user" };
