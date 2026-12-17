@@ -33,6 +33,10 @@ export function SetDefault({ modelRef, name }: { modelRef: string; name: string 
   const tasks = tasksFor(d.catalog, modelRef);
   const isDefault = (slot: SlotInfo) => d.catalog.settings.slots[slot.slot_id] === modelRef;
   const open = tasks.filter((slot) => !isDefault(slot));
+  // The first-run tour points at the control that sets the Chat task, whichever form it has, and
+  // says which form that is so its text can name the control (tour/steps.ts `coachText`).
+  const forChat = open.some((slot) => slot.slot_id === "chat");
+  const tourMark = (form: "button" | "menu") => (forChat ? { "data-tour": "choose-model", "data-tour-control": form } : {});
   return (
     <>
       {tasks.filter(isDefault).map((slot) => (
@@ -41,14 +45,19 @@ export function SetDefault({ modelRef, name }: { modelRef: string; name: string 
         </Badge>
       ))}
       {open.length === 1 && (
-        <Button size="sm" aria-label={`Use for ${open[0]!.label} (${name})`} onClick={() => d.setDefault(open[0]!, modelRef)}>
+        <Button
+          size="sm"
+          aria-label={`Use for ${open[0]!.label} (${name})`}
+          onClick={() => d.setDefault(open[0]!, modelRef)}
+          {...tourMark("button")}
+        >
           Use for {open[0]!.label}
         </Button>
       )}
       {open.length > 1 && (
         <RMenu.Root modal={false}>
           <RMenu.Trigger asChild>
-            <Button size="sm" aria-label={`Set as default (${name})`}>
+            <Button size="sm" aria-label={`Set as default (${name})`} {...tourMark("menu")}>
               Set as default
               <ChevronDown {...ICON} aria-hidden="true" />
             </Button>

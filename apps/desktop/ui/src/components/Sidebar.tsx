@@ -4,6 +4,7 @@ import { errorMessage, type AddonViewSummary, type Conversation, type Id, type P
 import { mod } from "../platform";
 import { DropdownMenu } from "./DropdownMenu";
 import { Button, EmptyState, ICON, IconButton, InlineMessage, Skeleton } from "./primitives";
+import { GettingStarted } from "../tour/GettingStarted";
 
 export type ListState = { kind: "loading" } | { kind: "ready" } | { kind: "error"; message: string };
 
@@ -62,6 +63,7 @@ export function Sidebar(p: Props) {
             onClick={p.onNewProject}
             aria-current={p.activeProject === "new" ? "page" : undefined}
             data-testid="new-project-button"
+            data-tour="projects"
           >
             <FolderPlus {...ICON} aria-hidden="true" />
           </IconButton>
@@ -182,6 +184,8 @@ export function Sidebar(p: Props) {
           </>
         )}
       </div>
+
+      <GettingStarted />
 
       <div className="sidebar-foot">
         <button

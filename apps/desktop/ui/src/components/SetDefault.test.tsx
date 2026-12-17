@@ -67,6 +67,31 @@ describe("SetDefault", () => {
     expect(screen.getByText("Default for Background")).toBeTruthy();
   });
 
+  it("the first-run tour can point at the control that sets Chat: the menu, the named button, and not once Chat is set", () => {
+    const mark = (c: ModelCatalog) => {
+      const r = ui(c, []);
+      const out = document.querySelectorAll('[data-tour="choose-model"]').length;
+      r.unmount();
+      return out;
+    };
+    expect(mark(catalog({}))).toBe(1);
+    expect(mark(catalog({ fast: "local:m" }))).toBe(1);
+    expect(mark(catalog({ chat: "local:m" }))).toBe(0);
+  });
+
+  it("the mark says which control it is, so the coachmark can name it: Use for Chat is a button, Set as default a menu", () => {
+    const form = (c: ModelCatalog) => {
+      const r = ui(c, []);
+      const out = document.querySelector('[data-tour="choose-model"]')?.getAttribute("data-tour-control") ?? null;
+      r.unmount();
+      return out;
+    };
+    // Chat and Background are open: the menu. Only Chat open: the named button. Chat set: no mark.
+    expect(form(catalog({}))).toBe("menu");
+    expect(form(catalog({ fast: "local:m" }))).toBe("button");
+    expect(form(catalog({ chat: "local:m" }))).toBeNull();
+  });
+
   it("the menu works from the keyboard: arrows move, Esc closes it, focus returns to the trigger", async () => {
     const chosen: string[] = [];
     ui(catalog({}), chosen);
