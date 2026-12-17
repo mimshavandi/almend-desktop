@@ -9,7 +9,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { Api } from "../ipc/commands";
 import { errorMessage, type TourState } from "../ipc/types";
 import { useToast } from "../components/toast";
-import { ACTION, COPY, target } from "./steps";
+import { ACTION, COPY, coachText, target } from "./steps";
 import { checklist, essentialsDone, itemsFor, withDerived, type Facts, type Item, type ItemId } from "./model";
 
 export interface TourApi {
@@ -273,7 +273,7 @@ function useCoachmark(c: Coachmark) {
         ...(missing ? {} : { element: el }),
         popover: {
           title: copy.title,
-          description: copy.text,
+          description: coachText(id, el),
           side: "bottom",
           align: "start",
           showButtons: ["previous", "next", "close"],

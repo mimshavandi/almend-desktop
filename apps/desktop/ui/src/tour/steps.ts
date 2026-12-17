@@ -28,7 +28,8 @@ export const COPY: Record<ItemId, StepCopy> = {
   "choose-model": {
     label: "Choose it for chat",
     title: "Choose it for chat",
-    text: "Your model is ready. Almend never picks one for you, so select Set as default to answer chats with it.",
+    // Used only when the control isn't on screen, so it names none: see `coachText`.
+    text: "Your model is ready. Almend never picks one for you, so set it as the default for Chat to answer chats with it.",
     waiting: "Waiting for you to choose it.",
     where: "Show models",
   },
@@ -89,6 +90,25 @@ export const COPY: Record<ItemId, StepCopy> = {
     where: "Show Node settings",
   },
 };
+
+/**
+ * The text of "Choose it for chat" for the control that is really there: the row shows a button
+ * ("Use for Chat") when Chat is the only task left for the model, and a menu ("Set as default")
+ * when more are. The control says which it is in `data-tour-control` (SetDefault.tsx).
+ */
+const CHOOSE_MODEL_TEXT = {
+  button: "Your model is ready. Almend never picks one for you, so select Use for Chat to answer chats with it.",
+  menu: "Your model is ready. Almend never picks one for you, so open Set as default and choose Chat to answer chats with it.",
+} as const;
+
+/** The coachmark's text for `id`, given the control it points at (null when it isn't on screen). */
+export function coachText(id: ItemId, control: Element | null): string {
+  if (id === "choose-model") {
+    const form = control?.getAttribute("data-tour-control");
+    if (form === "button" || form === "menu") return CHOOSE_MODEL_TEXT[form];
+  }
+  return COPY[id].text;
+}
 
 /** Items that need the person to do something; the rest are looks, done with Next. */
 export const ACTION: ReadonlySet<ItemId> = new Set<ItemId>(["get-model", "choose-model", "first-message", "open-artifact"]);

@@ -20,7 +20,7 @@ const none: Facts = {
   hasDictation: true,
 };
 
-function setup(initial: TourState, facts: Facts, suppressed = false) {
+function setup(initial: TourState, facts: Facts, suppressed = false, control?: "button" | "menu") {
   let saved = initial;
   const shown: string[] = [];
   const api = {
@@ -35,6 +35,11 @@ function setup(initial: TourState, facts: Facts, suppressed = false) {
       <ToastProvider>
         <TourProvider api={api} facts={f} suppressed={s} screen="chat" refresh={() => {}} show={(id) => shown.push(id)}>
           <button data-tour="get-model">Download model</button>
+          {control !== undefined && (
+            <button data-tour="choose-model" data-tour-control={control}>
+              {control === "button" ? "Use for Chat" : "Set as default"}
+            </button>
+          )}
           <GettingStarted />
         </TourProvider>
       </ToastProvider>
@@ -67,6 +72,38 @@ describe("the tour over the app", () => {
     expect(document.getElementById("driver-popover-description")?.textContent).toContain("Download model");
     view.rerender(ui({ ...none, downloading: true, downloadPercent: 5 }));
     await waitFor(() => expect(control().getAttribute("aria-describedby")).toBe("name-1"));
+  });
+
+  describe("Choose it for chat names the control that is really there", () => {
+    const ready: TourState = { ...started, done: ["get-model"] };
+    const hasModel = { ...none, hasModel: true };
+
+    it("Chat is the only task left: it says to select Use for Chat", async () => {
+      setup(ready, hasModel, false, "button");
+      await waitFor(() => expect(popover()?.textContent).toContain("Choose it for chat"));
+      expect(popover()?.textContent).toContain("select Use for Chat to answer chats with it");
+      expect(popover()?.textContent).not.toContain("Set as default");
+    });
+
+    it("Chat and another task are left: it says to open Set as default and choose Chat", async () => {
+      setup(ready, hasModel, false, "menu");
+      await waitFor(() => expect(popover()?.textContent).toContain("Choose it for chat"));
+      expect(popover()?.textContent).toContain("open Set as default and choose Chat to answer chats with it");
+      expect(popover()?.textContent).not.toContain("Use for Chat");
+    });
+
+    it("Chat is already set: the step is done and there is no coachmark for it", async () => {
+      setup(ready, { ...hasModel, chatModelSet: true }, false, undefined);
+      await waitFor(() => expect(popover()).not.toBeNull());
+      expect(popover()?.textContent).not.toContain("Choose it for chat");
+    });
+
+    it("the control is not on screen: the centred coachmark names no control", async () => {
+      setup(ready, hasModel, false, undefined);
+      await waitFor(() => expect(popover()?.textContent).toContain("Choose it for chat"));
+      expect(popover()?.textContent).not.toContain("Use for Chat");
+      expect(popover()?.textContent).not.toContain("select Set as default");
+    });
   });
 
   it("shows nothing until the tour is started, and no checklist", async () => {
