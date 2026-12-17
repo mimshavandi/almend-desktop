@@ -81,8 +81,8 @@ const GOLDEN: Record<Lang, { welcome: string; step: string; heading: string; pro
   de: { welcome: "Willkommen bei Almend", step: "Schritt 1 von 10", heading: "Erste Schritte", progress: "0 von 4 Grundlagen erledigt", back: "Zurück", stopped: /^Tour beendet\./ },
   fr: { welcome: "Bienvenue dans Almend", step: "Étape 1 sur 10", heading: "Pour commencer", progress: "0 essentiels sur 4 terminés", back: "Retour", stopped: /^Visite arrêtée\./ },
   es: { welcome: "Te damos la bienvenida a Almend", step: "Paso 1 de 10", heading: "Primeros pasos", progress: "0 de 4 esenciales hechos", back: "Atrás", stopped: /^Recorrido detenido\./ },
-  it: { welcome: "Ti diamo il benvenuto in Almend", step: "Passaggio 1 di 10", heading: "Per iniziare", progress: "0 di 4 passaggi essenziali completati", back: "Indietro", stopped: /^Tour interrotto\./ },
-  ar: { welcome: "مرحبًا بك في Almend", step: "الخطوة ١ من ١٠", heading: "البدء", progress: "٠ من ٤ من الأساسيات منجزة", back: "رجوع", stopped: /^توقفت الجولة\./ },
+  it: { welcome: "Ti diamo il benvenuto in Almend", step: "Passaggio 1 di 10", heading: "Per iniziare", progress: "0 di 4 essenziali completati", back: "Indietro", stopped: /^Tour interrotto\./ },
+  ar: { welcome: "مرحبًا بك في Almend", step: "الخطوة ١ من ١٠", heading: "البدء", progress: "٠ من ٤ أساسيات منجزة", back: "رجوع", stopped: /^توقفت الجولة\./ },
   fa: { welcome: "به Almend خوش آمدید", step: "مرحلهٔ ۱ از ۱۰", heading: "شروع کار", progress: "۰ از ۴ مورد اصلی انجام شده", back: "بازگشت", stopped: /^تور متوقف شد\./ },
 };
 

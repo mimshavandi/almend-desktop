@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { LANGS, type Lang } from "../../i18n";
 import { ITEMS } from "../model";
-import { tourText } from "./index";
+import { AI_FIRST_RUN_NOTICE } from "../../ai";
+import { fill, tourText } from "./index";
 import { en } from "./en";
 
 const OTHERS = LANGS.filter((l) => l !== "en");
@@ -116,6 +117,23 @@ describe("the tour's text in every language", () => {
     expect(t.card.later("x")).toBe("Plus tard : x");
     expect(t.card.downloadingPercent("42")).toBe("Téléchargement · 42 %");
     expect(strings(t).join(" ")).not.toMatch(/\S [:;?!»]/);
+  });
+
+  it("fills a {name} from the controls, and refuses a name that isn't one", () => {
+    expect(fill("Select {open}.", en.controls, "en")).toBe("Select Open.");
+    expect(() => fill("Select {nothing}.", en.controls, "en")).toThrow(/unknown control: \{nothing\}/);
+  });
+
+  it("says the 14-day trial in every language, in its digits", () => {
+    const trial = { en: "14", de: "14", fr: "14", es: "14", it: "14", ar: "١٤", fa: "۱۴" } as const;
+    for (const lang of LANGS) expect(tourText(lang).steps.node.text, lang).toContain(trial[lang]);
+  });
+
+  it("start.help translates the AI notice as it is today: change the notice, change all six", () => {
+    expect(AI_FIRST_RUN_NOTICE).toBe(
+      "Almend lets you chat with AI models you choose: one running on this computer, or a provider you add a key for. Their answers can be wrong or made up, so check anything important.",
+    );
+    expect(tourText("en").start.help.startsWith(AI_FIRST_RUN_NOTICE)).toBe(true);
   });
 
   it("English is the approved text, unchanged", () => {

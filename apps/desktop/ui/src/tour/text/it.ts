@@ -94,7 +94,7 @@ export const it: TourText = {
     showChecklist: "Mostra l'elenco",
     collapseChecklist: "Comprimi l'elenco",
     hide: "Nascondi Per iniziare",
-    progress: (done, of) => `${done} di ${of} passaggi essenziali completati`,
+    progress: (done, of) => `${done} di ${of} essenziali completati`,
     allDone: "Gli essenziali sono completati.",
     essentials: "Essenziali",
     explore: "Esplora",

@@ -16,7 +16,7 @@ export type { Controls, StepText, TourText } from "./types";
 const RAW: Record<Lang, TourText> = { en, de, fr, es, it, ar, fa };
 
 /** `{name}` becomes that control's name. A name the catalogue doesn't have is a mistake, not a blank. */
-function fill(s: string, controls: Controls, lang: Lang): string {
+export function fill(s: string, controls: Controls, lang: Lang): string {
   return s.replace(/\{(\w+)\}/g, (_m, key: string) => {
     if (!Object.hasOwn(controls, key)) throw new Error(`The tour text (${lang}) names an unknown control: {${key}}`);
     return controls[key as keyof Controls];

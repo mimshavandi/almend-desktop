@@ -11,7 +11,7 @@ export const ar: TourText = {
     "get-model": {
       label: "احصل على نموذج",
       title: "نزّل نموذجًا لهذا الحاسوب",
-      text: "اختر {downloadModel} على النموذج الموصى به. يعمل على هذا الجهاز: لا شيء تكتبه يغادره. يتصل التنزيل بـ Hugging Face؛ ولا تُرسَل محادثاتك إليه أبدًا. أو أضف مفتاح مزوّد بدلًا من ذلك.",
+      text: "اختر {downloadModel} على النموذج الموصى به. يعمل على هذا الجهاز: لا شيء تكتبه يغادره. يتصل التنزيل بـ Hugging Face؛ ولا تُرسَل دردشاتك إليه أبدًا. أو أضف مفتاح مزوّد بدلًا من ذلك.",
       waiting: "في انتظار أن تختار {downloadModel}.",
       where: "إظهار النماذج",
     },
@@ -96,7 +96,7 @@ export const ar: TourText = {
     showChecklist: "إظهار القائمة",
     collapseChecklist: "طيّ القائمة",
     hide: "إخفاء البدء",
-    progress: (done, of) => `${done} من ${of} من الأساسيات منجزة`,
+    progress: (done, of) => `${done} من ${of} أساسيات منجزة`,
     allDone: "الأساسيات منجزة.",
     essentials: "الأساسيات",
     explore: "استكشف",
@@ -113,7 +113,7 @@ export const ar: TourText = {
     step: (n, of) => `الخطوة ${n} من ${of}`,
     back: "رجوع",
     next: "التالي",
-    skipForNow: "تخطَّ الآن",
+    skipForNow: "تخطَّ حاليًا",
     skipTour: "تخطَّ الجولة",
   },
   toasts: {
