@@ -95,7 +95,7 @@ const N_UBATCH: u64 = 512;
 const GPU_DRIVER_RESERVE: u64 = 300 * MIB;
 const READY: f64 = 0.80;
 const CAUTION: f64 = 0.95;
-const PRESSURE: f64 = 1.10;
+pub(crate) const PRESSURE: f64 = 1.10;
 const MIN_GOOD_CTX: u32 = 4096;
 /// A context long enough for chats with tools and documents: a Caution config all on the
 /// GPU at this context or more beats a Ready one below it.
