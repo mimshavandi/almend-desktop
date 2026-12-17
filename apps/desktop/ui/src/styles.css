@@ -1011,7 +1011,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .model-picker-source { display: block; }
 .model-switch { text-align: center; font-size: var(--dn-text-sm); color: var(--dn-color-text-muted); margin: var(--dn-space-2) 0; }
 
-/* Inline blocks (ADR-0033, spike). */
+/* Inline blocks (ADR-0034, spike). */
 .ib { margin: var(--dn-space-3) 0; border: 1px solid var(--dn-color-border); border-radius: var(--dn-radius-lg); background: var(--dn-color-surface); padding: var(--dn-space-3); font-size: var(--dn-text-sm); line-height: var(--dn-leading-sm); max-width: 420px; }
 .ib-title { font-weight: var(--dn-weight-semibold); color: var(--dn-color-text); margin-bottom: var(--dn-space-2); }
 .ib-text { color: var(--dn-color-text-muted); }
