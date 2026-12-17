@@ -36,4 +36,4 @@ Format: Context → Decision → Options (table) → Trade-offs → Consequences
 | [0030](0030-open-model-link-host.md) | Almend as an Open Model Link host: other apps use the person's own models, with consent per app | Proposed |
 | [0031](0031-audio-artifacts.md) | Audio artifacts: audiobooks and podcasts as editable sources, rendered per segment on the Node | Proposed |
 | [0032](0032-inference-queue.md) | The inference queue on the Node: one in-process scheduler for the person, paired apps and long jobs | Proposed |
-| [0033](0033-inline-blocks-a2ui.md) | Inline blocks in chat as data: A2UI v1.0 with our own catalog | Proposed |
+| [0034](0034-inline-blocks-a2ui.md) | Inline blocks in chat as data: A2UI v1.0 with our own catalog | Proposed |

@@ -1,4 +1,4 @@
-# ADR-0033: Inline blocks in chat as data: A2UI v1.0 with our own catalog
+# ADR-0034: Inline blocks in chat as data: A2UI v1.0 with our own catalog
 
 **Status:** Proposed · **Date:** 2026-12-17 · **Deciders:** project owner, lead · **Extends:** [ADR-0004](0004-artifacts-runtime.md) (which planned inline blocks and never built them) · **Relates to:** [ADR-0003](0003-inference-layer.md), [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0009](0009-security-baseline.md), [ADR-0010](0010-design-system.md), [ADR-0020](0020-agent-runtime.md), [ADR-0024](0024-artifacts-target-architecture.md)
 
