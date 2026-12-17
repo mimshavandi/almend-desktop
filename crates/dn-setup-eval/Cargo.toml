@@ -1,0 +1,20 @@
+[package]
+name = "dn-setup-eval"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "The setup helper's golden set (evals/setup-helper): loads it, builds each case's input with dn-setup-cards, judges answers by fixed rules and the post-check, and applies the gates (ADR-0029 §6)"
+
+[dependencies]
+dn-models.workspace = true
+dn-setup-cards = { path = "../dn-setup-cards", version = "0.1.0" }
+dn-setup-helper = { path = "../dn-setup-helper", version = "0.1.0" }
+serde.workspace = true
+serde_yaml_ng.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
