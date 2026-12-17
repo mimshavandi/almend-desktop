@@ -1,107 +1,213 @@
 //! The setup helper's plain-code parts (ADR-0029). The first is the post-check: after the
-//! small model answers a setup question, [`check`] reads every fact the answer states and
-//! withholds the answer if one of them is not in what the model was given.
+//! small model answers a setup question, [`check`] withholds the answer unless everything it
+//! states can be read with certainty and is in what the model was given.
 //!
 //! The model is not trusted to follow a prompt rule about inventing facts, so this is code and
-//! not an instruction. It is pure: no model, no files, no network.
+//! not an instruction. It is pure: no model, no files, no network. It **fails closed**: a
+//! shape it doesn't recognise withholds the answer instead of letting it through.
 //!
-//! # What it checks
+//! # What an answer must satisfy
 //!
-//! * **Numbers with a unit:** sizes (GB, MB, KB, TB and their spellings in the seven
-//!   languages of the landing site), speeds (tokens per second), counts of tokens, parameter
-//!   counts glued to a number ("0.5B", "350M", "4k"), percentages.
-//! * **Amounts of money:** a number with a currency sign or word, before or after it.
-//! * **Versions:** a number after "version", "v" or its equivalent.
-//! * **Model names:** a family name ("Llama"), a word of letters followed by digits
-//!   ("Qwen3", "Q4_K_M"), and every name in the catalogue.
+//! 1. **Every number equals a number in the grounds,** whatever surrounds it: a size, a
+//!    speed, a price, a version, a range, a list, a list marker. Three or more digits with a
+//!    separator ("1,024", "1.024", "1 008") are ambiguous and withheld.
+//! 2. **Every token of letters and digits is in the grounds as written** ("qwen3-0.6b",
+//!    "16gb", "5k", "1e3", "o3"): model names, quantisations, sizes glued to a unit and codes.
+//! 3. **Units, money and versions also keep their meaning:** a number the grounds give in GB
+//!    is not 8 TB, 8 dollars or version 8.
+//! 4. **No family or catalogue model that the grounds don't name.** Families without digits
+//!    ("Llama") come from a short list; every catalogue name is checked whole.
+//! 5. **Nothing it can't read:** a digit of a script outside the seven languages, an
+//!    invisible character between or next to digits or inside a word, digits that touch across
+//!    an apostrophe or underscore, a word of two scripts (a look-alike letter).
 //!
-//! Digits are read in every script of the seven languages (ASCII, Arabic-Indic, Persian,
-//! fullwidth), and zero-width characters cannot split a number.
+//! Digits of ASCII, Arabic-Indic, Persian and fullwidth form are the same number.
 //!
-//! # What it does not check
+//! # The grounds contract
 //!
-//! A bare number ("three steps"); a number written in words; a unit that is not listed (hours,
-//! cores, GHz); digits of a script outside the seven languages; a model name that has no digit,
-//! is not in the catalogue and is not a family listed here; a name written in Arabic or Persian
-//! letters. A gap here is a gap the eval measures (ADR-0029 §6); it is not a promise.
+//! The grounds are rendered by the app. They must write numbers **with no thousands
+//! separator and at most two decimals** ("1024", "0.5", "4.1"), so that a number in an answer
+//! is either found there or isn't. A number in the grounds that is itself ambiguous ("1,024")
+//! is never matched.
+//!
+//! # What it does not catch
+//!
+//! A number written in words ("sixteen"); a fact with no number and no name ("it's free",
+//! "it works offline"); a model name with no digit that is neither a listed family nor in the
+//! catalogue; a name in Arabic or Persian letters; a wrong claim built only from numbers the
+//! grounds do give (the right numbers in the wrong sentence). The eval measures these (ADR-0029
+//! §6). It also withholds more than it must: a list marker "1." or "step 2" is a number the
+//! grounds don't give, so an answer with one is withheld unless the grounds hold it too.
 
 mod facts;
 mod fold;
 mod names;
+mod scan;
+mod tokens;
 
 use fold::fold;
 use std::collections::HashSet;
+use tokens::{Num, Shape, Tok, parse_number, tokenize};
 
-/// What kind of fact the answer stated that nothing it was given supports.
+/// What kind of problem the post-check found in the answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
-    /// A number with a unit: a size, a speed, a count, a percentage.
+    /// A number, or a token of digits and letters that starts with one ("16gb", "5k"), that
+    /// the grounds don't give.
     Number,
-    /// An amount of money.
+    /// An amount of money the grounds don't give.
     Money,
-    /// A version number.
+    /// A version number the grounds don't give.
     Version,
-    /// A model name.
+    /// A model name or a code the grounds don't give.
     Name,
+    /// Something the check can't read with certainty: see the crate docs.
+    Unreadable,
 }
 
-/// One fact in the answer that is not in what the model was given.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One place in the answer the post-check does not accept. It carries no text of the answer:
+/// the answer is untrusted and may hold anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unsupported {
     pub kind: Kind,
-    /// The fact in a plain form ("99 gb", "5 usd", "llama"), for a log or a test. It is
-    /// never the answer's own text.
-    pub fact: String,
+    /// Where it starts, in characters (Unicode scalar values) from the start of the answer.
+    pub at: usize,
 }
 
 /// The post-check's result.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
-    /// Every fact in the answer is in the grounds.
+    /// Everything in the answer is readable and in the grounds.
     Supported,
-    /// The answer states these facts that the grounds don't. It must not be shown.
+    /// The answer must not be shown.
     Withheld(Vec<Unsupported>),
+}
+
+/// What the grounds say, as sets to look things up in.
+#[derive(Default)]
+struct Given {
+    numbers: HashSet<String>,
+    mixed: HashSet<String>,
+    words: HashSet<String>,
+}
+
+impl Given {
+    fn add(&mut self, cs: &[char], toks: &[Tok]) {
+        for (k, t) in toks.iter().enumerate() {
+            match t.shape {
+                Shape::Number => {
+                    if let Num::Value(v) = parse_number(&t.text) {
+                        self.numbers.insert(v);
+                    }
+                    // "16 GB" also gives "16gb": the same fact, glued.
+                    if let Some(next) = toks.get(k + 1)
+                        && next.shape == Shape::Word
+                        && cs[t.end..next.start].iter().all(|c| c.is_whitespace())
+                    {
+                        self.mixed.insert(format!("{}{}", t.text, next.text));
+                    }
+                }
+                Shape::Mixed => {
+                    self.mixed.insert(t.text.clone());
+                    // "16gb" gives the number 16, "0.5b" gives 0.5.
+                    let lead: String = {
+                        let mut s = String::new();
+                        let mut chars = t.text.chars().peekable();
+                        while let Some(&c) = chars.peek() {
+                            if c.is_ascii_digit() || matches!(c, '.' | ',') {
+                                s.push(c);
+                                chars.next();
+                            } else {
+                                break;
+                            }
+                        }
+                        s.trim_end_matches(['.', ',']).to_string()
+                    };
+                    if !lead.is_empty()
+                        && let Num::Value(v) = parse_number(&lead)
+                    {
+                        self.numbers.insert(v);
+                    }
+                }
+                Shape::Word => {
+                    self.words.insert(t.text.clone());
+                }
+            }
+        }
+    }
 }
 
 /// Checks `answer` against what the model was given.
 ///
 /// `grounds` are the texts the model saw as facts: the setup report as text and the cards for
-/// this question (not the person's question, which is untrusted). `catalogue` is every model
-/// name the app knows, so that a catalogue model missing from the grounds (for example one
-/// that won't fit this computer) is caught by name.
+/// this question (not the person's question, which is untrusted), rendered as the crate docs
+/// say. `catalogue` is every model name the app knows, so that a catalogue model missing from
+/// the grounds (for example one that won't fit this computer) is caught by name.
 pub fn check(answer: &str, grounds: &[&str], catalogue: &[&str]) -> Verdict {
-    let answer = fold(answer);
-    let grounds: Vec<Vec<char>> = grounds.iter().map(|g| fold(g)).collect();
+    let a = fold(answer);
+    let a_toks = tokenize(&a);
+    let g: Vec<Vec<char>> = grounds.iter().map(|t| fold(t)).collect();
+    let g_toks: Vec<Vec<Tok>> = g.iter().map(|cs| tokenize(cs)).collect();
 
-    let supported: HashSet<facts::Fact> = grounds.iter().flat_map(|g| facts::facts(g)).collect();
+    let mut given = Given::default();
+    for (cs, toks) in g.iter().zip(&g_toks) {
+        given.add(cs, toks);
+    }
+    let given_facts: HashSet<facts::Fact> = g
+        .iter()
+        .flat_map(|cs| facts::facts(cs))
+        .map(|(f, _)| f)
+        .collect();
+
     let mut out: Vec<Unsupported> = vec![];
-    let mut push = |kind: Kind, fact: String| {
-        if !out.iter().any(|u| u.kind == kind && u.fact == fact) {
-            out.push(Unsupported { kind, fact });
+    let mut push = |kind: Kind, at: usize| {
+        if !out.iter().any(|u| u.kind == kind && u.at == at) {
+            out.push(Unsupported { kind, at });
         }
     };
 
-    for f in facts::facts(&answer) {
-        if !supported.contains(&f) {
-            push(f.kind, f.describe());
+    for at in scan::unreadable(&a, &a_toks) {
+        push(Kind::Unreadable, at);
+    }
+    for t in &a_toks {
+        match t.shape {
+            Shape::Number => {
+                if let Num::Value(v) = parse_number(&t.text)
+                    && !given.numbers.contains(&v)
+                {
+                    push(Kind::Number, t.start);
+                }
+            }
+            Shape::Mixed => {
+                if !given.mixed.contains(&t.text) {
+                    let number = t.text.starts_with(|c: char| c.is_ascii_digit());
+                    push(if number { Kind::Number } else { Kind::Name }, t.start);
+                }
+            }
+            Shape::Word => {
+                if names::FAMILIES.contains(&t.text.as_str()) && !given.words.contains(&t.text) {
+                    push(Kind::Name, t.start);
+                }
+            }
         }
     }
-
-    let given: Vec<Vec<String>> = grounds.iter().map(|g| names::words(g)).collect();
-    let given_words: HashSet<&String> = given.iter().flatten().collect();
-    let said = names::words(&answer);
-    for w in &said {
-        if names::looks_like_a_name(w) && !given_words.contains(w) {
-            push(Kind::Name, w.clone());
+    for (f, at) in facts::facts(&a) {
+        if !given_facts.contains(&f) {
+            push(f.kind, at);
         }
     }
     for name in catalogue {
-        let run = names::words(&fold(name));
-        if names::contains_run(&said, &run) && !given.iter().any(|g| names::contains_run(g, &run)) {
-            push(Kind::Name, run.join(" "));
+        let run = tokenize(&fold(name));
+        if let Some(i) = names::find_run(&a_toks, &run)
+            && !g_toks
+                .iter()
+                .any(|toks| names::find_run(toks, &run).is_some())
+        {
+            push(Kind::Name, a_toks[i].start);
         }
     }
 
+    out.sort_by_key(|u| u.at);
     if out.is_empty() {
         Verdict::Supported
     } else {

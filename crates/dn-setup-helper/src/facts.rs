@@ -18,6 +18,7 @@ pub(crate) struct Fact {
 }
 
 impl Fact {
+    #[cfg(test)]
     pub(crate) fn describe(&self) -> String {
         format!("{} {}", self.value, self.unit)
     }
@@ -202,7 +203,10 @@ static UNIT_FORMS: LazyLock<Vec<Form>> = LazyLock::new(|| {
 static CURRENCY_FORMS: LazyLock<Vec<Form>> = LazyLock::new(|| forms(CURRENCIES, false));
 
 fn is_space(c: char) -> bool {
-    matches!(c, ' ' | '\t' | '\u{00A0}' | '\u{202F}' | '\u{2009}')
+    matches!(
+        c,
+        ' ' | '\t' | '\u{00A0}' | '\u{202F}' | '\u{2009}' | '\u{200C}'
+    )
 }
 
 fn is_group_space(c: char) -> bool {
@@ -444,8 +448,8 @@ fn is_range_join(between: &[char]) -> bool {
     )
 }
 
-/// Every fact `cs` (already folded) states.
-pub(crate) fn facts(cs: &[char]) -> Vec<Fact> {
+/// Every fact `cs` (already folded) states, with where it starts.
+pub(crate) fn facts(cs: &[char]) -> Vec<(Fact, usize)> {
     let mut found: Vec<(Num, Option<(Kind, &'static str)>)> = vec![];
     let mut i = 0;
     while i < cs.len() {
@@ -491,12 +495,13 @@ pub(crate) fn facts(cs: &[char]) -> Vec<Fact> {
         .into_iter()
         .filter_map(|(n, t)| {
             let (kind, unit) = t?;
+            let at = n.start;
             let value = if kind == Kind::Version {
                 n.dotted.unwrap_or(n.value)
             } else {
                 n.value
             };
-            Some(Fact { kind, value, unit })
+            Some((Fact { kind, value, unit }, at))
         })
         .collect()
 }
@@ -506,7 +511,10 @@ mod tests {
     use super::*;
 
     fn of(text: &str) -> Vec<String> {
-        facts(&fold(text)).iter().map(Fact::describe).collect()
+        facts(&fold(text))
+            .iter()
+            .map(|(f, _)| f.describe())
+            .collect()
     }
 
     #[test]
