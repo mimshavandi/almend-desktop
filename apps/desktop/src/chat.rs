@@ -2756,6 +2756,39 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_ui_and_the_loop_agree_on_how_the_model_failed_note_starts() {
+        let tsx = include_str!("../ui/src/components/ChatView.tsx");
+        let line = format!(
+            "export const MODEL_FAILED_PREFIX = {:?};",
+            dn_agent::MODEL_FAILED_PREFIX
+        );
+        assert!(tsx.contains(&line), "{line}");
+    }
+
+    #[test]
+    fn only_the_tools_the_run_adds_are_the_apps_own() {
+        use dn_agent::ToolExecutor;
+        let run = |contrast| RunTools {
+            base: Arc::new(Calc(false)),
+            gate: None,
+            artifacts: None,
+            contrast,
+            data: None,
+            chats: None,
+        };
+        let on = run(true);
+        let connected: Vec<String> = Calc(false).tools().into_iter().map(|t| t.name).collect();
+        assert!(!connected.is_empty());
+        assert!(on.is_own_tool("contrast_check"));
+        for name in &connected {
+            assert!(!on.is_own_tool(name), "{name}");
+        }
+        // Not offered in this run: not its own.
+        assert!(!run(false).is_own_tool("contrast_check"));
+        assert!(!on.is_own_tool("no_such_tool"));
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn contrast_check_runs_in_code() {
         use dn_agent::ToolExecutor;

@@ -696,9 +696,33 @@ impl ArtifactTools {
     }
 }
 
+impl RunTools {
+    /// The tools this run adds on top of the connected servers': the app's own.
+    fn own_specs(&self) -> Vec<ToolSpec> {
+        let mut v = Vec::new();
+        if let Some(a) = &self.artifacts {
+            v.extend(a.specs());
+        }
+        if let Some(d) = &self.data {
+            v.extend(d.specs());
+        }
+        if self.contrast {
+            v.push(dn_tools::contrast::tool_spec());
+        }
+        if let Some(c) = &self.chats {
+            v.extend(c.specs());
+        }
+        v
+    }
+}
+
 impl ToolExecutor for RunTools {
     fn run_finished(&self, run_id: Id) {
         self.base.run_finished(run_id);
+    }
+
+    fn is_own_tool(&self, name: &str) -> bool {
+        self.own_specs().iter().any(|s| s.name == name)
     }
 
     fn tools(&self) -> Vec<ToolSpec> {

@@ -1019,3 +1019,76 @@ async fn search_suggestions_only_from_gemini_with_search_on_and_within_the_cap()
         assert!(matches!(err, CoreError::ModelUnavailable { .. }), "{err:?}");
     }
 }
+
+/// `NotesTools` with some of its tools counted as the app's own.
+struct SomeOwn(NotesTools, &'static [&'static str]);
+
+impl ToolExecutor for SomeOwn {
+    fn tools(&self) -> Vec<ToolSpec> {
+        self.0.tools()
+    }
+
+    fn execute<'a>(
+        &'a self,
+        call: &'a ToolCall,
+        ctx: &'a ToolContext,
+    ) -> BoxFuture<'a, Result<ToolOutput, CoreError>> {
+        self.0.execute(call, ctx)
+    }
+
+    fn is_own_tool(&self, name: &str) -> bool {
+        self.1.contains(&name)
+    }
+}
+
+async fn stop_note_after_three_failures(own: &'static [&'static str], names: [&str; 3]) -> String {
+    let n = std::cell::Cell::new(0);
+    let fail = |name: &str| {
+        n.set(n.get() + 1);
+        vec![
+            call("c", name, json!({"path": format!("/x{}", n.get())})),
+            done(FinishReason::ToolCalls, 5, 5),
+        ]
+    };
+    let model = ScriptedModel::new(names.iter().map(|n| fail(n)).collect());
+    let tools = SomeOwn(NotesTools::default(), own);
+    let out = run_loop(
+        &model,
+        &tools,
+        &cfg(),
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.result.stop, StopReason::ToolErrors);
+    out.stop_note.unwrap()
+}
+
+#[tokio::test]
+async fn three_failed_calls_to_the_apps_own_tools_say_the_model_failed() {
+    let note = stop_note_after_three_failures(&["read"], ["read", "read", "read"]).await;
+    assert_eq!(
+        note,
+        "This model couldn't finish after 3 tries in a row. A larger model may do better: \
+         choose another model and try again."
+    );
+    assert!(note.starts_with(dn_agent::MODEL_FAILED_PREFIX));
+}
+
+#[tokio::test]
+async fn a_connected_tool_in_the_streak_keeps_the_check_the_tool_wording() {
+    // Not one of ours at all.
+    let note = stop_note_after_three_failures(&[], ["read", "read", "read"]).await;
+    assert_eq!(
+        note,
+        "Stopped: 3 tool calls in a row failed, the last one “read”. Check the tool, then try again."
+    );
+    // Two of ours, then a connected one.
+    let note = stop_note_after_three_failures(&["read"], ["read", "read", "other"]).await;
+    assert!(
+        note.starts_with("Stopped: 3 tool calls in a row failed"),
+        "{note}"
+    );
+}

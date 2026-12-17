@@ -85,6 +85,10 @@ impl ToolExecutor for Narrowed {
         self.inner.run_finished(run_id);
     }
 
+    fn is_own_tool(&self, name: &str) -> bool {
+        self.inner.is_own_tool(name)
+    }
+
     fn tools(&self) -> Vec<ToolSpec> {
         let v: Vec<ToolSpec> = self
             .inner
