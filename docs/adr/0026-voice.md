@@ -192,6 +192,8 @@ The benchmark harness gets a voice suite: word error rate on a fixed set of reco
 
 Decided by the owner: **local voice on the desktop (stages 1 to 3) is free**; **voice through the Node (stage 4, phone and gadget) is Pro**, because the Node is Pro (ADR-0025 §9). Cloud voice with the person's own key is free on the desktop, like cloud chat models. See §13, Q1.
 
+**Amendment (decided by the owner, 2026-12-17; [ADR-0030](0030-open-model-link-host.md) §3, O1):** an app paired through Open Model Link on the same network may use the desktop's voice models without Pro. This exception covers same-network app pairing only; voice through the Node for Almend's own phone and gadget stays Pro.
+
 ### 10. Threat model
 
 | Threat | Mitigation |
