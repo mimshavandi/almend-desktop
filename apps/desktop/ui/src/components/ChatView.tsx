@@ -731,7 +731,7 @@ export function Message({
               seg.kind === "text" ? (
                 <Markdown key={i} source={seg.text} {...(onOpenLink !== undefined ? { onOpenLink } : {})} />
               ) : (
-                <InlineBlock key={i} raw={seg.raw} onSend={onBlockSend} />
+                <InlineBlock key={`${i}:${seg.raw}`} raw={seg.raw} onSend={onBlockSend} />
               ),
             )}
             {streaming && <span className="caret" aria-hidden="true" />}

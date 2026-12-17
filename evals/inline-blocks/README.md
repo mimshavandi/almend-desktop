@@ -9,8 +9,8 @@ prompt in both modes (`results-llama-3.2-3b-q4km.json`):
 
 | Mode | Valid | Right component | Mean time | Mean tokens |
 |---|---|---|---|---|
-| Unconstrained | 10 / 20 | 10 / 20 | 0.90 s | 92.5 |
-| Constrained (JSON schema) | 20 / 20 | 20 / 20 | 0.77 s | 78.2 |
+| Unconstrained | 10 / 20 | 10 / 20 | 0.86 s | 92.5 |
+| Constrained (JSON schema) | 20 / 20 | 20 / 20 | 0.72 s | 78.2 |
 
 Without the grammar the 10 failures were: broken JSON (2), a made-up table shape such as `{"cell": ...}` rows (2), a button handler the app does not have (3), and a form with a wrong handler or a wrong shape (3). (Times differ from an earlier run of the same eval, 2.17 s and 1.62 s, because the machine was busier; the ratio is the point, not the seconds.) A first constrained run of an earlier schema
 scored 15 / 20: the 5 misses were handler names and the choice options, which that schema left

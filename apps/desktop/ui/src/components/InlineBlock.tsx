@@ -12,19 +12,56 @@ import { Button } from "./primitives";
 export type Segment =
   { kind: "text"; text: string } | { kind: "block"; raw: string };
 
-const FENCE = /(^|\n)```a2ui[ \t]*\n([\s\S]*?)\n```[ \t]*(?=\n|$)/g;
-
+/**
+ * A message's text, cut into prose and a2ui fences. A fence counts only at the top level: an
+ * a2ui fence inside another code fence (a model explaining the format) stays text, and CRLF line
+ * ends are read as line ends. An unclosed fence stays text (it is still streaming).
+ */
 export function splitBlocks(text: string): Segment[] {
+  const lines = text.split(/\r?\n/);
   const out: Segment[] = [];
-  let at = 0;
-  for (const m of text.matchAll(FENCE)) {
-    const start = m.index + (m[1]?.length ?? 0);
-    if (start > at) out.push({ kind: "text", text: text.slice(at, m.index) });
-    out.push({ kind: "block", raw: m[2] ?? "" });
-    at = m.index + m[0].length;
+  let prose: string[] = [];
+  let outer: string | null = null; // the fence marker of a code block we are inside
+  let i = 0;
+  const flush = () => {
+    const t = prose.join("\n");
+    if (t.trim() !== "") out.push({ kind: "text", text: t });
+    prose = [];
+  };
+  while (i < lines.length) {
+    const line = lines[i] ?? "";
+    const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (outer !== null) {
+      if (
+        open !== null &&
+        open[1]?.[0] === outer[0] &&
+        (open[1]?.length ?? 0) >= outer.length &&
+        (open[2] ?? "").trim() === ""
+      )
+        outer = null;
+      prose.push(line);
+    } else if (
+      open !== null &&
+      open[1] === "```" &&
+      (open[2] ?? "").trim() === "a2ui"
+    ) {
+      let j = i + 1;
+      while (j < lines.length && !/^ {0,3}```\s*$/.test(lines[j] ?? "")) j++;
+      if (j < lines.length) {
+        flush();
+        out.push({ kind: "block", raw: lines.slice(i + 1, j).join("\n") });
+        i = j + 1;
+        continue;
+      }
+      prose.push(line);
+    } else {
+      if (open !== null) outer = open[1] ?? null;
+      prose.push(line);
+    }
+    i++;
   }
-  if (at < text.length) out.push({ kind: "text", text: text.slice(at) });
-  return out.filter((s) => s.kind === "block" || s.text.trim() !== "");
+  flush();
+  return out;
 }
 
 type Check = (raw: string) => Promise<BlockCheck>;
@@ -43,17 +80,40 @@ export function InlineBlock({
   onSend?: ((text: string) => void) | undefined;
 }) {
   const [res, setRes] = useState<BlockCheck | null>(null);
+  const [sent, setSent] = useState(false);
   useEffect(() => {
     let live = true;
     if (check === null) throw new Error("configureBlocks was not called");
-    void check(raw).then((r) => live && setRes(r));
+    setRes(null);
+    check(raw).then(
+      (r) => live && setRes(r),
+      (e: unknown) =>
+        live &&
+        setRes({
+          component: null,
+          problems: [`The check failed: ${String(e)}`],
+        }),
+    );
     return () => {
       live = false;
     };
   }, [raw]);
   if (res === null) return <div className="ib ib-loading" aria-busy="true" />;
   if (res.component === null) return <BlockError problems={res.problems} />;
-  return <Block c={res.component} onSend={onSend} />;
+  // One click sends once; a block in an old message does not keep sending.
+  return (
+    <Block
+      c={res.component}
+      onSend={
+        sent || onSend === undefined
+          ? undefined
+          : (t) => {
+              setSent(true);
+              onSend(t);
+            }
+      }
+    />
+  );
 }
 
 function BlockError({ problems }: { problems: string[] }) {
