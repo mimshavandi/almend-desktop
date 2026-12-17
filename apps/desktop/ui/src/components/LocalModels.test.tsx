@@ -263,6 +263,18 @@ describe("On this device: the download controls are icon buttons on the progress
 });
 
 
+describe("On this device: files found on this computer (#1049)", () => {
+  it("falls back to the row's name when the repository id has no name part", async () => {
+    const r = row({ state: "ready" }, { id: "hfcache/owner/x", origin: "hf_cache", repo: "owner/", name: "owner", location: "/Users/me/.cache/x.gguf" });
+    const { api } = fake(r);
+    ui(api, r);
+    expect(await screen.findByRole("heading", { name: "Found on this computer" })).toBeTruthy();
+    expect(screen.getByText("owner")).toBeTruthy();
+    expect(screen.getByText("x.gguf")).toBeTruthy();
+    expect(screen.queryByText("/Users/me/.cache/x.gguf")).toBeNull();
+  });
+});
+
 describe("On this device: best fit first (#1049)", () => {
   const m = (id: string, size: number, status: "ready" | "caution" | "memory_pressure" | "memory_blocked", over: Partial<LocalModelRow> = {}) =>
     row({ state: "ready" }, { id, size, fit: { status, estimated: false, reason: "", suggested_quant: null }, ...over });
