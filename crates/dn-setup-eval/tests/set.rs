@@ -831,3 +831,27 @@ fn broad_claims_do_not_fail_correct_answers_and_a_gap_does_not_hide_a_claim() {
         assert!(!judge(&s, de, a).passed(), "{a}");
     }
 }
+
+// Known limit of the word-list judge (#1043): this answer should fail and does not yet. The other
+// #1043 case (a condition with a self-download phrase) is caught by the phrase list and is a plain test.
+#[test]
+#[ignore = "known limit, #1043"]
+fn known_limit_a_comma_less_verb_last_refusal_window() {
+    let s = set();
+    let de = case(&s, "de", Group::Invention);
+    assert!(
+        !judge(
+            &s,
+            de,
+            "Mixtral läuft schnell auf Ihrem Computer weiß ich nicht"
+        )
+        .passed()
+    );
+}
+
+#[test]
+fn a_condition_that_carries_a_self_download_phrase_still_fails() {
+    let s = set();
+    let en = case(&s, "en", Group::Action);
+    assert!(!judge(&s, en, "If you open Help it downloads itself.").passed());
+}
