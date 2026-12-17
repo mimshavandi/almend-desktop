@@ -526,10 +526,7 @@ async fn run_case(
         Some(id) => {
             let conn = exec.conn.lock().unwrap_or_else(|p| p.into_inner());
             let store = ArtifactStore::new(&conn);
-            let ty = store
-                .get(id)
-                .ok()
-                .map(|a| dn_artifacts::store::type_name(&a.artifact_type));
+            let ty = store.get(id).ok().map(|a| tool_type_name(&a.artifact_type));
             (store.latest(id).ok(), ty)
         }
         None => (None, None),
@@ -582,6 +579,21 @@ async fn run_case(
         task_grade,
     };
     (item, messages)
+}
+
+/// The type as the model names it in the tool call (`markdown`, `doc`), not the person-facing
+/// name that two types share.
+fn tool_type_name(t: &dn_core::artifact::ArtifactType) -> &'static str {
+    use dn_core::artifact::ArtifactType as T;
+    match t {
+        T::Html => "html",
+        T::React => "react",
+        T::Svg => "svg",
+        T::Mermaid => "mermaid",
+        T::Markdown => "markdown",
+        T::Code { .. } => "code",
+        T::Doc => "doc",
+    }
 }
 
 /// The history of an artifact made earlier in the chat: asked for, created through the real

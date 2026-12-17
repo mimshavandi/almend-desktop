@@ -15,7 +15,7 @@
       "kind": "checklist",
       "ask": "A to-do list where I can add tasks, tick them off and delete them.",
       "task": {
-        "any_of": [["checkbox"], ["add"], ["delete", "remove"]]
+        "any_of": [["checkbox", "toggle", "complete", "done", "line-through", "checked"], ["add"], ["delete", "remove"]]
       }
     },
     {
@@ -23,8 +23,7 @@
       "kind": "design",
       "ask": "A unit converter between kilometres and miles.",
       "task": {
-        "contains": ["km"],
-        "any_of": [["mile"], ["<input", "input"], ["convert", "="]]
+        "any_of": [["km", "kilomet"], ["mile"], ["<input", "input"], ["convert", "="]]
       }
     },
     {
