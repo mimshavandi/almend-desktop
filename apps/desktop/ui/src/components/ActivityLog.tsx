@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { Api } from "../ipc/commands";
 import {
   errorMessage,
@@ -7,6 +7,7 @@ import {
   type ActivityResult,
   type ActivityRow,
   type ActivityView,
+  type NodeActivityStatus,
 } from "../ipc/types";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Badge, Button, EmptyState, InlineMessage, Select, Skeleton, Switch, TextField } from "./primitives";
@@ -27,10 +28,58 @@ const RESULT: Record<ActivityResult, { label: string; tone: "success" | "warning
 
 const NO_FILTER: ActivityFilter = { who_kind: null, outcome: null, text: null, before_id: null };
 
-function whoLabel(r: ActivityRow): string {
-  if (r.who.kind === "addon") return `Add-on · ${r.who.name}${r.who.job === null ? "" : ` · ${r.who.job}`}`;
+/** What the Node sent is isolated (<bdi>), so a right-to-left override in it can't reorder our words. */
+function B({ children }: { children: ReactNode }) {
+  return <bdi>{children}</bdi>;
+}
+
+function whoLabel(r: ActivityRow, node: string | null): ReactNode {
+  if (r.who.kind === "addon") {
+    const fromNode = r.source !== "local";
+    return (
+      <>
+        {fromNode ? "Node" : "Add-on"}
+        {fromNode && node !== null && (
+          <>
+            {" · "}
+            <B>{node}</B>
+          </>
+        )}
+        {" · "}
+        <B>{r.who.name}</B>
+        {r.who.job !== null && (
+          <>
+            {" · "}
+            <B>{r.who.job}</B>
+          </>
+        )}
+      </>
+    );
+  }
   return r.chat_title === null ? "Chat" : `Chat · ${r.chat_title}`;
 }
+
+function approvedBy(r: ActivityRow & { approval: ActivityApproval }): ReactNode {
+  return r.approval === "held" && r.via_device !== null ? (
+    <>
+      A held answer from <B>{r.via_device}</B>
+    </>
+  ) : (
+    APPROVED_BY[r.approval]
+  );
+}
+
+function ago(ms: number, nowMs: number): string {
+  const min = Math.max(0, Math.floor((nowMs - ms) / 60_000));
+  if (min < 1) return "just now";
+  const unit = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"} ago`;
+  if (min < 60) return unit(min, "minute");
+  if (min < 24 * 60) return unit(Math.floor(min / 60), "hour");
+  return unit(Math.floor(min / (24 * 60)), "day");
+}
+
+/** Problems a wait won't clear (the Node's clock or version, a database that refuses). */
+const LASTING = new Set(["node_refused", "node_version", "activity"]);
 
 function service(r: ActivityRow): string {
   return r.server_id.replace(/^plugin:/, "");
@@ -53,6 +102,7 @@ function timeLabel(ms: number): string {
 const SEARCH_DELAY_MS = 250;
 const TOAST_MS = 4000;
 const PREVIEW_CHARS = 80;
+const NODE_POLL_MS = 30_000;
 
 function preview(text: string): string {
   const one = text.replace(/\s+/g, " ");
@@ -76,6 +126,9 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
   const [toast, setToast] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState("");
+  const [node, setNode] = useState<NodeActivityStatus | null>(null);
+  const [retrying, setRetrying] = useState(false);
+  const copied = useRef<number | null>(null);
   // Only the newest request may change what is shown: a late answer to an older filter, or
   // a "Show more" the filter has since left behind, is dropped.
   const seq = useRef(0);
@@ -120,6 +173,45 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
     void load({ ...filter, before_id: null }, false);
   }, [load, filter]);
 
+  // What is known about the paired Node's rows; new rows that came across show in the list.
+  const filterRef = useRef(filter);
+  filterRef.current = filter;
+  const takeNode = useCallback(
+    (s: NodeActivityStatus) => {
+      setNode(s);
+      if (copied.current !== null && s.last_copied_ms !== copied.current) {
+        void load({ ...filterRef.current, before_id: null }, false);
+      }
+      copied.current = s.last_copied_ms;
+    },
+    [load],
+  );
+  useEffect(() => {
+    let live = true;
+    const ask = () =>
+      api.nodeActivityStatus().then(
+        (s) => live && takeNode(s),
+        (e) => live && setError(errorMessage(e)),
+      );
+    void ask();
+    const t = setInterval(() => void ask(), NODE_POLL_MS);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+  }, [api, takeNode]);
+
+  const retry = async () => {
+    setRetrying(true);
+    try {
+      takeNode(await api.retryNodeActivity());
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setRetrying(false);
+    }
+  };
+
   const days: { label: string; rows: ActivityRow[] }[] = [];
   for (const r of rows) {
     const label = dayLabel(r.at_ms, now());
@@ -143,6 +235,11 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
       setConfirming(false);
       setToast("Activity deleted");
       await load({ ...filter, before_id: null }, false);
+      try {
+        takeNode(await api.nodeActivityStatus());
+      } catch (e) {
+        setError(errorMessage(e));
+      }
     } catch (e) {
       setDeleteError(errorMessage(e));
     } finally {
@@ -186,10 +283,11 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
                 { value: "all", label: "All" },
                 { value: "chat", label: "Chats" },
                 { value: "addon", label: "Add-ons" },
+                { value: "node", label: "Node" },
               ],
             },
           ]}
-          onValueChange={(v) => setFilter({ ...filter, who_kind: v === "all" ? null : (v as "chat" | "addon") })}
+          onValueChange={(v) => setFilter({ ...filter, who_kind: v === "all" ? null : (v as "chat" | "addon" | "node") })}
         />
         <label htmlFor="activity-result" className="dn-label">
           Result
@@ -223,6 +321,7 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
         disabled={view === null}
         onCheckedChange={(v) => void setFullText(v)}
       />
+      {node?.paired === true && <NodeNotice node={node} now={now().getTime()} retrying={retrying} onRetry={() => void retry()} />}
       {error !== null && (
         <InlineMessage tone="error" action={<Button onClick={() => void load({ ...filter, before_id: null }, false)}>Retry</Button>}>
           {error}
@@ -272,8 +371,8 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
                   <span>{r.title}</span> <span className="dn-help">{service(r)}</span>
                 </span>
                 <span className="dn-help">
-                  {timeLabel(r.at_ms)} · {whoLabel(r)}
-                  {r.approval !== null && ` · ${APPROVED_BY[r.approval]}`}
+                  {timeLabel(r.at_ms)} · {whoLabel(r, node?.name ?? null)}
+                  {r.approval !== null && <> · {approvedBy({ ...r, approval: r.approval })}</>}
                 </span>
                 <Badge tone={RESULT[r.outcome].tone}>{RESULT[r.outcome].label}</Badge>
                 {r.reason !== null && <span className="dn-help">{r.reason}</span>}
@@ -315,8 +414,69 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
         onConfirm={() => void remove()}
         returnFocusTo={deleteRef}
       >
-        This removes the record of what your tools did on this computer. It doesn't undo anything the tools did.
+        <p>This removes the record of what your tools did on this computer. It doesn't undo anything the tools did.</p>
+        {node?.paired === true && (
+          <>
+            <p>
+              A paired Node keeps its own entries; Delete activity asks it to drop them too. If it can't be reached, they
+              are dropped the next time it is.
+            </p>
+            <p>If you unpair the Node before then, it keeps its entries until you delete them on it.</p>
+            <p>A Node you pair later is also asked to drop its entries from before this Delete.</p>
+          </>
+        )}
       </ConfirmDialog>
     </section>
+  );
+}
+
+/**
+ * What is known about the paired Node's rows (#999): a quiet line when it is reachable; a
+ * warning with Retry when it isn't (it is tried again by itself) or refused (it won't clear
+ * by itself); and one more warning while a Delete hasn't reached it.
+ */
+function NodeNotice({
+  node,
+  now,
+  retrying,
+  onRetry,
+}: {
+  node: NodeActivityStatus;
+  now: number;
+  retrying: boolean;
+  onRetry: () => void;
+}) {
+  const name = node.name === null ? <>Your Node</> : <B>{node.name}</B>;
+  const retryButton = (
+    <Button variant="ghost" size="sm" loading={retrying} disabled={retrying} onClick={onRetry}>
+      Retry
+    </Button>
+  );
+  const last = node.last_copied_ms === null ? null : ago(node.last_copied_ms, now);
+  const p = node.problem;
+  return (
+    <>
+      {p === null && (
+        <p className="dn-help" role="status">
+          {name}: {last === null ? "nothing copied yet." : `copied ${last}.`}
+        </p>
+      )}
+      {p !== null && !LASTING.has(p.code) && (
+        <InlineMessage tone="warning" action={retryButton}>
+          {name} isn't reachable, so its latest activity isn't shown{last === null ? "" : ` (last copied ${last})`}. We keep
+          trying.
+        </InlineMessage>
+      )}
+      {p !== null && LASTING.has(p.code) && (
+        <InlineMessage tone="warning" action={retryButton}>
+          {p.code === "node_version" ? <>{name} is too old to share its activity. Update it.</> : <B>{p.message}</B>}
+        </InlineMessage>
+      )}
+      {node.delete_pending && (
+        <InlineMessage tone="warning">
+          Your Delete hasn't reached {name} yet. It will when the Node is back.
+        </InlineMessage>
+      )}
+    </>
   );
 }

@@ -442,7 +442,7 @@ fn truncate(text: &str) -> String {
 /// What the list can be narrowed by.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Filter {
-    /// `chat` or `addon`.
+    /// `chat`, `addon` or `node` (rows copied from a paired Node).
     pub who_kind: Option<String>,
     pub outcome: Option<Outcome>,
     /// Matches the tool's name, its server, an add-on's name, a job's name, or a chat the
@@ -471,7 +471,8 @@ pub fn list(conn: &Connection, f: &Filter, limit: usize) -> Result<Vec<Entry>, A
         "SELECT id, at_ms, source, capability_id, title, server_id, risk, who_kind, who_id,
                 who_name, job_name, approval, result, reason, arguments, fingerprint, via_device
          FROM tool_activity
-         WHERE (?1 IS NULL OR who_kind = ?1)
+         WHERE (?1 IS NULL OR (?1 = 'node' AND source <> 'local')
+                OR (?1 <> 'node' AND source = 'local' AND who_kind = ?1))
            AND (?2 IS NULL OR result = ?2)
            AND (?3 IS NULL OR title LIKE ?3 ESCAPE '\\' OR capability_id LIKE ?3 ESCAPE '\\'
                 OR server_id LIKE ?3 ESCAPE '\\'
@@ -925,6 +926,42 @@ mod tests {
         // A Node's own export never includes copies.
         let (mine, _) = export_after(&c, 0, 10, 1 << 20).unwrap();
         assert!(mine.is_empty());
+    }
+
+    #[test]
+    fn the_node_filter_lists_only_a_nodes_rows_and_the_others_leave_them_out() {
+        let c = db();
+        let now = 100 * DAY_MS;
+        import_node_rows(
+            &c,
+            "node-a",
+            &[node_row(1, now - 10, "theirs", "Read")],
+            now,
+        )
+        .unwrap();
+        let mut mine = entry(RiskTier::Read, serde_json::json!({}));
+        mine.title = "mine".into();
+        mine.who = Who::Addon {
+            id: "d".into(),
+            name: "D".into(),
+            job: None,
+        };
+        record(&c, &mine, now).unwrap();
+        let titles = |kind: Option<&str>| {
+            let f = Filter {
+                who_kind: kind.map(str::to_string),
+                ..Filter::default()
+            };
+            list(&c, &f, 10)
+                .unwrap()
+                .into_iter()
+                .map(|e| e.title)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(titles(Some("node")), ["theirs"]);
+        assert_eq!(titles(Some("addon")), ["mine"]);
+        assert!(titles(Some("chat")).is_empty(), "a Node's row is no chat's");
+        assert_eq!(titles(None).len(), 2);
     }
 
     #[test]
