@@ -57,13 +57,17 @@ export interface Facts {
   hasDictation: boolean;
 }
 
+/** Why an item is Later: a key of the tour text's `card.reasons`. */
+export type Reason = "needsModel" | "needsArtifact" | "whenToolAsks";
+
 export type ItemState =
   | { kind: "done" }
   | { kind: "next" }
   /** Open, but not the one the tour is on. */
   | { kind: "todo" }
-  | { kind: "waiting"; text: string }
-  | { kind: "later"; reason: string };
+  /** A download is running: how far it is, or null when the size isn't known. */
+  | { kind: "waiting"; percent: number | null }
+  | { kind: "later"; reason: Reason };
 
 export interface Item {
   id: ItemId;
@@ -102,16 +106,16 @@ export function checklist(tour: TourState, f: Facts): Item[] {
       case "get-model":
         return { id, state: f.downloading ? waiting(f) : open() };
       case "choose-model":
-        return { id, state: f.hasModel ? open() : { kind: "later", reason: "needs a model" } };
+        return { id, state: f.hasModel ? open() : { kind: "later", reason: "needsModel" } };
       case "first-message":
-        return { id, state: f.chatModelSet ? open() : { kind: "later", reason: "needs a model" } };
+        return { id, state: f.chatModelSet ? open() : { kind: "later", reason: "needsModel" } };
       case "open-artifact":
         return {
           id,
-          state: f.hasArtifact ? open() : { kind: "later", reason: "needs an artifact" },
+          state: f.hasArtifact ? open() : { kind: "later", reason: "needsArtifact" },
         };
       case "approval":
-        return { id, state: { kind: "later", reason: "when a tool asks" } };
+        return { id, state: { kind: "later", reason: "whenToolAsks" } };
       default:
         return { id, state: open() };
     }
@@ -119,7 +123,7 @@ export function checklist(tour: TourState, f: Facts): Item[] {
 }
 
 function waiting(f: Facts): ItemState {
-  return { kind: "waiting", text: f.downloadPercent === null ? "Downloading" : `Downloading · ${Math.round(f.downloadPercent)}%` };
+  return { kind: "waiting", percent: f.downloadPercent === null ? null : Math.round(f.downloadPercent) };
 }
 
 /** "3 of 4 done": the four essentials only. */

@@ -32,10 +32,10 @@ describe("the tour checklist", () => {
   it("during a download the tour moves on to what needs no model, and shows the progress", () => {
     const f = { ...none, downloading: true, downloadPercent: 42.4 };
     const items = checklist(fresh, f);
-    expect(items[0]).toEqual({ id: "get-model", state: { kind: "waiting", text: "Downloading · 42%" } });
+    expect(items[0]).toEqual({ id: "get-model", state: { kind: "waiting", percent: 42 } });
     expect(current(items)).toBe("projects");
-    expect(items.find((i) => i.id === "choose-model")?.state).toEqual({ kind: "later", reason: "needs a model" });
-    expect(checklist(fresh, { ...f, downloadPercent: null })[0]?.state).toEqual({ kind: "waiting", text: "Downloading" });
+    expect(items.find((i) => i.id === "choose-model")?.state).toEqual({ kind: "later", reason: "needsModel" });
+    expect(checklist(fresh, { ...f, downloadPercent: null })[0]?.state).toEqual({ kind: "waiting", percent: null });
   });
 
   it("a ready model makes Choose it for chat next; the app decides done, not clicks", () => {
