@@ -1,0 +1,17 @@
+[package]
+name = "dn-setup-cards"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "The setup helper's answer cards, their keywords in seven languages, and the plain-code pick (ADR-0029 §2, §4)"
+
+[dependencies]
+dn-models.workspace = true
+dn-setup-helper = { path = "../dn-setup-helper", version = "0.1.0" }
+thiserror.workspace = true
+
+[lints]
+workspace = true

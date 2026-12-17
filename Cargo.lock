@@ -1870,6 +1870,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dn-setup-cards"
+version = "0.1.0"
+dependencies = [
+ "dn-models",
+ "dn-setup-helper",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "dn-setup-helper"
 version = "0.1.0"
 
