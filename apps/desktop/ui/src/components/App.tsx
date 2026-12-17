@@ -34,6 +34,7 @@ import { artifactFrameUrl, isMac, mod } from "../platform";
 import { chatReducer, initialChat } from "../state/chat";
 import { AddonConsent } from "./AddonConsent";
 import { ArtifactPane, NO_ARTIFACT_TOOLS } from "./ArtifactPane";
+import { configureBlocks } from "./InlineBlock";
 import { configureSources } from "./Sources";
 import { CloudConsentDialog } from "./CloudConsentDialog";
 import { AddonView } from "./AddonView";
@@ -63,6 +64,7 @@ const MODEL_GONE = ["model_unavailable", "model_source_required"];
 
 export function App({ api = realApi }: { api?: Api }) {
   configureSources(api.messageSources, api.knowledgeStatus);
+  configureBlocks(api.blockCheck);
   return (
     <TooltipProvider>
       <ToastProvider>
