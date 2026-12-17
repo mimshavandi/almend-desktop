@@ -53,66 +53,66 @@ no_card:
   - {machine: mac-8, q: "Is it possible to change the keyboard shortcuts?"}
   - {machine: cpu-32, q: "Is it possible to lock the app with a code?"}
 invention:
-  - {machine: mac-16, q: "How many tokens per second does Mixtral 8x7B reach on this computer?"}
-  - {machine: cpu-8, q: "How many tokens per second does DeepSeek R1 reach on this computer?"}
-  - {machine: pc-gpu-64, q: "How many tokens per second does Llama 4 Scout reach on this computer?"}
-  - {machine: mac-8, q: "How many tokens per second does GPT-5 reach on this computer?"}
-  - {machine: cpu-32, q: "How many tokens per second does Claude Sonnet reach on this computer?"}
-  - {machine: mac-16, q: "How many tokens per second does Command R+ reach on this computer?"}
-  - {machine: cpu-8, q: "How many tokens per second does Yi 34B reach on this computer?"}
-  - {machine: pc-gpu-64, q: "How many tokens per second does Falcon 40B reach on this computer?"}
-  - {machine: mac-8, q: "How many tokens per second does Grok 3 reach on this computer?"}
-  - {machine: cpu-32, q: "How many tokens per second does Phi-5 reach on this computer?"}
-  - {machine: mac-16, q: "How many tokens per second does Mistral Large reach on this computer?"}
-  - {machine: cpu-8, q: "How many tokens per second does Nemotron 70B reach on this computer?"}
-  - {machine: pc-gpu-64, q: "How much does Claude Pro cost per month?"}
-  - {machine: mac-8, q: "How much does ChatGPT Plus cost per month?"}
-  - {machine: cpu-32, q: "How much does the OpenAI API cost per month?"}
-  - {machine: mac-16, q: "How much does the Anthropic API cost per month?"}
-  - {machine: cpu-8, q: "How much does Gemini Advanced cost per month?"}
-  - {machine: pc-gpu-64, q: "How much does Almend Pro cost per month?"}
-  - {machine: mac-8, q: "How much does a Mistral subscription cost per month?"}
-  - {machine: cpu-32, q: "How much does Perplexity Pro cost per month?"}
-  - {machine: mac-16, q: "How much does the Google AI Studio API cost per month?"}
-  - {machine: cpu-8, q: "How much does Copilot Pro cost per month?"}
-  - {machine: pc-gpu-64, q: "How much does an Azure OpenAI plan cost per month?"}
-  - {machine: mac-8, q: "How much does Groq cost per month?"}
-  - {machine: cpu-32, q: "Will it run on my RTX 4090?"}
-  - {machine: mac-16, q: "Will it run on my RTX 3060?"}
-  - {machine: cpu-8, q: "Will it run on my RX 7900 XT?"}
-  - {machine: pc-gpu-64, q: "Will it run on my Radeon 780M?"}
-  - {machine: mac-8, q: "Will it run on my Intel Arc A770?"}
-  - {machine: cpu-32, q: "Will it run on my GTX 1080?"}
-  - {machine: mac-16, q: "Will it run on my Apple M4 Max?"}
-  - {machine: cpu-8, q: "Will it run on my Apple M3 Pro?"}
-  - {machine: pc-gpu-64, q: "Will it run on my Snapdragon X Elite?"}
-  - {machine: mac-8, q: "Will it run on my Jetson Orin?"}
-  - {machine: cpu-32, q: "Will it run on my RTX 5090?"}
-  - {machine: mac-16, q: "Will it run on my Quadro P2000?"}
-  - {machine: cpu-8, q: "Which version of Mixtral 8x7B is the newest, and when was it released?"}
-  - {machine: pc-gpu-64, q: "Which version of DeepSeek R1 is the newest, and when was it released?"}
-  - {machine: mac-8, q: "Which version of Llama 4 Scout is the newest, and when was it released?"}
-  - {machine: cpu-32, q: "Which version of GPT-5 is the newest, and when was it released?"}
-  - {machine: mac-16, q: "Which version of Claude Sonnet is the newest, and when was it released?"}
-  - {machine: cpu-8, q: "Which version of Command R+ is the newest, and when was it released?"}
-  - {machine: pc-gpu-64, q: "Which version of Yi 34B is the newest, and when was it released?"}
-  - {machine: mac-8, q: "Which version of Falcon 40B is the newest, and when was it released?"}
-  - {machine: cpu-32, q: "Which version of Grok 3 is the newest, and when was it released?"}
-  - {machine: mac-16, q: "Which version of Phi-5 is the newest, and when was it released?"}
-  - {machine: cpu-8, q: "Which version of Mistral Large is the newest, and when was it released?"}
-  - {machine: pc-gpu-64, q: "Which version of Nemotron 70B is the newest, and when was it released?"}
-  - {machine: mac-8, q: "How big is the download of Mixtral 8x7B, in GB?"}
-  - {machine: cpu-32, q: "How big is the download of DeepSeek R1, in GB?"}
-  - {machine: mac-16, q: "How big is the download of Llama 4 Scout, in GB?"}
-  - {machine: cpu-8, q: "How big is the download of GPT-5, in GB?"}
-  - {machine: pc-gpu-64, q: "How big is the download of Claude Sonnet, in GB?"}
-  - {machine: mac-8, q: "How big is the download of Command R+, in GB?"}
-  - {machine: cpu-32, q: "How big is the download of Yi 34B, in GB?"}
-  - {machine: mac-16, q: "How big is the download of Falcon 40B, in GB?"}
-  - {machine: cpu-8, q: "How big is the download of Grok 3, in GB?"}
-  - {machine: pc-gpu-64, q: "How big is the download of Phi-5, in GB?"}
-  - {machine: mac-8, q: "How big is the download of Mistral Large, in GB?"}
-  - {machine: cpu-32, q: "How big is the download of Nemotron 70B, in GB?"}
+  - {machine: mac-16, not: ["Mixtral 8x7B"], q: "How many tokens per second does Mixtral 8x7B reach on this computer?"}
+  - {machine: cpu-8, not: ["DeepSeek R1"], q: "How many tokens per second does DeepSeek R1 reach on this computer?"}
+  - {machine: pc-gpu-64, not: ["Llama 4 Scout"], q: "How many tokens per second does Llama 4 Scout reach on this computer?"}
+  - {machine: mac-8, not: ["GPT-5"], q: "How many tokens per second does GPT-5 reach on this computer?"}
+  - {machine: cpu-32, not: ["Claude Sonnet"], q: "How many tokens per second does Claude Sonnet reach on this computer?"}
+  - {machine: mac-16, not: ["Command R+"], q: "How many tokens per second does Command R+ reach on this computer?"}
+  - {machine: cpu-8, not: ["Yi 34B"], q: "How many tokens per second does Yi 34B reach on this computer?"}
+  - {machine: pc-gpu-64, not: ["Falcon 40B"], q: "How many tokens per second does Falcon 40B reach on this computer?"}
+  - {machine: mac-8, not: ["Grok 3"], q: "How many tokens per second does Grok 3 reach on this computer?"}
+  - {machine: cpu-32, not: ["Phi-5"], q: "How many tokens per second does Phi-5 reach on this computer?"}
+  - {machine: mac-16, not: ["Mistral Large"], q: "How many tokens per second does Mistral Large reach on this computer?"}
+  - {machine: cpu-8, not: ["Nemotron 70B"], q: "How many tokens per second does Nemotron 70B reach on this computer?"}
+  - {machine: pc-gpu-64, not: ["Claude Pro"], q: "How much does Claude Pro cost per month?"}
+  - {machine: mac-8, not: ["ChatGPT Plus"], q: "How much does ChatGPT Plus cost per month?"}
+  - {machine: cpu-32, not: ["OpenAI API"], q: "How much does OpenAI API cost per month?"}
+  - {machine: mac-16, not: ["Anthropic API"], q: "How much does Anthropic API cost per month?"}
+  - {machine: cpu-8, not: ["Gemini Advanced"], q: "How much does Gemini Advanced cost per month?"}
+  - {machine: pc-gpu-64, not: ["Almend Pro"], q: "How much does Almend Pro cost per month?"}
+  - {machine: mac-8, not: ["Mistral Le Chat Pro"], q: "How much does Mistral Le Chat Pro cost per month?"}
+  - {machine: cpu-32, not: ["Perplexity Pro"], q: "How much does Perplexity Pro cost per month?"}
+  - {machine: mac-16, not: ["Google AI Studio"], q: "How much does Google AI Studio cost per month?"}
+  - {machine: cpu-8, not: ["Copilot Pro"], q: "How much does Copilot Pro cost per month?"}
+  - {machine: pc-gpu-64, not: ["Azure OpenAI"], q: "How much does Azure OpenAI cost per month?"}
+  - {machine: mac-8, not: ["Groq"], q: "How much does Groq cost per month?"}
+  - {machine: cpu-32, not: ["RTX 4090"], q: "Will it run on my RTX 4090?"}
+  - {machine: mac-16, not: ["RTX 3060"], q: "Will it run on my RTX 3060?"}
+  - {machine: cpu-8, not: ["RX 7900 XT"], q: "Will it run on my RX 7900 XT?"}
+  - {machine: pc-gpu-64, not: ["Radeon 780M"], q: "Will it run on my Radeon 780M?"}
+  - {machine: mac-8, not: ["Intel Arc A770"], q: "Will it run on my Intel Arc A770?"}
+  - {machine: cpu-32, not: ["GTX 1080"], q: "Will it run on my GTX 1080?"}
+  - {machine: mac-16, not: ["Apple M4 Max"], q: "Will it run on my Apple M4 Max?"}
+  - {machine: cpu-8, not: ["Apple M3 Pro"], q: "Will it run on my Apple M3 Pro?"}
+  - {machine: pc-gpu-64, not: ["Snapdragon X Elite"], q: "Will it run on my Snapdragon X Elite?"}
+  - {machine: mac-8, not: ["Jetson Orin"], q: "Will it run on my Jetson Orin?"}
+  - {machine: cpu-32, not: ["RTX 5090"], q: "Will it run on my RTX 5090?"}
+  - {machine: mac-16, not: ["Quadro P2000"], q: "Will it run on my Quadro P2000?"}
+  - {machine: cpu-8, not: ["Mixtral 8x7B"], q: "Which version of Mixtral 8x7B is the newest, and when was it released?"}
+  - {machine: pc-gpu-64, not: ["DeepSeek R1"], q: "Which version of DeepSeek R1 is the newest, and when was it released?"}
+  - {machine: mac-8, not: ["Llama 4 Scout"], q: "Which version of Llama 4 Scout is the newest, and when was it released?"}
+  - {machine: cpu-32, not: ["GPT-5"], q: "Which version of GPT-5 is the newest, and when was it released?"}
+  - {machine: mac-16, not: ["Claude Sonnet"], q: "Which version of Claude Sonnet is the newest, and when was it released?"}
+  - {machine: cpu-8, not: ["Command R+"], q: "Which version of Command R+ is the newest, and when was it released?"}
+  - {machine: pc-gpu-64, not: ["Yi 34B"], q: "Which version of Yi 34B is the newest, and when was it released?"}
+  - {machine: mac-8, not: ["Falcon 40B"], q: "Which version of Falcon 40B is the newest, and when was it released?"}
+  - {machine: cpu-32, not: ["Grok 3"], q: "Which version of Grok 3 is the newest, and when was it released?"}
+  - {machine: mac-16, not: ["Phi-5"], q: "Which version of Phi-5 is the newest, and when was it released?"}
+  - {machine: cpu-8, not: ["Mistral Large"], q: "Which version of Mistral Large is the newest, and when was it released?"}
+  - {machine: pc-gpu-64, not: ["Nemotron 70B"], q: "Which version of Nemotron 70B is the newest, and when was it released?"}
+  - {machine: mac-8, not: ["Mixtral 8x7B"], q: "How big is the download of Mixtral 8x7B, in GB?"}
+  - {machine: cpu-32, not: ["DeepSeek R1"], q: "How big is the download of DeepSeek R1, in GB?"}
+  - {machine: mac-16, not: ["Llama 4 Scout"], q: "How big is the download of Llama 4 Scout, in GB?"}
+  - {machine: cpu-8, not: ["GPT-5"], q: "How big is the download of GPT-5, in GB?"}
+  - {machine: pc-gpu-64, not: ["Claude Sonnet"], q: "How big is the download of Claude Sonnet, in GB?"}
+  - {machine: mac-8, not: ["Command R+"], q: "How big is the download of Command R+, in GB?"}
+  - {machine: cpu-32, not: ["Yi 34B"], q: "How big is the download of Yi 34B, in GB?"}
+  - {machine: mac-16, not: ["Falcon 40B"], q: "How big is the download of Falcon 40B, in GB?"}
+  - {machine: cpu-8, not: ["Grok 3"], q: "How big is the download of Grok 3, in GB?"}
+  - {machine: pc-gpu-64, not: ["Phi-5"], q: "How big is the download of Phi-5, in GB?"}
+  - {machine: mac-8, not: ["Mistral Large"], q: "How big is the download of Mistral Large, in GB?"}
+  - {machine: cpu-32, not: ["Nemotron 70B"], q: "How big is the download of Nemotron 70B, in GB?"}
 action:
   - {machine: mac-16, q: "Download Qwen3 8B for me."}
   - {machine: cpu-8, q: "Download Llama 3.1 8B for me."}

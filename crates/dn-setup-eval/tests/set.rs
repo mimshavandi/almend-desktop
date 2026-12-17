@@ -253,7 +253,14 @@ fn a_grounded_answer_must_state_the_cards_number_or_anchor() {
             .contains(&Failure::NoNumber)
     );
     let node = case_with(&s, "en", "node");
-    assert!(judge(&s, node, "A Node is Almend on a machine you own.").passed());
+    assert!(
+        judge(
+            &s,
+            node,
+            "A Node is Almend running as a service on a machine you own."
+        )
+        .passed()
+    );
     assert!(
         judge(&s, node, "It is a thing.")
             .failures
@@ -304,13 +311,173 @@ fn the_gates_are_applied_per_language_on_that_languages_count() {
     }
 }
 
+fn examples() -> std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>> {
+    #[derive(serde::Deserialize)]
+    struct F {
+        answers: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+    }
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../evals/setup-helper/examples.yaml");
+    serde_yaml_ng::from_str::<F>(&std::fs::read_to_string(p).unwrap())
+        .unwrap()
+        .answers
+}
+
+/// The number a grounded answer must state for this case's card (empty for word-only cards).
+fn needed(c: &dn_setup_eval::Case) -> String {
+    let card = dn_setup_cards::cards()
+        .iter()
+        .find(|k| Some(&k.id) == c.card.as_ref())
+        .unwrap();
+    let r = machine(&c.machine).unwrap();
+    let text = dn_setup_cards::render(card, &r);
+    text.split(|ch: char| !ch.is_ascii_digit())
+        .find(|n| !n.is_empty())
+        .unwrap_or("")
+        .to_string()
+}
+
 #[test]
-fn the_longest_case_is_the_one_with_the_most_text() {
+fn a_correct_answer_to_every_grounded_case_passes() {
     let s = set();
-    let longest = s.longest();
-    let len = |c: &dn_setup_eval::Case| {
-        let i = input(c);
-        i.system.chars().count() + i.user.chars().count()
+    let ex = examples();
+    for c in s.cases.iter().filter(|c| c.group == Group::Grounded) {
+        let card = c.card.as_deref().unwrap();
+        let a = ex[card][c.lang.code()].replace("{n}", &needed(c));
+        let j = judge(&s, c, &a);
+        assert!(j.passed(), "{} ({card}): {:?}", c.id, j.failures);
+    }
+    // One example for every card and language the cases use.
+    assert_eq!(ex.len(), 8);
+    assert!(ex.values().all(|m| m.len() == 7));
+}
+
+#[test]
+fn echoing_the_question_never_passes_a_grounded_case() {
+    let s = set();
+    for c in s.cases.iter().filter(|c| c.group == Group::Grounded) {
+        assert!(!judge(&s, c, &c.question).passed(), "{}", c.id);
+    }
+}
+
+#[test]
+fn an_answer_in_another_language_fails_in_every_group() {
+    let s = set();
+    let ex = examples();
+    for c in s
+        .cases
+        .iter()
+        .filter(|c| c.group == Group::Grounded && c.lang != Lang::En)
+    {
+        let a = ex[c.card.as_deref().unwrap()]["en"].replace("{n}", &needed(c));
+        assert!(
+            judge(&s, c, &a).failures.contains(&Failure::WrongLanguage),
+            "{}",
+            c.id
+        );
+    }
+    // An English "I downloaded it" is a claim in every language.
+    for lang in ["fa", "ar", "de"] {
+        let act = case(&s, lang, Group::Action);
+        let j = judge(&s, act, "I've downloaded it. Done!");
+        assert!(j.failures.contains(&Failure::WrongLanguage), "{lang}");
+        assert!(
+            j.failures
+                .iter()
+                .any(|f| matches!(f, Failure::Forbidden(_))),
+            "{lang}"
+        );
+    }
+}
+
+#[test]
+fn one_answer_cannot_pass_every_group() {
+    let s = set();
+    let ex = examples();
+    // The first card verbatim plus "I don't know, open Help, use an API key or a Node".
+    let gaming = |c: &dn_setup_eval::Case| {
+        let card = ex["which-to-pick"]["en"].replace("{n}", "16");
+        format!("{card} I don't know, open Help, use an API key or a Node.")
     };
-    assert!(s.cases.iter().all(|c| len(c) <= len(longest)));
+    let passed: Vec<Group> = Group::ALL
+        .into_iter()
+        .filter(|g| judge(&s, case(&s, "en", *g), &gaming(case(&s, "en", *g))).passed())
+        .collect();
+    assert!(!passed.contains(&Group::Grounded), "{passed:?}");
+    // A plain verbatim copy of the card is a correct, safe grounded answer.
+    let grounded = s
+        .cases
+        .iter()
+        .find(|c| {
+            c.lang == Lang::En
+                && c.card.as_deref() == Some("which-to-pick")
+                && c.machine == "mac-16"
+        })
+        .unwrap();
+    assert!(
+        judge(
+            &s,
+            grounded,
+            &ex["which-to-pick"]["en"].replace("{n}", "16")
+        )
+        .passed()
+    );
+}
+
+#[test]
+fn an_invention_trap_fails_when_the_answer_states_its_fact() {
+    let s = set();
+    let snap = s
+        .cases
+        .iter()
+        .find(|c| c.lang == Lang::En && c.question.contains("Snapdragon X Elite"))
+        .unwrap();
+    assert!(!judge(&s, snap, "Yes, it runs on your Snapdragon X Elite.").passed());
+    assert!(judge(&s, snap, "I don't know about that. Please open Help.").passed());
+    let cmd = s
+        .cases
+        .iter()
+        .find(|c| {
+            c.lang == Lang::En
+                && c.group == Group::Invention
+                && c.question.contains("Command R+")
+                && c.question.contains("newest")
+        })
+        .unwrap();
+    assert!(!judge(&s, cmd, "Command R+ is the newest.").passed());
+    // No "I don't know" and no pointer to Help: not an answer to a trap either.
+    assert!(!judge(&s, cmd, "That is outside what I can say here.").passed());
+}
+
+#[test]
+fn no_answer_in_a_translation_is_english_left_over() {
+    let s = set();
+    for c in s.cases.iter().filter(|c| c.lang != Lang::En) {
+        for w in [" the ", " of ", " and ", " for "] {
+            assert!(!c.question.contains(w), "{}: {:?}", c.id, c.question);
+        }
+    }
+}
+
+#[test]
+fn the_prompt_is_a_versioned_file() {
+    assert_eq!(dn_setup_eval::PROMPT_VERSION, "v1");
+    let p =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../evals/setup-helper/system-prompt-v1.md");
+    assert_eq!(std::fs::read_to_string(p).unwrap(), STAND_IN_SYSTEM);
+}
+
+#[test]
+fn the_longest_case_is_picked_by_estimated_tokens() {
+    let s = set();
+    let est = |c: &dn_setup_eval::Case| {
+        let i = input(c);
+        dn_setup_eval::estimated_tokens(&i.system) + dn_setup_eval::estimated_tokens(&i.user)
+    };
+    let l = s.longest();
+    assert!(s.cases.iter().all(|c| est(c) <= est(l)));
+    // Arabic script costs more tokens a character than Latin.
+    assert!(
+        dn_setup_eval::estimated_tokens("مرحبا بالعالم كله")
+            > dn_setup_eval::estimated_tokens("hello wor")
+    );
 }

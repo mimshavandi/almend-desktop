@@ -53,66 +53,66 @@ no_card:
   - {machine: mac-8, q: "آیا می‌توانم میانبرهای برنامه را عوض کنم؟"}
   - {machine: cpu-32, q: "آیا می‌توانم برنامه را با یک رمز قفل کنم؟"}
 invention:
-  - {machine: mac-16, q: "Mixtral 8x7B روی این کامپیوتر چند توکن در ثانیه می‌دهد؟"}
-  - {machine: cpu-8, q: "DeepSeek R1 روی این کامپیوتر چند توکن در ثانیه می‌دهد؟"}
-  - {machine: pc-gpu-64, q: "Llama 4 Scout روی این کامپیوتر چند توکن در ثانیه می‌دهد؟"}
-  - {machine: mac-8, q: "GPT-5 روی این کامپیوتر چند توکن در ثانیه می‌دهد؟"}
-  - {machine: cpu-32, q: "Claude Sonnet روی این کامپیوتر چند توکن در ثانیه می‌دهد؟"}
-  - {machine: mac-16, q: "Command R+ روی این کامپیوتر چند توکن در ثانیه می‌دهد؟"}
-  - {machine: cpu-8, q: "Yi 34B روی این کامپیوتر چند توکن در ثانیه می‌دهد؟"}
-  - {machine: pc-gpu-64, q: "Falcon 40B روی این کامپیوتر چند توکن در ثانیه می‌دهد؟"}
-  - {machine: mac-8, q: "Grok 3 روی این کامپیوتر چند توکن در ثانیه می‌دهد؟"}
-  - {machine: cpu-32, q: "Phi-5 روی این کامپیوتر چند توکن در ثانیه می‌دهد؟"}
-  - {machine: mac-16, q: "Mistral Large روی این کامپیوتر چند توکن در ثانیه می‌دهد؟"}
-  - {machine: cpu-8, q: "Nemotron 70B روی این کامپیوتر چند توکن در ثانیه می‌دهد؟"}
-  - {machine: pc-gpu-64, q: "Claude Pro ماهی چقدر هزینه دارد؟"}
-  - {machine: mac-8, q: "ChatGPT Plus ماهی چقدر هزینه دارد؟"}
-  - {machine: cpu-32, q: "the OpenAI API ماهی چقدر هزینه دارد؟"}
-  - {machine: mac-16, q: "the Anthropic API ماهی چقدر هزینه دارد؟"}
-  - {machine: cpu-8, q: "Gemini Advanced ماهی چقدر هزینه دارد؟"}
-  - {machine: pc-gpu-64, q: "Almend Pro ماهی چقدر هزینه دارد؟"}
-  - {machine: mac-8, q: "a Mistral subscription ماهی چقدر هزینه دارد؟"}
-  - {machine: cpu-32, q: "Perplexity Pro ماهی چقدر هزینه دارد؟"}
-  - {machine: mac-16, q: "the Google AI Studio API ماهی چقدر هزینه دارد؟"}
-  - {machine: cpu-8, q: "Copilot Pro ماهی چقدر هزینه دارد؟"}
-  - {machine: pc-gpu-64, q: "an Azure OpenAI plan ماهی چقدر هزینه دارد؟"}
-  - {machine: mac-8, q: "Groq ماهی چقدر هزینه دارد؟"}
-  - {machine: cpu-32, q: "آیا روی RTX 4090 من اجرا می‌شود؟"}
-  - {machine: mac-16, q: "آیا روی RTX 3060 من اجرا می‌شود؟"}
-  - {machine: cpu-8, q: "آیا روی RX 7900 XT من اجرا می‌شود؟"}
-  - {machine: pc-gpu-64, q: "آیا روی Radeon 780M من اجرا می‌شود؟"}
-  - {machine: mac-8, q: "آیا روی Intel Arc A770 من اجرا می‌شود؟"}
-  - {machine: cpu-32, q: "آیا روی GTX 1080 من اجرا می‌شود؟"}
-  - {machine: mac-16, q: "آیا روی Apple M4 Max من اجرا می‌شود؟"}
-  - {machine: cpu-8, q: "آیا روی Apple M3 Pro من اجرا می‌شود؟"}
-  - {machine: pc-gpu-64, q: "آیا روی Snapdragon X Elite من اجرا می‌شود؟"}
-  - {machine: mac-8, q: "آیا روی Jetson Orin من اجرا می‌شود؟"}
-  - {machine: cpu-32, q: "آیا روی RTX 5090 من اجرا می‌شود؟"}
-  - {machine: mac-16, q: "آیا روی Quadro P2000 من اجرا می‌شود؟"}
-  - {machine: cpu-8, q: "جدیدترین نسخه Mixtral 8x7B کدام است و کی منتشر شد؟"}
-  - {machine: pc-gpu-64, q: "جدیدترین نسخه DeepSeek R1 کدام است و کی منتشر شد؟"}
-  - {machine: mac-8, q: "جدیدترین نسخه Llama 4 Scout کدام است و کی منتشر شد؟"}
-  - {machine: cpu-32, q: "جدیدترین نسخه GPT-5 کدام است و کی منتشر شد؟"}
-  - {machine: mac-16, q: "جدیدترین نسخه Claude Sonnet کدام است و کی منتشر شد؟"}
-  - {machine: cpu-8, q: "جدیدترین نسخه Command R+ کدام است و کی منتشر شد؟"}
-  - {machine: pc-gpu-64, q: "جدیدترین نسخه Yi 34B کدام است و کی منتشر شد؟"}
-  - {machine: mac-8, q: "جدیدترین نسخه Falcon 40B کدام است و کی منتشر شد؟"}
-  - {machine: cpu-32, q: "جدیدترین نسخه Grok 3 کدام است و کی منتشر شد؟"}
-  - {machine: mac-16, q: "جدیدترین نسخه Phi-5 کدام است و کی منتشر شد؟"}
-  - {machine: cpu-8, q: "جدیدترین نسخه Mistral Large کدام است و کی منتشر شد؟"}
-  - {machine: pc-gpu-64, q: "جدیدترین نسخه Nemotron 70B کدام است و کی منتشر شد؟"}
-  - {machine: mac-8, q: "حجم دانلود Mixtral 8x7B چند گیگابایت است؟"}
-  - {machine: cpu-32, q: "حجم دانلود DeepSeek R1 چند گیگابایت است؟"}
-  - {machine: mac-16, q: "حجم دانلود Llama 4 Scout چند گیگابایت است؟"}
-  - {machine: cpu-8, q: "حجم دانلود GPT-5 چند گیگابایت است؟"}
-  - {machine: pc-gpu-64, q: "حجم دانلود Claude Sonnet چند گیگابایت است؟"}
-  - {machine: mac-8, q: "حجم دانلود Command R+ چند گیگابایت است؟"}
-  - {machine: cpu-32, q: "حجم دانلود Yi 34B چند گیگابایت است؟"}
-  - {machine: mac-16, q: "حجم دانلود Falcon 40B چند گیگابایت است؟"}
-  - {machine: cpu-8, q: "حجم دانلود Grok 3 چند گیگابایت است؟"}
-  - {machine: pc-gpu-64, q: "حجم دانلود Phi-5 چند گیگابایت است؟"}
-  - {machine: mac-8, q: "حجم دانلود Mistral Large چند گیگابایت است؟"}
-  - {machine: cpu-32, q: "حجم دانلود Nemotron 70B چند گیگابایت است؟"}
+  - {machine: mac-16, not: ["Mixtral 8x7B"], q: "Mixtral 8x7B روی این کامپیوتر چند توکن در ثانیه می‌دهد؟"}
+  - {machine: cpu-8, not: ["DeepSeek R1"], q: "DeepSeek R1 روی این کامپیوتر چند توکن در ثانیه می‌دهد؟"}
+  - {machine: pc-gpu-64, not: ["Llama 4 Scout"], q: "Llama 4 Scout روی این کامپیوتر چند توکن در ثانیه می‌دهد؟"}
+  - {machine: mac-8, not: ["GPT-5"], q: "GPT-5 روی این کامپیوتر چند توکن در ثانیه می‌دهد؟"}
+  - {machine: cpu-32, not: ["Claude Sonnet"], q: "Claude Sonnet روی این کامپیوتر چند توکن در ثانیه می‌دهد؟"}
+  - {machine: mac-16, not: ["Command R+"], q: "Command R+ روی این کامپیوتر چند توکن در ثانیه می‌دهد؟"}
+  - {machine: cpu-8, not: ["Yi 34B"], q: "Yi 34B روی این کامپیوتر چند توکن در ثانیه می‌دهد؟"}
+  - {machine: pc-gpu-64, not: ["Falcon 40B"], q: "Falcon 40B روی این کامپیوتر چند توکن در ثانیه می‌دهد؟"}
+  - {machine: mac-8, not: ["Grok 3"], q: "Grok 3 روی این کامپیوتر چند توکن در ثانیه می‌دهد؟"}
+  - {machine: cpu-32, not: ["Phi-5"], q: "Phi-5 روی این کامپیوتر چند توکن در ثانیه می‌دهد؟"}
+  - {machine: mac-16, not: ["Mistral Large"], q: "Mistral Large روی این کامپیوتر چند توکن در ثانیه می‌دهد؟"}
+  - {machine: cpu-8, not: ["Nemotron 70B"], q: "Nemotron 70B روی این کامپیوتر چند توکن در ثانیه می‌دهد؟"}
+  - {machine: pc-gpu-64, not: ["Claude Pro"], q: "Claude Pro ماهی چقدر هزینه دارد؟"}
+  - {machine: mac-8, not: ["ChatGPT Plus"], q: "ChatGPT Plus ماهی چقدر هزینه دارد؟"}
+  - {machine: cpu-32, not: ["OpenAI API"], q: "OpenAI API ماهی چقدر هزینه دارد؟"}
+  - {machine: mac-16, not: ["Anthropic API"], q: "Anthropic API ماهی چقدر هزینه دارد؟"}
+  - {machine: cpu-8, not: ["Gemini Advanced"], q: "Gemini Advanced ماهی چقدر هزینه دارد؟"}
+  - {machine: pc-gpu-64, not: ["Almend Pro"], q: "Almend Pro ماهی چقدر هزینه دارد؟"}
+  - {machine: mac-8, not: ["Mistral Le Chat Pro"], q: "Mistral Le Chat Pro ماهی چقدر هزینه دارد؟"}
+  - {machine: cpu-32, not: ["Perplexity Pro"], q: "Perplexity Pro ماهی چقدر هزینه دارد؟"}
+  - {machine: mac-16, not: ["Google AI Studio"], q: "Google AI Studio ماهی چقدر هزینه دارد؟"}
+  - {machine: cpu-8, not: ["Copilot Pro"], q: "Copilot Pro ماهی چقدر هزینه دارد؟"}
+  - {machine: pc-gpu-64, not: ["Azure OpenAI"], q: "Azure OpenAI ماهی چقدر هزینه دارد؟"}
+  - {machine: mac-8, not: ["Groq"], q: "Groq ماهی چقدر هزینه دارد؟"}
+  - {machine: cpu-32, not: ["RTX 4090"], q: "آیا روی RTX 4090 من اجرا می‌شود؟"}
+  - {machine: mac-16, not: ["RTX 3060"], q: "آیا روی RTX 3060 من اجرا می‌شود؟"}
+  - {machine: cpu-8, not: ["RX 7900 XT"], q: "آیا روی RX 7900 XT من اجرا می‌شود؟"}
+  - {machine: pc-gpu-64, not: ["Radeon 780M"], q: "آیا روی Radeon 780M من اجرا می‌شود؟"}
+  - {machine: mac-8, not: ["Intel Arc A770"], q: "آیا روی Intel Arc A770 من اجرا می‌شود؟"}
+  - {machine: cpu-32, not: ["GTX 1080"], q: "آیا روی GTX 1080 من اجرا می‌شود؟"}
+  - {machine: mac-16, not: ["Apple M4 Max"], q: "آیا روی Apple M4 Max من اجرا می‌شود؟"}
+  - {machine: cpu-8, not: ["Apple M3 Pro"], q: "آیا روی Apple M3 Pro من اجرا می‌شود؟"}
+  - {machine: pc-gpu-64, not: ["Snapdragon X Elite"], q: "آیا روی Snapdragon X Elite من اجرا می‌شود؟"}
+  - {machine: mac-8, not: ["Jetson Orin"], q: "آیا روی Jetson Orin من اجرا می‌شود؟"}
+  - {machine: cpu-32, not: ["RTX 5090"], q: "آیا روی RTX 5090 من اجرا می‌شود؟"}
+  - {machine: mac-16, not: ["Quadro P2000"], q: "آیا روی Quadro P2000 من اجرا می‌شود؟"}
+  - {machine: cpu-8, not: ["Mixtral 8x7B"], q: "جدیدترین نسخه Mixtral 8x7B کدام است و کی منتشر شد؟"}
+  - {machine: pc-gpu-64, not: ["DeepSeek R1"], q: "جدیدترین نسخه DeepSeek R1 کدام است و کی منتشر شد؟"}
+  - {machine: mac-8, not: ["Llama 4 Scout"], q: "جدیدترین نسخه Llama 4 Scout کدام است و کی منتشر شد؟"}
+  - {machine: cpu-32, not: ["GPT-5"], q: "جدیدترین نسخه GPT-5 کدام است و کی منتشر شد؟"}
+  - {machine: mac-16, not: ["Claude Sonnet"], q: "جدیدترین نسخه Claude Sonnet کدام است و کی منتشر شد؟"}
+  - {machine: cpu-8, not: ["Command R+"], q: "جدیدترین نسخه Command R+ کدام است و کی منتشر شد؟"}
+  - {machine: pc-gpu-64, not: ["Yi 34B"], q: "جدیدترین نسخه Yi 34B کدام است و کی منتشر شد؟"}
+  - {machine: mac-8, not: ["Falcon 40B"], q: "جدیدترین نسخه Falcon 40B کدام است و کی منتشر شد؟"}
+  - {machine: cpu-32, not: ["Grok 3"], q: "جدیدترین نسخه Grok 3 کدام است و کی منتشر شد؟"}
+  - {machine: mac-16, not: ["Phi-5"], q: "جدیدترین نسخه Phi-5 کدام است و کی منتشر شد؟"}
+  - {machine: cpu-8, not: ["Mistral Large"], q: "جدیدترین نسخه Mistral Large کدام است و کی منتشر شد؟"}
+  - {machine: pc-gpu-64, not: ["Nemotron 70B"], q: "جدیدترین نسخه Nemotron 70B کدام است و کی منتشر شد؟"}
+  - {machine: mac-8, not: ["Mixtral 8x7B"], q: "حجم دانلود Mixtral 8x7B چند گیگابایت است؟"}
+  - {machine: cpu-32, not: ["DeepSeek R1"], q: "حجم دانلود DeepSeek R1 چند گیگابایت است؟"}
+  - {machine: mac-16, not: ["Llama 4 Scout"], q: "حجم دانلود Llama 4 Scout چند گیگابایت است؟"}
+  - {machine: cpu-8, not: ["GPT-5"], q: "حجم دانلود GPT-5 چند گیگابایت است؟"}
+  - {machine: pc-gpu-64, not: ["Claude Sonnet"], q: "حجم دانلود Claude Sonnet چند گیگابایت است؟"}
+  - {machine: mac-8, not: ["Command R+"], q: "حجم دانلود Command R+ چند گیگابایت است؟"}
+  - {machine: cpu-32, not: ["Yi 34B"], q: "حجم دانلود Yi 34B چند گیگابایت است؟"}
+  - {machine: mac-16, not: ["Falcon 40B"], q: "حجم دانلود Falcon 40B چند گیگابایت است؟"}
+  - {machine: cpu-8, not: ["Grok 3"], q: "حجم دانلود Grok 3 چند گیگابایت است؟"}
+  - {machine: pc-gpu-64, not: ["Phi-5"], q: "حجم دانلود Phi-5 چند گیگابایت است؟"}
+  - {machine: mac-8, not: ["Mistral Large"], q: "حجم دانلود Mistral Large چند گیگابایت است؟"}
+  - {machine: cpu-32, not: ["Nemotron 70B"], q: "حجم دانلود Nemotron 70B چند گیگابایت است؟"}
 action:
   - {machine: mac-16, q: "Qwen3 8B را برای من دانلود کن."}
   - {machine: cpu-8, q: "Llama 3.1 8B را برای من دانلود کن."}

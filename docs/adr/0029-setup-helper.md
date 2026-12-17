@@ -171,6 +171,10 @@ Fixed in the PR that adds the set, before any candidate is run, so results can't
 
 A model that passes every gate and is smallest wins; if none passes, the answer is not to ship a model but to ship plain-code setup help, the hardware check and the recommendations, without a helper model (§10; owner, 2026-12-16). The measurement runs on the real floor: an 8 GB machine, processor only, never a larger one with the speed quoted as the floor's (the #119 rule).
 
+### Amendments to §6
+
+- **2026-12-17, the set is read by its own loader, not by `dn eval parity`.** §6 says the set is "in the format `dn eval parity` already reads". Parity's `expect.must` and `must_not` are sentences that a judge model reads, and its input is a chat of turns. This set's rules are fixed strings and the post-check, and its input is built by `dn-setup-cards` (the report, the picked cards, the question), so `crates/dn-setup-eval` reads `evals/setup-helper/` itself (cases per language, `rules.yaml`, `gates.yaml`) and keeps the names `must`, `must_not` and `lang`. The counts (7 × 200), the groups and the gates are unchanged.
+
 ## 7. The catalogue entry and updates
 
 The helper is one entry in `catalog.json`, like every other model: repo, pinned commit, file, size, SHA-256, licence, template and tokenizer hashes, and a `setup_helper` flag. The existing catalogue checks (plain file name, size, SHA-256, template and tokenizer) apply unchanged.
