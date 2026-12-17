@@ -9,7 +9,9 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { Api } from "../ipc/commands";
 import { errorMessage, type TourState } from "../ipc/types";
 import { useToast } from "../components/toast";
-import { ACTION, COPY, coachText, target } from "./steps";
+import type { Lang } from "../i18n";
+import { ACTION, coachText, target } from "./steps";
+import { useTourText, type TourText } from "./text";
 import { checklist, essentialsDone, itemsFor, withDerived, type Facts, type Item, type ItemId } from "./model";
 
 export interface TourApi {
@@ -53,6 +55,7 @@ interface Props {
 
 export function TourProvider({ api, facts, suppressed, screen, refresh, show, children }: Props) {
   const toast = useToast();
+  const { t: text, lang, dir, n } = useTourText();
   const [tour, setTour] = useState<TourState | null>(null);
   const [unavailable, setUnavailable] = useState(false);
   const dialogOpen = useDialogOpen();
@@ -70,12 +73,12 @@ export function TourProvider({ api, facts, suppressed, screen, refresh, show, ch
       .catch((e: unknown) => {
         if (!alive) return;
         setUnavailable(true);
-        toast({ tone: "error", title: `Couldn't read where the tour is. ${errorMessage(e)}` });
+        toast({ tone: "error", title: `${text.toasts.cantRead} ${errorMessage(e)}`, lang, dir });
       });
     return () => {
       alive = false;
     };
-  }, [api, toast]);
+  }, [api, toast, text, lang, dir]);
 
   const save = useCallback(
     async (next: TourState) => {
@@ -86,10 +89,10 @@ export function TourProvider({ api, facts, suppressed, screen, refresh, show, ch
         await api.setTour(next);
       } catch (e) {
         saving.current = before;
-        toast({ tone: "error", title: `Couldn't save where the tour is. ${errorMessage(e)}` });
+        toast({ tone: "error", title: `${text.toasts.cantSave} ${errorMessage(e)}`, lang, dir });
       }
     },
-    [api, toast],
+    [api, toast, text, lang, dir],
   );
 
   // What the app saw happen (a model is ready, an answer finished) is kept.
@@ -118,10 +121,12 @@ export function TourProvider({ api, facts, suppressed, screen, refresh, show, ch
     void save({ ...tour, status: "stopped" });
     toast({
       tone: "info",
-      title: "Tour stopped. Replay it in Settings › General › Help and legal. Your checklist is in the sidebar.",
-      action: { label: "Undo", onAction: () => void save(before) },
+      title: text.toasts.stopped,
+      lang,
+      dir,
+      action: { label: text.toasts.undo, onAction: () => void save(before) },
     });
-  }, [tour, save, toast]);
+  }, [tour, save, toast, text, lang, dir]);
 
   // Progress of a download that runs while Settings is closed: read the list again until a model is there.
   const waitingOnModel = tour?.status === "started" && !facts.hasModel;
@@ -157,8 +162,10 @@ export function TourProvider({ api, facts, suppressed, screen, refresh, show, ch
       void save({ ...tour, hidden: true });
       toast({
         tone: "info",
-        title: "Getting started hidden. It's in Settings › General › Help and legal if you want it back.",
-        action: { label: "Undo", onAction: () => void save(before) },
+        title: text.toasts.hidden,
+        lang,
+        dir,
+        action: { label: text.toasts.undo, onAction: () => void save(before) },
       });
     },
     toggleCollapsed: () => tour !== null && set({ collapsed: !tour.collapsed }),
@@ -172,6 +179,10 @@ export function TourProvider({ api, facts, suppressed, screen, refresh, show, ch
   };
 
   useCoachmark({
+    text,
+    lang,
+    dir,
+    n,
     screen,
     active,
     number: active === null ? 0 : steps.indexOf(active) + 1,
@@ -201,6 +212,11 @@ export function TourProvider({ api, facts, suppressed, screen, refresh, show, ch
 }
 
 interface Coachmark {
+  text: TourText;
+  lang: Lang;
+  dir: "ltr" | "rtl";
+  /** A number in the digits the language reads. */
+  n: (x: number) => string;
   screen: string;
   active: ItemId | null;
   number: number;
@@ -231,7 +247,8 @@ function useCoachmark(c: Coachmark) {
     const draw = () => {
       if (retired) return;
       const el = document.querySelector(target(id));
-      const copy = COPY[id];
+      const { text, lang, dir, n } = latest.current;
+      const copy = text.steps[id];
       const action = ACTION.has(id);
       // driver.js leaves the lit control without the coachmark's text as its description: add it
       // (next to any description the control already has) and put the control back as it was.
@@ -260,7 +277,7 @@ function useCoachmark(c: Coachmark) {
         showProgress: false,
         focus: "popover",
         popoverClass: "tour-coachmark",
-        closeBtnLabel: "Skip tour",
+        closeBtnLabel: text.coach.skipTour,
         onDestroyStarted: (_el, _step, o) => {
           // Our own redraws and clean-ups are not the person leaving.
           if (o.reason === "close" || o.reason === "escape") latest.current.onSkip();
@@ -273,13 +290,13 @@ function useCoachmark(c: Coachmark) {
         ...(missing ? {} : { element: el }),
         popover: {
           title: copy.title,
-          description: coachText(id, el),
+          description: coachText(text, id, el),
           side: "bottom",
           align: "start",
           showButtons: ["previous", "next", "close"],
           disableButtons: latest.current.canBack ? [] : ["previous"],
-          prevBtnText: "Back",
-          nextBtnText: missing ? copy.where : action ? "Skip for now" : "Next",
+          prevBtnText: text.coach.back,
+          nextBtnText: missing ? copy.where : action ? text.coach.skipForNow : text.coach.next,
           ...(!missing && action && copy.waiting !== undefined ? { instruction: copy.waiting } : {}),
           onPrevClick: () => latest.current.onBack(),
           onNextClick: () => {
@@ -287,10 +304,13 @@ function useCoachmark(c: Coachmark) {
             else latest.current.onNext();
           },
           onPopoverRender: (p) => {
-            const n = document.createElement("div");
-            n.className = "tour-count dn-help";
-            n.textContent = `Step ${latest.current.number} of ${latest.current.total}`;
-            p.title.before(n);
+            // The coachmark reads in the tour's language, and only it: the page under it keeps its own direction.
+            p.wrapper.setAttribute("lang", lang);
+            p.wrapper.setAttribute("dir", dir);
+            const count = document.createElement("div");
+            count.className = "tour-count dn-help";
+            count.textContent = text.coach.step(n(latest.current.number), n(latest.current.total));
+            p.title.before(count);
           },
         },
       });
@@ -311,7 +331,7 @@ function useCoachmark(c: Coachmark) {
       if (d?.isActive()) d.destroy();
       stopDescribing.current();
     };
-  }, [c.active, c.waiting, c.screen]);
+  }, [c.active, c.waiting, c.screen, c.lang]);
 }
 
 /** A dialog (Radix) is open over the app: the coachmark waits. Dialogs mount in a portal on the body. */

@@ -2,7 +2,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { LangContext, dirOf } from "../i18n";
 import type { Api } from "../ipc/commands";
+import { tourText } from "../tour/text";
 import type {
   AddModelLink,
   ApprovalPrompt,
@@ -2497,6 +2499,29 @@ describe("No silent fallbacks (#141)", () => {
     fireEvent.click(await screen.findByTestId("tour-replay"));
     expect(await screen.findByTestId("tour-card")).toBeTruthy();
     expect((await api.getTour()).status).toBe("started");
+  });
+
+  it.each(["de", "ar", "fa"] as const)("the tour starts and is replayed from Settings in %s, with only its own surfaces right to left", async (lang) => {
+    const t = tourText(lang);
+    const { api } = fakeApi();
+    render(
+      <LangContext.Provider value={lang}>
+        <App api={api} />
+      </LangContext.Provider>,
+    );
+    const start = await screen.findByTestId("tour-start");
+    expect(start.getAttribute("dir")).toBe(dirOf(lang));
+    expect(within(start).getByRole("heading").textContent).toBe(t.start.title);
+    fireEvent.click(within(start).getByRole("button", { name: t.start.take }));
+    expect((await screen.findByTestId("tour-card")).getAttribute("dir")).toBe(dirOf(lang));
+    // The rest of the app keeps its own direction.
+    expect(document.documentElement.getAttribute("dir")).toBeNull();
+    expect(screen.getByRole("navigation", { name: "Chats" }).closest("[dir='rtl']")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Settings/ }));
+    const replay = await screen.findByTestId("tour-replay");
+    expect(replay.textContent).toBe(t.settings.replay);
+    expect(replay.getAttribute("dir")).toBe(dirOf(lang));
+    expect(await screen.findByText(t.settings.about)).toBeTruthy();
   });
 
   it("shows the first-run notice on its own when the tour's saved state can't be read", async () => {

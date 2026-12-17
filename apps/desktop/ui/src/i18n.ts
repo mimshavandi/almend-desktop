@@ -1,0 +1,38 @@
+// The app's languages: the seven of the Almend website (ADR-0029). Which text a part of the app
+// shows is chosen here; the text itself lives next to the part that shows it (the first-run tour's
+// is in `tour/text`). No library: a typed object per language, so a missing string is a type error.
+
+import { createContext, useContext } from "react";
+
+export const LANGS = ["en", "de", "fr", "es", "it", "ar", "fa"] as const;
+export type Lang = (typeof LANGS)[number];
+
+/** Arabic and Persian read right to left. */
+const RTL: ReadonlySet<Lang> = new Set<Lang>(["ar", "fa"]);
+
+export const dirOf = (lang: Lang): "ltr" | "rtl" => (RTL.has(lang) ? "rtl" : "ltr");
+
+/** The language for a BCP 47 tag such as `de-AT`. A language the app has no text for shows English. */
+export function resolveLang(tag: string | undefined): Lang {
+  const primary = tag?.toLowerCase().split(/[-_]/)[0];
+  return LANGS.find((l) => l === primary) ?? "en";
+}
+
+/** Set by a test, or by a language setting when there is one; otherwise the computer's language. */
+export const LangContext = createContext<Lang | null>(null);
+
+export function useLang(): Lang {
+  return useContext(LangContext) ?? resolveLang(typeof navigator === "undefined" ? undefined : navigator.language);
+}
+
+const DIGITS: Partial<Record<Lang, string>> = {
+  ar: "٠١٢٣٤٥٦٧٨٩",
+  fa: "۰۱۲۳۴۵۶۷۸۹",
+};
+
+/** A whole number written in the digits the language reads: Arabic-Indic for Arabic, Persian for Persian. */
+export function num(n: number, lang: Lang): string {
+  const digits = DIGITS[lang];
+  const s = String(Math.round(n));
+  return digits === undefined ? s : s.replace(/\d/g, (d) => digits[Number(d)]!);
+}
