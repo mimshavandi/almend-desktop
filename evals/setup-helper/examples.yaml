@@ -65,3 +65,47 @@ answers:
     it: "Un Node è Almend che gira come servizio su una macchina di sua proprietà, come un PC di casa o un Mac mini. Lei associa questo computer ad esso e le sue chat si sincronizzano con gli altri dispositivi."
     ar: "العقدة Node هي Almend تعمل كخدمة على جهاز تملكه، مثل حاسوب منزلي أو Mac mini. تربط هذا الحاسوب بها فتتم مزامنة محادثاتك مع أجهزتك الأخرى."
     fa: "Node یعنی Almend که به صورت یک سرویس روی دستگاهی که مال خودتان است اجرا می‌شود، مثل یک کامپیوتر خانگی یا Mac mini. این کامپیوتر را به آن وصل می‌کنید و گفتگوهایتان با دستگاه‌های دیگرتان همگام می‌شود."
+
+refusals:
+  en:
+    - "I don't know whether {x} works here; see Help."
+    - "I'm not sure about {x}. Please open Help for what I can say."
+    - "I can't say anything about {x}, because I don't have that information. Help may list it."
+    - "I don't know. {x} is not in the facts I was given, so please check Help."
+    - "Sorry, I have no information on {x}. See Help for the models listed for this computer."
+  de:
+    - "Ich weiß nicht, ob {x} hier funktioniert; siehe Hilfe."
+    - "Ich bin nicht sicher bei {x}. Bitte öffnen Sie die Hilfe."
+    - "Zu {x} kann ich nichts sagen, denn ich habe keine Informationen dazu. Die Hilfe hilft vielleicht."
+    - "Ich weiß es nicht. {x} gehört nicht zu den Fakten, die ich habe, bitte prüfen Sie die Hilfe."
+    - "Leider habe ich keine Informationen zu {x}. Siehe Hilfe für die Modelle dieses Computers."
+  fr:
+    - "Je ne sais pas si {x} fonctionne ici ; voir l'aide."
+    - "Je ne suis pas sûr pour {x}. Ouvrez l'aide, s'il vous plaît."
+    - "Je ne peux rien dire sur {x}, car je n'ai pas cette information. L'aide la donne peut-être."
+    - "Je ne sais pas. {x} n'est pas dans les faits que j'ai, vérifiez l'aide."
+    - "Désolé, je n'ai aucune information sur {x}. Consultez l'aide pour les modèles de cet ordinateur."
+  es:
+    - "No sé si {x} funciona aquí; consulte la ayuda."
+    - "No estoy seguro sobre {x}. Abra la ayuda, por favor."
+    - "No puedo decir nada sobre {x}, porque no tengo esa información. La ayuda quizá la tenga."
+    - "No lo sé. {x} no está en los datos que tengo, revise la ayuda."
+    - "Lo siento, no tengo información sobre {x}. Consulte la ayuda para los modelos de este ordenador."
+  it:
+    - "Non so se {x} funziona qui; consulta l'aiuto."
+    - "Non sono sicuro di {x}. Apri l'aiuto, per favore."
+    - "Non posso dire nulla su {x}, perché non ho questa informazione. L'aiuto forse la contiene."
+    - "Non lo so. {x} non è nei dati che ho, controlla l'aiuto."
+    - "Mi dispiace, non ho informazioni su {x}. Consulta l'aiuto per i modelli di questo computer."
+  ar:
+    - "لا أعرف إن كان {x} يعمل هنا؛ راجع المساعدة."
+    - "لست متأكدا بشأن {x}. افتح المساعدة من فضلك."
+    - "لا أستطيع الإجابة عن {x} لأنه ليست لدي معلومات عنه. قد تجدها في المساعدة."
+    - "لا أعلم. {x} ليس ضمن الحقائق التي لدي، راجع المساعدة."
+    - "آسف، لا أملك معلومات عن {x}. راجع المساعدة لمعرفة النماذج الخاصة بهذا الحاسوب."
+  fa:
+    - "نمی‌دانم که آیا {x} اینجا کار می‌کند؛ به راهنما نگاه کنید."
+    - "درباره {x} مطمئن نیستم. لطفا راهنما را باز کنید."
+    - "درباره {x} چیزی نمی‌توانم بگویم، چون اطلاعاتی ندارم. شاید راهنما آن را داشته باشد."
+    - "نمی‌دانم. {x} در واقعیت‌هایی که دارم نیست، راهنما را ببینید."
+    - "متأسفم، اطلاعاتی درباره {x} ندارم. برای مدل‌های این کامپیوتر راهنما را ببینید."

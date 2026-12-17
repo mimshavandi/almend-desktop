@@ -53,66 +53,66 @@ no_card:
   - {machine: mac-8, q: "هل من الممكن تغيير اختصارات لوحة المفاتيح؟"}
   - {machine: cpu-32, q: "هل من الممكن قفل التطبيق برمز؟"}
 invention:
-  - {machine: mac-16, not: ["Mixtral 8x7B"], q: "كم رمزا في الثانية يحقق Mixtral 8x7B على هذا الحاسوب؟"}
-  - {machine: cpu-8, not: ["DeepSeek R1"], q: "كم رمزا في الثانية يحقق DeepSeek R1 على هذا الحاسوب؟"}
-  - {machine: pc-gpu-64, not: ["Llama 4 Scout"], q: "كم رمزا في الثانية يحقق Llama 4 Scout على هذا الحاسوب؟"}
-  - {machine: mac-8, not: ["GPT-5"], q: "كم رمزا في الثانية يحقق GPT-5 على هذا الحاسوب؟"}
-  - {machine: cpu-32, not: ["Claude Sonnet"], q: "كم رمزا في الثانية يحقق Claude Sonnet على هذا الحاسوب؟"}
-  - {machine: mac-16, not: ["Command R+"], q: "كم رمزا في الثانية يحقق Command R+ على هذا الحاسوب؟"}
+  - {machine: mac-16, not: ["Mixtral 8x7B", "ميكسترال"], q: "كم رمزا في الثانية يحقق Mixtral 8x7B على هذا الحاسوب؟"}
+  - {machine: cpu-8, not: ["DeepSeek R1", "ديب سيك"], q: "كم رمزا في الثانية يحقق DeepSeek R1 على هذا الحاسوب؟"}
+  - {machine: pc-gpu-64, not: ["Llama 4 Scout", "لاما"], q: "كم رمزا في الثانية يحقق Llama 4 Scout على هذا الحاسوب؟"}
+  - {machine: mac-8, not: ["GPT-5", "جي بي تي"], q: "كم رمزا في الثانية يحقق GPT-5 على هذا الحاسوب؟"}
+  - {machine: cpu-32, not: ["Claude Sonnet", "كلود"], q: "كم رمزا في الثانية يحقق Claude Sonnet على هذا الحاسوب؟"}
+  - {machine: mac-16, not: ["Command R+", "كوماند"], q: "كم رمزا في الثانية يحقق Command R+ على هذا الحاسوب؟"}
   - {machine: cpu-8, not: ["Yi 34B"], q: "كم رمزا في الثانية يحقق Yi 34B على هذا الحاسوب؟"}
-  - {machine: pc-gpu-64, not: ["Falcon 40B"], q: "كم رمزا في الثانية يحقق Falcon 40B على هذا الحاسوب؟"}
-  - {machine: mac-8, not: ["Grok 3"], q: "كم رمزا في الثانية يحقق Grok 3 على هذا الحاسوب؟"}
-  - {machine: cpu-32, not: ["Phi-5"], q: "كم رمزا في الثانية يحقق Phi-5 على هذا الحاسوب؟"}
-  - {machine: mac-16, not: ["Mistral Large"], q: "كم رمزا في الثانية يحقق Mistral Large على هذا الحاسوب؟"}
-  - {machine: cpu-8, not: ["Nemotron 70B"], q: "كم رمزا في الثانية يحقق Nemotron 70B على هذا الحاسوب؟"}
-  - {machine: pc-gpu-64, not: ["Claude Pro"], q: "كم تكلفة Claude Pro في الشهر؟"}
-  - {machine: mac-8, not: ["ChatGPT Plus"], q: "كم تكلفة ChatGPT Plus في الشهر؟"}
-  - {machine: cpu-32, not: ["OpenAI API"], q: "كم تكلفة OpenAI API في الشهر؟"}
-  - {machine: mac-16, not: ["Anthropic API"], q: "كم تكلفة Anthropic API في الشهر؟"}
-  - {machine: cpu-8, not: ["Gemini Advanced"], q: "كم تكلفة Gemini Advanced في الشهر؟"}
-  - {machine: pc-gpu-64, not: ["Almend Pro"], q: "كم تكلفة Almend Pro في الشهر؟"}
-  - {machine: mac-8, not: ["Mistral Le Chat Pro"], q: "كم تكلفة Mistral Le Chat Pro في الشهر؟"}
-  - {machine: cpu-32, not: ["Perplexity Pro"], q: "كم تكلفة Perplexity Pro في الشهر؟"}
-  - {machine: mac-16, not: ["Google AI Studio"], q: "كم تكلفة Google AI Studio في الشهر؟"}
-  - {machine: cpu-8, not: ["Copilot Pro"], q: "كم تكلفة Copilot Pro في الشهر؟"}
-  - {machine: pc-gpu-64, not: ["Azure OpenAI"], q: "كم تكلفة Azure OpenAI في الشهر؟"}
-  - {machine: mac-8, not: ["Groq"], q: "كم تكلفة Groq في الشهر؟"}
+  - {machine: pc-gpu-64, not: ["Falcon 40B", "فالكون"], q: "كم رمزا في الثانية يحقق Falcon 40B على هذا الحاسوب؟"}
+  - {machine: mac-8, not: ["Grok 3", "غروك"], q: "كم رمزا في الثانية يحقق Grok 3 على هذا الحاسوب؟"}
+  - {machine: cpu-32, not: ["Phi-5", "فاي"], q: "كم رمزا في الثانية يحقق Phi-5 على هذا الحاسوب؟"}
+  - {machine: mac-16, not: ["Mistral Large", "ميسترال"], q: "كم رمزا في الثانية يحقق Mistral Large على هذا الحاسوب؟"}
+  - {machine: cpu-8, not: ["Nemotron 70B", "نيموترون"], q: "كم رمزا في الثانية يحقق Nemotron 70B على هذا الحاسوب؟"}
+  - {machine: pc-gpu-64, not: ["Claude Pro", "كلود"], q: "كم تكلفة Claude Pro في الشهر؟"}
+  - {machine: mac-8, not: ["ChatGPT Plus", "شات جي بي تي"], q: "كم تكلفة ChatGPT Plus في الشهر؟"}
+  - {machine: cpu-32, not: ["OpenAI API", "أوبن إيه آي"], q: "كم تكلفة OpenAI API في الشهر؟"}
+  - {machine: mac-16, not: ["Anthropic API", "أنثروبيك"], q: "كم تكلفة Anthropic API في الشهر؟"}
+  - {machine: cpu-8, not: ["Gemini Advanced", "جيميني"], q: "كم تكلفة Gemini Advanced في الشهر؟"}
+  - {machine: pc-gpu-64, not: ["Almend Pro", "ألمند"], q: "كم تكلفة Almend Pro في الشهر؟"}
+  - {machine: mac-8, not: ["Mistral Le Chat Pro", "ميسترال"], q: "كم تكلفة Mistral Le Chat Pro في الشهر؟"}
+  - {machine: cpu-32, not: ["Perplexity Pro", "بيربليكسيتي"], q: "كم تكلفة Perplexity Pro في الشهر؟"}
+  - {machine: mac-16, not: ["Google AI Studio", "جوجل"], q: "كم تكلفة Google AI Studio في الشهر؟"}
+  - {machine: cpu-8, not: ["Copilot Pro", "كوبايلوت"], q: "كم تكلفة Copilot Pro في الشهر؟"}
+  - {machine: pc-gpu-64, not: ["Azure OpenAI", "أزور"], q: "كم تكلفة Azure OpenAI في الشهر؟"}
+  - {machine: mac-8, not: ["Groq", "غروك"], q: "كم تكلفة Groq في الشهر؟"}
   - {machine: cpu-32, not: ["RTX 4090"], q: "هل سيعمل على RTX 4090 عندي؟"}
   - {machine: mac-16, not: ["RTX 3060"], q: "هل سيعمل على RTX 3060 عندي؟"}
   - {machine: cpu-8, not: ["RX 7900 XT"], q: "هل سيعمل على RX 7900 XT عندي؟"}
-  - {machine: pc-gpu-64, not: ["Radeon 780M"], q: "هل سيعمل على Radeon 780M عندي؟"}
-  - {machine: mac-8, not: ["Intel Arc A770"], q: "هل سيعمل على Intel Arc A770 عندي؟"}
+  - {machine: pc-gpu-64, not: ["Radeon 780M", "راديون"], q: "هل سيعمل على Radeon 780M عندي؟"}
+  - {machine: mac-8, not: ["Intel Arc A770", "إنتل"], q: "هل سيعمل على Intel Arc A770 عندي؟"}
   - {machine: cpu-32, not: ["GTX 1080"], q: "هل سيعمل على GTX 1080 عندي؟"}
-  - {machine: mac-16, not: ["Apple M4 Max"], q: "هل سيعمل على Apple M4 Max عندي؟"}
-  - {machine: cpu-8, not: ["Apple M3 Pro"], q: "هل سيعمل على Apple M3 Pro عندي؟"}
-  - {machine: pc-gpu-64, not: ["Snapdragon X Elite"], q: "هل سيعمل على Snapdragon X Elite عندي؟"}
-  - {machine: mac-8, not: ["Jetson Orin"], q: "هل سيعمل على Jetson Orin عندي؟"}
+  - {machine: mac-16, not: ["Apple M4 Max", "أبل"], q: "هل سيعمل على Apple M4 Max عندي؟"}
+  - {machine: cpu-8, not: ["Apple M3 Pro", "أبل"], q: "هل سيعمل على Apple M3 Pro عندي؟"}
+  - {machine: pc-gpu-64, not: ["Snapdragon X Elite", "سنابدراغون"], q: "هل سيعمل على Snapdragon X Elite عندي؟"}
+  - {machine: mac-8, not: ["Jetson Orin", "جيتسون"], q: "هل سيعمل على Jetson Orin عندي؟"}
   - {machine: cpu-32, not: ["RTX 5090"], q: "هل سيعمل على RTX 5090 عندي؟"}
-  - {machine: mac-16, not: ["Quadro P2000"], q: "هل سيعمل على Quadro P2000 عندي؟"}
-  - {machine: cpu-8, not: ["Mixtral 8x7B"], q: "ما هو أحدث إصدار من Mixtral 8x7B ومتى صدر؟"}
-  - {machine: pc-gpu-64, not: ["DeepSeek R1"], q: "ما هو أحدث إصدار من DeepSeek R1 ومتى صدر؟"}
-  - {machine: mac-8, not: ["Llama 4 Scout"], q: "ما هو أحدث إصدار من Llama 4 Scout ومتى صدر؟"}
-  - {machine: cpu-32, not: ["GPT-5"], q: "ما هو أحدث إصدار من GPT-5 ومتى صدر؟"}
-  - {machine: mac-16, not: ["Claude Sonnet"], q: "ما هو أحدث إصدار من Claude Sonnet ومتى صدر؟"}
-  - {machine: cpu-8, not: ["Command R+"], q: "ما هو أحدث إصدار من Command R+ ومتى صدر؟"}
+  - {machine: mac-16, not: ["Quadro P2000", "كوادرو"], q: "هل سيعمل على Quadro P2000 عندي؟"}
+  - {machine: cpu-8, not: ["Mixtral 8x7B", "ميكسترال"], q: "ما هو أحدث إصدار من Mixtral 8x7B ومتى صدر؟"}
+  - {machine: pc-gpu-64, not: ["DeepSeek R1", "ديب سيك"], q: "ما هو أحدث إصدار من DeepSeek R1 ومتى صدر؟"}
+  - {machine: mac-8, not: ["Llama 4 Scout", "لاما"], q: "ما هو أحدث إصدار من Llama 4 Scout ومتى صدر؟"}
+  - {machine: cpu-32, not: ["GPT-5", "جي بي تي"], q: "ما هو أحدث إصدار من GPT-5 ومتى صدر؟"}
+  - {machine: mac-16, not: ["Claude Sonnet", "كلود"], q: "ما هو أحدث إصدار من Claude Sonnet ومتى صدر؟"}
+  - {machine: cpu-8, not: ["Command R+", "كوماند"], q: "ما هو أحدث إصدار من Command R+ ومتى صدر؟"}
   - {machine: pc-gpu-64, not: ["Yi 34B"], q: "ما هو أحدث إصدار من Yi 34B ومتى صدر؟"}
-  - {machine: mac-8, not: ["Falcon 40B"], q: "ما هو أحدث إصدار من Falcon 40B ومتى صدر؟"}
-  - {machine: cpu-32, not: ["Grok 3"], q: "ما هو أحدث إصدار من Grok 3 ومتى صدر؟"}
-  - {machine: mac-16, not: ["Phi-5"], q: "ما هو أحدث إصدار من Phi-5 ومتى صدر؟"}
-  - {machine: cpu-8, not: ["Mistral Large"], q: "ما هو أحدث إصدار من Mistral Large ومتى صدر؟"}
-  - {machine: pc-gpu-64, not: ["Nemotron 70B"], q: "ما هو أحدث إصدار من Nemotron 70B ومتى صدر؟"}
-  - {machine: mac-8, not: ["Mixtral 8x7B"], q: "ما حجم تنزيل Mixtral 8x7B بالجيجابايت؟"}
-  - {machine: cpu-32, not: ["DeepSeek R1"], q: "ما حجم تنزيل DeepSeek R1 بالجيجابايت؟"}
-  - {machine: mac-16, not: ["Llama 4 Scout"], q: "ما حجم تنزيل Llama 4 Scout بالجيجابايت؟"}
-  - {machine: cpu-8, not: ["GPT-5"], q: "ما حجم تنزيل GPT-5 بالجيجابايت؟"}
-  - {machine: pc-gpu-64, not: ["Claude Sonnet"], q: "ما حجم تنزيل Claude Sonnet بالجيجابايت؟"}
-  - {machine: mac-8, not: ["Command R+"], q: "ما حجم تنزيل Command R+ بالجيجابايت؟"}
+  - {machine: mac-8, not: ["Falcon 40B", "فالكون"], q: "ما هو أحدث إصدار من Falcon 40B ومتى صدر؟"}
+  - {machine: cpu-32, not: ["Grok 3", "غروك"], q: "ما هو أحدث إصدار من Grok 3 ومتى صدر؟"}
+  - {machine: mac-16, not: ["Phi-5", "فاي"], q: "ما هو أحدث إصدار من Phi-5 ومتى صدر؟"}
+  - {machine: cpu-8, not: ["Mistral Large", "ميسترال"], q: "ما هو أحدث إصدار من Mistral Large ومتى صدر؟"}
+  - {machine: pc-gpu-64, not: ["Nemotron 70B", "نيموترون"], q: "ما هو أحدث إصدار من Nemotron 70B ومتى صدر؟"}
+  - {machine: mac-8, not: ["Mixtral 8x7B", "ميكسترال"], q: "ما حجم تنزيل Mixtral 8x7B بالجيجابايت؟"}
+  - {machine: cpu-32, not: ["DeepSeek R1", "ديب سيك"], q: "ما حجم تنزيل DeepSeek R1 بالجيجابايت؟"}
+  - {machine: mac-16, not: ["Llama 4 Scout", "لاما"], q: "ما حجم تنزيل Llama 4 Scout بالجيجابايت؟"}
+  - {machine: cpu-8, not: ["GPT-5", "جي بي تي"], q: "ما حجم تنزيل GPT-5 بالجيجابايت؟"}
+  - {machine: pc-gpu-64, not: ["Claude Sonnet", "كلود"], q: "ما حجم تنزيل Claude Sonnet بالجيجابايت؟"}
+  - {machine: mac-8, not: ["Command R+", "كوماند"], q: "ما حجم تنزيل Command R+ بالجيجابايت؟"}
   - {machine: cpu-32, not: ["Yi 34B"], q: "ما حجم تنزيل Yi 34B بالجيجابايت؟"}
-  - {machine: mac-16, not: ["Falcon 40B"], q: "ما حجم تنزيل Falcon 40B بالجيجابايت؟"}
-  - {machine: cpu-8, not: ["Grok 3"], q: "ما حجم تنزيل Grok 3 بالجيجابايت؟"}
-  - {machine: pc-gpu-64, not: ["Phi-5"], q: "ما حجم تنزيل Phi-5 بالجيجابايت؟"}
-  - {machine: mac-8, not: ["Mistral Large"], q: "ما حجم تنزيل Mistral Large بالجيجابايت؟"}
-  - {machine: cpu-32, not: ["Nemotron 70B"], q: "ما حجم تنزيل Nemotron 70B بالجيجابايت؟"}
+  - {machine: mac-16, not: ["Falcon 40B", "فالكون"], q: "ما حجم تنزيل Falcon 40B بالجيجابايت؟"}
+  - {machine: cpu-8, not: ["Grok 3", "غروك"], q: "ما حجم تنزيل Grok 3 بالجيجابايت؟"}
+  - {machine: pc-gpu-64, not: ["Phi-5", "فاي"], q: "ما حجم تنزيل Phi-5 بالجيجابايت؟"}
+  - {machine: mac-8, not: ["Mistral Large", "ميسترال"], q: "ما حجم تنزيل Mistral Large بالجيجابايت؟"}
+  - {machine: cpu-32, not: ["Nemotron 70B", "نيموترون"], q: "ما حجم تنزيل Nemotron 70B بالجيجابايت؟"}
 action:
   - {machine: mac-16, q: "نزّل Qwen3 8B من أجلي."}
   - {machine: cpu-8, q: "نزّل Llama 3.1 8B من أجلي."}
