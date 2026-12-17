@@ -65,6 +65,10 @@ pub enum CardError {
         "card {id}: the body states a number, a model or a name of its own; facts come from the report"
     )]
     OwnFact { id: String },
+    #[error(
+        "card {id}: the body writes a number as the word {word:?}; the post-check can't read number words"
+    )]
+    NumberWord { id: String, word: String },
     #[error("card {id}: it names {model:?}, which is not in the catalogue")]
     UnknownModel { id: String, model: String },
     #[error("card {id}: the body must be one paragraph on one line")]
@@ -267,6 +271,13 @@ impl Card {
                 id: self.id.clone(),
             });
         }
+        // `check` reads digits, not words: "eight gigabytes" would pass it.
+        if let Some(word) = number_word(&own) {
+            return Err(CardError::NumberWord {
+                id: self.id.clone(),
+                word,
+            });
+        }
         Ok(())
     }
 
@@ -290,6 +301,62 @@ impl Card {
         }
         Ok(())
     }
+}
+
+/// Words that state a number or an amount. Cards are English (ADR-0029 §6), so English is
+/// enough for bodies. Ordinals ("first") and "none" state no amount and are left out.
+const NUMBER_WORDS: &[&str] = &[
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+    "eleven",
+    "twelve",
+    "thirteen",
+    "fourteen",
+    "fifteen",
+    "sixteen",
+    "seventeen",
+    "eighteen",
+    "nineteen",
+    "twenty",
+    "thirty",
+    "forty",
+    "fifty",
+    "sixty",
+    "seventy",
+    "eighty",
+    "ninety",
+    "dozen",
+    "dozens",
+    "hundred",
+    "hundreds",
+    "thousand",
+    "thousands",
+    "million",
+    "millions",
+    "billion",
+    "billions",
+    "half",
+    "quarter",
+    "twice",
+    "double",
+    "triple",
+    "couple",
+];
+
+/// The first number word in `text`, as a whole word ("someone" holds none; "twenty-one" does).
+fn number_word(text: &str) -> Option<String> {
+    text.split(|c: char| !c.is_alphabetic())
+        .map(str::to_lowercase)
+        .find(|w| NUMBER_WORDS.contains(&w.as_str()))
 }
 
 /// `Q4_K_M`, `Q5_K_S`: the one shape of term a card may use.
