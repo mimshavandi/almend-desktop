@@ -1,6 +1,6 @@
 // "Set as default" on a model row (#219): sets the task's slot to this model. A model shows it
 // for each task it suits (Chat for chat models; Project search for embedding models on this
-// device, the only ones search can use). Once set, the row says "Default for <task>" instead.
+// device, the only ones search can use). Once set, the row says "Default for <task>" instead ("Default for new chats" for Chat, #1049).
 // One task left to set: a button that names it ("Use for Chat"). Several: a single
 // "Set as default" menu that lists them, so the row keeps one text button on one line.
 
@@ -41,7 +41,7 @@ export function SetDefault({ modelRef, name }: { modelRef: string; name: string 
     <>
       {tasks.filter(isDefault).map((slot) => (
         <Badge key={slot.slot_id} tone="accent">
-          Default for {slot.label}
+          Default for {slot.slot_id === "chat" ? "new chats" : slot.label}
         </Badge>
       ))}
       {open.length === 1 && (
