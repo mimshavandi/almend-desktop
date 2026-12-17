@@ -115,7 +115,9 @@
                 "maxLength": 60
               },
               "value": {
-                "type": "number"
+                "type": "number",
+                "minimum": -1000000000000.0,
+                "maximum": 1000000000000.0
               }
             }
           }
@@ -359,7 +361,8 @@
                     "items": {
                       "type": "string",
                       "maxLength": 60
-                    }
+                    },
+                    "uniqueItems": true
                   }
                 }
               }
