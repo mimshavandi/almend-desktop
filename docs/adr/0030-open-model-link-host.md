@@ -83,7 +83,7 @@ The existing Relay (ADR-0016) is store-and-forward by design, and too slow for s
 - **Matching models** are those in the catalogue or configured providers that meet the manifest's constraints; `too_large` ones are never offered (OML §3.5).
 - **Defaults on the approval screen:** only models on this computer; the per-app limits of ADR-0032 §5; long jobs only when idle and not on battery; no grant expiry.
 - **Widening** (OML §3.4) shows a notice in Almend and a badge on Settings › Paired apps; nothing is approved from a notification alone.
-- **Voice-clone consent** is decided for Almend in [ADR-0031](0031-audio-artifacts.md) §5, whatever the specification ends up requiring (OML Q3).
+- **Voice-clone consent** is decided for Almend in [ADR-0031](0031-audio-artifacts.md) §5 (own voice only in the first release, O2), whatever the specification ends up requiring (OML Q3).
 
 ### 7. Settings › Paired apps (screens to the Design System first)
 

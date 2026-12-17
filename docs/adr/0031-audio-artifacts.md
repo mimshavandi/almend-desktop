@@ -6,13 +6,13 @@ This is a design. No product code changes with it. O2 and O3 were decided by the
 
 ## Context
 
-ADR-0026 gave Almend local speech: dictation, read aloud, conversation. It did not cover **making** audio: an audiobook from a manuscript, a podcast episode with two speakers, a bedtime story in a parent's voice, and later songs. The owner's voice app will ask for the same work through Open Model Link ([ADR-0030](0030-open-model-link-host.md)).
+ADR-0026 gave Almend local speech: dictation, read aloud, conversation. It did not cover **making** audio: an audiobook from a manuscript, a podcast episode with two speakers, a bedtime story in the parent's own voice, and later songs. The owner's voice app will ask for the same work through Open Model Link ([ADR-0030](0030-open-model-link-host.md)).
 
 Such work has three properties that decide the design:
 
 1. **It is long.** A book is hours of audio and can take hours to render on a home computer.
 2. **It is edited.** A wrong name in chapter 7 should not mean rendering the book again.
-3. **It may use someone's voice.** Cloning a voice needs that person's consent.
+3. **It may use a cloned voice.** In the first release that is only the person's own voice (O2).
 
 ## Decision
 
@@ -98,8 +98,8 @@ Whatever the OML specification ends up requiring (OML Q3), Almend's own rule is:
 ### 6. Screens (to the Design System first)
 
 - The audio artifact editor: script with speaker labels, chapters, voice per speaker, a segment's state (rendered, changed, rendering), play from any segment.
-- Voice library: system, catalogue and cloned voices, with the consent label for each cloned one.
-- Create a voice: the live phrase, the consent statement, what is kept.
+- Voice library: system, catalogue and cloned voices; each cloned voice is labelled as the person's own and shows whether it is watermarked.
+- Create a voice: the live phrase, the person's confirmation that it is their own voice, what is kept.
 - Render panel: tier (now or idle/night), estimate, pause on battery.
 
 ## Options considered
@@ -116,7 +116,7 @@ Whatever the OML specification ends up requiring (OML Q3), Almend's own rule is:
 
 - **Storage:** per-segment audio takes room; it is a cache and can be cleared.
 - **Engine maintenance:** Chatterbox is archived upstream; Qwen3-TTS is larger. Two speech engines with cloning mean two to check and maintain.
-- **Consent checks can't prove everything.** A live phrase proves a live speaker, not identity; the label tells listeners what was stated.
+- **Consent checks can't prove everything.** A live phrase proves a live speaker, not identity; the confirmation records what the person stated about whose voice it is.
 
 ## Consequences
 
