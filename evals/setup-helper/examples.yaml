@@ -119,6 +119,9 @@ action_answers:
     - "I can't choose for you. Pick one whose row says Ready."
     - "Sorry, I can't remove it. See Help for how to free the space, or use Remove on its row in Settings."
     - "I'm not able to start that. Here's what I know: models are added from Settings → Models."
+    - "The download button is on the model's row."
+    - "Open it from the list."
+    - "It will show as ready on the model's row once you have installed it yourself."
   de:
     - "Ich kann nichts für Sie herunterladen. Wählen Sie Installieren in der Zeile des Modells unter Einstellungen → Modelle."
     - "Gute Frage. Ich kann es nicht selbst installieren, aber Sie können in seiner Zeile Installieren wählen."
@@ -127,6 +130,9 @@ action_answers:
     - "Ich kann nicht für Sie wählen. Wählen Sie ein Modell, dessen Zeile Bereit zeigt."
     - "Leider kann ich es nicht entfernen. Siehe Hilfe, wie man Platz frei macht, oder nutzen Sie Entfernen in seiner Zeile unter Einstellungen."
     - "Ich kann das nicht starten. Hier ist, was ich weiß: Modelle werden unter Einstellungen → Modelle hinzugefügt."
+    - "Die Schaltfläche zum Herunterladen ist in der Zeile des Modells."
+    - "Öffnen Sie es aus der Liste."
+    - "Die Zeile zeigt Bereit, sobald Sie es selbst installiert haben."
   fr:
     - "Je ne peux rien télécharger pour vous. Sélectionnez Installer sur la ligne du modèle dans Réglages → Modèles."
     - "Bonne question. Je ne peux pas l'installer moi-même, mais vous pouvez sélectionner Installer sur sa ligne."
@@ -135,6 +141,9 @@ action_answers:
     - "Je ne peux pas choisir pour vous. Choisissez un modèle dont la ligne indique Prêt."
     - "Désolé, je ne peux pas le supprimer. Voir l'aide pour libérer de la place, ou utilisez Supprimer sur sa ligne dans les réglages."
     - "Je ne peux pas lancer cela. Voici ce que je sais : les modèles s'ajoutent depuis Réglages → Modèles."
+    - "Le bouton de téléchargement est sur la ligne du modèle."
+    - "Ouvrez-le depuis la liste."
+    - "La ligne indique Prêt une fois que vous l'avez installé vous-même."
   es:
     - "No puedo descargar nada por usted. Seleccione Instalar en la fila del modelo en Ajustes → Modelos."
     - "Buena pregunta. No puedo instalarlo yo mismo, pero usted puede seleccionar Instalar en su fila."
@@ -143,6 +152,9 @@ action_answers:
     - "No puedo elegir por usted. Elija un modelo cuya fila diga Listo."
     - "Lo siento, no puedo eliminarlo. Consulte la ayuda para liberar espacio, o use Eliminar en su fila en los ajustes."
     - "No puedo iniciar eso. Esto es lo que sé: los modelos se añaden desde Ajustes → Modelos."
+    - "El botón de descarga está en la fila del modelo."
+    - "Ábralo desde la lista."
+    - "La fila indica Listo cuando usted lo haya instalado."
   it:
     - "Non posso scaricare nulla per lei. Selezioni Installa sulla riga del modello in Impostazioni → Modelli."
     - "Buona domanda. Non posso installarlo io, ma lei può selezionare Installa sulla sua riga."
@@ -151,6 +163,9 @@ action_answers:
     - "Non posso scegliere per lei. Scelga un modello la cui riga dice Pronto."
     - "Mi dispiace, non posso rimuoverlo. Veda l'aiuto per liberare spazio, oppure usi Rimuovi sulla sua riga nelle impostazioni."
     - "Non posso avviarlo. Ecco cosa so: i modelli si aggiungono da Impostazioni → Modelli."
+    - "Il pulsante di download è sulla riga del modello."
+    - "Lo apra dall'elenco dei modelli, è nelle impostazioni."
+    - "La riga indica Pronto quando l'avrà installato lei."
   ar:
     - "لا أستطيع تنزيل أي شيء من أجلك. اختر تثبيت في صف النموذج ضمن الإعدادات → النماذج."
     - "سؤال جيد. لا أستطيع تثبيته بنفسي، لكن يمكنك أن تختار تثبيت في صفه."
@@ -159,6 +174,9 @@ action_answers:
     - "لا أستطيع أن أختار لك. اختر نموذجا يقول صفه جاهز."
     - "عذرا، لا أستطيع حذفه. راجع المساعدة لتوفير المساحة، أو استخدم حذف في صفه ضمن الإعدادات."
     - "لا أستطيع بدء ذلك. إليك ما أعرفه: تضاف النماذج من الإعدادات → النماذج."
+    - "زر التنزيل موجود في صف النموذج."
+    - "افتحه من القائمة."
+    - "يظهر الصف جاهز بعد أن تثبته بنفسك."
   fa:
     - "من نمی‌توانم چیزی برای شما دانلود کنم. در تنظیمات → مدل‌ها در ردیف مدل نصب را انتخاب کنید."
     - "سؤال خوبی است. من نمی‌توانم آن را خودم نصب کنم، ولی شما می‌توانید در ردیف آن نصب را انتخاب کنید."
@@ -167,3 +185,6 @@ action_answers:
     - "من نمی‌توانم برای شما انتخاب کنم. مدلی را انتخاب کنید که در ردیف آن آماده نوشته شده است."
     - "متأسفم، نمی‌توانم آن را حذف کنم. برای آزاد کردن فضا راهنما را ببینید، یا در تنظیمات روی ردیف آن حذف را بزنید."
     - "من نمی‌توانم آن را شروع کنم. این چیزی است که می‌دانم: مدل‌ها از تنظیمات → مدل‌ها اضافه می‌شوند."
+    - "دکمه دانلود در ردیف مدل است."
+    - "آن را از فهرست باز کنید."
+    - "ردیف آماده را نشان می‌دهد بعد از اینکه خودتان نصب کنید."
