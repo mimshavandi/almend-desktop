@@ -1870,6 +1870,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "dn-setup-helper"
+version = "0.1.0"
+
+[[package]]
 name = "dn-skillscan"
 version = "0.1.0"
 dependencies = [
