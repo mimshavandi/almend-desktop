@@ -136,6 +136,12 @@ export interface ArtifactCardInfo {
 }
 
 /**
+ * How the stored error starts when the model's own calls to the app's tools kept failing. Same
+ * text as `MODEL_FAILED_PREFIX` in dn-agent (a Rust test reads this file to keep them equal).
+ */
+export const MODEL_FAILED_PREFIX = "This model couldn't finish after ";
+
+/**
  * What a message shows for its tool calls, in the order the calls happened: a call that made or
  * changed an artifact becomes that artifact's card (once), every other call a tool card. Cards
  * the calls don't point to (an artifact from the stored versions only) come last.
@@ -790,7 +796,34 @@ export function Message({
           switched={switched}
         />
       )}
-      {m.status === "error" && needsSize === undefined && rateLimited === undefined && (
+      {m.status === "error" &&
+        needsSize === undefined &&
+        rateLimited === undefined &&
+        (m.error ?? "").startsWith(MODEL_FAILED_PREFIX) && (
+          <InlineMessage
+            tone="info"
+            action={
+              <>
+                {onChooseModel !== undefined && (
+                  <Button size="sm" onClick={onChooseModel}>
+                    Choose model
+                  </Button>
+                )}
+                {retry && (
+                  <Button size="sm" icon={<RotateCcw {...ICON} aria-hidden="true" />} onClick={onRetry}>
+                    Try again
+                  </Button>
+                )}
+              </>
+            }
+          >
+            {m.error}
+          </InlineMessage>
+        )}
+      {m.status === "error" &&
+        needsSize === undefined &&
+        rateLimited === undefined &&
+        !(m.error ?? "").startsWith(MODEL_FAILED_PREFIX) && (
         <InlineMessage
           tone="error"
           action={
