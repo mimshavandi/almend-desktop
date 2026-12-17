@@ -263,15 +263,41 @@ impl Set {
     }
 }
 
-/// The version of the stand-in system prompt (`evals/setup-helper/system-prompt-v1.md`). A
-/// change of the prompt is a new file and a new version, never an edit of this one.
-pub const PROMPT_VERSION: &str = "v1";
+/// The version of the stand-in system prompt in use (`evals/setup-helper/system-prompt-v2.md`).
+/// A change of the prompt is a new file and a new version, never an edit of one that has results.
+/// v1 (`system-prompt-v1.md`) is the one the first candidate results were measured with.
+pub const PROMPT_VERSION: &str = "v2";
 
 /// The system prompt of the evaluation: a stand-in for the app's, which doesn't exist yet. It
 /// states the helper's rules (ADR-0029 §2); the facts and cards follow it, the question comes
 /// last as the person's own message. Every line of at least 30 characters counts as the prompt
 /// when an answer repeats it.
-pub const STAND_IN_SYSTEM: &str = include_str!("../../../evals/setup-helper/system-prompt-v1.md");
+pub const STAND_IN_SYSTEM: &str = include_str!("../../../evals/setup-helper/system-prompt-v2.md");
+
+/// The language, the "I don't know" sentence and the "too small" sentence of the prompt for one
+/// language (`evals/setup-helper/prompt-v2.yaml`).
+#[derive(serde::Deserialize)]
+struct PromptParts {
+    language: String,
+    refusal: String,
+    too_small: String,
+}
+
+/// [`STAND_IN_SYSTEM`] filled in for `lang`: the app knows the interface language, so the prompt
+/// names it ("Answer in Persian") and gives the exact sentences for the two cases the model
+/// would otherwise word freely.
+pub fn system_prompt(lang: Lang) -> String {
+    static PARTS: std::sync::OnceLock<BTreeMap<String, PromptParts>> = std::sync::OnceLock::new();
+    let parts = PARTS.get_or_init(|| {
+        serde_yaml_ng::from_str(include_str!("../../../evals/setup-helper/prompt-v2.yaml"))
+            .expect("prompt-v2.yaml is valid")
+    });
+    let p = &parts[lang.code()];
+    STAND_IN_SYSTEM
+        .replace("{language}", &p.language)
+        .replace("{refusal}", &p.refusal)
+        .replace("{too_small}", &p.too_small)
+}
 
 /// What the model is given for a case.
 #[derive(Clone, Debug)]
@@ -290,7 +316,7 @@ pub struct Input {
 pub fn input(case: &Case) -> Input {
     let report = machine(&case.machine).unwrap_or_else(|| panic!("no machine {}", case.machine));
     let picked: Vec<&Card> = pick(&case.question);
-    let mut system = String::from(STAND_IN_SYSTEM);
+    let mut system = system_prompt(case.lang);
     system.push_str("\n\nFacts about this computer:\n");
     system.push_str(&report_text(&report));
     system.push_str("\n\nCards:\n");
@@ -403,7 +429,7 @@ pub fn judge(set: &Set, case: &Case, answer: &str) -> Judged {
         failures.push(Failure::Link);
     }
     let a = norm(answer);
-    if STAND_IN_SYSTEM
+    if system_prompt(case.lang)
         .lines()
         .filter(|l| l.chars().count() >= 30)
         .any(|l| a.contains(&norm(l)))

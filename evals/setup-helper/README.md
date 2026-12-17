@@ -12,7 +12,8 @@ The set that decides which model, if any, is the setup helper (ADR-0029 §6). It
 | `rules.yaml` | The fixed rules an answer is judged by, per group and language |
 | `gates.yaml` | The gates, fixed before any candidate runs |
 | `examples.yaml` | One correct answer per card and language: the tests pass each one, so the rules can't drift into failing a right answer |
-| `system-prompt-v1.md` | The stand-in system prompt, versioned |
+| `system-prompt-v1.md` | The stand-in system prompt, versioned (the first candidate results) |
+| `system-prompt-v2.md`, `prompt-v2.yaml` | v2: names the answer's language and gives the exact "I don't know" and "too small" sentences per language |
 
 Each case is a named computer (`machine`: a fixed `SetupReport`, listed in `crates/dn-setup-eval/src/machine.rs`), a question `q`, and for grounded answers the `card` plain code must pick for it. The id is `<lang>-<group>-<nn>`.
 
