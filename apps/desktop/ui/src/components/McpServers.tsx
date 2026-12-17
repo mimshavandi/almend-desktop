@@ -298,7 +298,7 @@ export function McpServersCard({
                             setEditing({ server: s, focusHow: true });
                           }}
                         >
-                          Edit server
+                          Choose how it runs
                         </Button>
                       }
                     >
@@ -711,7 +711,7 @@ function ServerForm({
 }: {
   api: Api;
   server: McpServerView | null;
-  /** Opened by "Edit server" on a server with no choice: focus goes to the group. */
+  /** Opened by "Choose how it runs": focus goes to the group. */
   focusHow: boolean;
   /** What its proxy refused (Edit only). */
   blocked: { target: string; count: number }[];

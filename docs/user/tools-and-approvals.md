@@ -98,7 +98,7 @@ Almend remembers each tool as it was when you marked it reviewed. When you add a
 When a tool needs your OK, a card appears in the chat. It shows what the tool will do, its risk badge, and the exact arguments it will receive. Then choose:
 
 - **Allow once** (⌘↵, Ctrl+Enter on Windows and Linux): run it this time.
-- **Allow 8 hours**: don't ask again for this tool in this chat. It's offered only for tools that change local data. It ends after 8 hours (the time the computer sleeps counts), when you switch the chat to another model or provider (a notice says "Allowed tools were reset because the model changed"), when the tool's risk or approval setting changes, when you remove the server, and when Almend restarts.
+- **Allow for this chat (8 hours)**: don't ask again for this tool in this chat. It's offered only for tools that change local data. It ends after 8 hours (the time the computer sleeps counts), when you switch the chat to another model or provider (a notice says "Allowed tools were reset because the model changed"), when the tool's risk or approval setting changes, when you remove the server, and when Almend restarts.
 - **Deny** (Esc): don't run it.
 
 Nothing runs without an answer. If you don't answer within 10 minutes, the request expires and the tool doesn't run. If a different chat is waiting for your approval, a message at the top offers **Open chat**.

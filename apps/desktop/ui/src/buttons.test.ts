@@ -1,11 +1,12 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 // A button's label is one line, always (Design System, Button > Labels). A label that doesn't
 // fit is shortened, and a row of buttons wraps its buttons, never the text inside one.
 
-const css = readFileSync(join(dirname(new URL(import.meta.url).pathname), "styles.css"), "utf8");
+const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "styles.css"), "utf8");
 
 /** The declarations of every top-level rule (not inside @media) whose selector list has `selector`. */
 function declarations(selector: string): string[] {

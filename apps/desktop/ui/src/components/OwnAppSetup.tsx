@@ -253,7 +253,7 @@ export function OwnAppSetup({
           </p>
           <div className="oa-actions">
             <Button variant="ghost" size="sm" onClick={() => setReuse(false)}>
-              Create new app
+              Use another app
             </Button>
           </div>
           <ol className="oa-steps">

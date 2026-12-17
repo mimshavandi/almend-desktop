@@ -333,8 +333,9 @@ export function useDictation({
   } else if (phase.kind === "transcribing") {
     button = (
       <span className="dictation-pill" data-testid="dictation-transcribing">
+        <span className="dictation-where">Turning speech into text…</span>
         <Button size="sm" variant="ghost" loading onClick={cancel}>
-          Cancel dictation
+          Cancel
         </Button>
       </span>
     );

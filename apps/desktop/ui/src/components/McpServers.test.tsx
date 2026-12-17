@@ -350,14 +350,14 @@ describe("McpServersCard", () => {
     expect(await screen.findByRole("dialog")).toBeTruthy();
   });
 
-  it("a server with no choice says so, offers Edit server, and can't be saved until chosen", async () => {
+  it("a server with no choice says so, offers Choose how it runs, and can't be saved until chosen", async () => {
     const notes = sandboxed("notes", "Notes folder", { mode: "missing" });
     notes.status = { server_id: "notes", name: "Notes folder", state: "failed", message: "x", tools: 0, review: 0, revision: 0 };
     const { api, calls } = fake({ servers: [notes], local_servers_allowed: true, sandbox: sbx });
     ui(api);
     expect(await screen.findByText(/Choose how Notes folder runs before it can start/)).toBeTruthy();
     expect(screen.getByText("Needs a choice")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Edit server" }));
+    fireEvent.click(screen.getByRole("button", { name: "Choose how it runs" }));
     const sandboxedRadio = (await screen.findByRole("radio", { name: "Sandboxed" })) as HTMLInputElement;
     expect(sandboxedRadio.checked).toBe(false);
     expect((screen.getByRole("radio", { name: /Run without sandbox/ }) as HTMLInputElement).checked).toBe(false);
