@@ -1485,7 +1485,7 @@ describe("App", () => {
     fireEvent.click(use);
     expect(await screen.findByText("Now used for Chat")).toBeTruthy();
     expect((await api.getSettings()).slots["chat"]).toBe("local:m1");
-    expect(await screen.findByText("Default for Chat")).toBeTruthy();
+    expect(await screen.findByText("Default for new chats")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Use for Chat (Tiny Model)" })).toBeNull();
     // A provider's models, once its key is saved, have it too.
     fireEvent.click(screen.getByRole("tab", { name: "Providers" }));
