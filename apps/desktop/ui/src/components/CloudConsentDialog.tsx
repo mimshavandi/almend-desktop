@@ -130,7 +130,7 @@ export function CloudConsentDialog({
             Not now
           </Button>
           <Button variant="primary" loading={busy === "allow"} disabled={busy === "later"} onClick={() => void answer(true)}>
-            Allow for cloud models
+            Allow cloud models
           </Button>
         </div>
       </div>

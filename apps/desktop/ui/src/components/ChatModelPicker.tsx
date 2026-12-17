@@ -159,7 +159,7 @@ export function ChatModelPicker({
                       <RMenu.ItemIndicator className="dn-menu-check">
                         <Check {...ICON} aria-hidden="true" />
                       </RMenu.ItemIndicator>
-                      <span>
+                      <span className="model-picker-label">
                         {o.label}
                         {o.ref === defaultModel && <span className="dn-menu-hint"> · Default for new chats</span>}
                         {o.source !== null && <span className="dn-help model-picker-source">{o.source}</span>}
@@ -179,7 +179,7 @@ export function ChatModelPicker({
                       aria-label={`${o.label}, not set up. Set up opens Settings › Models.`}
                       onSelect={onSetUp}
                     >
-                      <span className="model-picker-off">
+                      <span className="model-picker-off model-picker-label">
                         {o.label}
                         {o.source !== null && <span className="dn-help model-picker-source">{o.source}</span>}
                       </span>

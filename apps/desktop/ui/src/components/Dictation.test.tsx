@@ -128,6 +128,18 @@ describe("Dictation", () => {
     expect(screen.getByTestId("dictation-status").textContent).toBe("Microphone off. Text added, check it before sending");
   });
 
+  it("while turning speech into text it says so, beside a Cancel button", async () => {
+    fakeMic();
+    const voiceTranscribe = vi.fn(() => new Promise<{ text: string }>(() => {}));
+    const api = { voiceStatus: async () => status(true), voiceTranscribe } as unknown as Api;
+    render(<Harness api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Dictate" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Stop dictation" }));
+    const pill = await screen.findByTestId("dictation-transcribing");
+    expect(pill.textContent).toContain("Turning speech into text…");
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+  });
+
   it("Esc cancels: nothing is sent to be heard and nothing is added", async () => {
     const track = fakeMic();
     const voiceTranscribe = vi.fn();

@@ -42,7 +42,7 @@ describe("CloudConsentDialog (#478)", () => {
     expect(await screen.findByText("Can Gmail's content go to your cloud chat model?")).toBeTruthy();
     expect(screen.getByText(/under its own terms/)).toBeTruthy();
     expect(screen.getByText(/kept 30 days/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Allow for cloud models" }));
+    fireEvent.click(screen.getByRole("button", { name: "Allow cloud models" }));
     await waitFor(() => expect(calls).toEqual([["gmail", true]]));
     await waitFor(() => expect(log).toContain("answered:true"));
   });
@@ -59,7 +59,7 @@ describe("CloudConsentDialog (#478)", () => {
     const log = ui(async () => {
       throw { code: "storage", message: "disk full" };
     });
-    fireEvent.click(await screen.findByRole("button", { name: "Allow for cloud models" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Allow cloud models" }));
     expect(await screen.findByText(/Couldn't save your answer\. Try again\./)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
     expect(log.some((l) => l.startsWith("answered"))).toBe(false);

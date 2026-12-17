@@ -52,6 +52,30 @@ export const FIT: Record<FitStatus, { label: string; tone: "success" | "warning"
   memory_blocked: { label: "Won't fit", tone: "danger" },
 };
 
+const FIT_RANK: Record<FitStatus, number> = { ready: 0, caution: 1, memory_pressure: 1, memory_blocked: 2 };
+
+/** The list, best fit first (#1049): the models recommended for this computer, then the others
+ * that fit, then those that fit with limits, then those that won't fit; the largest first in
+ * each step; equal sizes keep their order. A model that won't fit is last even when it carries
+ * the Recommended chip. An estimated fit (a model not downloaded yet) ranks like a measured one. Files found in the Hugging Face cache come last, in the order they arrived: the
+ * person put them there, so they are not ranked. Plain code over the fit result and the size. */
+export function bestFitFirst(rows: LocalModelRow[]): LocalModelRow[] {
+  const key = (r: LocalModelRow): [number, number, number] =>
+    r.origin === "hf_cache"
+      ? [3, 0, 0]
+      : [r.fit.status === "memory_blocked" ? 2 : r.recommended === true ? 0 : 1, FIT_RANK[r.fit.status], -r.size];
+  return [...rows].sort((a, b) => {
+    const [x, y] = [key(a), key(b)];
+    return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+  });
+}
+
+/** Why a model fits or not. The "Fits" badge already says it fits, so that sentence is read to a
+ * screen reader only; every other status shows its sentence (#1049). */
+export function FitReason({ status, reason }: { status: FitStatus; reason: string }) {
+  return <span className={status === "ready" ? "dn-visually-hidden" : "dn-help"}>{reason}</span>;
+}
+
 export function LocalModelsCard({
   api,
   initial,
@@ -269,7 +293,7 @@ export function LocalModelsCard({
         </InlineMessage>
       )}
       {watchError === null && rows.length === 0 && <p className="dn-help">No models in the catalogue.</p>}
-      {rows
+      {bestFitFirst(rows)
         .filter((r) => r.origin !== "hf_cache")
         .map((r) => (
           <LocalModelRowView key={r.id} api={api} row={r} onChanged={onReady} />
@@ -417,7 +441,7 @@ function LocalModelRowView({
             {fit.label}
             {row.fit.estimated ? " (estimate)" : ""}
           </Badge>
-          <span className="dn-help">{row.fit.reason}</span>
+          <FitReason status={row.fit.status} reason={row.fit.reason} />
         </span>
         <span className="dn-help local-license">
           <span className="local-license-text">
