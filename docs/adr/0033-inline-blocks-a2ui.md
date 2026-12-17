@@ -80,7 +80,7 @@ How a model is asked for a block is left to the implementation PR: a system-prom
 
 ## 6. Spike (draft pull request, not for merge)
 
-Done on a branch, with numbers: the crate `dn-blocks` (schema, validator, 9 tests), a Tauri command, an `InlineBlock` component that draws all six blocks (light and dark), 11 UI tests, and `evals/inline-blocks` (20 prompts, constrained and unconstrained, Rust as the judge).
+Done on a branch, with numbers: the crate `dn-blocks` (schema, validator, 9 tests), a Tauri command, an `InlineBlock` component that draws all six blocks (light and dark), 10 UI tests, and `evals/inline-blocks` (20 prompts, constrained and unconstrained, Rust as the judge).
 
 **Generation, Llama 3.2 3B Instruct Q4_K_M, Apple M3, temperature 0, one run per prompt, same prompt in both modes:**
 
