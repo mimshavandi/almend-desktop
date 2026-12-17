@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, describe, expect, it } from "vitest";
 import type { Api } from "../ipc/commands";
 import type { DownloadState, LocalModelEvent, LocalModelRow } from "../ipc/types";
-import { LocalModelsCard } from "./LocalModels";
+import { LocalModelsCard, bestFitFirst } from "./LocalModels";
 import { TooltipProvider } from "./primitives";
 import { ToastProvider } from "./toast";
 
@@ -262,3 +262,36 @@ describe("On this device: the download controls are icon buttons on the progress
   });
 });
 
+
+describe("On this device: best fit first (#1049)", () => {
+  const m = (id: string, size: number, status: "ready" | "caution" | "memory_pressure" | "memory_blocked", over: Partial<LocalModelRow> = {}) =>
+    row({ state: "ready" }, { id, size, fit: { status, estimated: false, reason: "", suggested_quant: null }, ...over });
+  const ids = (rows: LocalModelRow[]) => bestFitFirst(rows).map((r) => r.id);
+
+  it("puts the small model after the larger ones that fit, and what won't fit last", () => {
+    const list = [m("tiny", 491, "ready"), m("huge", 90_000, "memory_blocked"), m("big", 20_000, "ready"), m("mid", 5_000, "ready")];
+    expect(ids(list)).toEqual(["big", "mid", "tiny", "huge"]);
+  });
+
+  it("ranks recommended first, then fits, then limits, then won't fit; largest first in each step", () => {
+    const list = [
+      m("blocked", 40_000, "memory_blocked"),
+      m("tight", 30_000, "caution"),
+      m("pressure", 35_000, "memory_pressure"),
+      m("fits-small", 2_000, "ready"),
+      m("fits-big", 10_000, "ready"),
+      m("rec-small", 4_000, "ready", { recommended: true }),
+      m("rec-big", 8_000, "ready", { recommended: true }),
+    ];
+    expect(ids(list)).toEqual(["rec-big", "rec-small", "fits-big", "fits-small", "pressure", "tight", "blocked"]);
+  });
+
+  it("leaves Hugging Face cache files last and in their own order", () => {
+    const list = [
+      m("c2", 9_000, "ready", { origin: "hf_cache" }),
+      m("c1", 1_000, "ready", { origin: "hf_cache" }),
+      m("cat", 500, "ready"),
+    ];
+    expect(ids(list)).toEqual(["cat", "c2", "c1"]);
+  });
+});
