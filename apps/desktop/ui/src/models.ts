@@ -63,3 +63,21 @@ export function modelName(ref: string, catalog: ModelCatalog | null): string {
   }
   return ref;
 }
+
+/** A Hugging Face repository id's name without "-GGUF": "Qwen/Qwen3-30B-A3B-GGUF" is "Qwen3-30B-A3B".
+ * Nothing else is rewritten, so the name still searches on the Hub (#1049). */
+export function cachedName(repo: string): string {
+  return (repo.split("/").pop() ?? repo).replace(/-gguf$/i, "");
+}
+
+/** Whose upload a Hugging Face repository is: "Qwen/Qwen3-30B-A3B-GGUF" is "Qwen". */
+export function cachedOwner(repo: string): string | null {
+  const [owner, name] = repo.split("/");
+  return name !== undefined && owner !== "" ? (owner ?? null) : null;
+}
+
+/** "From Qwen on Hugging Face"; "From a file on this computer" when the owner is unknown. */
+export function uploadLine(repo: string): string {
+  const owner = cachedOwner(repo);
+  return owner === null ? "From a file on this computer" : `From ${owner} on Hugging Face`;
+}
