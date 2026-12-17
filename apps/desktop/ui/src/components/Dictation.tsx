@@ -334,7 +334,7 @@ export function useDictation({
     button = (
       <span className="dictation-pill" data-testid="dictation-transcribing">
         <Button size="sm" variant="ghost" loading onClick={cancel}>
-          Turning speech into text… Cancel
+          Cancel dictation
         </Button>
       </span>
     );

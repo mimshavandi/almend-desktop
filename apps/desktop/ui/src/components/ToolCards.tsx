@@ -1,6 +1,6 @@
 // Tool call, approval and outcome-unknown cards (design-system §4, chat-specific).
 // Approval rules: the title says the action, the exact arguments are always shown, risk has
-// a badge, "Allow for this chat (8 hours)" is hidden for destructive/sensitive tools, ⌘↵ allows,
+// a badge, "Allow 8 hours" is hidden for destructive/sensitive tools, ⌘↵ allows,
 // Esc denies, and nothing ever auto-allows (an unanswered request is denied by the backend).
 
 import { Check, ChevronRight, CircleAlert, Lock, LoaderCircle, ShieldAlert, Wrench } from "lucide-react";
@@ -219,7 +219,7 @@ export function ApprovalCard({
             loading={busy === "approve_for_conversation"}
             onClick={() => void decide("approve_for_conversation")}
           >
-            Allow for this chat (8 hours)
+            Allow 8 hours
           </Button>
         )}
         <Button

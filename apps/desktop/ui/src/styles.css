@@ -67,6 +67,9 @@ kbd { font-family: var(--dn-font-sans); font-size: var(--dn-text-xs); color: var
 .dn-btn-danger:disabled { filter: none; }
 .dn-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .dn-btn.is-loading { cursor: progress; }
+/* A label is one line, always (Design System, Button > Labels). One that doesn't fit is a label to shorten.
+   A row that holds buttons wraps its buttons, never the text inside one. */
+.dn-iconbtn, .nav, .tab, .ap-link, .dn-menu-item, .tour-coachmark button { white-space: nowrap; }
 .dn-spin { animation: dn-spin 0.9s linear infinite; }
 @keyframes dn-spin { to { transform: rotate(360deg); } }
 
@@ -393,7 +396,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 @media (prefers-reduced-motion: reduce) { .dictation-meter { display: none; } }
 .speech-card { margin-bottom: var(--dn-space-2); }
 .speech-row { display: flex; gap: var(--dn-space-2); align-items: center; padding: var(--dn-space-1) 0; }
-.speech-actions { display: flex; justify-content: flex-end; gap: var(--dn-space-2); }
+.speech-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--dn-space-2); }
 
 /* ---------- tool calls, approvals, unknown outcomes (§4 chat-specific) ---------- */
 .tool-card { border: 1px solid var(--dn-color-border); border-radius: var(--dn-radius-lg); background: var(--dn-color-surface); font-size: var(--dn-text-sm); line-height: var(--dn-leading-sm); }
@@ -541,7 +544,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .settings { flex: 1; overflow-y: auto; padding: var(--dn-space-6); }
 .settings-column { max-width: var(--dn-chat-max-width); margin: 0 auto; display: grid; gap: var(--dn-space-4); }
 .settings h1 { font-size: var(--dn-text-xl); line-height: var(--dn-leading-xl); font-weight: var(--dn-weight-semibold); }
-.tabs { display: flex; gap: calc(var(--dn-space-1) / 2); border-bottom: 1px solid var(--dn-color-border); }
+.tabs { display: flex; flex-wrap: wrap; gap: calc(var(--dn-space-1) / 2); border-bottom: 1px solid var(--dn-color-border); }
 .tab {
   padding: var(--dn-space-2) var(--dn-space-3); border: 0; background: none; cursor: pointer;
   color: var(--dn-color-text-muted); font-weight: var(--dn-weight-medium);
@@ -562,7 +565,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .row-title { font-weight: var(--dn-weight-medium); }
 .row-main, .row .dn-help { overflow-wrap: anywhere; }
 .about-brand { display: flex; align-items: center; gap: var(--dn-space-2); color: var(--dn-color-text); }
-.row-actions { display: flex; gap: var(--dn-space-2); padding-top: calc(var(--dn-space-6) - var(--dn-space-1)); }
+.row-actions { display: flex; flex-wrap: wrap; gap: var(--dn-space-2); padding-top: calc(var(--dn-space-6) - var(--dn-space-1)); }
 .row:not(.row-form) > .row-actions { padding-top: 0; }
 /* A note under a row's control, full width (the Project search model's offer and download). */
 .row-note { flex-basis: 100%; display: grid; gap: var(--dn-space-2); }
@@ -636,7 +639,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .mcp-value-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto auto; gap: var(--dn-space-2); align-items: end; }
 .mcp-secret { height: var(--dn-space-8); font-size: var(--dn-text-sm); }
 .mcp-textarea { padding: var(--dn-space-2) var(--dn-space-3); border: 1px solid var(--dn-color-border-strong); border-radius: var(--dn-radius-md); background: var(--dn-color-surface); color: var(--dn-color-text); font-family: var(--dn-font-mono); font-size: var(--dn-text-sm); resize: vertical; }
-.mcp-form-actions { display: flex; justify-content: flex-end; gap: var(--dn-space-2); }
+.mcp-form-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--dn-space-2); }
 /* Tools of one server (T-SHELL-11) */
 .mcp-how { display: grid; gap: var(--dn-space-2); margin: 0; padding: 0; border: 0; min-width: 0; }
 .mcp-how legend { font-weight: var(--dn-weight-medium); margin-bottom: var(--dn-space-1); }
@@ -699,7 +702,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .dn-dialog-body { display: grid; gap: var(--dn-space-2); color: var(--dn-color-text-muted); }
 .dn-dialog-body ul { margin: 0; padding-left: var(--dn-space-5); display: grid; gap: var(--dn-space-1); }
 .dn-dialog-body strong { color: var(--dn-color-text); }
-.dn-dialog-actions { display: flex; justify-content: flex-end; gap: var(--dn-space-2); }
+.dn-dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--dn-space-2); }
 /* SandboxPermission (Linux): the consent dialog's two headed parts. */
 .sp-body { display: grid; gap: var(--dn-space-2); }
 .sp-h { margin: var(--dn-space-2) 0 0; font-weight: var(--dn-weight-medium); color: var(--dn-color-text); }
@@ -739,7 +742,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .project-title:focus { outline: none; }
 .project-title:focus-visible { outline: 2px solid var(--dn-color-focus); outline-offset: 2px; }
 .project-form { gap: var(--dn-space-3); }
-.project-form-actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--dn-space-3); }
+.project-form-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--dn-space-3); }
 .project-instructions {
   width: 100%; min-height: 8rem; padding: var(--dn-space-2) var(--dn-space-3); resize: vertical;
   border: 1px solid var(--dn-color-border-strong); border-radius: var(--dn-radius-md);
@@ -967,6 +970,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
   font: inherit; text-shadow: none;
 }
 .tour-coachmark .driver-popover-next-btn { background: var(--dn-color-accent); border-color: var(--dn-color-accent); color: var(--dn-color-text-on-accent); }
+.tour-coachmark .driver-popover-footer, .tour-coachmark .driver-popover-navigation-btns { flex-wrap: wrap; gap: var(--dn-space-1); }
 .tour-coachmark button:focus-visible { outline: 2px solid var(--dn-color-focus); outline-offset: 2px; }
 .tour-coachmark .driver-popover-close-btn { color: var(--dn-color-text-muted); border: 0; }
 @media (prefers-reduced-motion: reduce) { .driver-popover.tour-coachmark, .driver-overlay { transition: none; } }
@@ -989,7 +993,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .model-picker-group { display: grid; gap: var(--dn-space-1); padding: var(--dn-space-2) var(--dn-space-2) var(--dn-space-1); }
 .model-picker-name { font-size: var(--dn-text-sm); font-weight: 600; }
 .model-picker-use { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-2); }
-.model-picker-item { align-items: flex-start; }
+.model-picker-item { align-items: flex-start; white-space: normal; }
 /* A long file name has no spaces to break at: let it wrap inside the row, and let the row grow (#1049). */
 .model-picker-item { padding-block: var(--dn-space-1); }
 .model-picker-label { min-width: 0; overflow-wrap: anywhere; }

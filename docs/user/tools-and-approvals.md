@@ -43,7 +43,7 @@ A tool server that runs in the sandbox and needs the internet gets a private net
 Almend's .deb package brings that rule for Almend's sandbox program (`/usr/bin/dn-sandbox-launch`), but switched off. Almend turns it on only after you agree:
 
 - A server that needs it shows **Needs permission** and doesn't start. Select **Review permission** on its row, or **Allow…** under **Settings → Tools → Sandbox on this computer**.
-- The dialog says what the rule changes and what to know about it. Select **Allow (needs your password)**, and your system asks for your password. **Not now** changes nothing.
+- The dialog says what the rule changes and what to know about it. Select **Allow**, and your system asks for your password. **Not now** changes nothing.
 - **Remove permission**, in the same place, takes the rule away again, after your password. Servers that need the internet then stop.
 
 **What the rule allows:** Almend's sandbox program may create a private network for each tool server. Each server in it can still reach only its allowed hosts. Your other programs stay as they are.
@@ -98,7 +98,7 @@ Almend remembers each tool as it was when you marked it reviewed. When you add a
 When a tool needs your OK, a card appears in the chat. It shows what the tool will do, its risk badge, and the exact arguments it will receive. Then choose:
 
 - **Allow once** (⌘↵, Ctrl+Enter on Windows and Linux): run it this time.
-- **Allow for this chat (8 hours)**: don't ask again for this tool in this chat. It's offered only for tools that change local data. It ends after 8 hours (the time the computer sleeps counts), when you switch the chat to another model or provider (a notice says "Allowed tools were reset because the model changed"), when the tool's risk or approval setting changes, when you remove the server, and when Almend restarts.
+- **Allow 8 hours**: don't ask again for this tool in this chat. It's offered only for tools that change local data. It ends after 8 hours (the time the computer sleeps counts), when you switch the chat to another model or provider (a notice says "Allowed tools were reset because the model changed"), when the tool's risk or approval setting changes, when you remove the server, and when Almend restarts.
 - **Deny** (Esc): don't run it.
 
 Nothing runs without an answer. If you don't answer within 10 minutes, the request expires and the tool doesn't run. If a different chat is waiting for your approval, a message at the top offers **Open chat**.

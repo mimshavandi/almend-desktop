@@ -263,7 +263,7 @@ export function ConnectCard({
         );
         const show = (
           <Button variant="ghost" size="sm" aria-label={`Show ${e.service} in tool servers`} onClick={() => showInToolServers(st, e)}>
-            Show in tool servers
+            Show in Tools
           </Button>
         );
         const ownApp = e.sign_in === "oauth" ? null : e.sign_in === "google" ? "Google" : "Microsoft";
@@ -378,10 +378,10 @@ export function ConnectCard({
                 ) : (
                   <Button
                     icon={<KeyRound {...ICON} aria-hidden="true" />}
-                    aria-label={`Use your own ${ownApp} app for ${e.service}`}
+                    aria-label={`Set up ${ownApp} app for ${e.service}`}
                     onClick={startSetup}
                   >
-                    Use your own {ownApp} app
+                    Set up {ownApp} app
                   </Button>
                 )}
               </>
@@ -429,7 +429,7 @@ export function ConnectCard({
                 <dd>
                   {formatDate(e.review_date)}, from{" "}
                   <Button variant="ghost" size="sm" icon={<ExternalLink {...ICON} aria-hidden="true" />} onClick={() => void openPage(e, e.review_source)}>
-                    {e.vendor}'s tool server page
+                    {e.vendor}'s page
                   </Button>
                 </dd>
               </dl>

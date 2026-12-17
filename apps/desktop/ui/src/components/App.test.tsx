@@ -898,7 +898,7 @@ describe("App", () => {
       });
     });
     expect(await screen.findByText(/summarising the earlier messages failed/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Start a new chat" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start new chat" }));
     expect(await screen.findByText("What can I help with?")).toBeTruthy();
   });
 
@@ -1067,7 +1067,7 @@ describe("App", () => {
     render(<App api={api} />);
     await openSettings("General");
     fireEvent.click(await screen.findByRole("button", { name: "Privacy policy" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Accessibility statement" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Accessibility" }));
     await waitFor(() => expect(links).toEqual(["https://almend.ai/privacy", "https://almend.ai/accessibility"]));
     expect(screen.queryByText(/Couldn't open the page/)).toBeNull();
     expect(screen.queryByRole("button", { name: /Impressum|Imprint|Legal notice/ })).toBeNull();
@@ -1288,7 +1288,7 @@ describe("App", () => {
       const other = screen.getByRole("button", { name: "Chat B", hidden: true });
       fireEvent.click(other);
       await waitFor(() => expect(other.getAttribute("aria-current")).toBe("page"));
-      fireEvent.click(screen.getByRole("button", { name: "Allow for cloud models" }));
+      fireEvent.click(screen.getByRole("button", { name: "Allow cloud models" }));
       await waitFor(() => expect(modelCalls).toEqual([[a.id, "byok:openai:gpt-5"]]));
     });
 
@@ -1338,9 +1338,9 @@ describe("App", () => {
     fireEvent.keyDown(box, { key: "Enter" });
     fireEvent.click(await screen.findByRole("button", { name: "Allow Gmail's content for cloud models" }));
     expect(await screen.findByText("Can Gmail's content go to your cloud chat model?")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Allow for cloud models" }));
+    fireEvent.click(screen.getByRole("button", { name: "Allow cloud models" }));
     await waitFor(() => expect(asked).toEqual([["gmail", true]]));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Choose a local model" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Choose local model" })).toBeNull());
     expect(sent).toBe(1);
     expect(box.value).toBe("hi");
   });
@@ -1691,7 +1691,7 @@ describe("App", () => {
     const card = await screen.findByTestId("approval-card");
     expect(card.textContent).toContain('"path": "notes/todo.md"');
     expect(screen.getByText("Changes local data")).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Allow for this chat \(8 hours\)/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Allow 8 hours/ })).toBeTruthy();
     expect(f.responses).toEqual([]);
     // Keys in the first 500 ms after the card appears are ignored.
     fireEvent.keyDown(card, { key: "Enter", metaKey: true, ctrlKey: true });
@@ -1705,7 +1705,7 @@ describe("App", () => {
     // Destructive: no "always allow"; Esc denies.
     act(() => f.approve({ type: "requested", prompt: prompt("destructive") }));
     const card2 = await screen.findByTestId("approval-card");
-    expect(screen.queryByRole("button", { name: /Allow for this chat \(8 hours\)/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Allow 8 hours/ })).toBeNull();
     await act(() => new Promise((r) => setTimeout(r, 550)));
     fireEvent.keyDown(card2, { key: "Escape" });
     await waitFor(() => expect(f.responses[1]).toEqual(["r-destructive", "deny"]));
@@ -1734,7 +1734,7 @@ describe("App", () => {
       }),
     );
     const card = await screen.findByTestId("approval-card");
-    expect(screen.queryByRole("button", { name: /Allow for this chat \(8 hours\)/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Allow 8 hours/ })).toBeNull();
     expect(screen.getByRole("button", { name: /Allow once/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Deny/ })).toBeTruthy();
     const why = screen.getByTestId("approval-why");
