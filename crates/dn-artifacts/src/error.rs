@@ -9,6 +9,15 @@ pub enum ArtifactError {
     #[error("artifact {id} not found")]
     NotFound { id: Id },
 
+    /// A page the model wrote names a browser storage API the sandbox does not give it.
+    #[error(
+        "`{api}` does not work in an artifact: the page runs in a sandbox with no browser \
+         storage. To remember things between visits, ask for `capabilities: [\"storage\"]` and \
+         use `window.almend.storage` (`get(key)`, `set(key, value)`, `delete(key)`, `keys()`; \
+         values are strings, so use JSON). Rewrite the page without `{api}`."
+    )]
+    BrowserStorage { api: &'static str },
+
     #[error("artifact {id} has no version {n}")]
     VersionNotFound { id: Id, n: u32 },
 
