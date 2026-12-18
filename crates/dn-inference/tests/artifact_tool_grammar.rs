@@ -58,3 +58,29 @@ fn a_rewrite_call_cannot_leave_out_its_payload() {
         );
     }
 }
+
+/// The tool's name is written before its arguments. llama.cpp writes object keys alphabetically,
+/// so without this a model must write the arguments first, and the first key it picks (`id`,
+/// `name`) chooses the tool for it: Llama 3.2 3B wrote `artifact_update` or `artifact_guide` for
+/// nearly every request to make an artifact.
+#[test]
+fn the_tool_name_comes_before_its_arguments() {
+    for specs in [
+        dn_artifacts::tool_specs(),
+        dn_artifacts::tool_specs().into_iter().take(1).collect(),
+    ] {
+        let schema = tool_call_schema(&specs).to_string();
+        let g = dn_inference::prompt::wrap_tool_grammar(
+            &llama_cpp_2::json_schema_to_grammar(&schema).expect("grammar"),
+        );
+        let calls: Vec<&str> = g
+            .lines()
+            .filter(|l| l.contains("-kv \",\" space") && l.contains("arguments-kv"))
+            .collect();
+        assert!(!calls.is_empty(), "no call rule in:\n{g}");
+        for l in calls {
+            let (n, a) = (l.find("name-kv"), l.find("arguments-kv"));
+            assert!(n < a, "the name must come first: {l}");
+        }
+    }
+}

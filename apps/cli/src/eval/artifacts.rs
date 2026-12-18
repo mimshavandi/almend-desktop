@@ -189,6 +189,10 @@ impl ToolExecutor for &Exec<'_> {
             trace.artifact_calls.push(ArtifactCall {
                 tool: call.name.clone(),
                 accepted: result.is_ok(),
+                refused: result
+                    .as_ref()
+                    .err()
+                    .map(|e| e.to_string().chars().take(160).collect()),
             });
             if let Ok(a) = &result {
                 trace.artifact = Some(a.artifact_id);
@@ -211,6 +215,8 @@ impl ToolExecutor for &Exec<'_> {
 pub struct ArtifactCall {
     pub tool: String,
     pub accepted: bool,
+    /// Why the host refused it, as the model was told (cut to 160 characters).
+    pub refused: Option<String>,
 }
 
 /// The checks, each one yes or no, read from the page's source.

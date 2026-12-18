@@ -154,6 +154,30 @@ pub fn tool_call_schema(tools: &[ToolSpec]) -> Value {
     }
 }
 
+/// A rule that writes one call, `"{" space <p>arguments-kv "," space <p>name-kv space "}"`,
+/// written with the name first. llama.cpp writes object keys alphabetically, so a model had to
+/// write the arguments before it had named the tool, and the first argument key it chose
+/// decided the tool: a small model made `artifact_update` or `artifact_guide` calls when it
+/// meant `artifact_create`. Any other rule is returned as it is.
+fn name_first(rule: &str) -> String {
+    let Some((lhs, rhs)) = rule.split_once(" ::= ") else {
+        return rule.to_string();
+    };
+    let t: Vec<&str> = rhs.split(' ').collect();
+    match t.as_slice() {
+        [open, "space", args, comma, "space", name, "space", close]
+            if *open == "\"{\""
+                && *comma == "\",\""
+                && *close == "\"}\""
+                && args.ends_with("arguments-kv")
+                && name.ends_with("name-kv") =>
+        {
+            format!("{lhs} ::= {open} space {name} {comma} space {args} space {close}")
+        }
+        _ => rule.to_string(),
+    }
+}
+
 /// Wrap a GBNF grammar for one tool-call JSON object (root rule `root`) so it matches
 /// `<tool_call>\n{json}\n</tool_call>`, one or more times.
 pub fn wrap_tool_grammar(json_gbnf: &str) -> String {
@@ -164,6 +188,7 @@ pub fn wrap_tool_grammar(json_gbnf: &str) -> String {
                 .map(|r| format!("tool-json ::={r}"))
                 .unwrap_or_else(|| l.to_string())
         })
+        .map(|l| name_first(&l))
         .collect::<Vec<_>>()
         .join("\n");
     format!(

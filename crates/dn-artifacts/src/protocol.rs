@@ -132,6 +132,9 @@ fn parse_capability(name: &str) -> Option<ArtifactCapability> {
     }
 }
 
+/// What an artifact id looks like (a UUID), so a grammar cannot write a made-up one.
+const ARTIFACT_ID_PATTERN: &str =
+    "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$";
 const CAPABILITIES_DESCRIPTION: &str = "What the artifact asks to do beyond showing itself; the person allows each one or not. `storage`: remember things on this computer through `window.almend.storage` (5 MB). `model`: ask the person's own AI model questions through `window.almend.model.complete`, within a daily limit. `files.open` and `files.save`: open or save one file the person picks, through `window.almend.files`.";
 const DOC_DESCRIPTION: &str = "The document, as JSON of schema `almend.doc/1`. Call artifact_guide(\"artifact-doc\") for the shape. The host checks it and refuses a document that breaks a rule, naming the field and the rule.";
 
@@ -227,7 +230,7 @@ fn create_schema() -> Value {
 
 /// `artifact_rewrite`: the new text (`content`) or a document (`doc`), never neither.
 fn rewrite_schema() -> Value {
-    let id = json!({ "type": "string", "description": "Artifact id returned by artifact_create." });
+    let id = json!({ "type": "string", "pattern": ARTIFACT_ID_PATTERN, "description": "Artifact id returned by artifact_create." });
     let path = json!({ "type": "string", "description": "The file to replace or add, for an artifact of several files." });
     let content = json!({ "type": "string", "minLength": 1, "description": "New full content." });
     let caps_desc = "What the new version asks to do (leave it out to keep what the last version asked for) beyond showing itself; the person allows each one or not. `storage`: remember things on this computer through `window.almend.storage` (5 MB). `model`: ask the person's own AI model questions through `window.almend.model.complete`, within a daily limit. `files.open` and `files.save`: open or save one file the person picks, through `window.almend.files`.";
@@ -281,9 +284,9 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string", "description": "Artifact id returned by artifact_create." },
+                    "id": { "type": "string", "pattern": ARTIFACT_ID_PATTERN, "description": "Artifact id returned by artifact_create." },
                     "path": { "type": "string", "description": "The file to edit, for an artifact of several files." },
-                    "old_str": { "type": "string", "description": "Exact text to replace (must occur once)." },
+                    "old_str": { "type": "string", "minLength": 1, "description": "Exact text to replace (must occur once)." },
                     "new_str": { "type": "string", "description": "Replacement text (may be empty to delete)." }
                 },
                 "required": ["id", "old_str", "new_str"],
@@ -1475,6 +1478,15 @@ mod unused_capability_tests {
         ));
         assert!(!accepts(TOOL_UPDATE, json!({"id":id,"old_str":"a"})));
         assert!(!accepts(TOOL_UPDATE, json!({"id":id,"new_str":"a"})));
+        assert!(!accepts(
+            TOOL_UPDATE,
+            json!({"id":id,"old_str":"","new_str":"b"})
+        ));
+        assert!(!accepts(
+            TOOL_UPDATE,
+            json!({"id":"abc","old_str":"a","new_str":"b"})
+        ));
+        assert!(!accepts(TOOL_REWRITE, json!({"id":"abc","content":"x"})));
     }
 
     #[test]
