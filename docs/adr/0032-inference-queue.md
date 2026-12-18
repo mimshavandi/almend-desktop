@@ -71,7 +71,7 @@ Every use of a model becomes a **work item**: a chat turn, a transcription, a sp
   - For a paired app's long job, the host accepts the job and it waits, not running, until the person answers on the desktop. The app sees it as paused (§7).
   - Each answer applies to that one job only.
   - A job the person has not answered does not run. It waits until the person answers or cancels it, or the app cancels it.
-  - **Open details, not decided,** for the Design System review: the default night window; how an app's grant (`long_jobs_window`) limits the answers offered; and whether an "always" answer is ever offered.
+  - **Open details, not decided,** for the owner before #1133 is built: the night window's time range; how an app's grant (`long_jobs_window`) limits the answers offered; and whether an "always" answer is ever offered.
 - **A segment's result is saved before it is marked done.** After a crash or restart, the job resumes with the first segment not done. A done segment is never rendered again unless its input changed.
 - **Pause and resume** by the person, by the app (for its own jobs), and automatically: on battery, outside the time the person chose for it (§6), or when tier-1 work needs the memory.
 - **Cancel** stops queued segments at once and the running one as soon as the engine allows. Done segments are kept until deleted.
@@ -82,7 +82,7 @@ Every use of a model becomes a **work item**: a chat turn, a transcription, a sp
 - **Positions and estimates are shown to each owner for its own work only**: the person sees everything; an app sees its own items (OML §5.3). Estimates shown to apps are rounded to 10 seconds (to 1 minute above 10 minutes), so they say less about when the person is busy (OML §6.7). Positions and `host_state` are left exact: an app needs them to show its own place in line, and they reveal no more than the rounded estimate.
 - **Cancel** is always available: closing a request cancels it; jobs have a Cancel button and an API call.
 - **On battery,** tier-4 work pauses (`paused: on_battery`) unless the person allowed it for that job or app. When power returns, it resumes on its own. On a desktop without a battery, this never applies.
-- **Reasons map to OML's `paused_reason`:** battery → `on_battery`, waiting for the night or idle time the person chose → `scheduled`, paused by the person → `user`, memory or tier-1 work → `host_busy`. OML has no reason yet for "waiting for the person to choose when to run" (§6); that gap is raised on the specification, and what the host reports until then is decided with it.
+- **Reasons map to OML's `paused_reason`:** battery → `on_battery`, waiting for the night or idle time the person chose → `scheduled`, paused by the person → `user`, memory or tier-1 work → `host_busy`. OML has no reason yet for "waiting for the person to choose when to run" (§6); that gap is raised on the specification, and how the host reports it until then is to be decided with that change.
 
 ### 8. Activity panel
 
