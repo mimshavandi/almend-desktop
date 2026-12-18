@@ -326,6 +326,8 @@ pub fn send(
     let reservation = state.reserve(conversation_id)?;
     let (model, backend) = model_for_turn(state, conversation_id)?;
     let mode = ArtifactMode::for_model(state, &model);
+    // The project search's embedding model runs here, before the database is taken (#1083).
+    let search = crate::knowledge::prepare_search(state, conversation_id, Some(&text))?;
     let (user, assistant, title, history, skill, read, grants_reset) = {
         let db = state.db()?;
         let conv = store::get_conversation(&db, conversation_id)?;
@@ -348,7 +350,14 @@ pub fn send(
         if let Some(s) = &skill {
             crate::skills::record_answer_skill(&db, conversation_id, assistant.id, s)?;
         }
-        let history = turn_parts(state, &db, conversation_id, assistant.id, skill.as_deref())?;
+        let history = turn_parts(
+            state,
+            &db,
+            conversation_id,
+            assistant.id,
+            skill.as_deref(),
+            &search,
+        )?;
         (user, assistant, title, history, skill, read, grants_reset)
     };
     let label = skill.as_ref().map(|s| s.skill.label());
@@ -402,6 +411,7 @@ pub fn regenerate(
     let reservation = state.reserve(conversation_id)?;
     let (model, backend) = model_for_turn(state, conversation_id)?;
     let mode = ArtifactMode::for_model(state, &model);
+    let search = crate::knowledge::prepare_search(state, conversation_id, None)?;
     let (assistant, history, skill, read, grants_reset) = {
         let db = state.db()?;
         let msgs = store::list_messages(&db, conversation_id)?;
@@ -424,7 +434,14 @@ pub fn regenerate(
         if let Some(s) = &skill {
             crate::skills::record_answer_skill(&db, conversation_id, assistant.id, s)?;
         }
-        let history = turn_parts(state, &db, conversation_id, assistant.id, skill.as_deref())?;
+        let history = turn_parts(
+            state,
+            &db,
+            conversation_id,
+            assistant.id,
+            skill.as_deref(),
+            &search,
+        )?;
         (assistant, history, skill, read, grants_reset)
     };
     let label = skill.as_ref().map(|s| s.skill.label());
@@ -550,6 +567,7 @@ fn turn_parts(
     conversation_id: Id,
     exclude: Id,
     skill: Option<&Skill>,
+    search: &crate::knowledge::SearchPrep,
 ) -> IpcResult<TurnInput> {
     let project = crate::projects::instructions_for(db, conversation_id)?;
     let messages = store::list_messages(db, conversation_id)?;
@@ -559,7 +577,7 @@ fn turn_parts(
         .find(|m| m.role == Role::User)
         .map(|m| m.text())
         .unwrap_or_default();
-    let retrieved = crate::knowledge::context_for(state, db, conversation_id, exclude, &question)?;
+    let retrieved = crate::knowledge::context_for(db, conversation_id, exclude, &question, search)?;
     let attached = attached_files_note(db, conversation_id)?;
     // The core profile (ADR-0020 §4.1): frozen per chat, in the stable prefix (#511).
     let conversation = store::get_conversation(db, conversation_id)?;
@@ -2580,6 +2598,80 @@ mod tests {
         let reqs = rec.requests.lock().unwrap();
         assert!(system_text(&reqs[0]).contains("Answer in British English."));
         assert!(!system_text(&reqs[1]).contains("British"));
+    }
+
+    /// #1083: a message in a project chat searched the project's files with the database
+    /// connection already held, and the search read the settings through `AppState::db`
+    /// again: the same thread waited for a lock it held, and every other use of the database
+    /// (the window's save on close, Settings, the activity list) waited behind it, so the
+    /// app froze. It only happens with local models on (the app always has them).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_message_in_a_project_chat_with_local_models_on_does_not_wait_on_itself() {
+        let rec = Arc::new(Recorder::default());
+        let dir = std::env::temp_dir().join(format!("dn-chat-1083-{}", Id::new()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut models = crate::models::ModelRegistry::default();
+        models.register("local:scripted".parse().unwrap(), rec.clone());
+        models.local = Some(crate::local::LocalModels::for_tests(&dir));
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        s.agent = crate::agent::Agent::load(crate::agent::skills_dir(None).as_deref());
+        let st = Arc::new(s);
+        let mut settings = crate::settings::Settings::default();
+        settings
+            .slots
+            .insert("chat".into(), "local:scripted".into());
+        st.save_settings(&settings).unwrap();
+        let conv = {
+            let db = st.db().unwrap();
+            let p = dn_store::project::create_project(&db, "Thesis").unwrap();
+            store::create_conversation_in(&db, "New chat", Some(p.id)).unwrap()
+        };
+        let (events, first) = sink();
+        // Plain threads, not `spawn_blocking`: a send that waits on itself must fail this test,
+        // not keep the runtime from shutting down.
+        let (done, result) = std::sync::mpsc::channel();
+        let sender = Arc::clone(&st);
+        std::thread::spawn(move || {
+            let _ = done.send(send(&sender, conv.id, "hi".into(), first).map(drop));
+        });
+        result
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the send waits on the database lock it already holds")
+            .unwrap();
+        // The database is free for everyone else while the answer runs, and the turn ends.
+        let (done, result) = std::sync::mpsc::channel();
+        let free = Arc::clone(&st);
+        std::thread::spawn(move || {
+            let _ = done.send(free.settings().map(drop));
+        });
+        result
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the database is held")
+            .unwrap();
+        wait_idle(&st, conv.id).await;
+        assert!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, ChatEvent::Done { .. })),
+            "{:?}",
+            events.lock().unwrap()
+        );
+        // Answering again takes the same path.
+        let (done, result) = std::sync::mpsc::channel();
+        let again = Arc::clone(&st);
+        let (_events, sink) = sink();
+        std::thread::spawn(move || {
+            let _ = done.send(regenerate(&again, conv.id, sink).map(drop));
+        });
+        result
+            .recv_timeout(Duration::from_secs(10))
+            .expect("regenerate waits on the database lock it already holds")
+            .unwrap();
+        wait_idle(&st, conv.id).await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A model whose size nobody knows: [`Recorder`]'s answers, no `limits`.
