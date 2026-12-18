@@ -17,7 +17,7 @@ use dn_models::{Catalog, CatalogEntry, FitReport, Gguf, Machine, ModelFootprint}
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
@@ -316,9 +316,60 @@ impl<B: InferenceBackend> Drop for Resident<B> {
     }
 }
 
+/// A loaded embedding model that is unloaded from its backend when its last user lets go,
+/// like [`Resident`]: a project index or an add-on may still be embedding when the app
+/// replaces the model or quits, and the model must then be freed when that ends, not leak.
+pub struct ResidentEmbedding<B: InferenceBackend> {
+    model: Option<LoadedModel<B>>,
+}
+
+impl<B: InferenceBackend> ResidentEmbedding<B> {
+    fn new(model: LoadedModel<B>) -> Self {
+        Self { model: Some(model) }
+    }
+
+    fn loaded(&self) -> &LoadedModel<B> {
+        self.model
+            .as_ref()
+            .expect("a ResidentEmbedding holds its model until dropped")
+    }
+
+    pub fn handle(&self) -> &dn_inference::ModelHandle {
+        self.loaded().handle()
+    }
+
+    pub fn backend(&self) -> &Arc<B> {
+        self.loaded().backend()
+    }
+
+    pub async fn embed(&self, input: &[String]) -> dn_inference::Result<Vec<Vec<f32>>> {
+        self.loaded().embed(input).await
+    }
+
+    /// Unloads now and waits for it (used when nothing else holds the model).
+    pub async fn unload(mut self) -> dn_inference::Result<()> {
+        match self.model.take() {
+            Some(m) => m.unload().await,
+            None => Ok(()),
+        }
+    }
+}
+
+impl<B: InferenceBackend> Drop for ResidentEmbedding<B> {
+    fn drop(&mut self) {
+        if let Some(m) = self.model.take() {
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = m.unload().await {
+                    tracing::warn!("could not unload the embedding model: {e}");
+                }
+            });
+        }
+    }
+}
+
 /// The loaded embedding model: its id, the model, and its file's SHA-256 (the catalogue's;
 /// `None` for a model from elsewhere).
-type EmbeddingSlot<B> = (String, Arc<LoadedModel<B>>, Option<String>);
+type EmbeddingSlot<B> = (String, Arc<ResidentEmbedding<B>>, Option<String>);
 
 pub struct LocalModels<B: InferenceBackend = LlamaCppBackend> {
     dir: PathBuf,
@@ -339,6 +390,8 @@ pub struct LocalModels<B: InferenceBackend = LlamaCppBackend> {
     /// Whether `dir` is the app's own default folder. A folder the user chose
     /// (`$DN_MODELS_DIR`) is never removed: "Delete all" deletes only our files in it.
     owns_dir: bool,
+    /// Set at app exit ([`Self::close`]): no model loads after it.
+    closed: AtomicBool,
     /// The one local model the app holds (others may live on briefly in running replies).
     loaded: tokio::sync::Mutex<Option<(String, Arc<Resident<B>>)>>,
     /// The embedding model for knowledge search (#116), in its own slot so it never evicts
@@ -815,6 +868,7 @@ impl<B: InferenceBackend> LocalModels<B> {
             sink: Mutex::new(None),
             backend,
             owns_dir: false,
+            closed: AtomicBool::new(false),
             loaded: tokio::sync::Mutex::new(None),
             embedding: tokio::sync::Mutex::new(None),
             externals: Mutex::new(Vec::new()),
@@ -1654,6 +1708,43 @@ impl<B: InferenceBackend> LocalModels<B> {
         Ok(())
     }
 
+    /// Lets go of the loaded chat and embedding models and waits for each to free its context.
+    /// A model a reply or an embedding run still uses is freed when that ends (the caller
+    /// cancels replies first; both slots free on the last user's drop). At app exit this has to finish before the process ends:
+    /// llama.cpp's GPU teardown aborts if a model or context is still alive then (#1082).
+    pub async fn unload_all(&self) {
+        if let Some((_, m)) = self.loaded.lock().await.take() {
+            match Arc::try_unwrap(m) {
+                Ok(idle) => idle.unload_now().await,
+                Err(in_use) => drop(in_use),
+            }
+        }
+        if let Some((_, m, _)) = self.embedding.lock().await.take()
+            && let Ok(idle) = Arc::try_unwrap(m)
+            && let Err(e) = idle.unload().await
+        {
+            tracing::warn!("could not unload the embedding model: {e}");
+        }
+    }
+
+    /// App exit: no model loads from now on (a background job asking for one gets an error,
+    /// not a model that nothing would free), and the loaded ones are freed ([`Self::unload_all`]).
+    pub async fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.unload_all().await;
+    }
+
+    fn check_open(&self) -> Result<(), CoreError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(CoreError::ModelUnavailable {
+                user_message: "Almend is closing.".into(),
+                developer_message: "local models are closed for exit".into(),
+                recovery: vec![],
+            });
+        }
+        Ok(())
+    }
+
     /// Stops every download (app exit). Partial files stay for the next start.
     pub fn pause_all(&self) {
         let ids: Vec<String> = lock(&self.tasks).keys().cloned().collect();
@@ -1836,18 +1927,7 @@ impl<B: InferenceBackend> LocalModels<B> {
         for l in locks {
             drop(l.lock().await);
         }
-        if let Some((_, m)) = self.loaded.lock().await.take() {
-            match Arc::try_unwrap(m) {
-                Ok(idle) => idle.unload_now().await,
-                Err(in_use) => drop(in_use),
-            }
-        }
-        if let Some((_, m, _)) = self.embedding.lock().await.take()
-            && let Ok(idle) = Arc::try_unwrap(m)
-            && let Err(e) = idle.unload().await
-        {
-            tracing::warn!("could not unload the embedding model: {e}");
-        }
+        self.unload_all().await;
         let ignore_missing = |r: std::io::Result<()>| match r {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
@@ -1921,6 +2001,7 @@ impl<B: InferenceBackend> LocalModels<B> {
             });
         }
         let mut loaded = self.loaded.lock().await;
+        self.check_open()?;
         if let Some((cur, m)) = loaded.as_ref()
             && cur == id
         {
@@ -1970,7 +2051,7 @@ impl<B: InferenceBackend> LocalModels<B> {
     pub async fn embedding_model(
         &self,
         id: &str,
-    ) -> Result<(Arc<LoadedModel<B>>, Option<String>), CoreError> {
+    ) -> Result<(Arc<ResidentEmbedding<B>>, Option<String>), CoreError> {
         let unavailable = |user: String, dev: String| CoreError::ModelUnavailable {
             user_message: user,
             developer_message: dev,
@@ -2010,6 +2091,7 @@ impl<B: InferenceBackend> LocalModels<B> {
             ));
         }
         let mut slot = self.embedding.lock().await;
+        self.check_open()?;
         if let Some((cur, m, sha)) = slot.as_ref()
             && cur == id
         {
@@ -2063,7 +2145,7 @@ impl<B: InferenceBackend> LocalModels<B> {
                     format!("load {id}: {err}"),
                 )
             })?;
-        let m = Arc::new(m);
+        let m = Arc::new(ResidentEmbedding::new(m));
         *slot = Some((id.to_string(), Arc::clone(&m), sha256.clone()));
         Ok((m, sha256))
     }
@@ -3142,6 +3224,98 @@ mod tests {
         );
         assert!(lm.chat_model("e").await.is_err());
         drop(chat);
+    }
+
+    /// #1082: at exit every loaded model is unloaded, the chat model and the embedding model,
+    /// even one a reply still holds (it goes when that reply lets go).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn unload_all_frees_the_chat_and_embedding_models_and_one_still_in_use_when_it_ends() {
+        let dir = Dir(std::env::temp_dir().join(format!("dn-local-exit-{}", dn_core::Id::new())));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        for id in ["a", "e"] {
+            std::fs::write(dir.0.join(format!("{id}.gguf")), tiny_gguf()).unwrap();
+            std::fs::write(dir.0.join(format!("{id}.gguf.sha256")), "aa").unwrap();
+        }
+        let n = tiny_gguf().len() as u64;
+        let mut e = entry("e", n, "aa");
+        e.capabilities = vec![Capability::Embedding];
+        let rec = Arc::new(Recorder::default());
+        let lm = LocalModels::with_parts(
+            dir.0.clone(),
+            Catalog {
+                version: 1,
+                models: vec![entry("a", n, "aa"), e],
+            },
+            Machine::cpu_only(16 << 30),
+            pull_fetch(),
+            Arc::clone(&rec),
+        );
+        let chat = lm.chat_model("a").await.unwrap();
+        drop(lm.embedding_model("e").await.unwrap());
+        lm.unload_all().await;
+        assert_eq!(*lock(&rec.0), ["load a", "load e", "unload e"]);
+        drop(chat);
+        for _ in 0..200 {
+            if lock(&rec.0).len() == 4 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert_eq!(
+            *lock(&rec.0),
+            ["load a", "load e", "unload e", "unload a"],
+            "the chat model went when its reply ended"
+        );
+        // Nothing is left to free a second time.
+        lm.unload_all().await;
+        assert_eq!(lock(&rec.0).len(), 4);
+    }
+
+    /// #1082: an embedding run (a project index, an add-on) that still holds the model at exit
+    /// doesn't leak it: it is freed when the run lets go. After `close`, nothing loads again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_embedding_model_in_use_at_exit_is_freed_when_its_run_ends_and_nothing_reloads() {
+        let dir = Dir(std::env::temp_dir().join(format!("dn-local-exit2-{}", dn_core::Id::new())));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        for id in ["a", "e"] {
+            std::fs::write(dir.0.join(format!("{id}.gguf")), tiny_gguf()).unwrap();
+            std::fs::write(dir.0.join(format!("{id}.gguf.sha256")), "aa").unwrap();
+        }
+        let n = tiny_gguf().len() as u64;
+        let mut e = entry("e", n, "aa");
+        e.capabilities = vec![Capability::Embedding];
+        let rec = Arc::new(Recorder::default());
+        let lm = LocalModels::with_parts(
+            dir.0.clone(),
+            Catalog {
+                version: 1,
+                models: vec![entry("a", n, "aa"), e],
+            },
+            Machine::cpu_only(16 << 30),
+            pull_fetch(),
+            Arc::clone(&rec),
+        );
+        let (running, _) = lm.embedding_model("e").await.unwrap();
+        lm.close().await;
+        assert_eq!(*lock(&rec.0), ["load e"], "still held by the run");
+        drop(running);
+        for _ in 0..200 {
+            if lock(&rec.0).len() == 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert_eq!(*lock(&rec.0), ["load e", "unload e"]);
+        // Closed: neither slot loads a model again.
+        let closed = |r: Result<_, CoreError>| match r.map(drop) {
+            Err(CoreError::ModelUnavailable {
+                developer_message, ..
+            }) => developer_message == "local models are closed for exit",
+            _ => false,
+        };
+        assert!(closed(lm.chat_model("a").await.map(drop)));
+        assert!(closed(lm.embedding_model("e").await.map(drop)));
+        assert_eq!(lock(&rec.0).len(), 2, "nothing was loaded after close");
     }
 
     #[tokio::test(flavor = "multi_thread")]
