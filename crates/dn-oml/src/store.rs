@@ -1,0 +1,875 @@
+//! Grants, their bound models and activity metadata (OML §1.5, §1.6; ADR-0030 §2, §7).
+//!
+//! Tables, all prefixed `oml_`, run by `dn-store` from [`migrations`]:
+//! - `oml_grants`: one row per grant: the app's endpoint id, its declared (unverified) name
+//!   and developer, the approved manifest (canonical JSON) and digest, limits, times;
+//! - `oml_grant_capabilities`, `oml_grant_models`: approved capabilities and the model ids
+//!   bound to each;
+//! - `oml_activity`: metadata only (time, endpoint, status, capability, model, sizes), never
+//!   content (ADR-0030 §2, OML §6.5).
+//!
+//! **Ending a grant** ([`revoke_grant`], or expiry) deletes everything held for it and keeps
+//! only its app id and end time, so the app can be told `grant_revoked` (OML §1.6); [`purge`]
+//! removes even that after 30 days. Grants are not devices: nothing here touches the device
+//! group.
+
+use crate::manifest::{Manifest, ValidManifest};
+use crate::matching::{CapabilityMatch, MatchGap};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fmt;
+
+/// How long an ended grant's app id and end time are kept (OML §1.6: at most 30 days).
+pub const ENDED_GRANT_KEPT_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+/// How long activity metadata is kept (ADR-0030 §7: the last 7 days).
+pub const ACTIVITY_KEPT_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
+const MIGRATION_1: &str = "
+CREATE TABLE oml_grants (
+    id              TEXT PRIMARY KEY,
+    -- The app install's Ed25519 public key, 64 lowercase hex characters.
+    app_id          TEXT    NOT NULL,
+    -- Declared by the app, never verified. NULL once the grant has ended.
+    app_name        TEXT,
+    app_developer   TEXT,
+    manifest_json   TEXT,
+    manifest_digest TEXT,
+    limits_json     TEXT,
+    created_at      INTEGER NOT NULL,
+    expires_at      INTEGER,
+    revoked_at      INTEGER,
+    CHECK ((revoked_at IS NULL) = (manifest_json IS NOT NULL))
+);
+-- One live grant per app install.
+CREATE UNIQUE INDEX oml_grants_live_app ON oml_grants (app_id) WHERE revoked_at IS NULL;
+CREATE INDEX oml_grants_app ON oml_grants (app_id);
+
+CREATE TABLE oml_grant_capabilities (
+    grant_id        TEXT NOT NULL REFERENCES oml_grants (id) ON DELETE CASCADE,
+    capability_id   TEXT NOT NULL,
+    capability_type TEXT NOT NULL,
+    position        INTEGER NOT NULL,
+    PRIMARY KEY (grant_id, capability_id)
+);
+
+CREATE TABLE oml_grant_models (
+    grant_id      TEXT NOT NULL,
+    capability_id TEXT NOT NULL,
+    model_id      TEXT NOT NULL,
+    position      INTEGER NOT NULL,
+    PRIMARY KEY (grant_id, capability_id, model_id),
+    FOREIGN KEY (grant_id, capability_id)
+        REFERENCES oml_grant_capabilities (grant_id, capability_id) ON DELETE CASCADE
+);
+
+-- Metadata only: never prompts, audio, results or raw paths.
+CREATE TABLE oml_activity (
+    id             INTEGER PRIMARY KEY,
+    grant_id       TEXT    NOT NULL REFERENCES oml_grants (id) ON DELETE CASCADE,
+    at             INTEGER NOT NULL,
+    endpoint       TEXT    NOT NULL,
+    status         INTEGER NOT NULL,
+    capability_id  TEXT,
+    model_id       TEXT,
+    request_bytes  INTEGER NOT NULL,
+    response_bytes INTEGER NOT NULL
+);
+CREATE INDEX oml_activity_grant ON oml_activity (grant_id, at);
+";
+
+/// Schema migrations for the `oml_` tables, in order; new ones are only appended.
+/// `dn-store` runs them.
+pub fn migrations() -> &'static [&'static str] {
+    &[MIGRATION_1]
+}
+
+/// An endpoint id: an Ed25519 public key (OML §2), shown as 64 lowercase hex characters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct EndpointId([u8; 32]);
+
+impl EndpointId {
+    pub const fn from_bytes(b: [u8; 32]) -> Self {
+        Self(b)
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    /// Parses 64 hex characters (either case).
+    pub fn from_hex(s: &str) -> Option<Self> {
+        if s.len() != 64 || !s.is_ascii() {
+            return None;
+        }
+        let mut out = [0u8; 32];
+        for (i, b) in out.iter_mut().enumerate() {
+            *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()?;
+        }
+        Some(Self(out))
+    }
+}
+
+impl fmt::Display for EndpointId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for b in self.0 {
+            write!(f, "{b:02x}")?;
+        }
+        Ok(())
+    }
+}
+
+/// When long jobs may run (OML §5.4, `long_jobs_window`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum LongJobsWindow {
+    Named(WindowName),
+    /// A daily window in the host's local time, `HH:MM`.
+    Daily {
+        start: String,
+        end: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowName {
+    AnyTime,
+    IdleOnly,
+}
+
+/// Per-app limits (OML §5.4), as `GET /oml/v0/grant` shows them. The person sets them at
+/// approval; there are no defaults here (ADR-0032 §5, which proposes them, isn't accepted).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Limits {
+    pub requests_per_minute: u32,
+    pub max_concurrent_requests: u32,
+    pub max_queued_jobs: u32,
+    pub max_job_segments: u32,
+    pub max_job_hours: f64,
+    pub long_jobs_window: LongJobsWindow,
+    pub run_on_battery: bool,
+}
+
+/// An approved capability and the model ids bound to it (possibly none).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GrantCapability {
+    pub id: String,
+    pub kind: String,
+    pub models: Vec<String>,
+}
+
+/// A live grant.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Grant {
+    pub id: String,
+    pub app: EndpointId,
+    pub manifest: Manifest,
+    pub manifest_digest: String,
+    pub capabilities: Vec<GrantCapability>,
+    pub limits: Limits,
+    pub created_at: i64,
+    pub expires_at: Option<i64>,
+}
+
+/// What the person approved for one capability: the models they bound to it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Binding {
+    pub capability_id: String,
+    pub models: Vec<String>,
+}
+
+/// A grant to create, after the person approved it.
+pub struct NewGrant<'a> {
+    pub app: EndpointId,
+    pub manifest: &'a ValidManifest,
+    /// [`crate::match_manifest`] for this manifest: bound models must come from it.
+    pub matches: &'a [CapabilityMatch],
+    /// The approved capabilities. One the person refused is simply not listed.
+    pub bindings: &'a [Binding],
+    pub limits: Limits,
+    pub expires_at: Option<i64>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum GrantError {
+    #[error("sqlite: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("json: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("this app already has a live grant")]
+    AlreadyGranted,
+    #[error("capability `{0}` is not in the manifest")]
+    UnknownCapability(String),
+    #[error("capability `{0}` is approved twice")]
+    DuplicateBinding(String),
+    #[error("capability `{0}` is of a type this host doesn't know and is left out")]
+    LeftOut(String),
+    #[error("capability `{0}` runs as jobs, which this host can't run yet (ADR-0032)")]
+    NeedsJobs(String),
+    #[error("model `{model}` was not offered for capability `{capability}`")]
+    ModelNotOffered { capability: String, model: String },
+    #[error("stored grant is invalid: {0}")]
+    Corrupt(String),
+}
+
+/// Creates a grant. Refuses a binding outside what was offered: a model not in the
+/// capability's matches (so never a `too_large` one), a capability left out or not in the
+/// manifest.
+pub fn create_grant(conn: &Connection, new: NewGrant, now_ms: i64) -> Result<Grant, GrantError> {
+    let mut seen = HashSet::new();
+    let mut caps = Vec::new();
+    for b in new.bindings {
+        if !seen.insert(b.capability_id.as_str()) {
+            return Err(GrantError::DuplicateBinding(b.capability_id.clone()));
+        }
+        let m = new
+            .matches
+            .iter()
+            .find(|m| m.id == b.capability_id)
+            .ok_or_else(|| GrantError::UnknownCapability(b.capability_id.clone()))?;
+        match m.gap {
+            Some(MatchGap::UnknownType) => return Err(GrantError::LeftOut(m.id.clone())),
+            Some(MatchGap::NeedsJobs) => return Err(GrantError::NeedsJobs(m.id.clone())),
+            _ => {}
+        }
+        let mut models = Vec::new();
+        for model in &b.models {
+            if !m.models.iter().any(|o| &o.id == model) {
+                return Err(GrantError::ModelNotOffered {
+                    capability: m.id.clone(),
+                    model: model.clone(),
+                });
+            }
+            if !models.contains(model) {
+                models.push(model.clone());
+            }
+        }
+        caps.push(GrantCapability {
+            id: m.id.clone(),
+            kind: m.kind.clone(),
+            models,
+        });
+    }
+    let app = new.app.to_string();
+    let live: Option<String> = conn
+        .query_row(
+            "SELECT id FROM oml_grants WHERE app_id = ?1 AND revoked_at IS NULL",
+            [&app],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if live.is_some() {
+        return Err(GrantError::AlreadyGranted);
+    }
+
+    let manifest = new.manifest.manifest();
+    let grant = Grant {
+        id: dn_core::Id::new().to_string(),
+        app: new.app,
+        manifest: manifest.clone(),
+        manifest_digest: new.manifest.digest().to_string(),
+        capabilities: caps,
+        limits: new.limits,
+        created_at: now_ms,
+        expires_at: new.expires_at,
+    };
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "INSERT INTO oml_grants (id, app_id, app_name, app_developer, manifest_json,
+             manifest_digest, limits_json, created_at, expires_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            grant.id,
+            app,
+            manifest.app.name,
+            manifest.app.developer,
+            new.manifest.canonical_json(),
+            grant.manifest_digest,
+            serde_json::to_string(&grant.limits)?,
+            now_ms,
+            grant.expires_at,
+        ],
+    )?;
+    for (i, c) in grant.capabilities.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO oml_grant_capabilities (grant_id, capability_id, capability_type, position)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![grant.id, c.id, c.kind, i as i64],
+        )?;
+        for (j, m) in c.models.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO oml_grant_models (grant_id, capability_id, model_id, position)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![grant.id, c.id, m, j as i64],
+            )?;
+        }
+    }
+    tx.commit()?;
+    Ok(grant)
+}
+
+/// What the host knows about an app endpoint id.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Lookup {
+    Live(Box<Grant>),
+    /// Its grant ended (revoked, ended by the app, or expired) at `ended_at`, within the last
+    /// 30 days.
+    Ended {
+        ended_at: i64,
+    },
+    /// No grant, or one that ended more than 30 days ago.
+    Unknown,
+}
+
+/// The grant of `app`. A live grant past its `expires_at` is ended here, with the same
+/// effect as a revocation (OML §1.6), and reported as ended.
+pub fn lookup(conn: &Connection, app: &EndpointId, now_ms: i64) -> Result<Lookup, GrantError> {
+    let app_hex = app.to_string();
+    type Row = (String, String, String, String, i64, Option<i64>);
+    let live: Option<Row> = conn
+        .query_row(
+            "SELECT id, manifest_json, manifest_digest, limits_json, created_at, expires_at
+             FROM oml_grants WHERE app_id = ?1 AND revoked_at IS NULL",
+            [&app_hex],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
+        .optional()?;
+    if let Some((id, manifest, digest, limits, created_at, expires_at)) = live {
+        if let Some(exp) = expires_at
+            && exp <= now_ms
+        {
+            revoke_grant(conn, &id, exp)?;
+            return Ok(Lookup::Ended { ended_at: exp });
+        }
+        let manifest: Manifest = serde_json::from_str(&manifest)?;
+        let limits: Limits = serde_json::from_str(&limits)?;
+        let capabilities = load_capabilities(conn, &id)?;
+        return Ok(Lookup::Live(Box::new(Grant {
+            id,
+            app: *app,
+            manifest,
+            manifest_digest: digest,
+            capabilities,
+            limits,
+            created_at,
+            expires_at,
+        })));
+    }
+    let ended: Option<i64> = conn.query_row(
+        "SELECT MAX(revoked_at) FROM oml_grants WHERE app_id = ?1 AND revoked_at IS NOT NULL",
+        [&app_hex],
+        |r| r.get(0),
+    )?;
+    Ok(match ended {
+        Some(t) if now_ms - t <= ENDED_GRANT_KEPT_MS => Lookup::Ended { ended_at: t },
+        _ => Lookup::Unknown,
+    })
+}
+
+fn load_capabilities(
+    conn: &Connection,
+    grant_id: &str,
+) -> Result<Vec<GrantCapability>, GrantError> {
+    let mut caps: Vec<GrantCapability> = conn
+        .prepare(
+            "SELECT capability_id, capability_type FROM oml_grant_capabilities
+             WHERE grant_id = ?1 ORDER BY position",
+        )?
+        .query_map([grant_id], |r| {
+            Ok(GrantCapability {
+                id: r.get(0)?,
+                kind: r.get(1)?,
+                models: vec![],
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut stmt = conn.prepare(
+        "SELECT model_id FROM oml_grant_models
+         WHERE grant_id = ?1 AND capability_id = ?2 ORDER BY position",
+    )?;
+    for c in &mut caps {
+        c.models = stmt
+            .query_map(params![grant_id, c.id], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+    }
+    Ok(caps)
+}
+
+/// Ends a grant (the person revoked it, the app ended it, or it expired): deletes its
+/// capabilities, bound models, activity, manifest, declared name and limits, keeping only
+/// the app id and end time (OML §1.6). Returns `false` if it wasn't live.
+///
+/// Queued and running work, results, voices and per-grant caches don't exist yet; they
+/// arrive with the inference queue (ADR-0032), which must cancel and delete them here.
+pub fn revoke_grant(conn: &Connection, grant_id: &str, now_ms: i64) -> Result<bool, GrantError> {
+    let tx = conn.unchecked_transaction()?;
+    let n = tx.execute(
+        "UPDATE oml_grants SET revoked_at = ?2, app_name = NULL, app_developer = NULL,
+             manifest_json = NULL, manifest_digest = NULL, limits_json = NULL, expires_at = NULL
+         WHERE id = ?1 AND revoked_at IS NULL",
+        params![grant_id, now_ms],
+    )?;
+    if n == 0 {
+        return Ok(false);
+    }
+    tx.execute(
+        "DELETE FROM oml_grant_models WHERE grant_id = ?1",
+        [grant_id],
+    )?;
+    tx.execute(
+        "DELETE FROM oml_grant_capabilities WHERE grant_id = ?1",
+        [grant_id],
+    )?;
+    tx.execute("DELETE FROM oml_activity WHERE grant_id = ?1", [grant_id])?;
+    tx.commit()?;
+    Ok(true)
+}
+
+/// Removes ended grants older than 30 days and activity older than 7 days.
+pub fn purge(conn: &Connection, now_ms: i64) -> Result<(), GrantError> {
+    conn.execute(
+        "DELETE FROM oml_grants WHERE revoked_at IS NOT NULL AND revoked_at < ?1",
+        [now_ms - ENDED_GRANT_KEPT_MS],
+    )?;
+    conn.execute(
+        "DELETE FROM oml_activity WHERE at < ?1",
+        [now_ms - ACTIVITY_KEPT_MS],
+    )?;
+    Ok(())
+}
+
+/// One request's metadata. `endpoint` is a route name such as `GET /oml/v0/host`, never a
+/// raw path or query.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Activity {
+    pub grant_id: String,
+    pub at: i64,
+    pub endpoint: String,
+    pub status: u16,
+    pub capability_id: Option<String>,
+    pub model_id: Option<String>,
+    pub request_bytes: u64,
+    pub response_bytes: u64,
+}
+
+pub fn record_activity(conn: &Connection, a: &Activity) -> Result<(), GrantError> {
+    conn.execute(
+        "INSERT INTO oml_activity (grant_id, at, endpoint, status, capability_id, model_id,
+             request_bytes, response_bytes)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            a.grant_id,
+            a.at,
+            a.endpoint,
+            a.status,
+            a.capability_id,
+            a.model_id,
+            i64::try_from(a.request_bytes).unwrap_or(i64::MAX),
+            i64::try_from(a.response_bytes).unwrap_or(i64::MAX),
+        ],
+    )?;
+    Ok(())
+}
+
+/// A grant's activity, oldest first.
+pub fn list_activity(conn: &Connection, grant_id: &str) -> Result<Vec<Activity>, GrantError> {
+    let rows = conn
+        .prepare(
+            "SELECT grant_id, at, endpoint, status, capability_id, model_id, request_bytes,
+                    response_bytes
+             FROM oml_activity WHERE grant_id = ?1 ORDER BY at, id",
+        )?
+        .query_map([grant_id], |r| {
+            Ok(Activity {
+                grant_id: r.get(0)?,
+                at: r.get(1)?,
+                endpoint: r.get(2)?,
+                status: r.get(3)?,
+                capability_id: r.get(4)?,
+                model_id: r.get(5)?,
+                request_bytes: r.get::<_, i64>(6)?.max(0) as u64,
+                response_bytes: r.get::<_, i64>(7)?.max(0) as u64,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(rows)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::manifest::parse_manifest;
+    use crate::manifest::tests::POCKET_NOTES;
+    use crate::matching::FitRating;
+    use crate::matching::match_manifest;
+    use crate::matching::tests::{StubFit, chat_model, embed_model};
+    use std::collections::HashMap;
+
+    pub(crate) fn db() -> Connection {
+        dn_store::open_in_memory(&[dn_store::MigrationSet::new("oml", migrations())]).unwrap()
+    }
+
+    pub(crate) fn app(n: u8) -> EndpointId {
+        EndpointId::from_bytes([n; 32])
+    }
+
+    pub(crate) fn limits() -> Limits {
+        Limits {
+            requests_per_minute: 60,
+            max_concurrent_requests: 2,
+            max_queued_jobs: 4,
+            max_job_segments: 500,
+            max_job_hours: 2.5,
+            long_jobs_window: LongJobsWindow::Named(WindowName::IdleOnly),
+            run_on_battery: false,
+        }
+    }
+
+    /// A Pocket Notes grant: `assistant` bound to `llama`, `search` to nothing.
+    pub(crate) fn grant(
+        conn: &Connection,
+        a: EndpointId,
+        now: i64,
+        expires_at: Option<i64>,
+    ) -> Grant {
+        let m = parse_manifest(POCKET_NOTES.as_bytes()).unwrap();
+        let matches = match_manifest(
+            &m,
+            &[chat_model("llama"), embed_model("nomic")],
+            &StubFit(HashMap::new()),
+        );
+        create_grant(
+            conn,
+            NewGrant {
+                app: a,
+                manifest: &m,
+                matches: &matches,
+                bindings: &[
+                    Binding {
+                        capability_id: "assistant".into(),
+                        models: vec!["llama".into()],
+                    },
+                    Binding {
+                        capability_id: "search".into(),
+                        models: vec![],
+                    },
+                ],
+                limits: limits(),
+                expires_at,
+            },
+            now,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn migrations_create_only_oml_tables_and_run_once() {
+        let c = db();
+        let tables: Vec<String> = c
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'oml%' ORDER BY name",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            tables,
+            [
+                "oml_activity",
+                "oml_grant_capabilities",
+                "oml_grant_models",
+                "oml_grants"
+            ]
+        );
+        // Every statement creates an `oml_` object.
+        for sql in migrations() {
+            for line in sql.lines().map(str::trim) {
+                if let Some(rest) = line.strip_prefix("CREATE ") {
+                    assert!(rest.contains(" oml_"), "{line}");
+                }
+            }
+        }
+        assert_eq!(
+            dn_store::migrate::applied_version(&c, "oml").unwrap(),
+            migrations().len() as i64
+        );
+    }
+
+    #[test]
+    fn migrations_survive_reopening_the_file() {
+        let dir = std::env::temp_dir().join(format!("dn-oml-{}", dn_core::Id::new()));
+        let path = dir.join("db.sqlite3");
+        let sets = [dn_store::MigrationSet::new("oml", migrations())];
+        {
+            let c = dn_store::open(&path, &sets).unwrap();
+            grant(&c, app(1), 1_000, None);
+        }
+        let c = dn_store::open(&path, &sets).unwrap();
+        assert!(matches!(
+            lookup(&c, &app(1), 2_000).unwrap(),
+            Lookup::Live(_)
+        ));
+        drop(c);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn create_and_look_up_a_grant() {
+        let c = db();
+        let g = grant(&c, app(1), 1_000, None);
+        assert_eq!(g.capabilities.len(), 2);
+        let Lookup::Live(got) = lookup(&c, &app(1), 2_000).unwrap() else {
+            panic!("expected a live grant");
+        };
+        assert_eq!(*got, g);
+        assert_eq!(got.capabilities[0].models, ["llama"]);
+        assert_eq!(got.capabilities[1].models, Vec::<String>::new());
+        assert_eq!(got.manifest.app.name, "Pocket Notes");
+        assert_eq!(lookup(&c, &app(2), 2_000).unwrap(), Lookup::Unknown);
+        assert!(matches!(
+            create_grant_again(&c, app(1)),
+            Err(GrantError::AlreadyGranted)
+        ));
+    }
+
+    fn create_grant_again(c: &Connection, a: EndpointId) -> Result<Grant, GrantError> {
+        let m = parse_manifest(POCKET_NOTES.as_bytes()).unwrap();
+        create_grant(
+            c,
+            NewGrant {
+                app: a,
+                manifest: &m,
+                matches: &match_manifest(&m, &[], &StubFit(HashMap::new())),
+                bindings: &[],
+                limits: limits(),
+                expires_at: None,
+            },
+            5,
+        )
+    }
+
+    #[test]
+    fn bindings_must_stay_within_what_was_offered() {
+        let c = db();
+        let m = parse_manifest(POCKET_NOTES.as_bytes()).unwrap();
+        let fit = StubFit(HashMap::from([("huge", FitRating::TooLarge)]));
+        let matches = match_manifest(&m, &[chat_model("llama"), chat_model("huge")], &fit);
+        let try_bind = |bindings: &[Binding]| {
+            create_grant(
+                &c,
+                NewGrant {
+                    app: app(9),
+                    manifest: &m,
+                    matches: &matches,
+                    bindings,
+                    limits: limits(),
+                    expires_at: None,
+                },
+                1,
+            )
+        };
+        let b = |cap: &str, models: &[&str]| Binding {
+            capability_id: cap.into(),
+            models: models.iter().map(|s| s.to_string()).collect(),
+        };
+        assert!(matches!(
+            try_bind(&[b("assistant", &["huge"])]),
+            Err(GrantError::ModelNotOffered { .. })
+        ));
+        assert!(matches!(
+            try_bind(&[b("search", &["llama"])]),
+            Err(GrantError::ModelNotOffered { .. })
+        ));
+        assert!(matches!(
+            try_bind(&[b("nope", &[])]),
+            Err(GrantError::UnknownCapability(_))
+        ));
+        assert!(matches!(
+            try_bind(&[b("digest", &[])]),
+            Err(GrantError::NeedsJobs(_))
+        ));
+        assert!(matches!(
+            try_bind(&[b("assistant", &[]), b("assistant", &[])]),
+            Err(GrantError::DuplicateBinding(_))
+        ));
+        let n: i64 = c
+            .query_row("SELECT COUNT(*) FROM oml_grants", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn left_out_capabilities_cannot_be_bound() {
+        let c = db();
+        let mut v: serde_json::Value = serde_json::from_str(POCKET_NOTES).unwrap();
+        v["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"id": "dance", "type": "choreography", "purpose": "Dances."}));
+        let m = parse_manifest(v.to_string().as_bytes()).unwrap();
+        let matches = match_manifest(&m, &[], &StubFit(HashMap::new()));
+        let r = create_grant(
+            &c,
+            NewGrant {
+                app: app(3),
+                manifest: &m,
+                matches: &matches,
+                bindings: &[Binding {
+                    capability_id: "dance".into(),
+                    models: vec![],
+                }],
+                limits: limits(),
+                expires_at: None,
+            },
+            1,
+        );
+        assert!(matches!(r, Err(GrantError::LeftOut(_))));
+    }
+
+    #[test]
+    fn revoking_keeps_only_the_app_id_and_end_time() {
+        let c = db();
+        let g = grant(&c, app(1), 1_000, None);
+        record_activity(
+            &c,
+            &Activity {
+                grant_id: g.id.clone(),
+                at: 1_500,
+                endpoint: "GET /oml/v0/host".into(),
+                status: 200,
+                capability_id: None,
+                model_id: None,
+                request_bytes: 0,
+                response_bytes: 10,
+            },
+        )
+        .unwrap();
+        assert!(revoke_grant(&c, &g.id, 2_000).unwrap());
+        assert!(!revoke_grant(&c, &g.id, 3_000).unwrap());
+        assert_eq!(
+            lookup(&c, &app(1), 3_000).unwrap(),
+            Lookup::Ended { ended_at: 2_000 }
+        );
+        let row: (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ) = c
+            .query_row(
+                "SELECT app_name, app_developer, manifest_json, limits_json FROM oml_grants",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (None, None, None, None));
+        for t in ["oml_grant_capabilities", "oml_grant_models", "oml_activity"] {
+            let n: i64 = c
+                .query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 0, "{t}");
+        }
+        // After 30 days the app is unknown, and purge removes the row.
+        let later = 2_000 + ENDED_GRANT_KEPT_MS + 1;
+        assert_eq!(lookup(&c, &app(1), later).unwrap(), Lookup::Unknown);
+        purge(&c, later).unwrap();
+        let n: i64 = c
+            .query_row("SELECT COUNT(*) FROM oml_grants", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
+        // The app may pair again: a new live grant wins over the ended one.
+        grant(&c, app(1), later, None);
+        assert!(matches!(
+            lookup(&c, &app(1), later).unwrap(),
+            Lookup::Live(_)
+        ));
+    }
+
+    #[test]
+    fn an_expired_grant_ends_on_lookup() {
+        let c = db();
+        grant(&c, app(1), 1_000, Some(5_000));
+        assert!(matches!(
+            lookup(&c, &app(1), 4_999).unwrap(),
+            Lookup::Live(_)
+        ));
+        assert_eq!(
+            lookup(&c, &app(1), 6_000).unwrap(),
+            Lookup::Ended { ended_at: 5_000 }
+        );
+        let n: i64 = c
+            .query_row("SELECT COUNT(*) FROM oml_grant_capabilities", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn activity_is_kept_seven_days() {
+        let c = db();
+        let g = grant(&c, app(1), 0, None);
+        for at in [0, ACTIVITY_KEPT_MS + 10] {
+            record_activity(
+                &c,
+                &Activity {
+                    grant_id: g.id.clone(),
+                    at,
+                    endpoint: "GET /v1/models".into(),
+                    status: 200,
+                    capability_id: None,
+                    model_id: None,
+                    request_bytes: 0,
+                    response_bytes: 1,
+                },
+            )
+            .unwrap();
+        }
+        purge(&c, ACTIVITY_KEPT_MS + 20).unwrap();
+        let left = list_activity(&c, &g.id).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].at, ACTIVITY_KEPT_MS + 10);
+    }
+
+    #[test]
+    fn endpoint_ids_are_lowercase_hex() {
+        let id = EndpointId::from_bytes([0xab; 32]);
+        assert_eq!(id.to_string(), "ab".repeat(32));
+        assert_eq!(EndpointId::from_hex(&"AB".repeat(32)), Some(id));
+        assert_eq!(EndpointId::from_hex("ab"), None);
+        assert_eq!(EndpointId::from_hex(&"zz".repeat(32)), None);
+        assert_eq!(EndpointId::from_hex(&"é".repeat(32)), None);
+    }
+
+    #[test]
+    fn limits_serialise_as_the_openapi_shape() {
+        let v = serde_json::to_value(limits()).unwrap();
+        assert_eq!(v["long_jobs_window"], "idle_only");
+        let daily = Limits {
+            long_jobs_window: LongJobsWindow::Daily {
+                start: "01:00".into(),
+                end: "06:00".into(),
+            },
+            ..limits()
+        };
+        let v = serde_json::to_value(&daily).unwrap();
+        assert_eq!(
+            v["long_jobs_window"],
+            serde_json::json!({"start": "01:00", "end": "06:00"})
+        );
+        assert_eq!(serde_json::from_value::<Limits>(v).unwrap(), daily);
+    }
+}
