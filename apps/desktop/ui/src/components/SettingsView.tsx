@@ -46,7 +46,7 @@ import { VoicePage } from "./VoiceSettings";
 import { Updates } from "./Updates";
 import { LocalModelsCard, formatBytes } from "./LocalModels";
 import { ContextSize, ContextSizeTarget } from "./ContextSize";
-import { NativeSearch } from "./NativeSearch";
+import { NativeSearch, searchNote } from "./NativeSearch";
 import { DefaultsContext, SetDefault, type Defaults } from "./SetDefault";
 import { DATA_FILES_SENT, NODE_TEXT, NODE_TITLE, PROJECT_INSTRUCTIONS_SENT, WEB_SEARCH_SENT } from "./privacyText";
 import { useToast } from "./toast";
@@ -680,7 +680,11 @@ function SlotRow({
   );
 }
 
-/** A provider's models, once its key is saved, each with "Set as default" (#219). */
+/**
+ * A provider's models, once its key is saved (#219, #1138). One row each: the name and its context
+ * size on the left, the "Default for…" menu on the right, and under them a line for the model's own
+ * web search. The search warning is said once, above the models.
+ */
 function ProviderModels({
   api,
   catalog,
@@ -693,24 +697,33 @@ function ProviderModels({
   const models = catalog.models.filter((m) => m.model_ref.startsWith(`byok:${provider.id}:`));
   if (models.length === 0) return null;
   return (
-    <ul className="provider-models" aria-label={`${provider.name} models`}>
-      {models.map((m) => {
-        const name = m.label.replace(`${provider.name} · `, "");
-        return (
-          <li key={m.model_ref} className="row" data-testid="provider-model">
-            <div className="row-main">
-              <span className="row-title">{name}</span>
-              {!m.available && <span className="dn-help">{m.note ?? "Not in this build yet"}</span>}
-              {m.available && <ContextSize api={api} modelRef={m.model_ref} name={name} provider={provider.name} />}
-              {m.available && <NativeSearch api={api} modelRef={m.model_ref} name={name} provider={provider} />}
-            </div>
-            <span className="row-actions">
-              <SetDefault modelRef={m.model_ref} name={name} />
-            </span>
-          </li>
-        );
-      })}
-    </ul>
+    <>
+      {models.some((m) => m.available) && (
+        <InlineMessage tone="info">
+          <strong>Models that search the web.</strong> {searchNote(provider)}
+        </InlineMessage>
+      )}
+      <ul className="provider-models" aria-label={`${provider.name} models`}>
+        {models.map((m) => {
+          const name = m.label.replace(`${provider.name} · `, "");
+          return (
+            <li key={m.model_ref} className="model-row" data-testid="provider-model">
+              <div className="model-row-head">
+                <div className="model-row-name">
+                  <span className="row-title">{name}</span>
+                  {!m.available && <span className="dn-help">{m.note ?? "Not in this build yet"}</span>}
+                  {m.available && <ContextSize api={api} modelRef={m.model_ref} name={name} provider={provider.name} />}
+                </div>
+                <span className="row-actions">
+                  <SetDefault modelRef={m.model_ref} name={name} menuLabel="Default for…" />
+                </span>
+              </div>
+              {m.available && <NativeSearch api={api} modelRef={m.model_ref} name={name} />}
+            </li>
+          );
+        })}
+      </ul>
+    </>
   );
 }
 
