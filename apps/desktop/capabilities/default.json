@@ -7,6 +7,7 @@
   ],
   "permissions": [
     "allow-app-info",
+    "allow-block-check",
     "allow-delete-all-local-data",
     "allow-local-data-summary",
     "allow-report-problem",

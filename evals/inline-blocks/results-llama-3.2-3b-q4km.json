@@ -1,0 +1,465 @@
+{
+ "model": "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+ "runs": [
+  {
+   "mode": "unconstrained",
+   "n": 20,
+   "valid": 10,
+   "right_component": 10,
+   "mean_secs": 0.86,
+   "mean_tokens": 92.5,
+   "rows": [
+    {
+     "p": "Show my monthly costs as a bar chart: rent 900, food 350, transport 80, phone 25.",
+     "want": "Chart",
+     "tokens": 89,
+     "secs": 0.93,
+     "error": null,
+     "valid": true,
+     "got": "Chart",
+     "problem": null,
+     "right": true
+    },
+    {
+     "p": "Plot my weekly steps as a line chart: Mon 6200, Tue 8100, Wed 7400, Thu 9000, Fri 5300.",
+     "want": "Chart",
+     "tokens": 102,
+     "secs": 0.95,
+     "error": null,
+     "valid": true,
+     "got": "Chart",
+     "problem": null,
+     "right": true
+    },
+    {
+     "p": "Make a pie chart of my time: work 8 hours, sleep 7, family 4, other 5.",
+     "want": "Chart",
+     "tokens": 89,
+     "secs": 0.84,
+     "error": null,
+     "valid": true,
+     "got": "Chart",
+     "problem": null,
+     "right": true
+    },
+    {
+     "p": "Chart the sales of the last four quarters: Q1 120, Q2 150, Q3 90, Q4 200.",
+     "want": "Chart",
+     "tokens": 94,
+     "secs": 0.86,
+     "error": null,
+     "valid": true,
+     "got": "Chart",
+     "problem": null,
+     "right": true
+    },
+    {
+     "p": "Show revenue of 12,400 euros as a headline number, up 8% on last month.",
+     "want": "KPI",
+     "tokens": 66,
+     "secs": 0.62,
+     "error": null,
+     "valid": true,
+     "got": "KPI",
+     "problem": null,
+     "right": true
+    },
+    {
+     "p": "Give me one big number card: 318 active users, down 3%.",
+     "want": "KPI",
+     "tokens": 66,
+     "secs": 0.62,
+     "error": null,
+     "valid": true,
+     "got": "KPI",
+     "problem": null,
+     "right": true
+    },
+    {
+     "p": "A KPI for page load time: 1.8 seconds, flat since last week.",
+     "want": "KPI",
+     "tokens": 68,
+     "secs": 0.64,
+     "error": null,
+     "valid": true,
+     "got": "KPI",
+     "problem": null,
+     "right": true
+    },
+    {
+     "p": "Make a table of these 5 items: apple 0.5, bread 2.2, milk 1.1, cheese 4.8, tea 3.",
+     "want": "Table",
+     "tokens": 337,
+     "secs": 3.06,
+     "error": null,
+     "valid": false,
+     "got": null,
+     "problem": "not JSON: expected `,` or `]` at line 1 column 1096",
+     "right": false
+    },
+    {
+     "p": "Table of three people with name and city: Ana Lisbon, Omar Cairo, Lena Berlin.",
+     "want": "Table",
+     "tokens": 79,
+     "secs": 0.74,
+     "error": null,
+     "valid": false,
+     "got": null,
+     "problem": "/createSurface/components/0: {\"columns\":[\"Name\",\"City\"],\"component\":\"Table\",\"id\":\"root\",\"rows\":[{\"cell\":\"Lisbon\"},{\"cell\":\"Cairo\"},{\"cell\":\"Berlin\"}]} is not valid under any of the schemas listed in the 'oneOf' keyword",
+     "right": false
+    },
+    {
+     "p": "Put my todo list in a table with task and status: write report (done), call bank (open), book flight (open).",
+     "want": "Table",
+     "tokens": 83,
+     "secs": 0.77,
+     "error": null,
+     "valid": false,
+     "got": null,
+     "problem": "/createSurface/components/0: {\"columns\":[\"Task\",\"Status\"],\"component\":\"Table\",\"id\":\"root\",\"rows\":[{\"cell\":\"done\"},{\"cell\":\"open\"},{\"cell\":\"open\"}]} is not valid under any of the schemas listed in the 'oneOf' keyword",
+     "right": false
+    },
+    {
+     "p": "Compare Python and Rust in a table with columns Language, Speed, Learning curve.",
+     "want": "Table",
+     "tokens": 87,
+     "secs": 0.79,
+     "error": null,
+     "valid": false,
+     "got": null,
+     "problem": "not JSON: expected value at line 1 column 1",
+     "right": false
+    },
+    {
+     "p": "Tell me the backup finished successfully, as a status message.",
+     "want": "Status",
+     "tokens": 57,
+     "secs": 0.54,
+     "error": null,
+     "valid": true,
+     "got": "Status",
+     "problem": null,
+     "right": true
+    },
+    {
+     "p": "Show a warning that my disk is 92% full.",
+     "want": "Status",
+     "tokens": 60,
+     "secs": 0.57,
+     "error": null,
+     "valid": true,
+     "got": "Status",
+     "problem": null,
+     "right": true
+    },
+    {
+     "p": "Show an error status: the connection to the server failed after 3 tries.",
+     "want": "Status",
+     "tokens": 60,
+     "secs": 0.57,
+     "error": null,
+     "valid": true,
+     "got": "Status",
+     "problem": null,
+     "right": true
+    },
+    {
+     "p": "Give me a button that asks you to summarise this conversation.",
+     "want": "ActionButton",
+     "tokens": 60,
+     "secs": 0.57,
+     "error": null,
+     "valid": false,
+     "got": null,
+     "problem": "/createSurface/components/0: {\"action\":{\"event\":{\"name\":\"summarise_conversation\"}},\"component\":\"ActionButton\",\"id\":\"root\",\"label\":\"Summarise conversation\"} is not valid under any of the schemas listed in the 'oneOf' keyword",
+     "right": false
+    },
+    {
+     "p": "A button labelled Translate that asks you to translate your last answer into German.",
+     "want": "ActionButton",
+     "tokens": 55,
+     "secs": 0.52,
+     "error": null,
+     "valid": false,
+     "got": null,
+     "problem": "/createSurface/components/0: {\"action\":{\"event\":{\"name\":\"translate_last_answer\"}},\"component\":\"ActionButton\",\"id\":\"root\",\"label\":\"Translate\"} is not valid under any of the schemas listed in the 'oneOf' keyword",
+     "right": false
+    },
+    {
+     "p": "Add a button to ask for a shorter version of your answer.",
+     "want": "ActionButton",
+     "tokens": 57,
+     "secs": 0.54,
+     "error": null,
+     "valid": false,
+     "got": null,
+     "problem": "/createSurface/components/0: {\"action\":{\"event\":{\"name\":\"shorten_response\"}},\"component\":\"Button\",\"id\":\"root\",\"label\":\"Shorten response\"} is not valid under any of the schemas listed in the 'oneOf' keyword",
+     "right": false
+    },
+    {
+     "p": "Ask me for my name and email so you can draft a letter.",
+     "want": "Form",
+     "tokens": 86,
+     "secs": 0.8,
+     "error": null,
+     "valid": false,
+     "got": null,
+     "problem": "/createSurface/components/0: {\"action\":{\"event\":{\"name\":\"send_message\"}},\"component\":\"Form\",\"fields\":[{\"kind\":\"text\",\"label\":\"Name\",\"name\":\"name\",\"options\":[\"\"]},{\"kind\":\"email\",\"label\":\"Email\",\"name\":\"email\"}],\"id\":\"root\",\"submitLabel\":\"Send\"} is not valid under any of the schemas listed in the 'oneOf' keyword",
+     "right": false
+    },
+    {
+     "p": "Make a form that asks my age, my favourite colour (red, green or blue) and whether I have a pet.",
+     "want": "Form",
+     "tokens": 120,
+     "secs": 1.09,
+     "error": null,
+     "valid": false,
+     "got": null,
+     "problem": "/createSurface/components: [{\"action\":{\"event\":{\"name\":\"submit_form\"}},\"component\":\"Form\",\"fields\":[{\"kind\":\"number\",\"label\":\"Age\",\"name\":\"age\",\"options\":[null]}],\"id\":\"root\",\"submitLabel\":\"Submit\"},{\"kind\":\"choice\",\"label\":\"Favourite Colour\",\"name\":\"colour\",\"options\":[\"red\",\"green\",\"blue\"]},{\"kind\":\"boolean\",\"label\":\"Do you have a pet?\",\"name\":\"hasPet\",\"options\":[null]}] has more than 1 item",
+     "right": false
+    },
+    {
+     "p": "Ask me for the trip details: destination, number of travellers and budget.",
+     "want": "Form",
+     "tokens": 136,
+     "secs": 1.27,
+     "error": null,
+     "valid": false,
+     "got": null,
+     "problem": "/createSurface/components/0: {\"action\":{\"event\":{\"name\":\"get_trip_details\"}},\"component\":\"Form\",\"fields\":[{\"kind\":\"text\",\"label\":\"Destination\",\"name\":\"destination\",\"options\":[\"Paris\",\"Rome\",\"London\"]},{\"kind\":\"number\",\"label\":\"Number of Travellers\",\"max\":10,\"min\":1,\"name\":\"travelers\",\"step\":1},{\"kind\":\"number\",\"label\":\"Budget\",\"max\":10000,\"min\":0,\"name\":\"budget\",\"step\":100}],\"id\":\"root\",\"submitLabel\":\"Get Trip Details\"} is not valid under any of the schemas listed in the 'oneOf' keyword",
+     "right": false
+    }
+   ]
+  },
+  {
+   "mode": "constrained",
+   "n": 20,
+   "valid": 20,
+   "right_component": 20,
+   "mean_secs": 0.72,
+   "mean_tokens": 78.2,
+   "rows": [
+    {
+     "p": "Show my monthly costs as a bar chart: rent 900, food 350, transport 80, phone 25.",
+     "want": "Chart",
+     "tokens": 80,
+     "secs": 0.76,
+     "error": null,
+     "valid": true,
+     "got": "Chart",
+     "problem": null,
+     "right": true
+    },
+    {
+     "p": "Plot my weekly steps as a line chart: Mon 6200, Tue 8100, Wed 7400, Thu 9000, Fri 5300.",
+     "want": "Chart",
+     "tokens": 93,
+     "secs": 0.89,
+     "error": null,
+     "valid": true,
+     "got": "Chart",
+     "problem": null,
+     "right": true
+    },
+    {
+     "p": "Make a pie chart of my time: work 8 hours, sleep 7, family 4, other 5.",
+     "want": "Chart",
+     "tokens": 80,
+     "secs": 0.76,
+     "error": null,
+     "valid": true,
+     "got": "Chart",
+     "problem": null,
+     "right": true
+    },
+    {
+     "p": "Chart the sales of the last four quarters: Q1 120, Q2 150, Q3 90, Q4 200.",
+     "want": "Chart",
+     "tokens": 94,
+     "secs": 1.0,
+     "error": null,
+     "valid": true,
+     "got": "Chart",
+     "problem": null,
+     "right": true
+    },
+    {
+     "p": "Show revenue of 12,400 euros as a headline number, up 8% on last month.",
+     "want": "KPI",
+     "tokens": 66,
+     "secs": 0.61,
+     "error": null,
+     "valid": true,
+     "got": "KPI",
+     "problem": null,
+     "right": true
+    },
+    {
+     "p": "Give me one big number card: 318 active users, down 3%.",
+     "want": "KPI",
+     "tokens": 66,
+     "secs": 0.59,
+     "error": null,
+     "valid": true,
+     "got": "KPI",
+     "problem": null,
+     "right": true
+    },
+    {
+     "p": "A KPI for page load time: 1.8 seconds, flat since last week.",
+     "want": "KPI",
+     "tokens": 68,
+     "secs": 0.6,
+     "error": null,
+     "valid": true,
+     "got": "KPI",
+     "problem": null,
+     "right": true
+    },
+    {
+     "p": "Make a table of these 5 items: apple 0.5, bread 2.2, milk 1.1, cheese 4.8, tea 3.",
+     "want": "Table",
+     "tokens": 118,
+     "secs": 1.06,
+     "error": null,
+     "valid": true,
+     "got": "Table",
+     "problem": null,
+     "right": true
+    },
+    {
+     "p": "Table of three people with name and city: Ana Lisbon, Omar Cairo, Lena Berlin.",
+     "want": "Table",
+     "tokens": 68,
+     "secs": 0.61,
+     "error": null,
+     "valid": true,
+     "got": "Table",
+     "problem": null,
+     "right": true
+    },
+    {
+     "p": "Put my todo list in a table with task and status: write report (done), call bank (open), book flight (open).",
+     "want": "Table",
+     "tokens": 66,
+     "secs": 0.59,
+     "error": null,
+     "valid": true,
+     "got": "Table",
+     "problem": null,
+     "right": true
+    },
+    {
+     "p": "Compare Python and Rust in a table with columns Language, Speed, Learning curve.",
+     "want": "Table",
+     "tokens": 73,
+     "secs": 0.66,
+     "error": null,
+     "valid": true,
+     "got": "Table",
+     "problem": null,
+     "right": true
+    },
+    {
+     "p": "Tell me the backup finished successfully, as a status message.",
+     "want": "Status",
+     "tokens": 57,
+     "secs": 0.51,
+     "error": null,
+     "valid": true,
+     "got": "Status",
+     "problem": null,
+     "right": true
+    },
+    {
+     "p": "Show a warning that my disk is 92% full.",
+     "want": "Status",
+     "tokens": 60,
+     "secs": 0.54,
+     "error": null,
+     "valid": true,
+     "got": "Status",
+     "problem": null,
+     "right": true
+    },
+    {
+     "p": "Show an error status: the connection to the server failed after 3 tries.",
+     "want": "Status",
+     "tokens": 60,
+     "secs": 0.55,
+     "error": null,
+     "valid": true,
+     "got": "Status",
+     "problem": null,
+     "right": true
+    },
+    {
+     "p": "Give me a button that asks you to summarise this conversation.",
+     "want": "ActionButton",
+     "tokens": 57,
+     "secs": 0.54,
+     "error": null,
+     "valid": true,
+     "got": "ActionButton",
+     "problem": null,
+     "right": true
+    },
+    {
+     "p": "A button labelled Translate that asks you to translate your last answer into German.",
+     "want": "ActionButton",
+     "tokens": 54,
+     "secs": 0.5,
+     "error": null,
+     "valid": true,
+     "got": "ActionButton",
+     "problem": null,
+     "right": true
+    },
+    {
+     "p": "Add a button to ask for a shorter version of your answer.",
+     "want": "ActionButton",
+     "tokens": 55,
+     "secs": 0.55,
+     "error": null,
+     "valid": true,
+     "got": "ActionButton",
+     "problem": null,
+     "right": true
+    },
+    {
+     "p": "Ask me for my name and email so you can draft a letter.",
+     "want": "Form",
+     "tokens": 90,
+     "secs": 0.82,
+     "error": null,
+     "valid": true,
+     "got": "Form",
+     "problem": null,
+     "right": true
+    },
+    {
+     "p": "Make a form that asks my age, my favourite colour (red, green or blue) and whether I have a pet.",
+     "want": "Form",
+     "tokens": 146,
+     "secs": 1.32,
+     "error": null,
+     "valid": true,
+     "got": "Form",
+     "problem": null,
+     "right": true
+    },
+    {
+     "p": "Ask me for the trip details: destination, number of travellers and budget.",
+     "want": "Form",
+     "tokens": 112,
+     "secs": 1.01,
+     "error": null,
+     "valid": true,
+     "got": "Form",
+     "problem": null,
+     "right": true
+    }
+   ]
+  }
+ ]
+}
