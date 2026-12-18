@@ -27,7 +27,7 @@ function Demo(props: { initial?: boolean; description?: string; describedBy?: st
 }
 
 describe("Switch", () => {
-  it("is a switch named by its label, on or off, and Space or a click toggles it", () => {
+  it("is a switch named by its label, and a click toggles it", () => {
     render(<Demo />);
     const sw = screen.getByRole("switch", { name: "Search the web" });
     expect(sw.getAttribute("aria-checked")).toBe("false");
@@ -37,7 +37,7 @@ describe("Switch", () => {
     expect(sw.getAttribute("data-state")).toBe("checked");
   });
 
-  it("shows on by more than colour: the thumb carries a check, which only the on state shows", () => {
+  it("carries a check in the thumb (the stylesheet shows it only when on, see below)", () => {
     render(<Demo initial />);
     const thumb = screen.getByRole("switch").querySelector(".dn-switch-thumb")!;
     expect(thumb.querySelector("svg")).not.toBeNull();
