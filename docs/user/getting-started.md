@@ -50,6 +50,8 @@ A step that needs a model waits until you have one. A download keeps running in 
 
 To play it again, or to bring the checklist back, go to **Settings → General → Help and legal → Replay the tour**.
 
+The tour speaks your computer's language when Almend has it: English, Deutsch, Français, Español, Italiano, العربية and فارسی. Arabic and Persian read right to left. In any other language it is in English. The rest of the app is in English for now, so the tour names each control as the app labels it, such as **Download model** or **Use for Chat**.
+
 ## Send your first message
 
 You can do these steps yourself or follow the tour.
@@ -59,7 +61,7 @@ You can do these steps yourself or follow the tour.
 3. Add a model in one of two ways (details in [Adding a model](models.md)):
    - **On this device:** pick a model that shows **Ready** and select **Download model**.
    - **Your own key:** paste an Anthropic, OpenAI or Google Gemini API key on the **Providers** tab and select **Save key**.
-4. Go back to the chat, type a message and press Enter. Or select one of the example prompts.
+4. Go back to the chat, type a message and press Enter. Or select one of the example prompts: it goes into the message box, and nothing is sent until you press Enter.
 
 The model in use is shown at the top right of the window and under each answer.
 
