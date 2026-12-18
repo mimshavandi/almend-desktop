@@ -2267,6 +2267,30 @@ describe("Settings quick fixes (#174 review)", () => {
     expect(await screen.findByTestId("artifact-pane")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Hide artifacts" })).toBeTruthy();
   });
+
+  // jsdom lays nothing out, so where the box sits is in titlebar-layout.test.ts (the CSS) and was
+  // measured in a browser; this is the markup that CSS relies on (#1113).
+  it("keeps the title and the model chip in one box, apart from the bar's buttons, pane open or closed", async () => {
+    const { api } = fakeApi();
+    render(<App api={api} />);
+    expect(await screen.findByTestId("artifact-pane")).toBeTruthy();
+    const bar = screen.getByRole("banner");
+    const inBox = (el: HTMLElement) => bar.querySelector(".titlebar-main")!.contains(el);
+    const check = () => {
+      const chip = screen.getByRole("button", { name: /^Model for this chat:/ });
+      expect(inBox(chip)).toBe(true);
+      expect(inBox(bar.querySelector(".titlebar-title")!)).toBe(true);
+      expect(inBox(screen.getByRole("button", { name: /sidebar$/ }))).toBe(false);
+      expect(inBox(screen.getByRole("button", { name: /artifacts$/ }))).toBe(false);
+    };
+    check();
+    fireEvent.click(screen.getByRole("button", { name: "Hide artifacts" }));
+    expect(document.querySelector(".app")?.classList.contains("artifacts-open")).toBe(false);
+    check();
+    fireEvent.click(screen.getByRole("button", { name: "Hide sidebar" }));
+    expect(document.querySelector(".app")?.classList.contains("sidebar-collapsed")).toBe(true);
+    check();
+  });
 });
 
 describe("Move a chat into or out of a project (#136)", () => {
