@@ -27,7 +27,9 @@
   }
  ],
  "stronger": {
-  "pinned": false,
-  "note": "One model on a project-paid API key, named by the lead before the freeze."
+  "id": "claude-sonnet-5-5",
+  "family": "Claude (Anthropic)",
+  "pinned": true,
+  "note": "Chosen by the owner on 2026-12-18. Which API key pays is not decided; this repository holds no key and the evaluation has not called the API."
  }
 }

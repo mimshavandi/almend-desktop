@@ -9,12 +9,13 @@
   "sha256": "93567e57a8fe10b23569b9d9ec38cd005deedf71e29477c421a4b83f418a538b"
  },
  "families_under_test": [
-  "Llama (Meta)",
-  "Qwen (Alibaba)",
-  "the stronger API model's family, which must not be Gemma"
+  "Llama (Meta): llama-3.2-3b-instruct-q4_k_m",
+  "Qwen (Alibaba): qwen3-8b-q4_k_m, qwen3-30b-a3b-iq4_xs",
+  "Claude (Anthropic): claude-sonnet-5-5"
  ],
  "temperature": 0,
  "prompt": "judge.prompt.md",
  "human_sample": "random 10% of tasks; if people disagree with the judge on more than 10% of it, people judge all tasks",
- "status": "proposed: the lead confirms the judge and the stronger model together, because the judge's family must differ from every model under test"
+ "status": "Gemma 4 12B is the proposed judge (kept by the owner's decision of 2026-12-18); its agreement with people is checked on the 10% sample.",
+ "different_family": "The judge is Gemma (Google); none of the four models under test is. models.json lists the four."
 }
