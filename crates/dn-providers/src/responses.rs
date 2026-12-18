@@ -45,7 +45,7 @@ pub(crate) fn body(model: &str, inner: &Inner, req: &ChatRequest) -> Value {
         .iter()
         .map(|t| {
             json!({"type": "function", "name": t.name, "description": t.description,
-                "parameters": crate::util::flat_schema(&t.input_schema)})
+                "parameters": dn_core::chat::flat_schema(&t.input_schema)})
         })
         .collect();
     // Its own search (#369): every current model can search here. `max_tool_calls` counts
