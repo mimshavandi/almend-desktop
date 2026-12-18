@@ -132,53 +132,158 @@ fn parse_capability(name: &str) -> Option<ArtifactCapability> {
     }
 }
 
+/// What an artifact id looks like (a UUID), so a grammar cannot write a made-up one.
+const ARTIFACT_ID_PATTERN: &str =
+    "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$";
+const CAPABILITIES_DESCRIPTION: &str = "What the artifact asks to do beyond showing itself; the person allows each one or not. `storage`: remember things on this computer through `window.almend.storage` (5 MB). `model`: ask the person's own AI model questions through `window.almend.model.complete`, within a daily limit. `files.open` and `files.save`: open or save one file the person picks, through `window.almend.files`.";
+const DOC_DESCRIPTION: &str = "The document, as JSON of schema `almend.doc/1`. Call artifact_guide(\"artifact-doc\") for the shape. The host checks it and refuses a document that breaks a rule, naming the field and the rule.";
+
+fn capabilities_schema(description: &str) -> Value {
+    json!({
+        "type": "array",
+        "description": description,
+        "items": { "type": "string", "enum": CAPABILITY_NAMES }
+    })
+}
+
+fn files_schema() -> Value {
+    json!({
+        "type": "array",
+        "minItems": 1,
+        "description": "A React artifact of several files, instead of `content`: `index.tsx` and the files it imports (at most 64, 5 MB in all). Paths are relative, using letters, digits, `.`, `-`, `_` and `/`.",
+        "items": {
+            "type": "object",
+            "properties": {
+                "path": { "type": "string", "description": "e.g. `index.tsx`, `components/chart.tsx`, `data/sales.csv`, `img/logo.png`." },
+                "content": { "type": "string", "description": "The file's text, or its Base64 for an image or font." },
+                "encoding": { "type": "string", "enum": ["text", "base64"], "description": "`base64` for .png, .jpg, .jpeg, .gif, .webp and .woff2; `text` (the default) otherwise." }
+            },
+            "required": ["path", "content"],
+            "additionalProperties": false
+        }
+    })
+}
+
+/// `artifact_create`: one `oneOf` form per valid shape, each requiring its payload, so a
+/// constrained local model cannot write a call with no content (the grammar is built from this
+/// schema). llama.cpp writes keys alphabetically, so the payload (`content`, `doc` or
+/// `files`) is written before `title` and `type`: a call cut short fails visibly. The top level also lists every property and the always-required ones, because
+/// remote providers refuse a top-level `oneOf`: the provider adapters (`dn-providers`, `flat_schema`) drop the `oneOf` for them
+/// and the host's own check (`missing_fields`) still catches an absent payload.
+/// The schema without its `description` texts, for the `oneOf` forms: the top level carries them
+/// once, and a local model's prompt would otherwise read each one five times.
+fn bare(mut v: Value) -> Value {
+    match &mut v {
+        Value::Object(m) => {
+            m.remove("description");
+            m.values_mut().for_each(|x| *x = bare(std::mem::take(x)));
+        }
+        Value::Array(a) => a.iter_mut().for_each(|x| *x = bare(std::mem::take(x))),
+        _ => {}
+    }
+    v
+}
+
+fn create_schema() -> Value {
+    let title = json!({ "type": "string", "minLength": 1, "description": "A short name for the person to read, such as \"Pomodoro timer\". Never a tool name like artifact_create." });
+    let content = json!({ "type": "string", "minLength": 1, "description": "Full content of the artifact (one file)." });
+    let language = json!({ "type": "string", "minLength": 1, "description": "Programming language, required when type is `code` (e.g. `python`)." });
+    let caps = || capabilities_schema(CAPABILITIES_DESCRIPTION);
+    let single: Vec<&str> = TYPE_NAMES
+        .iter()
+        .copied()
+        .filter(|t| !matches!(*t, "doc" | "code"))
+        .collect();
+    let all_types =
+        json!({ "type": "string", "enum": TYPE_NAMES, "description": "Kind of artifact." });
+    json!({
+        "type": "object",
+        "properties": {
+            "type": all_types,
+            "title": title,
+            "content": content,
+            "doc": { "type": "object", "description": format!("For type `doc` instead of `content`: {DOC_DESCRIPTION}") },
+            "files": files_schema(),
+            "language": language,
+            "capabilities": caps()
+        },
+        "required": ["type", "title"],
+        "additionalProperties": false,
+        "oneOf": bare(json!([
+            {
+                "description": "One file of html, react, svg, mermaid or markdown.",
+                "type": "object",
+                "properties": { "type": { "type": "string", "enum": single }, "title": title, "content": content, "capabilities": caps() },
+                "required": ["type", "title", "content"],
+                "additionalProperties": false
+            },
+            {
+                "description": "A code file.",
+                "type": "object",
+                "properties": { "type": { "const": "code" }, "title": title, "content": content, "language": language, "capabilities": caps() },
+                "required": ["type", "title", "content", "language"],
+                "additionalProperties": false
+            },
+            {
+                "description": "A React artifact of several files.",
+                "type": "object",
+                "properties": { "type": { "const": "react" }, "title": title, "files": files_schema(), "capabilities": caps() },
+                "required": ["type", "title", "files"],
+                "additionalProperties": false
+            },
+            {
+                "description": "A document.",
+                "type": "object",
+                "properties": { "type": { "const": "doc" }, "title": title, "doc": { "type": "object", "description": DOC_DESCRIPTION }, "capabilities": caps() },
+                "required": ["type", "title", "doc"],
+                "additionalProperties": false
+            }
+        ]))
+    })
+}
+
+/// `artifact_rewrite`: the new text (`content`) or a document (`doc`), never neither.
+fn rewrite_schema() -> Value {
+    let id = json!({ "type": "string", "pattern": ARTIFACT_ID_PATTERN, "description": "Artifact id returned by artifact_create." });
+    let path = json!({ "type": "string", "description": "The file to replace or add, for an artifact of several files." });
+    let content = json!({ "type": "string", "minLength": 1, "description": "New full content." });
+    let caps_desc = "What the new version asks to do (leave it out to keep what the last version asked for) beyond showing itself; the person allows each one or not. `storage`: remember things on this computer through `window.almend.storage` (5 MB). `model`: ask the person's own AI model questions through `window.almend.model.complete`, within a daily limit. `files.open` and `files.save`: open or save one file the person picks, through `window.almend.files`.";
+    let caps = || capabilities_schema(caps_desc);
+    json!({
+        "type": "object",
+        "properties": {
+            "id": id,
+            "content": content,
+            "doc": { "type": "object", "description": format!("For a `doc` artifact instead of `content`: {DOC_DESCRIPTION}") },
+            "path": path,
+            "capabilities": caps()
+        },
+        "required": ["id"],
+        "additionalProperties": false,
+        "oneOf": bare(json!([
+            {
+                "type": "object",
+                "properties": { "id": id, "content": content, "path": path, "capabilities": caps() },
+                "required": ["id", "content"],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": { "id": id, "doc": { "type": "object", "description": DOC_DESCRIPTION }, "capabilities": caps() },
+                "required": ["id", "doc"],
+                "additionalProperties": false
+            }
+        ]))
+    })
+}
+
 /// Tool specs to expose to every model.
 pub fn tool_specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: TOOL_CREATE.into(),
             description: ARTIFACT_CREATE_DESCRIPTION.into(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "type": {
-                        "type": "string",
-                        "enum": TYPE_NAMES,
-                        "description": "Kind of artifact."
-                    },
-                    "language": {
-                        "type": "string",
-                        "description": "Programming language, required when type is `code` (e.g. `python`)."
-                    },
-                    "title": { "type": "string", "description": "A short name for the person to read, such as \"Pomodoro timer\". Never a tool name like artifact_create." },
-                    "content": { "type": "string", "description": "Full content of the artifact (one file)." },
-                    "doc": {
-                        "type": "object",
-                        "description": "For type `doc` instead of `content`: the document, as JSON of schema `almend.doc/1`. Call artifact_guide(\"artifact-doc\") for the shape. The host checks it and refuses a document that breaks a rule, naming the field and the rule."
-                    },
-                    "files": {
-                        "type": "array",
-                        "description": "Instead of `content`, for a React artifact of several files: `index.tsx` and the files it imports (at most 64, 5 MB in all). Paths are relative, using letters, digits, `.`, `-`, `_` and `/`.",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "path": { "type": "string", "description": "e.g. `index.tsx`, `components/chart.tsx`, `data/sales.csv`, `img/logo.png`." },
-                                "content": { "type": "string", "description": "The file's text, or its Base64 for an image or font." },
-                                "encoding": { "type": "string", "enum": ["text", "base64"], "description": "`base64` for .png, .jpg, .jpeg, .gif, .webp and .woff2; `text` (the default) otherwise." }
-                            },
-                            "required": ["path", "content"],
-                            "additionalProperties": false
-                        }
-                    },
-                    "capabilities": {
-                        "type": "array",
-                        "description": "What the artifact asks to do beyond showing itself; the person allows each one or not. `storage`: remember things on this computer through `window.almend.storage` (5 MB). `model`: ask the person's own AI model questions through `window.almend.model.complete`, within a daily limit. `files.open` and `files.save`: open or save one file the person picks, through `window.almend.files`.",
-                        "items": { "type": "string", "enum": CAPABILITY_NAMES }
-                    }
-                },
-                "required": ["type", "title"],
-                "additionalProperties": false
-            }),
+            input_schema: create_schema(),
         },
         guide_spec(&[]),
         ToolSpec {
@@ -193,9 +298,9 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string", "description": "Artifact id returned by artifact_create." },
+                    "id": { "type": "string", "pattern": ARTIFACT_ID_PATTERN, "description": "Artifact id returned by artifact_create." },
                     "path": { "type": "string", "description": "The file to edit, for an artifact of several files." },
-                    "old_str": { "type": "string", "description": "Exact text to replace (must occur once)." },
+                    "old_str": { "type": "string", "minLength": 1, "description": "Exact text to replace (must occur once)." },
                     "new_str": { "type": "string", "description": "Replacement text (may be empty to delete)." }
                 },
                 "required": ["id", "old_str", "new_str"],
@@ -208,25 +313,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                 For an artifact of several files, give the `path` of one text file to replace \
                 (a new path adds the file)."
                 .into(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "id": { "type": "string", "description": "Artifact id returned by artifact_create." },
-                    "path": { "type": "string", "description": "The file to replace or add, for an artifact of several files." },
-                    "capabilities": {
-                        "type": "array",
-                        "description": "What the new version asks to do (leave it out to keep what the last version asked for) beyond showing itself; the person allows each one or not. `storage`: remember things on this computer through `window.almend.storage` (5 MB). `model`: ask the person's own AI model questions through `window.almend.model.complete`, within a daily limit. `files.open` and `files.save`: open or save one file the person picks, through `window.almend.files`.",
-                        "items": { "type": "string", "enum": CAPABILITY_NAMES }
-                    },
-                    "content": { "type": "string", "description": "New full content." },
-                    "doc": {
-                        "type": "object",
-                        "description": "For a `doc` artifact instead of `content`: the document, as JSON of schema `almend.doc/1`. Call artifact_guide(\"artifact-doc\") for the shape. The host checks it and refuses a document that breaks a rule, naming the field and the rule."
-                    },
-                },
-                "required": ["id"],
-                "additionalProperties": false
-            }),
+            input_schema: rewrite_schema(),
         },
     ]
 }
@@ -1338,5 +1425,93 @@ mod unused_capability_tests {
             ),
         };
         assert!(tool_result(&Ok(ok)).get("notes").is_none());
+    }
+
+    fn accepts(tool: &str, args: Value) -> bool {
+        let spec = tool_specs().into_iter().find(|t| t.name == tool).unwrap();
+        jsonschema::validator_for(&spec.input_schema)
+            .unwrap()
+            .is_valid(&args)
+    }
+
+    #[test]
+    fn a_create_call_needs_the_payload_of_its_form() {
+        let ok = [
+            json!({"type":"html","title":"T","content":"<p>x</p>"}),
+            json!({"type":"markdown","title":"T","content":"x","capabilities":["storage"]}),
+            json!({"type":"code","title":"T","language":"python","content":"print(1)"}),
+            json!({"type":"react","title":"T","files":[{"path":"index.tsx","content":"x"}]}),
+            json!({"type":"react","title":"T","content":"x"}),
+            json!({"type":"doc","title":"T","doc":{"schema":"almend.doc/1"}}),
+        ];
+        for a in ok {
+            assert!(accepts(TOOL_CREATE, a.clone()), "should accept {a}");
+        }
+        let bad = [
+            json!({"type":"html","title":"T"}),
+            json!({"type":"html","title":"T","content":""}),
+            json!({"type":"react","title":"T"}),
+            json!({"type":"react","title":"T","files":[]}),
+            json!({"type":"doc","title":"T"}),
+            json!({"type":"doc","title":"T","content":"x"}),
+            json!({"type":"code","title":"T","content":"x"}),
+            json!({"type":"html","title":"T","files":[{"path":"a","content":"b"}]}),
+            json!({"type":"html","title":"T","content":"x","doc":{}}),
+            json!({"type":"video","title":"T","content":"x"}),
+            json!({"title":"T","content":"x"}),
+        ];
+        for a in bad {
+            assert!(!accepts(TOOL_CREATE, a.clone()), "should refuse {a}");
+        }
+    }
+
+    #[test]
+    fn a_rewrite_call_needs_content_or_a_document() {
+        let id = "00000000-0000-0000-0000-000000000001";
+        assert!(accepts(TOOL_REWRITE, json!({"id":id,"content":"x"})));
+        assert!(accepts(
+            TOOL_REWRITE,
+            json!({"id":id,"content":"x","path":"index.tsx"})
+        ));
+        assert!(accepts(TOOL_REWRITE, json!({"id":id,"doc":{}})));
+        assert!(!accepts(TOOL_REWRITE, json!({"id":id})));
+        assert!(!accepts(TOOL_REWRITE, json!({"id":id,"content":""})));
+        assert!(!accepts(
+            TOOL_REWRITE,
+            json!({"id":id,"content":"x","doc":{}})
+        ));
+        assert!(!accepts(TOOL_REWRITE, json!({"content":"x"})));
+    }
+
+    #[test]
+    fn an_update_call_needs_id_old_str_and_new_str() {
+        let id = "00000000-0000-0000-0000-000000000001";
+        assert!(accepts(
+            TOOL_UPDATE,
+            json!({"id":id,"old_str":"a","new_str":""})
+        ));
+        assert!(!accepts(TOOL_UPDATE, json!({"id":id,"old_str":"a"})));
+        assert!(!accepts(TOOL_UPDATE, json!({"id":id,"new_str":"a"})));
+        assert!(!accepts(
+            TOOL_UPDATE,
+            json!({"id":id,"old_str":"","new_str":"b"})
+        ));
+        assert!(!accepts(
+            TOOL_UPDATE,
+            json!({"id":"abc","old_str":"a","new_str":"b"})
+        ));
+        assert!(!accepts(TOOL_REWRITE, json!({"id":"abc","content":"x"})));
+    }
+
+    #[test]
+    fn what_the_host_requires_still_comes_from_the_top_level_of_the_schema() {
+        // `missing_fields` reads `required` from the top level; the remote form keeps it.
+        let call = |args: Value| ToolCall {
+            id: "1".into(),
+            name: TOOL_CREATE.into(),
+            arguments: args,
+        };
+        let e = op_from_tool_call(&call(json!({"type":"html","title":"T"}))).unwrap_err();
+        assert!(e.to_string().contains("content"), "{e}");
     }
 }

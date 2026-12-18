@@ -46,12 +46,17 @@ fn message_units(m: &ChatMessage) -> f64 {
     u
 }
 
-/// The measure of a whole request: messages and tool definitions.
+/// The measure of a whole request: messages and tool definitions, each tool as the providers
+/// send it (see `dn_core::chat::flat_schema`), so alternatives only the local grammar uses are not counted.
 pub fn request_units(req: &ChatRequest) -> f64 {
     let tools: f64 = req
         .tools
         .iter()
-        .map(|t| units(&t.name) + units(&t.description) + units(&t.input_schema.to_string()))
+        .map(|t| {
+            units(&t.name)
+                + units(&t.description)
+                + units(&dn_core::chat::flat_schema(&t.input_schema).to_string())
+        })
         .sum();
     req.messages.iter().map(message_units).sum::<f64>() + tools
 }
@@ -95,6 +100,7 @@ impl Estimator {
 mod tests {
     use super::*;
     use dn_core::chat::Role;
+    use serde_json::json;
 
     fn req(text: &str) -> ChatRequest {
         ChatRequest {
@@ -110,6 +116,25 @@ mod tests {
             adapter: None,
             native_web_search: None,
         }
+    }
+
+    #[test]
+    fn a_tool_counts_as_the_providers_get_it_without_the_alternatives() {
+        let spec = |schema: serde_json::Value| dn_core::chat::ToolSpec {
+            name: "t".into(),
+            description: "d".into(),
+            input_schema: schema,
+        };
+        let flat = json!({"type":"object","properties":{"a":{"type":"string"}},"required":["a"]});
+        let mut with_forms = flat.clone();
+        with_forms["oneOf"] = serde_json::Value::Array(vec![
+            json!({"required":["a"],"properties":{"a":{"minLength":1}}});
+            20
+        ]);
+        let (mut a, mut b) = (req("x"), req("x"));
+        a.tools = vec![spec(flat)];
+        b.tools = vec![spec(with_forms)];
+        assert_eq!(request_units(&a), request_units(&b));
     }
 
     #[test]

@@ -68,7 +68,7 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
             .iter()
             .map(|t| {
                 json!({"type": "function", "function": {
-                    "name": t.name, "description": t.description, "parameters": t.input_schema}})
+                    "name": t.name, "description": t.description, "parameters": dn_core::chat::flat_schema(&t.input_schema)}})
             })
             .collect();
         o.insert("tools".into(), json!(tools));
