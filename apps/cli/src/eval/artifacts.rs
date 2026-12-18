@@ -43,7 +43,7 @@ pub struct ArtifactsArgs {
     out: Option<PathBuf>,
     /// Run every case this many times (default 1). Runs go round by round, so a stopped run
     /// still has the same number of runs of each case, give or take one round.
-    #[arg(long, default_value_t = 1)]
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
     repeats: u32,
     /// Sampling temperature. Without it the suite is greedy (0), so repeats would be identical;
     /// set it (the app's default is 0.7) to measure how often a model fails, not whether it can.
@@ -526,8 +526,14 @@ async fn run_case(
         Some(id) => {
             let conn = exec.conn.lock().unwrap_or_else(|p| p.into_inner());
             let store = ArtifactStore::new(&conn);
-            let ty = store.get(id).ok().map(|a| tool_type_name(&a.artifact_type));
-            (store.latest(id).ok(), ty)
+            let ty = match store.get(id) {
+                Ok(a) => Some(tool_type_name(&a.artifact_type)),
+                Err(e) => return (failed(case, format!("store: {e}")), vec![]),
+            };
+            match store.latest(id) {
+                Ok(v) => (Some(v), ty),
+                Err(e) => return (failed(case, format!("store: {e}")), vec![]),
+            }
         }
         None => (None, None),
     };
@@ -668,9 +674,9 @@ pub fn trajectory(item: &Item, messages: &[ChatMessage], model: &str) -> serde_j
             .join("\n")
     };
     for m in messages {
-        id += 1;
         match m.role {
             Role::Assistant => {
+                id += 1;
                 let calls: Vec<_> = m
                     .tool_calls
                     .iter()
@@ -683,10 +689,13 @@ pub fn trajectory(item: &Item, messages: &[ChatMessage], model: &str) -> serde_j
                 }
                 steps.push(step);
             }
-            Role::Tool => steps.push(serde_json::json!({
-                "step_id": id, "source": "tool", "message": text(m),
-                "tool_call_id": m.tool_call_id,
-            })),
+            Role::Tool => {
+                id += 1;
+                steps.push(serde_json::json!({
+                    "step_id": id, "source": "tool", "message": text(m),
+                    "tool_call_id": m.tool_call_id,
+                }));
+            }
             _ => {}
         }
     }
@@ -724,10 +733,14 @@ pub async fn run(a: ArtifactsArgs) -> Result<(), String> {
         None => parse(BUILTIN)?,
     };
     if !a.only.is_empty() {
-        file.cases.retain(|c| a.only.contains(&c.id));
-        if file.cases.is_empty() {
-            return Err("--only matches no case".into());
+        if let Some(id) = a
+            .only
+            .iter()
+            .find(|id| !file.cases.iter().any(|c| &c.id == *id))
+        {
+            return Err(format!("--only: no case named {id}"));
         }
+        file.cases.retain(|c| a.only.contains(&c.id));
     }
     let dir = a.skills.clone().unwrap_or_else(|| {
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills/library"))
@@ -756,7 +769,7 @@ pub async fn run(a: ArtifactsArgs) -> Result<(), String> {
         None => None,
     };
     let mut items = Vec::new();
-    for round in 0..a.repeats.max(1) {
+    for round in 0..a.repeats {
         for c in &file.cases {
             let (mut item, messages) = run_case(&m.chat, &cfg, &file, &guides, local, c).await;
             item.run_idx = round;
@@ -788,7 +801,7 @@ pub async fn run(a: ArtifactsArgs) -> Result<(), String> {
     let summary = serde_json::json!({
         "cases": n,
         "passed": passed,
-        "repeats": a.repeats.max(1),
+        "repeats": a.repeats,
         "temperature": cfg.temperature,
         "local_guides": local,
         "note": "read from the page's source; reload, keyboard, empty state and layout need the renderer",
@@ -1214,6 +1227,10 @@ mod tests {
         assert_eq!(t["run_idx"], 3);
         assert_eq!(t["question"], "A quiz.");
         let steps = t["steps"].as_array().unwrap();
+        // Step ids count the steps written: 1, 2, 3 with no gaps.
+        for (i, s) in steps.iter().enumerate() {
+            assert_eq!(s["step_id"], i + 1);
+        }
         assert_eq!(
             steps[0]["tool_calls"][0]["arguments"]["name"],
             "artifact_create"

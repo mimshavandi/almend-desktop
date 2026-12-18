@@ -35,6 +35,12 @@ conflicting fields: 39 / 106 / 17. Retry loop until the harness stop: 20 / 81 / 
 name or unknown: 0 / 18 / about 80 (the 3B). Tool name as the title: 0 / 0 / 1. `rewrite` (models pass `path`
 to a one-file artifact) and `needs-the-guide` (models skip `artifact-doc`) fail for every model.
 
+**Grader limits.** Several content checks are loose: `tip-calculator`, `pomodoro-timer`, `todo-list` and `rewrite` accept
+words that also appear in the ask or any minimal page, so the pass counts are upper bounds on content quality. The checks
+for `rewrite` and `needs-the-guide` were read against failing traces (models pass `path`; models skip `artifact-doc`), so
+their 0/20 is genuine. Two known harness gaps: seeded history appears in each trajectory as ordinary agent and tool steps,
+and the stop note's exact text is not exposed, so the exporter writes its own "The run was stopped" line.
+
 ## What AutoFA did
 
 **Taxonomy classification, local judge, near-zero cost.** Judge: Gemma 4 26B-A4B through llama.cpp on
@@ -47,7 +53,7 @@ judge). Against the hand labels ([classification.md](classification.md)):
   The label does not say which field was missing.
 - It names the failure class well and the exact mechanism poorly. Nothing it labelled was new to us.
 
-**Discovery (Claude Sonnet 5.5, subscription sign-in), capped at one round at the lead's request.** Round 0
+**Discovery (Claude Sonnet 5.5, subscription sign-in), capped at one round as agreed up front.** Round 0
 did not finish; it was stopped cleanly at 02:00 after 3 h 36 min wall time. Its own accounting at the stop:
 2,305 calls, about 250 M tokens (223 M cache reads, 2.1 M output), **estimated $148** at API-equivalent
 rates (a subscription estimate, not an invoice; 1,023 calls had no cost data, so the real figure is
@@ -72,7 +78,7 @@ fourth is the only one that looks at content; I did not hand-check its 0.76.
 - `classify` accepts only declared readers; our generic JSONL was rejected. A NeMo Gym style folder (`tools/to_gym.py`) works.
 - The judge preflight sends an image probe and treats only HTTP 400/415/422 as "unsupported"; llama.cpp answers 500, so
   AutoFA aborts. `tools/proxy.py` maps that one answer to 400.
-- Discovery needs Claude Code signed in as the owner; `autofa new` also needs a terminal, so I used `autofa run --config`.
+- Discovery needs Claude Code signed in; `autofa new` also needs a terminal, so I used `autofa run --config`.
 
 ## Recommendation: adopt for one thing only, and not discovery
 
@@ -84,7 +90,7 @@ fourth is the only one that looks at content; I did not hand-check its 0.76.
   already the grader's clean-stop check (`StopReason::ToolErrors`) in `grade_task`.
 - **Caveat:** one pilot, one task family, three small models, 500 runs; AutoFA is a research preview.
 
-## Plugging in another setup (for the Roles test)
+## Plugging in another setup (for later setup comparisons)
 
 - **Tasks:** a cases JSON (`dn.eval-artifacts.v1`) with `ask`, optional `seed` and a `task` block (`contains`,
   `any_of`, `absent`, `used_tool`, `guide`). New check kinds are one more branch in `grade_task`
