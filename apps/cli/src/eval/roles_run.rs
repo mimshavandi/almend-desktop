@@ -98,9 +98,10 @@ struct RunArgs {
     /// Runs per task (the ADR says 3).
     #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..))]
     repeats: u32,
-    /// Sampling temperature (default: greedy, so repeats are identical).
-    #[arg(long)]
-    temperature: Option<f32>,
+    /// Sampling temperature of the model under test (pinned: 0.7). The sampler's top-p is
+    /// llama.cpp's fixed 0.95 (with top-k 40, min-p 0.05); 0 makes repeats identical.
+    #[arg(long, default_value_t = 0.7)]
+    temperature: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
@@ -114,6 +115,9 @@ pub enum Switch {
 struct SuggestArgs {
     #[command(flatten)]
     model: ModelArgs,
+    /// Sampling temperature of the model under test (pinned: 0.7).
+    #[arg(long, default_value_t = 0.7)]
+    temperature: f32,
     #[command(flatten)]
     common: Common,
 }
@@ -1511,6 +1515,7 @@ fn report(
         "interval_level": 1.0 - alpha,
         "repeats": repeats,
         "temperature": temperature,
+        "sampling": "top-p 0.95, top-k 40, min-p 0.05 (llama.cpp's fixed sampler; a server endpoint uses its own); the judge runs at temperature 0",
         "taint": taint,
         "notes": notes,
         "resamples": resamples,
@@ -1571,9 +1576,7 @@ async fn cmd_run(a: RunArgs) -> Result<(), String> {
     let name = a.model.name();
     let m = a.model.load(Some(16384)).await?;
     let mut cfg = loop_cfg(&m, 1500, 12);
-    if let Some(t) = a.temperature {
-        cfg.temperature = Some(t);
-    }
+    cfg.temperature = Some(a.temperature);
     let items = run_all(
         &m.chat,
         &cfg,
@@ -1618,7 +1621,8 @@ async fn cmd_suggest(a: SuggestArgs) -> Result<(), String> {
     only_check(&world, &a.common.only, false)?;
     let name = a.model.name();
     let m = a.model.load(Some(8192)).await?;
-    let cfg = loop_cfg(&m, 40, 1);
+    let mut cfg = loop_cfg(&m, 40, 1);
+    cfg.temperature = Some(a.temperature);
     let suggestions = suggest_all(&m.chat, &cfg, &world, &a.common.only).await;
     let right = suggestions
         .iter()
@@ -1639,7 +1643,7 @@ async fn cmd_suggest(a: SuggestArgs) -> Result<(), String> {
     m.chat.unload().await
 }
 
-async fn cmd_judge(a: JudgeArgs) -> Result<(), String> {
+async fn cmd_judge(mut a: JudgeArgs) -> Result<(), String> {
     let world = load_world(&a.dir, a.tasks.as_deref())?;
     let prompt = roles::read(&a.dir.join("judge.prompt.md"))?;
     // The judge is pinned by hash (judge.json): a different file is refused, not graded with.
@@ -1654,6 +1658,13 @@ async fn cmd_judge(a: JudgeArgs) -> Result<(), String> {
                 path.display()
             ));
         }
+    }
+    // The template of the pinned file was compared with Google's original (judge.json): it is
+    // the one thing accepted here, and only for this file.
+    if let Some(t) = pinned_template_hash(&roles::read(&a.dir.join("judge.json"))?)
+        && !a.model.load.accept.templates.contains(&t)
+    {
+        a.model.load.accept.templates.push(t);
     }
     let m = a.model.load(Some(16384)).await?;
     let cfg = loop_cfg(&m, 1200, 1);
@@ -1702,6 +1713,15 @@ fn pinned_judge_hash(json: &str) -> Result<String, String> {
         .as_str()
         .map(str::to_owned)
         .ok_or_else(|| "judge.json: no judge.sha256".into())
+}
+
+/// The SHA-256 of the judge's chat template, as `judge.json` records it after comparing it
+/// with the original.
+fn pinned_template_hash(json: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    v["judge"]["chat_template_sha256"]
+        .as_str()
+        .map(str::to_owned)
 }
 
 fn clone_header(rf: &RunFile) -> RunFile {
@@ -2343,6 +2363,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(pinned_judge_hash(&j).unwrap().len(), 64);
+        assert_eq!(pinned_template_hash(&j).unwrap().len(), 64);
+        assert_eq!(pinned_template_hash("{}"), None);
         assert!(pinned_judge_hash("{}").is_err());
     }
 }
