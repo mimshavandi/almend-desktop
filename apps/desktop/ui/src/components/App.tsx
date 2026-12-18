@@ -18,6 +18,8 @@ import {
   type Id,
   type McpServerStatus,
   type ModelCatalog,
+  type PinKind,
+  type Pins,
   type Project,
   type ProjectSummary,
   type ReportKind,
@@ -41,7 +43,9 @@ import { resetAt, type RateLimit } from "./RateLimited";
 import { ChatView, type ArtifactCardInfo } from "./ChatView";
 import { ChatModelPicker } from "./ChatModelPicker";
 import { usePresets } from "./FreePlans";
-import { NewProjectView, ProjectView, type ProjectDraft } from "./ProjectView";
+import { ProjectHome, type SettingsTarget } from "./ProjectHome";
+import { ProjectsPage } from "./ProjectsPage";
+import { NewProjectView, ProjectSettings, type ProjectDraft } from "./ProjectView";
 import { Badge, Button, ICON, IconButton, InlineMessage, TooltipProvider } from "./primitives";
 import { SettingsView, lastSettingsRoute, useKeychainAnswer, type SettingsRoute } from "./SettingsView";
 import { Sidebar, type ListState } from "./Sidebar";
@@ -55,7 +59,8 @@ import { TourProvider } from "../tour/TourProvider";
 type View =
   | { kind: "chat" }
   | { kind: "settings"; route: SettingsRoute }
-  | { kind: "project"; id: Id | "new" }
+  | { kind: "projects" }
+  | { kind: "project"; id: Id | "new"; settings?: { focus?: SettingsTarget } }
   | { kind: "addon"; addon: string; view: string };
 
 /** Errors that mean the chat's model can't answer now; they offer "Choose another model". */
@@ -113,6 +118,8 @@ function Shell({ api }: { api: Api }) {
   const [listState, setListState] = useState<ListState>({ kind: "loading" });
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [projectsState, setProjectsState] = useState<ListState>({ kind: "loading" });
+  // Pinned projects (the sidebar) and chats (the top of a project's chat list), #1141.
+  const [pins, setPins] = useState<Pins>({ projects: [], chats: [] });
   // The project a chat that isn't created yet (no message sent) will belong to.
   const [newChatProject, setNewChatProject] = useState<Id | null>(null);
   // Unsaved project edits survive a look at a chat and back.
@@ -338,7 +345,10 @@ function Shell({ api }: { api: Api }) {
 
   const refreshProjects = useCallback(async () => {
     try {
-      setProjects(await api.listProjects());
+      // One load, so a failure shows the list's error with Retry, never an empty "nothing pinned".
+      const [list, p] = await Promise.all([api.listProjects(), api.listPins()]);
+      setProjects(list);
+      setPins(p);
       setProjectsState({ kind: "ready" });
     } catch (e) {
       setProjectsState({ kind: "error", message: errorMessage(e) });
@@ -701,6 +711,52 @@ function Shell({ api }: { api: Api }) {
     [api, chat.conversationId, newChatProject, onEvent, refreshConversations, skill, noteAnswerSkill, pendingModel],
   );
 
+  /** Starts a chat in a project from its home with the first message; false when it didn't start. */
+  const startInProject = useCallback(
+    async (projectId: Id, text: string): Promise<boolean> => {
+      setError(null);
+      setConsent(null);
+      let id: Id;
+      try {
+        id = (await api.createConversation(projectId, null)).id;
+      } catch (e) {
+        toast({ tone: "error", title: `Couldn't start the chat. ${errorMessage(e)}` });
+        return false;
+      }
+      await open(id);
+      dispatch({ kind: "sending" });
+      try {
+        const turn = await api.sendMessage(id, text, onEvent);
+        dispatch({ kind: "turn_started", conversationId: id, turn });
+        noteAnswerSkill(turn);
+        void refreshConversations();
+        void refreshProjects();
+        return true;
+      } catch (e) {
+        // The chat exists and is open with the reason; the message is in the box to send again.
+        dispatch({ kind: "turn_failed" });
+        failed(e);
+        setDraft(text);
+        void refreshConversations();
+        void refreshProjects();
+        return true;
+      }
+    },
+    [api, onEvent, open, noteAnswerSkill, refreshConversations, refreshProjects, toast],
+  );
+
+  const togglePin = useCallback(
+    async (kind: PinKind, id: Id, pinned: boolean, what: string) => {
+      try {
+        await api.setPinned(kind, id, pinned);
+        setPins(await api.listPins());
+      } catch (e) {
+        toast({ tone: "error", title: `Couldn't ${pinned ? "pin" : "unpin"} ${what}. ${errorMessage(e)}` });
+      }
+    },
+    [api, toast],
+  );
+
   const chooseSkill = useCallback(
     async (name: string | null) => {
       const id = chat.conversationId;
@@ -758,7 +814,7 @@ function Shell({ api }: { api: Api }) {
       } catch (e) {
         setListState({ kind: "error", message: errorMessage(e) });
       }
-      if (c.id === chat.conversationId) void open(next);
+      if (c.id === chat.conversationId) void open(next, { keepView: view.kind === "project" });
       toast({
         tone: "info",
         title: `Deleted “${c.title}”`,
@@ -774,16 +830,7 @@ function Shell({ api }: { api: Api }) {
         },
       });
     },
-    [api, chat.conversationId, open, refreshConversations, toast],
-  );
-
-  /** A new chat in `projectId`; like any new chat, it is created on the first message. */
-  const newChatIn = useCallback(
-    (projectId: Id) => {
-      void open(null);
-      setNewChatProject(projectId);
-    },
-    [open],
+    [api, chat.conversationId, open, refreshConversations, toast, view.kind],
   );
 
   // Move the open chat into a project or out of one (#136). A chat not created yet just
@@ -871,7 +918,8 @@ function Shell({ api }: { api: Api }) {
         setListState({ kind: "error", message: errorMessage(e) });
       }
       const openGone = chatProjectId === p.id;
-      if (openGone || view.kind === "project") void open(openGone ? next : chat.conversationId);
+      if (openGone || view.kind === "project")
+        void open(openGone ? next : chat.conversationId, { keepView: view.kind === "projects" });
       toast({
         tone: "info",
         title:
@@ -1061,8 +1109,12 @@ function Shell({ api }: { api: Api }) {
       ? "Settings"
       : view.kind === "addon"
         ? (openAddonView?.title ?? "Add-on")
+      : view.kind === "projects"
+        ? "Projects"
       : view.kind === "project"
-        ? (openProject?.name ?? "New project")
+        ? view.settings !== undefined && openProject !== undefined
+          ? `${openProject.name} / Project settings`
+          : (openProject?.name ?? "New project")
         : chatProject !== undefined
           ? `${chatProject.name} / ${chatTitle}`
           : chatTitle;
@@ -1132,8 +1184,10 @@ function Shell({ api }: { api: Api }) {
           activeId={view.kind === "chat" ? chat.conversationId : null}
           projects={projects}
           projectsState={projectsState}
+          pinnedProjects={pins.projects}
           activeProject={view.kind === "project" ? view.id : null}
-          onNewProject={() => setView({ kind: "project", id: "new" })}
+          projectsOpen={view.kind === "projects"}
+          onOpenProjects={() => setView({ kind: "projects" })}
           onOpenProject={(id) => setView({ kind: "project", id })}
           onRetryProjects={() => void refreshProjects()}
           addonViews={addonViews.filter((v) => v.placement === "sidebar")}
@@ -1296,6 +1350,19 @@ function Shell({ api }: { api: Api }) {
             onProject={(pid) => void moveChat(pid)}
             attachments={attachments}
           />
+        ) : view.kind === "projects" ? (
+          <ProjectsPage
+            projects={projects}
+            state={projectsState}
+            chats={conversations}
+            pinned={pins.projects}
+            onOpen={(id) => setView({ kind: "project", id })}
+            onOpenSettings={(id) => setView({ kind: "project", id, settings: {} })}
+            onNew={() => setView({ kind: "project", id: "new" })}
+            onTogglePin={(p) => void togglePin("project", p.id, !pins.projects.includes(p.id), `“${p.name}”`)}
+            onDelete={(p) => void removeProject(p)}
+            onRetry={() => void refreshProjects()}
+          />
         ) : view.kind === "project" ? (
           view.id === "new" ? (
             <NewProjectView api={api} onCreated={projectCreated} />
@@ -1323,22 +1390,47 @@ function Shell({ api }: { api: Api }) {
               </div>
             </section>
           ) : (
-            <ProjectView
-              api={api}
-              project={openProject}
-              chats={conversations.filter((c) => c.project_id === openProject.id)}
-              draft={projectDrafts[openProject.id] ?? null}
-              onDraft={(d) =>
-                setProjectDrafts(({ [openProject.id]: _old, ...rest }) =>
-                  d === null ? rest : { ...rest, [openProject.id]: d },
-                )
-              }
-              onSaved={projectSaved}
-              onNewChat={() => newChatIn(openProject.id)}
-              onOpenChat={(id) => void open(id)}
-              onDelete={() => void removeProject(openProject)}
-              onFilesChanged={() => void refreshProjects()}
-            />
+            view.settings !== undefined ? (
+              <ProjectSettings
+                api={api}
+                project={openProject}
+                draft={projectDrafts[openProject.id] ?? null}
+                focus={view.settings.focus}
+                onDraft={(d) =>
+                  setProjectDrafts(({ [openProject.id]: _old, ...rest }) =>
+                    d === null ? rest : { ...rest, [openProject.id]: d },
+                  )
+                }
+                onSaved={projectSaved}
+                onBack={() => setView({ kind: "project", id: openProject.id })}
+                onDelete={() => void removeProject(openProject)}
+                onFilesChanged={() => void refreshProjects()}
+              />
+            ) : (
+              <ProjectHome
+                api={api}
+                project={openProject}
+                chats={conversations.filter((c) => c.project_id === openProject.id)}
+                pinnedChats={pins.chats}
+                projectPinned={pins.projects.includes(openProject.id)}
+                ready={ready}
+                onConnect={() => goSettings({ section: "models", tab: "device" })}
+                onStart={(text) => startInProject(openProject.id, text)}
+                onOpenChat={(id) => void open(id)}
+                onTogglePinProject={() =>
+                  void togglePin("project", openProject.id, !pins.projects.includes(openProject.id), `“${openProject.name}”`)
+                }
+                onTogglePinChat={(c) =>
+                  void togglePin("chat", c.id, !pins.chats.includes(c.id), `“${c.title}”`)
+                }
+                onSettings={(focus) =>
+                  setView({ kind: "project", id: openProject.id, settings: focus === undefined ? {} : { focus } })
+                }
+                onRename={renameChat}
+                onRemoveFromProject={(c) => void moveChat(null, c.id)}
+                onDeleteChat={(c) => void remove(c)}
+              />
+            )
           )
         ) : view.kind === "addon" ? (
           <div className="settings">

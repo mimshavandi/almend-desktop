@@ -61,6 +61,9 @@ const COMMANDS: &[&str] = &[
     "restore_project",
     "move_conversation",
     "list_project_files",
+    // Pinned projects and chats (#1141).
+    "list_pins",
+    "set_pinned",
     // A project's data definitions (the Definitions card).
     "list_definitions",
     "save_definition",
