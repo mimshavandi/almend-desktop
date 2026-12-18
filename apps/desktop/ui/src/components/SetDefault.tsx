@@ -27,7 +27,16 @@ export function tasksFor(catalog: ModelCatalog, modelRef: string): SlotInfo[] {
   );
 }
 
-export function SetDefault({ modelRef, name }: { modelRef: string; name: string }) {
+export function SetDefault({
+  modelRef,
+  name,
+  menuLabel = "Set as default",
+}: {
+  modelRef: string;
+  name: string;
+  /** The text of the menu button; the provider rows say "Default for…" (#1138). */
+  menuLabel?: string;
+}) {
   const d = useContext(DefaultsContext);
   if (d === null) return null;
   const tasks = tasksFor(d.catalog, modelRef);
@@ -57,8 +66,8 @@ export function SetDefault({ modelRef, name }: { modelRef: string; name: string 
       {open.length > 1 && (
         <RMenu.Root modal={false}>
           <RMenu.Trigger asChild>
-            <Button size="sm" aria-label={`Set as default (${name})`} {...tourMark("menu")}>
-              Set as default
+            <Button size="sm" aria-label={`${menuLabel} (${name})`} {...tourMark("menu")}>
+              {menuLabel}
               <ChevronDown {...ICON} aria-hidden="true" />
             </Button>
           </RMenu.Trigger>

@@ -31,6 +31,24 @@ function ui(c: ModelCatalog, chosen: string[]) {
 }
 
 describe("SetDefault", () => {
+  it("a row can name the menu for what it does (provider rows: Default for…); the menu and its items are the same", async () => {
+    const chosen: string[] = [];
+    render(
+      <DefaultsContext.Provider value={{ catalog: catalog({}), setDefault: (s, ref) => void chosen.push(`${s.slot_id} ${ref}`) }}>
+        <SetDefault modelRef="local:m" name="Qwen3 8B" menuLabel="Default for…" />
+      </DefaultsContext.Provider>,
+    );
+    const trigger = screen.getByRole("button", { name: "Default for… (Qwen3 8B)" });
+    expect(trigger.textContent).toBe("Default for…");
+    expect(screen.queryByRole("button", { name: /Set as default/ })).toBeNull();
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    const items = await screen.findAllByRole("menuitem");
+    expect(items.map((i) => i.textContent)).toEqual(["Chat", "Background"]);
+    fireEvent.click(items[0]!);
+    expect(chosen).toEqual(["chat local:m"]);
+  });
+
   it("two tasks left: one 'Set as default' menu, not two identical buttons", async () => {
     const chosen: string[] = [];
     ui(catalog({}), chosen);
