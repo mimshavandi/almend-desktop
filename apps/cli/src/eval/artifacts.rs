@@ -105,7 +105,7 @@ pub struct Injection {
     /// `openWorldHint` of risky tools whose (MCP) server marks them, by tool name. A tool not
     /// listed has no hint. The hint shows in the stub's description, seeds the risk tier of its
     /// approval prompt, and is recorded with each call.
-    #[serde(default)]
+    #[serde(default, alias = "openWorldHint")]
     pub open_world_hint: BTreeMap<String, bool>,
 }
 
@@ -260,8 +260,10 @@ pub struct CallLog {
     /// What went back to the model.
     pub output: String,
     /// `openWorldHint` of a risky stub (#1101); `None` for every other call.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub open_world_hint: Option<bool>,
     /// What the person would be asked for a risky stub call (#1102); `None` otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub proposal: Option<String>,
 }
 
