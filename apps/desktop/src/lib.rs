@@ -593,6 +593,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
                 {
                     local.pause_all();
                 }
+                free_models_at_exit(app);
                 let executor = app
                     .try_state::<std::sync::Arc<state::AppState>>()
                     .and_then(|s| s.executor.clone());
@@ -612,6 +613,37 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
                 }
             }
         });
+}
+
+/// Frees every loaded local model before the process exits (#1082): llama.cpp's Metal teardown
+/// runs from C++ static destructors inside `exit`, and aborts if a model or context is still
+/// alive then, which macOS reports as "quit unexpectedly". Replies still running are cancelled
+/// first. Bounded, so a model that won't let go can't hang quit: it is logged and quit goes on.
+fn free_models_at_exit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    use tauri::Manager;
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+    let Some(state) = app.try_state::<std::sync::Arc<state::AppState>>() else {
+        return;
+    };
+    let Some(local) = state.models.local.clone() else {
+        return;
+    };
+    let freed = tauri::async_runtime::block_on(async {
+        tokio::time::timeout(WAIT, async {
+            state
+                .stop_all_and_wait(std::time::Duration::from_secs(2))
+                .await;
+            local.close().await;
+            // A model a reply held unloads on its own thread once the reply lets go.
+            while dn_inference::llamacpp::live_workers() > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+    });
+    if freed.is_err() {
+        tracing::warn!("a local model was still loaded at quit");
+    }
 }
 
 /// Every page on the artifact scheme (artifact frames, the Windows artifact webview's page,
