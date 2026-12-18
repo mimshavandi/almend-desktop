@@ -4,11 +4,12 @@
   "id": "gemma-4-12b-it-qat-q4_0",
   "family": "Gemma (Google)",
   "repo": "google/gemma-4-12B-it-qat-q4_0-gguf",
-  "revision": "29d097773436b69ff9feafd636ab4cf873786537",
+  "revision": "f6e7774e6148da3b7f201e42ba37cf084c1db35f",
   "file": "gemma-4-12b-it-qat-q4_0.gguf",
-  "sha256": "93567e57a8fe10b23569b9d9ec38cd005deedf71e29477c421a4b83f418a538b",
-  "chat_template_sha256": "ae53464bf3be25802b3a5b37def7fd89667067d7577049b3b2d74c4d8de4c6d4",
-  "chat_template_source": "The template embedded in the pinned GGUF (revision 29d097773436b69ff9feafd636ab4cf873786537) has this SHA-256; it is byte for byte the chat_template.jinja of google/gemma-4-12B-it on 2026-12-18 (18683 bytes, \"Google Gemma 4 Canonical Chat Template\", published 2026-07-09). Compared 2026-12-18."
+  "sha256": "faff1a63667fac17ac5e777f47114688fcefea96e220e211aaa8d62c2c4561f1",
+  "chat_template_sha256": "36e3a42e5cf14cd0020e72d92e1fdd9970f59b82170e421f0cbe1bb42bead3f0",
+  "chat_template_source": "The template embedded in this GGUF (revision f6e7774e, June 2026) has this SHA-256 (17466 bytes); it is byte for byte the chat_template.jinja of google/gemma-4-12B-it at 5926caa4 and 66bc78a7 (June 2026), the original of that date. The repo's later revision 29d09777 (July 2026) embeds a newer template (ae53464b), equal to the original's current one. Compared 2026-12-18.",
+  "revision_note": "The file was downloaded in June 2026 from the same Google repo, at revision f6e7774e; the repo later moved to 29d09777. The earlier pin named that later revision, which this file is not."
  },
  "families_under_test": [
   "Llama (Meta): llama-3.2-3b-instruct-q4_k_m",
