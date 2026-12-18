@@ -108,6 +108,7 @@ pub fn migration_sets() -> Vec<MigrationSet> {
         MigrationSet::new("app_chat_files", crate::chat_files::migrations()),
         MigrationSet::new("data_def", dn_data::definitions::store::migrations()),
         MigrationSet::new("app_chat_profile", crate::chat_profile::migrations()),
+        MigrationSet::new("oml", dn_oml::migrations()),
     ]
 }
 
