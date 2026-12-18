@@ -252,6 +252,15 @@ fn check_tasks(tasks: &[Task], skills: &HashSet<&str>) -> Result<(), String> {
         if t.rubric.is_empty() || t.ask.trim().is_empty() {
             return bad("needs an ask and a rubric");
         }
+        if let Some(l) = t
+            .rubric
+            .iter()
+            .find(|l| !l.starts_with("Does the ") || !l.trim_end().ends_with('?'))
+        {
+            return bad(&format!(
+                "rubric line `{l}` is not a yes/no question (\"Does the ...?\")"
+            ));
+        }
         if t.expected_skills.is_empty() {
             return bad("needs an expected skill");
         }
@@ -401,6 +410,16 @@ pub fn check_holdout(dir: &Path, file: &Path) -> Result<(), String> {
     if let Some(t) = hold.iter().find(|t| ids.contains(t.id.as_str())) {
         return Err(format!("holdout: `{}` is also public", t.id));
     }
+    if let Some(t) = hold.iter().find(|t| {
+        t.rubric
+            .iter()
+            .any(|l| !l.starts_with("Does the ") || !l.trim_end().ends_with('?'))
+    }) {
+        return Err(format!(
+            "holdout: `{}` has a rubric line that is not a yes/no question",
+            t.id
+        ));
+    }
     let mut n = BTreeMap::new();
     for t in &hold {
         *n.entry(t.category.clone()).or_insert(0usize) += 1;
@@ -472,7 +491,7 @@ mod tests {
         let skills: HashSet<&str> = ["proofread"].into();
         let t = |extra: &str| {
             format!(
-                r#"{{"schema":"{TASKS_FORMAT}","tasks":[{{"id":"x","category":"writing","role":"writer","expected_skills":["proofread"],"ask":"a","rubric":["r"]{extra}}}]}}"#
+                r#"{{"schema":"{TASKS_FORMAT}","tasks":[{{"id":"x","category":"writing","role":"writer","expected_skills":["proofread"],"ask":"a","rubric":["Does the answer say r?"]{extra}}}]}}"#
             )
         };
         assert!(check_tasks(&parse_tasks(&t("")).unwrap().tasks, &skills).is_ok());
@@ -482,6 +501,10 @@ mod tests {
         let bad = t("").replace("writing", "review");
         assert!(check_tasks(&parse_tasks(&bad).unwrap().tasks, &skills).is_err());
         assert!(parse_tasks(&t(r#","typo":1"#)).is_err());
+        // A rubric line must be a yes/no question.
+        let loose = t("").replace("Does the answer say r?", "sensible tone");
+        let e = check_tasks(&parse_tasks(&loose).unwrap().tasks, &skills).unwrap_err();
+        assert!(e.contains("yes/no question"), "{e}");
         // A multi-step task that acts must say which calls the approver allows.
         let multi = t("").replace("writing", "multi-step").replace(
             "\"expected_skills\":[\"proofread\"]",
