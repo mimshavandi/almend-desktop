@@ -132,7 +132,7 @@ The taint rule applies to every chat, with or without Roles. It is a security fi
 **Routing: which Role handles a request.**
 1. **Manual first.** The person picks a Role for a message, or pins one to the chat.
 2. **Then suggested.** The agent may suggest a Role with a visible chip ("Use Reviewer?"), and the person confirms. Nothing switches by itself.
-3. **Automatic only after measurement.** Automatic routing is turned on only when its measured right-Role accuracy on the holdout passes a threshold the owner sets (**Decision for the owner, O3**). This would be a classifier in front of the agent, which ADR-0005 rules out; ADR-0020 §6's router already moved past that, and ADR-0005 is still Proposed.
+3. **Automatic only after measurement.** Automatic routing is turned on only when its measured right-Role accuracy on the holdout passes a threshold the owner sets (**O3**, decided). This would be a classifier in front of the agent, which ADR-0005 rules out; ADR-0020 §6's router already moved past that, and ADR-0005 is still Proposed.
 
 **Planning scales with the request.** A simple ask gets no plan. A visible step list (each step naming its Role) appears only when the request clearly has several steps. Small models plan poorly; a plan from a small local model is shown as a draft the person can edit or skip, and the evaluation (§10) measures how often plans help.
 
@@ -142,7 +142,7 @@ An isolated call gets a typed brief, following Anthropic's lesson from its resea
 
 ### 7. Screens (to the Design System first)
 
-- **Library** (a new screen; skills live in Settings and the composer picker today). Roles live there next to Skills (proposed, **O1**): edit, duplicate, assign skills, choose tools and a model; creating new Roles depends on **O2**.
+- **Library** (a new screen; skills live in Settings and the composer picker today). Roles live there next to Skills (**O1**, decided): edit, duplicate, assign skills, choose tools and a model; creating new Roles depends on **O2**.
 - **Role chip** above the composer: shows the active Role and switches it.
 - **Every Role call is a visible card** in the chat. It shows:
   - the Role and its run mode;
@@ -170,7 +170,7 @@ An isolated call gets a typed brief, following Anthropic's lesson from its resea
 
 ### 9. Later, not in v1
 
-- isolated Roles running in parallel on the Node (**Decision for the owner, O4**);
+- isolated Roles running in parallel on the Node (**O4**, decided);
 - scheduled Roles (as jobs, ADR-0013 §2);
 - a delegate add-on acting as the lead that calls Roles;
 - several Roles working together under one objective;
@@ -304,7 +304,7 @@ Answered by the owner on 2026-12-18; all as recommended.
 - **O4.** Whether isolated Roles may later run in parallel on the Node (§9). **Decided:** yes, later.
 - **O5.** The numbers in §10's decision rule (10, 3, −10 and 5 points, 2×, 150 tasks, 24 fixtures). **Decided: approved,** so the task set can be frozen with them.
 
-## Action items (to be filed as issues after the owner's review)
+## Action items
 
 1. Owner decisions O1 to O5 (done, 2026-12-18).
 2. Freeze the task set, fixtures, rubrics, judge and decision rule of §10, before any run.

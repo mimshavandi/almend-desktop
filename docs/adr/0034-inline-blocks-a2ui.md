@@ -42,7 +42,7 @@ One block is one A2UI `createSurface` message with one component, `id: "root"`. 
 | `List` | `title`; `kind` bullet or numbered; `items`: plain strings (1–50, at most 200 characters each) | A bulleted or numbered list, one line of text per item | Styled like the lists in chat messages; the Design System unifies them |
 | `ProgressBar` | `label`; `value` and `max`, numbers with `max` > 0 and 0 ≤ `value` ≤ `max`; `unit` | A bar with the label and the numbers as text (for example "7 of 10 steps") | The accent token for the fill on the neutral track; the figures are text, never the bar alone, and the bar carries `role="progressbar"` with its value, minimum and maximum |
 
-**Against A2UI's basic catalog.** Our components sit under our own catalog id, so none has to be a subset of a basic one, and the first six are not. For the two new ones: `List` has a namesake in the basic catalog, but that `List` is a layout container whose `children` are component ids or a template over a data list, not a list of text items, so ours is **not** a subset of it; the catalog id keeps the two apart, and if a surface ever mixes both catalogs ours is renamed `ItemList` first. `ProgressBar` has **no equivalent** in the basic catalog (the nearest, `Slider`, is an input with a changeable value); it is our own component, read-only, with literal values like the rest. Neither is built from the basic catalog's text or layout components, since v1 has no child lists (§7).
+**Against A2UI's basic catalog.** Our components sit under our own catalog id, so none has to be a subset of a basic one, and the first six are not subsets either. For the two new ones: `List` has a namesake in the basic catalog, but that `List` is a layout container whose `children` are component ids or a template over a data list, not a list of text items, so ours is **not** a subset of it; the catalog id keeps the two apart, and if a surface ever mixes both catalogs ours is renamed `ItemList` first. `ProgressBar` has **no equivalent** in the basic catalog (the nearest, `Slider`, is an input with a changeable value); it is our own component, read-only, with literal values like the rest. Neither is built from the basic catalog's text or layout components, since v1 has no child lists (§7).
 
 Text rules: no invisible characters (§5 rule 1). Limits: text fields are at most 200 characters (a status body 1,000) and every list has a maximum, all in the schema; the 32 KiB cap on a whole block is checked in code before parsing. No field accepts anything but plain text.
 
@@ -73,7 +73,7 @@ A model is asked for a block through the `show_block` tool (§9.5), whose argume
 | Threat | How it is met |
 |---|---|
 | Model (or injected text it read) writes HTML or script into a field | Text nodes only; the spike's test renders `<img onerror>` as text and asserts no element is created |
-| Unknown component or extra property to smuggle behaviour | The schema is closed (`additionalProperties: false`, one `oneOf` over eight components); unknown means refused |
+| Unknown component or extra property to smuggle behaviour | The schema is closed (`additionalProperties: false`, one `oneOf` over the catalog's components (six in the spike, eight in the implementation)); unknown means refused |
 | A button that sends something the person did not read | The handler is a schema constant and it sends the button's label, which is what the person sees; there is no hidden text. The message appears in the history, keeps the block's origin (rule 4), and any tool it makes the model call asks for approval as usual. A long label is cut by the schema (40 characters) |
 | A form that harvests data | A form can only send its answers back into this chat as a message. It cannot post anywhere. Field kinds are limited (no password, no file). A text field labelled "PIN" is still possible, and the answer goes to whatever backend runs the chat, a cloud one included: the same cloud-consent and origin rules apply to the message as to any typed one, and the form block draws a fixed line "This goes to the chat's model" above its button |
 | Oversized or deeply nested block (cost, hang) | 32 KiB cap before parsing; closed schema with no recursion; item caps per component |
@@ -123,7 +123,7 @@ The A2UI choice does not depend on any of the others being worse in general; it 
 
 ## 9. Owner decisions
 
-Answered by the owner on 2026-12-18, except 4. The table in 1 is kept as the record of what was weighed.
+Answered by the owner on 2026-12-18. The table in 1 is kept as the record of what was weighed.
 
 1. **The renderer dependency. Decided: our own drawing code, no new npm packages.** We read the manifests of `@a2ui/react` 0.17.1 and `@a2ui/web_core` 0.18.0 and resolved them with scripts disabled:
 
