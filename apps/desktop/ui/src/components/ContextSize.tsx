@@ -113,7 +113,7 @@ export function ContextSize({
       ctx.source === "user"
         ? "you set this"
         : ctx.source === "published"
-          ? "from Almend' list of published sizes"
+          ? "from Almend's list of published sizes"
           : `from ${provider}`;
     return (
       <div ref={box} className="context-size">
