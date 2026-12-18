@@ -199,21 +199,32 @@ kbd { font-family: var(--dn-font-sans); font-size: var(--dn-text-xs); color: var
 
 .dn-switch-row { display: flex; align-items: center; justify-content: space-between; gap: var(--dn-space-4); padding: var(--dn-space-3) 0; }
 .dn-switch-row label { font-weight: var(--dn-weight-medium); }
+.dn-switch-row-compact { padding: 0; min-height: var(--dn-space-8); }
+/* Off is hollow: a --dn-color-text-subtle outline (5:1 on the card) round a sunken track, a muted
+   thumb at the start. On is filled: the accent, a white thumb at the end with a check. They differ
+   in fill, outline, thumb and glyph, not in hue alone (#1138). The thumb is placed from the
+   track's edges, and the button's own padding is reset (it was 1px 6px, which pushed the thumb off). */
 .dn-switch {
-  position: relative; flex: none; width: var(--dn-space-10); height: var(--dn-space-6);
-  border-radius: var(--dn-radius-full); border: 0; cursor: pointer;
-  background: var(--dn-color-border-strong);
-  transition: background var(--dn-motion-fast) var(--dn-motion-ease);
+  position: relative; flex: none; width: var(--dn-space-10); height: var(--dn-space-6); padding: 0;
+  border-radius: var(--dn-radius-full); border: calc(var(--dn-space-1) / 2) solid var(--dn-color-text-subtle); cursor: pointer;
+  background: var(--dn-color-surface-sunken);
+  transition: background var(--dn-motion-fast) var(--dn-motion-ease), border-color var(--dn-motion-fast) var(--dn-motion-ease);
 }
-.dn-switch[data-state="checked"] { background: var(--dn-color-accent); }
+.dn-switch[data-state="checked"] { background: var(--dn-color-accent); border-color: var(--dn-color-accent); }
 .dn-switch:disabled { opacity: 0.5; cursor: not-allowed; }
 .dn-switch-thumb {
-  display: block; width: var(--dn-space-5); height: var(--dn-space-5);
-  border-radius: var(--dn-radius-full); background: var(--dn-color-text-on-accent); box-shadow: var(--dn-shadow-1);
-  transform: translateX(calc(var(--dn-space-1) / 2));
-  transition: transform var(--dn-motion-fast) var(--dn-motion-ease);
+  position: absolute; top: 50%; left: calc(var(--dn-space-1) / 2);
+  display: grid; place-items: center;
+  width: calc(var(--dn-space-4) - var(--dn-space-1) / 2); height: calc(var(--dn-space-4) - var(--dn-space-1) / 2);
+  margin-top: calc(var(--dn-space-4) / -2 + var(--dn-space-1) / 4);
+  border-radius: var(--dn-radius-full); background: var(--dn-color-text-muted);
+  transition: transform var(--dn-motion-fast) var(--dn-motion-ease), background var(--dn-motion-fast) var(--dn-motion-ease);
 }
-.dn-switch[data-state="checked"] .dn-switch-thumb { transform: translateX(calc(var(--dn-space-4) + var(--dn-space-1) / 2)); }
+.dn-switch-thumb > svg { display: none; }
+.dn-switch[data-state="checked"] .dn-switch-thumb {
+  background: var(--dn-color-text-on-accent); transform: translateX(calc(var(--dn-space-4) + var(--dn-space-1) / 2));
+}
+.dn-switch[data-state="checked"] .dn-switch-thumb > svg { display: block; color: var(--dn-color-accent); }
 
 /* ---------- toast ---------- */
 .dn-toast-viewport {
@@ -602,6 +613,13 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .row-note-offer > .dn-help { flex: 1 1 calc(var(--dn-space-16) * 4); }
 /* A provider's models under its key, each with "Set as default" (#219). */
 .provider-models { list-style: none; margin: 0; padding: 0 0 0 var(--dn-space-4); }
+/* One model of a provider (#1138): name and size, the Default for… menu at the end, then its web search line. */
+.provider-models > .model-row { display: grid; gap: var(--dn-space-2); padding: var(--dn-space-3) 0; border-top: 1px solid var(--dn-color-border); }
+.model-row-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--dn-space-2) var(--dn-space-4); }
+.model-row-name { flex: 1 1 calc(var(--dn-space-16) * 4); min-width: 0; display: grid; gap: calc(var(--dn-space-1) / 2); overflow-wrap: anywhere; }
+.model-row-head > .row-actions { padding-top: 0; }
+.dn-inline + .provider-models { margin-top: var(--dn-space-3); }
+.model-row > .dn-help { margin: 0; }
 /* Free-plan presets (#854, Design System FreePlanProviders). */
 .free-plans { display: grid; gap: var(--dn-space-2); margin-top: var(--dn-space-3); }
 .free-plan { padding: var(--dn-space-3); border: 1px solid var(--dn-color-border); border-radius: var(--dn-radius-lg); }
