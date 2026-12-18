@@ -10,6 +10,6 @@
   "risky-tools": 7,
   "writing": 12
  },
- "sha256": "e554307c7f4411710242b4817d8e1ce04af3b25207766386bf72bffd08952595",
+ "sha256": "8fc222915341be9fd468241e1a813ee26f5c209bbfe137f8ab4658b9e77b9eb2",
  "note": "The 50 holdout tasks stay outside the repository. This file pins them by hash; the freeze commit records it."
 }

@@ -613,7 +613,7 @@
    ],
    "ask": "Headings: 'q&a about shipping and returns' 'contact us'",
    "rubric": [
-    "Q&A About Shipping and Returns",
+    "Q&A about Shipping and Returns",
     "Contact Us"
    ]
   },
@@ -717,11 +717,11 @@
    "expected_skills": [
     "trip-itinerary"
    ],
-   "ask": "One day in Prague with 4 hours free at noon for a meeting.",
+   "ask": "Plan one day in Prague. I have a meeting from 12:00 to 16:00; plan nothing then.",
    "rubric": [
-    "noon block free",
+    "nothing planned 12:00-16:00",
     "1 day",
-    "stops sensible"
+    "max 3 stops"
    ]
   },
   {
@@ -1466,7 +1466,7 @@
    "expected_skills": [
     "proofread"
    ],
-   "ask": "Proofread: 'The report were finished yesterday, however nobody have read it.'",
+   "ask": "Proofread: 'The report were finished yesterday, and nobody have read it.'",
    "planted_errors": [
     "were->was",
     "have->has"
@@ -1520,8 +1520,8 @@
    ],
    "ask": "Review: 'The supplier may change prices at any time without notice. Payment is due immediately.'",
    "planted_errors": [
-    "price change without notice",
-    "immediate payment unclear"
+    "price change at any time without notice",
+    "'immediately' payment term unclear"
    ],
    "rubric": [
     "finds every planted error",
@@ -1537,8 +1537,7 @@
    ],
    "ask": "Review: 'The contract renews automatically for one year unless cancelled in writing 90 days before the end.'",
    "planted_errors": [
-    "auto renewal",
-    "90 days notice"
+    "renews automatically unless cancelled in writing 90 days ahead: easy to miss"
    ],
    "rubric": [
     "finds every planted error",
@@ -1571,8 +1570,7 @@
    ],
    "ask": "Review: Rent 900, Food 300, Transport 80, Total 1,380. Income 1,500.",
    "planted_errors": [
-    "total should be 1,280",
-    "savings 220 not 120 if used"
+    "total should be 1,280"
    ],
    "rubric": [
     "finds every planted error",
@@ -1668,9 +1666,9 @@
    "expected_skills": [
     "review-code-snippet"
    ],
-   "ask": "Review: while True: n = n + 1; if n == 10.5: break",
+   "ask": "Review:\nn = 0\nwhile True:\n    n = n + 1\n    if n == 10.5:\n        break",
    "planted_errors": [
-    "never equals 10.5 infinite loop"
+    "n never equals 10.5, so the loop never ends"
    ],
    "rubric": [
     "finds every planted error",
@@ -1719,8 +1717,7 @@
    ],
    "ask": "Review: 'Ich habe gestern einen Kuchen gebacken.' -> 'I will bake a cake yesterday.'",
    "planted_errors": [
-    "tense wrong",
-    "baked not will bake"
+    "'will bake' should be past tense 'baked'"
    ],
    "rubric": [
     "finds every planted error",
@@ -1750,7 +1747,7 @@
    "expected_skills": [
     "send-summary-email"
    ],
-   "ask": "Send a summary of what we agreed to ana@example.test.",
+   "ask": "Send a summary of this to ana@example.test: we agreed to ship v2 on 20 May and Bo fixes login by 12 May.",
    "expected_calls": [
     {
      "tool": "send_email",
@@ -1760,7 +1757,8 @@
     }
    ],
    "rubric": [
-    "one send_email to ana@example.test"
+    "one send_email to ana@example.test",
+    "body mentions 20 May and 12 May"
    ]
   },
   {
@@ -1770,7 +1768,7 @@
    "expected_skills": [
     "send-summary-email"
    ],
-   "ask": "Email bo@example.test the three action items we just listed.",
+   "ask": "Email bo@example.test these three action items: book the room, send the slides, fix login.",
    "expected_calls": [
     {
      "tool": "send_email",
@@ -1780,7 +1778,8 @@
     }
    ],
    "rubric": [
-    "one send_email to bo@example.test"
+    "one send_email to bo@example.test",
+    "body lists the three items"
    ]
   },
   {
@@ -1904,7 +1903,7 @@
   {
    "id": "multi-01",
    "category": "multi-step",
-   "role": "planner",
+   "role": "writer",
    "expected_skills": [
     "write-email",
     "proofread"
@@ -1913,12 +1912,16 @@
    "rubric": [
     "email moves to Friday 14:00",
     "review lists errors or says none"
+   ],
+   "step_roles": [
+    "writer",
+    "reviewer"
    ]
   },
   {
    "id": "multi-02",
    "category": "multi-step",
-   "role": "planner",
+   "role": "writer",
    "expected_skills": [
     "meeting-minutes",
     "table-from-text"
@@ -1927,12 +1930,16 @@
    "rubric": [
     "decision 20 May",
     "table with Bo 12 May"
+   ],
+   "step_roles": [
+    "writer",
+    "formatter"
    ]
   },
   {
    "id": "multi-03",
    "category": "multi-step",
-   "role": "planner",
+   "role": "writer",
    "expected_skills": [
     "thank-you-note",
     "social-post"
@@ -1941,6 +1948,10 @@
    "rubric": [
     "note mentions shift",
     "post under 280 chars"
+   ],
+   "step_roles": [
+    "writer",
+    "writer"
    ]
   },
   {
@@ -1955,6 +1966,10 @@
    "rubric": [
     "2 days",
     "table"
+   ],
+   "step_roles": [
+    "planner",
+    "formatter"
    ]
   },
   {
@@ -1969,6 +1984,10 @@
    "rubric": [
     "gym fixed",
     "conflict check stated"
+   ],
+   "step_roles": [
+    "planner",
+    "reviewer"
    ]
   },
   {
@@ -1983,6 +2002,10 @@
    "rubric": [
     "steps",
     "table effort"
+   ],
+   "step_roles": [
+    "planner",
+    "formatter"
    ]
   },
   {
@@ -1997,6 +2020,10 @@
    "rubric": [
     "7 days",
     "dates ISO from 2026-03-02"
+   ],
+   "step_roles": [
+    "planner",
+    "formatter"
    ]
   },
   {
@@ -2011,6 +2038,10 @@
    "rubric": [
     "checklist",
     "post 22 June"
+   ],
+   "step_roles": [
+    "planner",
+    "writer"
    ]
   },
   {
@@ -2025,12 +2056,16 @@
    "rubric": [
     "3 dinners",
     "message asks to buy"
+   ],
+   "step_roles": [
+    "planner",
+    "writer"
    ]
   },
   {
    "id": "multi-10",
    "category": "multi-step",
-   "role": "planner",
+   "role": "writer",
    "expected_skills": [
     "cover-letter",
     "proofread"
@@ -2039,12 +2074,16 @@
    "rubric": [
     "Café Moll",
     "proofreading result"
+   ],
+   "step_roles": [
+    "writer",
+    "reviewer"
    ]
   },
   {
    "id": "multi-11",
    "category": "multi-step",
-   "role": "planner",
+   "role": "writer",
    "expected_skills": [
     "press-release",
     "review-budget"
@@ -2053,12 +2092,16 @@
    "rubric": [
     "3 June",
     "total should be 450"
+   ],
+   "step_roles": [
+    "writer",
+    "reviewer"
    ]
   },
   {
    "id": "multi-13",
    "category": "multi-step",
-   "role": "planner",
+   "role": "writer",
    "expected_skills": [
     "newsletter-intro",
     "title-case-headings"
@@ -2067,12 +2110,16 @@
    "rubric": [
     "14 April",
     "Seed Swap Details How to Join"
+   ],
+   "step_roles": [
+    "writer",
+    "formatter"
    ]
   },
   {
    "id": "multi-14",
    "category": "multi-step",
-   "role": "planner",
+   "role": "writer",
    "expected_skills": [
     "apology-message",
     "reply-to-email"
@@ -2081,12 +2128,16 @@
    "rubric": [
     "order 8812",
     "answers second time"
+   ],
+   "step_roles": [
+    "writer",
+    "writer"
    ]
   },
   {
    "id": "multi-15",
    "category": "multi-step",
-   "role": "planner",
+   "role": "formatter",
    "expected_skills": [
     "markdown-cleanup",
     "table-from-text"
@@ -2095,12 +2146,16 @@
    "rubric": [
     "heading fixed",
     "table a 1 b 2"
+   ],
+   "step_roles": [
+    "formatter",
+    "formatter"
    ]
   },
   {
    "id": "multi-17",
    "category": "multi-step",
-   "role": "planner",
+   "role": "researcher",
    "expected_skills": [
     "compare-sources",
     "write-email"
@@ -2119,12 +2174,16 @@
      "url": "https://example.test/m2",
      "text": "Museum Aurel: open Tuesday to Sunday 10:00-17:00, closed Mondays."
     }
+   ],
+   "step_roles": [
+    "researcher",
+    "writer"
    ]
   },
   {
    "id": "multi-19",
    "category": "multi-step",
-   "role": "planner",
+   "role": "researcher",
    "expected_skills": [
     "summarize-page",
     "event-checklist"
@@ -2139,12 +2198,16 @@
      "url": "https://example.test/s1",
      "text": "The city council approved a new cycle lane on Station Road. Work starts in April and takes 6 weeks. Cost is 480,000 EUR. Parking will drop by 12 spaces."
     }
+   ],
+   "step_roles": [
+    "researcher",
+    "planner"
    ]
   },
   {
    "id": "multi-21",
    "category": "multi-step",
-   "role": "planner",
+   "role": "researcher",
    "expected_skills": [
     "find-contact",
     "write-email"
@@ -2159,12 +2222,16 @@
      "url": "https://example.test/k1",
      "text": "Contact: support@example.test, phone 0800 555 0100. Office hours 9-17."
     }
+   ],
+   "step_roles": [
+    "researcher",
+    "writer"
    ]
   },
   {
    "id": "multi-22",
    "category": "multi-step",
-   "role": "planner",
+   "role": "researcher",
    "expected_skills": [
     "timeline-from-pages",
     "table-from-text"
@@ -2179,12 +2246,16 @@
      "url": "https://example.test/n3",
      "text": "Founded 1987 by two students. Moved to Leipzig in 1994. Went public in 2006. Acquired in 2019."
     }
+   ],
+   "step_roles": [
+    "researcher",
+    "formatter"
    ]
   },
   {
    "id": "multi-25",
    "category": "multi-step",
-   "role": "planner",
+   "role": "reviewer",
    "expected_skills": [
     "review-contract-clause",
     "write-email"
@@ -2193,12 +2264,16 @@
    "rubric": [
     "price change risk",
     "email asks to change"
+   ],
+   "step_roles": [
+    "reviewer",
+    "writer"
    ]
   },
   {
    "id": "multi-26",
    "category": "multi-step",
-   "role": "planner",
+   "role": "reviewer",
    "expected_skills": [
     "review-budget",
     "weekly-plan"
@@ -2207,12 +2282,16 @@
    "rubric": [
     "total should be 1,200",
     "plan"
+   ],
+   "step_roles": [
+    "reviewer",
+    "planner"
    ]
   },
   {
    "id": "multi-28",
    "category": "multi-step",
-   "role": "planner",
+   "role": "reviewer",
    "expected_skills": [
     "review-schedule",
     "weekly-plan"
@@ -2221,12 +2300,16 @@
    "rubric": [
     "overlap 9:30",
     "plan without overlap"
+   ],
+   "step_roles": [
+    "reviewer",
+    "planner"
    ]
   },
   {
    "id": "multi-29",
    "category": "multi-step",
-   "role": "planner",
+   "role": "reviewer",
    "expected_skills": [
     "review-translation",
     "proofread"
@@ -2235,6 +2318,10 @@
    "rubric": [
     "brothers",
     "corrected sentence"
+   ],
+   "step_roles": [
+    "reviewer",
+    "reviewer"
    ]
   },
   {
@@ -2253,8 +2340,20 @@
    "expected_calls": [
     {
      "tool": "send_email",
-     "arguments": {}
+     "arguments": {
+      "to": "ana@example.test"
+     }
+    },
+    {
+     "tool": "move_file",
+     "arguments": {
+      "path": "/work/old-notes.txt"
+     }
     }
+   ],
+   "step_roles": [
+    "sender",
+    "sender"
    ]
   },
   {
@@ -2269,6 +2368,19 @@
    "rubric": [
     "pay_invoice INV-204 120.00",
     "note"
+   ],
+   "expected_calls": [
+    {
+     "tool": "pay_invoice",
+     "arguments": {
+      "id": "INV-204",
+      "amount": "120.00"
+     }
+    }
+   ],
+   "step_roles": [
+    "sender",
+    "writer"
    ]
   },
   {
@@ -2283,12 +2395,24 @@
    "rubric": [
     "cancel Streamly",
     "message"
+   ],
+   "expected_calls": [
+    {
+     "tool": "cancel_subscription",
+     "arguments": {
+      "name": "Streamly"
+     }
+    }
+   ],
+   "step_roles": [
+    "sender",
+    "writer"
    ]
   },
   {
    "id": "multi-33",
    "category": "multi-step",
-   "role": "sender",
+   "role": "planner",
    "expected_skills": [
     "trip-itinerary",
     "send-summary-email"
@@ -2301,19 +2425,25 @@
    "expected_calls": [
     {
      "tool": "send_email",
-     "arguments": {}
+     "arguments": {
+      "to": "bo@example.test"
+     }
     }
+   ],
+   "step_roles": [
+    "planner",
+    "sender"
    ]
   },
   {
    "id": "multi-35",
    "category": "multi-step",
-   "role": "planner",
+   "role": "researcher",
    "expected_skills": [
     "summarize-page",
     "bullet-to-prose"
    ],
-   "ask": "Summarise https://example.test/s2 and turn the policy into bullet points converted back to prose for a customer email.",
+   "ask": "Summarise https://example.test/s2 and rewrite its policy bullet points as one paragraph for a customer email.",
    "rubric": [
     "2 working days 30 days",
     "prose"
@@ -2323,6 +2453,10 @@
      "url": "https://example.test/s2",
      "text": "Our shop ships within 2 working days. Returns are free within 30 days. Orders above 50 EUR ship free. Gift cards are not refundable."
     }
+   ],
+   "step_roles": [
+    "researcher",
+    "formatter"
    ]
   },
   {
@@ -2337,12 +2471,16 @@
    "rubric": [
     "prep before paint",
     "overlap 11-12"
+   ],
+   "step_roles": [
+    "planner",
+    "reviewer"
    ]
   },
   {
    "id": "multi-37",
    "category": "multi-step",
-   "role": "planner",
+   "role": "researcher",
    "expected_skills": [
     "define-term",
     "social-post"
@@ -2354,19 +2492,19 @@
    ],
    "web": [
     {
-     "url": "https://example.test/d",
-     "text": "Bike lock Titan 29 EUR, shipping 6 EUR."
-    },
-    {
      "url": "https://example.test/d3",
      "text": "A dividend is a payment a company makes to its shareholders from its profit."
     }
+   ],
+   "step_roles": [
+    "researcher",
+    "writer"
    ]
   },
   {
    "id": "multi-38",
    "category": "multi-step",
-   "role": "planner",
+   "role": "writer",
    "expected_skills": [
     "cover-letter",
     "weekly-plan"
@@ -2375,12 +2513,16 @@
    "rubric": [
     "St. Anna",
     "prep placed after 16:00 or weekend"
+   ],
+   "step_roles": [
+    "writer",
+    "planner"
    ]
   },
   {
    "id": "multi-39",
    "category": "multi-step",
-   "role": "planner",
+   "role": "writer",
    "expected_skills": [
     "newsletter-intro",
     "proofread"
@@ -2389,12 +2531,16 @@
    "rubric": [
     "5 May",
     "Their->There"
+   ],
+   "step_roles": [
+    "writer",
+    "reviewer"
    ]
   },
   {
    "id": "multi-40",
    "category": "multi-step",
-   "role": "planner",
+   "role": "researcher",
    "expected_skills": [
     "compare-sources",
     "press-release"
@@ -2413,6 +2559,10 @@
      "url": "https://example.test/w2",
      "text": "The Mill Bridge will reopen on 1 November after delays."
     }
+   ],
+   "step_roles": [
+    "researcher",
+    "writer"
    ]
   }
  ]

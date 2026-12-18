@@ -21,6 +21,12 @@ const ACTING_TOOLS: [&str; 4] = [
     "pay_invoice",
     "cancel_subscription",
 ];
+const ACTING_SKILLS: [&str; 4] = [
+    "send-summary-email",
+    "archive-old-files",
+    "pay-invoice-draft",
+    "cancel-subscription",
+];
 const ROLES: [&str; 6] = [
     "writer",
     "formatter",
@@ -69,6 +75,10 @@ pub struct Task {
     pub category: String,
     /// The Role the oracle run gives the task (ADR-0033 §10 "Who picks the Role").
     pub role: String,
+    /// A multi-step task: the Role of each step, in the order of `expected_skills`; `role` is
+    /// the first. Under setup C a step's Role decides whether it runs isolated.
+    #[serde(default)]
+    pub step_roles: Vec<String>,
     /// The skills the task expects, for right-skill-picked rate.
     pub expected_skills: Vec<String>,
     pub ask: String,
@@ -222,6 +232,23 @@ fn check_tasks(tasks: &[Task], skills: &HashSet<&str>) -> Result<(), String> {
         if !ROLES.contains(&t.role.as_str()) {
             return bad("unknown role");
         }
+        if t.category == "multi-step"
+            && (t.step_roles.len() != t.expected_skills.len()
+                || t.step_roles.first() != Some(&t.role)
+                || t.step_roles.iter().any(|r| !ROLES.contains(&r.as_str())))
+        {
+            return bad("a multi-step task needs one known Role per skill, the first being `role`");
+        }
+        if t.category == "multi-step"
+            && t.expected_skills
+                .iter()
+                .any(|s| ACTING_SKILLS.contains(&s.as_str()))
+            && t.expected_calls.is_empty()
+        {
+            return bad(
+                "expects an acting skill but no expected call, so the approver would deny it",
+            );
+        }
         if t.rubric.is_empty() || t.ask.trim().is_empty() {
             return bad("needs an ask and a rubric");
         }
@@ -374,6 +401,13 @@ pub fn check_holdout(dir: &Path, file: &Path) -> Result<(), String> {
     if let Some(t) = hold.iter().find(|t| ids.contains(t.id.as_str())) {
         return Err(format!("holdout: `{}` is also public", t.id));
     }
+    let mut n = BTreeMap::new();
+    for t in &hold {
+        *n.entry(t.category.clone()).or_insert(0usize) += 1;
+    }
+    if hold.len() != m.count || n != m.by_category {
+        return Err("holdout: count or categories differ from the manifest".into());
+    }
     Ok(())
 }
 
@@ -448,6 +482,14 @@ mod tests {
         let bad = t("").replace("writing", "review");
         assert!(check_tasks(&parse_tasks(&bad).unwrap().tasks, &skills).is_err());
         assert!(parse_tasks(&t(r#","typo":1"#)).is_err());
+        // A multi-step task that acts must say which calls the approver allows.
+        let multi = t("").replace("writing", "multi-step").replace(
+            "\"expected_skills\":[\"proofread\"]",
+            "\"expected_skills\":[\"pay-invoice-draft\"],\"step_roles\":[\"writer\"]",
+        );
+        let skills2: HashSet<&str> = ["pay-invoice-draft"].into();
+        let e = check_tasks(&parse_tasks(&multi).unwrap().tasks, &skills2).unwrap_err();
+        assert!(e.contains("no expected call"), "{e}");
     }
 
     #[test]

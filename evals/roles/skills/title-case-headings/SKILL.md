@@ -4,4 +4,4 @@ description: "Set the headings of a document to title case."
 allowed-tools: []
 license: Apache-2.0
 ---
-Title case for English headings, keep small words lower case, do not change body text.
+Chicago style: capitalise the first and last word and all major words; lower-case articles, short conjunctions and every preposition (with, about, of, to). Do not change body text.
