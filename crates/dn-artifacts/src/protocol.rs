@@ -166,10 +166,24 @@ fn files_schema() -> Value {
 
 /// `artifact_create`: one `oneOf` form per valid shape, each requiring its payload, so a
 /// constrained local model cannot write a call with no content (the grammar is built from this
-/// schema). The payload comes right after `type` and `title`, so a call cut short fails
-/// visibly. The top level also lists every property and the always-required ones, because
+/// schema). llama.cpp writes keys alphabetically, so the payload (`content`, `doc` or
+/// `files`) is written before `title` and `type`: a call cut short fails visibly. The top level also lists every property and the always-required ones, because
 /// remote providers refuse a top-level `oneOf`: the provider adapters (`dn-providers`, `flat_schema`) drop the `oneOf` for them
 /// and the host's own check (`missing_fields`) still catches an absent payload.
+/// The schema without its `description` texts, for the `oneOf` forms: the top level carries them
+/// once, and a local model's prompt would otherwise read each one five times.
+fn bare(mut v: Value) -> Value {
+    match &mut v {
+        Value::Object(m) => {
+            m.remove("description");
+            m.values_mut().for_each(|x| *x = bare(std::mem::take(x)));
+        }
+        Value::Array(a) => a.iter_mut().for_each(|x| *x = bare(std::mem::take(x))),
+        _ => {}
+    }
+    v
+}
+
 fn create_schema() -> Value {
     let title = json!({ "type": "string", "minLength": 1, "description": "A short name for the person to read, such as \"Pomodoro timer\". Never a tool name like artifact_create." });
     let content = json!({ "type": "string", "minLength": 1, "description": "Full content of the artifact (one file)." });
@@ -195,7 +209,7 @@ fn create_schema() -> Value {
         },
         "required": ["type", "title"],
         "additionalProperties": false,
-        "oneOf": [
+        "oneOf": bare(json!([
             {
                 "description": "One file of html, react, svg, mermaid or markdown.",
                 "type": "object",
@@ -224,7 +238,7 @@ fn create_schema() -> Value {
                 "required": ["type", "title", "doc"],
                 "additionalProperties": false
             }
-        ]
+        ]))
     })
 }
 
@@ -246,7 +260,7 @@ fn rewrite_schema() -> Value {
         },
         "required": ["id"],
         "additionalProperties": false,
-        "oneOf": [
+        "oneOf": bare(json!([
             {
                 "type": "object",
                 "properties": { "id": id, "content": content, "path": path, "capabilities": caps() },
@@ -259,7 +273,7 @@ fn rewrite_schema() -> Value {
                 "required": ["id", "doc"],
                 "additionalProperties": false
             }
-        ]
+        ]))
     })
 }
 

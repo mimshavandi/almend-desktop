@@ -163,18 +163,24 @@ fn name_first(rule: &str) -> String {
     let Some((lhs, rhs)) = rule.split_once(" ::= ") else {
         return rule.to_string();
     };
-    let t: Vec<&str> = rhs.split(' ').collect();
-    match t.as_slice() {
-        [open, "space", args, comma, "space", name, "space", close]
-            if *open == "\"{\""
-                && *comma == "\",\""
-                && *close == "\"}\""
-                && args.ends_with("arguments-kv")
-                && name.ends_with("name-kv") =>
-        {
-            format!("{lhs} ::= {open} space {name} {comma} space {args} space {close}")
-        }
-        _ => rule.to_string(),
+    // Only the rule of a whole call: `tool-json` (one tool) or `alternative-<n>` (several). A
+    // tool's own arguments may have keys called `name` or `arguments`; those rules stay.
+    let prefix = if lhs == "tool-json" {
+        String::new()
+    } else if lhs
+        .strip_prefix("alternative-")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    {
+        format!("{lhs}-")
+    } else {
+        return rule.to_string();
+    };
+    let (args, name) = (format!("{prefix}arguments-kv"), format!("{prefix}name-kv"));
+    let want = format!("\"{{\" space {args} \",\" space {name} space \"}}\"");
+    if rhs == want {
+        format!("{lhs} ::= \"{{\" space {name} \",\" space {args} space \"}}\"")
+    } else {
+        rule.to_string()
     }
 }
 
