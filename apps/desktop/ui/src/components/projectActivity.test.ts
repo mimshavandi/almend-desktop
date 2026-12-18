@@ -40,5 +40,7 @@ describe("project activity", () => {
     expect(whenText(noon - 3 * DAY, noon)).toBe("3 days ago");
     expect(whenText(noon - 6 * DAY, noon)).toBe("6 days ago");
     expect(whenText(noon - 7 * DAY, noon)).toBe(new Date(noon - 7 * DAY).toLocaleDateString(undefined, { day: "numeric", month: "short" }));
+    // From another year the date carries it.
+    expect(whenText(noon - 400 * DAY, noon)).toContain(String(new Date(noon - 400 * DAY).getFullYear()));
   });
 });

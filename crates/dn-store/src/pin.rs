@@ -235,8 +235,12 @@ mod tests {
         // A database from before pins: every earlier migration applied, this one not yet.
         let mut c = Connection::open_in_memory().unwrap();
         let all = crate::migrations();
-        let (last, earlier) = all.split_last().unwrap();
-        assert_eq!(*last, MIGRATION, "the pins migration is the newest");
+        // Found by position, so a migration appended after this one doesn't break the test.
+        let at = all
+            .iter()
+            .position(|m| *m == MIGRATION)
+            .expect("pins migration is listed");
+        let earlier = &all[..at];
         crate::migrate::run_migrations(
             &mut c,
             &[crate::migrate::MigrationSet::new("store", earlier)],

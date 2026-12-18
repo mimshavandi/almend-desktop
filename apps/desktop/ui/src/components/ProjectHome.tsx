@@ -65,6 +65,18 @@ export function ProjectHome({
   const [showAll, setShowAll] = useState(false);
   const [summary, setSummary] = useState<Summary>({ kind: "loading" });
   const filesKey = `${project.id}:${project.files}`;
+  // Pinning moves a chat to the other list and remounts its row: focus follows the chat, and a
+  // polite line says what happened.
+  const [pinNote, setPinNote] = useState("");
+  const refocus = useRef<Id | null>(null);
+  useEffect(() => {
+    const id = refocus.current;
+    if (id === null) return;
+    refocus.current = null;
+    const c = chats.find((x) => x.id === id);
+    if (c !== undefined) setPinNote(`${pinnedChats.includes(id) ? "Pinned" : "Unpinned"} ${c.title}`);
+    document.querySelector<HTMLElement>(`[data-chat-id="${id}"]`)?.focus();
+  }, [pinnedChats]);
 
   // A project opened: its name is the first thing read (the view changed).
   useEffect(() => {
@@ -95,7 +107,6 @@ export function ProjectHome({
       live = false;
     };
     // The summary follows the project's files; definitions change only on the settings page.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, filesKey]);
 
   const pinned = chats.filter((c) => pinnedChats.includes(c.id));
@@ -110,7 +121,10 @@ export function ProjectHome({
           c={c}
           pinned={pinnedChats.includes(c.id)}
           onOpen={onOpenChat}
-          onTogglePin={onTogglePinChat}
+          onTogglePin={(x) => {
+            refocus.current = x.id;
+            onTogglePinChat(x);
+          }}
           onRename={onRename}
           onRemove={onRemoveFromProject}
           onDelete={onDeleteChat}
@@ -149,6 +163,9 @@ export function ProjectHome({
             <HomeComposer name={project.name} ready={ready} onConnect={onConnect} onStart={onStart} />
 
             <div className="project-chats-region" data-testid="project-chats">
+              <span className="dn-visually-hidden" role="status">
+                {pinNote}
+              </span>
               {chats.length === 0 ? (
                 <p className="dn-help project-empty">
                   No chats yet. Type above to start the first one. It gets this project's instructions and files, and
@@ -437,7 +454,7 @@ function ChatItem({
 
   return (
     <li className="project-chat-row" data-testid="project-chat">
-      <button ref={openRef} type="button" className="project-chat" onClick={() => onOpen(c.id)} title={c.title}>
+      <button ref={openRef} type="button" className="project-chat" data-chat-id={c.id} onClick={() => onOpen(c.id)} title={c.title}>
         <span className="project-chat-title">{c.title}</span>
         <span className="dn-help">{whenText(c.updated_at)}</span>
       </button>

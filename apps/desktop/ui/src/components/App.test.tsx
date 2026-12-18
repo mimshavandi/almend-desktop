@@ -2419,11 +2419,11 @@ describe("Pinned projects and chats (#1141)", () => {
     render(<App api={api} />);
     fireEvent.click(await screen.findByTestId("open-projects"));
     const page = await screen.findByTestId("projects-page");
-    expect(within(page).getByRole("status").textContent).toBe("3 projects");
+    expect(within(page).getAllByRole("status").map((x) => x.textContent)).toContain("3 projects");
     const search = within(page).getByLabelText("Search projects");
     fireEvent.change(search, { target: { value: "british" } });
     expect(within(page).getAllByTestId("project-row")).toHaveLength(1);
-    expect(within(page).getByRole("status").textContent).toBe("1 of 3 projects");
+    expect(within(page).getAllByRole("status").map((x) => x.textContent)).toContain("1 of 3 projects");
     fireEvent.change(search, { target: { value: "zzz" } });
     expect(within(page).getByRole("heading", { level: 2, name: "No projects match “zzz”" })).toBeTruthy();
     fireEvent.click(within(page).getByRole("button", { name: "Clear search" }));
@@ -2474,6 +2474,95 @@ describe("Pinned projects and chats (#1141)", () => {
     expect(await screen.findByText("1 term · 1 metric · 0 joins · 1 draft")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Edit instructions" }));
     await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("Instructions")));
+  });
+
+  it("keeps focus on the chat and says so when pinning moves it to another list", async () => {
+    const { api, projects, convs } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    convs.push(conv("c1", "Newest", "p1", 30), conv("c2", "Oldest", "p1", 10));
+    render(<App api={api} />);
+    await openProject("Thesis");
+    await homeChatMenuItem("Oldest", "Pin chat");
+    await waitFor(() => expect(document.activeElement?.getAttribute("data-chat-id")).toBe("c2"));
+    expect(within(screen.getByTestId("project-chats")).getByRole("status").textContent).toBe("Pinned Oldest");
+  });
+
+  it("keeps focus on the project's pin button and says so when pinning moves it to the other group", async () => {
+    const { api, projects } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByTestId("open-projects"));
+    const page = await screen.findByTestId("projects-page");
+    expect(document.activeElement).toBe(within(page).getByRole("heading", { level: 1, name: "Projects" }));
+    fireEvent.click(within(page).getByRole("button", { name: "Pin Thesis" }));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(within(page).getByRole("button", { name: "Pin Thesis" })),
+    );
+    expect(within(page).getByRole("button", { name: "Pin Thesis" }).getAttribute("aria-pressed")).toBe("true");
+    expect(within(page).getAllByRole("status").map((x) => x.textContent)).toContain("Pinned Thesis");
+  });
+
+  it("shows the error and Retry on the Projects page too when projects can't load", async () => {
+    const { api, project } = fakeApi();
+    project.failList = true;
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByTestId("open-projects"));
+    const page = await screen.findByTestId("projects-page");
+    expect(await within(page).findByText(/Couldn't load projects/)).toBeTruthy();
+    project.failList = false;
+    fireEvent.click(within(page).getByRole("button", { name: "Retry" }));
+    expect(await within(page).findByRole("heading", { level: 2, name: "No projects yet" })).toBeTruthy();
+  });
+
+  it("keeps the typed message and says why when the chat can't be created from the project's home", async () => {
+    const { api, projects } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    api.createConversation = async () => {
+      throw { code: "storage", message: "Could not read or write local data." };
+    };
+    render(<App api={api} />);
+    await openProject("Thesis");
+    const box = (await screen.findByPlaceholderText("Start a chat in Thesis")) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "Outline chapter 2" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByText(/Couldn't start the chat/)).toBeTruthy();
+    expect(((await screen.findByPlaceholderText("Start a chat in Thesis")) as HTMLTextAreaElement).value).toBe("Outline chapter 2");
+    expect((screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("opens the chat with the reason, and the message back in the box, when the first answer can't start", async () => {
+    const { api, projects, created } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    api.sendMessage = async () => {
+      throw { code: "model_unavailable", message: "The model isn't available." };
+    };
+    render(<App api={api} />);
+    await openProject("Thesis");
+    const box = await screen.findByPlaceholderText("Start a chat in Thesis");
+    fireEvent.change(box, { target: { value: "Outline chapter 2" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(created).toEqual(["p1"]));
+    expect(await screen.findByText("The model isn't available.")).toBeTruthy();
+    expect(((await screen.findByLabelText("Message")) as HTMLTextAreaElement).value).toBe("Outline chapter 2");
+  });
+
+  it("deletes and renames a chat from the project's home", async () => {
+    const { api, projects, convs, project } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    convs.push(conv("c1", "Notes", "p1"));
+    render(<App api={api} />);
+    await openProject("Thesis");
+    await homeChatMenuItem("Notes", "Rename");
+    const input = await screen.findByLabelText("Chat name");
+    fireEvent.change(input, { target: { value: "Final notes" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.submit(input.closest("form")!);
+    await waitFor(() => expect(project.renames).toEqual([["c1", "Final notes"]]));
+    await homeChatMenuItem("Final notes", "Delete");
+    expect(await screen.findByText("Deleted “Final notes”")).toBeTruthy();
+    // The project's home stays open.
+    expect(screen.getByRole("heading", { level: 1, name: "Thesis" })).toBeTruthy();
+    await waitFor(() => expect(screen.queryAllByTestId("project-chat")).toHaveLength(0));
   });
 
   it("removes a chat from its project from the project's home", async () => {

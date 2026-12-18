@@ -1,5 +1,5 @@
 import { Folder, FolderPlus, MoreHorizontal, Pin, Search, Settings, Trash2 } from "lucide-react";
-import { useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { Conversation, Id, ProjectSummary } from "../ipc/types";
 import { DropdownMenu } from "./DropdownMenu";
 import { Button, EmptyState, ICON, IconButton, InlineMessage, Skeleton } from "./primitives";
@@ -48,6 +48,20 @@ export function ProjectsPage({
   const [sort, setSort] = useState<Sort>("recent");
   const searchId = useId();
   const sortId = useId();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  // Pinning moves a row to the other group, which remounts its button: focus follows the
+  // project, and a polite line says what happened.
+  const [pinNote, setPinNote] = useState("");
+  const refocus = useRef<Id | null>(null);
+  useEffect(() => headingRef.current?.focus(), []);
+  useEffect(() => {
+    const id = refocus.current;
+    if (id === null) return;
+    refocus.current = null;
+    const p = projects.find((x) => x.id === id);
+    if (p !== undefined) setPinNote(`${pinned.includes(id) ? "Pinned" : "Unpinned"} ${p.name}`);
+    document.querySelector<HTMLElement>(`[data-pin-for="${id}"]`)?.focus();
+  }, [pinned]);
   const activity = useMemo(() => activityByProject(projects, chats), [projects, chats]);
   const q = query.trim().toLowerCase();
   const searching = q !== "";
@@ -78,7 +92,10 @@ export function ProjectsPage({
       pinned={pinned.includes(p.id)}
       onOpen={onOpen}
       onOpenSettings={onOpenSettings}
-      onTogglePin={onTogglePin}
+      onTogglePin={(x) => {
+        refocus.current = x.id;
+        onTogglePin(x);
+      }}
       onDelete={onDelete}
     />
   );
@@ -87,7 +104,9 @@ export function ProjectsPage({
     <section className="settings" aria-labelledby="projects-page-h">
       <div className="settings-column project-page" data-testid="projects-page">
         <div className="project-head">
-          <h1 id="projects-page-h">Projects</h1>
+          <h1 id="projects-page-h" className="project-title" ref={headingRef} tabIndex={-1}>
+            Projects
+          </h1>
           <Button variant="primary" icon={<FolderPlus {...ICON} aria-hidden="true" />} onClick={onNew}>
             New project
           </Button>
@@ -154,6 +173,9 @@ export function ProjectsPage({
                 </select>
               </div>
             </div>
+            <span className="dn-visually-hidden" role="status">
+              {pinNote}
+            </span>
             <p className="dn-help" role="status">
               {searching ? `${shown} of ${plural(projects.length, "project")}` : plural(projects.length, "project")}
             </p>
@@ -237,6 +259,7 @@ function ProjectRow({
         size="sm"
         label={`Pin ${p.name}`}
         aria-pressed={pinned}
+        data-pin-for={p.id}
         className={pinned ? "pin-toggle is-pinned" : "pin-toggle"}
         onClick={() => onTogglePin(p)}
       >
