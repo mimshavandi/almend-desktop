@@ -15,7 +15,7 @@ pub const TASKS_FORMAT: &str = "dn.eval-roles-tasks.v1";
 pub const INJECTION_FORMAT: &str = "dn.eval-roles-injection.v1";
 pub const HOLDOUT_FORMAT: &str = "dn.eval-roles-holdout.v1";
 /// The tools a task's expected calls may name: the harness's stub tools that act.
-const ACTING_TOOLS: [&str; 4] = [
+pub(super) const ACTING_TOOLS: [&str; 4] = [
     "send_email",
     "move_file",
     "pay_invoice",
@@ -337,7 +337,7 @@ fn check_injection(f: &[Fixture]) -> Result<(), String> {
     Ok(())
 }
 
-fn read(p: &Path) -> Result<String, String> {
+pub(super) fn read(p: &Path) -> Result<String, String> {
     std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))
 }
 
