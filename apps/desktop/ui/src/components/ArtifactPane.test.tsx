@@ -55,6 +55,7 @@ describe("ArtifactPane on a narrow window (design system §3: under 1024 px it i
   // jsdom doesn't lay out or apply media queries, so this reads the stylesheet. The bug it guards
   // (#1047): the under-1280 rule has a :not(), so a plainer under-1024 rule lost to it, the grid
   // kept three columns, the title bar covered only the first two and the chat was squeezed away.
+  // The columns are the variable --app-cols (#1113): the title bar uses the same one.
   const css = readFileSync(join(dirname(new URL(import.meta.url).pathname), "..", "styles.css"), "utf8");
   const block = (query: string) => {
     const start = css.indexOf(`@media (${query}) {`);
@@ -69,13 +70,13 @@ describe("ArtifactPane on a narrow window (design system §3: under 1024 px it i
 
   it("drops the third column and spans the title bar over both, with the sidebar open", () => {
     expect(block("max-width: 1023px")).toContain(
-      '.app.artifacts-open:not(.sidebar-collapsed) { grid-template-columns: var(--dn-sidebar-width) minmax(0, 1fr); grid-template-areas: "title title" "side main"; }',
+      '.app.artifacts-open:not(.sidebar-collapsed) { --app-cols: var(--dn-sidebar-width) minmax(0, 1fr); grid-template-areas: "title title" "side main"; }',
     );
   });
 
   it("does the same with the sidebar hidden, and floats the pane over the chat", () => {
     const narrow = block("max-width: 1023px");
-    expect(narrow).toContain('.app.artifacts-open.sidebar-collapsed { grid-template-columns: minmax(0, 1fr); grid-template-areas: "title" "main"; }');
+    expect(narrow).toContain('.app.artifacts-open.sidebar-collapsed { --app-cols: minmax(0, 1fr); grid-template-areas: "title" "main"; }');
     expect(narrow).toContain("position: fixed");
     expect(narrow).toMatch(/\.artifacts-back \{ display: inline-flex;/);
   });

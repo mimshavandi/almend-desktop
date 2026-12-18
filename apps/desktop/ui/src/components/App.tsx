@@ -1082,32 +1082,38 @@ function Shell({ api }: { api: Api }) {
       className={`app${sidebarOpen ? "" : " sidebar-collapsed"}${showArtifacts ? " artifacts-open" : ""}${isMac ? " os-mac" : ""}`}
     >
       <header className="titlebar" data-tauri-drag-region {...titlebarDoubleClick}>
-        <IconButton
-          label={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
-          shortcut={`${mod}\\`}
-          onClick={toggleSidebar}
-        >
-          <PanelLeft {...ICON} aria-hidden="true" />
-        </IconButton>
-        <div className="titlebar-title" data-tauri-drag-region>
-          {title}
+        <div className="titlebar-start" data-tauri-drag-region>
+          <IconButton
+            label={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
+            shortcut={`${mod}\\`}
+            onClick={toggleSidebar}
+          >
+            <PanelLeft {...ICON} aria-hidden="true" />
+          </IconButton>
         </div>
-        <div className="titlebar-end">
-          {view.kind === "chat" && (
-            <ChatModelPicker
-              catalog={catalog}
-              presets={presets}
-              model={chatModelRef}
-              defaultModel={model}
-              streaming={chat.streamingId !== null}
-              limited={limited}
-              open={pickerOpen}
-              onOpenChange={setPickerOpen}
-              onPick={(ref) => void pickModel(ref)}
-              onSetUp={() => goSettings({ section: "models", tab: "providers" })}
-            />
-          )}
-          {devFake && model === "local:dev-fake" && <Badge tone="warning">Dev build</Badge>}
+        <div className="titlebar-main" data-tauri-drag-region>
+          <div className="titlebar-title" data-tauri-drag-region>
+            {title}
+          </div>
+          <div className="titlebar-chip">
+            {view.kind === "chat" && (
+              <ChatModelPicker
+                catalog={catalog}
+                presets={presets}
+                model={chatModelRef}
+                defaultModel={model}
+                streaming={chat.streamingId !== null}
+                limited={limited}
+                open={pickerOpen}
+                onOpenChange={setPickerOpen}
+                onPick={(ref) => void pickModel(ref)}
+                onSetUp={() => goSettings({ section: "models", tab: "providers" })}
+              />
+            )}
+            {devFake && model === "local:dev-fake" && <Badge tone="warning">Dev build</Badge>}
+          </div>
+        </div>
+        <div className="titlebar-end" data-tauri-drag-region>
           {view.kind === "chat" && (
             <IconButton
               label={artifactsOpen ? "Hide artifacts" : "Show artifacts"}
