@@ -302,7 +302,7 @@ pub struct LocalEmbedder {
     model_id: String,
     sha256: Option<String>,
     dimension: usize,
-    model: Arc<dn_inference::LoadedModel<dn_inference::LlamaCppBackend>>,
+    model: Arc<crate::local::ResidentEmbedding<dn_inference::LlamaCppBackend>>,
 }
 
 impl LocalEmbedder {

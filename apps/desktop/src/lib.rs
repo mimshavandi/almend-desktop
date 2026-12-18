@@ -633,7 +633,7 @@ fn free_models_at_exit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
             state
                 .stop_all_and_wait(std::time::Duration::from_secs(2))
                 .await;
-            local.unload_all().await;
+            local.close().await;
             // A model a reply held unloads on its own thread once the reply lets go.
             while dn_inference::llamacpp::live_workers() > 0 {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;

@@ -68,14 +68,10 @@ pub(super) fn spawn(
     let thread = std::thread::Builder::new()
         .name("dn-llamacpp-model".into())
         .spawn(move || {
-            super::WORKERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            {
-                let mut w = Worker::new(&l);
-                while let Ok(job) = rx.recv() {
-                    w.run(job);
-                }
+            let mut w = Worker::new(&l);
+            while let Ok(job) = rx.recv() {
+                w.run(job);
             }
-            super::WORKERS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         })
         .map_err(|e| InferenceError::Runtime(e.to_string()))?;
     Ok((tx, thread))
