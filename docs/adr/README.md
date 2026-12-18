@@ -33,7 +33,7 @@ Format: Context → Decision → Options (table) → Trade-offs → Consequences
 | [0027](0027-storage-housekeeping-and-retention-limits.md) | Storage housekeeping and retention limits: what grows, what trims it, and what must never be trimmed | Accepted |
 | [0028](0028-browser-control.md) | Browser control: Almend drives a browser of its own, with page text treated as data and irreversible steps always asked | Accepted |
 | [0029](0029-setup-helper.md) | Setup helper: a small built-in model and a hardware check on first run | Accepted |
-| [0030](0030-open-model-link-host.md) | Almend as an Open Model Link host: other apps use the person's own models, with consent per app | Proposed |
+| [0030](0030-open-model-link-host.md) | Almend as an Open Model Link host: other apps use the person's own models, with consent per app | Accepted |
 | [0031](0031-audio-artifacts.md) | Audio artifacts: audiobooks and podcasts as editable sources, rendered per segment on the Node | Proposed |
 | [0032](0032-inference-queue.md) | The inference queue on the Node: one in-process scheduler for the person, paired apps and long jobs | Proposed |
 | [0033](0033-roles.md) | Roles: who does the work, with its own skills, tools and model, inline or isolated | Proposed |
