@@ -550,7 +550,8 @@ impl<'c> ArtifactStore<'c> {
         let tx = WriteTx::begin(self.conn)?;
         ensure_in_for_model(tx.conn, id, conversation_id)?;
         let latest = latest_version(tx.conn, id)?;
-        let (target, notes) = Target::of(&latest, path)?;
+        let (target, notes) =
+            Target::of(&latest, path, entry_name(&artifact_type_of(tx.conn, id)?))?;
         let text = target.text(&latest)?;
         let at = match find_unique(text, &old_str) {
             Matches::None => return Err(ArtifactError::NoMatch { id, n: latest.n }),
@@ -619,7 +620,8 @@ impl<'c> ArtifactStore<'c> {
         };
         let latest = latest_version(tx.conn, id)?;
         let latest_n = latest.n;
-        let (target, notes) = Target::of(&latest, path)?;
+        let (target, notes) =
+            Target::of(&latest, path, entry_name(&artifact_type_of(tx.conn, id)?))?;
         let (content, files) = target.replace(&latest, content.into_owned())?;
         // A rewrite is usually made from the version before it, so it keeps its origins.
         let from = origins_of(tx.conn, id, latest_n)?;
@@ -852,6 +854,19 @@ fn checked_doc(conn: &Connection, id: Option<Id>, content: &str, author: Author)
     Ok(checked.to_json())
 }
 
+/// The file name an artifact of one file would have, from its type; `None` when the type has no
+/// natural one (code in any language, documents).
+fn entry_name(ty: &ArtifactType) -> Option<&'static str> {
+    match ty {
+        ArtifactType::Html => Some("index.html"),
+        ArtifactType::React => Some(crate::files::ENTRY),
+        ArtifactType::Svg => Some("index.svg"),
+        ArtifactType::Mermaid => Some("index.mmd"),
+        ArtifactType::Markdown => Some("index.md"),
+        ArtifactType::Code { .. } | ArtifactType::Doc => None,
+    }
+}
+
 fn artifact_type_of(conn: &Connection, id: Id) -> Result<ArtifactType> {
     let ty: String = conn
         .query_row(
@@ -965,19 +980,27 @@ enum Target<'p> {
 }
 
 impl<'p> Target<'p> {
-    /// The target, and a note for the model when it gave a `path` an artifact of one file has no
-    /// use for: there is no other file the call could mean, so the whole content changes and the
-    /// result says so.
-    fn of(latest: &ArtifactVersion, path: Option<&'p str>) -> Result<(Self, Vec<String>)> {
+    /// The target. An artifact of one file stores no file name, so `entry` is the name its type
+    /// implies (`index.html`, `index.tsx`, ...). A `path` that names it is allowed, with a note
+    /// that it was not needed; any other `path` is refused, never taken for the one file.
+    fn of(
+        latest: &ArtifactVersion,
+        path: Option<&'p str>,
+        entry: Option<&str>,
+    ) -> Result<(Self, Vec<String>)> {
         match (latest.files.is_empty(), path) {
             (true, None) => Ok((Self::Content, Vec::new())),
-            (true, Some(p)) => Ok((
+            (true, Some(p)) if entry.is_some_and(|e| e.eq_ignore_ascii_case(p.trim())) => Ok((
                 Self::Content,
                 vec![format!(
-                    "`path` `{p}` was ignored: this artifact is one file, so its whole content \
-                     was changed. Leave out `path` next time."
+                    "`path` `{p}` was not needed: this artifact is one file, so its whole \
+                     content was changed. Leave out `path` next time."
                 )],
             )),
+            (true, Some(p)) => Err(ArtifactError::InvalidFiles(format!(
+                "this artifact is one file{}; `{p}` is not in it. To change it, leave out `path`.",
+                entry.map_or_else(String::new, |e| format!(" (`{e}`)"))
+            ))),
             (false, Some(p)) => Ok((Self::File(p), Vec::new())),
             (false, None) => Err(ArtifactError::InvalidFiles(format!(
                 "this artifact has several files ({}): give the `path` of the one to change",
@@ -2366,13 +2389,13 @@ mod multi_file_tests {
             .create(conv, &ArtifactType::Html, "P", "<p>a</p>", &[], &[], &ctx)
             .unwrap();
         assert!(a.version.files.is_empty());
-        // A `path` on an artifact of one file changes the content and says it was ignored.
+        // The artifact's own entry name is allowed, with a note; another path is refused.
         let u = s
-            .update(conv, a.artifact_id, Some("index.tsx"), "a", "b", &ctx)
+            .update(conv, a.artifact_id, Some("index.html"), "a", "b", &ctx)
             .unwrap();
         assert_eq!(u.version.content, "<p>b</p>");
         assert!(
-            u.notes[0].contains("`index.tsx` was ignored"),
+            u.notes[0].contains("`index.html` was not needed"),
             "{:?}",
             u.notes
         );
@@ -2380,14 +2403,29 @@ mod multi_file_tests {
             .rewrite(
                 conv,
                 a.artifact_id,
-                Some("index.tsx"),
+                Some("index.html"),
                 "<p>c</p>",
                 None,
                 &ctx,
             )
             .unwrap();
-        assert_eq!(r.version.content, "<p>c</p>");
         assert_eq!(r.notes.len(), 1);
+        for other in ["logo.svg", "index.tsx"] {
+            let e = s
+                .rewrite(conv, a.artifact_id, Some(other), "<svg/>", None, &ctx)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                e.contains("one file (`index.html`)") && e.contains(other),
+                "{e}"
+            );
+            assert!(
+                s.update(conv, a.artifact_id, Some(other), "c", "d", &ctx)
+                    .is_err()
+            );
+        }
+        // Nothing was changed by the refused calls.
+        assert_eq!(s.get(a.artifact_id).unwrap().versions.len(), 3);
         assert!(
             s.update(conv, a.artifact_id, None, "c", "d", &ctx)
                 .unwrap()

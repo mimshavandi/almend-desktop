@@ -1412,10 +1412,10 @@ mod unused_capability_tests {
             artifact_id: dn_core::id::Id::new(),
             title: "t".into(),
             version: version("<p>x</p>", vec![]),
-            notes: vec!["`path` `a.tsx` was ignored".into()],
+            notes: vec!["`path` `a.tsx` was not needed".into()],
         };
         let r = tool_result(&Ok(applied));
-        assert_eq!(r["notes"][0], "`path` `a.tsx` was ignored");
+        assert_eq!(r["notes"][0], "`path` `a.tsx` was not needed");
     }
 
     #[test]
