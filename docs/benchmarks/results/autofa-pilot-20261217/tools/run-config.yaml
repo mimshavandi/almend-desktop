@@ -1,0 +1,15 @@
+version: 2
+source:
+  local_folder: ~/autofa-pilot/work/gym-all
+config:
+  harness: claude
+  model: claude-sonnet-5-5
+  analysis_focus: both
+  optimization: recall
+  min_failure_modes: 1
+  max_rounds: 3
+  top_x: 5
+  default_eval_limit: 5000
+execution:
+  publish: false
+  require_llm_detectors: false
