@@ -988,9 +988,11 @@ impl<'p> Target<'p> {
         path: Option<&'p str>,
         entry: Option<&str>,
     ) -> Result<(Self, Vec<String>)> {
+        // An empty `path` names no file: it is the same as leaving `path` out.
+        let path = path.filter(|p| !p.trim().is_empty());
         match (latest.files.is_empty(), path) {
             (true, None) => Ok((Self::Content, Vec::new())),
-            (true, Some(p)) if entry.is_some_and(|e| e.eq_ignore_ascii_case(p.trim())) => Ok((
+            (true, Some(p)) if entry == Some(p) => Ok((
                 Self::Content,
                 vec![format!(
                     "`path` `{p}` was not needed: this artifact is one file, so its whole \
@@ -2410,6 +2412,44 @@ mod multi_file_tests {
             )
             .unwrap();
         assert_eq!(r.notes.len(), 1);
+        // An empty or blank `path` names no file, so it is the same as none; the entry name is
+        // matched exactly, not loosely.
+        for blank in ["", "  "] {
+            let u = s
+                .update(conv, a.artifact_id, Some(blank), "c", "d", &ctx)
+                .unwrap();
+            assert!(u.notes.is_empty(), "{:?}", u.notes);
+            s.update(conv, a.artifact_id, None, "d", "c", &ctx).unwrap();
+        }
+        assert!(
+            s.update(conv, a.artifact_id, Some("index.html.bak"), "c", "d", &ctx)
+                .is_err()
+        );
+        for loose in ["INDEX.HTML", " index.html "] {
+            assert!(
+                s.update(conv, a.artifact_id, Some(loose), "c", "d", &ctx)
+                    .is_err(),
+                "{loose}"
+            );
+        }
+        // Code has no implied file name: any path is refused.
+        let code = s
+            .create(
+                conv,
+                &ArtifactType::Code {
+                    language: "rust".into(),
+                },
+                "C",
+                "fn a() {}",
+                &[],
+                &[],
+                &ctx,
+            )
+            .unwrap();
+        assert!(
+            s.update(conv, code.artifact_id, Some("main.rs"), "a", "b", &ctx)
+                .is_err()
+        );
         for other in ["logo.svg", "index.tsx"] {
             let e = s
                 .rewrite(conv, a.artifact_id, Some(other), "<svg/>", None, &ctx)
@@ -2425,7 +2465,7 @@ mod multi_file_tests {
             );
         }
         // Nothing was changed by the refused calls.
-        assert_eq!(s.get(a.artifact_id).unwrap().versions.len(), 3);
+        assert_eq!(s.get(a.artifact_id).unwrap().versions.len(), 7);
         assert!(
             s.update(conv, a.artifact_id, None, "c", "d", &ctx)
                 .unwrap()
