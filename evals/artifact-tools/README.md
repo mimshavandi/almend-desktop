@@ -24,7 +24,7 @@ What the numbers say:
   is what moved the result.
 - With the default tool set (`artifact_guide` present) the same model made no artifact at all in
   either build: it called `artifact_guide` with the name `artifact_create` and ran to the
-  6,000-token limit in 17 of 20 prompts, before and after this change (the first two runs, not
+  6,000-token limit in 17 of 20 prompts on main and 15 of 20 with this change (a different case file, not
   kept here).
 - What still fails: `path` sent for a one-file artifact (35 refusals) and invented ids that look
   like UUIDs (13). Both are the model, not the schema; the grammar cannot know whether an
