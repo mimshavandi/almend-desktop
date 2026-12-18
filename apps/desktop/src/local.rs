@@ -3307,8 +3307,14 @@ mod tests {
         }
         assert_eq!(*lock(&rec.0), ["load e", "unload e"]);
         // Closed: neither slot loads a model again.
-        assert!(lm.chat_model("a").await.is_err());
-        assert!(lm.embedding_model("e").await.is_err());
+        let closed = |r: Result<_, CoreError>| match r.map(drop) {
+            Err(CoreError::ModelUnavailable {
+                developer_message, ..
+            }) => developer_message == "local models are closed for exit",
+            _ => false,
+        };
+        assert!(closed(lm.chat_model("a").await.map(drop)));
+        assert!(closed(lm.embedding_model("e").await.map(drop)));
         assert_eq!(lock(&rec.0).len(), 2, "nothing was loaded after close");
     }
 
