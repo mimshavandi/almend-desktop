@@ -1642,6 +1642,19 @@ async fn cmd_suggest(a: SuggestArgs) -> Result<(), String> {
 async fn cmd_judge(a: JudgeArgs) -> Result<(), String> {
     let world = load_world(&a.dir, a.tasks.as_deref())?;
     let prompt = roles::read(&a.dir.join("judge.prompt.md"))?;
+    // The judge is pinned by hash (judge.json): a different file is refused, not graded with.
+    if a.model.is_local() {
+        let want = pinned_judge_hash(&roles::read(&a.dir.join("judge.json"))?)?;
+        let path = crate::resolve_model(&a.model.model_name())?;
+        let got = dn_models::check::sha256_file(&path, |_| {})
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if got != want {
+            return Err(format!(
+                "the judge file {} has sha256 {got}, judge.json pins {want}",
+                path.display()
+            ));
+        }
+    }
     let m = a.model.load(Some(16384)).await?;
     let cfg = loop_cfg(&m, 1200, 1);
     for f in &a.runs {
@@ -1679,6 +1692,16 @@ async fn cmd_judge(a: JudgeArgs) -> Result<(), String> {
         );
     }
     m.chat.unload().await
+}
+
+/// The judge's pinned SHA-256, from `judge.json`.
+fn pinned_judge_hash(json: &str) -> Result<String, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(json).map_err(|e| format!("judge.json: {e}"))?;
+    v["judge"]["sha256"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "judge.json: no judge.sha256".into())
 }
 
 fn clone_header(rf: &RunFile) -> RunFile {
@@ -2311,5 +2334,15 @@ mod tests {
             .is_err()
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_judge_is_pinned_by_the_hash_in_judge_json() {
+        let j = roles::read(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../evals/roles/judge.json"),
+        )
+        .unwrap();
+        assert_eq!(pinned_judge_hash(&j).unwrap().len(), 64);
+        assert!(pinned_judge_hash("{}").is_err());
     }
 }
