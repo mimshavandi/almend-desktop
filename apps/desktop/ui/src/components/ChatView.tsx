@@ -360,7 +360,12 @@ export function ChatView(p: Props) {
                       type="button"
                       className="example"
                       disabled={!p.ready}
-                      onClick={() => void submit(ex)}
+                      // The suggestion goes into the message box and the person presses Enter:
+                      // Almend never sends anything for them (design FirstRunGuide).
+                      onClick={() => {
+                        setDraft(ex);
+                        p.composerRef.current?.focus();
+                      }}
                     >
                       {ex}
                     </button>

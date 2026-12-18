@@ -106,7 +106,7 @@ Keys follow `context.state` from ui-ux-behaves; each maps to a component above.
 | Container | loading | empty | ready | error | warning |
 |---|---|---|---|---|---|
 | Chat list (sidebar) | Skeleton rows | EmptyState "No chats yet" + New chat | list | InlineMessage + Retry | – |
-| Conversation | Skeleton messages | Welcome: model status + 3 example prompts | messages | per-message error, prompt kept | "No model connected" banner → Connect |
+| Conversation | Skeleton messages | Welcome: model status + 3 example prompts (one fills the message box, focus there; Enter sends) | messages | per-message error, prompt kept | "No model connected" banner → Connect |
 | Model list | Skeleton | EmptyState "Download a model or add a key" | rows with fit status | InlineMessage per row | Fit = Caution / Memory pressure |
 | Artifact pane | render skeleton | – (pane closed) | render | error bar + Ask to fix | network blocked notice |
 | MCP servers | Skeleton | EmptyState + Add server | rows with status | Reconnect | risky permissions notice |

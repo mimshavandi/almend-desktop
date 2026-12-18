@@ -2524,6 +2524,44 @@ describe("No silent fallbacks (#141)", () => {
     expect(await screen.findByText(t.settings.about)).toBeTruthy();
   });
 
+  describe("example prompts on a new chat", () => {
+    const EXAMPLES = [
+      "Explain how a hash map works, with a short Rust example",
+      "Draft a polite reply declining a meeting",
+      "Give me a checklist for reviewing a pull request",
+    ];
+
+    it("an example goes into the message box with focus there, and nothing is sent until Enter", async () => {
+      const { api } = fakeApi();
+      const sent: string[] = [];
+      const send = api.sendMessage;
+      api.sendMessage = async (id, text, onEvent) => {
+        sent.push(text);
+        return send(id, text, onEvent);
+      };
+      render(<App api={api} />);
+      const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+      const list = screen.getByRole("list", { name: "Example prompts" });
+      const buttons = within(list).getAllByRole("button");
+      expect(buttons.map((b) => b.textContent)).toEqual(EXAMPLES);
+      // Real buttons: Tab reaches them, Enter and Space select them.
+      for (const b of buttons) expect((b as HTMLButtonElement).type).toBe("button");
+
+      fireEvent.click(buttons[1]!);
+      expect(box.value).toBe(EXAMPLES[1]);
+      expect(document.activeElement).toBe(box);
+      await new Promise((r) => setTimeout(r, 50));
+      expect(sent).toEqual([]);
+      // Another example replaces it.
+      fireEvent.click(buttons[2]!);
+      expect(box.value).toBe(EXAMPLES[2]);
+
+      fireEvent.keyDown(box, { key: "Enter" });
+      await waitFor(() => expect(sent).toEqual([EXAMPLES[2]]));
+      expect(box.value).toBe("");
+    });
+  });
+
   it("shows the first-run notice on its own when the tour's saved state can't be read", async () => {
     const { api } = fakeApi();
     api.getTour = async () => fail();
