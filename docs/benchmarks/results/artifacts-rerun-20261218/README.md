@@ -13,7 +13,7 @@ tool-call grammar (#1086) and the artifact schema forms that require each form's
 | Llama-3.1-8B | 76/200 (38%) | 100/200 (50%) |
 | Llama-3.2-3B | 1/100 (1%) | 2/100 (2%); 4/200 over all 20 rounds |
 
-(95% Wilson intervals are in `before_after.md`. The first two rows' intervals do not overlap for Qwen3-8B and touch for Llama-3.1-8B.)
+(95% Wilson intervals are in `before_after.md`. Qwen3-8B's before and after intervals do not overlap; Llama-3.1-8B's overlap slightly.)
 
 ## What changed
 
@@ -22,7 +22,7 @@ tool-call grammar (#1086) and the artifact schema forms that require each form's
 - **`rewrite`:** 0 → 20/20 (Qwen3-8B), 0 → 13/20 (Llama-3.1-8B). It was the "pass `path` to a one-file artifact" failure.
 - **A guide name that is a tool name:** gone for the 3B (78 → 0) and Llama-3.1-8B (8 → 0). The name-first grammar did this.
 - **`needs-the-guide` is still 0 for every model.** They write markdown and skip `artifact-doc`; neither fix touches that.
-- **Llama-3.2-3B is still at 2%, and that is real.** It now makes an artifact, but with thin content (the
+- **Llama-3.2-3B is still at 2%, and that is real.** It now makes an artifact, but often with thin content (in the run I read, the
   page is just its title), and then fails the follow-up `artifact_rewrite`/`artifact_update` calls with
   "this artifact is one file: leave out `path`" (364 such errors in 200 runs) or invents artifact ids. Step-limit
   stops went from 0 to 43. #1086 measured artifact creation alone; these tasks grade the content and the stop too.
