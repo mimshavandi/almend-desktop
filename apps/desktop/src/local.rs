@@ -621,10 +621,10 @@ pub fn detect_compute() -> (Machine, dn_models::compute::Compute) {
     (machine, compute)
 }
 
-/// Load settings for the GGUF at `path` on `machine`. llama.cpp's defaults, unless the fit
-/// estimator splits the model between the GPU and the CPU (MoE experts in RAM, or some of a
-/// dense model's layers on the CPU); then its recommended context, KV type and placement,
-/// which were estimated together (T-INF-20).
+/// Load settings for the GGUF at `path` on `machine`: the context and KV type the fit
+/// estimator recommended, whatever the placement, and its placement too where it splits the
+/// model between the GPU and the CPU (MoE experts in RAM, or some of a dense model's layers
+/// on the CPU). They were estimated together (T-INF-20, #1095).
 ///
 /// A catalogue entry's pinned context and KV cache (`pin`, #586) come first, wherever they
 /// fit this machine; then the context and KV type are always set, never llama.cpp's
@@ -655,8 +655,6 @@ pub fn load_options(
         }
         return LoadOptions {
             prompt_cache,
-            n_ctx: Some(e.n_ctx),
-            kv_cache: kv_quant(e.kv),
             ..options_for(&e, fp.n_layer)
         };
     }
@@ -2419,10 +2417,6 @@ mod tests {
             dn_tools::contrast::tool_spec(),
             dn_tools::results::more_spec(),
         ]);
-        let tool_chars: usize = tools
-            .iter()
-            .map(|t| t.name.len() + t.description.len() + t.input_schema.to_string().len())
-            .sum();
         let component = "export default function App() {\n  const [items, setItems] = React.useState([]);\n  const [text, setText] = React.useState('');\n  const add = () => { if (text.trim()) { setItems([...items, { id: Date.now(), text, done: false }]); setText(''); } };\n  const toggle = (id) => setItems(items.map((i) => (i.id === id ? { ...i, done: !i.done } : i)));\n  const remove = (id) => setItems(items.filter((i) => i.id !== id));\n  return (\n    <div className=\"p-4 max-w-md mx-auto\">\n      <h1 className=\"text-xl font-bold mb-2\">To-do list</h1>\n      <div className=\"flex gap-2 mb-3\">\n        <input className=\"border rounded px-2 py-1 flex-1\" value={text} onChange={(e) => setText(e.target.value)} placeholder=\"Add a task\" />\n        <button className=\"bg-blue-600 text-white px-3 py-1 rounded\" onClick={add}>Add</button>\n      </div>\n      <ul>\n        {items.map((i) => (\n          <li key={i.id} className=\"flex items-center gap-2 py-1\">\n            <input type=\"checkbox\" checked={i.done} onChange={() => toggle(i.id)} />\n            <span className={i.done ? 'line-through text-gray-400 flex-1' : 'flex-1'}>{i.text}</span>\n            <button onClick={() => remove(i.id)} aria-label=\"Delete\">x</button>\n          </li>\n        ))}\n      </ul>\n    </div>\n  );\n}\n";
         let mut call = ChatMessage::text(Role::Assistant, "");
         call.tool_calls = vec![ToolCall {
@@ -2474,7 +2468,7 @@ mod tests {
             adapter: None,
             native_web_search: None,
         };
-        let a = dn_runtime::assemble(
+        dn_runtime::assemble(
             &Loaded(n_ctx),
             &dn_runtime::Policy::chat(),
             parts,
@@ -2482,18 +2476,11 @@ mod tests {
             &dn_runtime::Estimator::default(),
             "test",
         )
-        .await;
-        eprintln!(
-            "tools {tool_chars} chars; context {n_ctx}: {:?}",
-            a.as_ref()
-                .map(|a| (a.context.used_tokens, a.context.budget_tokens))
-        );
-        a
+        .await
     }
 
     #[tokio::test]
-    async fn the_three_turn_chat_of_1095_fits_the_context_the_estimator_chooses_not_llama_cpps_default()
-     {
+    async fn the_three_turn_chat_fits_the_estimated_context_but_not_the_default_one() {
         // llama.cpp's default context for this model, which the load used for every machine
         // whose placement is not split: the chat is too long on its third turn.
         let default_ctx = 8192;
