@@ -585,7 +585,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             }
             if let tauri::RunEvent::Exit = event {
                 use tauri::Manager;
-                window_state::persist(app);
+                window_state::persist_at_exit(app);
                 // Downloads stop; their partial files resume next time.
                 if let Some(local) = app
                     .try_state::<std::sync::Arc<state::AppState>>()
