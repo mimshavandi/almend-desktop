@@ -115,6 +115,23 @@ pub struct ToolSpec {
     pub input_schema: serde_json::Value,
 }
 
+/// A tool's input schema as a hosted provider takes it, and as its size is counted. Anthropic
+/// and OpenAI's strict mode refuse a top-level `oneOf` or `anyOf`, so when the top level also
+/// lists its `properties` the alternatives are dropped; nothing else changes. The tools that
+/// use them (the artifact tools) list every property and their always-required ones at the top
+/// level and check the rest when the call arrives. The local grammar is built from the full
+/// schema, not from this.
+pub fn flat_schema(schema: &serde_json::Value) -> serde_json::Value {
+    let mut out = schema.clone();
+    if let Some(o) = out.as_object_mut()
+        && o.contains_key("properties")
+    {
+        o.remove("oneOf");
+        o.remove("anyOf");
+    }
+    out
+}
+
 /// Whether the model should think before answering (port of Demios's caller-tagged policy).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -321,6 +338,18 @@ pub trait ChatModel: Send + Sync {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn flat_schema_drops_the_alternatives_and_keeps_the_rest() {
+        let s = serde_json::json!({"type":"object","properties":{"a":{"type":"string"}},
+            "required":["a"],"oneOf":[{"required":["a"]}]});
+        let f = super::flat_schema(&s);
+        assert!(f.get("oneOf").is_none());
+        assert_eq!(f["required"], serde_json::json!(["a"]));
+        assert_eq!(f["properties"], s["properties"]);
+        let plain = serde_json::json!({"type":"object","properties":{"a":{"type":"string"}}});
+        assert_eq!(super::flat_schema(&plain), plain);
+    }
+
     use super::*;
 
     #[test]

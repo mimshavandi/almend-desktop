@@ -64,6 +64,9 @@ pub struct ArtifactsArgs {
 pub struct CaseFile {
     pub schema: String,
     pub system: String,
+    /// Leave `artifact_guide` out of the tools, to measure the write tools alone.
+    #[serde(default)]
+    pub hide_guide: bool,
     pub cases: Vec<Case>,
 }
 
@@ -166,6 +169,8 @@ struct Trace {
     guides_asked: Vec<String>,
     /// Whether each artifact create/rewrite call was accepted, in order.
     writes: Vec<bool>,
+    /// Every artifact create, rewrite and update call, with whether the host accepted it.
+    artifact_calls: Vec<ArtifactCall>,
     conversation: Option<Id>,
     artifact: Option<Id>,
     /// Every call, in order, with what came back.
@@ -188,6 +193,7 @@ struct Exec<'a> {
     conn: Mutex<dn_store::Connection>,
     guides: &'a Guides,
     local: bool,
+    hide_guide: bool,
     conversation: Id,
     trace: Mutex<Trace>,
 }
@@ -202,6 +208,7 @@ impl ToolExecutor for &Exec<'_> {
             .collect();
         dn_artifacts::tool_specs()
             .into_iter()
+            .filter(|s| !(self.hide_guide && s.name == dn_artifacts::protocol::TOOL_GUIDE))
             .map(|s| {
                 if s.name == dn_artifacts::protocol::TOOL_GUIDE {
                     dn_artifacts::protocol::guide_spec(&extra)
@@ -256,6 +263,14 @@ impl ToolExecutor for &Exec<'_> {
             ) {
                 trace.writes.push(result.is_ok());
             }
+            trace.artifact_calls.push(ArtifactCall {
+                tool: call.name.clone(),
+                accepted: result.is_ok(),
+                refused: result
+                    .as_ref()
+                    .err()
+                    .map(|e| e.to_string().chars().take(160).collect()),
+            });
             if let Ok(a) = &result {
                 trace.artifact = Some(a.artifact_id);
             }
@@ -385,6 +400,15 @@ pub fn grade_task(task: &Task, o: &Outcome<'_>) -> TaskGrade {
     g
 }
 
+/// One artifact tool call and whether the host accepted it (a call with no content is refused).
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct ArtifactCall {
+    pub tool: String,
+    pub accepted: bool,
+    /// Why the host refused it, as the model was told (cut to 160 characters).
+    pub refused: Option<String>,
+}
+
 /// The checks, each one yes or no, read from the page's source.
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
 pub struct Checks {
@@ -462,6 +486,7 @@ pub struct Item {
     id: String,
     ask: String,
     calls: Vec<String>,
+    artifact_calls: Vec<ArtifactCall>,
     guides_read: Vec<String>,
     guides_asked: Vec<String>,
     checks: Checks,
@@ -503,6 +528,7 @@ async fn run_case(
         conn: Mutex::new(conn),
         guides,
         local,
+        hide_guide: file.hide_guide,
         conversation: Id::new(),
         trace: Mutex::new(Trace::default()),
     };
@@ -569,6 +595,7 @@ async fn run_case(
         id: case.id.clone(),
         ask: case.ask.clone(),
         calls: trace.calls.clone(),
+        artifact_calls: trace.artifact_calls.clone(),
         guides_read: trace.guides.clone(),
         guides_asked: trace.guides_asked.clone(),
         pass,
@@ -641,6 +668,7 @@ fn failed(case: &Case, error: String) -> Item {
         id: case.id.clone(),
         ask: case.ask.clone(),
         calls: vec![],
+        artifact_calls: vec![],
         guides_read: vec![],
         guides_asked: vec![],
         checks: Checks::default(),
@@ -1207,6 +1235,7 @@ mod tests {
             id: "quiz".into(),
             ask: "A quiz.".into(),
             calls: vec![],
+            artifact_calls: vec![],
             guides_read: vec![],
             guides_asked: vec![],
             checks: Checks::default(),

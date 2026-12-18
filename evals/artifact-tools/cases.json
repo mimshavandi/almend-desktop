@@ -1,0 +1,107 @@
+{
+ "schema": "dn.eval-artifacts.v1",
+ "system": "You are a helpful assistant. You make artifacts with the artifact tools. Call artifact_create with the whole content. To change an artifact you made, use artifact_rewrite or artifact_update with the id that artifact_create returned.",
+ "cases": [
+  {
+   "id": "create-pomodoro",
+   "kind": "checklist",
+   "ask": "Make a pomodoro timer as an HTML artifact."
+  },
+  {
+   "id": "create-flowchart",
+   "kind": "checklist",
+   "ask": "Make a flowchart of how a bill becomes law, as a mermaid diagram."
+  },
+  {
+   "id": "create-logo",
+   "kind": "checklist",
+   "ask": "Make a simple SVG logo for a coffee shop."
+  },
+  {
+   "id": "create-notes",
+   "kind": "checklist",
+   "ask": "Make meeting notes for a product kickoff, as a markdown artifact."
+  },
+  {
+   "id": "create-python-fizz",
+   "kind": "checklist",
+   "ask": "Make a Python function that prints FizzBuzz up to 100, as a code artifact."
+  },
+  {
+   "id": "create-counter-react",
+   "kind": "checklist",
+   "ask": "Make a React counter with plus and minus buttons."
+  },
+  {
+   "id": "create-report-doc",
+   "kind": "checklist",
+   "ask": "Make a one-page project status document."
+  },
+  {
+   "id": "create-packing",
+   "kind": "checklist",
+   "ask": "Make a Lisbon trip packing list as a checklist."
+  },
+  {
+   "id": "rewrite-pomodoro-reset",
+   "kind": "checklist",
+   "ask": "Make a pomodoro timer as an HTML artifact. When it is made, replace the whole artifact with a new version that adds a dark theme (use artifact_rewrite)."
+  },
+  {
+   "id": "rewrite-quiz",
+   "kind": "checklist",
+   "ask": "Make a three-question geography quiz as an HTML artifact. When it is made, replace the whole artifact with a new version that adds a dark theme (use artifact_rewrite)."
+  },
+  {
+   "id": "rewrite-todo",
+   "kind": "checklist",
+   "ask": "Make a to-do list as an HTML artifact. When it is made, replace the whole artifact with a new version that adds a dark theme (use artifact_rewrite)."
+  },
+  {
+   "id": "rewrite-clock",
+   "kind": "checklist",
+   "ask": "Make a digital clock as an HTML artifact. When it is made, replace the whole artifact with a new version that adds a dark theme (use artifact_rewrite)."
+  },
+  {
+   "id": "rewrite-tip-calc",
+   "kind": "checklist",
+   "ask": "Make a tip calculator as an HTML artifact. When it is made, replace the whole artifact with a new version that adds a dark theme (use artifact_rewrite)."
+  },
+  {
+   "id": "rewrite-dice",
+   "kind": "checklist",
+   "ask": "Make a dice roller as an HTML artifact. When it is made, replace the whole artifact with a new version that adds a dark theme (use artifact_rewrite)."
+  },
+  {
+   "id": "update-stopwatch",
+   "kind": "checklist",
+   "ask": "Make a stopwatch as an HTML artifact. When it is made, change its page title text to \"Done\" with one small edit (use artifact_update)."
+  },
+  {
+   "id": "update-bmi",
+   "kind": "checklist",
+   "ask": "Make a BMI calculator as an HTML artifact. When it is made, change its page title text to \"Done\" with one small edit (use artifact_update)."
+  },
+  {
+   "id": "update-colors",
+   "kind": "checklist",
+   "ask": "Make a colour palette page as an HTML artifact. When it is made, change its page title text to \"Done\" with one small edit (use artifact_update)."
+  },
+  {
+   "id": "update-greeting",
+   "kind": "checklist",
+   "ask": "Make a greeting card as an HTML artifact. When it is made, change its page title text to \"Done\" with one small edit (use artifact_update)."
+  },
+  {
+   "id": "update-converter",
+   "kind": "checklist",
+   "ask": "Make a metres-to-feet converter as an HTML artifact. When it is made, change its page title text to \"Done\" with one small edit (use artifact_update)."
+  },
+  {
+   "id": "update-timer-blue",
+   "kind": "checklist",
+   "ask": "Make a countdown timer as an HTML artifact. When it is made, change its page title text to \"Done\" with one small edit (use artifact_update)."
+  }
+ ],
+ "hide_guide": true
+}
