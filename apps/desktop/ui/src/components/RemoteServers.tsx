@@ -550,7 +550,8 @@ function AddServerForm({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [address, setAddress] = useState<ServerAddress | null>(null);
-  const [forwards, setForwards] = useState<boolean | null>(null);
+  // The answer to the forwarding question, with the address it was given for.
+  const [answer, setAnswer] = useState<{ place: string; host: string | null; value: boolean } | null>(null);
 
   // Ask the forwarding question only for an address on this computer or the network.
   useEffect(() => {
@@ -572,11 +573,13 @@ function AddServerForm({
     };
   }, [api, url]);
   const local = address !== null && address.place !== "cloud";
-  // The answer is about one address: a new place or host asks again.
+  // The answer is about one address: a new place or host asks again. Dropped while rendering,
+  // not in an effect: an effect runs after the screen shows the new question, so a click
+  // that came first was wiped by it (#1061).
   const host = hostOf(url);
-  useEffect(() => {
-    setForwards(null);
-  }, [address?.place, host]);
+  const place = address?.place ?? "";
+  if (answer !== null && (answer.place !== place || answer.host !== host)) setAnswer(null);
+  const forwards = answer !== null && answer.place === place && answer.host === host ? answer.value : null;
 
   const add = async () => {
     if (url.trim() === "") {
@@ -632,7 +635,7 @@ function AddServerForm({
       {local && (
         <ForwardingQuestion
           value={forwards}
-          onChange={setForwards}
+          onChange={(value) => setAnswer({ place, host, value })}
           namedHost={address.named ? hostOf(url) : null}
           help="Not sure? Leave it. Almend treats it as a cloud service until you answer."
         />
