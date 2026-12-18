@@ -1506,7 +1506,7 @@ describe("App", () => {
     await waitFor(async () => expect((await api.getSettings()).slots["chat"]).toBe("byok:openai:gpt-5"));
   });
 
-  it("a provider's model, with Chat and Background both open, has one Set as default menu", async () => {
+  it("a provider's model, with Chat and Background both open, has one Default for… menu", async () => {
     const f = fakeApi();
     const { api } = f;
     await api.updateSettings({ slots: {}, telemetry_enabled: false, ai_notice_seen: true });
@@ -1520,7 +1520,8 @@ describe("App", () => {
     render(<App api={api} />);
     await openSettings("Models");
     fireEvent.click(await screen.findByRole("tab", { name: "Providers" }));
-    const trigger = await screen.findByRole("button", { name: "Set as default (gpt-5)" });
+    const trigger = await screen.findByRole("button", { name: "Default for… (gpt-5)" });
+    expect(trigger.textContent).toBe("Default for…");
     trigger.focus();
     fireEvent.keyDown(trigger, { key: "Enter" });
     const items = await screen.findAllByRole("menuitem");
@@ -1530,6 +1531,60 @@ describe("App", () => {
     // Chat is still open: the row now has a button that names it.
     expect(await screen.findByRole("button", { name: "Use for Chat (gpt-5)" })).toBeTruthy();
     expect(screen.getByText("Default for Background")).toBeTruthy();
+  });
+
+  // Provider rows (#1138): one row per model, the warning once per provider, the menu named for what it does.
+  it("a provider's models: one note for the provider, a search line per model, and a reminder only once it is on", async () => {
+    const f = fakeApi();
+    const { api } = f;
+    await api.updateSettings({ slots: {}, telemetry_enabled: false, ai_notice_seen: true });
+    const list = api.listModels;
+    const claude = (id: string, label: string, available = true) => ({
+      model_ref: `byok:anthropic:${id}`,
+      label: `Anthropic · ${label}`,
+      source: "byok" as const,
+      capabilities: ["chat" as const],
+      available,
+      note: available ? null : "Not in this build yet",
+    });
+    api.listModels = async () => {
+      const c = await list();
+      return {
+        ...c,
+        // Chat and Background both open, so each usable model has the menu.
+        slots: [...c.slots, { slot_id: "fast", label: "Background", description: "Background jobs", capability: "chat" as const }],
+        models: [...c.models, claude("a", "Claude A"), claude("b", "Claude B"), claude("c", "Claude C", false)],
+        providers: [{ id: "anthropic", name: "Anthropic", key: "saved" as const }],
+      };
+    };
+    render(<App api={api} />);
+    await openSettings("Models");
+    fireEvent.click(await screen.findByRole("tab", { name: "Providers" }));
+    const rows = await screen.findAllByTestId("provider-model");
+    expect(rows).toHaveLength(3);
+    // The warning is said once, above the list, not under each model.
+    const note = "Turn on Search the web for a model and Anthropic searches the web for its chats.";
+    expect(screen.getAllByText(new RegExp(`^${note}`.replace(/\./g, "\\.")))).toHaveLength(1);
+    expect(screen.getAllByText(/instructions planted on a page/)).toHaveLength(1);
+    expect(screen.getByText("Models that search the web.")).toBeTruthy();
+    // Each usable model has its own switch and a Default for… menu, and the label is in its row.
+    const a = within(rows[0]!);
+    const sw = await a.findByRole("switch", { name: "Search the web with Claude A" });
+    expect(a.getByRole("button", { name: "Default for… (Claude A)" })).toBeTruthy();
+    expect(await within(rows[1]!).findByRole("switch", { name: "Search the web with Claude B" })).toBeTruthy();
+    // The switch is in the model's row, not inside its name column.
+    expect(sw.closest(".model-row-name")).toBeNull();
+    expect(sw.closest("[data-testid=provider-model]")).toBe(rows[0]);
+    // A model that isn't usable has no switch and no menu.
+    expect(within(rows[2]!).queryByRole("switch")).toBeNull();
+    expect(within(rows[2]!).queryByRole("button", { name: /^Default for/ })).toBeNull();
+    // No reminder while off; one line once on, tied to the switch.
+    expect(screen.queryByText(/unchecked/)).toBeNull();
+    fireEvent.click(sw);
+    const line = await a.findByText("Pages it finds go straight to Claude A, unchecked. Tools that act still ask you first.");
+    expect(sw.getAttribute("aria-describedby")).toBe(line.id);
+    expect(within(rows[1]!).queryByText(/unchecked/)).toBeNull();
+    expect(screen.getAllByText(/instructions planted on a page/)).toHaveLength(1);
   });
 
   it("shows models and settings with telemetry off", async () => {
