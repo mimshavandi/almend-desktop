@@ -76,7 +76,7 @@ The existing Relay (ADR-0016) is store-and-forward by design, and too slow for s
 **O2, decided by the owner, 2026-12-18:**
 - **Away-from-home access through the Almend-run streaming relay is paid.** Access is limited **on the hosted relay server only** (for example `iroh-relay`'s access control by endpoint id, fed by the licence service), with no licence check in the public code: the Relay stays ungated in code (ADR-0016 §7, ADR-0025 §9).
 - **Same-network use and a person's own relay stay free.**
-- **Almend's own phone app uses the streaming relay too**, for all its traffic to the host: chat, embeddings, audio and images. Until now it reached the host away from home only through the Relay, with audio as clips (ADR-0026 §4.6). The phone-side change is designed with the phone work (action item 9).
+- **Almend's own phone app uses the streaming relay too**, for all its traffic to the host: chat, embeddings, audio and images. Until now it reached the host away from home only through the Relay, with audio as clips (ADR-0026 §4.6). The phone-side change is designed with the phone work (action item 11).
 - The relay carries whatever an OML request carries; nothing in it is specific to audio.
 - Prices and plans are not part of this ADR and never go into the OML specification.
 
@@ -163,6 +163,6 @@ OML §6 is the threat model for the protocol. For Almend, in addition:
 6. The `capability` parameter on `almend://models/add` and the catalogue filter.
 7. Streaming relay deployment, with access limited on the hosted server (O2); privacy-policy section for the owner.
 8. Security review of `dn-oml` before release, including the internet-facing endpoint approved in O4.
-9. Almend's phone app on the streaming relay for all its traffic to the host (O2), with amendment notes to ADR-0019 and ADR-0026 §4.6 when that work is designed.
 9. Fit and measured speed for speech models in `dn-models`.
 10. Per-owner cache keys in `dn-inference` (§8).
+11. Almend's phone app on the streaming relay for all its traffic to the host (O2), with amendment notes to ADR-0019 and ADR-0026 §4.6 when that work is designed.
