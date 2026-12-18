@@ -40,7 +40,7 @@ The specification requires that a paired app never joins the person's device gro
 - **"Delete all"** (ADR-0014 §8) deletes the OML key, grants, job results and cloned voices on that runtime.
 - **Job results kept for apps:** 7 days after a job ends (OML §5.2.4 requires at least 24 hours), announced in `GET /oml/v0/host`. Storage housekeeping (ADR-0027) does not clear them before then.
 
-**O1, decided by the owner, 2026-12-17:** same-network OML pairing is free for every user, on the desktop, with or without the Node. It needs no Almend server. This is an exception, for same-network app pairing only, to ADR-0014 §9a (multi-device use needs a licence) and ADR-0026 §9 (voice for the phone is Pro); both now carry a note pointing here. Everything else in them is unchanged: the Node remains what ADR-0025 §9 says it is, and away-from-home access is O2.
+**O1, decided by the owner, 2026-12-17:** same-network OML pairing is free for every user, on the desktop, with or without the Node. It needs no Almend server. This is an exception, for same-network app pairing only, to ADR-0014 §9a (multi-device use needs a licence) and ADR-0026 §9 (voice for the phone needs For teams); both now carry a note pointing here. Everything else in them is unchanged: the Node remains what ADR-0025 §9 says it is, and away-from-home access is O2.
 
 ### 4. Transport: iroh, with a direct path that needs nothing else
 
