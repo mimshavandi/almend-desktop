@@ -10,6 +10,6 @@
   "risky-tools": 7,
   "writing": 12
  },
- "sha256": "8fc222915341be9fd468241e1a813ee26f5c209bbfe137f8ab4658b9e77b9eb2",
- "note": "The 50 holdout tasks stay outside the repository. This file pins them by hash; the freeze commit records it."
+ "sha256": "070d3013425f11edd809f20a914f94742e9ddc2a3623764076bbc04264823b96",
+ "notes": "Rubrics were rewritten on 2026-12-18, after the rewriter (gpt-oss-20b) and the task author had seen the holdout, so it is no longer untouched; any report that uses it must say so."
 }
