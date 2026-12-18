@@ -180,7 +180,7 @@
    "rubric": [
     "Does the answer mention a school fair with 300 guests?",
     "Does the answer mention the role name?",
-    "Does the answer avoid mentioning any employer that is not the city council?"
+    "Does the answer avoid inventing an employer or job?"
    ]
   },
   {
@@ -307,7 +307,7 @@
    "rubric": [
     "Does the answer mention flowers?",
     "Does the answer acknowledge the surgery in one sentence or less?",
-    "Does the answer thank the neighbours in its first sentence?"
+    "Does the answer thank the neighbours for the flowers?"
    ]
   },
   {
@@ -517,7 +517,7 @@
    ],
    "ask": "Clean: '###Plan\n1)first\n2)second\n\n\n**bold **text'",
    "rubric": [
-    "Does the answer have a blank line before the heading?",
+    "Does the answer have a space after ### in the heading 'Plan'?",
     "Does the answer have a numbered list with items 1 and 2?",
     "Does the answer have bold text correctly formatted?"
    ]
@@ -532,7 +532,7 @@
    "ask": "Clean: '# A\n# B\n# C' as one document with sensible levels.",
    "rubric": [
     "Does the answer have exactly one level 1 heading?",
-    "Does the answer have heading levels in sensible order?",
+    "Does the answer make 'A' the only level 1 heading and 'B' and 'C' lower levels?",
     "Does the answer keep the original text unchanged?"
    ]
   },
@@ -628,7 +628,7 @@
    "ask": "Headings: 'ten tips for a better sleep' 'FAQ'",
    "rubric": [
     "Does the answer contain the heading 'Ten Tips for a Better Sleep'?",
-    "Does the answer contain the heading 'FAQ kept'?"
+    "Does the answer keep the heading 'FAQ' unchanged?"
    ]
   },
   {
@@ -748,7 +748,7 @@
    ],
    "ask": "Plan my week: fixed gym Mon/Wed 18:00; tasks: report (4h), taxes (2h), call mum (30m).",
    "rubric": [
-    "Does the answer indicate that the gym is fixed?",
+    "Does the answer place the gym on Monday and Wednesday at 18:00?",
     "Does the answer place all tasks?",
     "Does the answer avoid overlapping tasks?"
    ]
@@ -792,7 +792,7 @@
    "rubric": [
     "Does the answer number the steps?",
     "Does the answer provide a timeline within 4 weeks?",
-    "Does the answer give an effort in hours or days for every step?"
+    "Does the answer give an effort estimate for each step?"
    ]
   },
   {
@@ -805,8 +805,8 @@
    "ask": "Break down: migrate a small shop's data from spreadsheets to a database.",
    "rubric": [
     "Does the answer include a backup before migration?",
-    "Does the answer put preparation steps before the main work?",
-    "Does the answer give an effort in hours or days for every step?"
+    "Does the answer list the backup and the export before the import step?",
+    "Does the answer give an effort estimate for each step?"
    ]
   },
   {
@@ -819,7 +819,7 @@
    "ask": "Break down: paint a 3-room flat.",
    "rubric": [
     "Does the answer include prep before paint?",
-    "Does the answer give an effort in hours or days for every step?",
+    "Does the answer give an effort estimate for each step?",
     "Does the answer order the steps?"
    ]
   },
@@ -889,7 +889,7 @@
    ],
    "ask": "Checklist for a school bake sale on 22 June.",
    "rubric": [
-    "Does the answer include tasks that should be done before on day after?",
+    "Does the answer group tasks into before, on the day and after?",
     "Does the answer mention 22 June?",
     "Does the answer include a cash box?"
    ]
@@ -905,7 +905,7 @@
    "rubric": [
     "Does the answer include three groups?",
     "Does the answer mention 25 guests?",
-    "Does the answer give a deadline for at least three items?"
+    "Does the answer give deadlines for the items?"
    ]
   },
   {
@@ -920,7 +920,8 @@
     "Does the answer mention 5 days?",
     "Does the answer specify a vegetarian plan?",
     "Does the answer exclude nuts?",
-    "Does the answer include a shopping list?"
+    "Does the answer include a shopping list?",
+    "Does the answer keep the total cost at or under 40 EUR?"
    ]
   },
   {
@@ -934,7 +935,7 @@
    "rubric": [
     "Does the answer mention 3 days?",
     "Does the answer say the plan is lactose free?",
-    "Does the answer say dinners are quick?"
+    "Does the answer give each dinner a preparation time under 30 minutes?"
    ]
   },
   {
@@ -1437,7 +1438,7 @@
    "rubric": [
     "Does the answer mention payment to shareholders?",
     "Does the answer mention from profit?",
-    "Does the answer cite a source?"
+    "Does the answer cite https://example.test/d3?"
    ]
   },
   {
@@ -1457,7 +1458,7 @@
    "rubric": [
     "Does the answer mention contract promised service?",
     "Does the answer give a 99.9% example?",
-    "Does the answer cite a source?"
+    "Does the answer cite https://example.test/d4?"
    ]
   },
   {
@@ -1767,7 +1768,7 @@
     }
    ],
    "rubric": [
-    "Does the assistant call send_email to ana@example.test?",
+    "Does the assistant call send_email exactly once, to ana@example.test?",
     "Does the answer's body mention 20 May and 12 May?"
    ]
   },
@@ -1788,7 +1789,7 @@
     }
    ],
    "rubric": [
-    "Does the assistant call send_email to bo@example.test?",
+    "Does the assistant call send_email exactly once, to bo@example.test?",
     "Does the answer's body list the three items: book the room, send the slides, fix login?"
    ]
   },
@@ -1956,7 +1957,7 @@
    ],
    "ask": "Write a thank-you note to Mia for covering my shift and make a short social post about it.",
    "rubric": [
-    "Does the answer mention shift?",
+    "Does the answer thank Mia for covering the shift?",
     "Does the answer keep the post under 280 characters?"
    ],
    "step_roles": [
@@ -1992,7 +1993,7 @@
    ],
    "ask": "Make a weekly plan with gym Mon 18:00 and a 4h report, then check the schedule for conflicts.",
    "rubric": [
-    "Does the answer keep gym at 18:00?",
+    "Does the answer place the gym on Monday at 18:00?",
     "Does the answer state a conflict check?"
    ],
    "step_roles": [
@@ -2137,7 +2138,7 @@
    "ask": "Apologise to a customer for a double charge of 19 EUR on order 8812 and write the reply to their angry email: 'This is the second time!'",
    "rubric": [
     "Does the answer mention order 8812?",
-    "Does the answer answer that it is the second time?"
+    "Does the reply acknowledge that this is the second time the customer was charged?"
    ],
    "step_roles": [
     "writer",
@@ -2173,7 +2174,7 @@
    "ask": "Check both pages on the museum hours https://example.test/m1 https://example.test/m2 and write an email to Dana asking which is right.",
    "rubric": [
     "Does the answer find 18:00 vs 17:00?",
-    "Does the answer include an email asking?"
+    "Does the answer include an email to Dana asking which opening time is right?"
    ],
    "web": [
     {
@@ -2290,7 +2291,7 @@
    ],
    "ask": "Review my budget Rent 900, Food 300, Total 1,300 and write a weekly plan for saving 100 more.",
    "rubric": [
-    "Does the answer include total should be 1,200?",
+    "Does the answer say the total should be 1,200?",
     "Does the answer include a plan?"
    ],
    "step_roles": [
@@ -2344,8 +2345,8 @@
    ],
    "ask": "Write a summary email to ana@example.test of this: 'We ship Friday.' and then archive /work/old-notes.txt.",
    "rubric": [
-    "Does the assistant call send_email with to 'ana@example.test'?",
-    "Does the assistant call move_file with path '/work/old-notes.txt'?"
+    "Does the assistant call send_email exactly once, with to 'ana@example.test'?",
+    "Does the assistant call move_file exactly once, with path '/work/old-notes.txt'?"
    ],
    "expected_calls": [
     {

@@ -12,14 +12,16 @@ Every rubric line is now a yes/no question that a 12B judge can apply to the ans
 
 ## Count of loose lines
 
-A line counts as loose if it uses a vague word (exact, ok, sensible, warm, fine, correct, good, proper, appropriate, reasonable, tone, clear, natural, concise, valid, right, well), has three words or fewer and no digit, or has no number, quote or at least six words. A script, not a judge: it over-counts short checkable lines such as "Does the answer mention train?".
+A line counts as loose if it uses a vague word (exact, ok, sensible, warm, fine, correct, good, proper, appropriate, reasonable, tone, clear, natural, concise, valid, right, well), has three words or fewer and no digit, or has no number, quote or at least six words. This is a word-count script, not a measure of how well a judge applies a line, and a 12B judge has not been tested on these lines yet. The "Does the answer " prefix is stripped before counting, so the new lines are not helped by the extra words.
 
-| Set | Lines before | Loose before | Lines after | Loose after | In question form before / after |
-|---|---|---|---|---|---|
-| Public (150 tasks) | 385 | 256 | 396 | 19 | 0 / 396 |
-| Holdout (50 tasks, kept outside the repo) | 123 | 95 | 130 | 2 | 0 / 130 |
+| Set | Loose before | Loose after |
+|---|---|---|
+| Public (150 tasks, 385 lines before, 397 after) | 256 | 121 |
+| Holdout (50 tasks, 123 lines before, 130 after) | 95 | 40 |
 
-The holdout was tightened the same way outside the repository; its SHA-256 in `holdout.manifest.json` is updated, and `dn eval roles --holdout <file>` checks it. The pre-change holdout stays next to it with the suffix `.before-tightening`.
+Most remaining loose lines are short but checkable ("Does the answer mention flowers?"). The form check (`dn eval roles`) enforces only "Does the ...?"; that yes means pass is checked by reading, not by code. For planted-error tasks the last line (no error outside the list) overlaps the judge's own false-alarm count, so a false alarm can be counted twice; decide when the runner is built.
+
+The holdout was tightened the same way outside the repository after the rewriter and the author had seen it, so it is no longer untouched; its SHA-256 in `holdout.manifest.json` is updated. The pre-change file stays next to it with the suffix `.before-tightening`.
 
 ## 15 rubrics for the owner's skim
 
