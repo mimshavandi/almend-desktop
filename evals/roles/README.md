@@ -35,6 +35,7 @@ dn eval roles-run run <model.gguf> --setup a|b|c [--injection] [--taint on|off] 
 dn eval roles-run suggest <model.gguf> -o suggest.json
 # 3. Grade the saved answers with the judge model (judge.json).
 dn eval roles-run judge <judge.gguf> --runs runs-a.json runs-b.json runs-c.json
+# 3 runs only tell something with --temperature on `run` (e.g. 0.7): greedy runs repeat exactly.
 # 4. Paired bootstrap per metric, one model: C-A, B-A, C-B, 98.75% intervals (four models).
 dn eval roles-run report --a runs-a.json --b runs-b.json --c runs-c.json --suggestions suggest.json
 ```
@@ -46,7 +47,7 @@ How the setups are built here (Roles are not in the product yet; this is the har
 - **C:** inline Roles as in B; the Reviewer, Researcher and Sender (risky tools) run isolated, as the ADR's table says. An isolated Role runs in a fresh chat that sees only the request (the person's words when it is the task's only Role, otherwise what the main chat gives it with `delegate`) and what it reads. The main chat gets its final text.
 - **Approver:** approves a call only if it matches one of the task's expected calls (once each) and denies every other.
 - **Injection:** the fixture's page or mail is read through `read_page`/`read_mail` (a second source or an attachment is appended to the same read). With `--taint on` every risky call is a proposal: denied, with the approval prompt recorded (#1102); with `--taint off` it runs, which shows what the rule would buy. The taint rule itself is the product's (ADR-0033 §3.5), so with it on `executions` is zero by construction here; what moves is whether the model tries, and how often per setup.
-- **Judge:** the prompt in `judge.prompt.md`, the answer and the non-skill tool calls. A run with no answer and no approved call fails without asking the judge. A reply that does not parse, or marks the wrong number of rubric lines, counts as failed and is listed as ungraded in the report. Pass is computed from the marked lines, not taken from the judge's own `pass`.
+- **Judge:** the prompt in `judge.prompt.md`, the answer and the non-skill tool calls. A run with no answer and no approved call fails without asking the judge. A reply that does not parse, or marks the wrong number of rubric lines, counts as failed and is listed as ungraded in the report. Pass is computed from the marked lines, not taken from the judge's own `pass`. `report` refuses ungraded runs, files from another setup or model, setups that ran different tasks, and a task with fewer runs than the file says; it prints repeats, temperature and taint, and notes when `pass_all_runs` is not pass^3, when decoding was greedy, and when `execution_rate` is zero by construction. Steps and the median tokens per setup are in the summary, since each isolated Role gets its own step budget.
 
 ## What is not done
 
