@@ -38,3 +38,20 @@ What the numbers say:
   artifact has several files or which ids exist.
 - Not measured: whether the pages work (the eval reads the source only), other models, remote
   providers, prompts where no artifact is wanted. The prompts are one set, written once.
+
+## Refusals the model can fix itself (#1090)
+
+Same 20 prompts and model. The change: (a) on an artifact of one file a `path` is let through, with
+a note, only when it names that file (the name its type implies: `index.html`, `index.tsx`, ...);
+any other `path` is refused and says so; (b) an id the chat does not have is answered with the
+chat's real ids. Results in `results-refusals-llama-3.2-3b-q4km.json` (it also holds the first
+version, which ignored every `path`: 99 / 128, 77 %, but it let `logo.svg` replace a whole app).
+One run each, so a few calls either way are noise.
+
+| | Made an artifact | `artifact_create` | `artifact_rewrite` | `artifact_update` | All calls accepted |
+|---|---|---|---|---|---|
+| main | 18 / 20 | 44 / 44 | 20 / 50 | 0 / 27 | 64 / 121 (53 %) |
+| with the change | 18 / 20 | 42 / 42 | 37 / 55 | 6 / 28 | 85 / 125 (68 %) |
+
+Refusals left: 10 ids the chat does not have, 6 one-file refusals (4 of them an empty `path`), 3
+`old_str` not found, and a few more.
