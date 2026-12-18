@@ -21,6 +21,7 @@ describe("Settings layout at wide sizes", () => {
     const layout = rule(".settings-layout");
     expect(layout).toMatch(/margin:\s*0\s*;/);
     expect(layout).not.toMatch(/auto/);
+    expect(layout).not.toMatch(/margin-(?:inline|left|right)/);
   });
 
   it("keeps the content at a readable width: the chat's, plus the list", () => {
