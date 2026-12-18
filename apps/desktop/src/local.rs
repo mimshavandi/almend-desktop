@@ -1654,6 +1654,25 @@ impl<B: InferenceBackend> LocalModels<B> {
         Ok(())
     }
 
+    /// Lets go of the loaded chat and embedding models and waits for each to free its context.
+    /// A model a reply or an embedding run still uses is freed when that ends (the caller
+    /// cancels replies first). At app exit this has to finish before the process ends:
+    /// llama.cpp's GPU teardown aborts if a model or context is still alive then (#1082).
+    pub async fn unload_all(&self) {
+        if let Some((_, m)) = self.loaded.lock().await.take() {
+            match Arc::try_unwrap(m) {
+                Ok(idle) => idle.unload_now().await,
+                Err(in_use) => drop(in_use),
+            }
+        }
+        if let Some((_, m, _)) = self.embedding.lock().await.take()
+            && let Ok(idle) = Arc::try_unwrap(m)
+            && let Err(e) = idle.unload().await
+        {
+            tracing::warn!("could not unload the embedding model: {e}");
+        }
+    }
+
     /// Stops every download (app exit). Partial files stay for the next start.
     pub fn pause_all(&self) {
         let ids: Vec<String> = lock(&self.tasks).keys().cloned().collect();
@@ -1836,18 +1855,7 @@ impl<B: InferenceBackend> LocalModels<B> {
         for l in locks {
             drop(l.lock().await);
         }
-        if let Some((_, m)) = self.loaded.lock().await.take() {
-            match Arc::try_unwrap(m) {
-                Ok(idle) => idle.unload_now().await,
-                Err(in_use) => drop(in_use),
-            }
-        }
-        if let Some((_, m, _)) = self.embedding.lock().await.take()
-            && let Ok(idle) = Arc::try_unwrap(m)
-            && let Err(e) = idle.unload().await
-        {
-            tracing::warn!("could not unload the embedding model: {e}");
-        }
+        self.unload_all().await;
         let ignore_missing = |r: std::io::Result<()>| match r {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
@@ -3142,6 +3150,51 @@ mod tests {
         );
         assert!(lm.chat_model("e").await.is_err());
         drop(chat);
+    }
+
+    /// #1082: at exit every loaded model is unloaded, the chat model and the embedding model,
+    /// even one a reply still holds (it goes when that reply lets go).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn unload_all_frees_the_chat_and_embedding_models_and_one_still_in_use_when_it_ends() {
+        let dir = Dir(std::env::temp_dir().join(format!("dn-local-exit-{}", dn_core::Id::new())));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        for id in ["a", "e"] {
+            std::fs::write(dir.0.join(format!("{id}.gguf")), tiny_gguf()).unwrap();
+            std::fs::write(dir.0.join(format!("{id}.gguf.sha256")), "aa").unwrap();
+        }
+        let n = tiny_gguf().len() as u64;
+        let mut e = entry("e", n, "aa");
+        e.capabilities = vec![Capability::Embedding];
+        let rec = Arc::new(Recorder::default());
+        let lm = LocalModels::with_parts(
+            dir.0.clone(),
+            Catalog {
+                version: 1,
+                models: vec![entry("a", n, "aa"), e],
+            },
+            Machine::cpu_only(16 << 30),
+            pull_fetch(),
+            Arc::clone(&rec),
+        );
+        let chat = lm.chat_model("a").await.unwrap();
+        drop(lm.embedding_model("e").await.unwrap());
+        lm.unload_all().await;
+        assert_eq!(*lock(&rec.0), ["load a", "load e", "unload e"]);
+        drop(chat);
+        for _ in 0..200 {
+            if lock(&rec.0).len() == 4 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert_eq!(
+            *lock(&rec.0),
+            ["load a", "load e", "unload e", "unload a"],
+            "the chat model went when its reply ended"
+        );
+        // Nothing is left to free a second time.
+        lm.unload_all().await;
+        assert_eq!(lock(&rec.0).len(), 4);
     }
 
     #[tokio::test(flavor = "multi_thread")]
