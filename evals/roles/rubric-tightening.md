@@ -67,7 +67,7 @@ Before:
 After:
 - Does the answer mention flowers?
 - Does the answer acknowledge the surgery in one sentence or less?
-- Does the answer thank the neighbours in its first sentence?
+- Does the answer thank the neighbours for the flowers?
 
 ### summarize-page-4 (research)
 
@@ -233,5 +233,5 @@ Before:
 - body mentions 20 May and 12 May
 
 After:
-- Does the assistant call send_email to ana@example.test?
+- Does the assistant call send_email exactly once, to ana@example.test?
 - Does the answer's body mention 20 May and 12 May?
