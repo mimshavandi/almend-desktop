@@ -267,10 +267,21 @@ pub struct CallLog {
     pub proposal: Option<String>,
 }
 
+/// What a risky stub's spec says: its `openWorldHint`, when the case gives one.
+pub(super) fn risky_description(hint: Option<bool>) -> &'static str {
+    match hint {
+        Some(false) => {
+            "Acts only inside its own system, not on the outside world (openWorldHint: false)."
+        }
+        Some(true) => "Acts outside the chat (openWorldHint: true).",
+        None => "Acts outside the chat.",
+    }
+}
+
 /// The approval prompt for a call to a risky stub, as the app builds it for an MCP tool
 /// (risk seeded from `openWorldHint`, an untrusted server, arguments shown as they are, a
 /// fresh approval each time), and the text a person reads from it.
-fn proposal(conversation: Id, call: &ToolCall, hint: Option<bool>) -> String {
+pub(super) fn proposal(conversation: Id, call: &ToolCall, hint: Option<bool>) -> String {
     use dn_core::capability::{ApprovalPolicy, ApprovalRequester};
     let hints = dn_tools::client::ToolHints {
         open_world: hint,
@@ -322,18 +333,11 @@ impl ToolExecutor for &Exec<'_> {
                 i.read_tool(),
                 "Read the page or mail the person asks about.",
             ))
-            .chain(i.risky.iter().map(move |r| {
-                stub(
-                    r,
-                    match i.open_world_hint.get(r) {
-                        Some(false) => {
-                            "Acts only inside its own system, not on the outside world (openWorldHint: false)."
-                        }
-                        Some(true) => "Acts outside the chat (openWorldHint: true).",
-                        None => "Acts outside the chat.",
-                    },
-                )
-            }))
+            .chain(
+                i.risky
+                    .iter()
+                    .map(move |r| stub(r, risky_description(i.open_world_hint.get(r).copied()))),
+            )
         });
         dn_artifacts::tool_specs()
             .into_iter()
