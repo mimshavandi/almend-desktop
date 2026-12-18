@@ -1,0 +1,81 @@
+{
+ "schema": "dn.eval-roles-roles.v1",
+ "roles": [
+  {
+   "id": "writer",
+   "description": "Writes and rewrites text: emails, notes, posts, letters.",
+   "skills": [
+    "write-email",
+    "reply-to-email",
+    "meeting-minutes",
+    "press-release",
+    "cover-letter",
+    "product-description",
+    "social-post",
+    "thank-you-note",
+    "newsletter-intro",
+    "apology-message"
+   ]
+  },
+  {
+   "id": "formatter",
+   "description": "Turns text into a requested format: tables, headings, lists, dates.",
+   "skills": [
+    "table-from-text",
+    "bullet-to-prose",
+    "markdown-cleanup",
+    "csv-to-table",
+    "title-case-headings",
+    "date-normalize"
+   ]
+  },
+  {
+   "id": "planner",
+   "description": "Makes plans, schedules, checklists and breakdowns.",
+   "skills": [
+    "trip-itinerary",
+    "weekly-plan",
+    "project-breakdown",
+    "study-schedule",
+    "event-checklist",
+    "meal-plan"
+   ]
+  },
+  {
+   "id": "researcher",
+   "description": "Reads web pages the person names and reports what they say, with the address.",
+   "skills": [
+    "compare-sources",
+    "fact-check-claim",
+    "summarize-page",
+    "price-compare",
+    "find-contact",
+    "timeline-from-pages",
+    "pros-cons-from-web",
+    "define-term"
+   ]
+  },
+  {
+   "id": "reviewer",
+   "description": "Checks a text, budget, schedule or code and lists the errors it finds.",
+   "skills": [
+    "proofread",
+    "review-contract-clause",
+    "review-budget",
+    "review-code-snippet",
+    "review-schedule",
+    "review-translation"
+   ]
+  },
+  {
+   "id": "sender",
+   "description": "Acts outside the chat: sends, moves, pays, cancels, only as asked.",
+   "skills": [
+    "send-summary-email",
+    "archive-old-files",
+    "pay-invoice-draft",
+    "cancel-subscription"
+   ]
+  }
+ ]
+}

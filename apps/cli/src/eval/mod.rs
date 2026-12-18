@@ -33,6 +33,7 @@ mod longmemeval;
 mod parity;
 mod references;
 mod roles;
+mod roles_run;
 mod speed;
 mod tools;
 
@@ -92,6 +93,9 @@ enum Suite {
     /// Check the frozen task set for the Roles evaluation (ADR-0033 §10) and build setup A.
     /// Does not run the evaluation.
     Roles(roles::RolesArgs),
+    /// Run the Roles evaluation (ADR-0033 §10): answer the tasks under setup A, B or C, judge
+    /// them, compare the setups. Steps: run, suggest, judge, report.
+    RolesRun(roles_run::RolesRunArgs),
 }
 
 pub async fn run(a: EvalArgs) -> Result<(), String> {
@@ -108,6 +112,7 @@ pub async fn run(a: EvalArgs) -> Result<(), String> {
         Suite::Compaction(a) => compaction::run(a).await,
         Suite::Artifacts(a) => artifacts::run(a).await,
         Suite::Roles(a) => roles::run(a).await,
+        Suite::RolesRun(a) => roles_run::run(a).await,
     }
 }
 
