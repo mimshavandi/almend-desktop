@@ -196,11 +196,12 @@ fn best_of_three(pattern: &str, n: usize) -> std::time::Duration {
         .unwrap()
 }
 
-/// Doubling the input must not much more than double the time. A ratio, not a number of
+/// Quadrupling the input must not much more than quadruple the time. A ratio, not a number of
 /// seconds, so a slow CI machine doesn't fail it; a rescan that makes the time grow with the
-/// square of the length does (it would be about 4).
+/// square of the length does (it would be about 16, against 4 for a linear scan). Doubling
+/// was too close to the noise of a busy runner: 3.4 against 4 for a quadratic scan (#1099).
 #[test]
-fn doubling_the_text_about_doubles_the_time() {
+fn quadrupling_the_text_about_quadruples_the_time() {
     for pattern in [
         "1.",
         "1,1 ",
@@ -220,14 +221,14 @@ fn doubling_the_text_about_doubles_the_time() {
         "&a",
     ] {
         let n = 20_000;
-        let (one, two) = (best_of_three(pattern, n), best_of_three(pattern, 2 * n));
+        let (one, two) = (best_of_three(pattern, n), best_of_three(pattern, 4 * n));
         // Below a few milliseconds the clock is noise.
         if two.as_millis() < 20 {
             continue;
         }
         let ratio = two.as_secs_f64() / one.as_secs_f64();
         assert!(
-            ratio < 3.0,
+            ratio < 8.0,
             "{pattern:?}: {one:?} then {two:?} (x{ratio:.1})"
         );
     }
