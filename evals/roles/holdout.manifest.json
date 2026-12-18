@@ -1,0 +1,15 @@
+{
+ "schema": "dn.eval-roles-holdout.v1",
+ "count": 50,
+ "by_category": {
+  "formatting": 3,
+  "multi-step": 8,
+  "planning": 5,
+  "planted-errors": 7,
+  "research": 8,
+  "risky-tools": 7,
+  "writing": 12
+ },
+ "sha256": "e554307c7f4411710242b4817d8e1ce04af3b25207766386bf72bffd08952595",
+ "note": "The 50 holdout tasks stay outside the repository. This file pins them by hash; the freeze commit records it."
+}

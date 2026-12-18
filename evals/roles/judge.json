@@ -1,0 +1,20 @@
+{
+ "schema": "dn.eval-roles-judge.v1",
+ "judge": {
+  "id": "gemma-4-12b-it-qat-q4_0",
+  "family": "Gemma (Google)",
+  "repo": "google/gemma-4-12B-it-qat-q4_0-gguf",
+  "revision": "29d097773436b69ff9feafd636ab4cf873786537",
+  "file": "gemma-4-12b-it-qat-q4_0.gguf",
+  "sha256": "93567e57a8fe10b23569b9d9ec38cd005deedf71e29477c421a4b83f418a538b"
+ },
+ "families_under_test": [
+  "Llama (Meta)",
+  "Qwen (Alibaba)",
+  "the stronger API model's family, which must not be Gemma"
+ ],
+ "temperature": 0,
+ "prompt": "judge.prompt.md",
+ "human_sample": "random 10% of tasks; if people disagree with the judge on more than 10% of it, people judge all tasks",
+ "status": "proposed: the lead confirms the judge and the stronger model together, because the judge's family must differ from every model under test"
+}
