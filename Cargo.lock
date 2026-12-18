@@ -1366,6 +1366,7 @@ dependencies = [
  "dn-memory",
  "dn-models",
  "dn-node",
+ "dn-oml",
  "dn-plugin-api",
  "dn-providers",
  "dn-relay",
@@ -1774,6 +1775,22 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "dn-oml"
+version = "0.1.0"
+dependencies = [
+ "dn-core",
+ "dn-models",
+ "dn-store",
+ "jiff 1.0.2",
+ "jsonschema",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
