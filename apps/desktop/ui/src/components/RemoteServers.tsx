@@ -573,9 +573,8 @@ function AddServerForm({
     };
   }, [api, url]);
   const local = address !== null && address.place !== "cloud";
-  // The answer is about one address: a new place or host asks again. Dropped while rendering,
-  // not in an effect: an effect runs after the screen shows the new question, so a click
-  // that came first was wiped by it (#1061).
+  // The answer is about one address: a new place or host asks again. It is dropped while
+  // rendering, never in an effect, so the question never shows a stale answer.
   const host = hostOf(url);
   const place = address?.place ?? "";
   if (answer !== null && (answer.place !== place || answer.host !== host)) setAnswer(null);
