@@ -8,8 +8,8 @@
   "file": "gemma-4-12b-it-qat-q4_0.gguf",
   "sha256": "faff1a63667fac17ac5e777f47114688fcefea96e220e211aaa8d62c2c4561f1",
   "chat_template_sha256": "36e3a42e5cf14cd0020e72d92e1fdd9970f59b82170e421f0cbe1bb42bead3f0",
-  "chat_template_source": "The template embedded in this GGUF (revision f6e7774e, June 2026) has this SHA-256 (17466 bytes); it is byte for byte the chat_template.jinja of google/gemma-4-12B-it at 5926caa4 and 66bc78a7 (June 2026), the original of that date. The repo's later revision 29d09777 (July 2026) embeds a newer template (ae53464b), equal to the original's current one. Compared 2026-12-18.",
-  "revision_note": "The file was downloaded in June 2026 from the same Google repo, at revision f6e7774e; the repo later moved to 29d09777. The earlier pin named that later revision, which this file is not."
+  "chat_template_source": "The template embedded in this GGUF (revision f6e7774e, June 2026) has this SHA-256 (17466 bytes). It is byte for byte chat_template.jinja of google/gemma-4-12B-it at its commits 5926caa4 and 66bc78a7 (June 2026). The GGUF repo's later revision 29d09777 (July 2026) embeds a newer template (ae53464b), which equals google/gemma-4-12B-it's chat_template.jinja on 2026-12-18. Compared 2026-12-18.",
+  "revision_note": "The earlier pin named revision 29d09777, which this file is not; the file is the June snapshot f6e7774e of the same Google repo. The app's model catalogue (crates/dn-models/catalog.json) still lists 29d09777; this eval does not use it."
  },
  "families_under_test": [
   "Llama (Meta): llama-3.2-3b-instruct-q4_k_m",
