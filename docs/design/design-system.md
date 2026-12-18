@@ -55,6 +55,7 @@ The Almend mark is **Alm**: two soft summits with a meadow line across their foo
 ```
 
 - **Stable frame:** titlebar and sidebar never change between screens; settings open as a full page in the main area, not a modal.
+- **Titlebar follows the chat column:** the conversation title is centred over the chat column and the model badge ends at its right edge, at every window width (maximized and full screen included) and as the artifact pane opens, closes or resizes. The bar's buttons stay at the window's edges: the sidebar button at the left after the traffic lights, the artifacts button at the right. The title stays centred while it fits beside the badge; a longer one is cut with an ellipsis and moves left, never pushing the badge. Where the sidebar button shares the column (sidebar hidden) the column's left edge gives way to it.
 - Sidebar collapsible (`⌘\`). Artifact pane opens when an artifact is created or selected, closes with `Esc` when focus is inside it, and remembers its width.
 - **Responsive:** ≥1280 all three panes; 1024–1279 sidebar collapses to icons when the artifact pane is open; <1024 artifact pane becomes a full-width overlay with a back button. Never horizontal scroll. Strings can grow 30 % (translation).
 
