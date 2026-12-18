@@ -262,6 +262,8 @@ const BROWSER_STORAGE: [&str; 4] = [
 /// page that only mentions it, and a refused call costs one retry with a message that says what
 /// to write instead. The name must stand alone (`mylocalStorage` is not `localStorage`). This is
 /// guidance, not the boundary: the sandbox still blocks a page that hides the name.
+/// An update checks the text it adds (`new_str`), not the joined result, and the check follows the
+/// artifact's type, so a note file in a multi-file page that names one is refused too.
 pub(crate) fn check_no_browser_storage(ty: &ArtifactType, text: &str) -> Result<()> {
     if !matches!(
         ty,
