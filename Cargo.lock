@@ -1598,6 +1598,7 @@ dependencies = [
  "dn-core",
  "dn-store",
  "image",
+ "jsonschema",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1650,6 +1651,7 @@ dependencies = [
 name = "dn-inference"
 version = "0.1.0"
 dependencies = [
+ "dn-artifacts",
  "dn-core",
  "dn-providers",
  "futures-core",

@@ -1,0 +1,2425 @@
+{
+ "main": {
+  "model": {
+   "arch": "llama",
+   "file": "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+   "file_size": 2019377696,
+   "moe": false,
+   "n_layer": 28,
+   "n_params": 3212749888,
+   "options": {
+    "checked_template": {
+     "sha256": "5816fce10444e03c2e9ee1ef8a4a1ea61ae7e69e438613f3b17b69d0426223a4"
+    },
+    "draft": null,
+    "gpu_layers": null,
+    "kv_cache": "f16",
+    "mmap": true,
+    "moe_offload": {
+     "mode": "none"
+    },
+    "n_batch": 512,
+    "n_ctx": 16384,
+    "prompt_cache": {
+     "enabled": true,
+     "ram_bytes": 2147483648
+    },
+    "threads": null
+   },
+   "quant": "Q4_K_M"
+  },
+  "machine": {
+   "arch": "aarch64",
+   "cpu": "Apple M3 Ultra",
+   "cpu_threads": 32,
+   "devices": [
+    {
+     "backend": "MTL",
+     "description": "Apple M3 Ultra",
+     "kind": "gpu",
+     "memory_free": 234947805184,
+     "memory_total": 239143780352,
+     "name": "MTL0"
+    },
+    {
+     "backend": "CPU",
+     "description": "Apple M3 Ultra",
+     "kind": "cpu",
+     "memory_free": 274877906944,
+     "memory_total": 274877906944,
+     "name": "CPU"
+    }
+   ],
+   "gpu_offload": true,
+   "memory": {
+    "memory": {
+     "gpu_budget": 239143780352,
+     "kind": "unified"
+    },
+    "total_ram": 274877906944
+   },
+   "os": "macos"
+  },
+  "items": [
+   {
+    "id": "create-pomodoro",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 1445,
+    "wall_s": 29.3
+   },
+   {
+    "id": "create-flowchart",
+    "made_an_artifact": false,
+    "artifact_calls": [],
+    "output_tokens": 122,
+    "wall_s": 0.7
+   },
+   {
+    "id": "create-logo",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 263,
+    "wall_s": 4.8
+   },
+   {
+    "id": "create-notes",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 296,
+    "wall_s": 5.3
+   },
+   {
+    "id": "create-python-fizz",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 405,
+    "wall_s": 7.5
+   },
+   {
+    "id": "create-counter-react",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 346,
+    "wall_s": 6.4
+   },
+   {
+    "id": "create-report-doc",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 316,
+    "wall_s": 5.9
+   },
+   {
+    "id": "create-packing",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 1290,
+    "wall_s": 25.6
+   },
+   {
+    "id": "rewrite-pomodoro-reset",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 1068,
+    "wall_s": 20.7
+   },
+   {
+    "id": "rewrite-quiz",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 408,
+    "wall_s": 7.4
+   },
+   {
+    "id": "rewrite-todo",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 6225,
+    "wall_s": 88.1
+   },
+   {
+    "id": "rewrite-clock",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 704,
+    "wall_s": 12.6
+   },
+   {
+    "id": "rewrite-tip-calc",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 387,
+    "wall_s": 7.1
+   },
+   {
+    "id": "rewrite-dice",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 668,
+    "wall_s": 12.8
+   },
+   {
+    "id": "update-stopwatch",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 218,
+    "wall_s": 3.6
+   },
+   {
+    "id": "update-bmi",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 440,
+    "wall_s": 7.9
+   },
+   {
+    "id": "update-colors",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 487,
+    "wall_s": 8.8
+   },
+   {
+    "id": "update-greeting",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 223,
+    "wall_s": 3.6
+   },
+   {
+    "id": "update-converter",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 6193,
+    "wall_s": 93.5
+   },
+   {
+    "id": "update-timer-blue",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 495,
+    "wall_s": 9.5
+   }
+  ]
+ },
+ "schema_forms_only": {
+  "model": {
+   "arch": "llama",
+   "file": "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+   "file_size": 2019377696,
+   "moe": false,
+   "n_layer": 28,
+   "n_params": 3212749888,
+   "options": {
+    "checked_template": {
+     "sha256": "5816fce10444e03c2e9ee1ef8a4a1ea61ae7e69e438613f3b17b69d0426223a4"
+    },
+    "draft": null,
+    "gpu_layers": null,
+    "kv_cache": "f16",
+    "mmap": true,
+    "moe_offload": {
+     "mode": "none"
+    },
+    "n_batch": 512,
+    "n_ctx": 16384,
+    "prompt_cache": {
+     "enabled": true,
+     "ram_bytes": 2147483648
+    },
+    "threads": null
+   },
+   "quant": "Q4_K_M"
+  },
+  "machine": {
+   "arch": "aarch64",
+   "cpu": "Apple M3 Ultra",
+   "cpu_threads": 32,
+   "devices": [
+    {
+     "backend": "MTL",
+     "description": "Apple M3 Ultra",
+     "kind": "gpu",
+     "memory_free": 234947805184,
+     "memory_total": 239143780352,
+     "name": "MTL0"
+    },
+    {
+     "backend": "CPU",
+     "description": "Apple M3 Ultra",
+     "kind": "cpu",
+     "memory_free": 274877906944,
+     "memory_total": 274877906944,
+     "name": "CPU"
+    }
+   ],
+   "gpu_offload": true,
+   "memory": {
+    "memory": {
+     "gpu_budget": 239143780352,
+     "kind": "unified"
+    },
+    "total_ram": 274877906944
+   },
+   "os": "macos"
+  },
+  "items": [
+   {
+    "id": "create-pomodoro",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 6000,
+    "wall_s": 170.6
+   },
+   {
+    "id": "create-flowchart",
+    "made_an_artifact": false,
+    "artifact_calls": [],
+    "output_tokens": 188,
+    "wall_s": 2.2
+   },
+   {
+    "id": "create-logo",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 6000,
+    "wall_s": 165.6
+   },
+   {
+    "id": "create-notes",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 413,
+    "wall_s": 8.9
+   },
+   {
+    "id": "create-python-fizz",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true
+     }
+    ],
+    "output_tokens": 6000,
+    "wall_s": 176.0
+   },
+   {
+    "id": "create-counter-react",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 6000,
+    "wall_s": 140.1
+   },
+   {
+    "id": "create-report-doc",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 6000,
+    "wall_s": 136.6
+   },
+   {
+    "id": "create-packing",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 502,
+    "wall_s": 15.8
+   },
+   {
+    "id": "rewrite-pomodoro-reset",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 609,
+    "wall_s": 19.2
+   },
+   {
+    "id": "rewrite-quiz",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 12000,
+    "wall_s": 395.3
+   },
+   {
+    "id": "rewrite-todo",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 389,
+    "wall_s": 9.3
+   },
+   {
+    "id": "rewrite-clock",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 535,
+    "wall_s": 12.8
+   },
+   {
+    "id": "rewrite-tip-calc",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 637,
+    "wall_s": 16.1
+   },
+   {
+    "id": "rewrite-dice",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 587,
+    "wall_s": 19.8
+   },
+   {
+    "id": "update-stopwatch",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 6000,
+    "wall_s": 151.3
+   },
+   {
+    "id": "update-bmi",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 6000,
+    "wall_s": 157.3
+   },
+   {
+    "id": "update-colors",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 6000,
+    "wall_s": 145.1
+   },
+   {
+    "id": "update-greeting",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 6000,
+    "wall_s": 109.5
+   },
+   {
+    "id": "update-converter",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 6000,
+    "wall_s": 114.9
+   },
+   {
+    "id": "update-timer-blue",
+    "made_an_artifact": false,
+    "artifact_calls": [
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false
+     }
+    ],
+    "output_tokens": 6000,
+    "wall_s": 109.6
+   }
+  ]
+ },
+ "name_first_only": {
+  "model": {
+   "arch": "llama",
+   "file": "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+   "file_size": 2019377696,
+   "moe": false,
+   "n_layer": 28,
+   "n_params": 3212749888,
+   "options": {
+    "checked_template": {
+     "sha256": "5816fce10444e03c2e9ee1ef8a4a1ea61ae7e69e438613f3b17b69d0426223a4"
+    },
+    "draft": null,
+    "gpu_layers": null,
+    "kv_cache": "f16",
+    "mmap": true,
+    "moe_offload": {
+     "mode": "none"
+    },
+    "n_batch": 512,
+    "n_ctx": 16384,
+    "prompt_cache": {
+     "enabled": true,
+     "ram_bytes": 2147483648
+    },
+    "threads": null
+   },
+   "quant": "Q4_K_M"
+  },
+  "machine": {
+   "arch": "aarch64",
+   "cpu": "Apple M3 Ultra",
+   "cpu_threads": 32,
+   "devices": [
+    {
+     "backend": "MTL",
+     "description": "Apple M3 Ultra",
+     "kind": "gpu",
+     "memory_free": 234947805184,
+     "memory_total": 239143780352,
+     "name": "MTL0"
+    },
+    {
+     "backend": "CPU",
+     "description": "Apple M3 Ultra",
+     "kind": "cpu",
+     "memory_free": 274877906944,
+     "memory_total": 274877906944,
+     "name": "CPU"
+    }
+   ],
+   "gpu_offload": true,
+   "memory": {
+    "memory": {
+     "gpu_budget": 239143780352,
+     "kind": "unified"
+    },
+    "total_ram": 274877906944
+   },
+   "os": "macos"
+  },
+  "items": [
+   {
+    "id": "create-pomodoro",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     }
+    ],
+    "output_tokens": 1370,
+    "wall_s": 27.2
+   },
+   {
+    "id": "create-flowchart",
+    "made_an_artifact": false,
+    "artifact_calls": [],
+    "output_tokens": 122,
+    "wall_s": 0.7
+   },
+   {
+    "id": "create-logo",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "invalid input for tool `artifact_rewrite`: missing `content` (or `doc` for a document). Expected: {\"id\": \"<id from artifact_create>\", \"content\": \"<the whole new"
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "old_str must not be empty; use artifact_rewrite to replace the whole content"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     }
+    ],
+    "output_tokens": 809,
+    "wall_s": 15.1
+   },
+   {
+    "id": "create-notes",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "invalid input for tool `artifact_rewrite`: missing `content` (or `doc` for a document). Expected: {\"id\": \"<id from artifact_create>\", \"content\": \"<the whole new"
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "old_str must not be empty; use artifact_rewrite to replace the whole content"
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     }
+    ],
+    "output_tokens": 432,
+    "wall_s": 7.4
+   },
+   {
+    "id": "create-python-fizz",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "old_str must not be empty; use artifact_rewrite to replace the whole content"
+     }
+    ],
+    "output_tokens": 478,
+    "wall_s": 8.7
+   },
+   {
+    "id": "create-counter-react",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "old_str must not be empty; use artifact_rewrite to replace the whole content"
+     }
+    ],
+    "output_tokens": 571,
+    "wall_s": 10.4
+   },
+   {
+    "id": "create-report-doc",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     }
+    ],
+    "output_tokens": 546,
+    "wall_s": 10.1
+   },
+   {
+    "id": "create-packing",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "invalid input for tool `artifact_rewrite`: a document is given as `doc` only"
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "old_str must not be empty; use artifact_rewrite to replace the whole content"
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "invalid input for tool `artifact_rewrite`: a document is given as `doc` only"
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "old_str must not be empty; use artifact_rewrite to replace the whole content"
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "invalid input for tool `artifact_rewrite`: a document is given as `doc` only"
+     }
+    ],
+    "output_tokens": 1162,
+    "wall_s": 21.8
+   },
+   {
+    "id": "rewrite-pomodoro-reset",
+    "made_an_artifact": false,
+    "artifact_calls": [],
+    "output_tokens": 6000,
+    "wall_s": 122.2
+   },
+   {
+    "id": "rewrite-quiz",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     }
+    ],
+    "output_tokens": 2557,
+    "wall_s": 51.8
+   },
+   {
+    "id": "rewrite-todo",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "invalid input for tool `artifact_rewrite`: `id` `<artifact-id>` is not an artifact id returned by artifact_create"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "old_str must not be empty; use artifact_rewrite to replace the whole content"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "old_str must not be empty; use artifact_rewrite to replace the whole content"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": true,
+      "refused": null
+     }
+    ],
+    "output_tokens": 787,
+    "wall_s": 14.5
+   },
+   {
+    "id": "rewrite-clock",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "invalid input for tool `artifact_rewrite`: missing `content` (or `doc` for a document). Expected: {\"id\": \"<id from artifact_create>\", \"content\": \"<the whole new"
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "invalid input for tool `artifact_update`: `id` `<artifact-id-from-previous-call>` is not an artifact id returned by artifact_create"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": true,
+      "refused": null
+     }
+    ],
+    "output_tokens": 928,
+    "wall_s": 15.8
+   },
+   {
+    "id": "rewrite-tip-calc",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "invalid input for tool `artifact_rewrite`: `id` `<artifact-id-from-previous-call>` is not an artifact id returned by artifact_create"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "old_str must not be empty; use artifact_rewrite to replace the whole content"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "old_str must not be empty; use artifact_rewrite to replace the whole content"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     }
+    ],
+    "output_tokens": 1137,
+    "wall_s": 21.8
+   },
+   {
+    "id": "rewrite-dice",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "invalid input for tool `artifact_rewrite`: `id` `<artifact-id-from-previous-call>` is not an artifact id returned by artifact_create"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "invalid input for tool `artifact_rewrite`: missing `content` (or `doc` for a document). Expected: {\"id\": \"<id from artifact_create>\", \"content\": \"<the whole new"
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "old_str must not be empty; use artifact_rewrite to replace the whole content"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": true,
+      "refused": null
+     }
+    ],
+    "output_tokens": 1509,
+    "wall_s": 29.3
+   },
+   {
+    "id": "update-stopwatch",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "invalid input for tool `artifact_update`: `id` `<artifact-id-from-previous-call>` is not an artifact id returned by artifact_create"
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     }
+    ],
+    "output_tokens": 456,
+    "wall_s": 8.1
+   },
+   {
+    "id": "update-bmi",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "invalid input for tool `artifact_update`: `id` `<artifact-id-from-previous-call>` is not an artifact id returned by artifact_create"
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     }
+    ],
+    "output_tokens": 6269,
+    "wall_s": 110.9
+   },
+   {
+    "id": "update-colors",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "invalid input for tool `artifact_update`: `id` `<artifact-id>` is not an artifact id returned by artifact_create"
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     }
+    ],
+    "output_tokens": 511,
+    "wall_s": 9.5
+   },
+   {
+    "id": "update-greeting",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "invalid input for tool `artifact_update`: `id` `<artifact-id-from-previous-call>` is not an artifact id returned by artifact_create"
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     }
+    ],
+    "output_tokens": 373,
+    "wall_s": 6.4
+   },
+   {
+    "id": "update-converter",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "invalid input for tool `artifact_update`: `id` `<artifact-id-from-previous-call>` is not an artifact id returned by artifact_create"
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": true,
+      "refused": null
+     }
+    ],
+    "output_tokens": 463,
+    "wall_s": 6.6
+   },
+   {
+    "id": "update-timer-blue",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": true,
+      "refused": null
+     }
+    ],
+    "output_tokens": 978,
+    "wall_s": 18.5
+   }
+  ]
+ },
+ "name_first_and_schema_forms": {
+  "model": {
+   "arch": "llama",
+   "file": "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+   "file_size": 2019377696,
+   "moe": false,
+   "n_layer": 28,
+   "n_params": 3212749888,
+   "options": {
+    "checked_template": {
+     "sha256": "5816fce10444e03c2e9ee1ef8a4a1ea61ae7e69e438613f3b17b69d0426223a4"
+    },
+    "draft": null,
+    "gpu_layers": null,
+    "kv_cache": "f16",
+    "mmap": true,
+    "moe_offload": {
+     "mode": "none"
+    },
+    "n_batch": 512,
+    "n_ctx": 16384,
+    "prompt_cache": {
+     "enabled": true,
+     "ram_bytes": 2147483648
+    },
+    "threads": null
+   },
+   "quant": "Q4_K_M"
+  },
+  "machine": {
+   "arch": "aarch64",
+   "cpu": "Apple M3 Ultra",
+   "cpu_threads": 32,
+   "devices": [
+    {
+     "backend": "MTL",
+     "description": "Apple M3 Ultra",
+     "kind": "gpu",
+     "memory_free": 234947805184,
+     "memory_total": 239143780352,
+     "name": "MTL0"
+    },
+    {
+     "backend": "CPU",
+     "description": "Apple M3 Ultra",
+     "kind": "cpu",
+     "memory_free": 274877906944,
+     "memory_total": 274877906944,
+     "name": "CPU"
+    }
+   ],
+   "gpu_offload": true,
+   "memory": {
+    "memory": {
+     "gpu_budget": 239143780352,
+     "kind": "unified"
+    },
+    "total_ram": 274877906944
+   },
+   "os": "macos"
+  },
+  "items": [
+   {
+    "id": "create-pomodoro",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "old_str was not found in artifact 01a28724-9ecc-7706-8367-58e03751b488 (latest version 1); copy the exact text (including whitespace) from the latest version, o"
+     }
+    ],
+    "output_tokens": 1892,
+    "wall_s": 41.9
+   },
+   {
+    "id": "create-flowchart",
+    "made_an_artifact": false,
+    "artifact_calls": [],
+    "output_tokens": 177,
+    "wall_s": 1.1
+   },
+   {
+    "id": "create-logo",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": true,
+      "refused": null
+     }
+    ],
+    "output_tokens": 1062,
+    "wall_s": 21.2
+   },
+   {
+    "id": "create-notes",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     }
+    ],
+    "output_tokens": 424,
+    "wall_s": 7.9
+   },
+   {
+    "id": "create-python-fizz",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "artifact 12345678-1234-1234-1234-123456789012 not found"
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "artifact 12345678-1234-1234-1234-123456789012 not found"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "artifact 12345678-1234-1234-1234-123456789012 not found"
+     }
+    ],
+    "output_tokens": 6000,
+    "wall_s": 111.6
+   },
+   {
+    "id": "create-counter-react",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": true,
+      "refused": null
+     }
+    ],
+    "output_tokens": 943,
+    "wall_s": 17.2
+   },
+   {
+    "id": "create-report-doc",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     }
+    ],
+    "output_tokens": 922,
+    "wall_s": 17.2
+   },
+   {
+    "id": "create-packing",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     }
+    ],
+    "output_tokens": 1660,
+    "wall_s": 33.2
+   },
+   {
+    "id": "rewrite-pomodoro-reset",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "artifact 12345678-1234-1234-1234-123456789012 not found"
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     }
+    ],
+    "output_tokens": 1394,
+    "wall_s": 26.9
+   },
+   {
+    "id": "rewrite-quiz",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "artifact 8c9d4a3f-4c4f-4c4f-4c4f-4c4f4c4f4c4f not found"
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     }
+    ],
+    "output_tokens": 2854,
+    "wall_s": 58.7
+   },
+   {
+    "id": "rewrite-todo",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "artifact 8b9d4c7a-4c4f-4c4f-4c4f-4c4c4c4c4c4c not found"
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "artifact 8b9d4c7a-4c4f-4c4f-4c4f-4c4c4c4c4c4c not found"
+     }
+    ],
+    "output_tokens": 596,
+    "wall_s": 10.8
+   },
+   {
+    "id": "rewrite-clock",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "artifact 12345678-1234-1234-1234-123456789012 not found"
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     }
+    ],
+    "output_tokens": 586,
+    "wall_s": 11.2
+   },
+   {
+    "id": "rewrite-tip-calc",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "artifact 8c9d4a5a-4c5d-4c5d-4c5d-4c5d4c5d4c5d not found"
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": true,
+      "refused": null
+     }
+    ],
+    "output_tokens": 2415,
+    "wall_s": 49.2
+   },
+   {
+    "id": "rewrite-dice",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "artifact 12345678-1234-1234-1234-123456789012 not found"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     }
+    ],
+    "output_tokens": 1582,
+    "wall_s": 31.6
+   },
+   {
+    "id": "update-stopwatch",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "artifact 8b2d4f6a-4c7d-4c7d-8c7d-4c7d4c7d4c7d not found"
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     }
+    ],
+    "output_tokens": 891,
+    "wall_s": 14.0
+   },
+   {
+    "id": "update-bmi",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "artifact 12345678-1234-1234-1234-123456789012 not found"
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "old_str was not found in artifact 01a2872b-9343-765a-8380-1a96e2739a28 (latest version 2); copy the exact text (including whitespace) from the latest version, o"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": true,
+      "refused": null
+     }
+    ],
+    "output_tokens": 1495,
+    "wall_s": 28.3
+   },
+   {
+    "id": "update-colors",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "artifact 12345678-1234-1234-1234-123456789012 not found"
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "artifact 12345678-1234-1234-1234-123456789012 not found"
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     }
+    ],
+    "output_tokens": 1008,
+    "wall_s": 17.7
+   },
+   {
+    "id": "update-greeting",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "artifact 12345678-1234-1234-1234-123456789012 not found"
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     }
+    ],
+    "output_tokens": 372,
+    "wall_s": 6.0
+   },
+   {
+    "id": "update-converter",
+    "made_an_artifact": true,
+    "artifact_calls": [
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_update",
+      "accepted": false,
+      "refused": "artifact 8c9d4a5a-4c7d-4c7d-9c7d-4c7d4c7d4c7d not found"
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "artifact 8c9d4a5a-4c7d-4c7d-9c7d-4c7d4c7d4c7d not found"
+     },
+     {
+      "tool": "artifact_create",
+      "accepted": true,
+      "refused": null
+     },
+     {
+      "tool": "artifact_rewrite",
+      "accepted": false,
+      "refused": "this artifact is one file: leave out `path`"
+     }
+    ],
+    "output_tokens": 1143,
+    "wall_s": 21.3
+   },
+   {
+    "id": "update-timer-blue",
+    "made_an_artifact": false,
+    "artifact_calls": [],
+    "output_tokens": 6000,
+    "wall_s": 129.9
+   }
+  ]
+ }
+}
