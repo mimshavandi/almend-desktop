@@ -1,8 +1,8 @@
 # ADR-0030: Almend as an Open Model Link host: other apps use the person's own models, with consent per app
 
-**Status:** Proposed · **Date:** 2026-12-17 · **Deciders:** project owner, lead · **Extends:** [ADR-0003](0003-inference-layer.md), [ADR-0009](0009-security-baseline.md), [ADR-0010](0010-design-system.md), [ADR-0011](0011-model-sources.md), [ADR-0014](0014-demios-node.md), [ADR-0016](0016-demios-relay.md), [ADR-0025](0025-node-is-a-role.md), [ADR-0026](0026-voice.md) · **Relates to:** [ADR-0031](0031-audio-artifacts.md), [ADR-0032](0032-inference-queue.md)
+**Status:** Accepted (owner, 2026-12-18) · **Date:** 2026-12-17 · **Deciders:** project owner, lead · **Extends:** [ADR-0003](0003-inference-layer.md), [ADR-0009](0009-security-baseline.md), [ADR-0010](0010-design-system.md), [ADR-0011](0011-model-sources.md), [ADR-0014](0014-demios-node.md), [ADR-0016](0016-demios-relay.md), [ADR-0025](0025-node-is-a-role.md), [ADR-0026](0026-voice.md) · **Relates to:** [ADR-0031](0031-audio-artifacts.md), [ADR-0032](0032-inference-queue.md)
 
-This is a design. No product code changes with it. The owner decided O1 on 2026-12-17 and O2 to O4 on 2026-12-18, each as recommended. The status stays Proposed until the owner accepts the whole ADR. The screens in §7 go to the Design System for review before any code.
+This is a design. No product code changes with it. The owner decided O1 on 2026-12-17 and O2 to O4 on 2026-12-18, each as recommended, and accepted the ADR on 2026-12-18. The screens in §7 go to the Design System for review before any code.
 
 ## Context
 
@@ -141,9 +141,9 @@ OML §6 is the threat model for the protocol. For Almend, in addition:
 
 ## Dependencies this needs (each approved before use)
 
-- `iroh` (MIT OR Apache-2.0), built without its default `portmapper` feature. Its default features also bring `ring` (`tls-ring-ml-kem`) beside the workspace's `aws-lc-rs`; the dependency review decides which crypto backend to build it with.
-- `iroh-relay` (MIT OR Apache-2.0), server side, for the streaming relay.
-- An mDNS crate for local discovery (iroh's own `iroh-mdns-address-lookup` is the first candidate; its licence to be read before it is proposed).
+- **`iroh` 1.7, approved by the owner on 2026-12-18:** `default-features = false, features = ["tls-aws-lc-rs"]`. This leaves out `portmapper`, puts no `ring` in the tree, and runs TLS on the workspace's `aws-lc-rs`. It uses the `Minimal` preset (never `N0`, which adds public relays and outside lookup) and `bind_addr` on local addresses only. It needs Rust 1.91, approved with it; the binary grows by about 10 MB. It is added when `dn-oml`'s endpoint work starts, with a test that fails if `ring` or the n0 presets come back.
+- **`iroh-mdns-address-lookup` 0.6 (MIT OR Apache-2.0), approved with it,** for local discovery.
+- **`iroh-relay` (MIT OR Apache-2.0), server side, for the streaming relay: not yet approved.** It is put to the owner when the relay deployment comes up (action item 7).
 - A QR encoder, if the one ADR-0014 brings in isn't there yet.
 
 ## Decisions for the owner
