@@ -980,9 +980,11 @@ enum Target<'p> {
 }
 
 impl<'p> Target<'p> {
+    /// A `path` that is empty or only whitespace names no file: it is the same as none.
     /// The target. An artifact of one file stores no file name, so `entry` is the name its type
     /// implies (`index.html`, `index.tsx`, ...). A `path` that names it is allowed, with a note
-    /// that it was not needed; any other `path` is refused, never taken for the one file.
+    /// that it was not needed (matched exactly, no case folding or trimming); any other `path` is
+    /// refused, never taken for the one file.
     fn of(
         latest: &ArtifactVersion,
         path: Option<&'p str>,
@@ -2354,6 +2356,14 @@ mod multi_file_tests {
             "binary"
         );
 
+        // A blank `path` is no path: on several files it is refused like a missing one.
+        for blank in ["", "  "] {
+            assert!(matches!(
+                s.update(conv, id, Some(blank), "a", "b", &ctx),
+                Err(ArtifactError::InvalidFiles(_))
+            ));
+        }
+
         // A rewrite with a new path adds a file; the rules still hold.
         let v3 = s
             .rewrite(conv, id, Some("data/rows.csv"), "a,b\n1,2", None, &ctx)
@@ -2427,8 +2437,10 @@ mod multi_file_tests {
         );
         for loose in ["INDEX.HTML", " index.html "] {
             assert!(
-                s.update(conv, a.artifact_id, Some(loose), "c", "d", &ctx)
-                    .is_err(),
+                matches!(
+                    s.update(conv, a.artifact_id, Some(loose), "c", "d", &ctx),
+                    Err(ArtifactError::InvalidFiles(_))
+                ),
                 "{loose}"
             );
         }
