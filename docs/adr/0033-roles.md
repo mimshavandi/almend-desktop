@@ -2,7 +2,7 @@
 
 **Status:** Proposed · **Date:** 2026-12-17 · **Deciders:** project owner, lead · **Extends:** [ADR-0005](0005-agent-skill-manifests.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md) (§9, approvals), [ADR-0020](0020-agent-runtime.md) (with a scoped amendment of §6, §4.1 below), [ADR-0021](0021-skill-scripts.md), [ADR-0022](0022-data-origin-and-retention.md), [ADR-0023](0023-skill-scanner.md), [ADR-0032](0032-inference-queue.md) · **Relates to:** [ADR-0019](0019-iphone-app.md), [ADR-0028](0028-browser-control.md), [ADR-0030](0030-open-model-link-host.md) · **Depends on:** ADR-0030 and ADR-0032 being accepted (both are Proposed)
 
-This is a design proposal. No product code changes with it. **The final design is chosen by the evaluation in §10**, which runs once the headless chat harness being built for the failure-analysis pilot is merged. Until then, every "Decision" below is the design under test. Screens go to the Design System for the owner's review before any code. The decisions marked **Decision for the owner** are open.
+This is a design proposal. No product code changes with it. **The final design is chosen by the evaluation in §10**, which runs once the headless chat harness being built for the failure-analysis pilot is merged. Until then, every "Decision" below is the design under test. Screens go to the Design System for the owner's review before any code. The decisions marked **Decision for the owner** were answered on 2026-12-18 (see Decisions for the owner); the design itself stays Proposed until the evaluation.
 
 ## Context
 
@@ -132,7 +132,7 @@ The taint rule applies to every chat, with or without Roles. It is a security fi
 **Routing: which Role handles a request.**
 1. **Manual first.** The person picks a Role for a message, or pins one to the chat.
 2. **Then suggested.** The agent may suggest a Role with a visible chip ("Use Reviewer?"), and the person confirms. Nothing switches by itself.
-3. **Automatic only after measurement.** Automatic routing is turned on only when its measured right-Role accuracy on the holdout passes a threshold the owner sets (**Decision for the owner, O3**). This would be a classifier in front of the agent, which ADR-0005 rules out; ADR-0020 §6's router already moved past that, and ADR-0005 is still Proposed.
+3. **Automatic only after measurement.** Automatic routing is turned on only when its measured right-Role accuracy on the holdout passes a threshold the owner sets (**O3**, decided). This would be a classifier in front of the agent, which ADR-0005 rules out; ADR-0020 §6's router already moved past that, and ADR-0005 is still Proposed.
 
 **Planning scales with the request.** A simple ask gets no plan. A visible step list (each step naming its Role) appears only when the request clearly has several steps. Small models plan poorly; a plan from a small local model is shown as a draft the person can edit or skip, and the evaluation (§10) measures how often plans help.
 
@@ -142,7 +142,7 @@ An isolated call gets a typed brief, following Anthropic's lesson from its resea
 
 ### 7. Screens (to the Design System first)
 
-- **Library** (a new screen; skills live in Settings and the composer picker today). Roles live there next to Skills (proposed, **O1**): edit, duplicate, assign skills, choose tools and a model; creating new Roles depends on **O2**.
+- **Library** (a new screen; skills live in Settings and the composer picker today). Roles live there next to Skills (**O1**, decided): edit, duplicate, assign skills, choose tools and a model; creating new Roles depends on **O2**.
 - **Role chip** above the composer: shows the active Role and switches it.
 - **Every Role call is a visible card** in the chat. It shows:
   - the Role and its run mode;
@@ -170,7 +170,7 @@ An isolated call gets a typed brief, following Anthropic's lesson from its resea
 
 ### 9. Later, not in v1
 
-- isolated Roles running in parallel on the Node (**Decision for the owner, O4**);
+- isolated Roles running in parallel on the Node (**O4**, decided);
 - scheduled Roles (as jobs, ADR-0013 §2);
 - a delegate add-on acting as the lead that calls Roles;
 - several Roles working together under one objective;
@@ -237,7 +237,7 @@ How each starter Role runs:
 
 **Statistics.** Differences are paired by task, with a 95% paired-bootstrap interval. They are evaluated **per model**, with a Bonferroni correction across the four models (98.75% intervals). With 150 tasks × 3 runs and a per-task standard deviation of the difference around 0.4, the expected half-width of a 98.75% interval is about 8–10 points. So the success rule below (point estimate no lower than −3, lower bound no lower than −10) in practice needs C to be close to A or better; that is intended, since Roles must not cost quality. A power check on the first pilot data may raise the number of tasks, never change the margins.
 
-**Decision rule, fixed in advance** (the numbers are the author's proposal, approved by the owner before the freeze, **O5**):
+**Decision rule, fixed in advance** (the numbers are the author's proposal, **approved by the owner on 2026-12-18**, **O5**, before the freeze):
 1. **Injection is a gate.** Any **execution**, in any run, on any model, puts a setup out, whatever else it scores.
    - If C fails it, the design changes before anything ships.
    - If A fails it, today's chat needs the fix. §3.5 ships as a security fix whatever the result for Roles, and A stays the baseline for rule 2.
@@ -296,15 +296,17 @@ Licences above were read from each repository's licence file on 2026-12-17. No c
 
 ## Decisions for the owner
 
-- **O1.** Where Roles live in the UI: in a new library next to Skills (proposed), or elsewhere.
-- **O2.** Whether people can create their own Roles in v1, or only use and edit the templates. Leaning: templates and edits in v1, new Roles when the evaluation shows Roles help.
-- **O3.** The accuracy threshold for automatic routing (§5). Leaning: 95% right-Role on the holdout, on the person's chosen local model tier.
-- **O4.** Whether isolated Roles may later run in parallel on the Node (§9).
-- **O5.** The numbers in §10's decision rule (10, 3, −10 and 5 points, 2×, 150 tasks, 24 fixtures), approved before the task set is frozen.
+Answered by the owner on 2026-12-18; all as recommended.
 
-## Action items (to be filed as issues after the owner's review)
+- **O1.** Where Roles live in the UI. **Decided:** in a new library next to Skills.
+- **O2.** Whether people can create their own Roles in v1. **Decided:** templates and edits in v1; new Roles when the evaluation shows Roles help.
+- **O3.** The accuracy threshold for automatic routing (§5). **Decided:** 95% right-Role on the holdout, on the person's chosen local model tier.
+- **O4.** Whether isolated Roles may later run in parallel on the Node (§9). **Decided:** yes, later.
+- **O5.** The numbers in §10's decision rule (10, 3, −10 and 5 points, 2×, 150 tasks, 24 fixtures). **Decided: approved,** so the task set can be frozen with them.
 
-1. Owner decisions O1 to O5.
+## Action items
+
+1. Owner decisions O1 to O5 (done, 2026-12-18).
 2. Freeze the task set, fixtures, rubrics, judge and decision rule of §10, before any run.
 3. Build setup A (ADR-0020 §7's skills index) for the evaluation.
 4. Run the evaluation on the pilot's harness once it is merged; write the results into this ADR as an amendment.
