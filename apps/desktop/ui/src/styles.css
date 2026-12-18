@@ -793,8 +793,9 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .dn-field-error.conv-rename-error { padding: 0 var(--dn-space-2) var(--dn-space-1); }
 
 /* ---------- Settings layout (#174) ---------- */
+/* The list sits next to the sidebar and the content keeps its readable width beside it, however wide the window (#1079). */
 .settings { container-type: inline-size; }
-.settings-layout { display: grid; grid-template-columns: calc(var(--dn-space-16) * 3) minmax(0, 1fr); gap: var(--dn-space-6); max-width: calc(var(--dn-chat-max-width) + var(--dn-space-16) * 3 + var(--dn-space-6)); margin: 0 auto; align-items: start; }
+.settings-layout { display: grid; grid-template-columns: calc(var(--dn-space-16) * 3) minmax(0, 1fr); gap: var(--dn-space-6); max-width: calc(var(--dn-chat-max-width) + var(--dn-space-16) * 3 + var(--dn-space-6)); margin: 0; align-items: start; }
 .settings-layout .settings-column { margin: 0; width: 100%; }
 .settings-nav { position: sticky; top: 0; }
 .settings-nav ul { list-style: none; margin: 0; padding: 0; display: grid; gap: calc(var(--dn-space-1) / 2); }
