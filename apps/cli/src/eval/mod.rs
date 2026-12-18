@@ -32,6 +32,7 @@ mod judge_memory;
 mod longmemeval;
 mod parity;
 mod references;
+mod roles;
 mod speed;
 mod tools;
 
@@ -88,6 +89,9 @@ enum Suite {
     /// one-sentence brief through the real artifact tools and guides, checked from the page's
     /// source.
     Artifacts(artifacts::ArtifactsArgs),
+    /// Check the frozen task set for the Roles evaluation (ADR-0033 §10) and build setup A.
+    /// Does not run the evaluation.
+    Roles(roles::RolesArgs),
 }
 
 pub async fn run(a: EvalArgs) -> Result<(), String> {
@@ -103,6 +107,7 @@ pub async fn run(a: EvalArgs) -> Result<(), String> {
         Suite::Tools(a) => tools::run(a).await,
         Suite::Compaction(a) => compaction::run(a).await,
         Suite::Artifacts(a) => artifacts::run(a).await,
+        Suite::Roles(a) => roles::run(a).await,
     }
 }
 
