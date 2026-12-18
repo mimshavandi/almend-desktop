@@ -1235,6 +1235,7 @@ mod tests {
             id: "quiz".into(),
             ask: "A quiz.".into(),
             calls: vec![],
+            artifact_calls: vec![],
             guides_read: vec![],
             guides_asked: vec![],
             checks: Checks::default(),
