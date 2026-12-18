@@ -38,3 +38,20 @@ What the numbers say:
   artifact has several files or which ids exist.
 - Not measured: whether the pages work (the eval reads the source only), other models, remote
   providers, prompts where no artifact is wanted. The prompts are one set, written once.
+
+## Refusals the model can fix itself (#1090)
+
+Same 20 prompts and model, main before and after the change that (a) lets a `path` on a
+one-file artifact through with a note in the tool result (`path` ignored), and (b) names the
+chat's real artifact ids when a model gives one the chat does not have. Results in
+`results-refusals-llama-3.2-3b-q4km.json`; one run each, so a few calls either way are noise.
+
+| | Made an artifact | `artifact_create` | `artifact_rewrite` | `artifact_update` | All calls accepted |
+|---|---|---|---|---|---|
+| main | 18 / 20 | 44 / 44 | 20 / 50 | 0 / 27 | 64 / 121 (53 %) |
+| with the change | 18 / 20 | 52 / 52 | 38 / 49 | 9 / 27 | 99 / 128 (77 %) |
+
+- The 40 `path` refusals are gone. The refusals that remain: 17 ids the chat does not have (the
+  same count as before: the clearer message did not stop the model from inventing an id; whether
+  it fixes the next call is not measured here), 9 `old_str` not found, 3 `old_str` matching twice.
+

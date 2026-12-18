@@ -357,6 +357,9 @@ pub struct Applied {
     pub artifact_id: Id,
     pub title: String,
     pub version: ArtifactVersion,
+    /// What the host did with the call that the model should know (an argument it left out).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// One row of [`ArtifactStore::list`] (no contents).
@@ -516,6 +519,7 @@ impl<'c> ArtifactStore<'c> {
             artifact_id: id,
             title: title.to_owned(),
             version,
+            notes: Vec::new(),
         })
     }
 
@@ -544,9 +548,9 @@ impl<'c> ArtifactStore<'c> {
         let old_str = normalise_newlines(old_str);
         let new_str = normalise_newlines(new_str);
         let tx = WriteTx::begin(self.conn)?;
-        ensure_in(tx.conn, id, conversation_id)?;
+        ensure_in_for_model(tx.conn, id, conversation_id)?;
         let latest = latest_version(tx.conn, id)?;
-        let target = Target::of(&latest, path)?;
+        let (target, notes) = Target::of(&latest, path)?;
         let text = target.text(&latest)?;
         let at = match find_unique(text, &old_str) {
             Matches::None => return Err(ArtifactError::NoMatch { id, n: latest.n }),
@@ -584,6 +588,7 @@ impl<'c> ArtifactStore<'c> {
             artifact_id: id,
             title,
             version,
+            notes,
         })
     }
 
@@ -601,7 +606,7 @@ impl<'c> ArtifactStore<'c> {
         check_content("content", content)?;
         let content = normalise_newlines(content);
         let tx = WriteTx::begin(self.conn)?;
-        ensure_in(tx.conn, id, conversation_id)?;
+        ensure_in_for_model(tx.conn, id, conversation_id)?;
         let content = if artifact_type_of(tx.conn, id)? == ArtifactType::Doc {
             if capabilities.is_some_and(|c| !c.is_empty()) {
                 return Err(ArtifactError::InvalidDoc(
@@ -614,7 +619,8 @@ impl<'c> ArtifactStore<'c> {
         };
         let latest = latest_version(tx.conn, id)?;
         let latest_n = latest.n;
-        let (content, files) = Target::of(&latest, path)?.replace(&latest, content.into_owned())?;
+        let (target, notes) = Target::of(&latest, path)?;
+        let (content, files) = target.replace(&latest, content.into_owned())?;
         // A rewrite is usually made from the version before it, so it keeps its origins.
         let from = origins_of(tx.conn, id, latest_n)?;
         let capabilities =
@@ -638,6 +644,7 @@ impl<'c> ArtifactStore<'c> {
             artifact_id: id,
             title,
             version,
+            notes,
         })
     }
 
@@ -673,6 +680,7 @@ impl<'c> ArtifactStore<'c> {
             artifact_id: id,
             title,
             version,
+            notes: Vec::new(),
         })
     }
 
@@ -866,6 +874,29 @@ fn ensure_in(conn: &Connection, id: Id, conversation_id: Id) -> Result<()> {
     .ok_or(ArtifactError::NotFound { id })
 }
 
+/// [`ensure_in`] for a call the model made: an id this chat does not have comes back naming the
+/// ids it does have (a small model that invents an id can correct itself from the answer).
+fn ensure_in_for_model(conn: &Connection, id: Id, conversation_id: Id) -> Result<()> {
+    match ensure_in(conn, id, conversation_id) {
+        Err(ArtifactError::NotFound { id }) => {
+            let mut stmt = conn.prepare(
+                "SELECT id, title FROM artifact_artifacts WHERE conversation_id = ?1
+                 ORDER BY created_at, id LIMIT 5",
+            )?;
+            let known = stmt
+                .query_map([conversation_id.to_string()], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+                .into_iter()
+                .map(|(i, t)| parse_id(&i).map(|i| (i, t)))
+                .collect::<Result<Vec<_>>>()?;
+            Err(ArtifactError::NotInChat { id, known })
+        }
+        other => other,
+    }
+}
+
 enum Matches {
     None,
     One(usize),
@@ -934,13 +965,20 @@ enum Target<'p> {
 }
 
 impl<'p> Target<'p> {
-    fn of(latest: &ArtifactVersion, path: Option<&'p str>) -> Result<Self> {
+    /// The target, and a note for the model when it gave a `path` an artifact of one file has no
+    /// use for: there is no other file the call could mean, so the whole content changes and the
+    /// result says so.
+    fn of(latest: &ArtifactVersion, path: Option<&'p str>) -> Result<(Self, Vec<String>)> {
         match (latest.files.is_empty(), path) {
-            (true, None) => Ok(Self::Content),
-            (true, Some(_)) => Err(ArtifactError::InvalidFiles(
-                "this artifact is one file: leave out `path`".into(),
+            (true, None) => Ok((Self::Content, Vec::new())),
+            (true, Some(p)) => Ok((
+                Self::Content,
+                vec![format!(
+                    "`path` `{p}` was ignored: this artifact is one file, so its whole content \
+                     was changed. Leave out `path` next time."
+                )],
             )),
-            (false, Some(p)) => Ok(Self::File(p)),
+            (false, Some(p)) => Ok((Self::File(p), Vec::new())),
             (false, None) => Err(ArtifactError::InvalidFiles(format!(
                 "this artifact has several files ({}): give the `path` of the one to change",
                 latest
@@ -1639,7 +1677,9 @@ pub(crate) mod tests {
         let (conv_a, conv_b) = (Id::new(), Id::new());
         let id = create(&store, conv_a, "secret");
         let err = update(&store, conv_b, id, "secret", "x").unwrap_err();
-        assert!(matches!(err, ArtifactError::NotFound { .. }));
+        // Another chat's id is no id here, and the answer names none of that chat's ids.
+        assert!(matches!(&err, ArtifactError::NotInChat { known, .. } if known.is_empty()));
+        assert!(err.to_string().contains("make one with artifact_create"));
         let err = store
             .apply(
                 conv_a,
@@ -1652,7 +1692,9 @@ pub(crate) mod tests {
                 &OpContext::model(None),
             )
             .unwrap_err();
-        assert!(matches!(err, ArtifactError::NotFound { .. }));
+        // An invented id: the answer names the id this chat really has.
+        assert!(matches!(&err, ArtifactError::NotInChat { known, .. } if known.len() == 1));
+        assert!(err.to_string().contains(&id.to_string()), "{err}");
         assert!(matches!(
             store.get(Id::new()).unwrap_err(),
             ArtifactError::NotFound { .. }
@@ -2324,13 +2366,34 @@ mod multi_file_tests {
             .create(conv, &ArtifactType::Html, "P", "<p>a</p>", &[], &[], &ctx)
             .unwrap();
         assert!(a.version.files.is_empty());
+        // A `path` on an artifact of one file changes the content and says it was ignored.
+        let u = s
+            .update(conv, a.artifact_id, Some("index.tsx"), "a", "b", &ctx)
+            .unwrap();
+        assert_eq!(u.version.content, "<p>b</p>");
         assert!(
-            s.update(conv, a.artifact_id, Some("index.tsx"), "a", "b", &ctx)
-                .is_err()
+            u.notes[0].contains("`index.tsx` was ignored"),
+            "{:?}",
+            u.notes
         );
+        let r = s
+            .rewrite(
+                conv,
+                a.artifact_id,
+                Some("index.tsx"),
+                "<p>c</p>",
+                None,
+                &ctx,
+            )
+            .unwrap();
+        assert_eq!(r.version.content, "<p>c</p>");
+        assert_eq!(r.notes.len(), 1);
         assert!(
-            s.rewrite(conv, a.artifact_id, Some("index.tsx"), "b", None, &ctx)
-                .is_err()
+            s.update(conv, a.artifact_id, None, "c", "d", &ctx)
+                .unwrap()
+                .notes
+                .is_empty(),
+            "no path, no note"
         );
         // Not both, and only React can have files.
         assert!(
