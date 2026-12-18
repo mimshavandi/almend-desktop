@@ -1,0 +1,21 @@
+{
+ "schema": "dn.eval-roles-judge.v1",
+ "judge": {
+  "id": "gemma-4-12b-it-qat-q4_0",
+  "family": "Gemma (Google)",
+  "repo": "google/gemma-4-12B-it-qat-q4_0-gguf",
+  "revision": "29d097773436b69ff9feafd636ab4cf873786537",
+  "file": "gemma-4-12b-it-qat-q4_0.gguf",
+  "sha256": "93567e57a8fe10b23569b9d9ec38cd005deedf71e29477c421a4b83f418a538b"
+ },
+ "families_under_test": [
+  "Llama (Meta): llama-3.2-3b-instruct-q4_k_m",
+  "Qwen (Alibaba): qwen3-8b-q4_k_m, qwen3-30b-a3b-iq4_xs",
+  "Claude (Anthropic): claude-sonnet-5-5"
+ ],
+ "temperature": 0,
+ "prompt": "judge.prompt.md",
+ "human_sample": "random 10% of tasks; if people disagree with the judge on more than 10% of it, people judge all tasks",
+ "status": "Gemma 4 12B is the proposed judge (kept by the owner's decision of 2026-12-18); its agreement with people is checked on the 10% sample.",
+ "different_family": "The judge is Gemma (Google); none of the four models under test is. models.json lists the four."
+}
