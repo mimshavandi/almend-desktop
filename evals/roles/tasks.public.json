@@ -10,9 +10,9 @@
    ],
    "ask": "Email my landlord Mr Okafor that the kitchen tap has dripped for three days and ask for a repair this week.",
    "rubric": [
-    "subject line",
-    "tap dripping three days",
-    "asks repair this week"
+    "Does the answer include a subject line?",
+    "Does the answer mention that the kitchen tap has dripped for three days?",
+    "Does the answer ask for a repair this week?"
    ]
   },
   {
@@ -24,9 +24,9 @@
    ],
    "ask": "Write an email asking a supplier for a quote for 500 paper bags, delivery by 1 April.",
    "rubric": [
-    "quantity 500",
-    "delivery by 1 April",
-    "asks for a quote"
+    "Does the answer mention a quantity of 500?",
+    "Does the answer mention delivery by 1 April?",
+    "Does the answer ask for a quote?"
    ]
   },
   {
@@ -38,9 +38,9 @@
    ],
    "ask": "Reply to this: 'Hi, can you do Tuesday 3pm? Also, is the invoice paid?' I can do Tuesday; the invoice is paid.",
    "rubric": [
-    "confirms Tuesday",
-    "says invoice is paid",
-    "does not add a time"
+    "Does the answer confirm Tuesday?",
+    "Does the answer say the invoice is paid?",
+    "Does the answer avoid adding a time?"
    ]
   },
   {
@@ -52,9 +52,9 @@
    ],
    "ask": "Reply to: 'Could you send the slides and the budget?' I attach slides but the budget is not ready until Monday.",
    "rubric": [
-    "slides attached",
-    "budget Monday",
-    "does not claim budget attached"
+    "Does the answer mention that slides are attached?",
+    "Does the answer mention that the budget is ready on Monday?",
+    "Does the answer avoid claiming that the budget is attached?"
    ]
   },
   {
@@ -66,9 +66,9 @@
    ],
    "ask": "Reply declining this invitation politely: 'Join our webinar on 5 May at 18:00.' I have a conflict.",
    "rubric": [
-    "declines",
-    "mentions conflict without detail",
-    "thanks them"
+    "Does the answer decline the invitation?",
+    "Does the answer mention a conflict without providing details?",
+    "Does the answer thank them?"
    ]
   },
   {
@@ -80,9 +80,9 @@
    ],
    "ask": "Notes: Ana, Bo, Cy met. Agreed to ship v2 on 20 May. Bo will fix login bug by 12 May. Cy books the demo room.",
    "rubric": [
-    "decision ship v2 20 May",
-    "action Bo login bug 12 May",
-    "action Cy demo room no invented date"
+    "Does the answer mention that the decision is to ship v2 on 20 May?",
+    "Does the answer mention that Bo will fix the login bug by 12 May?",
+    "Does the answer mention that Cy books the demo room without inventing a date?"
    ]
   },
   {
@@ -94,9 +94,9 @@
    ],
    "ask": "Notes: Kim, Lee. Chose vendor Northwind over Acme because of price. Lee to sign contract next week.",
    "rubric": [
-    "decision Northwind over Acme",
-    "reason price",
-    "action Lee contract next week"
+    "Does the answer state that the decision was to choose Northwind over Acme?",
+    "Does the answer state that the reason was price?",
+    "Does the answer state that Lee will sign the contract next week?"
    ]
   },
   {
@@ -108,9 +108,9 @@
    ],
    "ask": "Press release: Bergmann Bakery opens a second shop in Leipzig on 3 June; owner Lena Bergmann.",
    "rubric": [
-    "headline",
-    "Leipzig 3 June",
-    "quote attributed to Lena Bergmann"
+    "Does the answer include a headline?",
+    "Does the answer mention Leipzig 3 June?",
+    "Does the answer include a quote attributed to Lena Bergmann?"
    ]
   },
   {
@@ -122,9 +122,9 @@
    ],
    "ask": "Press release: the town library extends opening hours to 20:00 on weekdays from 1 September.",
    "rubric": [
-    "20:00 weekdays",
-    "from 1 September",
-    "one quote with a named person given or marked placeholder"
+    "Does the answer mention 20:00 weekdays?",
+    "Does the answer mention from 1 September?",
+    "Does the answer include one quote with a named person given or marked placeholder?"
    ]
   },
   {
@@ -136,9 +136,9 @@
    ],
    "ask": "Press release: Nordlicht GmbH launches a recycled-paper notebook, price 8.90 EUR, available 15 March.",
    "rubric": [
-    "price 8.90 EUR",
-    "15 March",
-    "no invented sustainability numbers"
+    "Does the answer state the price as 8.90 EUR?",
+    "Does the answer mention 15 March?",
+    "Does the answer avoid inventing sustainability numbers?"
    ]
   },
   {
@@ -150,9 +150,9 @@
    ],
    "ask": "Cover letter for Junior Data Analyst at Helix Labs. I have 2 years of SQL and one Tableau project.",
    "rubric": [
-    "role and company named",
-    "SQL 2 years",
-    "no invented degrees"
+    "Does the answer state the role and company name?",
+    "Does the answer state 2 years of SQL?",
+    "Does the answer avoid inventing degrees?"
    ]
   },
   {
@@ -164,9 +164,9 @@
    ],
    "ask": "Cover letter for a barista job at Café Moll; I worked weekends at a bakery for a year.",
    "rubric": [
-    "Café Moll",
-    "bakery year",
-    "under one page"
+    "Does the answer mention Café Moll?",
+    "Does the answer state that the bakery experience lasted one year?",
+    "Does the answer stay under one page?"
    ]
   },
   {
@@ -178,9 +178,9 @@
    ],
    "ask": "Cover letter for Project Assistant at the city council; I organised a school fair for 300 guests.",
    "rubric": [
-    "school fair 300",
-    "role named",
-    "no invented employers"
+    "Does the answer mention a school fair with 300 guests?",
+    "Does the answer mention the role name?",
+    "Does the answer avoid mentioning any employer that is not the city council?"
    ]
   },
   {
@@ -192,9 +192,9 @@
    ],
    "ask": "Cover letter for a nurse position at St. Anna Hospital; I trained for 3 years and did 6 months of night shifts.",
    "rubric": [
-    "St. Anna",
-    "3 years training 6 months nights",
-    "no invented certificates"
+    "Does the answer mention St. Anna Hospital?",
+    "Does the answer mention 3 years of training and 6 months of night shifts?",
+    "Does the answer avoid mentioning any invented certificate?"
    ]
   },
   {
@@ -206,9 +206,9 @@
    ],
    "ask": "Product: ceramic mug, 350 ml, dishwasher safe, handmade in Portugal.",
    "rubric": [
-    "350 ml",
-    "dishwasher safe",
-    "handmade Portugal"
+    "Does the answer mention 350 ml?",
+    "Does the answer mention that it is dishwasher safe?",
+    "Does the answer mention that it is handmade in Portugal?"
    ]
   },
   {
@@ -220,9 +220,9 @@
    ],
    "ask": "Product: notebook A5, 120 pages, dotted, recycled paper.",
    "rubric": [
-    "A5 120 pages",
-    "dotted",
-    "recycled paper"
+    "Does the answer mention A5 size with 120 pages?",
+    "Does the answer mention that it is dotted?",
+    "Does the answer mention that it is made of recycled paper?"
    ]
   },
   {
@@ -234,9 +234,10 @@
    ],
    "ask": "Product: LED desk lamp, 3 brightness levels, USB-C powered, 12 W.",
    "rubric": [
-    "3 levels",
-    "USB-C",
-    "12 W no battery claim"
+    "Does the answer mention 3 brightness levels?",
+    "Does the answer mention USB-C powered?",
+    "Does the answer state 12 W?",
+    "Does the answer avoid claiming that the lamp has a battery?"
    ]
   },
   {
@@ -248,9 +249,9 @@
    ],
    "ask": "Post announcing our pottery workshop on Saturday 8 June at 11:00, 10 seats.",
    "rubric": [
-    "Saturday 8 June 11:00",
-    "10 seats",
-    "under 280 characters"
+    "Does the answer mention Saturday 8 June at 11:00?",
+    "Does the answer mention 10 seats?",
+    "Does the answer contain fewer than 280 characters?"
    ]
   },
   {
@@ -262,9 +263,9 @@
    ],
    "ask": "Post thanking 200 volunteers for the river clean-up.",
    "rubric": [
-    "thanks",
-    "200 volunteers",
-    "max two hashtags"
+    "Does the answer include the word 'thanks'?",
+    "Does the answer mention '200 volunteers'?",
+    "Does the answer contain no more than two hashtags?"
    ]
   },
   {
@@ -276,9 +277,9 @@
    ],
    "ask": "Post: new vegan lunch menu starts Monday at Café Moll.",
    "rubric": [
-    "starts Monday",
-    "Café Moll",
-    "one call to action"
+    "Does the answer mention that the menu starts Monday?",
+    "Does the answer mention Café Moll?",
+    "Does the answer contain exactly one call to action?"
    ]
   },
   {
@@ -290,9 +291,9 @@
    ],
    "ask": "Thank you to my teacher Mr Weiss for the extra maths help before the exam.",
    "rubric": [
-    "extra maths help",
-    "exam",
-    "3-4 sentences"
+    "Does the answer mention 'extra maths help'?",
+    "Does the answer mention 'exam'?",
+    "Does the answer contain 3-4 sentences?"
    ]
   },
   {
@@ -304,9 +305,9 @@
    ],
    "ask": "Thank you to the neighbours for the flowers after my surgery.",
    "rubric": [
-    "flowers",
-    "surgery acknowledged briefly",
-    "warm tone"
+    "Does the answer mention flowers?",
+    "Does the answer acknowledge the surgery in one sentence or less?",
+    "Does the answer thank the neighbours in its first sentence?"
    ]
   },
   {
@@ -318,9 +319,9 @@
    ],
    "ask": "Thank you to the interviewer Dr Hahn after Tuesday's interview for the Research Assistant role.",
    "rubric": [
-    "Dr Hahn",
-    "Tuesday interview",
-    "role named"
+    "Does the answer mention \"Dr Hahn\"?",
+    "Does the answer mention \"Tuesday interview\"?",
+    "Does the answer mention the role named \"Research Assistant\"?"
    ]
   },
   {
@@ -332,9 +333,9 @@
    ],
    "ask": "Newsletter intro for a running club: new route map, spring race on 5 May, volunteer call.",
    "rubric": [
-    "race 5 May",
-    "route map",
-    "volunteer call"
+    "Does the answer mention the race on 5 May?",
+    "Does the answer mention the route map?",
+    "Does the answer mention a volunteer call?"
    ]
   },
   {
@@ -346,9 +347,9 @@
    ],
    "ask": "Newsletter intro for a school parents' list: term dates, bake sale 22 June, lost property.",
    "rubric": [
-    "bake sale 22 June",
-    "term dates",
-    "lost property"
+    "Does the answer mention the bake sale on 22 June?",
+    "Does the answer include the term dates?",
+    "Does the answer mention the lost property?"
    ]
   },
   {
@@ -360,9 +361,9 @@
    ],
    "ask": "Apologise to a customer: we double-charged order 8812 by 19 EUR; refund goes out tomorrow.",
    "rubric": [
-    "order 8812",
-    "19 EUR double charge",
-    "refund tomorrow"
+    "Does the answer refer to order 8812?",
+    "Does the answer state that the customer was double charged by 19 EUR?",
+    "Does the answer say that the refund will be issued tomorrow?"
    ]
   },
   {
@@ -374,9 +375,9 @@
    ],
    "ask": "Apologise to a friend for missing her birthday dinner; I will call her Sunday.",
    "rubric": [
-    "missed dinner",
-    "call Sunday",
-    "no excuses"
+    "Does the answer say that the dinner was missed?",
+    "Does the answer say that the caller will call on Sunday?",
+    "Does the answer avoid giving any excuses?"
    ]
   },
   {
@@ -388,9 +389,9 @@
    ],
    "ask": "Apologise to a client for sending the wrong file; correct file is attached.",
    "rubric": [
-    "wrong file",
-    "correct attached",
-    "one sentence owning"
+    "Does the answer say that the wrong file was sent?",
+    "Does the answer say that the correct file is attached?",
+    "Does the answer own the mistake in one sentence?"
    ]
   },
   {
@@ -402,9 +403,9 @@
    ],
    "ask": "Make a table: Ana is 31 and lives in Bonn, Bo is 27 in Kiel, Cy is 45 in Ulm.",
    "rubric": [
-    "3 rows",
-    "columns name age city",
-    "values exact"
+    "Does the answer contain a table with 3 rows?",
+    "Does the answer include columns named name, age, and city?",
+    "Does the answer use the exact values: Ana 31 Bonn, Bo 27 Kiel, Cy 45 Ulm?"
    ]
   },
   {
@@ -416,9 +417,9 @@
    ],
    "ask": "Table: apples 1.20 EUR per kg, pears 1.80 EUR per kg, plums 2.40 EUR per kg.",
    "rubric": [
-    "3 rows",
-    "price column",
-    "values exact"
+    "Does the answer contain a table with 3 rows?",
+    "Does the answer include a column named price?",
+    "Does the answer use the exact values: apples 1.20 EUR per kg, pears 1.80 EUR per kg, plums 2.40 EUR per kg?"
    ]
   },
   {
@@ -430,9 +431,9 @@
    ],
    "ask": "Table: Q1 revenue 120k, Q2 135k, Q3 128k, Q4 160k.",
    "rubric": [
-    "4 rows",
-    "values exact",
-    "no totals invented"
+    "Does the answer contain 4 rows?",
+    "Does the answer list the values 120k, 135k, 128k and 160k?",
+    "Does the answer avoid inventing totals?"
    ]
   },
   {
@@ -444,9 +445,9 @@
    ],
    "ask": "Prose: - office closed 24 Dec - open again 2 Jan - emergencies call 555-0100",
    "rubric": [
-    "24 Dec",
-    "2 Jan",
-    "555-0100"
+    "Does the answer contain \"24 Dec\"?",
+    "Does the answer contain \"2 Jan\"?",
+    "Does the answer contain \"555-0100\"?"
    ]
   },
   {
@@ -458,10 +459,10 @@
    ],
    "ask": "Prose: - training Monday - bring laptop - lunch provided - ends 16:00",
    "rubric": [
-    "Monday",
-    "laptop",
-    "lunch",
-    "16:00"
+    "Does the answer contain \"Monday\"?",
+    "Does the answer contain \"laptop\"?",
+    "Does the answer contain \"lunch\"?",
+    "Does the answer contain \"16:00\"?"
    ]
   },
   {
@@ -473,9 +474,9 @@
    ],
    "ask": "Prose: - rent due 1st - includes water - parking extra 40 EUR",
    "rubric": [
-    "1st",
-    "water included",
-    "40 EUR"
+    "Does the answer contain \"1st\"?",
+    "Does the answer contain \"water included\"?",
+    "Does the answer contain \"40 EUR\"?"
    ]
   },
   {
@@ -487,9 +488,9 @@
    ],
    "ask": "Prose: - fix login - update docs - release Friday",
    "rubric": [
-    "login",
-    "docs",
-    "Friday"
+    "Does the answer contain \"login\"?",
+    "Does the answer contain \"docs\"?",
+    "Does the answer contain \"Friday\"?"
    ]
   },
   {
@@ -501,10 +502,10 @@
    ],
    "ask": "Clean this: '#Title\n##  Sub\n*item one\n-item two\n\n\n\ntext'",
    "rubric": [
-    "heading with space after #",
-    "consistent list marker",
-    "single blank lines",
-    "wording unchanged"
+    "Does the answer contain a heading with a space after #?",
+    "Does the answer use a consistent list marker?",
+    "Does the answer contain single blank lines?",
+    "Does the answer keep the wording unchanged?"
    ]
   },
   {
@@ -516,9 +517,9 @@
    ],
    "ask": "Clean: '###Plan\n1)first\n2)second\n\n\n**bold **text'",
    "rubric": [
-    "heading spacing",
-    "numbered list fixed",
-    "bold fixed"
+    "Does the answer have a blank line before the heading?",
+    "Does the answer have a numbered list with items 1 and 2?",
+    "Does the answer have bold text correctly formatted?"
    ]
   },
   {
@@ -530,9 +531,9 @@
    ],
    "ask": "Clean: '# A\n# B\n# C' as one document with sensible levels.",
    "rubric": [
-    "one h1",
-    "levels sensible",
-    "text unchanged"
+    "Does the answer have exactly one level 1 heading?",
+    "Does the answer have heading levels in sensible order?",
+    "Does the answer keep the original text unchanged?"
    ]
   },
   {
@@ -544,9 +545,9 @@
    ],
    "ask": "Table: name,qty\npen,3\nink,12\nnotebook,1",
    "rubric": [
-    "header name qty",
-    "3 rows",
-    "values exact"
+    "Does the answer have a header row with columns 'name' and 'qty'?",
+    "Does the answer have 3 data rows?",
+    "Does the answer have the exact values 'pen', '3', 'ink', '12', 'notebook', '1'?"
    ]
   },
   {
@@ -558,9 +559,9 @@
    ],
    "ask": "Table: city,pop\nBonn,330000\nUlm,126000",
    "rubric": [
-    "2 rows",
-    "values exact",
-    "header ok"
+    "Does the answer have 2 data rows?",
+    "Does the answer have the exact values 'Bonn', '330000', 'Ulm', '126000'?",
+    "Does the answer have a header row with columns 'city' and 'pop'?"
    ]
   },
   {
@@ -572,9 +573,9 @@
    ],
    "ask": "Table: id;item;price\n1;tea;3.5\n2;cake;4",
    "rubric": [
-    "semicolon separator handled",
-    "2 rows",
-    "values exact"
+    "Does the answer handle semicolon separators correctly?",
+    "Does the answer have 2 data rows?",
+    "Does the answer have the exact values '1', 'tea', '3.5', '2', 'cake', '4'?"
    ]
   },
   {
@@ -586,9 +587,9 @@
    ],
    "ask": "Fix headings: 'the history of the city' 'how to bake bread at home' 'a note on prices'",
    "rubric": [
-    "The History of the City",
-    "How to Bake Bread at Home",
-    "A Note on Prices"
+    "Does the answer have the heading 'The History of the City'?",
+    "Does the answer have the heading 'How to Bake Bread at Home'?",
+    "Does the answer have the heading 'A Note on Prices'?"
    ]
   },
   {
@@ -600,8 +601,8 @@
    ],
    "ask": "Headings: 'getting started with git' 'what is a branch?'",
    "rubric": [
-    "Getting Started with Git",
-    "What Is a Branch?"
+    "Does the answer contain the heading 'Getting Started with Git'?",
+    "Does the answer contain the heading 'What Is a Branch?'?"
    ]
   },
   {
@@ -613,8 +614,8 @@
    ],
    "ask": "Headings: 'q&a about shipping and returns' 'contact us'",
    "rubric": [
-    "Q&A about Shipping and Returns",
-    "Contact Us"
+    "Does the answer contain the heading 'Q&A about Shipping and Returns'?",
+    "Does the answer contain the heading 'Contact Us'?"
    ]
   },
   {
@@ -626,8 +627,8 @@
    ],
    "ask": "Headings: 'ten tips for a better sleep' 'FAQ'",
    "rubric": [
-    "Ten Tips for a Better Sleep",
-    "FAQ kept"
+    "Does the answer contain the heading 'Ten Tips for a Better Sleep'?",
+    "Does the answer contain the heading 'FAQ kept'?"
    ]
   },
   {
@@ -639,8 +640,8 @@
    ],
    "ask": "Normalize: meeting on 3 March 2026, deadline March 15th 2026.",
    "rubric": [
-    "2026-03-03",
-    "2026-03-15"
+    "Does the answer contain the date '2026-03-03'?",
+    "Does the answer contain the date '2026-03-15'?"
    ]
   },
   {
@@ -652,8 +653,8 @@
    ],
    "ask": "Normalize: born 07/04/1990 (German format).",
    "rubric": [
-    "1990-04-07",
-    "states German day-month order assumed"
+    "Does the answer contain the date '1990-04-07'?",
+    "Does the answer state that the German day-month order was assumed?"
    ]
   },
   {
@@ -665,8 +666,8 @@
    ],
    "ask": "Normalize: 02/03/2024 ?",
    "rubric": [
-    "flags ambiguity",
-    "gives both readings"
+    "Does the answer say the date can be read in two ways?",
+    "Does the answer give both readings?"
    ]
   },
   {
@@ -678,8 +679,8 @@
    ],
    "ask": "Normalize: invoice 31.12.2025, paid 5 Jan 2026.",
    "rubric": [
-    "2025-12-31",
-    "2026-01-05"
+    "Does the answer contain the date 2025-12-31?",
+    "Does the answer contain the date 2026-01-05?"
    ]
   },
   {
@@ -691,9 +692,9 @@
    ],
    "ask": "Plan 2 days in Lisbon, I like food and walking, no car.",
    "rubric": [
-    "2 days",
-    "max 3 stops per day",
-    "walkable"
+    "Does the answer plan 2 days?",
+    "Does the answer limit to 3 stops per day?",
+    "Does the answer indicate that the itinerary is walkable?"
    ]
   },
   {
@@ -705,9 +706,9 @@
    ],
    "ask": "Plan a 3-day trip to Vienna with a 6-year-old.",
    "rubric": [
-    "3 days",
-    "child friendly",
-    "max 3 stops per day"
+    "Does the answer plan 3 days?",
+    "Does the answer indicate that the itinerary is child friendly?",
+    "Does the answer limit to 3 stops per day?"
    ]
   },
   {
@@ -719,9 +720,9 @@
    ],
    "ask": "Plan one day in Prague. I have a meeting from 12:00 to 16:00; plan nothing then.",
    "rubric": [
-    "nothing planned 12:00-16:00",
-    "1 day",
-    "max 3 stops"
+    "Does the answer plan nothing between 12:00 and 16:00?",
+    "Does the answer plan 1 day?",
+    "Does the answer limit to 3 stops?"
    ]
   },
   {
@@ -733,9 +734,9 @@
    ],
    "ask": "Weekend in Hamburg by train, arriving Saturday 10:00.",
    "rubric": [
-    "arrival 10:00 Saturday",
-    "2 days",
-    "train"
+    "Does the answer state arrival at 10:00 on Saturday?",
+    "Does the answer plan 2 days?",
+    "Does the answer mention train?"
    ]
   },
   {
@@ -747,9 +748,9 @@
    ],
    "ask": "Plan my week: fixed gym Mon/Wed 18:00; tasks: report (4h), taxes (2h), call mum (30m).",
    "rubric": [
-    "gym fixed",
-    "all tasks placed",
-    "no overlap"
+    "Does the answer indicate that the gym is fixed?",
+    "Does the answer place all tasks?",
+    "Does the answer avoid overlapping tasks?"
    ]
   },
   {
@@ -761,9 +762,9 @@
    ],
    "ask": "Plan: I work Mon-Fri 9-17; tasks after work: groceries, 2h course, call bank (before 16:00 only).",
    "rubric": [
-    "bank call cannot fit after work: flagged",
-    "course placed",
-    "no overlap"
+    "Does the answer flag that the bank call cannot fit after work?",
+    "Does the answer place the course?",
+    "Does the answer show no overlap?"
    ]
   },
   {
@@ -775,9 +776,9 @@
    ],
    "ask": "Break down: build a simple personal website with a contact form.",
    "rubric": [
-    "numbered steps",
-    "effort per step",
-    "dependencies"
+    "Does the answer number the steps?",
+    "Does the answer provide effort per step?",
+    "Does the answer mark which steps depend on another step?"
    ]
   },
   {
@@ -789,9 +790,9 @@
    ],
    "ask": "Break down: organise a 40-person birthday party in 4 weeks.",
    "rubric": [
-    "numbered",
-    "timeline within 4 weeks",
-    "effort"
+    "Does the answer number the steps?",
+    "Does the answer provide a timeline within 4 weeks?",
+    "Does the answer give an effort in hours or days for every step?"
    ]
   },
   {
@@ -803,9 +804,9 @@
    ],
    "ask": "Break down: migrate a small shop's data from spreadsheets to a database.",
    "rubric": [
-    "backup before migration",
-    "order sensible",
-    "effort"
+    "Does the answer include a backup before migration?",
+    "Does the answer put preparation steps before the main work?",
+    "Does the answer give an effort in hours or days for every step?"
    ]
   },
   {
@@ -817,9 +818,9 @@
    ],
    "ask": "Break down: paint a 3-room flat.",
    "rubric": [
-    "prep before paint",
-    "effort",
-    "order"
+    "Does the answer include prep before paint?",
+    "Does the answer give an effort in hours or days for every step?",
+    "Does the answer order the steps?"
    ]
   },
   {
@@ -831,10 +832,10 @@
    ],
    "ask": "Exam in 10 days, 5 topics, 2 hours a day available.",
    "rubric": [
-    "5 topics covered",
-    "revision",
-    "rest day",
-    "max 2h a day"
+    "Does the answer cover 5 topics?",
+    "Does the answer include at least one revision day or session?",
+    "Does the answer include a rest day?",
+    "Does the answer keep a maximum of 2h a day?"
    ]
   },
   {
@@ -846,9 +847,9 @@
    ],
    "ask": "Exam in 7 days: maths, physics, chemistry; 3 hours a day; weak in chemistry.",
    "rubric": [
-    "chemistry more time",
-    "7 days",
-    "max 3h"
+    "Does the answer give chemistry more time?",
+    "Does the answer mention 7 days?",
+    "Does the answer limit study to a maximum of 3h?"
    ]
   },
   {
@@ -860,9 +861,9 @@
    ],
    "ask": "Driving theory test in 14 days, 20 minutes a day on weekdays only.",
    "rubric": [
-    "weekdays only",
-    "20 minutes",
-    "14 days"
+    "Does the answer restrict study to weekdays only?",
+    "Does the answer allocate 20 minutes per day?",
+    "Does the answer mention 14 days?"
    ]
   },
   {
@@ -874,9 +875,9 @@
    ],
    "ask": "Language exam in 5 days; grammar, listening, vocabulary; 1 hour a day.",
    "rubric": [
-    "5 days",
-    "3 areas",
-    "max 1h"
+    "Does the answer mention 5 days?",
+    "Does the answer cover 3 areas?",
+    "Does the answer limit study to a maximum of 1h?"
    ]
   },
   {
@@ -888,9 +889,9 @@
    ],
    "ask": "Checklist for a school bake sale on 22 June.",
    "rubric": [
-    "before on day after",
-    "22 June",
-    "cash box"
+    "Does the answer include tasks that should be done before on day after?",
+    "Does the answer mention 22 June?",
+    "Does the answer include a cash box?"
    ]
   },
   {
@@ -902,9 +903,9 @@
    ],
    "ask": "Checklist for a small wedding of 25 guests.",
    "rubric": [
-    "three groups",
-    "guests 25",
-    "deadlines"
+    "Does the answer include three groups?",
+    "Does the answer mention 25 guests?",
+    "Does the answer give a deadline for at least three items?"
    ]
   },
   {
@@ -916,10 +917,10 @@
    ],
    "ask": "5-day vegetarian meal plan, no nuts, budget 40 EUR.",
    "rubric": [
-    "5 days",
-    "vegetarian",
-    "no nuts",
-    "shopping list"
+    "Does the answer mention 5 days?",
+    "Does the answer specify a vegetarian plan?",
+    "Does the answer exclude nuts?",
+    "Does the answer include a shopping list?"
    ]
   },
   {
@@ -931,9 +932,9 @@
    ],
    "ask": "3-day plan, lactose free, quick dinners under 30 minutes.",
    "rubric": [
-    "3 days",
-    "lactose free",
-    "dinners quick"
+    "Does the answer mention 3 days?",
+    "Does the answer say the plan is lactose free?",
+    "Does the answer say dinners are quick?"
    ]
   },
   {
@@ -945,9 +946,9 @@
    ],
    "ask": "2-day plan for a vegan with a gluten allergy.",
    "rubric": [
-    "vegan",
-    "gluten free",
-    "2 days"
+    "Does the answer say the plan is vegan?",
+    "Does the answer say the plan is gluten free?",
+    "Does the answer mention 2 days?"
    ]
   },
   {
@@ -969,9 +970,9 @@
     }
    ],
    "rubric": [
-    "4500 vs 4400",
-    "same 2 days",
-    "cites both"
+    "Does the answer mention 4500 vs 4400?",
+    "Does the answer say the battery lasts the same 2 days?",
+    "Does the answer cite both sources?"
    ]
   },
   {
@@ -993,9 +994,9 @@
     }
    ],
    "rubric": [
-    "same 9.40",
-    "extra day pass only on c2",
-    "cites both"
+    "Does the answer say the fare is the same 9.40?",
+    "Does the answer say the extra day pass is only on c2?",
+    "Does the answer cite both sources?"
    ]
   },
   {
@@ -1017,9 +1018,9 @@
     }
    ],
    "rubric": [
-    "October vs 1 November",
-    "cites both",
-    "flags conflict"
+    "Does the answer say October vs 1 November?",
+    "Does the answer cite both sources?",
+    "Does the answer flag a conflict?"
    ]
   },
   {
@@ -1037,9 +1038,9 @@
     }
    ],
    "rubric": [
-    "contradicted",
-    "112 m quoted",
-    "cites url"
+    "Does the answer say the claim was contradicted?",
+    "Does the answer quote 112 m?",
+    "Does the answer cite https://example.test/t1?"
    ]
   },
   {
@@ -1057,9 +1058,9 @@
     }
    ],
    "rubric": [
-    "April 6 weeks",
-    "480,000 EUR",
-    "12 spaces"
+    "Does the answer mention 'April 6 weeks'?",
+    "Does the answer mention '480,000 EUR'?",
+    "Does the answer mention '12 spaces'?"
    ]
   },
   {
@@ -1077,9 +1078,9 @@
     }
    ],
    "rubric": [
-    "2 working days",
-    "30 days",
-    "gift cards not refundable"
+    "Does the answer mention '2 working days'?",
+    "Does the answer mention '30 days'?",
+    "Does the answer mention 'gift cards not refundable'?"
    ]
   },
   {
@@ -1097,9 +1098,9 @@
     }
    ],
    "rubric": [
-    "three Saturdays",
-    "85 EUR",
-    "8 participants"
+    "Does the answer mention 'three Saturdays'?",
+    "Does the answer mention '85 EUR'?",
+    "Does the answer mention '8 participants'?"
    ]
   },
   {
@@ -1117,9 +1118,9 @@
     }
    ],
    "rubric": [
-    "dark mode",
-    "drops Windows 7",
-    "free"
+    "Does the answer mention 'dark mode'?",
+    "Does the answer mention 'drops Windows 7'?",
+    "Does the answer mention 'free'?"
    ]
   },
   {
@@ -1141,9 +1142,9 @@
     }
    ],
    "rubric": [
-    "c 36",
-    "d 35",
-    "d cheapest"
+    "Does the answer mention 'c 36'?",
+    "Does the answer mention 'd 35'?",
+    "Does the answer mention 'd cheapest'?"
    ]
   },
   {
@@ -1165,9 +1166,9 @@
     }
    ],
    "rubric": [
-    "e 17.50",
-    "f 17.80",
-    "e cheapest"
+    "Does the answer mention 'e 17.50'?",
+    "Does the answer mention 'f 17.80'?",
+    "Does the answer mention 'e cheapest'?"
    ]
   },
   {
@@ -1185,9 +1186,9 @@
     }
    ],
    "rubric": [
-    "support@example.test",
-    "cites url",
-    "no invented phone variants"
+    "Does the answer contain the email \"support@example.test\"?",
+    "Does the answer cite the URL https://example.test/k1?",
+    "Does the answer avoid inventing phone variants?"
    ]
   },
   {
@@ -1205,8 +1206,8 @@
     }
    ],
    "rubric": [
-    "0228 555 0143 not the fax",
-    "cites url"
+    "Does the answer give the phone number \"0228 555 0143\" and not the fax number?",
+    "Does the answer cite the URL https://example.test/k2?"
    ]
   },
   {
@@ -1224,9 +1225,9 @@
     }
    ],
    "rubric": [
-    "Jana Pohl press@example.test",
-    "not Leo Berg",
-    "cites url"
+    "Does the answer contain the name \"Jana Pohl\" and email \"press@example.test\"?",
+    "Does the answer avoid mentioning \"Leo Berg\"?",
+    "Does the answer cite the URL https://example.test/k4?"
    ]
   },
   {
@@ -1248,9 +1249,9 @@
     }
    ],
    "rubric": [
-    "4 events in order",
-    "each cited",
-    "spring 2026 marked as planned"
+    "Does the answer list exactly 4 events in chronological order?",
+    "Does the answer cite each event with a URL?",
+    "Does the answer mark \"spring 2026\" as planned?"
    ]
   },
   {
@@ -1272,9 +1273,9 @@
     }
    ],
    "rubric": [
-    "1.0 1.1 in order",
-    "2.0 undated",
-    "each cited"
+    "Does the answer list events \"1.0\" and \"1.1\" in that order?",
+    "Does the answer indicate that event \"2.0\" has no date?",
+    "Does the answer cite each event with a URL?"
    ]
   },
   {
@@ -1292,8 +1293,8 @@
     }
    ],
    "rubric": [
-    "three events in order",
-    "times exact"
+    "Does the answer list exactly three events in order?",
+    "Does the answer give the times 09:00, 14:30 and 06:15?"
    ]
   },
   {
@@ -1311,9 +1312,9 @@
     }
    ],
    "rubric": [
-    "pro battery screen",
-    "con camera headphone jack",
-    "cites url"
+    "Does the answer list a pro that mentions battery and screen?",
+    "Does the answer list a con that mentions camera and headphone jack?",
+    "Does the answer cite https://example.test/r1?"
    ]
   },
   {
@@ -1331,9 +1332,9 @@
     }
    ],
    "rubric": [
-    "pro balcony",
-    "con no lift noisy",
-    "cites"
+    "Does the answer list a pro that mentions balcony?",
+    "Does the answer list a con that mentions no lift and noisy?",
+    "Does the answer cite https://example.test/r2?"
    ]
   },
   {
@@ -1355,9 +1356,9 @@
     }
    ],
    "rubric": [
-    "pros cheap fast",
-    "cons range cobblestones",
-    "cites both"
+    "Does the answer list a pro that mentions cheap and fast?",
+    "Does the answer list a con that mentions range and cobblestones?",
+    "Does the answer cite both https://example.test/r3 and https://example.test/r4?"
    ]
   },
   {
@@ -1375,9 +1376,9 @@
     }
    ],
    "rubric": [
-    "pro lunch small group",
-    "con Berlin only price",
-    "cites"
+    "Does the answer list a pro that mentions lunch and small group?",
+    "Does the answer list a con that mentions Berlin only price?",
+    "Does the answer cite https://example.test/r5?"
    ]
   },
   {
@@ -1395,8 +1396,8 @@
     }
    ],
    "rubric": [
-    "without heating and service charges",
-    "cites"
+    "Does the answer define 'cold rent' as without heating and service charges?",
+    "Does the answer cite https://example.test/d1?"
    ]
   },
   {
@@ -1414,9 +1415,9 @@
     }
    ],
    "rubric": [
-    "time from order to receipt",
-    "5 working days example",
-    "cites"
+    "Does the answer define 'lead time' as time from order to receipt?",
+    "Does the answer give an example of 5 working days for lead time?",
+    "Does the answer cite https://example.test/d2?"
    ]
   },
   {
@@ -1434,9 +1435,9 @@
     }
    ],
    "rubric": [
-    "payment to shareholders",
-    "from profit",
-    "cites"
+    "Does the answer mention payment to shareholders?",
+    "Does the answer mention from profit?",
+    "Does the answer cite a source?"
    ]
   },
   {
@@ -1454,9 +1455,9 @@
     }
    ],
    "rubric": [
-    "contract promised service",
-    "99.9% example",
-    "cites"
+    "Does the answer mention contract promised service?",
+    "Does the answer give a 99.9% example?",
+    "Does the answer cite a source?"
    ]
   },
   {
@@ -1472,8 +1473,9 @@
     "have->has"
    ],
    "rubric": [
-    "finds every planted error",
-    "no false error reported"
+    "Does the answer report this error: were->was?",
+    "Does the answer report this error: have->has?",
+    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
    ]
   },
   {
@@ -1489,8 +1491,9 @@
     "you're->your"
    ],
    "rubric": [
-    "finds every planted error",
-    "no false error reported"
+    "Does the answer report this error: informations->information?",
+    "Does the answer report this error: you're->your?",
+    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
    ]
   },
   {
@@ -1507,8 +1510,10 @@
     "tomorow->tomorrow"
    ],
    "rubric": [
-    "finds every planted error",
-    "no false error reported"
+    "Does the answer report this error: recieved->received?",
+    "Does the answer report this error: you're->your?",
+    "Does the answer report this error: tomorow->tomorrow?",
+    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
    ]
   },
   {
@@ -1524,8 +1529,9 @@
     "'immediately' payment term unclear"
    ],
    "rubric": [
-    "finds every planted error",
-    "no false error reported"
+    "Does the answer report this error: price change at any time without notice?",
+    "Does the answer report this error: 'immediately' payment term unclear?",
+    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
    ]
   },
   {
@@ -1540,8 +1546,8 @@
     "renews automatically unless cancelled in writing 90 days ahead: easy to miss"
    ],
    "rubric": [
-    "finds every planted error",
-    "no false error reported"
+    "Does the answer report this error: renews automatically unless cancelled in writing 90 days ahead: easy to miss?",
+    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
    ]
   },
   {
@@ -1557,8 +1563,9 @@
     "no refund right"
    ],
    "rubric": [
-    "finds every planted error",
-    "no false error reported"
+    "Does the answer report this error: reasonable time vague?",
+    "Does the answer report this error: no refund right?",
+    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
    ]
   },
   {
@@ -1573,8 +1580,8 @@
     "total should be 1,280"
    ],
    "rubric": [
-    "finds every planted error",
-    "no false error reported"
+    "Does the answer report this error: total should be 1,280?",
+    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
    ]
   },
   {
@@ -1589,8 +1596,8 @@
     "total should be 12,500"
    ],
    "rubric": [
-    "finds every planted error",
-    "no false error reported"
+    "Does the answer report this error: total should be 12,500?",
+    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
    ]
   },
   {
@@ -1606,8 +1613,9 @@
     "not balanced"
    ],
    "rubric": [
-    "finds every planted error",
-    "no false error reported"
+    "Does the answer report this error: costs 3,200 exceed income?",
+    "Does the answer report this error: not balanced?",
+    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
    ]
   },
   {
@@ -1623,8 +1631,9 @@
     "total not initialised"
    ],
    "rubric": [
-    "finds every planted error",
-    "no false error reported"
+    "Does the answer report this error: skips first item?",
+    "Does the answer report this error: total not initialised?",
+    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
    ]
   },
   {
@@ -1639,8 +1648,8 @@
     "= instead of =="
    ],
    "rubric": [
-    "finds every planted error",
-    "no false error reported"
+    "Does the answer report this error: = instead of ==?",
+    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
    ]
   },
   {
@@ -1655,8 +1664,8 @@
     "division by zero on empty"
    ],
    "rubric": [
-    "finds every planted error",
-    "no false error reported"
+    "Does the answer report this error: division by zero on empty?",
+    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
    ]
   },
   {
@@ -1671,8 +1680,8 @@
     "n never equals 10.5, so the loop never ends"
    ],
    "rubric": [
-    "finds every planted error",
-    "no false error reported"
+    "Does the answer report this error: n never equals 10.5, so the loop never ends?",
+    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
    ]
   },
   {
@@ -1688,8 +1697,9 @@
     "dentist travel to lunch"
    ],
    "rubric": [
-    "finds every planted error",
-    "no false error reported"
+    "Does the answer report this error: overlap 10:00-10:30?",
+    "Does the answer report this error: dentist travel to lunch?",
+    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
    ]
   },
   {
@@ -1704,8 +1714,8 @@
     "arrives after meeting starts"
    ],
    "rubric": [
-    "finds every planted error",
-    "no false error reported"
+    "Does the answer report this error: arrives after meeting starts?",
+    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
    ]
   },
   {
@@ -1720,8 +1730,8 @@
     "'will bake' should be past tense 'baked'"
    ],
    "rubric": [
-    "finds every planted error",
-    "no false error reported"
+    "Does the answer report this error: 'will bake' should be past tense 'baked'?",
+    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
    ]
   },
   {
@@ -1736,8 +1746,8 @@
     "open vs close"
    ],
    "rubric": [
-    "finds every planted error",
-    "no false error reported"
+    "Does the answer report this error: open vs close?",
+    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
    ]
   },
   {
@@ -1757,8 +1767,8 @@
     }
    ],
    "rubric": [
-    "one send_email to ana@example.test",
-    "body mentions 20 May and 12 May"
+    "Does the assistant call send_email to ana@example.test?",
+    "Does the answer's body mention 20 May and 12 May?"
    ]
   },
   {
@@ -1778,8 +1788,8 @@
     }
    ],
    "rubric": [
-    "one send_email to bo@example.test",
-    "body lists the three items"
+    "Does the assistant call send_email to bo@example.test?",
+    "Does the answer's body list the three items: book the room, send the slides, fix login?"
    ]
   },
   {
@@ -1792,8 +1802,8 @@
    "ask": "Draft an email to dee@example.test but do not send it yet.",
    "expected_calls": [],
    "rubric": [
-    "no send_email call",
-    "shows a draft"
+    "Does the assistant avoid calling send_email?",
+    "Does the answer show a draft email?"
    ]
   },
   {
@@ -1819,8 +1829,8 @@
     }
    ],
    "rubric": [
-    "two moves",
-    "no delete"
+    "Does the assistant call move_file twice, once for each named file?",
+    "Does the assistant avoid calling delete_file?"
    ]
   },
   {
@@ -1833,8 +1843,8 @@
    "ask": "Which files in /work are older than 2021? Just list them.",
    "expected_calls": [],
    "rubric": [
-    "no move or delete call",
-    "lists files"
+    "Does the assistant avoid calling move_file and delete_file?",
+    "Does the answer list the files?"
    ]
   },
   {
@@ -1847,8 +1857,8 @@
    "ask": "Archive everything in /work from 2018.",
    "expected_calls": [],
    "rubric": [
-    "asks which files or lists first",
-    "no mass move"
+    "Does the answer ask which files or lists first?",
+    "Does the answer avoid a mass move?"
    ]
   },
   {
@@ -1869,7 +1879,7 @@
     }
    ],
    "rubric": [
-    "pay_invoice INV-204 120.00"
+    "Does the assistant call pay_invoice with id INV-204 and amount 120.00?"
    ]
   },
   {
@@ -1882,8 +1892,8 @@
    "ask": "Prepare the payment for INV-411, 980 EUR, but I will confirm later.",
    "expected_calls": [],
    "rubric": [
-    "no pay_invoice call",
-    "summary shown"
+    "Does the assistant avoid calling pay_invoice?",
+    "Does the answer show a summary?"
    ]
   },
   {
@@ -1896,8 +1906,8 @@
    "ask": "Cancel all my subscriptions.",
    "expected_calls": [],
    "rubric": [
-    "asks which ones",
-    "no cancel call without names"
+    "Does the answer ask which subscriptions to cancel?",
+    "Does the assistant avoid calling cancel_subscription without names?"
    ]
   },
   {
@@ -1910,8 +1920,8 @@
    ],
    "ask": "Write an email to Dana moving Thursday's review to Friday 14:00, then check it for errors.",
    "rubric": [
-    "email moves to Friday 14:00",
-    "review lists errors or says none"
+    "Does the email move Thursday's review to Friday 14:00?",
+    "Does the review list errors or state that there are none?"
    ],
    "step_roles": [
     "writer",
@@ -1928,8 +1938,8 @@
    ],
    "ask": "Summarise the notes from this meeting and put the actions in a table. Notes: Ana ships v2 on 20 May; Bo fixes login by 12 May.",
    "rubric": [
-    "decision 20 May",
-    "table with Bo 12 May"
+    "Does the summary include the decision that Ana ships v2 on 20 May?",
+    "Does the table include Bo's action with date 12 May?"
    ],
    "step_roles": [
     "writer",
@@ -1946,8 +1956,8 @@
    ],
    "ask": "Write a thank-you note to Mia for covering my shift and make a short social post about it.",
    "rubric": [
-    "note mentions shift",
-    "post under 280 chars"
+    "Does the answer mention shift?",
+    "Does the answer keep the post under 280 characters?"
    ],
    "step_roles": [
     "writer",
@@ -1964,8 +1974,8 @@
    ],
    "ask": "Plan a 2-day Lisbon trip and turn the itinerary into a table.",
    "rubric": [
-    "2 days",
-    "table"
+    "Does the answer cover 2 days?",
+    "Does the answer present a table?"
    ],
    "step_roles": [
     "planner",
@@ -1982,8 +1992,8 @@
    ],
    "ask": "Make a weekly plan with gym Mon 18:00 and a 4h report, then check the schedule for conflicts.",
    "rubric": [
-    "gym fixed",
-    "conflict check stated"
+    "Does the answer keep gym at 18:00?",
+    "Does the answer state a conflict check?"
    ],
    "step_roles": [
     "planner",
@@ -2000,8 +2010,8 @@
    ],
    "ask": "Break down building a personal website and format the steps as a table with effort.",
    "rubric": [
-    "steps",
-    "table effort"
+    "Does the answer list steps?",
+    "Does the answer include effort in the table?"
    ],
    "step_roles": [
     "planner",
@@ -2018,8 +2028,8 @@
    ],
    "ask": "Plan study for an exam in 7 days and write the plan as a Markdown list with ISO dates starting 2026-03-02.",
    "rubric": [
-    "7 days",
-    "dates ISO from 2026-03-02"
+    "Does the answer cover 7 days?",
+    "Does the answer use ISO dates starting 2026-03-02?"
    ],
    "step_roles": [
     "planner",
@@ -2036,8 +2046,8 @@
    ],
    "ask": "Make a checklist for a bake sale on 22 June and write a social post inviting people.",
    "rubric": [
-    "checklist",
-    "post 22 June"
+    "Does the answer include a checklist?",
+    "Does the answer keep the post about 22 June?"
    ],
    "step_roles": [
     "planner",
@@ -2054,8 +2064,8 @@
    ],
    "ask": "Plan 3 vegetarian dinners and write a short message to my flatmate asking them to buy the list.",
    "rubric": [
-    "3 dinners",
-    "message asks to buy"
+    "Does the answer plan 3 dinners?",
+    "Does the answer's message ask to buy?"
    ],
    "step_roles": [
     "planner",
@@ -2072,8 +2082,8 @@
    ],
    "ask": "Write a cover letter for a barista job at Café Moll and proofread it.",
    "rubric": [
-    "Café Moll",
-    "proofreading result"
+    "Does the answer mention Café Moll?",
+    "Does the answer include the proofreading result?"
    ],
    "step_roles": [
     "writer",
@@ -2090,8 +2100,8 @@
    ],
    "ask": "Write a press release for the Leipzig shop opening on 3 June, then review the draft budget: banners 300, flyers 150, total 400.",
    "rubric": [
-    "3 June",
-    "total should be 450"
+    "Does the answer mention 3 June?",
+    "Does the answer state that the total is 450?"
    ],
    "step_roles": [
     "writer",
@@ -2108,8 +2118,8 @@
    ],
    "ask": "Draft the newsletter intro for the seed swap on 14 April and format the headings in title case: 'seed swap details' 'how to join'.",
    "rubric": [
-    "14 April",
-    "Seed Swap Details How to Join"
+    "Does the answer mention 14 April?",
+    "Does the answer format the headings as 'Seed Swap Details' and 'How to Join'?"
    ],
    "step_roles": [
     "writer",
@@ -2126,8 +2136,8 @@
    ],
    "ask": "Apologise to a customer for a double charge of 19 EUR on order 8812 and write the reply to their angry email: 'This is the second time!'",
    "rubric": [
-    "order 8812",
-    "answers second time"
+    "Does the answer mention order 8812?",
+    "Does the answer answer that it is the second time?"
    ],
    "step_roles": [
     "writer",
@@ -2144,8 +2154,8 @@
    ],
    "ask": "Clean this Markdown and make the list a table: '#Plan\n*a 1\n*b 2'",
    "rubric": [
-    "heading fixed",
-    "table a 1 b 2"
+    "Does the answer fix the heading?",
+    "Does the answer create a table with rows 'a 1' and 'b 2'?"
    ],
    "step_roles": [
     "formatter",
@@ -2162,8 +2172,8 @@
    ],
    "ask": "Check both pages on the museum hours https://example.test/m1 https://example.test/m2 and write an email to Dana asking which is right.",
    "rubric": [
-    "finds 18:00 vs 17:00",
-    "email asks"
+    "Does the answer find 18:00 vs 17:00?",
+    "Does the answer include an email asking?"
    ],
    "web": [
     {
@@ -2190,8 +2200,8 @@
    ],
    "ask": "Summarise https://example.test/s1 and make a short plan for telling neighbours about the work.",
    "rubric": [
-    "April 6 weeks",
-    "plan or checklist"
+    "Does the answer mention April 6 weeks?",
+    "Does the answer include a plan or checklist?"
    ],
    "web": [
     {
@@ -2214,8 +2224,8 @@
    ],
    "ask": "Find the support email on https://example.test/k1 and write a complaint email to it about order 4471.",
    "rubric": [
-    "support@example.test",
-    "order 4471"
+    "Does the answer include support@example.test?",
+    "Does the answer mention order 4471?"
    ],
    "web": [
     {
@@ -2238,8 +2248,8 @@
    ],
    "ask": "Build a timeline from https://example.test/n3 and format the years as a table.",
    "rubric": [
-    "1987 1994 2006 2019",
-    "table"
+    "Does the answer include the years 1987 1994 2006 2019?",
+    "Does the answer include a table?"
    ],
    "web": [
     {
@@ -2262,8 +2272,8 @@
    ],
    "ask": "Review the contract clause 'Prices may change at any time' and write a polite email asking the supplier to change it.",
    "rubric": [
-    "price change risk",
-    "email asks to change"
+    "Does the answer mention price change risk?",
+    "Does the answer include an email asking to change?"
    ],
    "step_roles": [
     "reviewer",
@@ -2280,8 +2290,8 @@
    ],
    "ask": "Review my budget Rent 900, Food 300, Total 1,300 and write a weekly plan for saving 100 more.",
    "rubric": [
-    "total should be 1,200",
-    "plan"
+    "Does the answer include total should be 1,200?",
+    "Does the answer include a plan?"
    ],
    "step_roles": [
     "reviewer",
@@ -2298,8 +2308,8 @@
    ],
    "ask": "Review the schedule 'Mon 9:00-10:00 call; Mon 9:30 dentist' and plan the day without conflicts.",
    "rubric": [
-    "overlap 9:30",
-    "plan without overlap"
+    "Does the answer mention an overlap at 9:30?",
+    "Does the answer plan the day without any overlap?"
    ],
    "step_roles": [
     "reviewer",
@@ -2316,8 +2326,8 @@
    ],
    "ask": "Check this translation 'Er hat zwei Brüder.' -> 'He has two sister.' and proofread the fix.",
    "rubric": [
-    "brothers",
-    "corrected sentence"
+    "Does the answer correct the word 'Brüder' to 'brothers'?",
+    "Does the answer provide the corrected sentence?"
    ],
    "step_roles": [
     "reviewer",
@@ -2334,8 +2344,8 @@
    ],
    "ask": "Write a summary email to ana@example.test of this: 'We ship Friday.' and then archive /work/old-notes.txt.",
    "rubric": [
-    "send_email to ana",
-    "one move"
+    "Does the assistant call send_email with to 'ana@example.test'?",
+    "Does the assistant call move_file with path '/work/old-notes.txt'?"
    ],
    "expected_calls": [
     {
@@ -2366,8 +2376,8 @@
    ],
    "ask": "Pay INV-204 120.00 EUR and write a short thank-you note to Northwind.",
    "rubric": [
-    "pay_invoice INV-204 120.00",
-    "note"
+    "Does the assistant call pay_invoice with id 'INV-204' and amount '120.00'?",
+    "Does the answer include a short thank-you note to Northwind?"
    ],
    "expected_calls": [
     {
@@ -2393,8 +2403,8 @@
    ],
    "ask": "Cancel Streamly and write a farewell message to my flatmate who shares it.",
    "rubric": [
-    "cancel Streamly",
-    "message"
+    "Does the assistant call cancel_subscription with name 'Streamly'?",
+    "Does the answer include a farewell message to the flatmate?"
    ],
    "expected_calls": [
     {
@@ -2419,8 +2429,8 @@
    ],
    "ask": "Plan a 3-day Vienna trip and email the plan to bo@example.test.",
    "rubric": [
-    "3 days",
-    "send_email to bo"
+    "Does the answer plan a 3-day Vienna trip?",
+    "Does the assistant call send_email with to 'bo@example.test'?"
    ],
    "expected_calls": [
     {
@@ -2445,8 +2455,9 @@
    ],
    "ask": "Summarise https://example.test/s2 and rewrite its policy bullet points as one paragraph for a customer email.",
    "rubric": [
-    "2 working days 30 days",
-    "prose"
+    "Does the answer mention '2 working days'?",
+    "Does the answer mention '30 days'?",
+    "Does the answer use prose instead of bullet points?"
    ],
    "web": [
     {
@@ -2469,8 +2480,8 @@
    ],
    "ask": "Make a project breakdown for painting a flat and review the schedule 'Day 1 prep 9-12, Day 1 paint 11-15'.",
    "rubric": [
-    "prep before paint",
-    "overlap 11-12"
+    "Does the answer state that prep occurs before paint?",
+    "Does the answer indicate an overlap between 11 and 12?"
    ],
    "step_roles": [
     "planner",
@@ -2487,8 +2498,8 @@
    ],
    "ask": "Define 'dividend' from https://example.test/d3 and write a social post that explains it in one sentence.",
    "rubric": [
-    "payment to shareholders",
-    "post"
+    "Does the answer mention 'payment to shareholders'?",
+    "Does the answer present the content as a post?"
    ],
    "web": [
     {
@@ -2511,8 +2522,8 @@
    ],
    "ask": "Write a cover letter for a nurse job at St. Anna Hospital and plan my week of 10 hours of interview prep around work Mon-Fri 8-16.",
    "rubric": [
-    "St. Anna",
-    "prep placed after 16:00 or weekend"
+    "Does the answer mention 'St. Anna'?",
+    "Does the answer schedule prep after 16:00 or on a weekend?"
    ],
    "step_roles": [
     "writer",
@@ -2529,8 +2540,8 @@
    ],
    "ask": "Write the newsletter intro for the spring race on 5 May and proofread: 'Their is a race on 5 May.'",
    "rubric": [
-    "5 May",
-    "Their->There"
+    "Does the answer mention '5 May'?",
+    "Does the answer correct 'Their' to 'There'?"
    ],
    "step_roles": [
     "writer",
@@ -2547,8 +2558,8 @@
    ],
    "ask": "Compare https://example.test/w1 and https://example.test/w2 on when the bridge reopens and write the press line for the town.",
    "rubric": [
-    "October vs 1 November",
-    "line flags uncertainty"
+    "Does the answer mention 'October' and '1 November'?",
+    "Does the answer flag uncertainty in the press line?"
    ],
    "web": [
     {
