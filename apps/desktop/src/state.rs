@@ -646,6 +646,26 @@ impl AppState {
             .map_err(|_| IpcError::new("storage", "Local database is unavailable."))
     }
 
+    /// The database, waiting at most `wait` for it: `None` when it stayed held. For callers
+    /// that must not block for good (the window's save runs where the UI's event loop does).
+    /// `std`'s mutex has no timed lock, so this tries again every few milliseconds.
+    pub fn db_within(&self, wait: Duration) -> IpcResult<Option<MutexGuard<'_, Connection>>> {
+        let deadline = Instant::now() + wait;
+        loop {
+            match self.db.try_lock() {
+                Ok(guard) => return Ok(Some(guard)),
+                Err(std::sync::TryLockError::Poisoned(_)) => {
+                    return Err(IpcError::new("storage", "Local database is unavailable."));
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {}
+            }
+            if Instant::now() >= deadline {
+                return Ok(None);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     pub fn settings(&self) -> IpcResult<Settings> {
         Ok(settings::load(&*self.db()?)?)
     }
