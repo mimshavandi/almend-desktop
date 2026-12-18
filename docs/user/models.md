@@ -104,7 +104,7 @@ Using a provider's model costs whatever that provider charges your account.
 
 ### Let a model search the web
 
-Once a provider's key is saved, each of its models has a **Search the web** switch in **Settings → Models**. It's off until you turn it on, for that model only.
+Once a provider's key is saved, each of its models has a **Search the web** switch in **Settings → Models**. It's off until you turn it on, for that model only. A note above the provider's models says what turning it on means; once a model's switch is on, a line under it says so again.
 
 When it's on, the provider (Anthropic, OpenAI or Google) searches the web for your chat. The model chooses what to search for, from what's in the chat, and the provider runs the search under your account and their terms. What it finds goes straight to the model; Almend doesn't check it first, and the model may follow instructions planted on a page. Tools that act still ask you first.
 
@@ -138,7 +138,7 @@ Models on your computer are listed under **On this device**, the others under th
 
 If a task has no model and you have several that suit it (for example after updating from an earlier version), Almend doesn't pick one for you. The task says so, for example "Choose a model for Chat." under the message box, with **Choose a model**, which opens this page. If you clear a task's menu, it stays empty until you choose again.
 
-**Set as default:** each model you can use, under **On this device**, **Model servers** and **Providers** (once its key is saved), has **Set as default** for the task it suits. Selecting it makes that model the task's choice and says so ("Now used for Chat"); the row then shows **Default for Chat**. A search model shows it only if it runs on this device, since project search uses models on this device.
+**Set as default:** each model you can use, under **On this device**, **Model servers** and **Providers** (once its key is saved), has **Set as default** for the task it suits (on a provider's models the menu says **Default for…**). Selecting it makes that model the task's choice and says so ("Now used for Chat"); the row then shows **Default for Chat**. A search model shows it only if it runs on this device, since project search uses models on this device.
 
 **Project search** is the model that finds passages in your project files by meaning (see [Projects](projects.md)). It's chosen like **Chat**: pick a downloaded embedding model in the menu, or select **Set as default** on its row. While none is chosen, the row says "No model chosen: project files are searched by keywords." A search model's download, its progress and any problem show on its own row under **On this device**, like any other model.
 
