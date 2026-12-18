@@ -61,7 +61,7 @@ You can do these steps yourself or follow the tour.
 3. Add a model in one of two ways (details in [Adding a model](models.md)):
    - **On this device:** pick a model that shows **Ready** and select **Download model**.
    - **Your own key:** paste an Anthropic, OpenAI or Google Gemini API key on the **Providers** tab and select **Save key**.
-4. Go back to the chat, type a message and press Enter. Or select one of the example prompts.
+4. Go back to the chat, type a message and press Enter. Or select one of the example prompts: it goes into the message box, and nothing is sent until you press Enter.
 
 The model in use is shown at the top right of the window and under each answer.
 
