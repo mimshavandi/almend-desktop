@@ -10,40 +10,66 @@ h1, h2, h3, p { margin: 0; }
 kbd { font-family: var(--dn-font-sans); font-size: var(--dn-text-xs); color: var(--dn-color-text-subtle); }
 
 /* ---------- frame ---------- */
+/* The columns are one variable, so the title bar lays itself out against the same columns as the
+   frame below it: the title and the model chip sit over the chat column, whatever the width and
+   whether the artifact pane is open (#1113). Every state changes --app-cols, never the rule. */
 .app {
+  --app-cols: var(--dn-sidebar-width) minmax(0, 1fr);
   display: grid;
   height: 100%;
   grid-template-rows: var(--dn-titlebar-height) minmax(0, 1fr);
-  grid-template-columns: var(--dn-sidebar-width) minmax(0, 1fr);
+  grid-template-columns: var(--app-cols);
   grid-template-areas: "title title" "side main";
 }
 .app.artifacts-open {
-  grid-template-columns: var(--dn-sidebar-width) minmax(0, 1fr) minmax(var(--dn-artifact-min-width), 0.8fr);
+  --app-cols: var(--dn-sidebar-width) minmax(0, 1fr) minmax(var(--dn-artifact-min-width), 0.8fr);
   grid-template-areas: "title title title" "side main art";
 }
-.app.sidebar-collapsed { grid-template-columns: minmax(0, 1fr); grid-template-areas: "title" "main"; }
+.app.sidebar-collapsed { --app-cols: minmax(0, 1fr); grid-template-areas: "title" "main"; }
 .app.sidebar-collapsed.artifacts-open {
-  grid-template-columns: minmax(0, 1fr) minmax(var(--dn-artifact-min-width), 0.8fr);
+  --app-cols: minmax(0, 1fr) minmax(var(--dn-artifact-min-width), 0.8fr);
   grid-template-areas: "title title" "main art";
 }
 
 .titlebar {
+  /* What a button takes where it shares the chat's column: the sidebar button when the sidebar is
+     hidden (on macOS after the traffic lights), the artifacts button when there is no pane column. */
+  --tb-start-w: calc(var(--dn-space-3) * 2 + var(--dn-space-8));
+  --tb-end-w: calc(var(--dn-space-3) * 2 + var(--dn-space-8));
+  --tb-rs: 0px;
+  --tb-re: var(--tb-end-w);
   grid-area: title;
-  display: flex; align-items: center; gap: var(--dn-space-2);
-  padding: 0 var(--dn-space-3);
+  display: grid; grid-template-columns: var(--app-cols); align-items: center;
   background: var(--dn-color-sidebar);
   border-bottom: 1px solid var(--dn-color-border);
   user-select: none; -webkit-user-select: none;
 }
 /* macOS overlay title bar: leave room for the traffic lights. */
-.os-mac .titlebar { padding-left: calc(var(--dn-space-16) + var(--dn-space-4)); }
+.os-mac .titlebar { --tb-start-w: calc(var(--dn-space-16) + var(--dn-space-4) + var(--dn-space-3) + var(--dn-space-8)); }
+.app.sidebar-collapsed .titlebar { --tb-rs: var(--tb-start-w); }
+.app.artifacts-open .titlebar { --tb-re: 0px; }
+.titlebar-start, .titlebar-end { grid-row: 1; display: flex; align-items: center; height: 100%; padding: 0 var(--dn-space-3); }
+.titlebar-start { grid-column: 1; justify-self: start; }
+.os-mac .titlebar-start { padding-left: calc(var(--dn-space-16) + var(--dn-space-4)); }
+.titlebar-end { grid-column: -2 / -1; justify-self: end; }
+/* The title and the model chip, over the chat column: the box has the column's side space (it is
+   centred in the page area and at most --dn-chat-max-width wide, and .messages pads it by space-6),
+   made wider only where a button of the bar sits in the same column. The title is centred on it
+   while there is room; the chip ends at its right edge and is never pushed out by a long title. */
+.titlebar-main {
+  --tb-side: max(var(--dn-space-6), calc((100% - var(--dn-chat-max-width)) / 2));
+  grid-row: 1; grid-column: 2; min-width: 0; box-sizing: border-box;
+  padding-left: max(var(--tb-side), var(--tb-rs)); padding-right: max(var(--tb-side), var(--tb-re));
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(min-content, 1fr); align-items: center;
+}
+.app.sidebar-collapsed .titlebar-main { grid-column: 1; }
 .titlebar-title {
-  flex: 1; min-width: 0; text-align: center;
+  grid-column: 2; min-width: 0; text-align: center;
   font-size: var(--dn-text-sm); line-height: var(--dn-leading-sm);
   font-weight: var(--dn-weight-medium); color: var(--dn-color-text-muted);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.titlebar-end { display: flex; align-items: center; gap: var(--dn-space-2); }
+.titlebar-chip { grid-column: 3; justify-self: end; display: flex; align-items: center; gap: var(--dn-space-2); min-width: 0; }
 
 /* ---------- buttons ---------- */
 .dn-btn {
@@ -716,7 +742,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 
 /* ---------- responsive (§3) ---------- */
 @media (max-width: 1279px) {
-  .app.artifacts-open:not(.sidebar-collapsed) { grid-template-columns: var(--dn-sidebar-width) minmax(0, 1fr) minmax(var(--dn-artifact-min-width), 0.6fr); }
+  .app.artifacts-open:not(.sidebar-collapsed) { --app-cols: var(--dn-sidebar-width) minmax(0, 1fr) minmax(var(--dn-artifact-min-width), 0.6fr); }
 }
 /* The back button exists only where the pane is an overlay (below). */
 .artifacts-back { display: none; }
@@ -725,8 +751,10 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
    third column. These selectors must be as specific as the 1279 rule above (which has a :not()),
    or its three columns stay and the title bar spans only the first two of them. */
 @media (max-width: 1023px) {
-  .app.artifacts-open:not(.sidebar-collapsed) { grid-template-columns: var(--dn-sidebar-width) minmax(0, 1fr); grid-template-areas: "title title" "side main"; }
-  .app.artifacts-open.sidebar-collapsed { grid-template-columns: minmax(0, 1fr); grid-template-areas: "title" "main"; }
+  .app.artifacts-open:not(.sidebar-collapsed) { --app-cols: var(--dn-sidebar-width) minmax(0, 1fr); grid-template-areas: "title title" "side main"; }
+  .app.artifacts-open.sidebar-collapsed { --app-cols: minmax(0, 1fr); grid-template-areas: "title" "main"; }
+  /* No pane column here: the artifacts button shares the chat's column again. */
+  .app.artifacts-open .titlebar { --tb-re: var(--tb-end-w); }
   .artifacts {
     position: fixed; inset: var(--dn-titlebar-height) 0 0 0; z-index: var(--dn-z-sticky);
     padding-top: calc(var(--dn-hit-target) + var(--dn-space-4));
