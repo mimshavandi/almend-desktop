@@ -46,7 +46,7 @@ Every use of a model becomes a **work item**: a chat turn, a transcription, a sp
 - **Remote models** (a cloud provider an app or the person uses) skip the memory checks of §4 but keep tiers, fair turns and limits.
 - **Preemption:** Work already running is not interrupted for a higher tier, except a tier-4 segment, which may be stopped and re-queued (it loses at most one segment's work).
 - **An app's `interactive` hint is checked.** An app that marks most of its work interactive while no response is read promptly is moved to tier 3 for a while, and the Activity panel says so.
-- **The order is a setting (O1, decided).** The order above is the default. The person can change the order of the tiers in Settings, for example to put their own background work before paired apps, and can also raise or lower a single app. The Activity panel shows the order in use.
+- **The order is a setting (O1, decided).** The order above is the default. The person can change the order of the tiers in Settings, as well as raise a single app.
 
 ### 4. Memory-aware scheduling and grouping by model
 
@@ -66,13 +66,14 @@ Every use of a model becomes a **work item**: a chat turn, a transcription, a sp
 ### 6. Long jobs: saved segments, pause and resume
 
 - A long job is a list of segments, each a work item in tier 4 (or tier 1 when the person waits).
-- **The person is asked before every long job starts (O2, decided).** Before any long job starts, Almend asks the person whether to run it **now**, **tonight** (in the night window, by default their quiet hours), or **when the computer is idle**. It asks every time, even when the queue is empty: the person may need the computer for something else afterwards and should not have to think about the limit. Nothing long runs in the background unasked.
+- **The person is asked before every long job starts (O2, decided).** Before any long job starts, Almend asks the person whether to run it **now**, **tonight** (in a night window the person sets), or **when the computer is idle**. It asks every time, even when the queue is empty: the person may need the computer for something else afterwards and should not have to think about the limit. Nothing long runs in the background unasked.
   - For the person's own jobs, the question is part of starting the job.
-  - For a paired app's long job, the host accepts the job and it waits, not running, until the person answers on the desktop. The app sees it as paused (§7). The app's grant limits which answers are offered: a grant without night or idle use offers only the choices it allows.
-  - The answer applies to that one job. Asking again for every job is the owner's choice; no "always" answer is offered for now.
+  - For a paired app's long job, the host accepts the job and it waits, not running, until the person answers on the desktop. The app sees it as paused (§7).
+  - Each answer applies to that one job only.
   - A job the person has not answered does not run. It waits until the person answers or cancels it, or the app cancels it.
+  - **Open details, not decided,** for the Design System review: the default night window; how an app's grant (`long_jobs_window`) limits the answers offered; and whether an "always" answer is ever offered.
 - **A segment's result is saved before it is marked done.** After a crash or restart, the job resumes with the first segment not done. A done segment is never rendered again unless its input changed.
-- **Pause and resume** by the person, by the app (for its own jobs), and automatically: on battery, outside the job's allowed window, or when tier-1 work needs the memory.
+- **Pause and resume** by the person, by the app (for its own jobs), and automatically: on battery, outside the time the person chose for it (§6), or when tier-1 work needs the memory.
 - **Cancel** stops queued segments at once and the running one as soon as the engine allows. Done segments are kept until deleted.
 
 ### 7. Honest wait estimates, cancel, and battery
@@ -81,7 +82,7 @@ Every use of a model becomes a **work item**: a chat turn, a transcription, a sp
 - **Positions and estimates are shown to each owner for its own work only**: the person sees everything; an app sees its own items (OML §5.3). Estimates shown to apps are rounded to 10 seconds (to 1 minute above 10 minutes), so they say less about when the person is busy (OML §6.7). Positions and `host_state` are left exact: an app needs them to show its own place in line, and they reveal no more than the rounded estimate.
 - **Cancel** is always available: closing a request cancels it; jobs have a Cancel button and an API call.
 - **On battery,** tier-4 work pauses (`paused: on_battery`) unless the person allowed it for that job or app. When power returns, it resumes on its own. On a desktop without a battery, this never applies.
-- **Reasons map to OML's `paused_reason`:** battery → `on_battery`, waiting for the night or idle time the person chose → `scheduled`, paused by the person → `user`, memory or tier-1 work → `host_busy`. OML has no reason yet for "waiting for the person to choose when to run" (§6); that gap is raised on the specification. Until it is added, the host reports `user` for it, and the Activity panel shows the real reason.
+- **Reasons map to OML's `paused_reason`:** battery → `on_battery`, waiting for the night or idle time the person chose → `scheduled`, paused by the person → `user`, memory or tier-1 work → `host_busy`. OML has no reason yet for "waiting for the person to choose when to run" (§6); that gap is raised on the specification, and what the host reports until then is decided with it.
 
 ### 8. Activity panel
 
@@ -90,7 +91,7 @@ One panel, on the desktop and for the Node from any paired desktop, showing:
 - what is running now, on which model, for whom;
 - what is queued, by tier, with estimates;
 - long jobs with progress, Pause, Resume and Cancel;
-- paused work and why (battery, window, person, memory);
+- paused work and why (battery, the chosen night or idle time, person, memory);
 - per app: work done in the last 7 days, and whether it was moved down a tier (§3).
 
 Metadata only: no prompts, audio or results. The Node's queue reaches a desktop through a new message on the paired channel (a queue snapshot, a protocol minor version); `dn-node`'s existing activity messages carry tool-call rows and are not reused for this. Its screens go to the Design System for review before any code.
@@ -110,7 +111,7 @@ Metadata only: no prompts, audio or results. The Node's queue reaches a desktop 
 - **Interactive latency vs. throughput:** preferring the loaded model makes tier-2 requests for another model wait up to the swap limit.
 - **Stopping tier-4 segments** for tier-1 work wastes at most one segment's compute.
 - **Estimates can be wrong** when the person starts something big; they are re-computed as the queue changes, and marked `rough` until measured.
-- **Asking before every long job** adds a step each time, and an app's long job waits until the person answers. The owner chose this over a default window, so nothing heavy runs when the person did not expect it.
+- **Asking before every long job** adds a step each time, and an app's long job waits until the person answers. The owner chose to ask each time, so nothing heavy runs when the person did not expect it.
 
 ## Consequences
 
@@ -127,7 +128,7 @@ Metadata only: no prompts, audio or results. The Node's queue reaches a desktop 
 Decided by the owner on 2026-12-18:
 
 - **O1. Tier order (§3):** the order in §3 is the default, and the person can change it in Settings. This is a setting, not only per-app raising.
-- **O2. Long jobs (§6):** changed from the leaning (idle or night by default). Before any long job starts, the person is always asked: now, tonight, or when the computer is idle, even when the queue is empty. Nothing long runs in the background unasked. OML §5.4's `long_jobs_window` describes an app's allowed window, not a choice per job, and OML has no paused reason for a job waiting for the person's answer; both gaps are raised on the specification.
+- **O2. Long jobs (§6):** before any long job starts, the person is always asked: now, tonight, or when the computer is idle, even when the queue is empty. Nothing long runs in the background unasked. OML §5.4's `long_jobs_window` describes an app's allowed window, not a choice per job, and OML has no paused reason for a job waiting for the person's answer; both gaps are raised on the specification.
 - **O3. Default per-app limits (§5):** as listed.
 
 ## Action items
