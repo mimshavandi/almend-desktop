@@ -247,6 +247,46 @@ pub(crate) fn check_content(what: &'static str, s: &str) -> Result<()> {
     Ok(())
 }
 
+/// The browser storage APIs an artifact's sandbox does not give it (it has no
+/// `allow-same-origin`): a page that uses one fails on its first call.
+const BROWSER_STORAGE: [&str; 4] = [
+    "localStorage",
+    "sessionStorage",
+    "indexedDB",
+    "document.cookie",
+];
+
+/// Refuse model-written page code that names a browser storage API. This is a text search, not a
+/// parse: the name inside a string or a comment is refused too. That is on purpose. A page that
+/// names one of these almost always uses it, a parser would add a dependency to catch the rare
+/// page that only mentions it, and a refused call costs one retry with a message that says what
+/// to write instead. The name must stand alone (`mylocalStorage` is not `localStorage`). This is
+/// guidance, not the boundary: the sandbox still blocks a page that hides the name.
+/// An update checks the text it adds (`new_str`), not the joined result, and the check follows the
+/// artifact's type, so a note file in a multi-file page that names one is refused too.
+pub(crate) fn check_no_browser_storage(ty: &ArtifactType, text: &str) -> Result<()> {
+    if !matches!(
+        ty,
+        ArtifactType::Html | ArtifactType::React | ArtifactType::Svg
+    ) {
+        return Ok(());
+    }
+    let ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    for api in BROWSER_STORAGE {
+        let mut from = 0;
+        while let Some(i) = text[from..].find(api) {
+            let at = from + i;
+            let before = text[..at].chars().next_back();
+            let after = text[at + api.len()..].chars().next();
+            if !before.is_some_and(ident) && !after.is_some_and(ident) {
+                return Err(ArtifactError::BrowserStorage { api });
+            }
+            from = at + api.len();
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn check_title(title: &str) -> Result<()> {
     let n = title.chars().count();
     if n > MAX_TITLE_CHARS {
@@ -469,6 +509,14 @@ impl<'c> ArtifactStore<'c> {
             }
             check_files(artifact_type, &files)?;
         }
+        if ctx.author == Author::Model {
+            check_no_browser_storage(artifact_type, &content)?;
+            for f in &files {
+                if let FileBody::Text(t) = &f.body {
+                    check_no_browser_storage(artifact_type, t)?;
+                }
+            }
+        }
         let id = Id::new();
         let type_json = serde_json::to_string(artifact_type)
             .map_err(|e| ArtifactError::Corrupt(e.to_string()))?;
@@ -552,6 +600,9 @@ impl<'c> ArtifactStore<'c> {
         let latest = latest_version(tx.conn, id)?;
         let (target, notes) =
             Target::of(&latest, path, entry_name(&artifact_type_of(tx.conn, id)?))?;
+        if ctx.author == Author::Model {
+            check_no_browser_storage(&artifact_type_of(tx.conn, id)?, &new_str)?;
+        }
         let text = target.text(&latest)?;
         let at = match find_unique(text, &old_str) {
             Matches::None => return Err(ArtifactError::NoMatch { id, n: latest.n }),
@@ -618,6 +669,9 @@ impl<'c> ArtifactStore<'c> {
         } else {
             content
         };
+        if ctx.author == Author::Model {
+            check_no_browser_storage(&artifact_type_of(tx.conn, id)?, &content)?;
+        }
         let latest = latest_version(tx.conn, id)?;
         let latest_n = latest.n;
         let (target, notes) =
@@ -980,17 +1034,21 @@ enum Target<'p> {
 }
 
 impl<'p> Target<'p> {
+    /// A `path` that is empty or only whitespace names no file: it is the same as none.
     /// The target. An artifact of one file stores no file name, so `entry` is the name its type
     /// implies (`index.html`, `index.tsx`, ...). A `path` that names it is allowed, with a note
-    /// that it was not needed; any other `path` is refused, never taken for the one file.
+    /// that it was not needed (matched exactly, no case folding or trimming); any other `path` is
+    /// refused, never taken for the one file.
     fn of(
         latest: &ArtifactVersion,
         path: Option<&'p str>,
         entry: Option<&str>,
     ) -> Result<(Self, Vec<String>)> {
+        // An empty `path` names no file: it is the same as leaving `path` out.
+        let path = path.filter(|p| !p.trim().is_empty());
         match (latest.files.is_empty(), path) {
             (true, None) => Ok((Self::Content, Vec::new())),
-            (true, Some(p)) if entry.is_some_and(|e| e.eq_ignore_ascii_case(p.trim())) => Ok((
+            (true, Some(p)) if entry == Some(p) => Ok((
                 Self::Content,
                 vec![format!(
                     "`path` `{p}` was not needed: this artifact is one file, so its whole \
@@ -1754,6 +1812,118 @@ pub(crate) mod tests {
         assert_eq!(store.get(id).unwrap().versions.len(), 2);
     }
 
+    fn make(
+        s: &ArtifactStore<'_>,
+        conv: Id,
+        ty: &ArtifactType,
+        content: &str,
+        ctx: &OpContext,
+    ) -> Result<Applied> {
+        s.create(conv, ty, "T", content, &[], &[], ctx)
+    }
+
+    #[test]
+    fn a_page_that_uses_browser_storage_is_refused_and_told_what_to_use() {
+        let c = db();
+        let s = ArtifactStore::new(&c);
+        let conv = Id::new();
+        let m = OpContext::model(None);
+        for (ty, code) in [
+            (
+                ArtifactType::React,
+                "const t = JSON.parse(window.localStorage.getItem('t'))",
+            ),
+            (
+                ArtifactType::Html,
+                "<script>sessionStorage.setItem('a','b')</script>",
+            ),
+            (ArtifactType::Html, "<script>indexedDB.open('x')</script>"),
+            (
+                ArtifactType::Svg,
+                "<script>document.cookie = 'a=b'</script>",
+            ),
+        ] {
+            let e = make(&s, conv, &ty, code, &m).unwrap_err().to_string();
+            assert!(
+                e.contains("almend.storage") && e.contains("does not work"),
+                "{e}"
+            );
+        }
+        assert!(
+            s.list(conv).unwrap().is_empty(),
+            "a refused create stores nothing"
+        );
+
+        // A name that only contains one of them is not one; the real API is fine.
+        for code in [
+            "const mylocalStorage = 1; const localStorageKey = 2; document.cookies",
+            "window.almend.storage.get('k')",
+        ] {
+            make(&s, conv, &ArtifactType::React, code, &m).unwrap();
+        }
+        // Prose and code in other types may name it; a person's own edit is not checked.
+        make(&s, conv, &ArtifactType::Markdown, "use localStorage", &m).unwrap();
+        make(
+            &s,
+            conv,
+            &ArtifactType::Code {
+                language: "js".into(),
+            },
+            "localStorage.x",
+            &m,
+        )
+        .unwrap();
+        make(
+            &s,
+            conv,
+            &ArtifactType::Html,
+            "<script>localStorage.x</script>",
+            &OpContext::user(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn rewrite_update_and_files_are_checked_too() {
+        let c = db();
+        let s = ArtifactStore::new(&c);
+        let conv = Id::new();
+        let m = OpContext::model(None);
+        let a = make(&s, conv, &ArtifactType::Html, "<p>hi</p>", &m).unwrap();
+        let id = a.artifact_id;
+        assert!(matches!(
+            s.rewrite(conv, id, None, "<script>localStorage.a</script>", None, &m),
+            Err(ArtifactError::BrowserStorage {
+                api: "localStorage"
+            })
+        ));
+        assert!(matches!(
+            s.update(
+                conv,
+                id,
+                None,
+                "hi",
+                "<script>sessionStorage.a</script>",
+                &m
+            ),
+            Err(ArtifactError::BrowserStorage {
+                api: "sessionStorage"
+            })
+        ));
+        assert_eq!(s.get(id).unwrap().versions.len(), 1, "nothing was written");
+        s.update(conv, id, None, "hi", "window.almend.storage", &m)
+            .unwrap();
+
+        let file = ArtifactFile {
+            path: "index.tsx".into(),
+            body: FileBody::Text("localStorage.setItem('a','b')".into()),
+        };
+        let e = s
+            .create(conv, &ArtifactType::React, "T", "", &[file], &[], &m)
+            .unwrap_err();
+        assert!(matches!(e, ArtifactError::BrowserStorage { .. }), "{e}");
+    }
+
     #[test]
     fn writes_nest_inside_a_callers_transaction() {
         let conn = db();
@@ -2352,6 +2522,14 @@ mod multi_file_tests {
             "binary"
         );
 
+        // A blank `path` is no path: on several files it is refused like a missing one.
+        for blank in ["", "  "] {
+            assert!(matches!(
+                s.update(conv, id, Some(blank), "a", "b", &ctx),
+                Err(ArtifactError::InvalidFiles(_))
+            ));
+        }
+
         // A rewrite with a new path adds a file; the rules still hold.
         let v3 = s
             .rewrite(conv, id, Some("data/rows.csv"), "a,b\n1,2", None, &ctx)
@@ -2410,6 +2588,46 @@ mod multi_file_tests {
             )
             .unwrap();
         assert_eq!(r.notes.len(), 1);
+        // An empty or blank `path` names no file, so it is the same as none; the entry name is
+        // matched exactly, not loosely.
+        for blank in ["", "  "] {
+            let u = s
+                .update(conv, a.artifact_id, Some(blank), "c", "d", &ctx)
+                .unwrap();
+            assert!(u.notes.is_empty(), "{:?}", u.notes);
+            s.update(conv, a.artifact_id, None, "d", "c", &ctx).unwrap();
+        }
+        assert!(
+            s.update(conv, a.artifact_id, Some("index.html.bak"), "c", "d", &ctx)
+                .is_err()
+        );
+        for loose in ["INDEX.HTML", " index.html "] {
+            assert!(
+                matches!(
+                    s.update(conv, a.artifact_id, Some(loose), "c", "d", &ctx),
+                    Err(ArtifactError::InvalidFiles(_))
+                ),
+                "{loose}"
+            );
+        }
+        // Code has no implied file name: any path is refused.
+        let code = s
+            .create(
+                conv,
+                &ArtifactType::Code {
+                    language: "rust".into(),
+                },
+                "C",
+                "fn a() {}",
+                &[],
+                &[],
+                &ctx,
+            )
+            .unwrap();
+        assert!(
+            s.update(conv, code.artifact_id, Some("main.rs"), "a", "b", &ctx)
+                .is_err()
+        );
         for other in ["logo.svg", "index.tsx"] {
             let e = s
                 .rewrite(conv, a.artifact_id, Some(other), "<svg/>", None, &ctx)
@@ -2425,7 +2643,7 @@ mod multi_file_tests {
             );
         }
         // Nothing was changed by the refused calls.
-        assert_eq!(s.get(a.artifact_id).unwrap().versions.len(), 3);
+        assert_eq!(s.get(a.artifact_id).unwrap().versions.len(), 7);
         assert!(
             s.update(conv, a.artifact_id, None, "c", "d", &ctx)
                 .unwrap()

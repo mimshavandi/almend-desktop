@@ -9,6 +9,15 @@ pub enum ArtifactError {
     #[error("artifact {id} not found")]
     NotFound { id: Id },
 
+    /// A page the model wrote names a browser storage API the sandbox does not give it.
+    #[error(
+        "`{api}` does not work in an artifact: the page runs in a sandbox with no browser \
+         storage. To remember things between visits, ask for `capabilities: [\"storage\"]` and \
+         use `window.almend.storage` (`get(key)`, `set(key, value)`, `delete(key)`, `keys()`; \
+         values are strings, so use JSON). Rewrite the page without `{api}`."
+    )]
+    BrowserStorage { api: &'static str },
+
     /// The id a model gave is not one of this chat's artifacts. Written for the model: it names
     /// the ids that exist, so the next call can use one.
     #[error("there is no artifact {id} in this chat. {}", known_ids(.known))]
