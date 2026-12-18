@@ -621,10 +621,10 @@ pub fn detect_compute() -> (Machine, dn_models::compute::Compute) {
     (machine, compute)
 }
 
-/// Load settings for the GGUF at `path` on `machine`. llama.cpp's defaults, unless the fit
-/// estimator splits the model between the GPU and the CPU (MoE experts in RAM, or some of a
-/// dense model's layers on the CPU); then its recommended context, KV type and placement,
-/// which were estimated together (T-INF-20).
+/// Load settings for the GGUF at `path` on `machine`: the context and KV type the fit
+/// estimator recommended, whatever the placement, and its placement too where it splits the
+/// model between the GPU and the CPU (MoE experts in RAM, or some of a dense model's layers
+/// on the CPU). They were estimated together (T-INF-20, #1095).
 ///
 /// A catalogue entry's pinned context and KV cache (`pin`, #586) come first, wherever they
 /// fit this machine; then the context and KV type are always set, never llama.cpp's
@@ -655,8 +655,6 @@ pub fn load_options(
         }
         return LoadOptions {
             prompt_cache,
-            n_ctx: Some(e.n_ctx),
-            kv_cache: kv_quant(e.kv),
             ..options_for(&e, fp.n_layer)
         };
     }
@@ -686,19 +684,24 @@ fn kv_quant(kv: dn_models::fit::KvType) -> KvCacheQuant {
 }
 
 fn options_for(rec: &dn_models::fit::Estimate, n_layer: u32) -> LoadOptions {
+    // The context and KV type the estimate was made for, whatever the placement: llama.cpp's
+    // own default (8,192 tokens) is not what the machine was checked against (#1095).
+    let base = LoadOptions {
+        n_ctx: Some(rec.n_ctx),
+        kv_cache: kv_quant(rec.kv),
+        ..LoadOptions::default()
+    };
     if !rec.placement.is_split() {
-        return LoadOptions::default();
+        return base;
     }
     LoadOptions {
-        n_ctx: Some(rec.n_ctx),
         gpu_layers: rec.placement.gpu_layers,
         moe_offload: match rec.placement.moe_cpu_layers {
             0 => MoeOffload::None,
             k if k >= n_layer => MoeOffload::All,
             k => MoeOffload::FirstLayers(k),
         },
-        kv_cache: kv_quant(rec.kv),
-        ..LoadOptions::default()
+        ..base
     }
 }
 
@@ -2344,6 +2347,186 @@ mod tests {
         }
     }
 
+    /// Qwen3-8B Q4_K_M: 5.0 GB, 36 layers, 8 KV heads of 128, trained for 40,960 tokens.
+    fn qwen3_8b() -> ModelFootprint {
+        ModelFootprint {
+            weight_bytes: 5_030_000_000,
+            expert_bytes: 0,
+            expert_count: 0,
+            expert_used: 0,
+            n_params: 8_190_000_000,
+            n_layer: 36,
+            n_ctx_train: 40_960,
+            n_vocab: 151_936,
+            n_embd: 4096,
+            kv_elems_per_token: 36 * 8 * 256,
+            swa_kv_elems_per_token: 0,
+            sliding_window: 0,
+            quant: Some("Q4_K_M".into()),
+            embedding: false,
+        }
+    }
+
+    /// A model that only reports a loaded context of `n` tokens; the assembler estimates sizes.
+    struct Loaded(u32);
+    impl ChatModel for Loaded {
+        fn chat(&self, _req: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
+            unreachable!("the assembler doesn't call the model")
+        }
+        fn limits<'a>(
+            &'a self,
+            _model: &'a ModelRef,
+        ) -> dn_core::chat::BoxFuture<'a, dn_core::chat::ModelLimits> {
+            let l = dn_core::chat::ModelLimits::known(self.0, dn_core::chat::LimitSource::Loaded);
+            Box::pin(async move { l })
+        }
+    }
+
+    /// The chat of #1095 as the app builds it: its own system prompt and answer rules, the
+    /// artifact, data and contrast tools, then "Hi", "create a to do list artefact" (one React
+    /// artifact) and the short report that "Ask to fix" sends.
+    async fn assemble_the_three_turns(
+        n_ctx: u32,
+    ) -> Result<dn_runtime::Assembled, dn_runtime::AssembleError> {
+        use dn_core::chat::{ChatMessage, Role, ToolCall};
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+        let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
+        let guides = vec![
+            (
+                "artifact-checklist".to_string(),
+                "A list the person ticks off.".to_string(),
+            ),
+            (
+                "artifact-design".to_string(),
+                "How a page should look.".to_string(),
+            ),
+        ];
+        let mut tools: Vec<_> = dn_artifacts::tool_specs()
+            .into_iter()
+            .map(|s| {
+                if s.name == dn_artifacts::protocol::TOOL_GUIDE {
+                    dn_artifacts::protocol::guide_spec(&guides)
+                } else {
+                    s
+                }
+            })
+            .collect();
+        tools.extend([
+            dn_data::tool::spec(),
+            dn_data::tool::aggregate_spec(),
+            dn_tools::contrast::tool_spec(),
+            dn_tools::results::more_spec(),
+        ]);
+        let component = "export default function App() {\n  const [items, setItems] = React.useState([]);\n  const [text, setText] = React.useState('');\n  const add = () => { if (text.trim()) { setItems([...items, { id: Date.now(), text, done: false }]); setText(''); } };\n  const toggle = (id) => setItems(items.map((i) => (i.id === id ? { ...i, done: !i.done } : i)));\n  const remove = (id) => setItems(items.filter((i) => i.id !== id));\n  return (\n    <div className=\"p-4 max-w-md mx-auto\">\n      <h1 className=\"text-xl font-bold mb-2\">To-do list</h1>\n      <div className=\"flex gap-2 mb-3\">\n        <input className=\"border rounded px-2 py-1 flex-1\" value={text} onChange={(e) => setText(e.target.value)} placeholder=\"Add a task\" />\n        <button className=\"bg-blue-600 text-white px-3 py-1 rounded\" onClick={add}>Add</button>\n      </div>\n      <ul>\n        {items.map((i) => (\n          <li key={i.id} className=\"flex items-center gap-2 py-1\">\n            <input type=\"checkbox\" checked={i.done} onChange={() => toggle(i.id)} />\n            <span className={i.done ? 'line-through text-gray-400 flex-1' : 'flex-1'}>{i.text}</span>\n            <button onClick={() => remove(i.id)} aria-label=\"Delete\">x</button>\n          </li>\n        ))}\n      </ul>\n    </div>\n  );\n}\n";
+        let mut call = ChatMessage::text(Role::Assistant, "");
+        call.tool_calls = vec![ToolCall {
+            id: "c1".into(),
+            name: "artifact_create".into(),
+            arguments: serde_json::json!({
+                "type": "react", "title": "To-do list", "content": component,
+                "capabilities": ["storage"]
+            }),
+        }];
+        let mut result = ChatMessage::text(
+            Role::Tool,
+            r#"{"id":"01a28946-b41f-76be-8f82-d80424ad38c0","ok":true,"title":"To-do list","version":1}"#,
+        );
+        result.tool_call_id = Some("c1".into());
+        let parts = dn_runtime::Parts {
+            system: vec![
+                read("agents/assistant.default/prompt/v3.md"),
+                read("shared/answer.rules/prompt/v2.md"),
+            ],
+            tools,
+            turns: vec![
+                ChatMessage::text(Role::User, "Hi"),
+                ChatMessage::text(Role::Assistant, "Hi! How can I help?"),
+                ChatMessage::text(Role::User, "create a to do list artefact"),
+                call,
+                result,
+                ChatMessage::text(Role::Assistant, "Made the to-do list."),
+            ],
+            input: Some(ChatMessage::text(
+                Role::User,
+                "Fix this problem in the artifact: the Delete button does nothing when the list \
+                 has more than one item. The artifact reported: TypeError: items.filter is not a \
+                 function.",
+            )),
+            recap: Some("Today is 2026-12-18.".into()),
+            ..Default::default()
+        };
+        let template = dn_core::chat::ChatRequest {
+            model: "local:qwen3-8b-q4_k_m".parse().unwrap(),
+            messages: vec![],
+            tools: vec![],
+            max_tokens: None,
+            temperature: None,
+            response_schema: None,
+            reasoning: Default::default(),
+            caller: "chat.reply".into(),
+            cache_prefix: None,
+            adapter: None,
+            native_web_search: None,
+        };
+        dn_runtime::assemble(
+            &Loaded(n_ctx),
+            &dn_runtime::Policy::chat(),
+            parts,
+            &template,
+            &dn_runtime::Estimator::default(),
+            "test",
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn the_three_turn_chat_fits_the_estimated_context_but_not_the_default_one() {
+        // llama.cpp's default context for this model, which the load used for every machine
+        // whose placement is not split: the chat is too long on its third turn.
+        let default_ctx = 8192;
+        match assemble_the_three_turns(default_ctx).await {
+            Err(dn_runtime::AssembleError::TooLong { needed, budget, .. }) => {
+                assert!(needed > budget, "{needed} > {budget}")
+            }
+            other => panic!(
+                "expected too long at {default_ctx}: {:?}",
+                other.map(|a| a.context)
+            ),
+        }
+        // The context the estimator chooses for a 16 GB computer with no GPU, which the load
+        // now uses: it fits, and nothing of the chat is left out.
+        let gib = dn_models::fit::GIB;
+        let r = dn_models::fit(&qwen3_8b(), &Machine::cpu_only(16 * gib));
+        let a = assemble_the_three_turns(r.recommended.n_ctx).await.unwrap();
+        assert!(a.dropped.is_empty());
+    }
+
+    #[test]
+    fn the_estimated_context_is_loaded_even_when_every_layer_runs_in_one_place() {
+        // #1095: with no GPU (or all of it on one), the placement is not split, and the
+        // load options used to fall back to llama.cpp's default of 8,192 tokens whatever
+        // the estimator chose. The chat's input budget is then about 4,000 tokens, which
+        // the tool schemas, the system prompt and one artifact fill.
+        let gib = dn_models::fit::GIB;
+        for machine in [
+            Machine::cpu_only(16 * gib),
+            Machine::cpu_only(32 * gib),
+            Machine::unified(64 * gib),
+            Machine::discrete(32 * gib, 24 * gib),
+        ] {
+            let r = dn_models::fit(&qwen3_8b(), &machine);
+            let o = options_for(&r.recommended, 36);
+            assert_eq!(
+                o.n_ctx,
+                Some(r.recommended.n_ctx),
+                "{:?}: the estimator chose {} tokens",
+                machine.memory,
+                r.recommended.n_ctx
+            );
+            assert_eq!(o.kv_cache, kv_quant(r.recommended.kv));
+        }
+    }
+
     #[test]
     fn moe_preset_sets_load_options_and_explains_itself() {
         let gib = dn_models::fit::GIB;
@@ -2364,11 +2547,15 @@ mod tests {
             options_for(&r.recommended, m.n_layer).moe_offload,
             MoeOffload::All
         );
-        // All on the GPU: llama.cpp defaults, nothing extra to explain.
+        // All on the GPU: no placement to set, but the estimated context and KV type still are.
         let r = dn_models::fit(&m, &Machine::unified(64 * gib));
         assert_eq!(
             options_for(&r.recommended, m.n_layer),
-            LoadOptions::default()
+            LoadOptions {
+                n_ctx: Some(r.recommended.n_ctx),
+                kv_cache: kv_quant(r.recommended.kv),
+                ..LoadOptions::default()
+            }
         );
         assert!(!fit_view(&r, false).reason.contains("regular memory"));
         // A model that won't fit isn't explained as a split.
