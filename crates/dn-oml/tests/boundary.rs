@@ -20,6 +20,10 @@ const ALLOWED: &[&str] = &[
     "dn-secrets",
 ];
 
+/// Reads the full graph for every target platform, so a dependency that only one platform
+/// builds still counts. Not `--offline`: a machine's package cache may lack crates for other
+/// platforms (CI's macOS runner did), and cargo fetches them when needed. `--locked` keeps
+/// the lock file unchanged.
 fn metadata() -> Value {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let manifest = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
@@ -28,7 +32,7 @@ fn metadata() -> Value {
             "metadata",
             "--format-version",
             "1",
-            "--offline",
+            "--locked",
             "--manifest-path",
         ])
         .arg(manifest)
