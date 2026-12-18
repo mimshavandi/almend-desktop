@@ -8,8 +8,8 @@ import { describe, expect, it } from "vitest";
 // between the chat and the pane and the chip above the pane. jsdom does no layout, so this checks
 // what makes the positions follow: the title bar uses the frame's own column template (one variable
 // that every window state changes), and its title and chip sit in the column the chat is in.
-// Measured in a browser with the pane open and closed, the sidebar shown and hidden, at 1280, 1920
-// and 2560 px: the title's centre is the chat column's centre and the chip's right edge is its right edge.
+// The positions themselves were measured in a browser (pane open and closed, sidebar shown and hidden,
+// 1280, 1920, 2560 px): the table is in the pull request, not asserted here.
 
 const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "styles.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
 
@@ -61,7 +61,8 @@ describe("Title bar layout follows the chat column", () => {
     // Where a button shares the chat's column (sidebar hidden; no pane column) the box gives way to it.
     expect(rule(".app.sidebar-collapsed .titlebar")).toMatch(/--tb-rs:\s*var\(--tb-start-w\)/);
     expect(rule(".app.artifacts-open .titlebar")).toMatch(/--tb-re:\s*0px/);
-    expect(css).toMatch(/@media \(max-width: 1023px\)[\s\S]*\.app\.artifacts-open \.titlebar\s*\{\s*--tb-re:\s*var\(--tb-end-w\)/);
+    const overlay = css.match(/@media \(max-width: 1023px\)\s*\{\s*\.app\.artifacts-open:not\(\.sidebar-collapsed\)[\s\S]*?\n\}/)![0];
+    expect(overlay).toMatch(/\.app\.artifacts-open \.titlebar\s*\{\s*--tb-re:\s*var\(--tb-end-w\)/);
     expect(rule(".titlebar-main")).toMatch(/padding-left:\s*max\(var\(--tb-side\),\s*var\(--tb-rs\)\)/);
     expect(rule(".titlebar-main")).toMatch(/padding-right:\s*max\(var\(--tb-side\),\s*var\(--tb-re\)\)/);
     // The traffic lights on macOS.

@@ -69,7 +69,7 @@ kbd { font-family: var(--dn-font-sans); font-size: var(--dn-text-xs); color: var
   font-weight: var(--dn-weight-medium); color: var(--dn-color-text-muted);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.titlebar-chip { grid-column: 3; justify-self: end; display: flex; align-items: center; gap: var(--dn-space-2); min-width: 0; }
+.titlebar-chip { grid-column: 3; justify-self: end; display: flex; align-items: center; gap: var(--dn-space-2); min-width: 0; white-space: nowrap; }
 
 /* ---------- buttons ---------- */
 .dn-btn {
