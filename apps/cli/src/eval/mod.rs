@@ -172,6 +172,18 @@ impl ModelArgs {
         self.model.clone()
     }
 
+    /// The model's short name: a GGUF's file name without `.gguf`, or the server's model name.
+    pub fn name(&self) -> String {
+        if !self.is_local() {
+            return self.model.clone();
+        }
+        let file = Path::new(&self.model)
+            .file_name()
+            .map_or_else(|| self.model.clone(), |s| s.to_string_lossy().into_owned());
+        file.strip_suffix(".gguf")
+            .map_or(file.clone(), str::to_string)
+    }
+
     /// Whether the model runs on this computer (a GGUF, not a server).
     pub fn is_local(&self) -> bool {
         self.endpoint.is_none()
