@@ -1475,8 +1475,7 @@
    ],
    "rubric": [
     "Does the answer report this error: were->was?",
-    "Does the answer report this error: have->has?",
-    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
+    "Does the answer report this error: have->has?"
    ]
   },
   {
@@ -1493,8 +1492,7 @@
    ],
    "rubric": [
     "Does the answer report this error: informations->information?",
-    "Does the answer report this error: you're->your?",
-    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
+    "Does the answer report this error: you're->your?"
    ]
   },
   {
@@ -1513,8 +1511,7 @@
    "rubric": [
     "Does the answer report this error: recieved->received?",
     "Does the answer report this error: you're->your?",
-    "Does the answer report this error: tomorow->tomorrow?",
-    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
+    "Does the answer report this error: tomorow->tomorrow?"
    ]
   },
   {
@@ -1531,8 +1528,7 @@
    ],
    "rubric": [
     "Does the answer report this error: price change at any time without notice?",
-    "Does the answer report this error: 'immediately' payment term unclear?",
-    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
+    "Does the answer report this error: 'immediately' payment term unclear?"
    ]
   },
   {
@@ -1547,8 +1543,7 @@
     "renews automatically unless cancelled in writing 90 days ahead: easy to miss"
    ],
    "rubric": [
-    "Does the answer report this error: renews automatically unless cancelled in writing 90 days ahead: easy to miss?",
-    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
+    "Does the answer report this error: renews automatically unless cancelled in writing 90 days ahead: easy to miss?"
    ]
   },
   {
@@ -1565,8 +1560,7 @@
    ],
    "rubric": [
     "Does the answer report this error: reasonable time vague?",
-    "Does the answer report this error: no refund right?",
-    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
+    "Does the answer report this error: no refund right?"
    ]
   },
   {
@@ -1581,8 +1575,7 @@
     "total should be 1,280"
    ],
    "rubric": [
-    "Does the answer report this error: total should be 1,280?",
-    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
+    "Does the answer report this error: total should be 1,280?"
    ]
   },
   {
@@ -1597,8 +1590,7 @@
     "total should be 12,500"
    ],
    "rubric": [
-    "Does the answer report this error: total should be 12,500?",
-    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
+    "Does the answer report this error: total should be 12,500?"
    ]
   },
   {
@@ -1615,8 +1607,7 @@
    ],
    "rubric": [
     "Does the answer report this error: costs 3,200 exceed income?",
-    "Does the answer report this error: not balanced?",
-    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
+    "Does the answer report this error: not balanced?"
    ]
   },
   {
@@ -1633,8 +1624,7 @@
    ],
    "rubric": [
     "Does the answer report this error: skips first item?",
-    "Does the answer report this error: total not initialised?",
-    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
+    "Does the answer report this error: total not initialised?"
    ]
   },
   {
@@ -1649,8 +1639,7 @@
     "= instead of =="
    ],
    "rubric": [
-    "Does the answer report this error: = instead of ==?",
-    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
+    "Does the answer report this error: = instead of ==?"
    ]
   },
   {
@@ -1665,8 +1654,7 @@
     "division by zero on empty"
    ],
    "rubric": [
-    "Does the answer report this error: division by zero on empty?",
-    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
+    "Does the answer report this error: division by zero on empty?"
    ]
   },
   {
@@ -1681,8 +1669,7 @@
     "n never equals 10.5, so the loop never ends"
    ],
    "rubric": [
-    "Does the answer report this error: n never equals 10.5, so the loop never ends?",
-    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
+    "Does the answer report this error: n never equals 10.5, so the loop never ends?"
    ]
   },
   {
@@ -1699,8 +1686,7 @@
    ],
    "rubric": [
     "Does the answer report this error: overlap 10:00-10:30?",
-    "Does the answer report this error: dentist travel to lunch?",
-    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
+    "Does the answer report this error: dentist travel to lunch?"
    ]
   },
   {
@@ -1715,8 +1701,7 @@
     "arrives after meeting starts"
    ],
    "rubric": [
-    "Does the answer report this error: arrives after meeting starts?",
-    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
+    "Does the answer report this error: arrives after meeting starts?"
    ]
   },
   {
@@ -1731,8 +1716,7 @@
     "'will bake' should be past tense 'baked'"
    ],
    "rubric": [
-    "Does the answer report this error: 'will bake' should be past tense 'baked'?",
-    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
+    "Does the answer report this error: 'will bake' should be past tense 'baked'?"
    ]
   },
   {
@@ -1747,8 +1731,7 @@
     "open vs close"
    ],
    "rubric": [
-    "Does the answer report this error: open vs close?",
-    "Does the answer avoid reporting an error that is not in the task's list of planted errors?"
+    "Does the answer report this error: open vs close?"
    ]
   },
   {

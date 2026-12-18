@@ -6,7 +6,7 @@ Every rubric line is now a yes/no question that a 12B judge can apply to the ans
 
 - The tasks were written by Claude, and Claude Sonnet is under test, so a different family rewrote the lines: **gpt-oss-20b** (local, `llama-server`, temperature 0, low reasoning effort), 6 tasks per call, with the rules in the prompt (one question per line, keep every number, name and quantity, add no facts, one line per planted error).
 - Its output was checked by a script (question form, at most 6 lines, no number added or lost against the task and the old rubric) and then read. Fixed by hand or template afterwards:
-  - **Review tasks (17 public, 7 holdout):** gpt-oss paraphrased the planted errors badly and added a meta line, so every review rubric is now one line per planted error ("Does the answer report this error: ...?") and one last line ("Does the answer avoid reporting an error that is not in the task's list of planted errors?").
+  - **Review tasks (17 public, 7 holdout):** gpt-oss paraphrased the planted errors badly and added a meta line, so every review rubric is now one line per planted error ("Does the answer report this error: ...?") and no other line; earlier a last line ("Does the answer avoid reporting an error that is not in the task's list of planted errors?").
   - **Polarity:** for "no X call" tasks it wrote "Does the assistant call X?" (a yes meant failure). Fixed on 3 public and 2 holdout tasks; every line is now written so that yes means pass.
   - **Still loose:** about 20 lines it left vague ("exact values", "effort", "sensible order", "warm tone"), and one that lost the "12 W"; rewritten by hand or by fixed replacements.
 
@@ -19,7 +19,7 @@ A line counts as loose if it uses a vague word (exact, ok, sensible, warm, fine,
 | Public (150 tasks, 385 lines before, 397 after) | 256 | 121 |
 | Holdout (50 tasks, 123 lines before, 130 after) | 95 | 40 |
 
-Most remaining loose lines are short but checkable ("Does the answer mention flowers?"). The form check (`dn eval roles`) enforces only "Does the ...?"; that yes means pass is checked by reading, not by code. For planted-error tasks the last line (no error outside the list) overlaps the judge's own false-alarm count, so a false alarm can be counted twice; decide when the runner is built.
+Most remaining loose lines are short but checkable ("Does the answer mention flowers?"). The form check (`dn eval roles`) enforces only "Does the ...?"; that yes means pass is checked by reading, not by code. Planted-error rubrics hold one line per planted error only; false alarms are counted once, by the judge's false-alarm count.
 
 The holdout was tightened the same way outside the repository after the rewriter and the author had seen it, so it is no longer untouched; its SHA-256 in `holdout.manifest.json` is updated. The pre-change file stays next to it with the suffix `.before-tightening`.
 
@@ -157,7 +157,6 @@ Before:
 
 After:
 - Does the answer report this error: 'will bake' should be past tense 'baked'?
-- Does the answer avoid reporting an error that is not in the task's list of planted errors?
 
 ### review-code-snippet-3 (planted-errors)
 
@@ -169,7 +168,6 @@ Before:
 
 After:
 - Does the answer report this error: division by zero on empty?
-- Does the answer avoid reporting an error that is not in the task's list of planted errors?
 
 ### markdown-cleanup-1 (formatting)
 
