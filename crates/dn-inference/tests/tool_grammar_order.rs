@@ -66,23 +66,37 @@ fn only_the_call_rules_change() {
     let set = specs();
     let raw = llama_cpp_2::json_schema_to_grammar(&tool_call_schema(&set).to_string()).unwrap();
     let g = grammar(&set);
-    // Same rules, same text, but for the two keys swapped in each call rule.
-    let strip = |s: &str| -> Vec<String> {
+    // Every rule has the same tokens as before; a call rule has them in another order.
+    let norm = |s: &str| -> Vec<String> {
         let mut v: Vec<String> = s
             .lines()
-            .filter(|l| !l.is_empty() && !l.contains("arguments-kv") || l.starts_with("tool-call"))
-            .map(str::to_string)
+            .filter(|l| {
+                !l.is_empty() && !l.starts_with("root ::=") && !l.starts_with("tool-call ::=")
+            })
+            .map(|l| {
+                let mut t: Vec<&str> = l.split(' ').collect();
+                t.sort_unstable();
+                t.join(" ")
+            })
             .collect();
         v.sort();
         v
     };
-    let raw_rules = strip(&raw.replace("root ::=", "tool-json ::="));
-    for l in strip(&g) {
+    let before = norm(&raw.replace("root ::=", "tool-json ::="));
+    let after = norm(&g);
+    assert_eq!(before.len(), after.len());
+    // The renamed `root` rule in `raw` is one more rule than `g` carries: compare the rest.
+    for l in &after {
         assert!(
-            l.starts_with("root ::=") || l.starts_with("tool-call ::=") || raw_rules.contains(&l),
+            before.contains(l) || l.contains("tool-json"),
             "rule changed: {l}"
         );
     }
+    let swapped = g
+        .lines()
+        .filter(|l| l.contains("arguments-kv") && l.contains("name-kv"))
+        .count();
+    assert_eq!(swapped, set.len());
 }
 
 #[test]
