@@ -2,6 +2,17 @@
 
 use serde_json::{Map, Value, json};
 
+/// The most characters of an app-sent name echoed back in `param` or `message`.
+pub const MAX_ECHOED_PARAM_CHARS: usize = 64;
+
+/// `s`, cut to at most `max` characters, with `…` when cut.
+pub(crate) fn truncate(s: &str, max: usize) -> String {
+    match s.char_indices().nth(max) {
+        Some((i, _)) => format!("{}…", &s[..i]),
+        None => s.to_string(),
+    }
+}
+
 /// The §4.9 error types this host answers with. Only the ones it uses are listed; the rest
 /// arrive with the endpoints that need them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,12 +73,16 @@ impl ApiError {
         }
     }
 
+    /// Sets `param`, cut to [`MAX_ECHOED_PARAM_CHARS`] characters.
     pub fn with_param(mut self, param: impl Into<String>) -> Self {
-        self.param = Some(param.into());
+        self.param = Some(truncate(&param.into(), MAX_ECHOED_PARAM_CHARS));
         self
     }
 
+    /// Echoes at most [`MAX_ECHOED_PARAM_CHARS`] characters of the parameter's name.
     pub fn unsupported_parameter(param: &str) -> Self {
+        let param = truncate(param, MAX_ECHOED_PARAM_CHARS);
+        let param = param.as_str();
         Self::new(
             ErrorType::UnsupportedParameter,
             format!("This host does not support the parameter `{param}` here."),
@@ -124,6 +139,18 @@ mod tests {
         assert_eq!(e.body()["error"]["code"], "not_implemented");
         assert_eq!(e.body()["error"]["param"], Value::Null);
         assert_eq!(e.body()["error"]["oml"]["reason"], "needs_inference_queue");
+    }
+
+    #[test]
+    fn echoed_names_are_truncated() {
+        let long = "p".repeat(500);
+        let e = ApiError::unsupported_parameter(&long);
+        let param = e.param.unwrap();
+        assert_eq!(param.chars().count(), MAX_ECHOED_PARAM_CHARS + 1);
+        assert!(param.ends_with('…'));
+        assert!(e.message.len() < 200);
+        assert_eq!(truncate("éé", 1), "é…");
+        assert_eq!(truncate("ab", 2), "ab");
     }
 
     #[test]

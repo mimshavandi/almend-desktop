@@ -9,9 +9,17 @@
 //!   content (ADR-0030 §2, OML §6.5).
 //!
 //! **Ending a grant** ([`revoke_grant`], or expiry) deletes everything held for it and keeps
-//! only its app id and end time, so the app can be told `grant_revoked` (OML §1.6); [`purge`]
-//! removes even that after 30 days. Grants are not devices: nothing here touches the device
-//! group.
+//! only its row id, app id and end time, so the app can be told `grant_revoked` (OML §1.6);
+//! [`purge`] removes even that after 30 days. Grants are not devices: nothing here touches
+//! the device group.
+//!
+//! **Housekeeping:** nothing in this crate runs on a timer. The app's housekeeping must call
+//! [`purge`] regularly; it also ends grants past their `expires_at` for apps that never
+//! reconnect ([`end_expired`]).
+//!
+//! **Declared names:** `app_name` and `app_developer` are stored as the app sent them. The
+//! approval screen and Settings › Paired apps must strip control and bidirectional-override
+//! characters before showing them (OML §1.4).
 
 use crate::manifest::{Manifest, ValidManifest};
 use crate::matching::{CapabilityMatch, MatchGap};
@@ -24,22 +32,34 @@ use std::fmt;
 pub const ENDED_GRANT_KEPT_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// How long activity metadata is kept (ADR-0030 §7: the last 7 days).
 pub const ACTIVITY_KEPT_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+/// The most activity rows kept per grant; the oldest go first. A bound until the inference
+/// queue (ADR-0032) enforces per-app request limits.
+pub const MAX_ACTIVITY_PER_GRANT: i64 = 1000;
 
 const MIGRATION_1: &str = "
 CREATE TABLE oml_grants (
     id              TEXT PRIMARY KEY,
     -- The app install's Ed25519 public key, 64 lowercase hex characters.
     app_id          TEXT    NOT NULL,
-    -- Declared by the app, never verified. NULL once the grant has ended.
+    -- Declared by the app, never verified. Everything but id, app_id and revoked_at is
+    -- NULL once the grant has ended (OML §1.6).
     app_name        TEXT,
     app_developer   TEXT,
     manifest_json   TEXT,
     manifest_digest TEXT,
     limits_json     TEXT,
-    created_at      INTEGER NOT NULL,
+    created_at      INTEGER,
     expires_at      INTEGER,
     revoked_at      INTEGER,
-    CHECK ((revoked_at IS NULL) = (manifest_json IS NOT NULL))
+    CHECK (
+        (revoked_at IS NULL AND app_name IS NOT NULL AND manifest_json IS NOT NULL
+            AND manifest_digest IS NOT NULL AND limits_json IS NOT NULL
+            AND created_at IS NOT NULL)
+        OR
+        (revoked_at IS NOT NULL AND app_name IS NULL AND app_developer IS NULL
+            AND manifest_json IS NULL AND manifest_digest IS NULL AND limits_json IS NULL
+            AND created_at IS NULL AND expires_at IS NULL)
+    )
 );
 -- One live grant per app install.
 CREATE UNIQUE INDEX oml_grants_live_app ON oml_grants (app_id) WHERE revoked_at IS NULL;
@@ -253,16 +273,6 @@ pub fn create_grant(conn: &Connection, new: NewGrant, now_ms: i64) -> Result<Gra
         });
     }
     let app = new.app.to_string();
-    let live: Option<String> = conn
-        .query_row(
-            "SELECT id FROM oml_grants WHERE app_id = ?1 AND revoked_at IS NULL",
-            [&app],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if live.is_some() {
-        return Err(GrantError::AlreadyGranted);
-    }
 
     let manifest = new.manifest.manifest();
     let grant = Grant {
@@ -276,6 +286,8 @@ pub fn create_grant(conn: &Connection, new: NewGrant, now_ms: i64) -> Result<Gra
         expires_at: new.expires_at,
     };
     let tx = conn.unchecked_transaction()?;
+    // The partial unique index allows one live grant per app; checking it here, in the
+    // insert, leaves no window between a check and the write.
     tx.execute(
         "INSERT INTO oml_grants (id, app_id, app_name, app_developer, manifest_json,
              manifest_digest, limits_json, created_at, expires_at)
@@ -291,7 +303,16 @@ pub fn create_grant(conn: &Connection, new: NewGrant, now_ms: i64) -> Result<Gra
             now_ms,
             grant.expires_at,
         ],
-    )?;
+    )
+    .map_err(|e| match &e {
+        rusqlite::Error::SqliteFailure(f, Some(msg))
+            if f.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
+                && msg.contains("oml_grants.app_id") =>
+        {
+            GrantError::AlreadyGranted
+        }
+        _ => GrantError::Sqlite(e),
+    })?;
     for (i, c) in grant.capabilities.iter().enumerate() {
         tx.execute(
             "INSERT INTO oml_grant_capabilities (grant_id, capability_id, capability_type, position)
@@ -407,8 +428,9 @@ fn load_capabilities(
 }
 
 /// Ends a grant (the person revoked it, the app ended it, or it expired): deletes its
-/// capabilities, bound models, activity, manifest, declared name and limits, keeping only
-/// the app id and end time (OML §1.6). Returns `false` if it wasn't live.
+/// capabilities, bound models, activity, manifest, declared name, limits and times, keeping
+/// only the row id (so the row can be purged), the app id and the end time (OML §1.6).
+/// Returns `false` if it wasn't live.
 ///
 /// Queued and running work, results, voices and per-grant caches don't exist yet; they
 /// arrive with the inference queue (ADR-0032), which must cancel and delete them here.
@@ -416,7 +438,8 @@ pub fn revoke_grant(conn: &Connection, grant_id: &str, now_ms: i64) -> Result<bo
     let tx = conn.unchecked_transaction()?;
     let n = tx.execute(
         "UPDATE oml_grants SET revoked_at = ?2, app_name = NULL, app_developer = NULL,
-             manifest_json = NULL, manifest_digest = NULL, limits_json = NULL, expires_at = NULL
+             manifest_json = NULL, manifest_digest = NULL, limits_json = NULL,
+             created_at = NULL, expires_at = NULL
          WHERE id = ?1 AND revoked_at IS NULL",
         params![grant_id, now_ms],
     )?;
@@ -436,8 +459,30 @@ pub fn revoke_grant(conn: &Connection, grant_id: &str, now_ms: i64) -> Result<bo
     Ok(true)
 }
 
-/// Removes ended grants older than 30 days and activity older than 7 days.
+/// Ends every live grant past its `expires_at`, with the full effect of [`revoke_grant`]
+/// at its expiry time, including for apps that never reconnect. Returns how many ended.
+pub fn end_expired(conn: &Connection, now_ms: i64) -> Result<usize, GrantError> {
+    let expired: Vec<(String, i64)> = conn
+        .prepare(
+            "SELECT id, expires_at FROM oml_grants
+             WHERE revoked_at IS NULL AND expires_at IS NOT NULL AND expires_at <= ?1",
+        )?
+        .query_map([now_ms], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut n = 0;
+    for (id, at) in expired {
+        if revoke_grant(conn, &id, at)? {
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+/// Housekeeping, for the app to call regularly (nothing else does): ends expired grants
+/// ([`end_expired`]), then removes ended grants older than 30 days and activity older than
+/// 7 days.
 pub fn purge(conn: &Connection, now_ms: i64) -> Result<(), GrantError> {
+    end_expired(conn, now_ms)?;
     conn.execute(
         "DELETE FROM oml_grants WHERE revoked_at IS NOT NULL AND revoked_at < ?1",
         [now_ms - ENDED_GRANT_KEPT_MS],
@@ -463,11 +508,16 @@ pub struct Activity {
     pub response_bytes: u64,
 }
 
-pub fn record_activity(conn: &Connection, a: &Activity) -> Result<(), GrantError> {
-    conn.execute(
+/// Records one request, only while its grant is still live (a grant revoked meanwhile gets
+/// nothing new), and keeps at most [`MAX_ACTIVITY_PER_GRANT`] rows for it. Returns whether
+/// it was recorded.
+pub fn record_activity(conn: &Connection, a: &Activity) -> Result<bool, GrantError> {
+    let tx = conn.unchecked_transaction()?;
+    let n = tx.execute(
         "INSERT INTO oml_activity (grant_id, at, endpoint, status, capability_id, model_id,
              request_bytes, response_bytes)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+         WHERE EXISTS (SELECT 1 FROM oml_grants WHERE id = ?1 AND revoked_at IS NULL)",
         params![
             a.grant_id,
             a.at,
@@ -479,7 +529,13 @@ pub fn record_activity(conn: &Connection, a: &Activity) -> Result<(), GrantError
             i64::try_from(a.response_bytes).unwrap_or(i64::MAX),
         ],
     )?;
-    Ok(())
+    tx.execute(
+        "DELETE FROM oml_activity WHERE grant_id = ?1 AND id NOT IN
+             (SELECT id FROM oml_activity WHERE grant_id = ?1 ORDER BY id DESC LIMIT ?2)",
+        params![a.grant_id, MAX_ACTIVITY_PER_GRANT],
+    )?;
+    tx.commit()?;
+    Ok(n == 1)
 }
 
 /// A grant's activity, oldest first.
@@ -763,19 +819,33 @@ pub(crate) mod tests {
             lookup(&c, &app(1), 3_000).unwrap(),
             Lookup::Ended { ended_at: 2_000 }
         );
-        let row: (
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-        ) = c
-            .query_row(
-                "SELECT app_name, app_developer, manifest_json, limits_json FROM oml_grants",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .unwrap();
-        assert_eq!(row, (None, None, None, None));
+        // Exactly the id, the app id and the end time are left.
+        let left: Vec<(String, rusqlite::types::Value)> = {
+            let mut stmt = c.prepare("SELECT * FROM oml_grants").unwrap();
+            let names: Vec<String> = stmt.column_names().map(|n| n.to_string()).collect();
+            stmt.query_row([], |r| {
+                Ok(names
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| (n.clone(), r.get(i).unwrap()))
+                    .collect())
+            })
+            .unwrap()
+        };
+        use rusqlite::types::Value as V;
+        let kept: Vec<(&str, &V)> = left
+            .iter()
+            .filter(|(_, v)| *v != V::Null)
+            .map(|(n, v)| (n.as_str(), v))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                ("id", &V::Text(g.id.clone())),
+                ("app_id", &V::Text(app(1).to_string())),
+                ("revoked_at", &V::Integer(2_000)),
+            ]
+        );
         for t in ["oml_grant_capabilities", "oml_grant_models", "oml_activity"] {
             let n: i64 = c
                 .query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get(0))
@@ -842,6 +912,88 @@ pub(crate) mod tests {
         let left = list_activity(&c, &g.id).unwrap();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].at, ACTIVITY_KEPT_MS + 10);
+    }
+
+    fn activity(grant_id: &str, at: i64) -> Activity {
+        Activity {
+            grant_id: grant_id.into(),
+            at,
+            endpoint: "GET /v1/models".into(),
+            status: 200,
+            capability_id: None,
+            model_id: None,
+            request_bytes: 0,
+            response_bytes: 1,
+        }
+    }
+
+    #[test]
+    fn purge_ends_grants_of_apps_that_never_reconnect() {
+        let c = db();
+        let g = grant(&c, app(1), 1_000, Some(5_000));
+        grant(&c, app(2), 1_000, None);
+        grant(&c, app(3), 1_000, Some(50_000));
+        record_activity(&c, &activity(&g.id, 2_000)).unwrap();
+        // The app never asks again; housekeeping ends its grant at its expiry time.
+        purge(&c, 10_000).unwrap();
+        let ended: Vec<(String, Option<i64>, Option<String>)> = c
+            .prepare("SELECT app_id, revoked_at, manifest_json FROM oml_grants ORDER BY app_id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(ended[0], (app(1).to_string(), Some(5_000), None));
+        assert_eq!(ended[1].1, None);
+        assert_eq!(ended[2].1, None);
+        assert_eq!(list_activity(&c, &g.id).unwrap(), vec![]);
+        let n: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM oml_grant_capabilities WHERE grant_id = ?1",
+                [&g.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 0);
+        assert_eq!(end_expired(&c, 10_000).unwrap(), 0);
+        assert_eq!(end_expired(&c, 60_000).unwrap(), 1);
+    }
+
+    #[test]
+    fn a_live_row_must_hold_its_manifest_and_an_ended_one_nothing() {
+        let c = db();
+        let live_without_manifest = c.execute(
+            "INSERT INTO oml_grants (id, app_id, app_name, manifest_json, manifest_digest,
+                 limits_json, created_at)
+             VALUES ('g', 'a', 'n', NULL, 'd', '{}', 1)",
+            [],
+        );
+        assert!(live_without_manifest.is_err());
+        let ended_with_name = c.execute(
+            "INSERT INTO oml_grants (id, app_id, app_name, revoked_at) VALUES ('g', 'a', 'n', 1)",
+            [],
+        );
+        assert!(ended_with_name.is_err());
+        c.execute(
+            "INSERT INTO oml_grants (id, app_id, revoked_at) VALUES ('g', 'a', 1)",
+            [],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn activity_needs_a_live_grant_and_is_capped() {
+        let c = db();
+        let g = grant(&c, app(1), 0, None);
+        for at in 0..MAX_ACTIVITY_PER_GRANT + 5 {
+            assert!(record_activity(&c, &activity(&g.id, at)).unwrap());
+        }
+        let kept = list_activity(&c, &g.id).unwrap();
+        assert_eq!(kept.len() as i64, MAX_ACTIVITY_PER_GRANT);
+        assert_eq!(kept[0].at, 5);
+        revoke_grant(&c, &g.id, 2_000).unwrap();
+        assert!(!record_activity(&c, &activity(&g.id, 2_001)).unwrap());
+        assert_eq!(list_activity(&c, &g.id).unwrap(), vec![]);
     }
 
     #[test]

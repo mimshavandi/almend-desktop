@@ -257,9 +257,7 @@ fn meets(t: CapabilityType, constraints: &Map<String, Value>, m: &HostModel) -> 
                 .iter()
                 .any(|h| h.eq_ignore_ascii_case(f))
         }),
-        "dimensions" => v
-            .as_u64()
-            .is_some_and(|d| m.embedding_dimensions == Some(d)),
+        "dimensions" => integer(v).is_some_and(|d| m.embedding_dimensions == Some(d)),
         "min_input_tokens" => at_least(m.max_input_tokens, v),
         _ => {
             debug_assert!(!understood(t, k));
@@ -277,7 +275,17 @@ fn strings(v: &Value) -> Vec<&str> {
 }
 
 fn at_least(have: Option<u64>, want: &Value) -> bool {
-    matches!((have, want.as_u64()), (Some(h), Some(w)) if h >= w)
+    matches!((have, integer(want)), (Some(h), Some(w)) if h >= w)
+}
+
+/// A non-negative integer, also when written as an integral float (`512.0`): JSON doesn't
+/// tell the two apart, and I-JSON parsing already refused any beyond 2^53 − 1.
+fn integer(v: &Value) -> Option<u64> {
+    v.as_u64().or_else(|| {
+        v.as_f64()
+            .filter(|f| f.fract() == 0.0 && *f >= 0.0 && *f < 9_007_199_254_740_992.0)
+            .map(|f| f as u64)
+    })
 }
 
 /// A model handles `want` if it lists the same tag, or a shorter tag that `want` extends
@@ -487,6 +495,23 @@ pub(crate) mod tests {
             "capabilities": [{"id": "e", "type": "embeddings", "purpose": "P.",
                               "constraints": {"dimensions": 768}}]});
         assert_eq!(ids(&run(&embed, &[embed_model("e")], &good())[0]), ["e"]);
+        // Integral floats count as the integers they are.
+        let float_embed = embed.to_string().replace("768", "768.0");
+        let m = parse_manifest(float_embed.as_bytes()).unwrap();
+        assert_eq!(
+            ids(&match_manifest(&m, &[embed_model("e")], &good())[0]),
+            ["e"]
+        );
+        let float_ctx = json!({"oml": "0.1", "app": {"name": "A"}, "purpose": "P.",
+            "capabilities": [{"id": "c", "type": "chat", "purpose": "P.",
+                              "constraints": {"min_context_tokens": 1}}]})
+        .to_string()
+        .replace(":1}", ":32768.0}");
+        let m = parse_manifest(float_ctx.as_bytes()).unwrap();
+        assert_eq!(
+            ids(&match_manifest(&m, &models, &good())[0]),
+            ["full", "plain"]
+        );
         let mut other = embed.clone();
         other["capabilities"][0]["constraints"]["dimensions"] = json!(1024);
         assert!(

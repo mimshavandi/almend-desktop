@@ -60,6 +60,11 @@ impl<'de> Visitor<'de> for StrictVisitor {
     }
 
     fn visit_f64<E: de::Error>(self, v: f64) -> Result<Value, E> {
+        // An integral value written as a float (`1e16`, `9007199254740993.0`) is an integer
+        // beyond I-JSON's range all the same.
+        if v.fract() == 0.0 && v.abs() > MAX_SAFE_INTEGER as f64 {
+            return Err(E::custom(format!("integer {v} is outside I-JSON's range")));
+        }
         Number::from_f64(v)
             .map(Value::Number)
             .ok_or_else(|| E::custom("number is not finite"))
@@ -206,6 +211,11 @@ mod tests {
         assert!(parse_i_json(b"9007199254740991").is_ok());
         assert!(parse_i_json(b"9007199254740992").is_err());
         assert!(parse_i_json(b"-9007199254740992").is_err());
+        assert!(parse_i_json(b"1e16").is_err());
+        assert!(parse_i_json(b"-9007199254740992.0").is_err());
+        assert!(parse_i_json(b"9007199254740991.0").is_ok());
+        assert!(parse_i_json(b"1.5e300").is_err());
+        assert!(parse_i_json(b"0.5").is_ok());
         assert!(parse_i_json(b"{} x").is_err());
         assert!(parse_i_json(b"\xff").is_err());
     }

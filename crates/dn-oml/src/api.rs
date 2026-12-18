@@ -19,6 +19,11 @@ use crate::store::{self, Activity, EndpointId, Grant, Lookup};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
+/// The longest request target accepted (path and query).
+pub const MAX_TARGET_BYTES: usize = 8 * 1024;
+/// The most header bytes accepted (names and values together).
+pub const MAX_HEADER_BYTES: usize = 8 * 1024;
+
 /// Result retention for jobs, announced in `GET /oml/v0/host` (ADR-0030 §3: 7 days).
 pub const JOB_RESULT_RETENTION_SECONDS: u64 = 7 * 24 * 60 * 60;
 
@@ -30,11 +35,15 @@ pub struct HostConfig {
     /// The host's endpoint id. TODO(ADR-0030 §2, phase 2): the OML endpoint key in
     /// `dn-secrets` arrives with the iroh transport; until then the caller supplies it.
     pub host_id: EndpointId,
-    /// The largest request body accepted (`max_request_bytes`).
+    /// The largest request body accepted (`max_request_bytes`). [`Host::handle`] checks it
+    /// too, but only once the body is in memory: the transport must enforce it while reading,
+    /// before buffering a body, and refuse a larger one without reading it all.
     pub max_request_bytes: u64,
 }
 
-/// One request, as the transport read it.
+/// One request, as the transport read it. The transport bounds what it reads: the body to
+/// [`HostConfig::max_request_bytes`], the target to [`MAX_TARGET_BYTES`] and the headers to
+/// [`MAX_HEADER_BYTES`], before buffering them; [`Host::handle`] refuses larger ones again.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Request {
     pub method: String,
@@ -201,6 +210,9 @@ impl Host<'_> {
         req: &Request,
         now_ms: i64,
     ) -> Outcome {
+        // TODO(phase 2, OML §2.6): `POST /oml/v0/pair` and `/oml/v0/pair/{pending_id}` are
+        // served to endpoints without a grant while an offer or pending request exists for
+        // them, so they must be routed before this grant lookup.
         let grant = match store::lookup(conn, app, now_ms) {
             Ok(Lookup::Live(g)) => g,
             Ok(Lookup::Ended { .. }) => {
@@ -228,7 +240,7 @@ impl Host<'_> {
         };
         // A request that can't be recorded fails visibly rather than going unrecorded.
         match store::record_activity(conn, &activity) {
-            Ok(()) => Outcome::Answer(response),
+            Ok(_) => Outcome::Answer(response),
             Err(_) => Outcome::Answer(Response::error(&internal())),
         }
     }
@@ -239,6 +251,16 @@ impl Host<'_> {
         req: &Request,
     ) -> Result<(&'static str, u16, Value), (&'static str, ApiError)> {
         const UNROUTED: &str = "unknown";
+        let header_bytes: usize = req.headers.iter().map(|(k, v)| k.len() + v.len()).sum();
+        if req.target.len() > MAX_TARGET_BYTES || header_bytes > MAX_HEADER_BYTES {
+            return Err((
+                UNROUTED,
+                ApiError::new(
+                    ErrorType::InvalidRequest,
+                    "The request target or headers are over this host's size limit.",
+                ),
+            ));
+        }
         self.check_host_header(req).map_err(|e| (UNROUTED, e))?;
         if req.body.len() as u64 > self.config.max_request_bytes {
             let mut e = ApiError::new(
@@ -346,7 +368,11 @@ impl Host<'_> {
         }))
     }
 
-    /// The bound models the host still has, in binding order.
+    /// The bound models the host still has, in binding order. A bound model the person has
+    /// since removed is left out (the capability may then be `missing`). Bindings are checked
+    /// against `allow_remote` when the grant is made; a bound model's `runs_on` is not
+    /// checked again here, so a model that moved elsewhere would still be listed. That check
+    /// belongs with the request path, which arrives with the inference queue.
     fn bound<'m>(&'m self, ids: &'m [String]) -> impl Iterator<Item = &'m HostModel> + 'm {
         ids.iter()
             .filter_map(|id| self.models.iter().find(|m| &m.id == id))
@@ -379,6 +405,7 @@ impl Host<'_> {
                         v
                     })
                     .collect();
+                // Bound models still here but all `too_large` now: `unavailable` (OML §4.2).
                 // `busy` needs the queue's wait estimate; `host_link` needs the add-model
                 // link's `capability` parameter (ADR-0030 action item 6). Neither exists yet.
                 let status = match (models.is_empty(), runnable) {
@@ -729,6 +756,89 @@ mod tests {
         let mut r = get("/oml/v0/host");
         r.headers = vec![("HOST".into(), HOST.to_string().to_uppercase())];
         assert_eq!(answer(f.send(&r)).status, 200);
+    }
+
+    #[test]
+    fn oversized_targets_and_headers_are_refused() {
+        let f = Fixture::new();
+        let long = format!("/oml/v0/host?{}", "a".repeat(MAX_TARGET_BYTES));
+        let r = answer(f.send(&get(&long)));
+        assert_eq!(r.status, 400);
+        assert_eq!(body(&r)["error"]["type"], "invalid_request");
+
+        let mut big = get("/oml/v0/host");
+        big.headers
+            .push(("x-pad".into(), "b".repeat(MAX_HEADER_BYTES)));
+        let r = answer(f.send(&big));
+        assert_eq!(r.status, 400);
+        assert_eq!(body(&r)["error"]["type"], "invalid_request");
+    }
+
+    #[test]
+    fn each_app_sees_only_its_own_grant() {
+        use crate::manifest::parse_manifest;
+        use crate::manifest::tests::POCKET_NOTES;
+        use crate::matching::match_manifest;
+        use crate::store::tests::limits;
+        use crate::store::{Binding, NewGrant, create_grant};
+
+        let mut f = Fixture::new();
+        f.models.push(chat_model("mistral"));
+        let m = parse_manifest(POCKET_NOTES.as_bytes()).unwrap();
+        let matches = match_manifest(&m, &f.models, &f.fit);
+        let other = create_grant(
+            &f.conn,
+            NewGrant {
+                app: app(2),
+                manifest: &m,
+                matches: &matches,
+                bindings: &[Binding {
+                    capability_id: "assistant".into(),
+                    models: vec!["mistral".into()],
+                }],
+                limits: limits(),
+                expires_at: None,
+            },
+            1_000,
+        )
+        .unwrap();
+        let mine = match store::lookup(&f.conn, &app(1), 2_000).unwrap() {
+            Lookup::Live(g) => g,
+            o => panic!("{o:?}"),
+        };
+
+        let see = |a, path: &str| body(&answer(f.send_as(a, &get(path))));
+        assert_eq!(see(app(1), "/oml/v0/grant")["grant_id"], json!(mine.id));
+        assert_eq!(see(app(2), "/oml/v0/grant")["grant_id"], json!(other.id));
+        assert_eq!(
+            see(app(2), "/oml/v0/grant")["app_id"],
+            json!(app(2).to_string())
+        );
+        let models = |a| -> Vec<Value> {
+            see(a, "/v1/models")["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|d| d["id"].clone())
+                .collect()
+        };
+        assert_eq!(models(app(1)), [json!("llama")]);
+        assert_eq!(models(app(2)), [json!("mistral")]);
+        let caps = see(app(2), "/oml/v0/capabilities");
+        assert_eq!(caps["capabilities"].as_array().unwrap().len(), 1);
+        assert_eq!(caps["capabilities"][0]["models"][0]["id"], "mistral");
+        assert_eq!(
+            see(app(1), "/oml/v0/capabilities")["capabilities"][0]["models"][0]["id"],
+            "llama"
+        );
+
+        // Revoking one leaves the other live.
+        store::revoke_grant(&f.conn, &other.id, 2_500).unwrap();
+        assert!(matches!(
+            f.send_as(app(2), &get("/v1/models")),
+            Outcome::AnswerAndClose(_)
+        ));
+        assert_eq!(models(app(1)), [json!("llama")]);
     }
 
     #[test]

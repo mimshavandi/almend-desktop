@@ -24,6 +24,14 @@ use std::sync::OnceLock;
 /// (Apache-2.0, © the Open Model Link authors).
 const SCHEMA: &str = include_str!("manifest.schema.json");
 
+/// The largest manifest accepted, in bytes. The schema bounds every field but `constraints`,
+/// so this keeps parsing and validation bounded.
+pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
+
+/// The most characters of a schema error message kept: the validator's messages can quote
+/// whole values from the manifest.
+const MAX_SCHEMA_MESSAGE_CHARS: usize = 200;
+
 /// The OML capability types of v0.1 (OML §3.2): the types this host knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CapabilityType {
@@ -152,6 +160,8 @@ impl ValidManifest {
 /// [`ManifestError::pointer`] as `param`.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum ManifestError {
+    #[error("the manifest is over {max} bytes")]
+    TooLarge { max: usize },
     #[error("the manifest is not I-JSON: {0}")]
     NotIJson(String),
     #[error("the manifest breaks the schema at {pointer}: {message}")]
@@ -174,7 +184,7 @@ impl ManifestError {
     /// A JSON Pointer into the manifest at the problem, when there is one.
     pub fn pointer(&self) -> Option<&str> {
         match self {
-            Self::NotIJson(_) => None,
+            Self::TooLarge { .. } | Self::NotIJson(_) => None,
             Self::Schema { pointer, .. }
             | Self::DuplicateId { pointer, .. }
             | Self::LongRenderUnknownTarget { pointer, .. }
@@ -208,6 +218,11 @@ fn validator() -> &'static jsonschema::Validator {
 
 /// Parses and checks a manifest (OML §3.1). The first problem found is returned.
 pub fn parse_manifest(bytes: &[u8]) -> Result<ValidManifest, ManifestError> {
+    if bytes.len() > MAX_MANIFEST_BYTES {
+        return Err(ManifestError::TooLarge {
+            max: MAX_MANIFEST_BYTES,
+        });
+    }
     let value = json::parse_i_json(bytes).map_err(ManifestError::NotIJson)?;
     if let Some(e) = validator().iter_errors(&value).next() {
         let pointer = e.instance_path().to_string();
@@ -217,7 +232,7 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<ValidManifest, ManifestError> {
             } else {
                 pointer
             },
-            message: e.to_string(),
+            message: crate::error::truncate(&e.to_string(), MAX_SCHEMA_MESSAGE_CHARS),
         });
     }
     // The schema closes every object `Manifest` reads, so this only fails on a mismatch
@@ -427,6 +442,33 @@ pub(crate) mod tests {
         let mut v = pocket_notes();
         v["capabilities"][0]["constraints"]["min_context_tokens"] = json!(1u64 << 60);
         assert!(matches!(parse(&v), Err(ManifestError::NotIJson(_))));
+    }
+
+    #[test]
+    fn oversized_manifests_and_long_messages_are_bounded() {
+        let mut v = pocket_notes();
+        v["capabilities"][0]["constraints"]["pad"] = json!("x".repeat(MAX_MANIFEST_BYTES));
+        let e = parse(&v).unwrap_err();
+        assert_eq!(
+            e,
+            ManifestError::TooLarge {
+                max: MAX_MANIFEST_BYTES
+            }
+        );
+        assert_eq!(
+            ApiError::from(&e).body()["error"]["type"],
+            "manifest_invalid"
+        );
+
+        let mut v = pocket_notes();
+        v["purpose"] = json!("y".repeat(5_000));
+        match parse(&v) {
+            Err(ManifestError::Schema { pointer, message }) => {
+                assert_eq!(pointer, "/purpose");
+                assert!(message.chars().count() <= MAX_SCHEMA_MESSAGE_CHARS + 1);
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
