@@ -14,8 +14,8 @@
 //!   (ADR-0032), pairing over the transport, or the consent screen. Nothing is faked.
 
 use crate::error::{ApiError, ErrorType};
-use crate::matching::{FitEstimator, FitRating, HostModel};
-use crate::store::{self, Activity, EndpointId, Grant, Lookup};
+use crate::matching::{Fit, FitEstimator, FitRating, HostModel, RunsOn};
+use crate::store::{self, Activity, EndpointId, Grant, GrantCapability, Lookup};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
@@ -368,14 +368,35 @@ impl Host<'_> {
         }))
     }
 
-    /// The bound models the host still has, in binding order. A bound model the person has
-    /// since removed is left out (the capability may then be `missing`). Bindings are checked
-    /// against `allow_remote` when the grant is made; a bound model's `runs_on` is not
-    /// checked again here, so a model that moved elsewhere would still be listed. That check
-    /// belongs with the request path, which arrives with the inference queue.
-    fn bound<'m>(&'m self, ids: &'m [String]) -> impl Iterator<Item = &'m HostModel> + 'm {
-        ids.iter()
+    /// The bound models of capability `c` that may be offered now, with their fit, and
+    /// whether any bound model is still on the host at all.
+    ///
+    /// Fit and `runs_on` are checked again on every request, not only when the grant was
+    /// made: a bound model that is now `too_large` is dropped (OML §3.5), and so is one that
+    /// now runs elsewhere unless the capability's manifest sets `allow_remote: true` (OML
+    /// §3.3). A bound model the person removed is simply not there. `/oml/v0/capabilities`
+    /// and `/v1/models` both list only what this returns.
+    fn usable(&self, g: &Grant, c: &GrantCapability) -> (bool, Vec<(&HostModel, Fit)>) {
+        let allow_remote = g
+            .manifest
+            .capabilities
+            .iter()
+            .find(|m| m.id == c.id)
+            .and_then(|m| m.constraints.get("allow_remote"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let present: Vec<&HostModel> = c
+            .models
+            .iter()
             .filter_map(|id| self.models.iter().find(|m| &m.id == id))
+            .collect();
+        let usable = present
+            .iter()
+            .filter(|m| m.runs_on == RunsOn::ThisComputer || allow_remote)
+            .map(|m| (*m, self.fit.fit(m)))
+            .filter(|(_, f)| f.rating != FitRating::TooLarge)
+            .collect();
+        (!present.is_empty(), usable)
     }
 
     fn capabilities(&self, g: &Grant) -> Value {
@@ -383,12 +404,10 @@ impl Host<'_> {
             .capabilities
             .iter()
             .map(|c| {
-                let mut runnable = false;
-                let models: Vec<Value> = self
-                    .bound(&c.models)
-                    .map(|m| {
-                        let fit = self.fit.fit(m);
-                        runnable |= fit.rating != FitRating::TooLarge;
+                let (present, usable) = self.usable(g, c);
+                let models: Vec<Value> = usable
+                    .into_iter()
+                    .map(|(m, fit)| {
                         let mut v = json!({
                             "id": m.id,
                             "name": m.name,
@@ -405,13 +424,15 @@ impl Host<'_> {
                         v
                     })
                     .collect();
-                // Bound models still here but all `too_large` now: `unavailable` (OML §4.2).
+                // `missing`: no bound model is on the host any more (or none was bound).
+                // `unavailable`: bound models are here, but none may be offered now (too
+                // large, or remote without `allow_remote`); they are not listed (OML §4.2).
                 // `busy` needs the queue's wait estimate; `host_link` needs the add-model
                 // link's `capability` parameter (ADR-0030 action item 6). Neither exists yet.
-                let status = match (models.is_empty(), runnable) {
-                    (true, _) => "missing",
-                    (false, false) => "unavailable",
-                    (false, true) => "ready",
+                let status = match (present, models.is_empty()) {
+                    (false, _) => "missing",
+                    (true, true) => "unavailable",
+                    (true, false) => "ready",
                 };
                 json!({ "id": c.id, "type": c.kind, "models": models, "status": status })
             })
@@ -422,7 +443,7 @@ impl Host<'_> {
     fn models_list(&self, g: &Grant) -> Value {
         let mut ids: Vec<&str> = Vec::new();
         for c in &g.capabilities {
-            for m in self.bound(&c.models) {
+            for (m, _) in self.usable(g, c).1 {
                 if !ids.contains(&m.id.as_str()) {
                     ids.push(&m.id);
                 }
@@ -626,6 +647,74 @@ mod tests {
         assert_eq!(body(&r)["capabilities"][0]["models"], json!([]));
     }
 
+    fn listed(f: &Fixture) -> (Vec<Value>, Value) {
+        let models = body(&answer(f.send(&get("/v1/models"))))["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["id"].clone())
+            .collect();
+        let caps = body(&answer(f.send(&get("/oml/v0/capabilities"))));
+        (models, caps["capabilities"][0].clone())
+    }
+
+    #[test]
+    fn a_bound_model_that_no_longer_fits_is_not_offered() {
+        let mut f = Fixture::new();
+        let (models, cap) = listed(&f);
+        assert_eq!(models, [json!("llama")]);
+        assert_eq!(cap["status"], "ready");
+
+        f.fit = StubFit(HashMap::from([("llama", FitRating::TooLarge)]));
+        let (models, cap) = listed(&f);
+        assert_eq!(models, Vec::<Value>::new());
+        assert_eq!(cap["status"], "unavailable");
+        assert_eq!(cap["models"], json!([]));
+    }
+
+    #[test]
+    fn a_bound_model_that_moved_elsewhere_needs_allow_remote() {
+        use crate::manifest::parse_manifest;
+        use crate::manifest::tests::pocket_notes;
+        use crate::matching::RunsOn;
+        use crate::store::tests::limits;
+        use crate::store::{Binding, NewGrant, create_grant};
+
+        // Pocket Notes as is: no `allow_remote`.
+        let mut f = Fixture::new();
+        f.models[0].runs_on = RunsOn::Elsewhere;
+        let (models, cap) = listed(&f);
+        assert_eq!(models, Vec::<Value>::new());
+        assert_eq!(cap["status"], "unavailable");
+
+        // With `allow_remote: true`, the same model is offered, marked as elsewhere.
+        let mut v = pocket_notes();
+        v["capabilities"][0]["constraints"]["allow_remote"] = json!(true);
+        let m = parse_manifest(v.to_string().as_bytes()).unwrap();
+        create_grant(
+            &f.conn,
+            NewGrant {
+                app: app(3),
+                manifest: &m,
+                models: &[chat_model("llama")],
+                fit: &f.fit,
+                bindings: &[Binding {
+                    capability_id: "assistant".into(),
+                    models: vec!["llama".into()],
+                }],
+                limits: limits(),
+                expires_at: None,
+            },
+            1_000,
+        )
+        .unwrap();
+        let see = |path: &str| body(&answer(f.send_as(app(3), &get(path))));
+        assert_eq!(see("/v1/models")["data"][0]["id"], "llama");
+        let cap = &see("/oml/v0/capabilities")["capabilities"][0];
+        assert_eq!(cap["status"], "ready");
+        assert_eq!(cap["models"][0]["runs_on"], "elsewhere");
+    }
+
     #[test]
     fn models_lists_only_bound_models_in_the_openai_shape() {
         let mut f = Fixture::new();
@@ -647,10 +736,7 @@ mod tests {
     #[test]
     fn an_ended_grant_gets_grant_revoked_then_close() {
         let f = Fixture::new();
-        let Lookup::Live(g) = store::lookup(&f.conn, &app(1), 1_500).unwrap() else {
-            panic!()
-        };
-        store::revoke_grant(&f.conn, &g.id, 1_800).unwrap();
+        store::revoke_for_app(&f.conn, &app(1), 1_800).unwrap();
         for path in ["/oml/v0/host", "/v1/chat/completions", "/nowhere"] {
             let Outcome::AnswerAndClose(r) = f.send(&get(path)) else {
                 panic!("expected grant_revoked and close for {path}")
@@ -778,20 +864,19 @@ mod tests {
     fn each_app_sees_only_its_own_grant() {
         use crate::manifest::parse_manifest;
         use crate::manifest::tests::POCKET_NOTES;
-        use crate::matching::match_manifest;
         use crate::store::tests::limits;
         use crate::store::{Binding, NewGrant, create_grant};
 
         let mut f = Fixture::new();
         f.models.push(chat_model("mistral"));
         let m = parse_manifest(POCKET_NOTES.as_bytes()).unwrap();
-        let matches = match_manifest(&m, &f.models, &f.fit);
         let other = create_grant(
             &f.conn,
             NewGrant {
                 app: app(2),
                 manifest: &m,
-                matches: &matches,
+                models: &f.models,
+                fit: &f.fit,
                 bindings: &[Binding {
                     capability_id: "assistant".into(),
                     models: vec!["mistral".into()],
@@ -833,7 +918,7 @@ mod tests {
         );
 
         // Revoking one leaves the other live.
-        store::revoke_grant(&f.conn, &other.id, 2_500).unwrap();
+        store::revoke_for_app(&f.conn, &app(2), 2_500).unwrap();
         assert!(matches!(
             f.send_as(app(2), &get("/v1/models")),
             Outcome::AnswerAndClose(_)

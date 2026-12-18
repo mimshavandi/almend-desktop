@@ -8,7 +8,7 @@
 //! - `oml_activity`: metadata only (time, endpoint, status, capability, model, sizes), never
 //!   content (ADR-0030 §2, OML §6.5).
 //!
-//! **Ending a grant** ([`revoke_grant`], or expiry) deletes everything held for it and keeps
+//! **Ending a grant** ([`revoke_for_app`], or expiry) deletes everything held for it and keeps
 //! only its row id, app id and end time, so the app can be told `grant_revoked` (OML §1.6);
 //! [`purge`] removes even that after 30 days. Grants are not devices: nothing here touches
 //! the device group.
@@ -22,7 +22,7 @@
 //! characters before showing them (OML §1.4).
 
 use crate::manifest::{Manifest, ValidManifest};
-use crate::matching::{CapabilityMatch, MatchGap};
+use crate::matching::{FitEstimator, HostModel, MatchGap, match_manifest};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -204,8 +204,10 @@ pub struct Binding {
 pub struct NewGrant<'a> {
     pub app: EndpointId,
     pub manifest: &'a ValidManifest,
-    /// [`crate::match_manifest`] for this manifest: bound models must come from it.
-    pub matches: &'a [CapabilityMatch],
+    /// The host's models and fit now. [`create_grant`] matches the manifest against them
+    /// itself, so a caller can't hand it a forged list of offered models.
+    pub models: &'a [HostModel],
+    pub fit: &'a dyn FitEstimator,
     /// The approved capabilities. One the person refused is simply not listed.
     pub bindings: &'a [Binding],
     pub limits: Limits,
@@ -234,18 +236,19 @@ pub enum GrantError {
     Corrupt(String),
 }
 
-/// Creates a grant. Refuses a binding outside what was offered: a model not in the
-/// capability's matches (so never a `too_large` one), a capability left out or not in the
-/// manifest.
+/// Creates a grant. Matches the manifest against the host's models itself
+/// ([`match_manifest`]) and refuses a binding outside what that offers: a model not offered
+/// for the capability (so never a `too_large` one, nor a remote one without `allow_remote`),
+/// a capability left out, one that runs as jobs, or one not in the manifest.
 pub fn create_grant(conn: &Connection, new: NewGrant, now_ms: i64) -> Result<Grant, GrantError> {
+    let matches = match_manifest(new.manifest, new.models, new.fit);
     let mut seen = HashSet::new();
     let mut caps = Vec::new();
     for b in new.bindings {
         if !seen.insert(b.capability_id.as_str()) {
             return Err(GrantError::DuplicateBinding(b.capability_id.clone()));
         }
-        let m = new
-            .matches
+        let m = matches
             .iter()
             .find(|m| m.id == b.capability_id)
             .ok_or_else(|| GrantError::UnknownCapability(b.capability_id.clone()))?;
@@ -305,9 +308,10 @@ pub fn create_grant(conn: &Connection, new: NewGrant, now_ms: i64) -> Result<Gra
         ],
     )
     .map_err(|e| match &e {
-        rusqlite::Error::SqliteFailure(f, Some(msg))
-            if f.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
-                && msg.contains("oml_grants.app_id") =>
+        // The only UNIQUE constraint on `oml_grants` is the live-app index: the primary key
+        // reports SQLITE_CONSTRAINT_PRIMARYKEY instead.
+        rusqlite::Error::SqliteFailure(f, _)
+            if f.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE =>
         {
             GrantError::AlreadyGranted
         }
@@ -370,7 +374,7 @@ pub fn lookup(conn: &Connection, app: &EndpointId, now_ms: i64) -> Result<Lookup
         if let Some(exp) = expires_at
             && exp <= now_ms
         {
-            revoke_grant(conn, &id, exp)?;
+            end_grant(conn, &id, exp)?;
             return Ok(Lookup::Ended { ended_at: exp });
         }
         let manifest: Manifest = serde_json::from_str(&manifest)?;
@@ -432,9 +436,12 @@ fn load_capabilities(
 /// only the row id (so the row can be purged), the app id and the end time (OML §1.6).
 /// Returns `false` if it wasn't live.
 ///
+/// Keyed by the grant id, so private: an app request must never name the grant it ends.
+/// [`revoke_for_app`] is the public way in.
+///
 /// Queued and running work, results, voices and per-grant caches don't exist yet; they
 /// arrive with the inference queue (ADR-0032), which must cancel and delete them here.
-pub fn revoke_grant(conn: &Connection, grant_id: &str, now_ms: i64) -> Result<bool, GrantError> {
+fn end_grant(conn: &Connection, grant_id: &str, now_ms: i64) -> Result<bool, GrantError> {
     let tx = conn.unchecked_transaction()?;
     let n = tx.execute(
         "UPDATE oml_grants SET revoked_at = ?2, app_name = NULL, app_developer = NULL,
@@ -459,7 +466,29 @@ pub fn revoke_grant(conn: &Connection, grant_id: &str, now_ms: i64) -> Result<bo
     Ok(true)
 }
 
-/// Ends every live grant past its `expires_at`, with the full effect of [`revoke_grant`]
+/// Ends the live grant of `app`, with the full effect of OML §1.6. Keyed by the app's
+/// endpoint id: from the API, that is the connection's authenticated id, never an id from
+/// the request (for the future `DELETE /oml/v0/grant`); from Settings, the app the person
+/// picked. Returns `false` if the app had no live grant.
+pub fn revoke_for_app(
+    conn: &Connection,
+    app: &EndpointId,
+    now_ms: i64,
+) -> Result<bool, GrantError> {
+    let id: Option<String> = conn
+        .query_row(
+            "SELECT id FROM oml_grants WHERE app_id = ?1 AND revoked_at IS NULL",
+            [app.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match id {
+        Some(id) => end_grant(conn, &id, now_ms),
+        None => Ok(false),
+    }
+}
+
+/// Ends every live grant past its `expires_at`, with the full effect of [`revoke_for_app`]
 /// at its expiry time, including for apps that never reconnect. Returns how many ended.
 pub fn end_expired(conn: &Connection, now_ms: i64) -> Result<usize, GrantError> {
     let expired: Vec<(String, i64)> = conn
@@ -471,7 +500,7 @@ pub fn end_expired(conn: &Connection, now_ms: i64) -> Result<usize, GrantError> 
         .collect::<Result<_, _>>()?;
     let mut n = 0;
     for (id, at) in expired {
-        if revoke_grant(conn, &id, at)? {
+        if end_grant(conn, &id, at)? {
             n += 1;
         }
     }
@@ -568,7 +597,6 @@ pub(crate) mod tests {
     use crate::manifest::parse_manifest;
     use crate::manifest::tests::POCKET_NOTES;
     use crate::matching::FitRating;
-    use crate::matching::match_manifest;
     use crate::matching::tests::{StubFit, chat_model, embed_model};
     use std::collections::HashMap;
 
@@ -600,17 +628,13 @@ pub(crate) mod tests {
         expires_at: Option<i64>,
     ) -> Grant {
         let m = parse_manifest(POCKET_NOTES.as_bytes()).unwrap();
-        let matches = match_manifest(
-            &m,
-            &[chat_model("llama"), embed_model("nomic")],
-            &StubFit(HashMap::new()),
-        );
         create_grant(
             conn,
             NewGrant {
                 app: a,
                 manifest: &m,
-                matches: &matches,
+                models: &[chat_model("llama"), embed_model("nomic")],
+                fit: &StubFit(HashMap::new()),
                 bindings: &[
                     Binding {
                         capability_id: "assistant".into(),
@@ -708,7 +732,8 @@ pub(crate) mod tests {
             NewGrant {
                 app: a,
                 manifest: &m,
-                matches: &match_manifest(&m, &[], &StubFit(HashMap::new())),
+                models: &[],
+                fit: &StubFit(HashMap::new()),
                 bindings: &[],
                 limits: limits(),
                 expires_at: None,
@@ -722,14 +747,17 @@ pub(crate) mod tests {
         let c = db();
         let m = parse_manifest(POCKET_NOTES.as_bytes()).unwrap();
         let fit = StubFit(HashMap::from([("huge", FitRating::TooLarge)]));
-        let matches = match_manifest(&m, &[chat_model("llama"), chat_model("huge")], &fit);
+        let mut cloud = chat_model("cloud");
+        cloud.runs_on = crate::matching::RunsOn::Elsewhere;
+        let models = [chat_model("llama"), chat_model("huge"), cloud];
         let try_bind = |bindings: &[Binding]| {
             create_grant(
                 &c,
                 NewGrant {
                     app: app(9),
                     manifest: &m,
-                    matches: &matches,
+                    models: &models,
+                    fit: &fit,
                     bindings,
                     limits: limits(),
                     expires_at: None,
@@ -741,10 +769,22 @@ pub(crate) mod tests {
             capability_id: cap.into(),
             models: models.iter().map(|s| s.to_string()).collect(),
         };
-        assert!(matches!(
-            try_bind(&[b("assistant", &["huge"])]),
-            Err(GrantError::ModelNotOffered { .. })
-        ));
+        // create_grant matches the manifest itself; there is no list of offered models for
+        // a caller to forge. A model it doesn't offer can't be bound: too large, remote
+        // without `allow_remote`, of the wrong type, or not on the host at all.
+        for (cap, model) in [
+            ("assistant", "huge"),
+            ("assistant", "cloud"),
+            ("assistant", "ghost"),
+        ] {
+            assert!(
+                matches!(
+                    try_bind(&[b(cap, &[model])]),
+                    Err(GrantError::ModelNotOffered { .. })
+                ),
+                "{model}"
+            );
+        }
         assert!(matches!(
             try_bind(&[b("search", &["llama"])]),
             Err(GrantError::ModelNotOffered { .. })
@@ -776,13 +816,13 @@ pub(crate) mod tests {
             .unwrap()
             .push(serde_json::json!({"id": "dance", "type": "choreography", "purpose": "Dances."}));
         let m = parse_manifest(v.to_string().as_bytes()).unwrap();
-        let matches = match_manifest(&m, &[], &StubFit(HashMap::new()));
         let r = create_grant(
             &c,
             NewGrant {
                 app: app(3),
                 manifest: &m,
-                matches: &matches,
+                models: &[],
+                fit: &StubFit(HashMap::new()),
                 bindings: &[Binding {
                     capability_id: "dance".into(),
                     models: vec![],
@@ -813,8 +853,20 @@ pub(crate) mod tests {
             },
         )
         .unwrap();
-        assert!(revoke_grant(&c, &g.id, 2_000).unwrap());
-        assert!(!revoke_grant(&c, &g.id, 3_000).unwrap());
+        grant(&c, app(2), 1_000, None);
+        assert!(revoke_for_app(&c, &app(1), 2_000).unwrap());
+        assert!(!revoke_for_app(&c, &app(1), 3_000).unwrap());
+        assert!(!revoke_for_app(&c, &app(7), 3_000).unwrap());
+        // Only that app's grant ended.
+        assert!(matches!(
+            lookup(&c, &app(2), 3_000).unwrap(),
+            Lookup::Live(_)
+        ));
+        c.execute(
+            "DELETE FROM oml_grants WHERE app_id = ?1",
+            [app(2).to_string()],
+        )
+        .unwrap();
         assert_eq!(
             lookup(&c, &app(1), 3_000).unwrap(),
             Lookup::Ended { ended_at: 2_000 }
@@ -991,7 +1043,7 @@ pub(crate) mod tests {
         let kept = list_activity(&c, &g.id).unwrap();
         assert_eq!(kept.len() as i64, MAX_ACTIVITY_PER_GRANT);
         assert_eq!(kept[0].at, 5);
-        revoke_grant(&c, &g.id, 2_000).unwrap();
+        revoke_for_app(&c, &app(1), 2_000).unwrap();
         assert!(!record_activity(&c, &activity(&g.id, 2_001)).unwrap());
         assert_eq!(list_activity(&c, &g.id).unwrap(), vec![]);
     }
