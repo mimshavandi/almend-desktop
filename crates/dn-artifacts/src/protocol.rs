@@ -684,15 +684,17 @@ pub fn tool_result(result: &Result<Applied>) -> Value {
         Err(e) => return json!({ "ok": false, "error": e.to_string() }),
     };
     if let Ok(a) = result {
-        let notes: Vec<String> = unused_capabilities(&a.version)
-            .into_iter()
-            .map(|c| {
+        let notes: Vec<String> = a
+            .notes
+            .iter()
+            .cloned()
+            .chain(unused_capabilities(&a.version).into_iter().map(|c| {
                 format!(
                     "This page asks for `{c}` but never calls `window.almend.{c}`, so it \
                      does nothing with it. Use it for what the person changes, or rewrite \
                      the page without asking for `{c}`."
                 )
-            })
+            }))
             .collect();
         if !notes.is_empty() {
             out["notes"] = json!(notes);
@@ -1405,11 +1407,24 @@ mod unused_capability_tests {
     }
 
     #[test]
+    fn what_the_host_did_with_a_call_comes_back_as_a_note() {
+        let applied = Applied {
+            artifact_id: dn_core::id::Id::new(),
+            title: "t".into(),
+            version: version("<p>x</p>", vec![]),
+            notes: vec!["`path` `a.tsx` was not needed".into()],
+        };
+        let r = tool_result(&Ok(applied));
+        assert_eq!(r["notes"][0], "`path` `a.tsx` was not needed");
+    }
+
+    #[test]
     fn the_tool_result_carries_the_note_without_any_page_text() {
         let applied = Applied {
             artifact_id: dn_core::id::Id::new(),
             title: "Lisbon <script>x</script>".into(),
             version: version("SECRET-PAGE-TEXT", vec![ArtifactCapability::Storage]),
+            notes: Vec::new(),
         };
         let r = tool_result(&Ok(applied));
         let notes = r["notes"].as_array().unwrap();
@@ -1423,6 +1438,7 @@ mod unused_capability_tests {
                 "window.almend.storage.get('k')",
                 vec![ArtifactCapability::Storage],
             ),
+            notes: Vec::new(),
         };
         assert!(tool_result(&Ok(ok)).get("notes").is_none());
     }
