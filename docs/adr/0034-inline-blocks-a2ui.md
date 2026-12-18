@@ -1,6 +1,6 @@
 # ADR-0034: Inline blocks in chat as data: A2UI v1.0 with our own catalog
 
-**Status:** Proposed (owner decisions recorded 2026-12-18; handlers still open, §9.4) · **Date:** 2026-12-17 · **Deciders:** project owner, lead · **Extends:** [ADR-0004](0004-artifacts-runtime.md) (which planned inline blocks and never built them) · **Relates to:** [ADR-0003](0003-inference-layer.md), [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0009](0009-security-baseline.md), [ADR-0010](0010-design-system.md), [ADR-0013](0013-plugin-api.md), [ADR-0020](0020-agent-runtime.md), [ADR-0024](0024-artifacts-target-architecture.md)
+**Status:** Accepted 2026-12-18 (all six owner decisions of §9 are settled; the implementation PR waits for the design review, §9.3) · **Date:** 2026-12-17 · **Deciders:** project owner, lead · **Extends:** [ADR-0004](0004-artifacts-runtime.md) (which planned inline blocks and never built them) · **Relates to:** [ADR-0003](0003-inference-layer.md), [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0009](0009-security-baseline.md), [ADR-0010](0010-design-system.md), [ADR-0013](0013-plugin-api.md), [ADR-0020](0020-agent-runtime.md), [ADR-0024](0024-artifacts-target-architecture.md)
 
 This is a design with a spike. The spike is a separate draft pull request (see Spike); the owner has decided the dependency question (our own renderer, §9.1), so the spike is a reference for the implementation PR, not a pull request to merge. The blocks go to the Design System for review before the implementation PR (§9.3).
 
@@ -140,7 +140,7 @@ Answered by the owner on 2026-12-18, except 4. The table in 1 is kept as the rec
    We did not install or run the packages; the table is from registry metadata, the lock resolution and the repository's manifests. The recommendation is the first column: the packages mostly give us things the six blocks do not use. The second column becomes worth it if we later adopt the full basic catalog, streaming updates or the data model.
 2. **The catalog contents. Decided: the six blocks plus `List` and `ProgressBar`** (§2). Image and containers come after these are working. The two new blocks are specified in §2, with their limits and the design-system mapping.
 3. **Design review. Decided: yes,** before the implementation PR. The eight blocks (and the error block) go to the Design System as `InlineBlock`; the spike's screenshots are the starting point, and the two new blocks need their own.
-4. **Which handlers exist. Open.** The owner asked for more explanation first. Today: only `send_message` and `submit_form` (both end as a message the person sends). Anything more is a separate decision with its own risk tier. The ADR stays Proposed until this is answered.
+4. **Which handlers exist. Decided: only `send_message` and `submit_form`.** Both end as a message the person sees and sends as their own. Any direct action (opening a link, calling a tool, writing a file) would be a separate later decision, each with its own risk tier and approval.
 5. **Fenced block or a tool. Decided: a `show_block` tool, not a fence** (Decision 1, §4).
 6. **The exception to ADR-0022 §2. Decided: yes.** A message sent from a block takes the holding message's origin set, although §2 says the person's own messages never inherit, and its acceptance check says the same. ADR-0022 gets an amendment (action item 3).
 
@@ -154,7 +154,7 @@ Answered by the owner on 2026-12-18, except 4. The table in 1 is kept as the rec
 
 ## Action items
 
-1. Owner: answer §9.4 (handlers). Design review of the eight blocks in the Design System (§9.3), before the implementation PR.
-2. Implementation PR after §9.4 and the design review: promote `dn-blocks` and `InlineBlock` from the spike, add `List` and `ProgressBar`, the `show_block` tool (replacing the fence), the upstream conformance fixtures, the per-provider structured-output tests, and the false-positive measurement. Also from #1075: the U+FE0F variation selector in the invisible-character rule, and a test that an `a2ui` fence in a user message stays plain text.
+1. Design review of the eight blocks in the Design System (§9.3), before the implementation PR.
+2. Implementation PR after the design review: promote `dn-blocks` and `InlineBlock` from the spike, add `List` and `ProgressBar`, the `show_block` tool (replacing the fence), the upstream conformance fixtures, the per-provider structured-output tests, and the false-positive measurement. Also from #1075: the U+FE0F variation selector in the invisible-character rule, and a test that an `a2ui` fence in a user message stays plain text.
 3. Amend ADR-0022 §2 and its acceptance check ("the person's messages don't") for messages sent from a block, so that implementing 0022 does not reject this behaviour (approved, §9.6).
 4. Add `dn-blocks` and the catalog to the documentation index when built.
