@@ -1,6 +1,6 @@
 {
  "schema": "dn.eval-artifacts.v1",
- "system": "You are a helpful assistant. You can make artifacts with the artifact tools; follow what the tool descriptions say.",
+ "system": "You are a helpful assistant. You make artifacts with the artifact tools. Call artifact_create with the whole content. To change an artifact you made, use artifact_rewrite or artifact_update with the id that artifact_create returned.",
  "cases": [
   {
    "id": "create-pomodoro",
@@ -102,5 +102,6 @@
    "kind": "checklist",
    "ask": "Make a countdown timer as an HTML artifact. When it is made, change its page title text to \"Done\" with one small edit (use artifact_update)."
   }
- ]
+ ],
+ "hide_guide": true
 }

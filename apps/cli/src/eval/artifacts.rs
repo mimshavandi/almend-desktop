@@ -47,6 +47,9 @@ pub struct ArtifactsArgs {
 pub struct CaseFile {
     pub schema: String,
     pub system: String,
+    /// Leave `artifact_guide` out of the tools, to measure the write tools alone.
+    #[serde(default)]
+    pub hide_guide: bool,
     pub cases: Vec<Case>,
 }
 
@@ -113,6 +116,7 @@ struct Exec<'a> {
     conn: Mutex<dn_store::Connection>,
     guides: &'a Guides,
     local: bool,
+    hide_guide: bool,
     conversation: Id,
     trace: Mutex<Trace>,
 }
@@ -127,6 +131,7 @@ impl ToolExecutor for &Exec<'_> {
             .collect();
         dn_artifacts::tool_specs()
             .into_iter()
+            .filter(|s| !(self.hide_guide && s.name == dn_artifacts::protocol::TOOL_GUIDE))
             .map(|s| {
                 if s.name == dn_artifacts::protocol::TOOL_GUIDE {
                     dn_artifacts::protocol::guide_spec(&extra)
@@ -319,6 +324,7 @@ async fn run_case(
         conn: Mutex::new(conn),
         guides,
         local,
+        hide_guide: file.hide_guide,
         conversation: Id::new(),
         trace: Mutex::new(Trace::default()),
     };
