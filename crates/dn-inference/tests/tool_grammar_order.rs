@@ -39,10 +39,21 @@ fn specs() -> Vec<ToolSpec> {
     ]
 }
 
-/// The rules that write one whole call: both keys in the rule, the two `-kv` rules.
+/// Whether `lhs` names the rule of one whole call: `tool-json` (one tool) or `alternative-<n>`.
+fn is_call_rule(lhs: &str) -> bool {
+    lhs == "tool-json"
+        || lhs
+            .strip_prefix("alternative-")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The rules that write one whole call (not `tool-json ::= alternative-0 | ...`).
 fn call_rules(g: &str) -> Vec<&str> {
     g.lines()
-        .filter(|l| l.contains("arguments-kv") && l.contains("name-kv") && l.contains("\"{\""))
+        .filter(|l| {
+            l.split_once(" ::= ")
+                .is_some_and(|(lhs, rhs)| is_call_rule(lhs) && rhs.starts_with("\"{\""))
+        })
         .collect()
 }
 
@@ -65,38 +76,60 @@ fn every_call_rule_writes_the_name_first() {
 fn only_the_call_rules_change() {
     let set = specs();
     let raw = llama_cpp_2::json_schema_to_grammar(&tool_call_schema(&set).to_string()).unwrap();
+    let raw = raw.replace("root ::=", "tool-json ::=");
+    let g = wrap_tool_grammar(
+        &llama_cpp_2::json_schema_to_grammar(&tool_call_schema(&set).to_string()).unwrap(),
+    );
+    let raw_lines: Vec<&str> = raw.lines().filter(|l| !l.is_empty()).collect();
+    // Our two added rules lead the wrapped grammar; the rest has the raw grammar's line count.
+    let new_lines: Vec<&str> = g
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with("root ::=") && !l.starts_with("tool-call ::="))
+        .collect();
+    assert_eq!(raw_lines.len(), new_lines.len());
+    for (before, after) in raw_lines.iter().zip(&new_lines) {
+        let lhs = before.split_once(" ::= ").map_or("", |(l, _)| l);
+        let is_call = before
+            .split_once(" ::= ")
+            .is_some_and(|(_, rhs)| rhs.starts_with("\"{\""))
+            && is_call_rule(lhs);
+        if is_call {
+            // The raw rule with the two key tokens swapped.
+            let (_, rhs) = before.split_once(" ::= ").unwrap();
+            let t: Vec<&str> = rhs.split(' ').collect();
+            let swapped = [t[0], t[1], t[5], t[3], t[4], t[2], t[6], t[7]].join(" ");
+            assert_eq!(*after, format!("{lhs} ::= {swapped}"));
+        } else {
+            assert_eq!(before, after, "a rule that is not a call changed");
+        }
+    }
+}
+
+#[test]
+fn a_nested_object_with_name_and_arguments_keys_is_not_counted_or_changed() {
+    let mut set = specs();
+    set.push(tool(
+        "nested",
+        json!({"opts":{"type":"object","properties":{"name":{"type":"string"},"arguments":{"type":"string"}},
+            "required":["name","arguments"],"additionalProperties":false}}),
+        &["opts"],
+    ));
     let g = grammar(&set);
-    // Every rule has the same tokens as before; a call rule has them in another order.
-    let norm = |s: &str| -> Vec<String> {
-        let mut v: Vec<String> = s
-            .lines()
-            .filter(|l| {
-                !l.is_empty() && !l.starts_with("root ::=") && !l.starts_with("tool-call ::=")
-            })
-            .map(|l| {
-                let mut t: Vec<&str> = l.split(' ').collect();
-                t.sort_unstable();
-                t.join(" ")
-            })
-            .collect();
-        v.sort();
-        v
-    };
-    let before = norm(&raw.replace("root ::=", "tool-json ::="));
-    let after = norm(&g);
-    assert_eq!(before.len(), after.len());
-    // The renamed `root` rule in `raw` is one more rule than `g` carries: compare the rest.
-    for l in &after {
+    assert_eq!(call_rules(&g).len(), set.len(), "{g}");
+    for l in call_rules(&g) {
         assert!(
-            before.contains(l) || l.contains("tool-json"),
-            "rule changed: {l}"
+            l.find("name-kv") < l.find("arguments-kv"),
+            "name must come first: {l}"
         );
     }
-    let swapped = g
+    let nested = g
         .lines()
-        .filter(|l| l.contains("arguments-kv") && l.contains("name-kv"))
-        .count();
-    assert_eq!(swapped, set.len());
+        .find(|l| l.contains("-opts ::=") || l.contains("opts ::= \"{\""))
+        .expect("the nested object's rule");
+    assert!(
+        nested.find("arguments-kv") < nested.find("name-kv"),
+        "{nested}"
+    );
 }
 
 #[test]

@@ -158,11 +158,9 @@ pub fn tool_call_schema(tools: &[ToolSpec]) -> Value {
 /// written with the name first. llama.cpp writes object keys alphabetically, so a model had to
 /// write the arguments before it had named the tool, and the first argument key it chose
 /// decided the tool: a small model made `artifact_update` or `artifact_guide` calls when it
-/// meant `artifact_create`. Any other rule is returned as it is.
-fn name_first(rule: &str) -> String {
-    let Some((lhs, rhs)) = rule.split_once(" ::= ") else {
-        return rule.to_string();
-    };
+/// meant `artifact_create`. `None` for any other rule.
+fn name_first(rule: &str) -> Option<String> {
+    let (lhs, rhs) = rule.split_once(" ::= ")?;
     // Only the rule of a whole call: `tool-json` (one tool) or `alternative-<n>` (several). A
     // tool's own arguments may have keys called `name` or `arguments`; those rules stay.
     let prefix = if lhs == "tool-json" {
@@ -173,20 +171,17 @@ fn name_first(rule: &str) -> String {
     {
         format!("{lhs}-")
     } else {
-        return rule.to_string();
+        return None;
     };
     let (args, name) = (format!("{prefix}arguments-kv"), format!("{prefix}name-kv"));
     let want = format!("\"{{\" space {args} \",\" space {name} space \"}}\"");
-    if rhs == want {
-        format!("{lhs} ::= \"{{\" space {name} \",\" space {args} space \"}}\"")
-    } else {
-        rule.to_string()
-    }
+    (rhs == want).then(|| format!("{lhs} ::= \"{{\" space {name} \",\" space {args} space \"}}\""))
 }
 
 /// Wrap a GBNF grammar for one tool-call JSON object (root rule `root`) so it matches
 /// `<tool_call>\n{json}\n</tool_call>`, one or more times.
 pub fn wrap_tool_grammar(json_gbnf: &str) -> String {
+    let mut rewritten = 0;
     let renamed: String = json_gbnf
         .lines()
         .map(|l| {
@@ -194,9 +189,25 @@ pub fn wrap_tool_grammar(json_gbnf: &str) -> String {
                 .map(|r| format!("tool-json ::={r}"))
                 .unwrap_or_else(|| l.to_string())
         })
-        .map(|l| name_first(&l))
+        .map(|l| match name_first(&l) {
+            Some(swapped) => {
+                rewritten += 1;
+                swapped
+            }
+            None => l,
+        })
         .collect::<Vec<_>>()
         .join("\n");
+    // A grammar always holds at least one call rule. None rewritten means llama.cpp now writes
+    // them in another shape, and the model is back to writing the arguments before the tool's
+    // name: say so instead of degrading quietly.
+    if rewritten == 0 {
+        tracing::warn!(
+            "tool grammar: no call rule was rewritten to write the tool name first; the grammar \
+             shape from llama.cpp has changed"
+        );
+        debug_assert!(false, "no tool-call rule matched in:\n{json_gbnf}");
+    }
     format!(
         "root ::= tool-call (\"\\n\" tool-call)*\n\
          tool-call ::= \"<tool_call>\" \"\\n\"? tool-json \"\\n\"? \"</tool_call>\"\n{renamed}\n"
@@ -513,9 +524,20 @@ mod tests {
 
     #[test]
     fn grammar_root_renamed() {
-        let g = wrap_tool_grammar("root ::= \"{\" x \"}\"\nx ::= [a-z]+");
+        let g = wrap_tool_grammar(
+            "root ::= \"{\" space arguments-kv \",\" space name-kv space \"}\"\nx ::= [a-z]+",
+        );
         assert!(g.starts_with("root ::= tool-call"));
-        assert!(g.contains("tool-json ::= \"{\" x \"}\""));
+        // The call rule is renamed and writes the name first.
+        assert!(
+            g.contains("tool-json ::= \"{\" space name-kv \",\" space arguments-kv space \"}\"")
+        );
         assert_eq!(g.matches("root ::=").count(), 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "no tool-call rule matched")]
+    fn a_grammar_with_no_call_rule_is_loud_in_debug_builds() {
+        wrap_tool_grammar("root ::= \"{\" x \"}\"\nx ::= [a-z]+");
     }
 }
