@@ -261,9 +261,9 @@ pub struct ArtifactView {
 
 fn store_error(e: ArtifactError) -> IpcError {
     match e {
-        ArtifactError::NotFound { .. } | ArtifactError::VersionNotFound { .. } => {
-            IpcError::new("not_found", e.to_string())
-        }
+        ArtifactError::NotFound { .. }
+        | ArtifactError::NotInChat { .. }
+        | ArtifactError::VersionNotFound { .. } => IpcError::new("not_found", e.to_string()),
         ArtifactError::Db(_) | ArtifactError::Corrupt(_) => {
             tracing::warn!("artifact store error: {e}");
             IpcError::new("storage", "Could not read or write local data.")

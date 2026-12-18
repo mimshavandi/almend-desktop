@@ -18,6 +18,11 @@ pub enum ArtifactError {
     )]
     BrowserStorage { api: &'static str },
 
+    /// The id a model gave is not one of this chat's artifacts. Written for the model: it names
+    /// the ids that exist, so the next call can use one.
+    #[error("there is no artifact {id} in this chat. {}", known_ids(.known))]
+    NotInChat { id: Id, known: Vec<(Id, String)> },
+
     #[error("artifact {id} has no version {n}")]
     VersionNotFound { id: Id, n: u32 },
 
@@ -86,3 +91,18 @@ pub enum ArtifactError {
 }
 
 pub type Result<T, E = ArtifactError> = std::result::Result<T, E>;
+
+/// What the model is told to do after naming an id this chat does not have.
+fn known_ids(known: &[(Id, String)]) -> String {
+    if known.is_empty() {
+        return "There are none yet: make one with artifact_create first.".into();
+    }
+    let list: Vec<String> = known
+        .iter()
+        .map(|(id, title)| format!("`{id}` (\"{title}\")"))
+        .collect();
+    format!(
+        "The artifacts in this chat are {}. Use one of these ids.",
+        list.join(", ")
+    )
+}
