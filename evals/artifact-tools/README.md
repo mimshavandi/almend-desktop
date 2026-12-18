@@ -34,7 +34,7 @@ What the numbers say:
   limit in 7 of 10 prompts. The grammar PR's description has those numbers.
 - What still fails (55 refused calls in the last row, reasons in the results file): `path` sent for
   a one-file artifact (36), an id that looks like a UUID but is not one the store returned (17),
-  `old_str` not found in the artifact (2). Both are the model, not the schema; the grammar cannot know whether an
+  `old_str` not found in the artifact (2). All three are the model, not the schema; the grammar cannot know whether an
   artifact has several files or which ids exist.
 - Not measured: whether the pages work (the eval reads the source only), other models, remote
   providers, prompts where no artifact is wanted. The prompts are one set, written once.
