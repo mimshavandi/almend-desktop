@@ -90,13 +90,33 @@ fn global_backend() -> Result<&'static LlamaBackend> {
 
 static ACTIVE: AtomicU64 = AtomicU64::new(0);
 
-/// Model worker threads alive, each owning its model's context.
+/// Models loaded and not yet freed: each counts from its load until its weights, context and
+/// adapters are released (see [`LiveGuard`]).
 static WORKERS: AtomicU64 = AtomicU64::new(0);
 
-/// Model worker threads still alive. 0 once every model is unloaded and its backend dropped:
-/// unloading waits for the worker to free its context.
+/// Models still alive, with their worker thread and the memory the GPU holds for them. 0 once
+/// every model is unloaded: unloading waits for the worker to end and for the model to be
+/// freed. llama.cpp's GPU teardown at process exit aborts while this is above 0 (#1082).
 pub fn live_workers() -> u64 {
     WORKERS.load(Ordering::SeqCst)
+}
+
+/// Counts a [`Loaded`] model in [`live_workers`]. It is the last field of `Loaded`, so it
+/// drops after the model, the draft model and the adapters: the count reaches 0 only once
+/// they are freed, not when the worker thread merely returns.
+struct LiveGuard;
+
+impl LiveGuard {
+    fn new() -> Self {
+        WORKERS.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for LiveGuard {
+    fn drop(&mut self) {
+        WORKERS.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// Generation threads currently running (drops to 0 shortly after streams are dropped).
@@ -154,6 +174,9 @@ struct Loaded {
     /// The LoRA adapters loaded with the model, by id (#589). llama.cpp frees them with the
     /// model; the lock is for `lora_adapter_set`, which takes the adapter mutably.
     adapters: HashMap<String, Mutex<LlamaLoraAdapter>>,
+    /// Keep last: fields drop in order, so this counts the model as gone only after the rest
+    /// is freed.
+    _live: LiveGuard,
 }
 
 struct DraftLoaded {
@@ -611,6 +634,7 @@ fn load_blocking(spec: &ModelSpec, opts: &LoadOptions) -> Result<Loaded> {
         n_ctx,
         opts: opts.clone(),
         path: path.clone(),
+        _live: LiveGuard::new(),
     })
 }
 
