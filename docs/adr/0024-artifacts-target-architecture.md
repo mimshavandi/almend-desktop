@@ -936,61 +936,66 @@ Amendment A made the app's look *available*: a page that writes `var(--dn-color-
 
 ### D.2 What the base layer styles
 
-One sheet, about 3.8 KB before minifying, drawn on the 64 tokens of Amendment A and nothing else (every `var(--dn-…)` in it must be in `artifact-tokens.allowlist`). It styles elements, never classes, so it cannot clash with a page's own class names:
+One sheet, about 3.8 KB minified, drawn on the 64 tokens of Amendment A and nothing else (every `var(--dn-…)` in it must be in `artifact-tokens.allowlist`). It styles elements, never classes, so it cannot clash with a page's own class names:
 
 | Group | Elements | What |
 |---|---|---|
 | Page | `html`, `body` | `color-scheme: light dark`, `--dn-color-bg` and `--dn-color-text`, the sans font at `--dn-text-md`, 16 px padding |
 | Text | `h1`–`h6`, `p`, `small`, `ul`, `ol`, `li`, `blockquote`, `hr` | the type scale (`--dn-text-2xl` to `-md`), weights, the space scale between blocks |
-| Links | `a` | `--dn-color-accent-text`, hover `--dn-color-accent-hover` |
+| Links | `a` | `--dn-color-accent-text`; hover keeps the colour and thickens the underline (the hover accent is below 4.5:1 as text on the dark background) |
 | Code | `code`, `kbd`, `samp`, `pre` | `--dn-font-mono`, `--dn-color-code-bg`, radius `--dn-radius-sm` / `-md` |
-| Tables | `table`, `th`, `td` | collapsed borders on `--dn-color-border`, a sunken header row |
+| Tables | `table`, `th`, `td` | collapsed borders (the table keeps its natural width) on `--dn-color-border`, a sunken header row |
 | Form controls | `input`, `select`, `textarea`, `label`, `fieldset`, checkboxes and radios (accent colour) | surface background, `--dn-color-border-strong` border, `--dn-radius-md`, padding on the space scale |
-| Buttons | `button`, `input[type=button/submit/reset]` | accent background, `--dn-color-text-on-accent`, hover `--dn-color-accent-hover`, a disabled state |
+| Buttons | `button`, `input[type=button/submit/reset]` | accent background, `--dn-color-text-on-accent`, hover `--dn-color-accent-hover`, a disabled state; a `1px solid transparent` border so forced-colours mode still draws an edge |
 | Focus | `:focus-visible` | the 2 px `--dn-color-focus` ring, so keyboard use is visible without the page asking |
 | Misc | `details`, `img`, `svg`, `video`, `canvas` | a bordered `details`; media never wider than the page |
 
-It does **not** set layout: no widths on the page, no flex or grid, no `max-width` on the body, no `z-index`, no animation beyond the 120 ms button hover (which the reduced-motion rule already zeroes). Layout stays the page's.
+It does **not** set layout: no widths (media are only kept within the page), no flex or grid, no `max-width` on the body, no `z-index`, no animation beyond the 120 ms button hover (which the reduced-motion rule already zeroes). Layout stays the page's.
 
 Order of authority, lowest to highest: the browser's defaults, then the base layer, then (in a React page with Tailwind) Tailwind's own layers, then anything the page writes outside a layer.
 
-### D.3 How a page overrides it: a cascade layer, not specificity
+### D.3 How a page overrides it: a cascade layer, and where it sits
 
-The sheet is one named layer, `@layer dn-base { … }`, and inside it every selector is wrapped in `:where()`, so it adds no specificity either. The layer is the guarantee: **any CSS a page writes outside a layer beats everything in a layer, whatever its specificity or order**, so `button { background: red }` wins even over the layer's `button:hover`. `:where()` is belt and braces: it keeps the sheet's own rules from out-ranking each other in surprising ways inside the layer.
+The sheet is one named layer, `@layer dn-base { … }`. **Any CSS a page writes outside a layer beats everything in a layer, whatever its specificity or order**, so `button { background: red }` wins over the layer's `button:hover`. A page that uses layers of its own wins over `dn-base` **only if its layer is declared after `dn-base`**, because layers rank by first declaration. That is always the case here: the host injects `<style id="dn-starter">` and `<style id="dn-base">` at the very start of `<head>`, before the bridge script and before any page content, so no page rule can come first. For an `html` artifact that is a fragment with no `<head>`, the host's `<head>` is still the one the parser has open, and the fragment's own elements follow it. A page cannot reorder our layer by declaring `@layer app, dn-base;` later (the order is already fixed by our first declaration). A test pins this (D.8 item 4).
 
-Browser floor: cascade layers are in WKWebView (Safari 15.4+), WebView2 (Chromium 99+) and WebKitGTK 2.36+. Tailwind 4, which React artifacts already load, requires layers too, so this adds no new floor. If a webview lacks them the sheet is dropped whole (an unknown at-rule), which is a plain page, not a broken one; the render check (C.5) would show it.
+Inside the layer every selector is wrapped in `:where()`, so each rule has specificity zero and **source order** decides between rules of the layer. The build check keeps the sheet's rule order (an element's rule, then its `:hover`, `:disabled` and `:focus-visible` rules) and fails if a later general rule would override an earlier state rule.
+
+#### Browser floor
+
+Cascade layers need Safari 15.4+ (WKWebView uses the system WebKit), Chromium 99+ (WebView2 is evergreen, so Windows 10 and 11 are fine) and WebKitGTK 2.36+. Today only React artifacts need this (Tailwind 4 requires layers); plain `html` artifacts do not, so **this amendment raises the floor for `html`**. macOS 11 (Big Sur) reaches Safari 15.4 only if Safari was updated; on an un-updated Big Sur an engine that doesn't know `@layer` drops the whole sheet, and every HTML artifact looks as it does today (browser defaults). That is a plain page, not a broken one, and it is not silent: the frame's boot check records whether the engine supports layers (`CSS.supports("selector(:where(a))")` and a layer probe) in the pane's report, and the issues list says "App styles unavailable on this system" once. Debian 11 has no `webkit2gtk-4.1`, so the app does not run there at all. See question 7.
 
 ### D.4 Where it applies
 
 | Kind | Gets the base layer | Why |
 |---|---|---|
 | `html` | **Yes** | The case this is for. |
-| `react` | **Yes, at the same lowest priority** | A React page that renders bare `<h1>` and `<button>` is the same problem. Tailwind 4's preflight lives in Tailwind's own `base` layer; the base layer is declared **before** it (the document's `<style id="dn-base">` precedes Tailwind's generated sheet), so Tailwind's reset and utilities override it. A Tailwind page therefore looks as it would without this change except where it left an element bare. We do not fight preflight, we sit under it. |
+| `react` | **Yes, at the same lowest priority** | A React page that renders bare `<h1>` and `<button>` is the same problem. Tailwind's preflight lives in Tailwind's own `base` layer, which comes after `dn-base`, so Tailwind's reset and utilities override it. **On a Tailwind page the layer therefore helps little:** preflight zeroes the body's padding and flattens bare buttons and headings, and utilities do the rest. It does no harm, and it covers the elements the page left bare. We do not fight preflight, we sit under it. |
 | `svg`, `mermaid`, `markdown`, `code`, `doc` | No | They have their own sheets (`RENDERED_CSS`, `DOC_CSS`, `PAPER_CSS`); a second would change their output for nothing. |
 
 Injection is the same as for the tokens: one `<style id="dn-base">` in the document head, built by the host from a committed source file at build time, constant text, after `<style id="dn-starter">`. The CSP already allows inline styles for the artifact's own CSS (`style-src 'unsafe-inline'`); there is no nonce or hash path for styles, so none is added, and no script is involved. Nothing from the page or the app's settings reaches the text (the same golden-hash test as the tokens).
 
 ### D.5 Opting out
 
-No special switch. A page that wants a blank slate writes `* { all: revert }` (or `revert` on the properties it cares about): `revert` rolls the author origin back to the browser's defaults, which removes the layer. A skill line says so. We do not add a `<meta>` opt-out: the host would have to parse page text to find it, and it would be one more thing for a model to get wrong.
+No special switch. A page overrides the layer with its own CSS, as D.3 says. To drop it for an element or a property, the page writes `revert` there (for example `button { all: revert }`): `revert` rolls the author origin back to the browser's defaults for that element, which removes the layer's rules for it. It is a per-element, per-property override like any other, and it works because page CSS beats the layer (D.3). A skill line says so. We do not add a `<meta>` opt-out: the host would have to parse page text to find it, and it would be one more thing for a model to get wrong.
 
 ### D.6 Size
 
-Budget: the minified sheet at most **5 KB** (now about 3.8 KB), so a document carries at most about 8 KB of tokens plus base, inline. That is smaller than the bridge runtime in every document and is built once; there is no network cost. The build fails above the budget.
+Budget: the minified sheet at most **5 KB** (now about 3.8 KB, minified as in D.2), so a document carries at most about 8 KB of tokens plus base, inline. That is smaller than the bridge runtime in every document and is built once; there is no network cost. The build fails above the budget.
 
 ### D.7 Safety
 
 - **No new capability, no loosened CSP, no new script.** The sheet is constant text from the repository.
-- **Spoofing (R5, `docs/security/artifact-sandbox.md`).** The accepted line for Amendment A already covers a page that looks like the app. The base layer makes *every* HTML page look like the app, so the pane's own chrome, which a page cannot draw over, is what tells the two apart: permission asks, the Allow buttons and the "Made by" line are drawn outside the frame. The security doc gets one added sentence, and the starter pages still carry no dialog or settings pattern.
-- **A sheet that hides content.** Nothing in the sheet sets `display: none`, `visibility`, `opacity: 0` (except the disabled controls at 0.5) or positions anything.
+- **Spoofing (R5, `docs/security/artifact-sandbox.md`).** The accepted line for Amendment A already covers a page that looks like the app. The base layer makes *every* HTML page look like the app, so the pane's own chrome, which a page cannot draw over, is what tells the two apart: permission asks, the Allow buttons and the "Made by" line are drawn outside the frame. The security doc (`docs/security/artifact-sandbox.md`) gets one added sentence **with the code PR**, not this one, and the starter pages still carry no dialog or settings pattern.
+- **A sheet that hides content.** Nothing in the sheet sets `display: none`, `visibility`, `opacity: 0` (nothing below 0.5; disabled controls are at 0.5) or positions anything.
 
 ### D.8 Test plan
 
 1. **Build check** (extends `build.mjs --check`): the committed source file `artifact-base.css` has only an `@layer dn-base` block; every selector is `:where(…)`; every `var()` is in the allowlist; no `!important`, `@import`, `url()` or `position`; the minified size is within D.6.
 2. **Document tests** (the existing starter-tokens spec): only `html` and `react` get `<style id="dn-base">`, after `dn-starter`; the text hashes to a pinned value whatever the nonce, files or settings.
-3. **Computed-style tests** in Chromium and WebKit, light and dark, on a page with no CSS: `body` font, colour and background; `h1` size; `button` background and text colour; `input` border and radius; `a` colour; `table` borders; `:focus-visible` outline.
-4. **Override tests:** a page rule `button { background: red }` wins; `body { font: 20px serif }` wins; `* { all: revert }` returns the browser's defaults; a React page with Tailwind utilities (`bg-red-500`, `p-8`) is not changed by the layer, and Tailwind's preflight still applies.
-5. **The weak-model page.** The tip calculator gpt-oss 20B wrote (and the Lisbon eval pages from Amendment C, stored under the eval's fixtures) is rendered unchanged. Assert the computed look of its bare elements, and run the contrast check (`contrast_check`'s own colour maths) on text against background for every distinct pair in both themes: at least 4.5:1, 3:1 for large text and control borders.
+3. **Computed-style tests** in Chromium and WebKit, light and dark, on a page with no CSS: `body` font, colour and background; `h1` size; `button` background and text colour; `input` border and radius; `a` colour; `table` borders; `:focus-visible` outline. The `font` shorthand has no `var()` fallbacks, so a test asserts every `var()` in it resolves (the font is the token's, not the initial value). Link hover keeps the colour and thickens the underline.
+4. **Override tests:** a page rule `button { background: red }` wins; `body { font: 20px serif }` wins; `button { all: revert }` returns that button to the browser's defaults; **a page that declares its own layers (`@layer app, dn-base;` then `@layer app { … }`, or an `all: revert` inside its own layer) still beats `dn-base`**; presentational attributes (`bgcolor`, `cellpadding`, `<font color>`) lose to the layer, which is accepted (rare in model output) and pinned by a test; a React page with Tailwind utilities (`bg-red-500`, `p-8`) is not changed by the layer, and Tailwind's preflight still applies (asserted: the body's padding is 0 there).
+5. **The weak-model page.** The tip calculator gpt-oss 20B wrote (and the Lisbon eval pages from Amendment C, stored under the eval's fixtures) is rendered unchanged. Assert the computed look of its bare elements, and run the contrast check (`contrast_check`'s own colour maths) on text against background for every distinct pair in both themes: at least 4.5:1, 3:1 for large text and control borders. The pairs include the hover states (link and button) and the overrides below.
+   - **Partial overrides and resets.** A page that sets only `background` (`button { background: #eee }` keeps the white text; `body { background: #fff }` in dark leaves light text on light) fails contrast: the test records it, the `artifact-design` skill gets one line to set `color` together with `background`, and the render check (C.5) flags a text and background pair below 4.5:1. The common reset `* { margin: 0; padding: 0 }` is a fixture too: it zeroes the layer's padding while the accent fill stays, and the page must stay readable.
 6. **The eval.** Re-run the C.6 evals (Llama 3.2 3B, Qwen3 8B, gpt-oss 20B) with the layer on and record two numbers beside the existing ones: how many pages use any `--dn-` name themselves (should not matter any more), and the contrast failures. No change to pass thresholds.
 7. **Design System:** the card `docs/design/artifact-base.html` is what the owner reviews first; the code PR's golden hash is taken from the same source file.
 
@@ -1012,9 +1017,10 @@ Budget: the minified sheet at most **5 KB** (now about 3.8 KB), so a document ca
 
 ### D.11 Questions for the owner, with recommended answers
 
-1. **Do React artifacts get the layer as well as HTML?** Recommended: yes, at the lowest priority under Tailwind's own layers (D.4). A React page that draws a bare `<button>` is the same problem.
-2. **Should a plain `<button>` look like the primary button (accent fill), or like a quiet one (outlined)?** Recommended: primary. A model rarely marks one button as the main one, and an unstyled grey button is what looks broken; a page with many buttons restyles the secondary ones, which it can.
+1. **Do React artifacts get the layer as well as HTML?** Recommended: yes, at the lowest priority under Tailwind's own layers (D.4). On a Tailwind page it helps little (preflight resets bare elements); on a React page without Tailwind it is the same win as HTML.
+2. **Should a plain `<button>` look like the primary button (accent fill), or like a quiet one (outlined)?** Recommended: primary. A model rarely marks one button as the main one, and an unstyled grey button is what looks broken. A page that resets margins and padding (`* { margin: 0; padding: 0 }`) keeps the accent fill but loses the button padding, which looks cramped, not broken; a page with many buttons restyles the secondary ones.
 3. **Should the page get 16 px of padding on `body`?** Recommended: yes. Without it text touches the pane's edge. A page removes it with one line.
 4. **Opt-out: is "write `* { all: revert }`" enough, or do you want a switch?** Recommended: no switch (D.5).
 5. **The size budget of 5 KB: fine?** Recommended: yes.
 6. **May the look go to the Design System first as the card `artifact-base.html`, and the code PR start only after you approve it?** Recommended: yes, as you asked.
+7. **Browser floor:** plain HTML artifacts now need cascade layers (Safari 15.4+; an un-updated macOS 11 loses the base look and shows browser defaults, with the notice in D.3; Windows 10 and 11 are fine; Debian 11 does not run the app). Accept that, or block until a layer check passes? Recommended: accept, with the one-line notice and the recorded check. A hard block would stop every HTML artifact on an old Mac for a styling feature.
