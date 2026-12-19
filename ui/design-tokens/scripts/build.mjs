@@ -136,7 +136,28 @@ export const ARTIFACT_STYLE = ${JSON.stringify(artifact, null, 2)} as const;
 export type ArtifactTheme = keyof typeof ARTIFACT_STYLE;
 `;
 
-const out = { "tokens.css": css, "tokens.ts": ts, "artifact-tokens.css": artifactCss, "artifact-tokens.ts": artifactTs };
+// The base layer (ADR-0024 Amendment D, D.8 item 1): one @layer dn-base block, :where() selectors only,
+// allowlisted tokens only, no forbidden construct, and within the size budget (D.6).
+const BASE_BUDGET = 5000;
+const baseSrc = readFileSync(join(root, "artifact-base.css"), "utf8");
+const baseMin = baseSrc.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, " ").replace(/\s*([{};,])\s*/g, "$1").trim();
+const baseFail = (m) => { console.error(`artifact-base.css: ${m}`); process.exit(1); };
+const baseM = /^@layer dn-base\{([\s\S]*)\}$/.exec(baseMin);
+if (!baseM) baseFail("it must be one @layer dn-base block and nothing else");
+const baseRules = baseM[1].split("}").map((r) => r.trim()).filter(Boolean);
+for (const r of baseRules) {
+  const sel = r.split("{")[0];
+  if (!/^(:where\([^()]*(\([^()]*\)[^()]*)*\))(,:where\([^()]*(\([^()]*\)[^()]*)*\))*$/.test(sel)) baseFail(`selector ${sel} is not made of :where() only`);
+}
+for (const m of baseMin.matchAll(/var\((--[a-z0-9-]+)/g)) if (!allowlist.includes(m[1])) baseFail(`${m[1]} is not in artifact-tokens.allowlist`);
+for (const bad of [/!important/, /@import/, /url\(/, /\bposition\s*:/, /expression\(/, /@(?!layer)/]) if (bad.test(baseMin)) baseFail(`${bad} is not allowed`);
+if (baseMin.length > BASE_BUDGET) baseFail(`${baseMin.length} bytes minified; the budget is ${BASE_BUDGET} (ADR-0024 D.6): raise it by amendment`);
+const baseTs = `// GENERATED from artifact-base.css by scripts/build.mjs — do not edit. ADR-0024 Amendment D.
+/** The base layer html and react artifact documents get after the starter tokens, minified. */
+export const ARTIFACT_BASE = ${JSON.stringify(baseMin)};
+`;
+
+const out = { "tokens.css": css, "tokens.ts": ts, "artifact-tokens.css": artifactCss, "artifact-tokens.ts": artifactTs, "artifact-base.ts": baseTs };
 let stale = false;
 for (const [f, body] of Object.entries(out)) {
   const p = join(root, f);

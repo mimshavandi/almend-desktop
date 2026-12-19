@@ -2,6 +2,7 @@
 // executes artifact content; it only places it into this document, escaped where it is data.
 
 import importMap from "runtime:importmap";
+import { ARTIFACT_BASE } from "../../design-tokens/artifact-base";
 import { ARTIFACT_STYLE, type ArtifactTheme } from "../../design-tokens/artifact-tokens";
 import paperTokens from "runtime:tokens";
 import type { ArtifactFile, ArtifactType } from "./types";
@@ -159,7 +160,11 @@ export function buildDocument(type: ArtifactType, content: string, rt: Runtimes,
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     `<style>${ERROR_CSS}</style>`,
     // The starter tokens (ADR-0010 Amendment A): html and react only, variables and nothing else.
-    type.kind === "html" || type.kind === "react" ? `<style id="dn-starter">${ARTIFACT_STYLE[opts.theme ?? "system"]}</style>` : "",
+    type.kind === "html" || type.kind === "react"
+      ? `<style id="dn-starter">${ARTIFACT_STYLE[opts.theme ?? "system"]}</style>` +
+        // The base layer (ADR-0024 Amendment D): after the tokens it reads, before any page CSS.
+        `<style id="dn-base">${ARTIFACT_BASE}</style>`
+      : "",
     inlineScript(rt.bridge, ` data-nonce="${escapeHtml(opts.nonce)}"`),
   ].join("");
 
