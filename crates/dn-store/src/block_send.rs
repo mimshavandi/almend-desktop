@@ -26,6 +26,15 @@ CREATE TABLE store_block_sends (
 );
 -- A block is used once: a second send for the same call is refused here, whatever the window does.
 CREATE UNIQUE INDEX store_block_sends_once ON store_block_sends (holder_id, call_id);
+-- What a sent block holds (the model-written parts and what was typed) goes in the same step
+-- that redacts the message that was sent or the one that held the block. Only the fact that
+-- the block was used stays, so it stays locked.
+CREATE TRIGGER store_block_sends_redact AFTER UPDATE OF redacted_at ON store_messages
+WHEN NEW.redacted_at IS NOT NULL AND OLD.redacted_at IS NULL
+BEGIN
+    UPDATE store_block_sends SET written_by_model = '[]', typed = '[]', names = '[]'
+     WHERE message_id = NEW.id OR holder_id = NEW.id;
+END;
 ";
 
 /// What a message sent from a block is made of.
@@ -47,6 +56,9 @@ pub struct BlockSend {
     pub names: Vec<String>,
 }
 
+/// What a second send of the same block is told.
+pub const ALREADY_USED: &str = "That block was already used.";
+
 /// Whether the block of `call_id` in `holder_id` was already used.
 pub fn already_sent(conn: &Connection, holder_id: Id, call_id: &str) -> Result<bool> {
     Ok(conn.query_row(
@@ -56,22 +68,26 @@ pub fn already_sent(conn: &Connection, holder_id: Id, call_id: &str) -> Result<b
     )?)
 }
 
-/// Adds `message` (the person's, with the origins of the holder) and its marker together: if
-/// the marker can't be written, the message is removed again.
+/// Adds `message` (the person's, with the origins of the holder) and its marker in one
+/// transaction: a second send of the same block, or a marker that can't be written, stores
+/// nothing.
 pub fn add_message(
     conn: &Connection,
     conversation_id: Id,
     message: NewMessage,
     send: &BlockSend,
 ) -> Result<StoredMessage> {
-    if already_sent(conn, send.holder_id, &send.call_id)? {
-        return Err(StoreError::Invalid("that block was already used".into()));
+    // The check, the message and its marker are one step: a loser of a race, or a marker that
+    // can't be written, leaves nothing behind.
+    let tx = conn.unchecked_transaction()?;
+    if already_sent(&tx, send.holder_id, &send.call_id)? {
+        return Err(StoreError::Invalid(ALREADY_USED.into()));
     }
-    let m = chat::add_message(conn, conversation_id, message)?;
+    let m = chat::insert_message_in(&tx, conversation_id, message, None)?;
     let written = serde_json::to_string(&send.written_by_model)?;
     let typed = serde_json::to_string(&send.typed)?;
     let names = serde_json::to_string(&send.names)?;
-    let r = conn.execute(
+    tx.execute(
         "INSERT INTO store_block_sends
              (message_id, holder_id, call_id, handler, written_by_model, typed, names)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -84,14 +100,17 @@ pub fn add_message(
             typed,
             names
         ],
-    );
-    if let Err(e) = r {
-        conn.execute(
-            "DELETE FROM store_messages WHERE id = ?1",
-            [m.id.to_string()],
-        )?;
-        return Err(StoreError::from(e));
-    }
+    )
+    .map_err(|e| match e {
+        rusqlite::Error::SqliteFailure(f, _)
+            if f.code == rusqlite::ErrorCode::ConstraintViolation
+                && f.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE =>
+        {
+            StoreError::Invalid(ALREADY_USED.into())
+        }
+        e => StoreError::from(e),
+    })?;
+    tx.commit()?;
     Ok(m)
 }
 
@@ -114,7 +133,9 @@ pub fn for_conversation(conn: &Connection, conversation_id: Id) -> Result<HashMa
 
 fn for_messages(conn: &Connection, filter: &str, arg: &str) -> Result<Vec<(Id, BlockSend)>> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT b.message_id, b.holder_id, b.handler, b.written_by_model, b.typed, b.call_id, b.names
+        "SELECT b.message_id, b.holder_id, b.handler, b.written_by_model, b.typed, b.call_id, b.names,
+                m.redacted_at IS NOT NULL OR EXISTS (
+                    SELECT 1 FROM store_messages h WHERE h.id = b.holder_id AND h.redacted_at IS NOT NULL)
            FROM store_block_sends b JOIN store_messages m ON m.id = b.message_id
           WHERE {filter}"
     ))?;
@@ -127,11 +148,15 @@ fn for_messages(conn: &Connection, filter: &str, arg: &str) -> Result<Vec<(Id, B
             r.get::<_, String>(4)?,
             r.get::<_, String>(5)?,
             r.get::<_, String>(6)?,
+            r.get::<_, bool>(7)?,
         ))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (id, holder, handler, written, typed, call_id, names) = row?;
+        let (id, holder, handler, written, typed, call_id, names, redacted) = row?;
+        // A redacted message, or one whose block was redacted, shows only that it was used.
+        let blank = |s: String| if redacted { "[]".to_owned() } else { s };
+        let (written, typed, names) = (blank(written), blank(typed), blank(names));
         out.push((
             parse_id(&id)?,
             BlockSend {
@@ -208,6 +233,96 @@ mod tests {
             params![m.id.to_string(), holder.to_string()],
         );
         assert!(dup.is_err());
+    }
+
+    fn used_block(c: &Connection) -> (Id, Id, StoredMessage) {
+        let conv = chat::create_conversation(c, "t").unwrap().id;
+        let holder = chat::add_message(c, conv, NewMessage::assistant_placeholder(None)).unwrap();
+        let sent = add_message(
+            c,
+            conv,
+            NewMessage::user_text("City: Oslo"),
+            &mark(holder.id),
+        )
+        .unwrap();
+        (conv, holder.id, sent)
+    }
+
+    fn stored(c: &Connection) -> (String, String, String) {
+        c.query_row(
+            "SELECT written_by_model, typed, names FROM store_block_sends",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn redacting_the_sent_message_clears_what_was_typed_and_keeps_the_block_locked() {
+        let c = db();
+        let (conv, holder, sent) = used_block(&c);
+        assert_ne!(stored(&c).1, "[]");
+        c.execute(
+            "UPDATE store_messages SET redacted_at = 5 WHERE id = ?1",
+            [sent.id.to_string()],
+        )
+        .unwrap();
+        assert_eq!(stored(&c), ("[]".into(), "[]".into(), "[]".into()));
+        let all = for_conversation(&c, conv).unwrap();
+        assert!(all[&sent.id].typed.is_empty() && all[&sent.id].names.is_empty());
+        assert!(already_sent(&c, holder, "call-1").unwrap());
+    }
+
+    #[test]
+    fn redacting_the_holder_clears_it_too() {
+        let c = db();
+        let (conv, holder, sent) = used_block(&c);
+        c.execute(
+            "UPDATE store_messages SET redacted_at = 5 WHERE id = ?1",
+            [holder.to_string()],
+        )
+        .unwrap();
+        assert_eq!(stored(&c), ("[]".into(), "[]".into(), "[]".into()));
+        assert!(
+            for_conversation(&c, conv).unwrap()[&sent.id]
+                .written_by_model
+                .is_empty()
+        );
+        assert!(already_sent(&c, holder, "call-1").unwrap());
+    }
+
+    #[test]
+    fn a_marker_row_that_was_never_cleared_is_still_read_as_empty_when_a_message_is_redacted() {
+        let c = db();
+        let (conv, _holder, sent) = used_block(&c);
+        // A redaction that did not go through the trigger (the trigger is the only writer, so
+        // take it away for this test) must not leak what is still in the row.
+        c.execute_batch("DROP TRIGGER store_block_sends_redact")
+            .unwrap();
+        c.execute(
+            "UPDATE store_messages SET redacted_at = 5 WHERE id = ?1",
+            [sent.id.to_string()],
+        )
+        .unwrap();
+        assert_ne!(stored(&c).1, "[]");
+        assert!(
+            for_conversation(&c, conv).unwrap()[&sent.id]
+                .typed
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_loser_of_a_second_send_is_told_so_and_leaves_nothing() {
+        let c = db();
+        let (conv, holder, _sent) = used_block(&c);
+        let before = chat::list_messages(&c, conv).unwrap().len();
+        let e = add_message(&c, conv, NewMessage::user_text("again"), &mark(holder)).unwrap_err();
+        assert!(
+            matches!(e, StoreError::Invalid(ref m) if m == ALREADY_USED),
+            "{e:?}"
+        );
+        assert_eq!(chat::list_messages(&c, conv).unwrap().len(), before);
     }
 
     #[test]
