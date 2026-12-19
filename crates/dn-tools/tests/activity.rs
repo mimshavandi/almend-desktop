@@ -396,3 +396,43 @@ async fn a_tool_that_becomes_sensitive_loses_the_arguments_kept_before() {
     sensitive_note(&ex);
     assert_eq!(rows(&ex, &db)[0].arguments, None);
 }
+
+/// Counts reads of the activity key on top of a memory store.
+struct CountingKeys {
+    inner: MemorySecretStore,
+    reads: std::sync::atomic::AtomicUsize,
+}
+
+impl dn_tools::SecretStore for CountingKeys {
+    fn get(&self, id: &str) -> Result<Option<String>, dn_tools::secrets::SecretError> {
+        if id == "activity.fingerprint_key" {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.inner.get(id)
+    }
+    fn set(&self, id: &str, value: &str) -> Result<(), dn_tools::secrets::SecretError> {
+        self.inner.set(id, value)
+    }
+    fn delete(&self, id: &str) -> Result<(), dn_tools::secrets::SecretError> {
+        self.inner.delete(id)
+    }
+}
+
+#[tokio::test]
+async fn the_fingerprint_key_is_read_from_the_key_store_once_for_many_sensitive_calls() {
+    let (ex, mut rx, _db) = fixture().await;
+    let keys = Arc::new(CountingKeys {
+        inner: MemorySecretStore::new(),
+        reads: Default::default(),
+    });
+    ex.set_activity_key_store(keys.clone());
+    sensitive_note(&ex);
+    let run = dn_core::Id::new();
+    for n in 1..=3 {
+        let ex2 = ex.clone();
+        let task = tokio::spawn(async move { ex2.execute(&ctx_in("c", run), &note(n)).await });
+        rx.recv().await.unwrap().respond(ApprovalDecision::Approve);
+        task.await.unwrap().unwrap();
+    }
+    assert_eq!(keys.reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
