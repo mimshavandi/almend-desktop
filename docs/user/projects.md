@@ -69,7 +69,7 @@ On the home page, a chat's **More actions** menu can **Pin chat**, which keeps i
 
 ## Move a chat into or out of a project
 
-In the sidebar, open a chat's **More actions** menu (the … button) and choose **Move to project**. Or, under the message box of the open chat, the **Project** list shows which project the chat is in. Choose another project to move the chat there, or **No project** to take it out. A message lets you **Undo** for 10 seconds. The list is shown once you have a project.
+Select the chat's name in the top bar, or open its **More actions** menu (the … button) in the sidebar, and choose **Move to project**. The entry shows the project the chat is in. Choose another project to move the chat there, **No project** to take it out, or **New project…** to create one and move the chat into it. A message lets you **Undo** for 10 seconds.
 
 From the next message on, the chat follows the instructions of the project it's in now. Answers it already gave stay as they are. A chat you moved out of a project stays when that project is deleted.
 
