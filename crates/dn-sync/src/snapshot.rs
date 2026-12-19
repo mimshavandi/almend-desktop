@@ -455,6 +455,20 @@ pub fn install(
     // The snapshot is the state as of its vector, which covers everything applied here:
     // its versions replace this device's.
     tx.execute("DELETE FROM sync_conflicts", [])?;
+    // Every change it covers counts as applied here: the latest moves the clock the bound on
+    // a new message counts from (dn-sync.md §6.3.1).
+    if let Some(latest) = body
+        .records
+        .iter()
+        .flat_map(|r| r.writes.iter().map(|w| Hlc(w.hlc).millis()))
+        .max()
+    {
+        let hlc_ms =
+            i64::try_from(latest).map_err(|_| SyncError::Protocol("a change time out of range"))?;
+        for col in cols {
+            col.observe_clock(&tx, hlc_ms)?;
+        }
+    }
     for r in &body.records {
         let col = records::collection(cols, &r.collection)?;
         sync_rows::canonical_id(&r.id).map_err(|e| SyncError::Store(e.to_string()))?;
@@ -462,6 +476,7 @@ pub fn install(
             continue;
         }
         let mut applied_removal = false;
+        let mut applied_move = false;
         let held_before = records::field_write(&tx, col.name(), &r.id, "")?.is_some();
         let written = r
             .writes
@@ -492,6 +507,29 @@ pub fn install(
                     col.write(&tx, &r.id, &r.fields, &removal)?;
                     applied_removal = true;
                 }
+                // Held here: a put-back's move, if later than the parent here.
+                if held_before
+                    && let Some(v) = records::stored_parent(&r.fields)
+                    && let Some(w) = written.iter().find(|w| w.field == records::PARENT)
+                    && records::parent_is_newer(&tx, col, &r.id, v, w.author, w.hlc)?
+                {
+                    // A move the store refuses is skipped, as in apply: one bad record never
+                    // stops a device catching up.
+                    tx.execute_batch("SAVEPOINT moved")?;
+                    match col.write(&tx, &r.id, &r.fields, &[*w]) {
+                        Ok(()) => {
+                            tx.execute_batch("RELEASE moved")?;
+                            applied_move = true;
+                        }
+                        Err(SyncError::Store(_) | SyncError::Protocol(_)) => {
+                            tx.execute_batch("ROLLBACK TO moved; RELEASE moved")?;
+                        }
+                        Err(e) => {
+                            tx.execute_batch("ROLLBACK TO moved; RELEASE moved")?;
+                            return Err(e);
+                        }
+                    }
+                }
             }
             CollectionKind::Fields(spec) => {
                 for w in &r.writes {
@@ -507,6 +545,9 @@ pub fn install(
         for w in &r.writes {
             // A removal not applied here (the copy was held and isn't removed) isn't recorded.
             if w.field == records::REDACTED && held_before && !applied_removal {
+                continue;
+            }
+            if w.field == records::PARENT && held_before && !applied_move {
                 continue;
             }
             let value = if w.field.is_empty() {

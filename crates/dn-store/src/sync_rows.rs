@@ -615,6 +615,37 @@ pub fn removal_of(
 /// the same way on every device, and the store's clock floor rises to it, so a reply here is
 /// never dated before what it answers. Its `parent_id` is set here, when it is first written,
 /// and a later record never changes it (ADR-0007 Amendment A).
+/// Moves a held message under the parent another device gave it with a put-back
+/// (`add_message_after`, dn-sync.md §6.3.1): the one change to a stored parent. The new parent
+/// is a message id other than its own (never the chat's start), and the message stays in its
+/// chat. Returns whether a row changed.
+pub fn move_message(conn: &Connection, row: &MessageRow) -> Result<bool> {
+    let Some(parent) = row.parent_id.as_deref().filter(|p| !p.is_empty()) else {
+        return Err(StoreError::Invalid("a move needs a parent message".into()));
+    };
+    canonical_id(parent)?;
+    if parent == row.id {
+        return Err(StoreError::Invalid("a message can't follow itself".into()));
+    }
+    // A parent already here is in the same chat.
+    let elsewhere: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM store_messages WHERE id = ?1 AND conversation_id <> ?2",
+            params![parent, row.conversation_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if elsewhere.is_some() {
+        return Err(StoreError::Invalid("a parent in another chat".into()));
+    }
+    let n = conn.execute(
+        "UPDATE store_messages SET parent_id = ?2
+         WHERE id = ?1 AND conversation_id = ?3 AND parent_id IS NOT ?2",
+        params![row.id, parent, row.conversation_id],
+    )?;
+    Ok(n > 0)
+}
+
 pub fn insert_message(conn: &Connection, row: &MessageRow, hlc_ms: Option<i64>) -> Result<bool> {
     let chat = check_message(row)?;
     let cleaned = row
@@ -688,9 +719,6 @@ pub fn insert_message(conn: &Connection, row: &MessageRow, hlc_ms: Option<i64>) 
             row.parent_id,
         ],
     )?;
-    if let Some(h) = hlc_ms {
-        crate::chat::raise_clock_floor(conn, h)?;
-    }
     Ok(n == 1)
 }
 

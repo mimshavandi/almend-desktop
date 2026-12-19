@@ -237,12 +237,25 @@ impl NodeSync<'_> {
         if !chain.member(from).is_some_and(|m| m.removed.is_none()) {
             return Err(SyncError::Removed);
         }
+        // Once message versions are on, a device below minor 10 is refused at every exchange,
+        // so a session open at the switch-on stops at its next one.
+        crate::versions::admit(&conn, self.peer_minor)?;
         match message {
             Message::SyncStart {
                 chain_len,
                 vector,
                 applied,
+                versions_on,
             } => {
+                // The group's message versions (dn-sync.md §6.3.1), under the group lock that
+                // also guards pairing: what this device speaks, a flag a device has seen (for
+                // a Node restored from a backup), then whether every member is at 10 now.
+                crate::versions::record_minor(&conn, from, self.peer_minor, now_ms)?;
+                if versions_on {
+                    crate::versions::switch_on(&conn, now_ms)?;
+                }
+                let versions_on = crate::versions::check(&conn, chain, now_ms)?;
+                let minors = crate::versions::minors(&conn, chain)?;
                 if self.peer_minor >= 1 {
                     snapshot::record_ack(&conn, from, &from_wire(&applied)?, now_ms)?;
                 }
@@ -262,6 +275,8 @@ impl NodeSync<'_> {
                     entries,
                     vector: to_wire(&held(&conn)?),
                     floor: to_wire(&floor),
+                    minors,
+                    versions_on,
                 })
             }
             Message::Push { envelopes } => {
@@ -388,6 +403,41 @@ async fn ask<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
+/// Settles message versions on this device from the Node's answer, before it sends anything:
+/// on once the group has them on (remembered); off while it doesn't, unless this device
+/// already keeps versions, in which case it sends nothing and names the device to update.
+fn versions_for_group(
+    conn: &Connection,
+    group: &ClientGroup,
+    me: DeviceId,
+    minors: &std::collections::BTreeMap<String, u16>,
+    versions_on: bool,
+    now_ms: u64,
+) -> Result<()> {
+    let store = |e: dn_store::StoreError| SyncError::Store(e.to_string());
+    if versions_on {
+        return crate::versions::mark_seen(conn, now_ms);
+    }
+    if !dn_store::chat::holds_versions(conn).map_err(store)? {
+        return dn_store::chat::set_versions_on(conn, false).map_err(store);
+    }
+    // A Node below minor 10 sends no minors: it is the one to update.
+    if minors.is_empty() {
+        return Err(SyncError::VersionsHeld("your Node".into()));
+    }
+    let behind = group
+        .chain()
+        .current_members()
+        .filter(|(id, _)| *id != me)
+        .filter(|(id, _)| {
+            minors.get(&id.to_hex()).copied().unwrap_or(0) < crate::versions::VERSIONS_MINOR
+        })
+        .map(|(_, m)| m.name.clone())
+        .min()
+        .unwrap_or_else(|| "your Node".into());
+    Err(SyncError::VersionsHeld(behind))
+}
+
 /// One sync round with the Node on `ch` (connected with [`crate::transport::connect`]).
 pub async fn run<S: AsyncRead + AsyncWrite + Unpin>(
     ch: &mut Channel<S>,
@@ -397,21 +447,29 @@ pub async fn run<S: AsyncRead + AsyncWrite + Unpin>(
     let mut report = Report::default();
 
     // 1–2. The chain, checked, and what the Node holds.
-    let (chain_len, mine, applied) = {
+    let (chain_len, mine, applied, seen) = {
         let conn = lock(dev.db)?;
         let len = ClientGroup::load(&conn, dev.node)?.map_or(0, |g| g.chain().entries().len());
-        (len as u64, held(&conn)?, inbox::vector(&conn)?)
+        (
+            len as u64,
+            held(&conn)?,
+            inbox::vector(&conn)?,
+            crate::versions::seen(&conn)?,
+        )
     };
     let Message::SyncState {
         entries,
         vector,
         floor,
+        minors,
+        versions_on,
     } = ask(
         ch,
         &Message::SyncStart {
             chain_len,
             vector: to_wire(&mine),
             applied: to_wire(&applied),
+            versions_on: seen,
         },
     )
     .await?
@@ -434,6 +492,19 @@ pub async fn run<S: AsyncRead + AsyncWrite + Unpin>(
     };
     if !group.is_member(dev.me.id()) {
         return Err(SyncError::Removed);
+    }
+
+    // 2b. Message versions, read before anything is sent (dn-sync.md §6.3.1).
+    {
+        let conn = lock(dev.db)?;
+        versions_for_group(
+            &conn,
+            &group,
+            dev.me.id(),
+            &minors,
+            versions_on,
+            (dev.now_ms)(),
+        )?;
     }
 
     // 3. Local edits. A Node that applies removals gets this device's earlier ones again.
@@ -595,6 +666,7 @@ async fn fetch_snapshot<S: AsyncRead + AsyncWrite + Unpin>(
 /// can't be checked against `node`, so it goes the way of [`reset_unreadable`]: Forget must
 /// finish. Returns what that returns: `false` when some group keys may remain.
 pub fn reset(conn: &Connection, store: &dyn SecretStore, node: &PublicIdentity) -> Result<bool> {
+    crate::versions::forget_seen(conn)?;
     match crate::membership::load(conn, node) {
         Ok(Some(chain)) => {
             for epoch in 0..=chain.epoch() {
@@ -1579,6 +1651,13 @@ mod tests {
         assert_eq!(log_len(&node.db), 0);
         let late = Dev::new();
         node.add(&late);
+        // Every member was at 10, so versions switched on; with them on, a minor-0 device is
+        // refused for that first. This checks the refusal for the log, with versions off.
+        node.db
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM sync_versions_on", [])
+            .unwrap();
         let cols = node.records.collections();
         let sync = |minor| NodeSync {
             db: &node.db,
@@ -1592,6 +1671,7 @@ mod tests {
             chain_len: 0,
             vector: to_wire(&v),
             applied: to_wire(&v),
+            versions_on: false,
         };
         // Minor 0 and behind the log: a clear refusal, not a sync that never completes.
         match sync(0).answer(late.keys.id(), start(Vector::default()), NOW) {
@@ -1616,6 +1696,101 @@ mod tests {
         assert!(!floor.is_empty());
         assert!(late.sync(&node).await.unwrap().snapshot);
         assert_eq!(late.titles(), ["Old history"]);
+    }
+
+    fn store_versions(dev: &Dev) -> bool {
+        chat::versions_on(&dev.db.lock().unwrap()).unwrap()
+    }
+
+    /// Versions switch on once every member has synced at minor 10, each device turns them on
+    /// when it sees that, and from then on a device below 10 is refused at every exchange.
+    #[tokio::test]
+    async fn versions_switch_on_once_every_member_is_at_ten() {
+        let node = Node::new();
+        let (a, b) = (Dev::new(), Dev::new());
+        node.add(&a);
+        node.add(&b);
+        a.sync(&node).await.unwrap();
+        assert!(!store_versions(&a), "B hasn't been seen at 10 yet");
+        b.sync(&node).await.unwrap();
+        assert!(store_versions(&b));
+        a.sync(&node).await.unwrap();
+        assert!(store_versions(&a));
+        let cols = node.records.collections();
+        let old = NodeSync {
+            db: &node.db,
+            store: &node.store,
+            group: &node.group,
+            me: &node.keys,
+            collections: &cols,
+            peer_minor: crate::versions::VERSIONS_MINOR - 1,
+        };
+        match old.answer(
+            a.keys.id(),
+            Message::Pull {
+                vector: Default::default(),
+            },
+            NOW,
+        ) {
+            Err(SyncError::Refused(r)) => assert_eq!(r, crate::versions::UPDATE_FOR_VERSIONS),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    /// A device that already keeps versions sends nothing to a group where they're off, and
+    /// names the device to update.
+    #[tokio::test]
+    async fn a_device_with_versions_sends_nothing_while_the_group_has_them_off() {
+        let node = Node::new();
+        let (a, b) = (Dev::new(), Dev::new());
+        node.add(&a);
+        node.add(&b);
+        {
+            let conn = a.db.lock().unwrap();
+            chat::set_versions_on(&conn, true).unwrap();
+            let c = chat::create_conversation(&conn, "Plans").unwrap().id;
+            let q = chat::add_message(&conn, c, chat::NewMessage::user_text("q")).unwrap();
+            chat::edit_message(&conn, c, q.id, chat::NewMessage::user_text("q2")).unwrap();
+        }
+        match a.sync(&node).await {
+            Err(SyncError::VersionsHeld(name)) => assert!(!name.is_empty()),
+            other => panic!("expected VersionsHeld, got {other:?}"),
+        }
+        assert_eq!(log_len(&node.db), 0, "nothing was sent");
+    }
+
+    /// A Node restored from a backup learns from a device that versions were on.
+    #[tokio::test]
+    async fn a_restored_node_learns_versions_from_a_device() {
+        let node = Node::new();
+        let (a, b) = (Dev::new(), Dev::new());
+        node.add(&a);
+        node.add(&b);
+        let cols = node.records.collections();
+        let sync = NodeSync {
+            db: &node.db,
+            store: &node.store,
+            group: &node.group,
+            me: &node.keys,
+            collections: &cols,
+            peer_minor: crate::transport::PROTOCOL_MINOR,
+        };
+        let start = Message::SyncStart {
+            chain_len: 0,
+            vector: Default::default(),
+            applied: Default::default(),
+            versions_on: true,
+        };
+        let Ok(Message::SyncState {
+            versions_on,
+            minors,
+            ..
+        }) = sync.answer(a.keys.id(), start, NOW)
+        else {
+            panic!("expected the sync state");
+        };
+        assert!(versions_on, "B was never seen, but A had seen versions on");
+        assert_eq!(minors.get(&b.keys.id().to_hex()), Some(&0));
     }
 
     fn key_for(dev: &Dev, node: &Node) -> GroupKey {

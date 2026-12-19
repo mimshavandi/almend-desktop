@@ -618,8 +618,8 @@ pub async fn join_wait(
             },
             dn_store::now_ms(),
         )
-        .map(|_| ())
-        .map_err(|e| IpcError::new("node", e.to_string()))
+        .map_err(|e| IpcError::new("node", e.to_string()))?;
+        crate::node_sync::versions_when_paired(&*st.db()?).map_err(|e| IpcError::new("node", e))
     })
     .await
     .map_err(|e| IpcError::new("node", e.to_string()));

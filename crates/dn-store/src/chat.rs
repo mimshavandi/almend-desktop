@@ -702,11 +702,10 @@ pub fn versions_on(conn: &Connection) -> Result<bool> {
     )? != 0)
 }
 
-/// Turns versions on or off: the one switch. They start off on every device and nothing
-/// turns them on yet; the next step turns them on with no sync group, and in a group once
-/// every device in it is at protocol minor 10. Tests force them on.
-#[cfg(test)]
-pub(crate) fn set_versions_on(conn: &Connection, on: bool) -> Result<()> {
+/// Turns versions on or off: the one switch. They start off; the app turns them on when this
+/// device is in no sync group, and sync turns them on once its group has them on
+/// (`dn_sync::versions`), or off while it doesn't and this device holds none.
+pub fn set_versions_on(conn: &Connection, on: bool) -> Result<()> {
     conn.execute(
         "UPDATE store_message_versions SET versions_on = ?1 WHERE id = 1",
         [i64::from(on)],
@@ -714,10 +713,30 @@ pub(crate) fn set_versions_on(conn: &Connection, on: bool) -> Result<()> {
     Ok(())
 }
 
+/// Turns versions on, and leaves them on if they are.
+pub fn turn_versions_on(conn: &Connection) -> Result<()> {
+    set_versions_on(conn, true)
+}
+
+/// Whether this device keeps message versions: a turn with more than one version, or a
+/// version chosen here. Such a device doesn't join a group where versions are off.
+pub fn holds_versions(conn: &Connection) -> Result<bool> {
+    let held: Option<i64> = conn
+        .query_row(
+            "SELECT 1 WHERE EXISTS (SELECT 1 FROM store_message_choice)
+                OR EXISTS (SELECT 1 FROM store_messages WHERE parent_id IS NOT NULL
+                           GROUP BY conversation_id, parent_id HAVING count(*) > 1)",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(held.is_some())
+}
+
 /// Raises the clock the bound on a new message's time counts from: sync's local HLC time,
 /// which is at least the HLC of every change applied here. It never goes back, and the row
 /// is written only when the value moves.
-pub(crate) fn raise_clock_floor(conn: &Connection, hlc_ms: i64) -> Result<()> {
+pub fn raise_clock_floor(conn: &Connection, hlc_ms: i64) -> Result<()> {
     conn.execute(
         "UPDATE store_message_versions SET clock_floor = ?1 WHERE id = 1 AND clock_floor < ?1",
         [hlc_ms],
@@ -750,6 +769,49 @@ fn time_bound(conn: &Connection, now: i64) -> Result<i64> {
         |r| r.get(0),
     )?;
     Ok(now.max(floor) + AHEAD_MS + 1)
+}
+
+/// This device's messages dated past the bound on a new message's time (`now`, or the
+/// latest clock seen in sync if later, + 10 minutes + 1 ms), oldest first: written while its
+/// clock was wrong. A put-back (dated as the message it follows) isn't one of them: its time
+/// is defined by that message. Sync re-dates those it hasn't sent with [`redate`].
+pub fn dated_past_bound(conn: &Connection, now: i64) -> Result<Vec<String>> {
+    let bound = time_bound(conn, now)?;
+    let mut stmt = conn.prepare(
+        "SELECT m.id FROM store_messages m
+         LEFT JOIN store_messages p ON p.id = m.parent_id
+         WHERE m.created_at > ?1 AND m.incognito = 0
+           AND (p.id IS NULL OR p.created_at <> m.created_at)
+         ORDER BY m.created_at, m.id",
+    )?;
+    let rows = stmt.query_map([bound], |r| r.get::<_, String>(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Re-dates `ids` (from [`dated_past_bound`], in its order), parents first: each gets
+/// `min(max(now, its parent's time + 1), bound)`, so a parent still sorts before its
+/// children. Returns how many changed.
+pub fn redate(conn: &Connection, ids: &[String], now: i64) -> Result<usize> {
+    let tx = conn.unchecked_transaction()?;
+    let mut n = 0;
+    for id in ids {
+        let parent_at: Option<i64> = tx
+            .query_row(
+                "SELECT p.created_at FROM store_messages m
+                 JOIN store_messages p ON p.id = m.parent_id
+                 WHERE m.id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let at = writer_time(&tx, now, parent_at)?;
+        n += tx.execute(
+            "UPDATE store_messages SET created_at = ?2 WHERE id = ?1 AND created_at > ?2",
+            params![id, at],
+        )?;
+    }
+    tx.commit()?;
+    Ok(n)
 }
 
 /// The time of a new message that follows a message dated `parent_at`: after its parent,
@@ -1592,6 +1654,36 @@ mod tests {
         assert!(r2.created_at <= now_ms() + AHEAD_MS + 1);
         // Its stored parent doesn't sort first, so it is derived instead; no cycle.
         assert_eq!(shown(&c, conv).len(), 4);
+    }
+
+    /// Messages written while the clock ran far ahead are re-dated parent first, within the
+    /// bound; a put-back keeps its time.
+    #[test]
+    fn messages_dated_past_the_bound_are_re_dated_parent_first() {
+        let (c, conv) = versioned();
+        let q = add_message(&c, conv, NewMessage::user_text("q")).unwrap();
+        let r = add_message(&c, conv, NewMessage::user_text("r")).unwrap();
+        let ahead = now_ms() + 365 * 86_400_000;
+        for (id, at) in [(q.id, ahead), (r.id, ahead + 1)] {
+            c.execute(
+                "UPDATE store_messages SET created_at = ?2 WHERE id = ?1",
+                params![id.to_string(), at],
+            )
+            .unwrap();
+        }
+        let back = add_message_after(&c, r.id, NewMessage::user_text("back")).unwrap();
+        let now = now_ms();
+        let ids = dated_past_bound(&c, now).unwrap();
+        assert_eq!(
+            ids,
+            [q.id.to_string(), r.id.to_string()],
+            "the put-back is exempt"
+        );
+        assert_eq!(redate(&c, &ids, now).unwrap(), 2);
+        let at = |id: Id| get_message(&c, id).unwrap().created_at;
+        assert!(at(q.id) <= now + AHEAD_MS + 1);
+        assert!(at(q.id) < at(r.id), "a parent still sorts first");
+        assert_eq!(at(back.id), ahead + 1);
     }
 
     /// The put-back's place holds with rows at `A` and `A + 1` below `after`, and a row at `A`
