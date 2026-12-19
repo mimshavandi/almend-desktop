@@ -43,3 +43,7 @@ all = { level = "warn", priority = -1 }
 [[test]]
 name = "engines"
 harness = false
+
+[[test]]
+name = "probe"
+harness = false
