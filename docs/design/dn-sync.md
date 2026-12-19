@@ -212,13 +212,14 @@ A device knows the Node's minor from the handshake, but not the other devices'. 
 - `MessageRow` gains `parent_id` (`#[serde(default)]`), so a minor-9 record reads as no parent.
 
 **Simpler alternative considered: versions only once every device is on 10.** No hold-back at all: versions switch on for a group once every member is at minor 10, and until then Edit works as today (it replaces the message and deletes what came after).
-- *For it:* far less to build and to get wrong. There's no `sync_held_back`, no release step, no `VersionsReleased` and no delivery checks, and nothing is ever kept on one device only, so losing a device loses nothing. Older devices see exactly what they see today.
+- *For it:* far less to build and to get wrong. There's no `sync_held_back`, no release step, no `VersionsReleased` and no delivery checks, and nothing is ever kept on one device only, so losing a device loses no kept version. Older devices see exactly what they see today.
 - *Against it:* the version arrows and kept answers don't exist anywhere until the last device updates, even on the device the person is using. One old phone in a drawer turns the feature off for every device. The switch-on moment still needs the floor and the same lock-out of older devices afterwards (Node check, every exchange, restore), so about half of the protocol work remains.
-- *The trade:* the hold-back gives versions at once on the device that makes them, at the cost of a more complex sync path and edits that can be lost with their device. The alternative is simpler and loses nothing, but gives nobody versions until the whole group has updated.
+- *The trade:* the hold-back gives versions at once on the device that makes them, at the cost of a more complex sync path and edits that can be lost with their device. The alternative is simpler and loses no kept version, but gives nobody versions until the whole group has updated.
+- *A third option:* versions are kept only on the device that made them and never sync. Other devices see an edit as they do today, as a replacement, so there's no protocol change, but a version can't be seen anywhere else and is lost with its device.
 
 **Later: artifact sync.** When artifacts sync (§6.4), an artifact made by a held answer is held with it, by the same rule.
 
-**Open questions for the owner.** First, the hold-back or the simpler alternative above. Second, when one device is lost or never updates, may the person release held edits to the devices that are up to date anyway, accepting that the old device would show versions inline if it ever syncs again? Until the owner decides, the only way out is Remove.
+**Open questions for the owner.** First, the hold-back, the simpler alternative or the third option above. Second, when one device is lost or never updates, may the person release held edits to the devices that are up to date anyway, accepting that the old device would show versions inline if it ever syncs again? Until the owner decides, the only way out is Remove.
 
 Before minor 10, messages are shown in order of (HLC, id). Both devices then show the same order, even if it interleaves two conversations, and the chat shows a one-line notice where that happens: "Messages from two devices at the same time."
 
