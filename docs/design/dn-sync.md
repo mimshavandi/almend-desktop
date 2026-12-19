@@ -50,7 +50,7 @@ Pairing, the paired transport, the Node runtime and the server secret stores eac
 | Collection | Source today | Kind (§3.3) | Notes |
 |---|---|---|---|
 | `chat` | `store_conversations` | fields | Title is text; model, project and the trash time are scalars |
-| `message` | `store_messages` | append | Synced once it leaves `streaming`; never while it is still streaming |
+| `message` | `store_messages` | append | Synced once it leaves `streaming`; never while it is still streaming. Carries `parent_id` from minor 10 (§6.3) |
 | `project` | `store_projects` | fields | Name and instructions are text |
 | `project_file` | `store_project_files` + the file | fields + blob | The content goes as a blob addressed by SHA-256 (§10.3). `source_path` is per device and doesn't sync |
 | `artifact`, `artifact_version` | `artifact_*` | fields, append | Needs a version id; see §6.4 |
@@ -131,7 +131,16 @@ Fields marked as text are chat titles, project names and instructions, add-on me
 - **Sync never merges text** automatically. A character-level merge (a CRDT) is a possible later change for long text; it isn't needed for the fields here.
 
 ### 6.3 Messages
-Messages are append records, so two devices that add to one chat at the same time both keep their messages. They are shown in order of (HLC, id). Both devices then show the same order, even if it interleaves two conversations. The chat shows a one-line notice where that happens: "Messages from two devices at the same time."
+Messages are append records, so two devices that add to one chat at the same time both keep their messages.
+
+**From protocol minor 10** (ADR-0007 Amendment A), a message names its parent, the message before it on its path, and the record carries `parent_id`. Messages with the same parent are versions of one turn: an edit adds one.
+- **Two devices that add to one chat at the same time** each name the same parent, so their messages become two versions of that turn, not one interleaved list. Each device shows the newest by HLC until the person picks the other with the arrows, and the arrows say "Continued on two devices". Nothing is merged or dropped.
+- **Which version a device shows** (`store_message_choice`) is local and never syncs.
+- **To a peer below minor 10,** a device or Node sends only the messages on the newest path. That means no message that has a newer sibling, and nothing after one. An older peer would show every row in (HLC, id) order and give hidden versions to its model. The held-back messages are listed in `sync_held_back`.
+- **Once the peer reports minor 10 or later,** they're sent once and the list is cleared. This is the catch-up minor 8 uses for removals (`resend_removals`). A test covers it: an edit made while the Node is at minor 9 reaches it after it updates.
+- **From a peer below minor 10,** a message has no `parent_id`. It's attached at the end of its chat's path by (HLC, id), which is today's order.
+
+Before minor 10, messages are shown in order of (HLC, id). Both devices then show the same order, even if it interleaves two conversations, and the chat shows a one-line notice where that happens: "Messages from two devices at the same time."
 
 ### 6.4 Artifact versions
 Today a version is numbered `n` inside its artifact, so two devices that each add a version would both create the same `n`. Before artifacts sync, `dn-artifacts` needs a migration:

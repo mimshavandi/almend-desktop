@@ -10,7 +10,7 @@ Format: Context → Decision → Options (table) → Trade-offs → Consequences
 | [0004](0004-artifacts-runtime.md) | Claude-style artifacts runtime | Accepted (amended by [0024](0024-artifacts-target-architecture.md)) |
 | [0005](0005-agent-skill-manifests.md) | Agents and skills: manifests + tool-use loop | Proposed |
 | [0006](0006-tools-mcp-capabilities.md) | Tools: MCP + capability/approval layer | Proposed |
-| [0007](0007-local-storage-and-secrets.md) | Local storage, knowledge index and secrets | Proposed |
+| [0007](0007-local-storage-and-secrets.md) | Local storage, knowledge index and secrets | Proposed; Amendment A Proposed (message tree) |
 | 0008 | Not public (proprietary add-ons) | – |
 | [0009](0009-security-baseline.md) | Security and supply-chain baseline | Proposed |
 | [0010](0010-design-system.md) | One design system: tokens + headless primitives | Accepted |
