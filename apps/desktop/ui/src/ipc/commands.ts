@@ -38,6 +38,8 @@ import type {
   AnswerSkill,
   SkillInfo,
   SkillsOverview,
+  PickedSkill,
+  ImportedSkill,
   Id,
   AddedFiles,
   AddedChatFiles,
@@ -256,6 +258,8 @@ interface Commands {
   list_answer_skills: { args: { conversationId: Id }; ret: AnswerSkill[] };
   skills_overview: { args: Record<string, never>; ret: SkillsOverview };
   reload_skills: { args: Record<string, never>; ret: SkillsOverview };
+  pick_skill_folder: { args: Record<string, never>; ret: PickedSkill | null };
+  import_picked_skill: { args: { replace: boolean }; ret: ImportedSkill };
   open_skills_folder: { args: Record<string, never>; ret: null };
   get_chat_skill: { args: { conversationId: Id }; ret: string | null };
   set_chat_skill: { args: { conversationId: Id; skill: string | null }; ret: null };
@@ -591,6 +595,10 @@ export const api = {
   skillsOverview: () => call("skills_overview", {}),
   /** Reads the skills folders again. */
   reloadSkills: () => call("reload_skills", {}),
+  /** The system folder picker for Import; the app keeps the pick. `null` when closed; refused with the reason when it isn't a skill folder. */
+  pickSkillFolder: () => call("pick_skill_folder", {}),
+  /** Copies the picked folder into the skills folder and reloads. Without `replace`, a skill of the same name is refused with code "exists". */
+  importPickedSkill: (replace: boolean) => call("import_picked_skill", { replace }),
   /** Opens the user's skills folder (created if missing) in the file manager. */
   openSkillsFolder: () => call("open_skills_folder", {}),
   getChatSkill: (conversationId: Id) => call("get_chat_skill", { conversationId }),
