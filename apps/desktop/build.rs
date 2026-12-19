@@ -108,6 +108,7 @@ const COMMANDS: &[&str] = &[
     "list_messages",
     "get_chat_summary",
     "send_message",
+    "send_block_action",
     "regenerate",
     "stop_generation",
     "get_settings",
