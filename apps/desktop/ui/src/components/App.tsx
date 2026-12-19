@@ -18,6 +18,8 @@ import {
   type Id,
   type McpServerStatus,
   type ModelCatalog,
+  type PinKind,
+  type Pins,
   type Project,
   type ProjectSummary,
   type ReportKind,
@@ -37,20 +39,32 @@ import { ArtifactPane, NO_ARTIFACT_TOOLS } from "./ArtifactPane";
 import { configureSources } from "./Sources";
 import { CloudConsentDialog } from "./CloudConsentDialog";
 import { AddonView } from "./AddonView";
+import { resetAt, type RateLimit } from "./RateLimited";
 import { ChatView, type ArtifactCardInfo } from "./ChatView";
-import { ModelBadge } from "./ModelBadge";
-import { NewProjectView, ProjectView, type ProjectDraft } from "./ProjectView";
+import { ChatModelPicker } from "./ChatModelPicker";
+import { usePresets } from "./FreePlans";
+import { ProjectHome, type SettingsTarget } from "./ProjectHome";
+import { ProjectsPage } from "./ProjectsPage";
+import { NewProjectView, ProjectSettings, type ProjectDraft } from "./ProjectView";
 import { Badge, Button, ICON, IconButton, InlineMessage, TooltipProvider } from "./primitives";
 import { SettingsView, lastSettingsRoute, useKeychainAnswer, type SettingsRoute } from "./SettingsView";
 import { Sidebar, type ListState } from "./Sidebar";
 import { ToastProvider, useToast } from "./toast";
 import { useChatFiles } from "./useChatFiles";
+import { useTitlebarDoubleClick } from "../titlebar";
+import { downloadFacts, hasAnswer, hasChatModel } from "../tour/facts";
+import type { Facts, ItemId } from "../tour/model";
+import { TourProvider } from "../tour/TourProvider";
 
 type View =
   | { kind: "chat" }
   | { kind: "settings"; route: SettingsRoute }
-  | { kind: "project"; id: Id | "new" }
+  | { kind: "projects" }
+  | { kind: "project"; id: Id | "new"; settings?: { focus?: SettingsTarget } }
   | { kind: "addon"; addon: string; view: string };
+
+/** Errors that mean the chat's model can't answer now; they offer "Choose another model". */
+const MODEL_GONE = ["model_unavailable", "model_source_required"];
 
 export function App({ api = realApi }: { api?: Api }) {
   configureSources(api.messageSources, api.knowledgeStatus);
@@ -104,6 +118,8 @@ function Shell({ api }: { api: Api }) {
   const [listState, setListState] = useState<ListState>({ kind: "loading" });
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [projectsState, setProjectsState] = useState<ListState>({ kind: "loading" });
+  // Pinned projects (the sidebar) and chats (the top of a project's chat list), #1141.
+  const [pins, setPins] = useState<Pins>({ projects: [], chats: [] });
   // The project a chat that isn't created yet (no message sent) will belong to.
   const [newChatProject, setNewChatProject] = useState<Id | null>(null);
   // Unsaved project edits survive a look at a chat and back.
@@ -119,14 +135,25 @@ function Shell({ api }: { api: Api }) {
   // A cloud model was refused for a service's content: the chat offers to allow it (#478).
   const [consent, setConsent] = useState<{ server_id: string; name: string } | null>(null);
   const [consentOpen, setConsentOpen] = useState(false);
+  // The chat's own model (#878): chosen before a new chat's first message, kept until it's
+  // created; a switch waiting for a service's consent; whether the picker is open.
+  const [pendingModel, setPendingModel] = useState<string | null>(null);
+  // A switch waiting for the consent dialog, with the chat it is for.
+  const [pendingSwitch, setPendingSwitch] = useState<{ ref: string; id: Id | null } | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const pickModelRef = useRef<(ref: string, id: Id | null) => Promise<void>>(async () => undefined);
+  // The chat's own model can't answer (gone, or no key): the error offers the picker (#878).
+  const [modelGone, setModelGone] = useState(false);
   const failed = (e: unknown) => {
     setError(errorMessage(e));
+    setModelGone(isIpcError(e) && MODEL_GONE.includes(e.code));
     const c = isIpcError(e) ? e.consent : undefined;
     setConsent(c?.server_id != null ? { server_id: c.server_id, name: c.name } : null);
   };
   // Answers that failed because nobody knows the model's context size (design ContextSize):
   // message id → model ref; and the models whose size was saved since.
   const [contextNeeded, setContextNeeded] = useState<Record<Id, string>>({});
+  const [rateLimited, setRateLimited] = useState<Record<Id, { limit: RateLimit; at: number }>>({});
   /** Failed answers whose chat is too long for the model: they offer a new chat. */
   const [newChatFor, setNewChatFor] = useState<Id[]>([]);
   const [contextSaved, setContextSaved] = useState<string[]>([]);
@@ -158,6 +185,39 @@ function Shell({ api }: { api: Api }) {
   // First-run AI notice (T-STORE-09): shown until dismissed; the dismissal is a setting, so
   // "Delete all local data" brings it back.
   const showAiNotice = catalog !== null && catalog.settings.ai_notice_seen !== true;
+  // First-run tour (design: FirstRunGuide): what the app has seen, for its checklist.
+  const [artifactOpened, setArtifactOpened] = useState(false);
+  const [approvalSeen, setApprovalSeen] = useState(false);
+  const approvalWas = useRef(false);
+  useEffect(() => {
+    if (approvals.length > 0) approvalWas.current = true;
+    else if (approvalWas.current) setApprovalSeen(true);
+  }, [approvals.length]);
+  const tourFacts: Facts = {
+    ...downloadFacts(catalog),
+    hasModel: hasChatModel(catalog),
+    chatModelSet: ready,
+    hasAnswer: hasAnswer(chat.messages),
+    hasArtifact: artifacts.length > 0,
+    artifactOpened,
+    approvalSeen,
+    hasDictation: true,
+  };
+  const showForTour = (id: ItemId) => {
+    switch (id) {
+      case "get-model":
+      case "choose-model":
+        return setView({ kind: "settings", route: { section: "models", tab: "device" } });
+      case "tools":
+      case "memory":
+      case "skills":
+      case "node":
+        return setView({ kind: "settings", route: { section: id } });
+      default:
+        setSidebarOpen(true);
+        return setView({ kind: "chat" });
+    }
+  };
   const report = useCallback(
     async (kind: ReportKind, messageId: Id | null) => {
       try {
@@ -169,6 +229,11 @@ function Shell({ api }: { api: Api }) {
     },
     [api, toast],
   );
+
+  // Double-click on the overlay title bar (macOS): what System Settings says, not only zoom (#1046).
+  const titlebarDoubleClick = useTitlebarDoubleClick(isMac, () => {
+    api.titlebarDoubleClick().catch((e) => toast({ tone: "error", title: errorMessage(e) }));
+  });
 
   // The opt-in launch check (#95): a newer version shows a notice; nothing downloads.
   const [launchUpdate, setLaunchUpdate] = useState<UpdateCheck | null>(null);
@@ -280,7 +345,10 @@ function Shell({ api }: { api: Api }) {
 
   const refreshProjects = useCallback(async () => {
     try {
-      setProjects(await api.listProjects());
+      // One load, so a failure shows the list's error with Retry, never an empty "nothing pinned".
+      const [list, p] = await Promise.all([api.listProjects(), api.listPins()]);
+      setProjects(list);
+      setPins(p);
       setProjectsState({ kind: "ready" });
     } catch (e) {
       setProjectsState({ kind: "error", message: errorMessage(e) });
@@ -392,6 +460,7 @@ function Shell({ api }: { api: Api }) {
     async (id: Id | null, { keepView = false }: { keepView?: boolean } = {}) => {
       if (!keepView) setView({ kind: "chat" });
       setNewChatProject(null);
+      setPendingModel(null);
       setError(null);
       void refreshUnknowns(id);
       openIdRef.current = id;
@@ -532,6 +601,11 @@ function Shell({ api }: { api: Api }) {
         if (event.recovery.some((r) => r.action === "new_chat")) {
           setNewChatFor((ids) => [...ids, event.message_id]);
         }
+        const limit = event.recovery.find((r): r is RateLimit => r.action === "rate_limited");
+        setRateLimited((m) => {
+          const { [event.message_id]: _, ...rest } = m;
+          return limit === undefined ? rest : { ...rest, [event.message_id]: { limit, at: Date.now() } };
+        });
         const need = event.recovery.find((r) => r.action === "set_context_size");
         if (need !== undefined && need.action === "set_context_size") {
           setContextNeeded((m) => ({ ...m, [event.message_id]: need.model_ref }));
@@ -604,7 +678,8 @@ function Shell({ api }: { api: Api }) {
   const noteAnswerSkill = useCallback((turn: TurnStarted) => {
     const label = turn.skill;
     if (label !== null) setAnswerSkills((m) => ({ ...m, [turn.assistant_message.id]: label }));
-  }, []);
+    if (turn.grants_reset) toast({ tone: "info", title: "Allowed tools were reset because the model changed" });
+  }, [toast]);
 
   const send = useCallback(
     async (text: string): Promise<boolean> => {
@@ -614,7 +689,9 @@ function Shell({ api }: { api: Api }) {
       try {
         let id = chat.conversationId;
         if (id === null) {
-          const c = await api.createConversation(newChatProject);
+          // The picked model is set when the chat is created, so one that can't answer
+          // creates nothing (#944).
+          const c = await api.createConversation(newChatProject, pendingModel);
           id = c.id;
           if (skill !== null) await api.setChatSkill(id, skill);
           dispatch({ kind: "open", conversationId: id, messages: [] });
@@ -631,7 +708,53 @@ function Shell({ api }: { api: Api }) {
         return false;
       }
     },
-    [api, chat.conversationId, newChatProject, onEvent, refreshConversations, skill, noteAnswerSkill],
+    [api, chat.conversationId, newChatProject, onEvent, refreshConversations, skill, noteAnswerSkill, pendingModel],
+  );
+
+  /** Starts a chat in a project from its home with the first message; false when it didn't start. */
+  const startInProject = useCallback(
+    async (projectId: Id, text: string): Promise<boolean> => {
+      setError(null);
+      setConsent(null);
+      let id: Id;
+      try {
+        id = (await api.createConversation(projectId, null)).id;
+      } catch (e) {
+        toast({ tone: "error", title: `Couldn't start the chat. ${errorMessage(e)}` });
+        return false;
+      }
+      await open(id);
+      dispatch({ kind: "sending" });
+      try {
+        const turn = await api.sendMessage(id, text, onEvent);
+        dispatch({ kind: "turn_started", conversationId: id, turn });
+        noteAnswerSkill(turn);
+        void refreshConversations();
+        void refreshProjects();
+        return true;
+      } catch (e) {
+        // The chat exists and is open with the reason; the message is in the box to send again.
+        dispatch({ kind: "turn_failed" });
+        failed(e);
+        setDraft(text);
+        void refreshConversations();
+        void refreshProjects();
+        return true;
+      }
+    },
+    [api, onEvent, open, noteAnswerSkill, refreshConversations, refreshProjects, toast],
+  );
+
+  const togglePin = useCallback(
+    async (kind: PinKind, id: Id, pinned: boolean, what: string) => {
+      try {
+        await api.setPinned(kind, id, pinned);
+        setPins(await api.listPins());
+      } catch (e) {
+        toast({ tone: "error", title: `Couldn't ${pinned ? "pin" : "unpin"} ${what}. ${errorMessage(e)}` });
+      }
+    },
+    [api, toast],
   );
 
   const chooseSkill = useCallback(
@@ -691,7 +814,7 @@ function Shell({ api }: { api: Api }) {
       } catch (e) {
         setListState({ kind: "error", message: errorMessage(e) });
       }
-      if (c.id === chat.conversationId) void open(next);
+      if (c.id === chat.conversationId) void open(next, { keepView: view.kind === "project" });
       toast({
         tone: "info",
         title: `Deleted “${c.title}”`,
@@ -707,16 +830,7 @@ function Shell({ api }: { api: Api }) {
         },
       });
     },
-    [api, chat.conversationId, open, refreshConversations, toast],
-  );
-
-  /** A new chat in `projectId`; like any new chat, it is created on the first message. */
-  const newChatIn = useCallback(
-    (projectId: Id) => {
-      void open(null);
-      setNewChatProject(projectId);
-    },
-    [open],
+    [api, chat.conversationId, open, refreshConversations, toast, view.kind],
   );
 
   // Move the open chat into a project or out of one (#136). A chat not created yet just
@@ -804,7 +918,8 @@ function Shell({ api }: { api: Api }) {
         setListState({ kind: "error", message: errorMessage(e) });
       }
       const openGone = chatProjectId === p.id;
-      if (openGone || view.kind === "project") void open(openGone ? next : chat.conversationId);
+      if (openGone || view.kind === "project")
+        void open(openGone ? next : chat.conversationId, { keepView: view.kind === "projects" });
       toast({
         tone: "info",
         title:
@@ -846,6 +961,7 @@ function Shell({ api }: { api: Api }) {
   const frameUrl = useMemo(() => artifactFrameUrl(), []);
 
   const openArtifactById = useCallback((aid: Id) => {
+    setArtifactOpened(true);
     setOpenArtifact(aid);
     setArtifactsOpen(true);
     writePref("dn.artifacts", true);
@@ -910,20 +1026,61 @@ function Shell({ api }: { api: Api }) {
     (a) => a.scope.startsWith("conv:") && (view.kind !== "chat" || a.scope !== `conv:${chat.conversationId ?? ""}`),
   );
   const model = chatModel(catalog, devFake);
+  const presets = usePresets(api);
+  // The model this chat answers with: its own, or for a chat not created yet, the one picked
+  // for it or the Chat slot's.
+  const chatModelRef =
+    chat.conversationId === null ? (pendingModel ?? model) : (activeConversation?.model ?? model);
+  const pickModel = async (ref: string, id: Id | null = chat.conversationId) => {
+    const name = describeModel(ref, catalog)?.text ?? ref;
+    try {
+      if (id === null) {
+        setPendingModel(ref);
+      } else {
+        const r = await api.setChatModel(id, ref);
+        await refreshConversations();
+        if (r.grants_reset) toast({ tone: "info", title: "Allowed tools were reset because the model changed" });
+      }
+      setError(null);
+      setConsent(null);
+      setAnnounce(`Switched this chat to ${name}.`);
+    } catch (e) {
+      failed(e);
+      if (isIpcError(e) && e.consent?.server_id != null) {
+        setPendingSwitch({ ref, id });
+        setConsentOpen(true);
+      }
+    }
+  };
+  // The consent dialog finishes a switch with the latest pickModel (this chat, not the one
+  // open when the dialog last rendered).
+  pickModelRef.current = pickModel;
+  // Models of this chat's answers that hit a provider's limit, with when it resets.
+  const limited: Record<string, string> = {};
+  for (const [mid, r] of Object.entries(rateLimited)) {
+    const ref = chat.messages.find((m) => m.id === mid)?.model;
+    const at = resetAt(r.limit, r.at);
+    if (ref != null && at !== null && at > Date.now()) {
+      limited[ref] = new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    }
+  }
   // A chat created by attaching files (#370) opens like one created by its first message.
   const adoptAttachedChat = useCallback(
     async (id: Id) => {
       if (skill !== null) await api.setChatSkill(id, skill);
+      // Set when add_chat_files created the chat (#944).
+      setPendingModel(null);
       dispatch({ kind: "open", conversationId: id, messages: [] });
       void refreshConversations();
     },
-    [api, skill, refreshConversations],
+    [api, skill, pendingModel, refreshConversations],
   );
   const attachments = useChatFiles({
     api,
     conversationId: chat.conversationId,
     projectId: newChatProject,
-    provider: providerName(model, catalog),
+    model: pendingModel,
+    provider: providerName(chatModelRef, catalog),
     toast,
     onCreated: adoptAttachedChat,
     focusComposer: () => composerRef.current?.focus(),
@@ -952,30 +1109,63 @@ function Shell({ api }: { api: Api }) {
       ? "Settings"
       : view.kind === "addon"
         ? (openAddonView?.title ?? "Add-on")
+      : view.kind === "projects"
+        ? "Projects"
       : view.kind === "project"
-        ? (openProject?.name ?? "New project")
+        ? view.settings !== undefined && openProject !== undefined
+          ? `${openProject.name} / Project settings`
+          : (openProject?.name ?? "New project")
         : chatProject !== undefined
           ? `${chatProject.name} / ${chatTitle}`
           : chatTitle;
 
+  const tourScreen = `${view.kind === "settings" ? `settings:${view.route.section}:${view.route.tab ?? ""}` : view.kind}:${sidebarOpen}:${tourFacts.hasArtifact}`;
+
   return (
+    <TourProvider
+      api={api}
+      facts={tourFacts}
+      suppressed={approvals.length > 0}
+      screen={tourScreen}
+      refresh={() => void refreshCatalog()}
+      show={showForTour}
+    >
     <div
       className={`app${sidebarOpen ? "" : " sidebar-collapsed"}${showArtifacts ? " artifacts-open" : ""}${isMac ? " os-mac" : ""}`}
     >
-      <header className="titlebar" data-tauri-drag-region>
-        <IconButton
-          label={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
-          shortcut={`${mod}\\`}
-          onClick={toggleSidebar}
-        >
-          <PanelLeft {...ICON} aria-hidden="true" />
-        </IconButton>
-        <div className="titlebar-title" data-tauri-drag-region>
-          {title}
+      <header className="titlebar" data-tauri-drag-region {...titlebarDoubleClick}>
+        <div className="titlebar-start" data-tauri-drag-region>
+          <IconButton
+            label={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
+            shortcut={`${mod}\\`}
+            onClick={toggleSidebar}
+          >
+            <PanelLeft {...ICON} aria-hidden="true" />
+          </IconButton>
         </div>
-        <div className="titlebar-end">
-          {view.kind === "chat" && <ModelBadge info={describeModel(model, catalog)} />}
-          {devFake && model === "local:dev-fake" && <Badge tone="warning">Dev build</Badge>}
+        <div className="titlebar-main" data-tauri-drag-region>
+          <div className="titlebar-title" data-tauri-drag-region>
+            {title}
+          </div>
+          <div className="titlebar-chip">
+            {view.kind === "chat" && (
+              <ChatModelPicker
+                catalog={catalog}
+                presets={presets}
+                model={chatModelRef}
+                defaultModel={model}
+                streaming={chat.streamingId !== null}
+                limited={limited}
+                open={pickerOpen}
+                onOpenChange={setPickerOpen}
+                onPick={(ref) => void pickModel(ref)}
+                onSetUp={() => goSettings({ section: "models", tab: "providers" })}
+              />
+            )}
+            {devFake && model === "local:dev-fake" && <Badge tone="warning">Dev build</Badge>}
+          </div>
+        </div>
+        <div className="titlebar-end" data-tauri-drag-region>
           {view.kind === "chat" && (
             <IconButton
               label={artifactsOpen ? "Hide artifacts" : "Show artifacts"}
@@ -994,8 +1184,10 @@ function Shell({ api }: { api: Api }) {
           activeId={view.kind === "chat" ? chat.conversationId : null}
           projects={projects}
           projectsState={projectsState}
+          pinnedProjects={pins.projects}
           activeProject={view.kind === "project" ? view.id : null}
-          onNewProject={() => setView({ kind: "project", id: "new" })}
+          projectsOpen={view.kind === "projects"}
+          onOpenProjects={() => setView({ kind: "projects" })}
           onOpenProject={(id) => setView({ kind: "project", id })}
           onRetryProjects={() => void refreshProjects()}
           addonViews={addonViews.filter((v) => v.placement === "sidebar")}
@@ -1090,6 +1282,12 @@ function Shell({ api }: { api: Api }) {
             open={consentOpen}
             onOpenChange={setConsentOpen}
             onAnswered={(allowed) => {
+              const switching = pendingSwitch;
+              setPendingSwitch(null);
+              if (allowed && switching !== null) {
+                void pickModelRef.current(switching.ref, switching.id);
+                return;
+              }
               if (allowed) {
                 setConsent(null);
                 setError(null);
@@ -1105,9 +1303,10 @@ function Shell({ api }: { api: Api }) {
             ready={ready}
             catalog={catalog}
             title={activeConversation?.title ?? "New chat"}
-            model={model}
+            model={chatModelRef}
             error={error}
             consent={consent}
+            modelGone={modelGone}
             onAllowConsent={() => setConsentOpen(true)}
             onChooseLocal={() => goSettings({ section: "models", tab: "device" })}
             composerRef={composerRef}
@@ -1116,6 +1315,7 @@ function Shell({ api }: { api: Api }) {
             onStop={() => void stop()}
             onRegenerate={() => void regenerate()}
             contextNeeded={contextNeeded}
+            rateLimited={rateLimited}
             newChatFor={newChatFor}
             onNewChat={() => newChat()}
             contextSaved={contextSaved}
@@ -1127,6 +1327,7 @@ function Shell({ api }: { api: Api }) {
               })
             }
             onConnect={() => goSettings({ section: "models", tab: "device" })}
+            onChooseModel={() => setPickerOpen(true)}
             onKeychain={() => goSettings({ section: "models", tab: "providers" })}
             approvals={approvals.filter((a) => a.scope === `conv:${chat.conversationId ?? ""}`)}
             onDecide={decide}
@@ -1148,6 +1349,19 @@ function Shell({ api }: { api: Api }) {
             projectId={chatProjectId}
             onProject={(pid) => void moveChat(pid)}
             attachments={attachments}
+          />
+        ) : view.kind === "projects" ? (
+          <ProjectsPage
+            projects={projects}
+            state={projectsState}
+            chats={conversations}
+            pinned={pins.projects}
+            onOpen={(id) => setView({ kind: "project", id })}
+            onOpenSettings={(id) => setView({ kind: "project", id, settings: {} })}
+            onNew={() => setView({ kind: "project", id: "new" })}
+            onTogglePin={(p) => void togglePin("project", p.id, !pins.projects.includes(p.id), `“${p.name}”`)}
+            onDelete={(p) => void removeProject(p)}
+            onRetry={() => void refreshProjects()}
           />
         ) : view.kind === "project" ? (
           view.id === "new" ? (
@@ -1176,22 +1390,47 @@ function Shell({ api }: { api: Api }) {
               </div>
             </section>
           ) : (
-            <ProjectView
-              api={api}
-              project={openProject}
-              chats={conversations.filter((c) => c.project_id === openProject.id)}
-              draft={projectDrafts[openProject.id] ?? null}
-              onDraft={(d) =>
-                setProjectDrafts(({ [openProject.id]: _old, ...rest }) =>
-                  d === null ? rest : { ...rest, [openProject.id]: d },
-                )
-              }
-              onSaved={projectSaved}
-              onNewChat={() => newChatIn(openProject.id)}
-              onOpenChat={(id) => void open(id)}
-              onDelete={() => void removeProject(openProject)}
-              onFilesChanged={() => void refreshProjects()}
-            />
+            view.settings !== undefined ? (
+              <ProjectSettings
+                api={api}
+                project={openProject}
+                draft={projectDrafts[openProject.id] ?? null}
+                focus={view.settings.focus}
+                onDraft={(d) =>
+                  setProjectDrafts(({ [openProject.id]: _old, ...rest }) =>
+                    d === null ? rest : { ...rest, [openProject.id]: d },
+                  )
+                }
+                onSaved={projectSaved}
+                onBack={() => setView({ kind: "project", id: openProject.id })}
+                onDelete={() => void removeProject(openProject)}
+                onFilesChanged={() => void refreshProjects()}
+              />
+            ) : (
+              <ProjectHome
+                api={api}
+                project={openProject}
+                chats={conversations.filter((c) => c.project_id === openProject.id)}
+                pinnedChats={pins.chats}
+                projectPinned={pins.projects.includes(openProject.id)}
+                ready={ready}
+                onConnect={() => goSettings({ section: "models", tab: "device" })}
+                onStart={(text) => startInProject(openProject.id, text)}
+                onOpenChat={(id) => void open(id)}
+                onTogglePinProject={() =>
+                  void togglePin("project", openProject.id, !pins.projects.includes(openProject.id), `“${openProject.name}”`)
+                }
+                onTogglePinChat={(c) =>
+                  void togglePin("chat", c.id, !pins.chats.includes(c.id), `“${c.title}”`)
+                }
+                onSettings={(focus) =>
+                  setView({ kind: "project", id: openProject.id, settings: focus === undefined ? {} : { focus } })
+                }
+                onRename={renameChat}
+                onRemoveFromProject={(c) => void moveChat(null, c.id)}
+                onDeleteChat={(c) => void remove(c)}
+              />
+            )
           )
         ) : view.kind === "addon" ? (
           <div className="settings">
@@ -1275,5 +1514,6 @@ function Shell({ api }: { api: Api }) {
         {announce}
       </div>
     </div>
+    </TourProvider>
   );
 }

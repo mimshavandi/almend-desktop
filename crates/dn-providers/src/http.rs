@@ -94,11 +94,10 @@ pub(crate) async fn send(mut call: Call<'_>) -> Result<reqwest::Response, CoreEr
         if status.is_success() {
             return Ok(resp);
         }
-        let retry_after = resp
-            .headers()
-            .get("retry-after")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.trim().parse::<u32>().ok());
+        let now = std::time::SystemTime::now();
+        let retry_after = crate::rate_limit::retry_after_seconds(resp.headers(), now);
+        let limit =
+            (status.as_u16() == 429).then(|| crate::rate_limit::rate_limited(resp.headers(), now));
         let request_id = request_id(resp.headers());
         let text = resp.text().await.unwrap_or_default();
         // A named optional parameter (temperature, a thinking switch) is dropped first: the
@@ -122,6 +121,7 @@ pub(crate) async fn send(mut call: Call<'_>) -> Result<reqwest::Response, CoreEr
             call.provider_id,
             status.as_u16(),
             retry_after,
+            limit,
             &text,
             request_id.as_deref(),
         ));
@@ -289,6 +289,7 @@ pub(crate) fn http_error(
     provider_id: &str,
     status: u16,
     retry_after: Option<u32>,
+    limit: Option<RecoveryAction>,
     body: &str,
     request_id: Option<&str>,
 ) -> CoreError {
@@ -308,8 +309,20 @@ pub(crate) fn http_error(
             dev,
             vec![],
         ),
-        408 | 429 => unavailable(
-            format!("{provider_id} is rate limiting requests. Try again shortly."),
+        // Not retried on its own: the person waits, or picks another model (#854).
+        429 => unavailable(
+            format!("{provider_id} is limiting requests."),
+            dev,
+            vec![limit.unwrap_or(RecoveryAction::RateLimited {
+                kind: dn_core::LimitKind::Unknown,
+                window: None,
+                used: None,
+                of: None,
+                resets_in_seconds: retry_after,
+            })],
+        ),
+        408 => unavailable(
+            format!("{provider_id} timed out. Try again shortly."),
             dev,
             vec![RecoveryAction::Retry {
                 after_seconds: retry_after,
@@ -554,7 +567,7 @@ mod tests {
         ];
         for b in &bodies {
             for status in [400, 401, 404, 429, 500, 418] {
-                let e = http_error("acme", status, None, b, Some("req_01H8"));
+                let e = http_error("acme", status, None, None, b, Some("req_01H8"));
                 let shown = format!("{e} {e:?}");
                 assert!(!shown.contains("SENTINEL"), "{shown}");
                 assert!(shown.contains(&format!("HTTP {status}")), "{shown}");
@@ -563,9 +576,9 @@ mod tests {
             let s = stream_error("acme", b);
             assert!(!format!("{s} {s:?}").contains("SENTINEL"));
         }
-        let e = http_error("acme", 400, None, &bodies[1], None);
+        let e = http_error("acme", 400, None, None, &bodies[1], None);
         assert!(format!("{e}").contains("invalid_request_error/context_length_exceeded"));
-        let g = http_error("acme", 400, None, &bodies[2], None);
+        let g = http_error("acme", 400, None, None, &bodies[2], None);
         assert!(format!("{g}").contains("INVALID_ARGUMENT/400"));
         // A schema rejection names the rejection, not the body.
         let body = json!({"model": "m", "response_format": {"type": "json_schema"}});

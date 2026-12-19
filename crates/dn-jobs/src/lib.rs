@@ -100,7 +100,7 @@ pub enum JobsError {
 
 pub type Result<T> = std::result::Result<T, JobsError>;
 
-pub(crate) fn parse_id(text: &str) -> Result<dn_core::Id> {
+pub fn parse_id(text: &str) -> Result<dn_core::Id> {
     uuid::Uuid::parse_str(text)
         .map(dn_core::Id)
         .map_err(|_| JobsError::Damaged(format!("id `{text}`")))

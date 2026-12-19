@@ -108,6 +108,7 @@ pub fn migration_sets() -> Vec<MigrationSet> {
         MigrationSet::new("app_chat_files", crate::chat_files::migrations()),
         MigrationSet::new("data_def", dn_data::definitions::store::migrations()),
         MigrationSet::new("app_chat_profile", crate::chat_profile::migrations()),
+        MigrationSet::new("oml", dn_oml::migrations()),
     ]
 }
 
@@ -213,6 +214,9 @@ pub struct AppState {
     approval_sink: Mutex<Option<ToolSink>>,
     mcp_status: Mutex<std::collections::BTreeMap<String, McpServerStatus>>,
     running: Mutex<HashMap<Id, Running>>,
+    /// Per chat, the model its "allow for this chat" answers were given under (#878). Kept
+    /// here, not read from the chat, whose model can also change by sync.
+    pub grants_model: Mutex<HashMap<Id, String>>,
     live: Mutex<HashMap<Id, Live>>,
     removed_keys: Mutex<HashMap<String, RemovedKey>>,
     removed_servers: Mutex<HashMap<String, RemovedServer>>,
@@ -379,6 +383,7 @@ impl AppState {
             approval_sink: Mutex::new(None),
             mcp_status: Mutex::new(Default::default()),
             running: Mutex::new(HashMap::new()),
+            grants_model: Mutex::new(HashMap::new()),
             live: Mutex::new(HashMap::new()),
             removed_keys: Mutex::new(HashMap::new()),
             removed_servers: Mutex::new(HashMap::new()),
@@ -475,6 +480,27 @@ impl AppState {
             Arc::new(gate),
             Arc::new(Mutex::new(ledger)),
         ));
+        // Activity rows are written on a connection of their own, off the call path.
+        // Without it, rows are counted as not recorded and the list says so.
+        match dn_store::open_connection(path) {
+            Ok(c) => {
+                if let Err(e) = executor.set_activity_connection(c) {
+                    tracing::warn!("activity won't be recorded: {}", e.developer_message);
+                }
+            }
+            Err(e) => tracing::warn!("activity won't be recorded: {e}"),
+        }
+        // The activity list's fingerprint key lives in the keychain, never in the database.
+        executor.set_activity_key_store(Arc::new(dn_tools::DnSecrets(Arc::clone(&keys.store))));
+        // Activity past its 90 days goes at start (and every hour after, with the other
+        // sweeps).
+        if let Err(e) = executor.sweep_activity() {
+            tracing::warn!("could not sweep the activity list: {}", e.developer_message);
+        }
+        // Ledger rows from before arguments were hashed: redacted once, now the key is there.
+        if let Err(e) = executor.protect_ledger() {
+            tracing::warn!("could not protect the ledger rows: {}", e.developer_message);
+        }
         // Incognito chats left from an earlier session (a crash, or quitting): gone with their
         // artifacts and files, before sync, the knowledge index or memory start (#346). Their
         // rows leave no tombstone, so they're forgotten here rather than below.
@@ -619,6 +645,26 @@ impl AppState {
         self.db
             .lock()
             .map_err(|_| IpcError::new("storage", "Local database is unavailable."))
+    }
+
+    /// The database, waiting at most `wait` for it: `None` when it stayed held. For callers
+    /// that must not block for good (the window's save runs where the UI's event loop does).
+    /// `std`'s mutex has no timed lock, so this tries again every few milliseconds.
+    pub fn db_within(&self, wait: Duration) -> IpcResult<Option<MutexGuard<'_, Connection>>> {
+        let deadline = Instant::now() + wait;
+        loop {
+            match self.db.try_lock() {
+                Ok(guard) => return Ok(Some(guard)),
+                Err(std::sync::TryLockError::Poisoned(_)) => {
+                    return Err(IpcError::new("storage", "Local database is unavailable."));
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {}
+            }
+            if Instant::now() >= deadline {
+                return Ok(None);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     pub fn settings(&self) -> IpcResult<Settings> {
@@ -795,6 +841,7 @@ impl AppState {
         crate::node::join_cancel(&self.node).await;
         // A sync round still running must end before its keys and tables are deleted.
         crate::node_sync::stop_and_wait(self).await;
+        crate::node_activity_run::stop_and_wait(self).await;
         if !self.stop_all_and_wait(REPLY_STOP_TIMEOUT).await {
             tracing::warn!("some replies did not stop in time; deleting anyway");
             failed.push("an answer that was still being written (it may have been saved again)");
@@ -947,9 +994,14 @@ impl AppState {
             }
         }
         // Sync with the Node ends first: its group keys are found through the chain.
-        if let Err(e) = crate::node_sync::leave(self) {
-            tracing::warn!("could not end sync with the Node: {e}");
-            failed.push("sync data");
+        match crate::node_sync::leave(self) {
+            Ok(true) => {}
+            // Some group keys may remain in the keychain: the same note as any key left.
+            Ok(false) => keys_ok = false,
+            Err(e) => {
+                tracing::warn!("could not end sync with the Node: {e}");
+                failed.push("sync data");
+            }
         }
         // This computer's device keys (Settings › Node): a new identity after Delete all.
         if let Err(e) = self.keys.store.delete(&dn_sync::identity::secret_id()) {
@@ -1049,6 +1101,7 @@ impl AppState {
     /// start-up does for every tombstone. Blocking. Returns the parts it could not remove.
     pub fn forget_purged_chat(&self, conversation_id: Id) -> Vec<&'static str> {
         self.stop(conversation_id);
+        self.forget_grants_model(conversation_id);
         match self.db() {
             Ok(db) => forget_chat_data(
                 &db,
@@ -1058,6 +1111,11 @@ impl AppState {
             ),
             Err(_) => vec!["its artifacts, skill, sources and tool history"],
         }
+    }
+
+    /// The chat's grants end with it: so does the model they were given under (#878).
+    pub fn forget_grants_model(&self, conversation_id: Id) {
+        lock(&self.grants_model).remove(&conversation_id);
     }
 
     pub fn is_generating(&self, conversation_id: Id) -> bool {
@@ -1709,7 +1767,8 @@ mod tests {
         assert!(gate.is_satisfied(
             "conv:c1",
             "mcp.fs.write_file",
-            ApprovalPolicy::AskOncePerConversation
+            ApprovalPolicy::AskOncePerConversation,
+            RiskTier::LowWrite
         ));
         let evs = seen.lock().unwrap();
         assert!(matches!(evs[0], ToolEvent::Requested { .. }));
@@ -1744,7 +1803,8 @@ mod tests {
         assert!(!gate.is_satisfied(
             "conv:c1",
             "mcp.fs.write_file",
-            ApprovalPolicy::AskOncePerConversation
+            ApprovalPolicy::AskOncePerConversation,
+            RiskTier::Destructive
         ));
     }
 
@@ -1954,7 +2014,8 @@ mod tests {
             let l = dn_store::open_connection(&path).unwrap();
             let args = serde_json::json!({});
             for (key, conv) in [("done", gone.id), ("unk", gone.id), ("live", kept.id)] {
-                dn_tools::ledger::claim(&l, key, "cap", &format!("conv:{conv}"), &args).unwrap();
+                dn_tools::ledger::claim(&l, "test-key", key, "cap", &format!("conv:{conv}"), &args)
+                    .unwrap();
             }
             dn_tools::ledger::succeed(&l, "done", &serde_json::json!("ok")).unwrap();
             dn_tools::ledger::mark_unknown(&l, "unk", "cancelled").unwrap();
@@ -1966,7 +2027,8 @@ mod tests {
                 [old.to_string()],
             )
             .unwrap();
-            dn_tools::ledger::claim(&l, "old", "cap", &format!("conv:{old}"), &args).unwrap();
+            dn_tools::ledger::claim(&l, "test-key", "old", "cap", &format!("conv:{old}"), &args)
+                .unwrap();
             dn_tools::ledger::succeed(&l, "old", &serde_json::json!("ok")).unwrap();
             (gone, kept)
         };
@@ -2071,6 +2133,7 @@ mod tests {
             family: Default::default(),
             models: vec![],
             forwards: None,
+            preset: None,
         };
         st.remember_removed_server(
             server.clone(),
@@ -2105,7 +2168,7 @@ mod tests {
         let local = st.models.local.clone().expect("a local models instance");
         assert!(local.dir().starts_with(&dir), "{}", local.dir().display());
         assert_ne!(local.dir(), dn_models::download::default_models_dir());
-        if std::env::var_os("DEMIOS_DATA_DIR").is_none() {
+        if std::env::var_os("ALMEND_DATA_DIR").is_none() {
             assert_eq!(crate::data_dir(), None, "no default data folder in tests");
         }
         drop(st);
@@ -2314,6 +2377,329 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    fn seed_activity(c: &Connection, conversation: Id, at_ms: i64) {
+        let e = dn_tools::activity::NewEntry {
+            capability_id: "mcp.notes.save".into(),
+            title: "Save note".into(),
+            server_id: "notes".into(),
+            risk: Some(dn_core::capability::RiskTier::LowWrite),
+            who: dn_tools::activity::Who::Chat {
+                id: Some(conversation.to_string()),
+            },
+            approval: Some(dn_tools::activity::Approval::ThisCall),
+            outcome: dn_tools::activity::Outcome::Done,
+            reason: None,
+            arguments: serde_json::json!({"text": "hello"}),
+            origins: Default::default(),
+            via_device: None,
+        };
+        dn_tools::activity::record(c, &e, at_ms, None).unwrap();
+    }
+
+    fn activity_count(c: &Connection) -> i64 {
+        c.query_row("SELECT COUNT(*) FROM tool_activity", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_purged_chat_takes_its_activity_rows_while_the_app_runs() {
+        let dir = std::env::temp_dir().join(format!("dn-app-activity-purge-{}", Id::new()));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+            let (gone, kept) = {
+                let c = st.db().unwrap();
+                (
+                    store::create_conversation(&c, "gone").unwrap().id,
+                    store::create_conversation(&c, "kept").unwrap().id,
+                )
+            };
+            let exec = st.executor.clone().unwrap();
+            exec.with_activity_connection(|c| {
+                seed_activity(c, gone, dn_store::now_ms());
+                seed_activity(c, kept, dn_store::now_ms());
+            });
+            {
+                let c = st.db().unwrap();
+                store::delete_conversation(&c, gone).unwrap();
+                store::purge_deleted(&c, i64::MAX).unwrap();
+            }
+            assert!(st.forget_purged_chat(gone).is_empty());
+            exec.with_activity_connection(|c| assert_eq!(activity_count(c), 1));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn start_up_removes_activity_of_incognito_chats_and_of_chats_purged_earlier() {
+        let dir = std::env::temp_dir().join(format!("dn-app-activity-start-{}", Id::new()));
+        let path = dir.join("db.sqlite3");
+        let (secret, purged, kept) = {
+            let c = dn_store::open(&path, &migration_sets()).unwrap();
+            let secret = store::create_conversation_with(&c, "Secret", None, true)
+                .unwrap()
+                .id;
+            let purged = store::create_conversation(&c, "purged").unwrap().id;
+            let kept = store::create_conversation(&c, "kept").unwrap().id;
+            store::delete_conversation(&c, purged).unwrap();
+            store::purge_deleted(&c, i64::MAX).unwrap();
+            for id in [secret, purged, kept] {
+                seed_activity(&c, id, dn_store::now_ms());
+            }
+            assert_eq!(activity_count(&c), 3);
+            (secret, purged, kept)
+        };
+        let _ = (secret, purged);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = AppState::open_for_tests(&path).unwrap();
+            let c = st.db().unwrap();
+            let left: Vec<String> = c
+                .prepare("SELECT who_id FROM tool_activity")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(left, [kept.to_string()]);
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_hourly_sweep_ages_activity_out_with_no_new_call() {
+        let dir = std::env::temp_dir().join(format!("dn-app-activity-sweep-{}", Id::new()));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+            let exec = st.executor.clone().unwrap();
+            let old = dn_store::now_ms() - 91 * 24 * 60 * 60 * 1000;
+            exec.with_activity_connection(|c| {
+                // The newer row first: recording a row also sweeps.
+                seed_activity(c, Id::new(), dn_store::now_ms());
+                seed_activity(c, Id::new(), old);
+                assert_eq!(activity_count(c), 2);
+            });
+            st.sweep_expired().unwrap();
+            exec.with_activity_connection(|c| assert_eq!(activity_count(c), 1));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn new_activity_entry(conversation: Id) -> dn_tools::activity::NewEntry {
+        dn_tools::activity::NewEntry {
+            capability_id: "mcp.notes.save".into(),
+            title: "Save note".into(),
+            server_id: "notes".into(),
+            risk: Some(dn_core::capability::RiskTier::LowWrite),
+            who: dn_tools::activity::Who::Chat {
+                id: Some(conversation.to_string()),
+            },
+            approval: Some(dn_tools::activity::Approval::ThisCall),
+            outcome: dn_tools::activity::Outcome::Done,
+            reason: None,
+            arguments: serde_json::json!({"text": "hello"}),
+            origins: Default::default(),
+            via_device: None,
+        }
+    }
+
+    /// Told by the activity writer's busy handler that it failed to get the lock.
+    static WRITER_BUSY: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>> =
+        std::sync::Mutex::new(None);
+
+    fn tell_busy(_: i32) -> bool {
+        if let Some(tx) = WRITER_BUSY.lock().unwrap().as_ref() {
+            let _ = tx.send(());
+        }
+        false
+    }
+
+    /// Each main transaction (read, then write, as the chat and memory code do) is open
+    /// while one activity write waits behind it: the test moves on only once the writer has
+    /// failed to get in, so every round overlaps and none depends on who is faster.
+    #[test]
+    fn activity_written_beside_main_transactions_is_written_or_counted_and_fails_none() {
+        const CALLS: usize = 40;
+        let dir = std::env::temp_dir().join(format!("dn-app-activity-race-{}", Id::new()));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+            let exec = st.executor.clone().unwrap();
+            st.db()
+                .unwrap()
+                .execute_batch("CREATE TABLE race_probe (n INTEGER)")
+                .unwrap();
+            let (tx_busy, busy) = std::sync::mpsc::channel();
+            *WRITER_BUSY.lock().unwrap() = Some(tx_busy);
+            exec.set_activity_busy_handler_for_test(tell_busy);
+            for i in 0..CALLS {
+                let mut c = st.db().unwrap();
+                let tx = c.transaction().unwrap();
+                let _: i64 = tx
+                    .query_row("SELECT COUNT(*) FROM race_probe", [], |r| r.get(0))
+                    .unwrap();
+                exec.write_activity_for_test(new_activity_entry(Id::new()));
+                // The writer has tried the held lock and been refused.
+                busy.recv_timeout(std::time::Duration::from_secs(30))
+                    .expect("the writer never met the main transaction");
+                tx.execute("INSERT INTO race_probe (n) VALUES (?1)", [i as i64])
+                    .unwrap();
+                tx.commit().unwrap();
+                drop(c);
+                // The write lands after the transaction (its retry); one at a time.
+                assert!(exec.flush_activity(std::time::Duration::from_secs(10)));
+            }
+            *WRITER_BUSY.lock().unwrap() = None;
+            let written = exec.with_activity_connection(activity_count);
+            // The lock was let go within each row's budget: all written, none counted.
+            assert_eq!(written, CALLS as i64);
+            assert_eq!(exec.activity_unrecorded(), 0);
+            let probes: i64 = st
+                .db()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM race_probe", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(probes, CALLS as i64, "no main transaction failed");
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The script of [`count_busy`]: after `at` failed attempts on the activity connection,
+    /// tell the main thread (which holds the write lock) to let go, and wait until it has.
+    struct Burst {
+        at: u32,
+        /// Failed attempts in all, and whether the main transaction's end was seen in time:
+        /// what the test says when it fails.
+        calls: u32,
+        ended_in_time: Option<bool>,
+        release: std::sync::mpsc::Sender<()>,
+        released: std::sync::mpsc::Receiver<()>,
+    }
+
+    static BURST: std::sync::Mutex<Option<Burst>> = std::sync::Mutex::new(None);
+
+    fn count_busy(_: i32) -> bool {
+        let mut b = BURST.lock().unwrap();
+        let b = b.as_mut().expect("a script");
+        b.calls += 1;
+        if b.calls == b.at {
+            b.release.send(()).unwrap();
+            // Bounded: a regression that never gets here fails the test, it doesn't hang CI.
+            let ok = b
+                .released
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .is_ok();
+            b.ended_in_time = Some(ok);
+            assert!(ok, "the main transaction ended");
+        }
+        false
+    }
+
+    #[test]
+    fn a_burst_of_activity_writes_queued_behind_a_main_transaction_is_written_or_counted_and_fails_none()
+     {
+        const CALLS: usize = 40;
+        const AFTER: usize = 100;
+        let dir = std::env::temp_dir().join(format!("dn-app-activity-burst-{}", Id::new()));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+            let exec = st.executor.clone().unwrap();
+            st.db()
+                .unwrap()
+                .execute_batch("CREATE TABLE race_probe (n INTEGER)")
+                .unwrap();
+            let (release, release_rx) = std::sync::mpsc::channel();
+            let (released_tx, released) = std::sync::mpsc::channel();
+            *BURST.lock().unwrap() = Some(Burst {
+                // More failed attempts than a claim's tries: only the elapsed retry gets in.
+                at: 6,
+                calls: 0,
+                ended_in_time: None,
+                release,
+                released,
+            });
+            exec.set_activity_busy_handler_for_test(count_busy);
+            // A row's retry time is far longer than the test can take on any runner: how fast
+            // the writes get in between the main transactions is not what is checked, only
+            // that they all do (the budget's own end is tested in the executor).
+            exec.set_activity_budget_for_test(std::time::Duration::from_secs(600));
+            // The main connection holds the write lock while the burst is queued.
+            let mut c = st.db().unwrap();
+            c.execute_batch("BEGIN IMMEDIATE").unwrap();
+            for _ in 0..CALLS {
+                exec.write_activity_for_test(new_activity_entry(Id::new()));
+            }
+            // The writer has failed to get in a few times (the handler counts them): now the
+            // main transaction ends, and the writes retry beside the main transactions that
+            // follow.
+            release_rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the writer failed on the held lock");
+            c.execute_batch("COMMIT").unwrap();
+            released_tx.send(()).unwrap();
+            let started = std::time::Instant::now();
+            for i in 0..AFTER {
+                let tx = c.transaction().unwrap();
+                tx.execute("INSERT INTO race_probe (n) VALUES (?1)", [i as i64])
+                    .unwrap();
+                tx.commit().unwrap();
+            }
+            let main_took = started.elapsed();
+            drop(c);
+            let flushed = exec.flush_activity(std::time::Duration::from_secs(120));
+            let all_took = started.elapsed();
+            let written = exec.with_activity_connection(activity_count);
+            // The retry gets every one in: none is only counted.
+            let report = {
+                let b = BURST.lock().unwrap();
+                let b = b.as_ref().unwrap();
+                format!(
+                    "main's {AFTER} transactions took {main_took:?}, the writes were all done {all_took:?} after the release (flushed: {flushed}); {} failed attempts; the end of the main transaction was seen in time: {:?}",
+                    b.calls, b.ended_in_time
+                )
+            };
+            assert!(flushed, "{report}");
+            assert_eq!(exec.activity_unrecorded(), 0, "{report}");
+            assert_eq!(written, CALLS as i64, "{report}");
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn delete_all_local_data_removes_the_activity_rows_settings_and_key() {
+        let dir = std::env::temp_dir().join(format!("dn-app-activity-wipe-{}", Id::new()));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+            let exec = st.executor.clone().unwrap();
+            let keys = dn_tools::DnSecrets(Arc::clone(&st.keys.store));
+            dn_tools::SecretStore::set(&keys, "activity.fingerprint_key", "k").unwrap();
+            dn_tools::SecretStore::set(&keys, "ledger.arguments_key", "k").unwrap();
+            exec.with_activity_connection(|c| {
+                seed_activity(c, Id::new(), dn_store::now_ms());
+                dn_tools::activity::set_keep_full_text(c, true).unwrap();
+            });
+            assert!(st.wipe_local_data().is_empty());
+            exec.with_activity_connection(|c| {
+                assert_eq!(activity_count(c), 0);
+                assert!(!dn_tools::activity::keep_full_text(c).unwrap());
+            });
+            assert!(
+                dn_tools::SecretStore::get(&keys, "activity.fingerprint_key")
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                dn_tools::SecretStore::get(&keys, "ledger.arguments_key")
+                    .unwrap()
+                    .is_none()
+            );
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

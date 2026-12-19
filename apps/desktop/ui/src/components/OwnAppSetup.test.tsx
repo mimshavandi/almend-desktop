@@ -31,6 +31,7 @@ const gmail = (over: Partial<ConnectEntryView> = {}): ConnectEntryView => ({
   sign_in: "google",
   own_app_ready: false,
   server_id: null,
+  node_ok: false,
   ...over,
 });
 
@@ -64,7 +65,7 @@ const ui = (api: Api) =>
   );
 
 async function openSetup() {
-  fireEvent.click(await screen.findByRole("button", { name: "Use your own Google app for Gmail" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Set up Google app for Gmail" }));
   return screen.findByTestId("own-app-setup");
 }
 
@@ -132,10 +133,10 @@ describe("OwnAppSetup (#478)", () => {
   it("uses the app already set up for another Google service", async () => {
     const { api, calls } = fake(gmail({ id: "google-calendar", service: "Google Calendar", own_app_ready: true }));
     ui(api);
-    fireEvent.click(await screen.findByRole("button", { name: "Use your own Google app for Google Calendar" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Set up Google app for Google Calendar" }));
     const dialog = await screen.findByTestId("own-app-setup");
     expect(within(dialog).queryByLabelText("Client ID")).toBeNull();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Use the Google app you set up" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Use Google app" }));
     await waitFor(() => expect(calls[0]).toEqual(["own", { id: "google-calendar", app: null }]));
   });
 

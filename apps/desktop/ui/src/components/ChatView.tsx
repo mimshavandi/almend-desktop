@@ -14,6 +14,8 @@ import {
   type UnknownOutcome,
 } from "../ipc/types";
 import { AI_DISCLOSURE, AI_FIRST_RUN_NOTICE } from "../ai";
+import { StartCard } from "../tour/StartCard";
+import { useTour } from "../tour/TourProvider";
 import { chatModelsAvailable, describeModel } from "../models";
 import { mod } from "../platform";
 import { canRegenerate, type ChatState, type LiveToolCall } from "../state/chat";
@@ -26,6 +28,7 @@ import { Sources } from "./Sources";
 import { NoSearchSuggestions, SearchSuggestions } from "./SearchSuggestions";
 import { WebSources } from "./WebSources";
 import { Markdown } from "./Markdown";
+import { RateLimitedMessage, type RateLimit } from "./RateLimited";
 import { ModelBadge } from "./ModelBadge";
 import { Badge, Button, ICON, IconButton, InlineMessage, Select, Skeleton } from "./primitives";
 import { ApprovalCard, ToolCallCard, UnknownOutcomeCard } from "./ToolCards";
@@ -54,6 +57,8 @@ interface Props {
   onRegenerate: () => void;
   /** Failed answers whose model has no known context size: message id → model ref. */
   contextNeeded?: Record<Id, string>;
+  /** Answers stopped by a provider's limit (#854), with when the error arrived. */
+  rateLimited?: Record<Id, { limit: RateLimit; at: number }>;
   /** Models whose context size was saved since (their failed answer offers Retry). */
   contextSaved?: string[];
   /** Opens Settings › Models at the model's context size field. */
@@ -63,6 +68,10 @@ interface Props {
   /** Starts a new chat (the person's message stays in this one). */
   onNewChat?: () => void;
   onConnect: () => void;
+  /** Opens the chat's model picker (#878): from a provider's limit message. */
+  onChooseModel?: () => void;
+  /** The error is that the chat's model can't answer: it offers the picker. */
+  modelGone?: boolean;
   /** Settings › Models › Providers, where the keychain problem is explained (#200). */
   onKeychain: () => void;
   /** Approval requests of this conversation (shown inline, never auto-allowed). */
@@ -126,6 +135,48 @@ export interface ArtifactCardInfo {
   version: number;
 }
 
+/**
+ * How the stored error starts when the model's own calls to the app's tools kept failing. Same
+ * text as `MODEL_FAILED_PREFIX` in dn-agent (a Rust test reads this file to keep them equal).
+ */
+export const MODEL_FAILED_PREFIX = "This model couldn't finish after ";
+
+/**
+ * What a message shows for its tool calls, in the order the calls happened: a call that made or
+ * changed an artifact becomes that artifact's card (once), every other call a tool card. Cards
+ * the calls don't point to (an artifact from the stored versions only) come last.
+ */
+export function orderCards<C extends { name: string; status: string; summary: string }>(
+  calls: C[],
+  artifacts: ArtifactCardInfo[],
+): Array<{ kind: "call"; call: C } | { kind: "artifact"; artifact: ArtifactCardInfo }> {
+  const out: Array<{ kind: "call"; call: C } | { kind: "artifact"; artifact: ArtifactCardInfo }> = [];
+  const placed = new Set<Id>();
+  for (const c of calls) {
+    if (c.name.startsWith("artifact_") && c.status === "done") {
+      let id: unknown;
+      try {
+        id = (JSON.parse(c.summary) as { id?: unknown }).id;
+      } catch {
+        id = undefined;
+      }
+      const a = artifacts.find((x) => x.id === id);
+      if (a === undefined) {
+        // The artifact hasn't arrived yet (streaming): keep this call's place with its tool card;
+        // the artifact's card takes the same place when it arrives.
+        out.push({ kind: "call", call: c });
+      } else if (!placed.has(a.id)) {
+        placed.add(a.id);
+        out.push({ kind: "artifact", artifact: a });
+      }
+    } else {
+      out.push({ kind: "call", call: c });
+    }
+  }
+  for (const a of artifacts) if (!placed.has(a.id)) out.push({ kind: "artifact", artifact: a });
+  return out;
+}
+
 interface ToolResult {
   text: string;
   isError: boolean;
@@ -139,6 +190,11 @@ const EXAMPLES = [
 
 export function ChatView(p: Props) {
   const connectRef = useRef<HTMLButtonElement>(null);
+  // First run: the start card carries the AI notice. Where the tour isn't there (it can't be read,
+  // or it was already started), the notice shows on its own; while it loads, neither does.
+  const tour = useTour();
+  const startCard = p.aiNotice === true && tour?.tour?.status === "new";
+  const showNotice = p.aiNotice === true && (tour === null || tour.unavailable || (tour.tour !== null && tour.tour.status !== "new"));
   // Chat models are there but none is chosen (#219): ask for a choice, never pick one.
   const choose = !p.ready && chatModelsAvailable(p.catalog) && (p.catalog?.settings.slots["chat"] ?? "") === "";
   // The draft lives in App when it passes one, so switching to Settings (e.g. an almend://
@@ -167,8 +223,14 @@ export function ChatView(p: Props) {
   useEffect(() => {
     const el = listRef.current;
     if (el === null) return;
+    if (p.state.messages.length === 0) return;
     if (el.scrollHeight - el.scrollTop - el.clientHeight < 160) el.scrollTop = el.scrollHeight;
   }, [p.state.messages]);
+
+  // The first-run card is the first thing to read: show it from its top.
+  useEffect(() => {
+    if (startCard && listRef.current !== null) listRef.current.scrollTop = 0;
+  }, [startCard]);
 
   const submit = async (text = draft.trim()) => {
     if (text === "" || streaming || sending || !p.ready) return;
@@ -201,7 +263,20 @@ export function ChatView(p: Props) {
       <div className="messages" ref={listRef}>
         <div className="column">
           {!empty && <h1 className="dn-visually-hidden">{p.title}</h1>}
-          {p.aiNotice === true && (
+          {startCard && (
+            <StartCard
+              onTour={() => {
+                tour?.start();
+                p.onDismissAiNotice?.();
+              }}
+              onSkip={() => {
+                p.onDismissAiNotice?.();
+                const box = p.composerRef.current;
+                if (box !== null && !box.disabled) box.focus();
+              }}
+            />
+          )}
+          {showNotice ? (
             <InlineMessage
               tone="info"
               action={
@@ -221,7 +296,7 @@ export function ChatView(p: Props) {
             >
               {AI_FIRST_RUN_NOTICE}
             </InlineMessage>
-          )}
+          ) : null}
           {!p.ready && p.catalog !== null && p.catalog.keychain.state !== "ok" ? (
             // Keys can't be read yet or at all (#200): say that, not "add a provider key".
             <InlineMessage
@@ -284,7 +359,12 @@ export function ChatView(p: Props) {
                       type="button"
                       className="example"
                       disabled={!p.ready}
-                      onClick={() => void submit(ex)}
+                      // The suggestion goes into the message box and the person presses Enter:
+                      // Almend never sends anything for them (design FirstRunGuide).
+                      onClick={() => {
+                        setDraft(ex);
+                        p.composerRef.current?.focus();
+                      }}
                     >
                       {ex}
                     </button>
@@ -296,8 +376,9 @@ export function ChatView(p: Props) {
           {!p.loading &&
             p.state.messages
               .filter((m) => m.role !== "tool" && m.role !== "system")
-              .map((m) => (
+              .map((m, i, shown) => (
                 <Fragment key={m.id}>
+                {switchedBefore(shown, i) && <SwitchLine model={m.model} catalog={p.catalog} />}
                 {p.state.summary?.first_verbatim === m.id && <SummaryMarker text={p.state.summary.text} />}
                 <Message
                   m={m}
@@ -318,9 +399,13 @@ export function ChatView(p: Props) {
                   onOpenArtifact={p.onOpenArtifact}
                   summarising={p.state.summarising === m.id}
                   newChat={p.newChatFor?.includes(m.id) ? p.onNewChat : undefined}
+                  rateLimited={p.rateLimited?.[m.id]}
+                  onChooseModel={p.onChooseModel}
+                  switched={m.model != null && p.model !== null && m.model !== p.model}
                 />
                 </Fragment>
               ))}
+          {!p.loading && switchedSince(p.state.messages, p.model) && <SwitchLine model={p.model} catalog={p.catalog} />}
           {p.approvals.map((a) => (
             <ApprovalCard
               key={a.request_id}
@@ -336,7 +421,16 @@ export function ChatView(p: Props) {
             />
           ))}
           {p.error !== null && (
-            <InlineMessage tone="error">
+            <InlineMessage
+              tone="error"
+              action={
+                p.modelGone === true && p.onChooseModel !== undefined ? (
+                  <Button size="sm" onClick={p.onChooseModel}>
+                    Choose another model
+                  </Button>
+                ) : undefined
+              }
+            >
               {p.error}
               {p.consent != null && (
                 <span className="consent-actions">
@@ -344,7 +438,7 @@ export function ChatView(p: Props) {
                     Allow for {p.consent.name}
                   </Button>
                   <Button size="sm" variant="ghost" onClick={() => p.onChooseLocal?.()}>
-                    Choose a local model
+                    Choose local model
                   </Button>
                 </span>
               )}
@@ -382,6 +476,7 @@ export function ChatView(p: Props) {
         <textarea
           id="composer-input"
           data-testid="composer-input"
+          data-tour="first-message"
           ref={p.composerRef}
           value={draft}
           rows={Math.min(8, Math.max(1, draft.split("\n").length))}
@@ -542,7 +637,7 @@ function SkillPicker({
   );
 }
 
-function Message({
+export function Message({
   m,
   catalog,
   streaming,
@@ -561,6 +656,9 @@ function Message({
   artifacts,
   onOpenArtifact,
   skill,
+  rateLimited,
+  onChooseModel,
+  switched = false,
 }: {
   /** Label of the skill this answer was written with. */
   skill?: string | undefined;
@@ -574,6 +672,10 @@ function Message({
   summarising: boolean;
   /** Offered with the error when the chat is too long: start a new chat. */
   newChat: (() => void) | undefined;
+  rateLimited?: { limit: RateLimit; at: number } | undefined;
+  onChooseModel?: (() => void) | undefined;
+  /** The chat has another model than this answer's (#878). */
+  switched?: boolean;
   /** This failed answer's model has no known context size (design ContextSize). */
   needsSize?: string | undefined;
   sizeSaved: string[];
@@ -601,7 +703,7 @@ function Message({
         }))
       : live;
   // Artifact tool calls that worked are shown as artifact cards instead of tool cards.
-  const shownCalls = calls.filter((c) => !(c.name.startsWith("artifact_") && c.status === "done"));
+  const cards = orderCards(calls, artifacts);
   const text = raw;
   if (m.role === "user") {
     return (
@@ -638,18 +740,25 @@ function Message({
       ) : (
         (m.model ?? "").startsWith("byok:gemini:") && (m.web_citations ?? []).length > 0 && <NoSearchSuggestions />
       )}
-      {artifacts.map((a) => (
-        <ArtifactCard key={a.id} title={a.title} type={a.type} version={a.version} onOpen={() => onOpenArtifact(a.id)} />
-      ))}
-      {shownCalls.map((c) => (
-        <ToolCallCard
-          key={c.call_id}
-          name={c.name}
-          args={c.arguments}
-          status={c.status}
-          result={c.summary}
-        />
-      ))}
+      {cards.map((c) =>
+        c.kind === "artifact" ? (
+          <ArtifactCard
+            key={`a-${c.artifact.id}`}
+            title={c.artifact.title}
+            type={c.artifact.type}
+            version={c.artifact.version}
+            onOpen={() => onOpenArtifact(c.artifact.id)}
+          />
+        ) : (
+          <ToolCallCard
+            key={c.call.call_id}
+            name={c.call.name}
+            args={c.call.arguments}
+            status={c.call.status}
+            result={c.call.summary}
+          />
+        ),
+      )}
       {m.status === "complete" && m.finish_reason === "length" && isLast && (
         <InlineMessage tone="info">The answer hit the length limit.</InlineMessage>
       )}
@@ -681,7 +790,45 @@ function Message({
           onSet={onSetContextSize}
         />
       )}
-      {m.status === "error" && needsSize === undefined && (
+      {m.status === "error" && needsSize === undefined && rateLimited !== undefined && (
+        <RateLimitedMessage
+          message={m.error ?? "The provider is limiting requests."}
+          limit={rateLimited.limit}
+          receivedAt={rateLimited.at}
+          canRetry={retry}
+          onRetry={onRetry}
+          onChooseModel={onChooseModel}
+          switched={switched}
+        />
+      )}
+      {m.status === "error" &&
+        needsSize === undefined &&
+        rateLimited === undefined &&
+        (m.error ?? "").startsWith(MODEL_FAILED_PREFIX) && (
+          <InlineMessage
+            tone="info"
+            action={
+              <>
+                {onChooseModel !== undefined && (
+                  <Button size="sm" onClick={onChooseModel}>
+                    Choose model
+                  </Button>
+                )}
+                {retry && (
+                  <Button size="sm" icon={<RotateCcw {...ICON} aria-hidden="true" />} onClick={onRetry}>
+                    Try again
+                  </Button>
+                )}
+              </>
+            }
+          >
+            {m.error}
+          </InlineMessage>
+        )}
+      {m.status === "error" &&
+        needsSize === undefined &&
+        rateLimited === undefined &&
+        !(m.error ?? "").startsWith(MODEL_FAILED_PREFIX) && (
         <InlineMessage
           tone="error"
           action={
@@ -694,7 +841,7 @@ function Message({
                 )}
                 {newChat !== undefined && (
                   <Button size="sm" variant="ghost" onClick={newChat}>
-                    Start a new chat
+                    Start new chat
                   </Button>
                 )}
               </>
@@ -830,4 +977,23 @@ function SummaryMarker({ text }: { text: string }) {
       )}
     </div>
   );
+}
+
+/** An answer written with another model than the answer before it: the chat was switched there (#878). */
+function switchedBefore(shown: StoredMessage[], i: number): boolean {
+  const m = shown[i];
+  if (m === undefined || m.role !== "assistant" || m.model == null) return false;
+  const prev = shown.slice(0, i).reverse().find((x) => x.role === "assistant");
+  return prev?.model != null && prev.model !== m.model;
+}
+
+/** The chat's model differs from its last answer's: switched since, nothing answered yet. */
+function switchedSince(messages: StoredMessage[], model: string | null): boolean {
+  const last = [...messages].reverse().find((x) => x.role === "assistant");
+  return model !== null && last?.model != null && last.model !== model;
+}
+
+function SwitchLine({ model, catalog }: { model: string | null; catalog: ModelCatalog | null }) {
+  const name = describeModel(model, catalog)?.text ?? model ?? "";
+  return <p className="model-switch">Switched this chat to {name}.</p>;
 }

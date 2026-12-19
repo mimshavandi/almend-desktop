@@ -44,9 +44,9 @@ pub struct AppInfo {
     pub models_dir: Option<String>,
     /// How this build gets updates (T-STORE-08).
     pub updates: crate::updates::UpdateMode,
-    /// Commit the build was made from, set by CI (`DEMIOS_BUILD_COMMIT`); `None` for local builds.
+    /// Commit the build was made from, set by CI (`ALMEND_BUILD_COMMIT`); `None` for local builds.
     pub commit: Option<&'static str>,
-    /// Build channel set by CI (`DEMIOS_BUILD_CHANNEL`, e.g. `preview`); `None` for local builds.
+    /// Build channel set by CI (`ALMEND_BUILD_CHANNEL`, e.g. `preview`); `None` for local builds.
     pub channel: Option<&'static str>,
     /// Why the assistant's instructions (`skills/`) didn't load, if they didn't; chats
     /// can't start until this is fixed (#141).
@@ -65,8 +65,8 @@ pub async fn app_info(app: tauri::AppHandle, state: AppStateRef<'_>) -> IpcResul
             .as_ref()
             .map(|l| l.dir().display().to_string()),
         updates: crate::updates::current_mode(app.config()),
-        commit: option_env!("DEMIOS_BUILD_COMMIT").filter(|c| !c.is_empty()),
-        channel: option_env!("DEMIOS_BUILD_CHANNEL").filter(|c| !c.is_empty()),
+        commit: option_env!("ALMEND_BUILD_COMMIT").filter(|c| !c.is_empty()),
+        channel: option_env!("ALMEND_BUILD_CHANNEL").filter(|c| !c.is_empty()),
         agent_error: state.agent.load_error().map(str::to_owned),
     })
 }
@@ -189,10 +189,11 @@ pub async fn create_conversation(
     state: AppStateRef<'_>,
     project_id: Option<Id>,
     incognito: Option<bool>,
+    model: Option<String>,
 ) -> IpcResult<Conversation> {
     let incognito = incognito.unwrap_or(false);
     blocking(&state, move |s| {
-        s.create_conversation_with(project_id, incognito)
+        crate::chat::create_chat(s, project_id, incognito, model.as_deref())
     })
     .await
 }
@@ -288,6 +289,19 @@ pub async fn get_chat_skill(
     .await
 }
 
+/// Gives a chat another model (#878); the Chat slot stays as it is.
+#[tauri::command]
+pub async fn set_chat_model(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    model: String,
+) -> IpcResult<crate::chat::ModelSwitched> {
+    blocking(&state, move |s| {
+        crate::chat::set_model(s, conversation_id, &model)
+    })
+    .await
+}
+
 /// Picks the skill for a chat (`null` = none). It applies from the next answer on.
 #[tauri::command]
 pub async fn set_chat_skill(
@@ -312,11 +326,12 @@ pub async fn set_chat_skill(
 #[tauri::command]
 pub async fn delete_conversation(state: AppStateRef<'_>, conversation_id: Id) -> IpcResult<()> {
     chat::stop(&state, conversation_id);
-    // "Always allow in this chat" grants end with the chat.
+    // "Allow for this chat" grants end with the chat.
     if let Some(exec) = &state.executor {
         exec.gate()
             .clear_conversation(&format!("conv:{conversation_id}"));
     }
+    state.forget_grants_model(conversation_id);
     blocking(&state, move |s| {
         store::delete_conversation(&*s.db()?, conversation_id)?;
         // Out of the chat search at once, not only when it's purged at the next start.
@@ -518,11 +533,64 @@ pub async fn set_provider_key(
         ));
     }
     blocking(&state, move |s| {
+        region_given(&provider_id, &s.settings()?)?;
         s.keys.set(&provider_id, &Secret::new(key))?;
         s.models.invalidate(&provider_id);
         catalog(s)
     })
     .await
+}
+
+/// Gemini's free-tier terms depend on where the person is (#854): its key is saved only
+/// once they've said. The warning for elsewhere is confirmed in the UI.
+fn region_given(provider_id: &str, settings: &crate::settings::Settings) -> IpcResult<()> {
+    if provider_id == "gemini" && settings.gemini_region.is_none() {
+        return Err(IpcError::invalid("Say where you are first."));
+    }
+    Ok(())
+}
+
+/// The free-plan presets, in the order they're listed (#854).
+#[tauri::command]
+pub fn free_plan_presets() -> &'static [dn_providers::presets::Preset] {
+    dn_providers::presets::PRESETS
+}
+
+/// Where the person said they are, for Gemini's free-tier terms (#854).
+#[tauri::command]
+pub async fn set_gemini_region(
+    state: AppStateRef<'_>,
+    region: dn_providers::presets::Region,
+) -> IpcResult<ModelCatalog> {
+    blocking(&state, move |s| {
+        let mut settings = s.settings()?;
+        settings.gemini_region = Some(region);
+        s.save_settings(&settings)?;
+        catalog(s)
+    })
+    .await
+}
+
+/// Tests a saved provider key by listing the provider's models (no tokens spent).
+/// Returns how many it lists.
+#[tauri::command]
+pub async fn check_provider_key(state: AppStateRef<'_>, provider_id: String) -> IpcResult<usize> {
+    let def =
+        models::provider(&provider_id).ok_or_else(|| IpcError::invalid("Unknown provider."))?;
+    let id = provider_id.clone();
+    let key = blocking(&state, move |s| Ok(s.keys.get(&id)?)).await?;
+    let key = key.ok_or_else(|| IpcError::invalid("Save a key first."))?;
+    let adapter = dn_providers::build(
+        dn_providers::ProviderConfig::new(&provider_id, def.kind).with_key(key),
+    )
+    .map_err(|e| IpcError::new("provider_failed", e.to_string()))?;
+    let list = adapter.list_models().await.map_err(|e| match e {
+        dn_core::CoreError::ModelUnavailable { user_message, .. } => {
+            IpcError::new("provider_failed", user_message)
+        }
+        e => IpcError::new("provider_failed", e.to_string()),
+    })?;
+    Ok(list.len())
 }
 
 /// Removes the key from the key store at once. It is held in memory for
@@ -611,6 +679,126 @@ pub struct UnknownOutcome {
     pub arguments: serde_json::Value,
     pub error: Option<String>,
     pub updated_at_ms: i64,
+}
+
+/// What the Activity screen shows (#897).
+#[derive(Serialize)]
+pub struct ActivityView {
+    pub entries: Vec<ActivityRow>,
+    /// More rows follow the last one.
+    pub more: bool,
+    pub keep_full_text: bool,
+    /// Calls since Almend started that couldn't be listed.
+    pub unrecorded: u64,
+}
+
+#[derive(Serialize)]
+pub struct ActivityRow {
+    #[serde(flatten)]
+    pub entry: dn_tools::activity::Entry,
+    /// The chat's title when the caller was a chat that still exists.
+    pub chat_title: Option<String>,
+}
+
+fn activity_error(e: dn_tools::error::ToolError) -> IpcError {
+    crate::agent::model_error(dn_core::CoreError::from(e))
+}
+
+const ACTIVITY_PAGE: usize = 50;
+
+#[tauri::command]
+pub async fn list_activity(
+    state: AppStateRef<'_>,
+    mut filter: dn_tools::activity::Filter,
+) -> IpcResult<ActivityView> {
+    blocking(&state, move |s| {
+        let exec = tools_executor(s)?;
+        // The search also matches the chat's title, which only the app knows.
+        filter.chat_ids = match filter.text.as_deref().map(str::to_lowercase) {
+            Some(t) if !t.is_empty() => store::list_conversations(&*s.db()?)?
+                .into_iter()
+                .filter(|c| c.title.to_lowercase().contains(&t))
+                .map(|c| c.id.to_string())
+                .collect(),
+            _ => Vec::new(),
+        };
+        let mut entries = exec
+            .activity_list(&filter, ACTIVITY_PAGE + 1)
+            .map_err(activity_error)?;
+        let more = entries.len() > ACTIVITY_PAGE;
+        entries.truncate(ACTIVITY_PAGE);
+        let db = s.db()?;
+        let entries = entries
+            .into_iter()
+            .map(|entry| {
+                let chat_title = match &entry.who {
+                    dn_tools::activity::Who::Chat { id: Some(id) } => {
+                        serde_json::from_value::<Id>(serde_json::Value::String(id.clone()))
+                            .ok()
+                            .and_then(|id| store::get_conversation(&db, id).ok())
+                            .map(|c| c.title)
+                    }
+                    _ => None,
+                };
+                ActivityRow { entry, chat_title }
+            })
+            .collect();
+        Ok(ActivityView {
+            entries,
+            more,
+            keep_full_text: exec.activity_keep_full_text().map_err(activity_error)?,
+            unrecorded: exec.activity_unrecorded(),
+        })
+    })
+    .await
+}
+
+/// "Delete activity": every row and the fingerprint key. A paired Node is told to drop its
+/// rows too, as soon as it can be reached.
+#[tauri::command]
+pub async fn delete_activity(state: AppStateRef<'_>) -> IpcResult<()> {
+    delete_activity_and_tell_the_node(state.inner()).await
+}
+
+pub(crate) async fn delete_activity_and_tell_the_node(state: &Arc<AppState>) -> IpcResult<()> {
+    let st = Arc::clone(state);
+    tauri::async_runtime::spawn_blocking(move || {
+        tools_executor(&st)?
+            .delete_activity()
+            .map(|_| ())
+            .map_err(activity_error)
+    })
+    .await
+    .map_err(|e| IpcError::new("activity", e.to_string()))??;
+    crate::node_activity_run::nudge(state);
+    Ok(())
+}
+
+/// What the screen shows about the paired Node's rows: reachable, unreachable (with the
+/// reason), a Delete the Node hasn't heard yet.
+#[tauri::command]
+pub async fn node_activity_status(
+    state: AppStateRef<'_>,
+) -> IpcResult<crate::node_activity_run::Status> {
+    Ok(state.node.activity.status())
+}
+
+/// "Retry": a try now; the status after it.
+#[tauri::command]
+pub async fn retry_node_activity(
+    state: AppStateRef<'_>,
+) -> IpcResult<crate::node_activity_run::Status> {
+    Ok(crate::node_activity_run::run_once(state.inner()).await)
+}
+
+#[tauri::command]
+pub async fn set_activity_full_text(state: AppStateRef<'_>, on: bool) -> IpcResult<()> {
+    blocking(&state, move |s| {
+        tools_executor(s)?
+            .set_activity_keep_full_text(on)
+            .map_err(activity_error)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1541,6 +1729,19 @@ pub async fn hub_resolve_link(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_gemini_key_needs_a_region_first() {
+        use crate::settings::Settings;
+        use dn_providers::presets::Region;
+        let mut s = Settings::default();
+        assert_eq!(
+            super::region_given("gemini", &s).unwrap_err().message,
+            "Say where you are first."
+        );
+        assert!(super::region_given("openai", &s).is_ok());
+        s.gemini_region = Some(Region::Elsewhere);
+        assert!(super::region_given("gemini", &s).is_ok());
+    }
 
     use super::*;
     use dn_core::Id;
@@ -1670,6 +1871,24 @@ pub async fn node_unpair(state: AppStateRef<'_>) -> IpcResult<crate::node::NodeO
 #[tauri::command]
 pub async fn node_sync_now(state: AppStateRef<'_>) -> IpcResult<crate::node::NodeOverview> {
     crate::node::sync_now(state.inner()).await
+}
+
+/// Where the first-run tour stands (design: FirstRunGuide).
+#[tauri::command]
+pub fn get_tour(state: AppStateRef<'_>) -> IpcResult<crate::settings::TourState> {
+    let db = state.db()?;
+    crate::settings::load_tour(&db).map_err(IpcError::from)
+}
+
+/// Saves where the tour stands. A step it doesn't have is refused.
+#[tauri::command]
+pub fn set_tour(
+    state: AppStateRef<'_>,
+    tour: crate::settings::TourState,
+) -> IpcResult<crate::settings::TourState> {
+    let db = state.db()?;
+    crate::settings::save_tour(&db, &tour).map_err(IpcError::from)?;
+    Ok(tour)
 }
 
 /// Whether this computer holds the Node role, and its licence's state (ADR-0025 §1, §9).

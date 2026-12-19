@@ -95,7 +95,7 @@ const N_UBATCH: u64 = 512;
 const GPU_DRIVER_RESERVE: u64 = 300 * MIB;
 const READY: f64 = 0.80;
 const CAUTION: f64 = 0.95;
-const PRESSURE: f64 = 1.10;
+pub(crate) const PRESSURE: f64 = 1.10;
 const MIN_GOOD_CTX: u32 = 4096;
 /// A context long enough for chats with tools and documents: a Caution config all on the
 /// GPU at this context or more beats a Ready one below it.
@@ -158,6 +158,11 @@ pub struct ModelFootprint {
     pub weight_bytes: u64,
     /// Bytes of MoE expert FFN tensors (0 for dense models).
     pub expert_bytes: u64,
+    /// Experts per MoE layer, and how many run per token (0: dense, or not in the GGUF).
+    #[serde(default)]
+    pub expert_count: u32,
+    #[serde(default)]
+    pub expert_used: u32,
     pub n_params: u64,
     pub n_layer: u32,
     pub n_ctx_train: u32,
@@ -236,6 +241,8 @@ impl ModelFootprint {
                 .filter(|t| t.is_expert())
                 .map(|t| t.size)
                 .sum(),
+            expert_count: g.arch_u64("expert_count").unwrap_or(0) as u32,
+            expert_used: g.arch_u64("expert_used_count").unwrap_or(0) as u32,
             n_params: g.tensors.iter().map(|t| t.n_elements()).sum(),
             n_layer,
             n_ctx_train: g.arch_u64("context_length").unwrap_or(4096) as u32,
@@ -705,6 +712,8 @@ mod tests {
         ModelFootprint {
             weight_bytes: 4_920_000_000,
             expert_bytes: 0,
+            expert_count: 0,
+            expert_used: 0,
             n_params: 8_030_000_000,
             n_layer: 32,
             n_ctx_train: 131_072,
@@ -723,6 +732,8 @@ mod tests {
         ModelFootprint {
             weight_bytes: 491_000_000,
             expert_bytes: 0,
+            expert_count: 0,
+            expert_used: 0,
             n_params: 494_000_000,
             n_layer: 24,
             n_ctx_train: 32_768,
@@ -741,6 +752,8 @@ mod tests {
         ModelFootprint {
             weight_bytes: 18_600_000_000,
             expert_bytes: 17_500_000_000,
+            expert_count: 0,
+            expert_used: 0,
             n_params: 30_500_000_000,
             n_layer: 48,
             n_ctx_train: 40_960,
@@ -759,6 +772,8 @@ mod tests {
         ModelFootprint {
             weight_bytes: 16_458_000_000,
             expert_bytes: 15_500_000_000,
+            expert_count: 0,
+            expert_used: 0,
             quant: Some("IQ4_XS".into()),
             ..qwen30b_moe()
         }

@@ -52,6 +52,7 @@ const COMMANDS: &[&str] = &[
     "open_skills_folder",
     "get_chat_skill",
     "set_chat_skill",
+    "set_chat_model",
     "restore_conversation",
     "list_projects",
     "create_project",
@@ -60,6 +61,9 @@ const COMMANDS: &[&str] = &[
     "restore_project",
     "move_conversation",
     "list_project_files",
+    // Pinned projects and chats (#1141).
+    "list_pins",
+    "set_pinned",
     // A project's data definitions (the Definitions card).
     "list_definitions",
     "save_definition",
@@ -124,10 +128,17 @@ const COMMANDS: &[&str] = &[
     "node_unpair",
     "node_forget",
     "node_sync_now",
+    "get_tour",
+    "set_tour",
     "node_role",
     "node_role_activate",
     "set_provider_key",
     "add_remote_server",
+    // Free-plan presets (#854).
+    "free_plan_presets",
+    "add_free_plan_server",
+    "set_gemini_region",
+    "check_provider_key",
     "refresh_remote_server",
     "remove_remote_server",
     "restore_remote_server",
@@ -140,6 +151,11 @@ const COMMANDS: &[&str] = &[
     "watch_tools",
     "respond_approval",
     "list_unknown_outcomes",
+    "list_activity",
+    "delete_activity",
+    "node_activity_status",
+    "retry_node_activity",
+    "set_activity_full_text",
     "resolve_unknown_outcome",
     "list_artifacts",
     "get_artifact",
@@ -184,6 +200,11 @@ const COMMANDS: &[&str] = &[
     // A paired Node's add-ons, allowed from this computer (ADR-0014 §6a).
     "node_addons",
     "node_addon_consent",
+    "node_connect_servers",
+    "node_connect_add",
+    "node_connect_remove",
+    "node_connect_signin",
+    "node_connect_cancel_signin",
     "node_addons_set_paused",
     "addons_budget",
     "addons_set_budget",
@@ -219,6 +240,8 @@ const COMMANDS: &[&str] = &[
     "artifact_child_probe",
     "artifact_child_probe_report",
     "artifact_child_state",
+    // The macOS overlay title bar's double-click (titlebar.rs, #1046).
+    "titlebar_double_click",
 ];
 
 /// Copies the artifact frame shell (`ui/artifact-sandbox/dist/frame/`) into OUT_DIR for
@@ -388,9 +411,9 @@ include!("src/distribution.rs");
 fn main() {
     artifact_frame();
     // Store (MSIX) and Flathub builds must not contain the self-updater.
-    println!("cargo::rerun-if-env-changed=DEMIOS_DISTRIBUTION");
-    println!("cargo::rerun-if-env-changed=DEMIOS_UPDATER_PUBKEY");
-    let distribution = std::env::var("DEMIOS_DISTRIBUTION").ok();
+    println!("cargo::rerun-if-env-changed=ALMEND_DISTRIBUTION");
+    println!("cargo::rerun-if-env-changed=ALMEND_UPDATER_PUBKEY");
+    let distribution = std::env::var("ALMEND_DISTRIBUTION").ok();
     if let Err(why) = check_build(
         std::env::var_os("CARGO_FEATURE_UPDATER").is_some(),
         distribution.as_deref(),
@@ -398,8 +421,8 @@ fn main() {
         panic!("{why}");
     }
     // Shown on the About screen (`app_info`); set by the preview workflow.
-    println!("cargo::rerun-if-env-changed=DEMIOS_BUILD_COMMIT");
-    println!("cargo::rerun-if-env-changed=DEMIOS_BUILD_CHANNEL");
+    println!("cargo::rerun-if-env-changed=ALMEND_BUILD_COMMIT");
+    println!("cargo::rerun-if-env-changed=ALMEND_BUILD_CHANNEL");
     // The dev fake model (T-SHELL-03) exists only with the feature *and* in debug builds.
     // Connect (ADR-0018): the owner's catalogue key, compiled in. Empty (no key yet) or 64 hex
     // digits; anything else would make every catalogue fail, so refuse to build.

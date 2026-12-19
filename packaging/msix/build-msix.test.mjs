@@ -52,9 +52,9 @@ test("bad identity values are refused", () => {
 });
 
 test("the app is built as the MSIX distribution, with its licences list", () => {
-  const env = storeBuildEnv({ PATH: "x", DEMIOS_DISTRIBUTION: "direct" });
-  assert.equal(env.DEMIOS_DISTRIBUTION, "msix");
-  assert.equal(env.DEMIOS_REQUIRE_LICENSES, "1");
+  const env = storeBuildEnv({ PATH: "x", ALMEND_DISTRIBUTION: "direct" });
+  assert.equal(env.ALMEND_DISTRIBUTION, "msix");
+  assert.equal(env.ALMEND_REQUIRE_LICENSES, "1");
   assert.equal(env.PATH, "x");
 });
 

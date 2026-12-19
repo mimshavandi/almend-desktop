@@ -212,6 +212,8 @@ export function Switch({
   disabled,
   onCheckedChange,
   ariaLabel,
+  describedBy,
+  compact,
 }: {
   label: string;
   description?: string;
@@ -220,10 +222,15 @@ export function Switch({
   onCheckedChange: (v: boolean) => void;
   /** A fuller name for screen readers than the visible label ("Local models only for …"). */
   ariaLabel?: string;
+  /** The id of text elsewhere that describes the switch (it is read after `description`). */
+  describedBy?: string | undefined;
+  /** A row of the label and the switch alone, one control high, with no description (#1138). */
+  compact?: boolean;
 }) {
   const id = useId();
+  const described = [description === undefined ? null : `${id}-d`, describedBy ?? null].filter((x) => x !== null).join(" ");
   return (
-    <div className="dn-switch-row">
+    <div className={compact === true ? "dn-switch-row dn-switch-row-compact" : "dn-switch-row"}>
       <div>
         <label htmlFor={id}>{label}</label>
         {description !== undefined && (
@@ -238,10 +245,12 @@ export function Switch({
         checked={checked}
         disabled={disabled === true}
         onCheckedChange={onCheckedChange}
-        aria-describedby={description === undefined ? undefined : `${id}-d`}
+        aria-describedby={described === "" ? undefined : described}
         aria-label={ariaLabel}
       >
-        <RSwitch.Thumb className="dn-switch-thumb" />
+        <RSwitch.Thumb className="dn-switch-thumb">
+          <Check size={10} strokeWidth={4} aria-hidden="true" />
+        </RSwitch.Thumb>
       </RSwitch.Root>
     </div>
   );

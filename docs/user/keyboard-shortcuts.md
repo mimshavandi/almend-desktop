@@ -11,6 +11,8 @@ On Windows and Linux, use Ctrl where macOS uses ⌘.
 | Show or hide the sidebar | ⌘\ | Ctrl+\ |
 | Send the message | Enter | Enter |
 | New line in the message | Shift+Enter | Shift+Enter |
+| Dictate: hold to talk, or press to start and stop | ⌘⇧Space | Ctrl+Shift+Space |
+| Cancel a dictation | Esc | Esc |
 
 ## On an approval card
 

@@ -67,7 +67,7 @@ export function VoicePage({ api }: { api: Api }) {
           title="Dictate instead of typing"
           action={
             <Button variant="primary" onClick={() => setDownload(true)}>
-              Download a speech model
+              Download model
             </Button>
           }
         >

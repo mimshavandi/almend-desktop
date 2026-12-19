@@ -2,12 +2,10 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it } from "vitest";
 import type { Api } from "../ipc/commands";
 import type { ProviderInfo } from "../ipc/types";
-import { NativeSearch } from "./NativeSearch";
+import { NativeSearch, searchNote } from "./NativeSearch";
 import { ToastProvider } from "./toast";
 
 afterEach(cleanup);
-
-const provider = (id: string, name: string) => ({ id, name }) as unknown as ProviderInfo;
 
 function fake(on: string[], fail = false) {
   const calls: [string, boolean][] = [];
@@ -23,61 +21,66 @@ function fake(on: string[], fail = false) {
 }
 
 describe("NativeSearch", () => {
-  it("says the query goes to the provider, and turns search on for that model", async () => {
-    const { api, calls } = fake([]);
+  const render1 = (api: Api, ref = "byok:anthropic:m", name = "M") =>
     render(
       <ToastProvider>
-        <NativeSearch api={api} modelRef="byok:anthropic:m" name="M" provider={provider("anthropic", "Anthropic")} />
+        <NativeSearch api={api} modelRef={ref} name={name} />
       </ToastProvider>,
     );
+
+  it("is a label and a switch; turning it on saves it and shows one line under the model", async () => {
+    const { api, calls } = fake([]);
+    render1(api);
     const sw = await screen.findByRole("switch", { name: "Search the web with M" });
     expect(sw.getAttribute("aria-checked")).toBe("false");
-    expect(screen.getByText(/^Anthropic searches the web for this chat\. What it finds goes to the model directly/)).toBeTruthy();
+    expect(screen.getByText("Search the web")).toBeTruthy();
+    // Off: no warning, no description, nothing under the row.
+    expect(sw.hasAttribute("aria-describedby")).toBe(false);
+    expect(screen.queryByText(/unchecked/)).toBeNull();
     fireEvent.click(sw);
     await waitFor(() => expect(calls).toEqual([["byok:anthropic:m", true]]));
     expect(sw.getAttribute("aria-checked")).toBe("true");
+    const line = screen.getByText("Pages it finds go straight to M, unchecked. Tools that act still ask you first.");
+    expect(sw.getAttribute("aria-describedby")).toBe(line.id);
+    // Off again: the line goes.
+    fireEvent.click(sw);
+    await waitFor(() => expect(calls).toEqual([["byok:anthropic:m", true], ["byok:anthropic:m", false]]));
+    expect(screen.queryByText(/unchecked/)).toBeNull();
+    expect(sw.hasAttribute("aria-describedby")).toBe(false);
   });
 
-  it("lets any OpenAI model search, with the approved help", async () => {
+  it("never repeats the long warning: that is the provider's, once (searchNote)", async () => {
     const { api } = fake(["byok:openai:gpt-5"]);
-    render(
-      <ToastProvider>
-        <NativeSearch api={api} modelRef="byok:openai:gpt-5" name="gpt-5" provider={provider("openai", "OpenAI")} />
-      </ToastProvider>,
-    );
+    render1(api, "byok:openai:gpt-5", "gpt-5");
     const sw = await screen.findByRole("switch", { name: "Search the web with gpt-5" });
     expect(sw.getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByText(/^OpenAI searches the web for this chat\./)).toBeTruthy();
-    expect(screen.queryByText(/search models/)).toBeNull();
+    expect(screen.queryByText(/instructions planted on a page/)).toBeNull();
+    expect(screen.getByText(/^Pages it finds go straight to gpt-5/)).toBeTruthy();
   });
 
-  it("goes back when saving fails", async () => {
+  it("goes back when saving fails, and the line goes with it", async () => {
     const { api } = fake([], true);
-    render(
-      <ToastProvider>
-        <NativeSearch api={api} modelRef="byok:anthropic:g" name="G" provider={provider("anthropic", "Anthropic")} />
-      </ToastProvider>,
-    );
+    render1(api, "byok:anthropic:g", "G");
     const sw = await screen.findByRole("switch", { name: "Search the web with G" });
     fireEvent.click(sw);
     await waitFor(() => expect(sw.getAttribute("aria-checked")).toBe("false"));
+    expect(screen.queryByText(/unchecked/)).toBeNull();
   });
 
-  it("turns Gemini's search on for that model, with the approved help", async () => {
+  it("turns Gemini's search on for that model", async () => {
     const { api, calls } = fake([]);
-    render(
-      <ToastProvider>
-        <NativeSearch api={api} modelRef="byok:gemini:g" name="G" provider={provider("gemini", "Google Gemini")} />
-      </ToastProvider>,
-    );
+    render1(api, "byok:gemini:g", "G");
     const sw = await screen.findByRole("switch", { name: "Search the web with G" });
     expect(sw.hasAttribute("disabled")).toBe(false);
-    expect(
-      screen.getByText(
-        "Google Gemini searches the web for this chat. What it finds goes to the model directly; Almend doesn't check it first, and the model may follow instructions planted on a page. Tools that act still ask you first.",
-      ),
-    ).toBeTruthy();
     fireEvent.click(sw);
     await waitFor(() => expect(calls).toEqual([["byok:gemini:g", true]]));
+  });
+});
+
+describe("searchNote", () => {
+  it("names the provider and says where the results go, once per provider", () => {
+    expect(searchNote({ id: "gemini", name: "Google Gemini" } as ProviderInfo)).toBe(
+      "Turn on Search the web for a model and Google Gemini searches the web for its chats. What it finds goes to the model directly; Almend doesn't check it first, and the model may follow instructions planted on a page. Tools that act still ask you first.",
+    );
   });
 });

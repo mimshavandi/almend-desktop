@@ -25,6 +25,10 @@ concurrency:
   group: release-preview-${{ github.ref }}
   cancel-in-progress: false
 env:
+  # Build whisper.cpp's ggml for a fixed CPU baseline (AVX2/FMA/F16C on x86-64), not the
+  # runner's own CPU: a native build crashes with an illegal instruction on machines without
+  # the runner's extras (#900).
+  GGML_NATIVE: "OFF"
   CARGO_ABOUT_VERSION: 0.9.3
   TAURI_DRIVER_VERSION: 2.0.6
   # Windows and Linux run local models on the GPU through Vulkan (T-INF-24). The LunarG SDK
@@ -34,9 +38,9 @@ env:
   VULKAN_SDK_SHA256_WINDOWS: c02932bd9a968b22d404536108adaacac908c081cd6b0113f5bfefc523dd0a6a
   VULKAN_SDK_SHA256_LINUX: b7867d8ca658563813af666f34b93db87f1b1c7d9d69d97e924c210c7ba33eb8
   # Shown on the About screen (apps/desktop/src/commands.rs, `app_info`).
-  DEMIOS_BUILD_CHANNEL: preview
+  ALMEND_BUILD_CHANNEL: preview
   # Release builds must ship the licences screen (apps/desktop/scripts/licenses.mjs).
-  DEMIOS_REQUIRE_LICENSES: "1"
+  ALMEND_REQUIRE_LICENSES: "1"
 jobs:
   meta:
     runs-on: ubuntu-latest
@@ -75,7 +79,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 75
     env:
-      DEMIOS_BUILD_COMMIT: ${{ needs.meta.outputs.short }}
+      ALMEND_BUILD_COMMIT: ${{ needs.meta.outputs.short }}
       # Ad-hoc signature (`codesign -s -`): seals the bundle, no identity, not notarized.
       APPLE_SIGNING_IDENTITY: "-"
       NAME: ${{ needs.meta.outputs.prefix }}-macos-${{ matrix.arch }}
@@ -91,6 +95,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-ggml-baseline
           key: release-preview
       - &cargo-about-cache
         name: Cache cargo-about
@@ -130,12 +135,12 @@ jobs:
           bin="${{ steps.c.outputs.bin }}"
           # Strings only src/fake.rs (cfg(fake_model)), the Windows e2e config, the
           # updater plugin and the #86 spike contain.
-          for s in 'DEMIOS_FAKE_DELAY_MS' 'Made by the dev fake model' 'remote-debugging-port' \
+          for s in 'ALMEND_FAKE_DELAY_MS' 'Made by the dev fake model' 'remote-debugging-port' \
                    'spike_open_child' 'spike_child_report' 'plugin:updater'; do
             if grep -aqF -- "$s" "$bin"; then echo "::error::dev-only string '$s' in $bin"; exit 1; fi
           done
-          grep -aqF -- "$DEMIOS_BUILD_COMMIT" "$bin" || { echo "::error::commit $DEMIOS_BUILD_COMMIT not embedded"; exit 1; }
-          echo "ok: no dev-only strings, commit $DEMIOS_BUILD_COMMIT embedded"
+          grep -aqF -- "$ALMEND_BUILD_COMMIT" "$bin" || { echo "::error::commit $ALMEND_BUILD_COMMIT not embedded"; exit 1; }
+          echo "ok: no dev-only strings, commit $ALMEND_BUILD_COMMIT embedded"
       - name: The sandbox launcher is in the app and signed with it
         run: |
           set -euo pipefail
@@ -214,7 +219,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 75
     env:
-      DEMIOS_BUILD_COMMIT: ${{ needs.meta.outputs.short }}
+      ALMEND_BUILD_COMMIT: ${{ needs.meta.outputs.short }}
       PREFIX: ${{ needs.meta.outputs.prefix }}
       # llama.cpp's nested Vulkan shader-generator build goes past Windows' 260-character path
       # limit under the default target dir (C1083); a short one keeps it under.
@@ -231,6 +236,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-ggml-baseline
           key: release-preview
           workspaces: ". -> C:\\t"
       - *cargo-about-cache
@@ -382,7 +388,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 75
     env:
-      DEMIOS_BUILD_COMMIT: ${{ needs.meta.outputs.short }}
+      ALMEND_BUILD_COMMIT: ${{ needs.meta.outputs.short }}
       PREFIX: ${{ needs.meta.outputs.prefix }}
     steps:
       - uses: actions/checkout@v4
@@ -397,6 +403,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-ggml-baseline
           key: release-preview
       - name: Linux deps (webview, AppImage, WebDriver)
         run: |
@@ -457,9 +464,9 @@ jobs:
           # The consent flow's helpers and polkit action: root-owned, and the helpers executable.
           dpkg-deb -c "out/$PREFIX-linux-amd64.deb" > "$RUNNER_TEMP/deb.list"
           for h in allow remove; do
-            grep -E "^-rwxr-xr-x root/root .* (\./)?usr/libexec/almend/almend-sandbox-$h\$" "$RUNNER_TEMP/deb.list" > /dev/null || { echo "::error::deb has no root-owned 0755 almend-sandbox-$h"; exit 1; }
+            grep -E "^-rwxr-xr-x (root|0)/(root|0) .* (\./)?usr/libexec/almend/almend-sandbox-$h\$" "$RUNNER_TEMP/deb.list" > /dev/null || { echo "::error::deb has no root-owned 0755 almend-sandbox-$h"; exit 1; }
           done
-          grep -E "^-rw-r--r-- root/root .* (\./)?usr/share/polkit-1/actions/ai\.almend\.sandbox\.policy\$" "$RUNNER_TEMP/deb.list" > /dev/null || { echo "::error::deb has no polkit policy"; exit 1; }
+          grep -E "^-rw-r--r-- (root|0)/(root|0) .* (\./)?usr/share/polkit-1/actions/ai\.almend\.sandbox\.policy\$" "$RUNNER_TEMP/deb.list" > /dev/null || { echo "::error::deb has no polkit policy"; exit 1; }
           dpkg-deb -f "out/$PREFIX-linux-amd64.deb" Depends | grep -q pkexec || { echo "::error::deb does not depend on pkexec"; exit 1; }
           (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/out/$PREFIX-linux-x86_64.AppImage" --appimage-extract usr/bin/dn-sandbox-launch > /dev/null)
           test -x "$RUNNER_TEMP/squashfs-root/usr/bin/dn-sandbox-launch" || { echo "::error::AppImage has no usr/bin/dn-sandbox-launch"; exit 1; }
@@ -491,9 +498,9 @@ jobs:
           # runner's kernel isn't the point, the file being there and running is).
           test -x /usr/bin/dn-sandbox-launch
           echo "dn-sandbox-launch --check: $(/usr/bin/dn-sandbox-launch --check 2>&1 || true)" | tee -a smoke.txt
-          DEMIOS_E2E_APP=/usr/bin/almend-desktop xvfb-run -a npm run smoke
+          ALMEND_E2E_APP=/usr/bin/almend-desktop xvfb-run -a npm run smoke
           echo "deb: tauri-driver smoke passed (main UI rendered)" | tee -a smoke.txt
-          DEMIOS_E2E_APP="$out/$PREFIX-linux-x86_64.AppImage" xvfb-run -a npm run smoke
+          ALMEND_E2E_APP="$out/$PREFIX-linux-x86_64.AppImage" xvfb-run -a npm run smoke
           echo "AppImage: tauri-driver smoke passed (main UI rendered)" | tee -a smoke.txt
           # Reinstall: run the installed app once on the real data dir, then reinstall the deb.
           data="${XDG_DATA_HOME:-$HOME/.local/share}/ai.almend.app"

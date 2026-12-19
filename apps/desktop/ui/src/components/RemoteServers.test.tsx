@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Api } from "../ipc/commands";
 import type { ModelCatalog, RemoteServerStatus, RemoteServerView } from "../ipc/types";
 import { RemoteServersCard } from "./RemoteServers";
+import { DefaultsContext } from "./SetDefault";
 import { TooltipProvider } from "./primitives";
 import { ToastProvider } from "./toast";
 
@@ -50,6 +51,7 @@ function fake(statuses: RemoteServerStatus[] = [{ state: "connected", models: 4 
     compute: null,
   });
   const api = {
+    freePlanPresets: async () => [],
     serverAddress: async (url: string) => {
       const host = new URL(url).hostname;
       if (host === "localhost") return { place: "this_computer", named: false };
@@ -205,7 +207,7 @@ describe("RemoteServersCard", () => {
     expect(within(q).getByText(/Not sure\? Leave it/)).toBeTruthy();
     expect(screen.queryByTestId("named-host-help")).toBeNull();
     fireEvent.click(no);
-    expect(screen.getByTestId("named-host-help").textContent).toContain("studio.local");
+    expect((await screen.findByTestId("named-host-help")).textContent).toContain("studio.local");
     // Another address asks again.
     fireEvent.change(screen.getByLabelText("Address"), { target: { value: "http://localhost:11434" } });
     await waitFor(() =>
@@ -277,4 +279,44 @@ describe("RemoteServersCard", () => {
     expect(within(server).getByText("Not checked")).toBeTruthy();
     expect(within(server).getByText(/so it treats it as cloud/)).toBeTruthy();
   });
+
+  it("a model server's chat model has one Set as default menu (Chat, Background); an embedding model gets none", async () => {
+    const f = fake();
+    f.add();
+    const chosen: string[] = [];
+    const base = f.catalog();
+    const slot = (slot_id: string, label: string, capability: "chat" | "embedding") => ({ slot_id, label, description: "", capability });
+    const model = (m: (typeof ollama.models)[number]) => ({
+      model_ref: m.model_ref,
+      label: m.id,
+      source: "remote",
+      capabilities: [m.embedding ? "embedding" : "chat"],
+      available: true,
+      note: null,
+    });
+    const catalog = {
+      ...base,
+      slots: [slot("chat", "Chat", "chat"), slot("fast", "Background", "chat"), slot("embed", "Project search", "embedding")],
+      models: ollama.models.map(model),
+    } as unknown as ModelCatalog;
+    render(
+      <DefaultsContext.Provider value={{ catalog, setDefault: (s, ref) => void chosen.push(`${s.slot_id} ${ref}`) }}>
+        <Harness api={f.api} initial={catalog} />
+      </DefaultsContext.Provider>,
+    );
+    const server = await screen.findByTestId("remote-server");
+    expect(await within(server).findByText("Connected")).toBeTruthy();
+    const row = (id: string) => server.querySelector(`[data-model="${id}"]`) as HTMLElement;
+    const chat = row("qwen3:8b");
+    const embed = row("nomic-embed-text");
+    expect(within(embed).queryAllByRole("button", { name: /default|Use for/ })).toHaveLength(0);
+    const trigger = within(chat).getByRole("button", { name: "Set as default (qwen3:8b)" });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    const items = await screen.findAllByRole("menuitem");
+    expect(items.map((i) => i.textContent)).toEqual(["Chat", "Background"]);
+    fireEvent.click(items[0]!);
+    expect(chosen).toEqual(["chat remote:ollama:qwen3:8b"]);
+  });
 });
+

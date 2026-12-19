@@ -1,0 +1,203 @@
+{
+  "schema": "dn.bench.v2",
+  "dn_version": "0.1.0",
+  "unix_time": 1797286638,
+  "backend": "llamacpp",
+  "model": {
+    "arch": "gpt-oss",
+    "file": "gpt-oss-20b-Q4_K_M.gguf",
+    "file_size": 11624759488,
+    "moe": true,
+    "n_ctx": 832,
+    "n_layer": 24,
+    "n_params": 20914757184,
+    "quant": "Q4_K_M"
+  },
+  "machine": {
+    "arch": "x86_64",
+    "cpu": "AMD EPYC 7763 64-Core Processor                ",
+    "cpu_threads": 4,
+    "devices": [
+      {
+        "backend": "CPU",
+        "description": "AMD EPYC 7763 64-Core Processor                ",
+        "kind": "cpu",
+        "memory_free": 14933155840,
+        "memory_total": 17174360064,
+        "name": "CPU"
+      }
+    ],
+    "gpu_offload": false,
+    "memory": {
+      "memory": {
+        "kind": "cpu_only"
+      },
+      "total_ram": 17174360064
+    },
+    "os": "windows"
+  },
+  "options": {
+    "n_ctx": 832,
+    "gpu_layers": null,
+    "moe_offload": {
+      "mode": "none"
+    },
+    "kv_cache": "f16",
+    "threads": null,
+    "n_batch": 512,
+    "mmap": true,
+    "prompt_cache": {
+      "enabled": true,
+      "ram_bytes": 858718003
+    },
+    "draft": null,
+    "checked_template": {
+      "sha256": "70da0d2348e40aaf8dad05f04a316835fd10547bd7e3392ce337e4c79ba91c01"
+    }
+  },
+  "gpu_offload": false,
+  "load_ms": 64874.415499999996,
+  "n_prompt": 512,
+  "n_gen": 128,
+  "runs": [
+    {
+      "n_prompt": 512,
+      "n_gen": 128,
+      "prompt_ms": 35722.899300000005,
+      "gen_ms": 15582.2658,
+      "prompt_tokens_per_s": 14.332543271480764,
+      "gen_tokens_per_s": 8.21446647380383
+    },
+    {
+      "n_prompt": 512,
+      "n_gen": 128,
+      "prompt_ms": 30893.155,
+      "gen_ms": 14043.758600000001,
+      "prompt_tokens_per_s": 16.573250611664623,
+      "gen_tokens_per_s": 9.114369140466428
+    },
+    {
+      "n_prompt": 512,
+      "n_gen": 128,
+      "prompt_ms": 31065.3707,
+      "gen_ms": 14060.6878,
+      "prompt_tokens_per_s": 16.481374226768843,
+      "gen_tokens_per_s": 9.103395354528816
+    }
+  ],
+  "prompt_tokens_per_s": {
+    "mean": 15.795722703304742,
+    "stddev": 1.0353037733953372
+  },
+  "gen_tokens_per_s": {
+    "mean": 8.810743656266359,
+    "stddev": 0.42165543969655234
+  },
+  "chat": {
+    "runs": [
+      {
+        "prompt_tokens": 612,
+        "gen_tokens": 128,
+        "ttft_ms": 33453.838599999995,
+        "gen_tokens_per_s": 9.29399179289298
+      },
+      {
+        "prompt_tokens": 612,
+        "gen_tokens": 128,
+        "ttft_ms": 33640.2252,
+        "gen_tokens_per_s": 9.321004594682794
+      },
+      {
+        "prompt_tokens": 612,
+        "gen_tokens": 128,
+        "ttft_ms": 33270.5248,
+        "gen_tokens_per_s": 8.971023023466593
+      }
+    ],
+    "ttft_ms": {
+      "mean": 33454.86286666667,
+      "stddev": 150.93129404178936
+    },
+    "gen_tokens_per_s": {
+      "mean": 9.195339803680788,
+      "stddev": 0.15899881819137712
+    }
+  },
+  "quality": {
+    "passed": 12,
+    "total": 14,
+    "items": [
+      {
+        "id": "arith-mul",
+        "pass": true,
+        "answer": "<|channel|>analysis<|message|>The user asks: \"What is 17 × 23? Answer with just the number.\" So compute 17*23. 17*20=340, 17*3=51, sum=391. So answer: 391.<|end|><|start|>assistant<|channel|>final<|me"
+      },
+      {
+        "id": "arith-word",
+        "pass": true,
+        "answer": "<|channel|>analysis<|message|>We need to interpret: \"3 for 2 euros\" means 3 pens cost 2 euros. So price per pen = 2/3 euros. For 12 pens, cost = 12 * (2/3) = 8 euros. So answer: 8.<|end|><|start|>assi"
+      },
+      {
+        "id": "sequence",
+        "pass": true,
+        "answer": "<|channel|>analysis<|message|>We need to find pattern. Sequence: 2,6,12,20,30,... Differences: 4,6,8,10. Differences increase by 2 each time. So next difference would be 12, giving next term 30+12=42."
+      },
+      {
+        "id": "minutes",
+        "pass": true,
+        "answer": "<|channel|>analysis<|message|>The user asks: \"How many minutes are there in 3.5 hours? Answer with just the number.\" So we need to compute 3.5 hours in minutes. 1 hour = 60 minutes. 3.5 * 60 = 210 min"
+      },
+      {
+        "id": "apples",
+        "pass": true,
+        "answer": "<|channel|>analysis<|message|>We need to parse the problem: \"I have 5 apples. I eat 2, then buy twice as many as I have left. How many apples do I have now? Answer with just the number.\"\n\nInterpretati"
+      },
+      {
+        "id": "py-len",
+        "pass": true,
+        "answer": "<|channel|>analysis<|message|>The user asks: \"What does the Python expression len('hello world') return? Answer with just the number.\" So we need to compute length of string 'hello world'. Count chara"
+      },
+      {
+        "id": "weekday",
+        "pass": true,
+        "answer": "<|channel|>analysis<|message|>We need to compute day of week 10 days from Wednesday. Wednesday + 10 days. 10 mod 7 = 3. So Wednesday + 3 days = Saturday. So answer: Saturday. One word.<|end|><|start|>"
+      },
+      {
+        "id": "gold",
+        "pass": true,
+        "answer": "<|channel|>analysis<|message|>The user asks: \"What is the chemical symbol for gold? Answer with the symbol only.\" So we should answer \"Au\".<|end|><|start|>assistant<|channel|>final<|message|>Au"
+      },
+      {
+        "id": "capital",
+        "pass": true,
+        "answer": "<|channel|>analysis<|message|>The user asks: \"What is the capital city of Canada? Answer with one word.\" The capital city of Canada is Ottawa. So answer: Ottawa.<|end|><|start|>assistant<|channel|>fin"
+      },
+      {
+        "id": "shortest",
+        "pass": true,
+        "answer": "<|channel|>analysis<|message|>We have a simple chain: Tom > Sara > Lee. So Lee is shortest. Answer: Lee.<|end|><|start|>assistant<|channel|>final<|message|>Lee"
+      },
+      {
+        "id": "reverse",
+        "pass": true,
+        "answer": "<|channel|>analysis<|message|>The user wants the word \"banana\" backwards, in lowercase, and nothing else. So output \"ananab\". Ensure no extra spaces or punctuation.<|end|><|start|>assistant<|channel|>"
+      },
+      {
+        "id": "german",
+        "pass": true,
+        "answer": "<|channel|>analysis<|message|>The user wants translation of \"thank you\" into German. The answer should be only the translation. So \"Danke\" or \"Vielen Dank\" or \"Danke schön\". The simplest is \"Danke\". S"
+      },
+      {
+        "id": "json-object",
+        "pass": false,
+        "answer": "<|channel|>analysis<|message|>The user wants a JSON object with keys \"name\" set to \"Ada\" and \"age\" set to 36. They want only the JSON object. So output:\n\n{\n  \"name\": \"Ada\",\n  \"age\": 36\n}\n\nMake sure it"
+      },
+      {
+        "id": "json-primes",
+        "pass": false,
+        "answer": "<|channel|>analysis<|message|>The user wants a JSON object with key \"primes\" holding the first four prime numbers as an array. The first four primes: 2, 3, 5, 7. So JSON: {\"primes\": [2,3,5,7]}. Ensure"
+      }
+    ]
+  },
+  "peak_rss_bytes": 13078568960
+}

@@ -1,0 +1,44 @@
+import { describe, expect, it } from "vitest";
+import type { ModelCatalog } from "../ipc/types";
+import { cachedName, cachedOwner, uploadLine } from "../models";
+import { pickerGroups } from "./ChatModelPicker";
+
+const m = (ref: string, label: string) => ({ model_ref: ref, label, source: "local", capabilities: ["chat"], available: true, note: null });
+const cached = (id: string, repo: string, quant: string) => ({ id, origin: "hf_cache", model_ref: `local:${id}`, repo, quant });
+
+function catalog(): ModelCatalog {
+  return {
+    models: [
+      m("local:qwen3-8b", "Qwen3 8B (Q4_K_M)"),
+      m("local:hfcache/Qwen/Qwen3-30B-A3B-GGUF/Qwen3-30B-A3B-Q4_K_M", "Qwen3-30B-A3B-GGUF"),
+      m("local:hfcache/bartowski/Qwen_Qwen3-30B-A3B-GGUF/Qwen_Qwen3-30B-A3B-Q4_K_M", "Qwen_Qwen3-30B-A3B-GGUF"),
+    ],
+    local_models: [
+      cached("hfcache/Qwen/Qwen3-30B-A3B-GGUF/Qwen3-30B-A3B-Q4_K_M", "Qwen/Qwen3-30B-A3B-GGUF", "Q4_K_M"),
+      cached("hfcache/bartowski/Qwen_Qwen3-30B-A3B-GGUF/Qwen_Qwen3-30B-A3B-Q4_K_M", "bartowski/Qwen_Qwen3-30B-A3B-GGUF", "Q4_K_M"),
+    ],
+    providers: [],
+    remote_servers: [],
+  } as unknown as ModelCatalog;
+}
+
+describe("models found on this computer (#1049)", () => {
+  it("names a repository without -GGUF and says whose upload it is", () => {
+    expect(cachedName("Qwen/Qwen3-30B-A3B-GGUF")).toBe("Qwen3-30B-A3B");
+    expect(cachedName("google/gemma-3-4b-it")).toBe("gemma-3-4b-it");
+    expect(cachedOwner("bartowski/Qwen_Qwen3-30B-A3B-GGUF")).toBe("bartowski");
+    expect(uploadLine("bartowski/Qwen_Qwen3-30B-A3B-GGUF")).toBe("From bartowski on Hugging Face");
+    expect(cachedName("owner/")).toBe("");
+    expect(uploadLine("loose-file")).toBe("From a file on this computer");
+  });
+
+  it("puts cache files in their own group after the catalog's, each with its uploader", () => {
+    const groups = pickerGroups(catalog(), null);
+    expect(groups.map((g) => g.name)).toEqual(["On this device", "Found on this computer"]);
+    expect(groups[0]!.options.map((o) => o.ref)).toEqual(["local:qwen3-8b"]);
+    const found = groups[1]!.options;
+    expect(found.map((o) => o.label)).toEqual(["Qwen3-30B-A3B · Q4_K_M", "Qwen_Qwen3-30B-A3B · Q4_K_M"]);
+    expect(found.map((o) => o.source)).toEqual(["From Qwen on Hugging Face", "From bartowski on Hugging Face"]);
+    expect(groups[0]!.options.every((o) => o.source === null)).toBe(true);
+  });
+});

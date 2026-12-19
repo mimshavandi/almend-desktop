@@ -44,7 +44,12 @@ function Harness({ api, initial = "" }: { api: Api; initial?: string }) {
       <ToastProvider>
         <div ref={setPanel} />
         <textarea data-testid="box" ref={ref} value={draft} onChange={(e) => setDraft(e.target.value)} />
-        <Dictation api={api} composerRef={ref} draft={draft} setDraft={setDraft} enabled panel={panel} />
+        <Dictation api={api} composerRef={ref} draft={draft}
+          // A new function each render, as a careless parent would pass.
+          setDraft={(d) => setDraft(d)}
+          enabled
+          panel={panel}
+        />
       </ToastProvider>
     </TooltipProvider>
   );
@@ -121,6 +126,18 @@ describe("Dictation", () => {
     expect(track.stop).toHaveBeenCalled();
     expect(Array.from(voiceTranscribe.mock.calls[0]![0])).toHaveLength(2);
     expect(screen.getByTestId("dictation-status").textContent).toBe("Microphone off. Text added, check it before sending");
+  });
+
+  it("while turning speech into text it says so, beside a Cancel button", async () => {
+    fakeMic();
+    const voiceTranscribe = vi.fn(() => new Promise<{ text: string }>(() => {}));
+    const api = { voiceStatus: async () => status(true), voiceTranscribe } as unknown as Api;
+    render(<Harness api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Dictate" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Stop dictation" }));
+    const pill = await screen.findByTestId("dictation-transcribing");
+    expect(pill.textContent).toContain("Turning speech into text…");
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
   });
 
   it("Esc cancels: nothing is sent to be heard and nothing is added", async () => {
@@ -239,6 +256,26 @@ describe("Dictation", () => {
       expect(mic.track.stop).not.toHaveBeenCalled();
       await act(async () => {
         vi.advanceTimersByTime(1_100);
+      });
+      expect(mic.track.stop).toHaveBeenCalled();
+      vi.useRealTimers();
+      focus.mockRestore();
+    });
+
+    it("a parent's re-render doesn't restart the longest-dictation clock", async () => {
+      const mic = slowMic();
+      const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      const api = ready();
+      const view = render(<Harness api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Dictate" }));
+      vi.useFakeTimers();
+      await mic.grant();
+      await act(async () => {
+        vi.advanceTimersByTime(40_000);
+      });
+      view.rerender(<Harness api={api} />);
+      await act(async () => {
+        vi.advanceTimersByTime(20_100);
       });
       expect(mic.track.stop).toHaveBeenCalled();
       vi.useRealTimers();

@@ -284,6 +284,56 @@ async fn openai_tool_call_round_trip() {
     assert_eq!(b["input"].as_array().unwrap().len(), 4);
 }
 
+/// A tool whose schema lists alternatives at the top level (the artifact tools do, for the
+/// local grammar): no hosted provider or compatible server is sent them, and the rest of the
+/// schema is as it was.
+fn tool_with_forms() -> ToolSpec {
+    let mut t = weather_tool();
+    t.input_schema["oneOf"] = json!([{"required": ["city"]}, {"required": ["zip"]}]);
+    t.input_schema["anyOf"] = json!([{"required": ["city"]}]);
+    t
+}
+
+#[tokio::test]
+async fn no_provider_is_sent_the_alternatives_of_a_tool_schema() {
+    let flat = weather_tool().input_schema;
+    for (kind, name, model, file, at) in [
+        (
+            ProviderKind::OpenAi,
+            "openai",
+            "byok:openai:gpt-4o-mini",
+            "openai/tool_call.sse",
+            "/tools/0/parameters",
+        ),
+        (
+            ProviderKind::Anthropic,
+            "anthropic",
+            "byok:anthropic:claude-sonnet-4-5",
+            "anthropic/tool_call.sse",
+            "/tools/0/input_schema",
+        ),
+        (
+            ProviderKind::OpenAiCompatible,
+            "ollama",
+            COMPAT_MODEL,
+            "openai_compat/tool_call.sse",
+            "/tools/0/function/parameters",
+        ),
+    ] {
+        let srv = serve(vec![Reply::sse(file)]).await;
+        let p = if name == "ollama" {
+            build(chat_completions(&srv.base)).unwrap()
+        } else {
+            build(cfg(name, kind, &srv.base)).unwrap()
+        };
+        let mut req = request(model, "chat.reply");
+        req.tools = vec![tool_with_forms()];
+        collect(&*p, req).await.unwrap();
+        let sent = &srv.requests()[0].body;
+        assert_eq!(sent.pointer(at), Some(&flat), "{name}: {sent}");
+    }
+}
+
 #[tokio::test]
 async fn compatible_tool_call_round_trip() {
     let srv = serve(vec![Reply::sse("openai_compat/tool_call.sse")]).await;

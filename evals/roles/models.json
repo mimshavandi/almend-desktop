@@ -1,0 +1,35 @@
+{
+ "schema": "dn.eval-roles-models.v1",
+ "local": [
+  {
+   "machine_gb": 8,
+   "id": "llama-3.2-3b-instruct-q4_k_m",
+   "repo": "bartowski/Llama-3.2-3B-Instruct-GGUF",
+   "revision": "5ab33fa94d1d04e903623ae72c95d1696f09f9e8",
+   "file": "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+   "sha256": "6c1a2b41161032677be168d354123594c0e6e67d2b9227c84f296ad037c728ff"
+  },
+  {
+   "machine_gb": 16,
+   "id": "qwen3-8b-q4_k_m",
+   "repo": "Qwen/Qwen3-8B-GGUF",
+   "revision": "7c41481f57cb95916b40956ab2f0b139b296d974",
+   "file": "Qwen3-8B-Q4_K_M.gguf",
+   "sha256": "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785"
+  },
+  {
+   "machine_gb": 32,
+   "id": "qwen3-30b-a3b-iq4_xs",
+   "repo": "bartowski/Qwen_Qwen3-30B-A3B-GGUF",
+   "revision": "46f17e079cba70b04390bef39b57d2783e9fd015",
+   "file": "Qwen_Qwen3-30B-A3B-IQ4_XS.gguf",
+   "sha256": "725f2602a224a4d04855eddad13d31d9106da1989625f10f7f59f32e7a0d3f41"
+  }
+ ],
+ "stronger": {
+  "id": "claude-sonnet-5-5",
+  "family": "Claude (Anthropic)",
+  "pinned": true,
+  "note": "Chosen by the owner on 2026-12-18. Which API key pays is not decided; this repository holds no key and the evaluation has not called the API."
+ }
+}

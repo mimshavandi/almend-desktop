@@ -3,7 +3,7 @@
 // ui/artifact-sandbox; this component lists the chat's artifacts and mounts that view.
 // The sandbox package is loaded only when an artifact is shown (its renderers are large).
 
-import { Code2, FileText, Image, LayoutTemplate, Network, Sparkles } from "lucide-react";
+import { ArrowLeft, Code2, FileText, Image, LayoutTemplate, Network, Sparkles } from "lucide-react";
 import { useEffect, useRef, useState, type ReactElement } from "react";
 import type { ArtifactView as SandboxView, Artifact as SandboxArtifact, KeyPress } from "@dn-artifacts";
 import { ArtifactWebviewFrame } from "../artifactWebview";
@@ -251,6 +251,16 @@ export function ArtifactPane(p: ArtifactPaneProps) {
         if (e.key === "Escape") p.onClose();
       }}
     >
+      {/* Shown only where the pane is an overlay over the chat (under 1024 px, design system §3). */}
+      <Button
+        size="sm"
+        variant="ghost"
+        className="artifacts-back"
+        icon={<ArrowLeft {...ICON} aria-hidden="true" />}
+        onClick={p.onClose}
+      >
+        Back to chat
+      </Button>
       {p.notice ? (
         <div className="artifacts-notice" data-testid="artifacts-notice">
           <InlineMessage tone="info">{p.notice}</InlineMessage>
@@ -338,7 +348,7 @@ export function ArtifactCard({
           {typeLabel(type)} · v{version}
         </span>
       </span>
-      <Button size="sm" onClick={onOpen} data-testid="artifact-card-open" aria-label={`Open ${title}`}>
+      <Button size="sm" onClick={onOpen} data-testid="artifact-card-open" data-tour="open-artifact" aria-label={`Open ${title}`}>
         Open
       </Button>
     </div>

@@ -30,3 +30,11 @@ Format: Context → Decision → Options (table) → Trade-offs → Consequences
 | [0024](0024-artifacts-target-architecture.md) | Artifacts target architecture: React by default, a fixed offline library set, a permission bridge, and installed apps | Accepted (Amendment A, typed documents with PDF and Office exports, accepted 2026-12-11) |
 | [0025](0025-node-is-a-role.md) | The Node is a role: every desktop can be the Node, and the role can move | Accepted |
 | [0026](0026-voice.md) | Voice: local speech by default, push-to-talk first, the Node as the voice engine for the phone and the gadget | Accepted |
+| [0027](0027-storage-housekeeping-and-retention-limits.md) | Storage housekeeping and retention limits: what grows, what trims it, and what must never be trimmed | Accepted |
+| [0028](0028-browser-control.md) | Browser control: Almend drives a browser of its own, with page text treated as data and irreversible steps always asked | Accepted |
+| [0029](0029-setup-helper.md) | Setup helper: a small built-in model and a hardware check on first run | Accepted |
+| [0030](0030-open-model-link-host.md) | Almend as an Open Model Link host: other apps use the person's own models, with consent per app | Accepted |
+| [0031](0031-audio-artifacts.md) | Audio artifacts: audiobooks and podcasts as editable sources, rendered per segment on the Node | Proposed |
+| [0032](0032-inference-queue.md) | The inference queue on the Node: one in-process scheduler for the person, paired apps and long jobs | Accepted |
+| [0033](0033-roles.md) | Roles: who does the work, with its own skills, tools and model, inline or isolated | Proposed |
+| [0034](0034-inline-blocks-a2ui.md) | Inline blocks in chat as data: A2UI v1.0 with our own catalog | Accepted |

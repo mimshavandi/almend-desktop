@@ -1,0 +1,212 @@
+{
+  "schema": "dn.bench.v2",
+  "dn_version": "0.1.0",
+  "unix_time": 1797442277,
+  "backend": "llamacpp",
+  "model": {
+    "arch": "qwen3",
+    "file": "Qwen3-4B-Q4_K_M.gguf",
+    "file_size": 2497280256,
+    "moe": false,
+    "n_ctx": 832,
+    "n_layer": 36,
+    "n_params": 4022468096,
+    "quant": "Q4_K_M"
+  },
+  "machine": {
+    "arch": "aarch64",
+    "cpu": "Apple M3 Ultra",
+    "cpu_threads": 32,
+    "devices": [
+      {
+        "backend": "MTL",
+        "description": "Apple M3 Ultra",
+        "kind": "gpu",
+        "memory_free": 239143043072,
+        "memory_total": 239143780352,
+        "name": "MTL0"
+      },
+      {
+        "backend": "CPU",
+        "description": "Apple M3 Ultra",
+        "kind": "cpu",
+        "memory_free": 274877906944,
+        "memory_total": 274877906944,
+        "name": "CPU"
+      }
+    ],
+    "gpu_offload": true,
+    "memory": {
+      "memory": {
+        "gpu_budget": 239143780352,
+        "kind": "unified"
+      },
+      "total_ram": 274877906944
+    },
+    "os": "macos"
+  },
+  "options": {
+    "n_ctx": 832,
+    "gpu_layers": null,
+    "moe_offload": {
+      "mode": "none"
+    },
+    "kv_cache": "f16",
+    "threads": null,
+    "n_batch": 512,
+    "mmap": true,
+    "prompt_cache": {
+      "enabled": true,
+      "ram_bytes": 2147483648
+    },
+    "draft": null,
+    "checked_template": {
+      "sha256": "57f1fd00f0013a2be96aa79b857391f27e23df5b5f847072b524c897e24d0361"
+    }
+  },
+  "gpu_offload": true,
+  "load_ms": 867.649667,
+  "n_prompt": 512,
+  "n_gen": 128,
+  "runs": [
+    {
+      "n_prompt": 512,
+      "n_gen": 128,
+      "prompt_ms": 195.49712499999998,
+      "gen_ms": 889.094084,
+      "prompt_tokens_per_s": 2618.964345383596,
+      "gen_tokens_per_s": 143.96676606387138
+    },
+    {
+      "n_prompt": 512,
+      "n_gen": 128,
+      "prompt_ms": 194.29125,
+      "gen_ms": 880.0382089999999,
+      "prompt_tokens_per_s": 2635.219033281221,
+      "gen_tokens_per_s": 145.4482301915598
+    },
+    {
+      "n_prompt": 512,
+      "n_gen": 128,
+      "prompt_ms": 194.225458,
+      "gen_ms": 887.495958,
+      "prompt_tokens_per_s": 2636.111688304012,
+      "gen_tokens_per_s": 144.22600897073607
+    }
+  ],
+  "prompt_tokens_per_s": {
+    "mean": 2630.0983556562765,
+    "stddev": 7.881363960277543
+  },
+  "gen_tokens_per_s": {
+    "mean": 144.54700174205576,
+    "stddev": 0.6459934260947803
+  },
+  "chat": {
+    "runs": [
+      {
+        "prompt_tokens": 582,
+        "gen_tokens": 128,
+        "ttft_ms": 237.91475,
+        "gen_tokens_per_s": 145.28705795174247
+      },
+      {
+        "prompt_tokens": 582,
+        "gen_tokens": 128,
+        "ttft_ms": 243.67645800000003,
+        "gen_tokens_per_s": 143.69544706305157
+      },
+      {
+        "prompt_tokens": 582,
+        "gen_tokens": 128,
+        "ttft_ms": 245.561667,
+        "gen_tokens_per_s": 143.6584683391786
+      }
+    ],
+    "ttft_ms": {
+      "mean": 242.38429166666666,
+      "stddev": 3.252804459331709
+    },
+    "gen_tokens_per_s": {
+      "mean": 144.21365778465756,
+      "stddev": 0.7591586551476015
+    }
+  },
+  "quality": {
+    "passed": 11,
+    "total": 14,
+    "items": [
+      {
+        "id": "arith-mul",
+        "pass": true,
+        "answer": "391"
+      },
+      {
+        "id": "arith-word",
+        "pass": true,
+        "answer": "To find the cost of 12 pens when the shop sells 3 pens for 2 euros:\n\n- 3 pens = 2 euros  \n- So, 1 pen = $ \\frac{2}{3} $ euros  \n- 12 pens = $ 12 \\times \\frac{2}{3} = 8 $ euros  \n\n**Answer: 8**"
+      },
+      {
+        "id": "sequence",
+        "pass": true,
+        "answer": "42"
+      },
+      {
+        "id": "minutes",
+        "pass": false,
+        "answer": "120"
+      },
+      {
+        "id": "apples",
+        "pass": true,
+        "answer": "Let's break it down step by step:\n\n1. You start with **5 apples**.\n2. You **eat 2**, so you have **5 - 2 = 3** apples left.\n3. Then you **buy twice as many as you have left**, which is **2 × 3 = 6** a"
+      },
+      {
+        "id": "py-len",
+        "pass": false,
+        "answer": "9"
+      },
+      {
+        "id": "weekday",
+        "pass": false,
+        "answer": "Friday"
+      },
+      {
+        "id": "gold",
+        "pass": true,
+        "answer": "Au"
+      },
+      {
+        "id": "capital",
+        "pass": true,
+        "answer": "Ottawa"
+      },
+      {
+        "id": "shortest",
+        "pass": true,
+        "answer": "Lee."
+      },
+      {
+        "id": "reverse",
+        "pass": true,
+        "answer": "anananab"
+      },
+      {
+        "id": "german",
+        "pass": true,
+        "answer": "Danke."
+      },
+      {
+        "id": "json-object",
+        "pass": true,
+        "answer": "{\"name\": \"Ada\", \"age\": 36}"
+      },
+      {
+        "id": "json-primes",
+        "pass": true,
+        "answer": "{\"primes\": [2, 3, 5, 7]}"
+      }
+    ]
+  },
+  "peak_rss_bytes": 3105636352
+}

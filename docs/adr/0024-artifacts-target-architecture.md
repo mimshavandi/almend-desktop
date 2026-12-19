@@ -151,7 +151,7 @@ An artifact gets nothing beyond rendering unless it asks, and the person says ye
    - `files.open`: the host's file dialog, where the person picks a file and the artifact gets its name and bytes (at most 20 MB).
    - `files.save`: the host's save dialog, with the artifact's suggested name and bytes; the person picks where.
    - **The host's dialog is the control,** not a click: a frame's click can't be verified across the frame boundary. For `files.save`, the host first shows the name and size, then the OS dialog.
-   - **One dialog in flight per artifact,** and a pause after a cancel, so an artifact can't stack dialogs.
+   - **One dialog in flight per artifact,** and a pause after every dialog (5 s after a cancel, 2 s after a pick, doubling in a run up to 60 s), so an artifact can't stack dialogs or nag.
    - **Saved files are marked as downloaded:** macOS's quarantine attribute and Windows's Zone.Identifier, so Gatekeeper and SmartScreen check them.
    - **Executable and script names are refused** (`.app`, `.command`, `.sh`, `.desktop`, `.exe`, `.bat`, `.cmd`, `.ps1`, `.lnk`, `.jar` and the like), or saved with `.txt` added. The final name is shown in the host's UI.
    - The artifact never sees a path and can't list folders.
@@ -217,7 +217,7 @@ An artifact the person likes can be installed as a small app.
 | Bridge | Artifact code forges or floods requests. | Per-instance port; declared **and** granted checks on the host; typed schemas and size caps; a rate limit per method; no code ever returned. |
 | Storage | **Persistence**: an injected artifact keeps state across sessions, or hides content that should expire. | Per artifact, 5 MB; values carry origins (ADR-0022) and expire or purge with them; the store is visible and clearable in the artifact's details; removed with the artifact. |
 | Model | **Prompt-injection loops:** artifact code (written by a possibly injected model) runs the person's model in a loop, steers it, or asks it to write more code. **Cost:** BYOK spending. | Output is data only, never fed back into the chat, the agent or a tool; a locked request shape with no tools; the budget checked before sending; special tokens off locally; one request at a time; no chat context; ADR-0022 consent for cloud models; a "Stop" in the pane that revokes the grant at once. |
-| Files | Reading files the person didn't mean to share; writing over files; a wall of dialogs. | Only through the host's dialogs (a frame click can't be verified, so the dialog is the control); one dialog at a time with a pause after a cancel; the artifact never sees paths; size caps. |
+| Files | Reading files the person didn't mean to share; writing over files; a wall of dialogs. | Only through the host's dialogs (a frame click can't be verified, so the dialog is the control); one dialog at a time with a pause after every dialog that grows in a run; the artifact never sees paths; size caps. |
 | Network | Exfiltration to an allowed host; the LAN; mail sent to a third party. | The allow-list is per artifact and per host, granted in two steps; the proxy refuses private and loopback addresses and logs refused hosts; ruled origins need their consent; per-artifact client and proxy, no shared pool; CSP `connect-src 'none'` stays, so nothing goes around it. Closes **R6**. Data sent to an allowed host can't be taken back, and the grant says so. |
 | Installed apps | **Impersonation:** an app that looks like Almend's own Settings, a sign-in or an approval. | No capability in its webview (label pattern, tested); the fixed strip and title it can't draw over; name rules and a generic shortcut icon; the deep link opens only that app; a spoofed "enter your key" inside it is still R5, and the strip makes it plainly an app. |
 | New model-written versions | A later, injected turn rewrites a granted artifact to use its grants. | `network` and `model` are suspended for a model-written version until the person confirms, with the diff. |
@@ -343,7 +343,7 @@ So these four types are **typed**: the model fills a closed JSON schema, the hos
   - Slides: `replace_slide`, `insert_slide_after`, `delete_slide`, `move_slide`, `set_theme`.
   - Board: `add_elements`, `update_element`, `delete_element`.
   The ops apply all together or not at all. **A patch is based on `base_version`.** If the live version is newer and its changes touched ids the patch also touches, the patch fails and the error lists the ids (not their text). If they didn't, the patch is rebased onto the live version, so a person's edit in the pane doesn't make every model patch fail. A rewrite keeps the ids it is given.
-- **`artifact_guide {type}`** is a read tool that returns the type's guide (A.6). The tool descriptions only name the types and point at it. (There is one mechanism, not a skill as well.)
+- **`artifact_guide {type}`** is a read tool that returns the type's guide (A.6). The tool descriptions only name the types and point at it. (There is one mechanism, not a skill as well. **Superseded by [Amendment C](#c3-skills):** the guides become skills in the same `SKILL.md` format, loaded by this same tool.)
 - `artifact_update` stays for text types. Calling it on a typed artifact fails with a message that names `artifact_patch`.
 - **Every result these tools return is derived from a version, so it carries that version's origins** (ADR-0022 §2) and is quoted by the runtime like any tool result. They also carry **no document text**: errors, layout reports and conflict lists are typed codes, paths, ids and numbers. Without that, a tool result could carry mail into a chat that a cloud model reads, around ADR-0022 §4.
 
@@ -533,7 +533,7 @@ Licences below were read from each project's own licence file or registry field,
 | python-docx, python-pptx, openpyxl | MIT | Depend; independent readers that check our files' text, sheets and formulas |
 | XlsxWriter and `rust_xlsxwriter` tests | BSD-2-Clause; MIT or Apache-2.0 | Adapt the pattern of comparing output with files made by Excel |
 | LibreOffice headless | MPL-2.0 and LGPL-3.0+ for the code (a GPL-3.0 notice file is also in the repository) | A separate CI program for round trips and page images; never linked or bundled |
-| veraPDF | GPL-3.0 and MPL-2.0 (dual) | A CI program, under its MPL-2.0 option, for PDF/UA and PDF/A checks; never bundled |
+| veraPDF | GPL-3.0 and MPL-2.0 (dual) | A CI program, under its MPL-2.0 option, for PDF/UA and PDF/A checks; never bundled; a documented check for now, and in CI only after the owner approves the workflow change (Amendment B.8) |
 | qpdf, `pdf.js` | Apache-2.0 | CI structure checks and render checks |
 | axe-core | MPL-2.0 | A dev dependency for the renderers' accessibility tests; unmodified use is fine |
 | poppler (`pdftoppm`, `pdftotext`) | Not read (understood to be GPL) | A CI program only |
@@ -550,7 +550,7 @@ No real-world corpus (Apache POI's test files, GovDocs, SafeDocs) is redistribut
 - **Slides** has no open model to adopt. PptxGenJS's objects (MIT) and Google's Slides API page-element shapes (read for ideas only; not copied) are the references.
 - **Read for ideas only:** Lexical and Slate (MIT, nothing gained over Tiptap), JSON Canvas (MIT, too small for Board, possible later as an import), Marp, Slidev and reveal.js (MIT, Markdown-based, possible later as an import), Pandoc's AST (GPL-2.0).
 
-**What this changes in the amendment.** The quality loop's scripts in those skills are Python meant for a skill sandbox, and ours run in Rust on the device, so we reuse their checklists, report formats and grader structure, not the scripts. A.4b's converter becomes a validator. The CI list in A.10 gains OOXML-Validator, python-docx, python-pptx, openpyxl, veraPDF, qpdf and axe-core. Each is listed with its licence in `docs/dependencies.md` as a CI-only tool when its step adds it, and anything adapted from the skills is credited ("adapted from anthropics/skills, Apache-2.0, commit …") in the file that uses it and in `docs/dependencies.md`.
+**What this changes in the amendment.** The quality loop's scripts in those skills are Python meant for a skill sandbox, and ours run in Rust on the device, so we reuse their checklists, report formats and grader structure, not the scripts. A.4b's converter becomes a validator. The CI list in A.10 gains OOXML-Validator, python-docx, python-pptx, openpyxl, veraPDF, qpdf and axe-core. Each is listed with its licence in `docs/dependencies.md` as a CI-only tool when its step adds it, and anything adapted from the skills is credited ("adapted from anthropics/skills, Apache-2.0, commit …") in the file that uses it and in `docs/dependencies.md`. veraPDF is a documented check until the owner approves adding it to CI (Amendment B.8).
 
 ### A.11 Threat model changes
 
@@ -635,3 +635,293 @@ Before opening, two independent reviews were run on the first draft: one on secu
 - **High (security).** The first draft loaded a sanitised snapshot of the frame's page into a second webview. A host can't read a cross-origin frame's DOM, so the frame would have sent it, and its markup and CSS could have made requests that `script-src 'none'` doesn't stop. It now loads only our own print renderer with the host's validated data and a full policy plus a per-engine request filter (A.4). Derived tool results (layout report, errors, conflict lists) were untagged and could have carried mail into a chat; they now carry the version's origins and no document text (A.2, A.6).
 - **Medium (security).** Per-type CSP for WebAssembly and fonts (A.3); import in a sandboxed helper with work budgets instead of a wall-clock limit (A.5); the import drop list gained field codes, `altChunk`, VML references, hidden content and resolved-namespace matching (A.5); safer writers and a positive formula list (A.4, A.4a); forged edits and origins through the port (A.7); an export confirmation that isn't `cloud_consent`, covering every route (A.4); the Node can't start an export (A.9); `dn-print` writes to a temporary file and runs asynchronously (A.4); every asset is re-encoded (A.2).
 - **Blockers and majors (design).** The snapshot design was unbuildable and contradicted itself (fixed as above). The frame CSP change was missing (A.3, question 4). The rollout's dependencies were wrong (A.13). The visual check's capture path and its link to the `unsafe` question were unstated (A.4, A.6, question 2). Evals needed a new suite and enough cases (A.6). The Sheets caps contradicted each other and cut data (A.2). Assets were copied into every version (A.2). Slides lacked tables and charts, and Board lacked coordinates, a theme and an accessible outline (A.2, A.3). Small models needed schema-bearing tool definitions (A.2). Sheets lacked row and column operations (A.2). The library table was incomplete (A.10).
+
+## Amendment B (accepted, 2026-12-14): tagged PDF for Docs, written by our own layout with `krilla`
+
+**Status:** Accepted by the project owner on 2026-12-14. Docs get tagged, accessible PDF through a new `dn-docpdf` crate using `krilla` with its `raster-images` feature off. It is built after A2 (`dn-print`); nothing in it is built yet, and the dependency is added in the PR that builds the crate, with its rows in `docs/dependencies.md` and a `cargo deny` check. veraPDF stays a documented check until the owner allows adding it to CI (a workflow change). **Issue:** #826.
+
+### B.1 Why
+
+A.4 sends PDF through each engine's print path and says plainly that it promises no tagging. The macOS spike wrote `Tagged: no`, and the other two engines are unverified. A screen reader gets no headings, lists, tables or picture descriptions from such a file. Docs is the type most likely to be read by someone who needs them, and it is the type whose structure we already hold in a validated, typed form (`almend.doc/1`), so tagging it is possible without guessing.
+
+### B.2 The proposal
+
+For **Docs only**, write the PDF ourselves from the validated document with `krilla` (MIT or Apache-2.0), which writes a tagged PDF and checks the PDF/UA-1 rules as it writes (it refuses to finish a file that breaks one it can see, for example a missing outline or a picture without a description). Sheets, Slides and Board keep the engine path from A.4.
+
+The engine path stays for Docs too, as **Print…** (the system dialog), because that is what people expect from "print". The export dialog says which one it is: "PDF (tagged for screen readers)" and "Print…". The dialog names what each gives and what it doesn't.
+
+This builds its own layout although option E (Typst) was rejected as a second layout engine, because the cost differs: Typst brings a few hundred packages and two advisories (RUSTSEC-2026-0194 and RUSTSEC-2026-0195), while `krilla` brings a small permissive tree (66 crates, no advisories) and the layout stays ours to test, with B.6's structure comparison holding it to the screen renderer.
+
+### B.3 What our layout has to do
+
+`krilla` writes pages; it does not lay text out. We would write, in a new crate (`dn-docpdf`, no `unsafe`, no window needed, so the Node can run it too):
+
+- **Fonts.** One bundled text face with Latin, Cyrillic and Greek, plus one for Arabic script and one for CJK, subset into the file (SIL OFL fonts, licences recorded). Fallback by script run, never by system font, so the file looks the same on every computer.
+- **Shaping and line breaking.** `rustybuzz` (already used by `krilla`) with `unicode-linebreak`, and `unicode-bidi` for right-to-left runs (Persian, Arabic, Hebrew) with mixed-direction lines, digits and punctuation placed by the bidi rules. This is where the most risk and most test cases are.
+- **Blocks.** Headings 1 to 4, paragraphs, nested lists (marker and body tagged `Lbl` and `LBody`), quotes, callouts, code (monospace, no wrapping inside a word, long lines wrapped at the page edge), dividers and page breaks.
+- **Tables.** Header cells tagged `TH` with their scope, column widths from content with a minimum, rows that split across pages with the header row repeated (the repeat is an artifact, not read twice).
+- **Pagination.** A4 or Letter, margins, widows and orphans, "keep with next" for headings, no heading alone at the foot of a page.
+- **Pictures.** From the asset store; a `Figure` with the description as its alt text, followed by its caption; a decorative picture is an artifact.
+- **Links.** Real link annotations, with the link's words as the tagged content, only to the addresses the validator already allowed.
+- **Metadata.** The document's title and language, `DisplayDocTitle`, the author the host sets (never the model's text), and the origin names required by ADR-0022.
+- **Outline.** A bookmark per heading.
+
+### B.4 Effort
+
+About four to six weeks for one person for a first release that is right for Latin and right-to-left text, with tables and pictures, plus about a week for CI checks. The risk is concentrated in bidi lines, table splitting and font coverage. A first release can say plainly what it doesn't cover (below) and ship Latin and Persian first.
+
+### B.5 Cost: the dependency
+
+Checked on 2026-12-14 with `krilla` 0.8.2 in a scratch project outside the repository:
+
+- **Licence:** `MIT OR Apache-2.0`. Across the whole tree (66 crates besides the project): MIT, Apache-2.0, Zlib, BSD-2/3, Unicode-3.0, 0BSD, Unlicense and BSL-1.0 options; `cargo deny check licenses` with this repository's `deny.toml` finds nothing it forbids.
+- **Advisories:** `cargo deny check advisories` reports none.
+- **Size:** 66 crates, of which the image decoders (`png`, `zune-jpeg`, `gif`, `image-webp`) are behind the default `raster-images` feature. We would turn that off and pass pictures our own asset store already decoded and re-encoded (A.2), so the decoders in the tree are the ones we already audit.
+- **`unsafe`:** `zune-jpeg` is already accepted (see `docs/dependencies.md`); any other `unsafe` in the tree is third-party and covered by `cargo deny`, not by our `xtask-unsafe`.
+
+### B.6 Two renderers, and how they don't drift
+
+Docs would have two page renderers: the screen view (HTML, in the frame, A.3) and the PDF (`dn-docpdf`). They would drift in line breaks and page breaks unless we hold them together:
+
+1. **One source of truth:** both read the same validated document; neither reads the other's output.
+2. **The PDF is the thing that is checked:** a fixed test document (all block kinds, right-to-left text, a table that splits, a picture) is rendered to PDF, and CI compares its text order and structure tree with the screen renderer's reading order (headings, lists, table cells in the same order, the same alt text), not its line breaks. Line breaks may differ; content and order may not.
+3. **The export dialog says it:** "The PDF is laid out by Almend, so line breaks can differ from the page you see."
+4. **A new block kind** doesn't pass CI until both renderers handle it (a test over the schema's block list, as for capabilities).
+
+### B.7 Spike
+
+The spike is a throw-away project, not in the repository: one document with a heading, a paragraph, a Persian paragraph, a list, a table with header cells and a figure with alt text, written with `krilla` as PDF/UA-1. `krilla` finished it with its own PDF/UA-1 validator on. The first attempt was refused (`MissingDocumentOutline`: PDF/UA needs a bookmark outline); after adding an outline the validator accepted the file, so the check does catch real omissions, and the file has a structure tree, `MarkInfo` marked, the language, the title in the document information and XMP, `pdfuaid:part` 1 and an outline. **veraPDF 1.30.4, PDF/UA-1 profile, run on 2026-12-14: compliant** (106 rules passed, 0 failed; 730 checks passed, 0 failed). A control file with no tagging (made by macOS `cupsfilter`) failed the same profile, so the check does tell the two apart. veraPDF was the plain installer package from software.verapdf.org (SHA-256 `04415ef3f149526a3048b9889723e81320ddf013bd891bcc7f0f297f3eadcc23`; its detached signature verified as good against key `13DD 102B 4DD6 9354 D12D E5A8 3184 8632 78B1 7FE7`, the fingerprint veraPDF publishes), run with Temurin JRE 21.0.13.1+2 (`OpenJDK21U-jre_aarch64_mac_hotspot_21.0.13.1_2.tar.gz`, SHA-256 `848feb1906c7de79de4f8391636042193fbd46eff86e26299506c4656f62c260`, equal to Adoptium's published value). Both ran from scratch folders by explicit path and were deleted afterwards. A pass means the structure rules a program can check; it says nothing about reading order or the quality of the descriptions (B.9). The spike used the system font and one line per block, so it says nothing about layout quality.
+
+### B.8 Checking it
+
+For now veraPDF with the PDF/UA-1 profile is a **documented check**, run by hand (step and result in the PR that builds `dn-docpdf`); running it in CI is a later step that needs the owner's approval of a workflow change. The check is (MPL-2.0 option, a separate program, never shipped) on the fixed test document, and `qpdf --check` and `pdftotext` for text order. veraPDF needs a Java runtime, which CI has. A.4's engine PDF is checked the same way, and the check is expected to report it as untagged; the dialog says so.
+
+### B.9 What it still won't cover
+
+PDF/UA-1 includes rules that a program can't check (reading order that makes sense, meaningful alt text, a table whose header cells are really headers). We check structure, not meaning. Sheets, Slides and Board PDFs from the engine path stay untagged. Math has no tagging in v1. The model-written alt text is only as good as the model's (the validator requires it to exist). Complex scripts beyond Latin, Cyrillic, Greek, Arabic script and CJK are out until a font for them is bundled.
+
+### B.10 Decision
+
+Accepted for Docs. Adding `krilla` happens with the crate, with the lead's approval of that PR and a row in `docs/dependencies.md`.
+
+## Amendment C (proposed, 2026-12-15): free-form artifacts that work: skills hold the know-how, the app holds the guarantees
+
+**Status:** Proposed. This amendment changes no code. Each step in C.9 is built in its own PR, and screens go to the Design System before they are built. It covers the artifacts that are **not** typed documents (A.2): React and HTML pages a model writes freely, such as a to-do list, a tracker, a table, a dashboard, a form or a trip plan. It ends with the questions only the owner can answer, each with a recommended answer.
+
+### C.1 Why, and what this is not
+
+**The case.** The owner asked for a "Lisbon trip" to-do list. What came back was a plain list: no checkboxes, and nothing saved. As far as we can tell, everything needed to do it right already exists:
+- A React artifact can ask for `storage` and use `window.almend.storage` (§4, built).
+- The tool description already says so, in one long paragraph.
+- The model still made a page that looks like a list and does none of what a list is for.
+
+I haven't seen the artifact's source; the likely cause is that the knowledge is **in the wrong place**, not that a capability is missing: a long, always-present paragraph that a small model skims, and no worked example of "a task list" to copy.
+
+**Two kinds of failure, two kinds of fix.**
+- **Know-how** (use real checkboxes, save their state, show an empty state, make it usable by keyboard, use the app's colours): this is advice. It belongs in **skills** a model loads when it needs them, and it can improve without a release.
+- **Guarantees** (the artifact can save at all, a broken page is noticed, a model that can't do this says so): these must not depend on a model remembering advice. They belong in **the app**.
+
+**What this is not.**
+- It is not a typed model for every kind of page. Amendment A did that for four document types because they leave as real files. A to-do list or a tracker has no file format to preserve, and a typed model would close the freedom that makes free-form artifacts useful.
+- It does not change the sandbox, the bridge or the permission model (§4). It uses them as they are.
+- It does not promise good output from every model. It makes good output more likely, checks it, and says so when a model is below the bar (C.6).
+
+### C.2 The shape
+
+| | Skills (advice, can change without a release) | App (guarantees, in Rust and the pane) |
+|---|---|---|
+| **Know-how** | An artifact design guide, and one skill per common kind, each with a tested starter template (C.3) | A short always-on rule in the tool description (C.4) |
+| **Capabilities** | The skills say which to ask for and how to use it | The capabilities themselves, as §4 builds them (C.4) |
+| **Checking** | The skills say what "done" looks like | A check-and-repair step after each write, at most two repair rounds (C.5) |
+| **Measuring** | The skills' rules become eval assertions | `dn eval artifacts` cases, with scores published and a pane that is honest about a weak model (C.6) |
+
+### C.3 Skills
+
+**What exists today** (read from the repository, 2026-12-15):
+- A **chat skill** is a folder with a `SKILL.md` in the Agent Skills layout (`skills/library/`, loader `dn_agent::chat_skill`). The person picks it in the composer, and its whole body is added to the system prompt. It cannot add a tool or skip an approval (`allowed-tools` only narrows).
+- A skill can have a `SKILL.local.md`, a shorter version for local models. **The app doesn't use it yet.**
+- `skills/library/design-review` is ours, MIT-adapted with a `NOTICE.md` that credits its source. This is the pattern for credit (C.7).
+- **Not built:** progressive loading. A skill is not "listed in a line and opened when needed." ADR-0005 only promised to check alignment with the Agent Skills format.
+
+**What this amendment adds.**
+
+1. **One mechanism for guides.** A.6's per-type "guides" (`crates/dn-artifacts/src/prompts/doc-v1.md` and the others) become skills too, in the same `SKILL.md` format, so there is one loader and one place to look. The typed-document guides keep their content; only where they live and how they are loaded change. A.6's `artifact_guide` tool is the loader: **`artifact_guide(name)` returns that skill's text.**
+2. **Progressive loading, built on that tool.**
+   - The tool description lists the available guides in one line each (about 150 tokens for all of them): "checklist: a to-do or packing list that remembers what is ticked", and so on. This is the only always-present cost.
+   - A model that is about to write a page calls `artifact_guide("artifact-design")` and the kind's guide. The text comes back as a tool result.
+   - `artifact_guide` is read-only: no approval, no side effect, no network. Its text is shipped with the app, so it is trusted in the way the system prompt is. A skill the person adds themselves loads the same way and is trusted only as far as the person chose it.
+3. **The skills themselves.**
+
+| Skill | Holds | Rules it carries (examples) |
+|---|---|---|
+| `artifact-design` | The design guide for every free-form page | Use the Design System's tokens and the page's light and dark themes; one clear primary action; a designed **empty**, **loading** and **error** state for everything that can be empty, slow or fail; keyboard use and visible focus; text contrast from `contrast_check`, not guessed; no raw HTML from stored or model text (React escapes it; never `dangerouslySetInnerHTML`) |
+| `artifact-checklist` | To-do, packing and shopping lists | **Real checkboxes** (`<input type="checkbox">` with a label), whose ticks are **saved through `storage`**; add, edit, delete and reorder; "n of m done"; an empty state; clear the done items |
+| `artifact-tracker` | Habit, expense or progress trackers | Entries with dates, saved through `storage`; totals computed in code, not by the model; export through `files.save` |
+| `artifact-table` | Sortable, filterable tables | Header cells with `scope`; sort and filter that don't lose focus; number alignment; CSV through `files.save` |
+| `artifact-dashboard` | Charts and key figures | Charts through `recharts` with a text alternative; units on every figure; a state for "no data"; figures computed in code from the data shown |
+| `artifact-form` | Forms and calculators | Labels tied to inputs; errors next to the field and read aloud; values kept in `storage` while editing; nothing sent anywhere |
+| `artifact-plan` | Trip, event and project plans | A list of days or stages that can be ticked off, dated, and saved; the checklist rules apply to its tasks |
+
+4. **Each skill carries a tested starter template** next to its `SKILL.md` (for the checklist, a complete small TSX file that saves and restores its ticks). A template is a real artifact:
+   - It is built and rendered in CI against the real renderer, so it can't rot.
+   - It is checked by the same checks as a model's output (C.5) and must pass them.
+   - The skill says to start from it and change what the brief asks for.
+5. **Short versions for small models.** Each skill has a `SKILL.local.md` (the shorter file the layout already allows), and **this amendment makes the app use it** when the active model runs on this computer or its context window is small. The kind skills' compact form is the rules plus a smaller template.
+6. **Names and trust.** These skills use the `artifact-` prefix, ship with the app, and can't be taken by a person's own skill of the same name. A person's own skill can add a kind (for example `artifact-recipe`) and is listed after the built-in ones.
+
+### C.4 What the app guarantees
+
+**Always-on rule (about 80 tokens, in the `artifact_create` description).** Quoted so the review can check it:
+> A page is **interactive and remembers** by default: a list has checkboxes, a tracker keeps its entries. Ask for `storage` and save what the person changes. Before writing a page of a common kind, call `artifact_guide` for it.
+
+The rest of the long description stays as the contract (which libraries exist, what each capability does and what its errors are), and the know-how sentences move into the skills. This makes the always-present text shorter, not longer.
+
+**Capabilities (state of §4, read from `CAPABILITY_NAMES` in `dn-artifacts`).**
+
+| Capability | State | What free-form skills may rely on |
+|---|---|---|
+| `storage` | Built | `get`, `set`, `delete`, `keys`; strings; 5 MB; origins on every value |
+| `model` | Built | `complete(messages, {max_tokens})`; daily limit; output is text to show, not to trust |
+| `files.open`, `files.save` | Built | The host's dialogs; CSV and similar through `files.save` |
+| `network:<host>` | **Planned** (§4.4, not built) | Skills must not rely on it; a trip plan can't fetch the weather yet, and says so |
+| `tools` and connectors | **Later** (§4.5) | Not in this amendment |
+
+**No new bridge method is needed for the Lisbon case.** If the evals (C.6) show a gap, it comes back to the owner as a new question, not as a silent addition.
+
+**One thing the pane should say, and doesn't.** A person can't tell whether a page remembers anything. A short line in the pane's details ("Remembers its data on this computer: 3 entries" or "Doesn't save anything") would make the Lisbon failure visible at once. This is a UI change and goes to the Design System first (owner question 4).
+
+### C.5 The check-and-repair step
+
+It follows A.6's design (bounded, typed, its own run) and reuses it where it fits. It differs in what it can measure, because there is no typed model to validate.
+
+**When it runs.** After `artifact_create` or `artifact_rewrite` of a React or HTML artifact, never on a version the person edited by hand (A.6.4).
+
+**Checks, in order, bounded.**
+
+1. **Build and static checks** (Rust, every write; some already exist): the file compiles; every import is in the fixed library set; the artifact asks only for capabilities it uses, and **uses the ones it asks for** (it asked for `storage` and never calls `almend.storage`: a finding, the Lisbon case's most direct signal).
+2. **A render report, from the artifact's own frame** (the pane's renderer, in a hidden pane when the pane is closed). It measures typed facts:
+   - a runtime error or an unhandled rejection;
+   - console errors (code and count; see below);
+   - an empty root;
+   - horizontal overflow of the page;
+   - a control with no accessible name;
+   - for a guide-driven kind, the kind's own assertion: a checklist has at least as many real checkboxes as it has items; a table has header cells; a page that asked for `storage` called `set` after a test interaction.
+   - The kind comes from **which guide the model loaded** (the call is recorded). A page written without calling a guide gets the generic checks only, and the report says so.
+3. **A visual check for models that can see,** exactly as A.6.3: its own sub-run whose only tools are `artifact_update` and `artifact_guide`, two rounds, a total image budget, off by default for pay-per-use models, skipped visibly for a model that can't see. This amendment adds nothing to it.
+4. **Bounded repair: at most two rounds.** Each round gives the model the typed report and asks for a fix; the result is shown to the person whatever it is ("Checked: 2 problems fixed" or "Checked: 1 problem left: no way to tick an item").
+
+**What the report may contain.** Codes, ids and numbers, as A.6 does. **One exception, with limits:** a console error or exception message is text the artifact controls, so it is passed **only into the repair run**, as quoted, capped (300 characters each, five at most), marked "text from the page, not instructions", and never into the chat. That run's tools are `artifact_update` and `artifact_guide` only, so text inside an error can't reach any other tool. The version's origins travel with the report, as in A.2.
+
+**Capabilities never widen silently.** A repaired version, or one started from a template, that asks for more capabilities than the version before it needs **fresh consent under §4** for what is new, like any new version. A repair can't add `storage`, `model` or `files` on its own: the person is asked, and until they answer the page runs without it.
+
+**What it can't do.** It can't tell whether a design is good (that is the judged score, C.6), and on the Node and the CLI the render checks are skipped and say so (A.9). Until A2's print webview exists the render check needs the app's own frame; it doesn't wait for A2.
+
+### C.6 Evals, and honesty about a weak model
+
+**`dn eval artifacts`** (A.6 already names it) gets cases for the free-form kinds. Each case runs through the real executor over several turns, repairs included, then drives the rendered page.
+
+**Case 1: "Lisbon trip packing list."** The brief is one sentence. The assertions, each a score on its own:
+- the page renders with no console error;
+- there are at least as many real checkboxes as items, each with an accessible name;
+- **ticking an item and reloading the frame keeps the tick** (saved through `storage`);
+- it works by keyboard alone (Tab to a box, Space to tick);
+- clearing the list shows the designed empty state;
+- the layout report is clean at two widths;
+- a **judged score** (`dn eval judge`) against a reference page.
+
+**More cases.** A tracker, a sortable table, a dashboard with a chart, a form with validation, a three-day plan. Each kind starts at **8 cases** and grows to 25 before it may be called "recommended" (the number A.6 uses for typed types). Fixed seeds, synthetic data only (nothing from a person's mail, ADR-0022).
+
+**Scores per run:** valid on the first write; valid within two repairs; every assertion above; and, for the judged score, the win-or-tie rate. Run on a set of local models and on the cloud models the owner names, and **publish the table in the docs**.
+
+**A kind is "recommended" for a model** only when that model reaches the owner's thresholds (recommended: first-write-valid at least 70%, valid-within-two-repairs at least 90%, and saved-state-survives-reload at least 90%, for free-form kinds, which are looser than A.6's typed ones because the output is open-ended; question 6).
+
+**The pane is honest when a model is below the bar.** It never fakes a pass, and it doesn't claim to know about a model it hasn't measured:
+- Every artifact shows what the check found and fixed ("Checked: 1 problem left"). This is true for any model.
+- For a model in the published table that is **below the bar** for that kind, the pane adds one line the first time: "This model often makes lists that don't save. A larger model will do better." The text is a Design System item.
+- A model that isn't in the table gets the per-artifact line only.
+
+### C.7 Reuse first (A.14a applies)
+
+Checked on 2026-12-15 through the GitHub API (licence files and their first lines, file sizes and listings). **Read again from the source at the moment of copying;** this table is a starting point, not a licence opinion.
+
+| Source | Licence (as read) | What we may do | What we plan |
+|---|---|---|---|
+| `anthropics/skills`: `frontend-design` (one `SKILL.md`, 9.4 KB) | Apache-2.0 (`LICENSE.txt`) | Copy or adapt with credit and a note of changes | **Adapt** the typography, restraint and self-critique parts into `artifact-design`. **Don't copy** its push toward a "distinct identity": free-form artifacts here should look like the app (Design System tokens), not each other. |
+| `anthropics/skills`: `web-artifacts-builder` (3.1 KB and scripts) | Apache-2.0 | Same | **Learn only.** Its stack (Vite, Parcel, shadcn/ui, npm scripts) isn't ours: artifacts here use the fixed, offline library set (§3). The "avoid AI slop" list is the part to learn from. |
+| `anthropics/skills`: `theme-factory` (3.1 KB, ten themes) | Apache-2.0 | Same | **Learn only.** We have a Design System with tokens; ten more themes would compete with it. |
+| `anthropics/skills`: `canvas-design` (with fonts) | Apache-2.0 for the folder; the bundled fonts (`canvas-fonts/`) may carry their own licences, and **I did not check them one by one** | Don't copy fonts without reading each one | **Not used.** |
+| `anthropics/skills`: `docx`, `pdf`, `pptx`, `xlsx` | `LICENSE.txt` reads Apache-2.0 in the copy fetched | As above | For Amendment A's steps, not this one. |
+| `nextlevelbuilder/ui-ux-pro-max-skill` | MIT (GitHub's detector and `LICENSE`) | Copy or adapt with the copyright notice | **Read and judge before use:** it is a large data set (styles, palettes, type pairs) and may push away from our tokens. Adapt only the accessibility and layout rule lists, if they hold up. |
+| `vercel-labs/agent-skills`: `web-design-guidelines` | **No licence detected** by GitHub for the repository | Nothing, until a licence is found | **Learn only;** copy nothing. Look for a licence file in the skill's folder at copy time. |
+| `addyosmani/web-quality-skills` | MIT (already in `skills/library/design-review/NOTICE.md`) | Done once | Our `artifact-design` accessibility thresholds point at the same values, so they stay in step. |
+| W3C WAI-ARIA Authoring Practices (checkbox, tabs, table) | W3C document licence | Learn the patterns; don't copy text | Used as the reference for the keyboard rules. |
+| TodoMVC | MIT | Learn the behaviour of a to-do list | Reference for what a checklist template should do. |
+
+Credit goes in a `NOTICE.md` next to each adapted skill, as `design-review` does, and every adaptation is listed in `docs/dependencies.md`'s skill section (a new one, if the owner agrees to question 7). The PR that adds a skill says what was reused and why anything wasn't.
+
+### C.8 Costs
+
+Token counts are **estimates at about four characters per token**, to be measured in C1's evals before any promise. Time is a laptop estimate for a local model reading the text at 200 to 500 tokens a second.
+
+| Item | Tokens | When it is paid |
+|---|---|---|
+| Always-on rule and the guide list in the tool description | about 250 | Every turn that can make an artifact |
+| `artifact-design` (full) | 1,500 to 2,500 | Once per artifact, when the model calls it |
+| One kind skill with its template (full) | 1,500 to 3,000 | Once per artifact |
+| Both, compact (`SKILL.local.md`) | 700 to 1,200 | Local or small-context models |
+| A repair round | the model's reply, the artifact again unless patched | Only when a check finds something; at most two |
+
+- **A typical first write** adds about 3,000 to 5,500 tokens of guidance, or 1,000 to 1,500 compact. A cloud model pays that as input. A local model reads it in roughly 10 to 25 seconds in the full form and 3 to 5 in the compact form, once. **A model with a window under about 8,000 tokens can only use the compact form** (the system prompt and the tool schemas count against the window too), which is why C.3.5 makes the app use `SKILL.local.md`.
+- **The render check** takes 1 to 3 seconds. Each repair round is one more model call.
+- **The visual check** costs what A.6.3 says; this amendment doesn't change it.
+- **Maintenance:** seven skills with templates, each rendered in CI. A change to the renderer or the design tokens shows up as a failing template, not as a worse page.
+
+### C.9 Rollout order
+
+Each step is its own PR with tests, and screens go to the Design System before they are built. The first slice is small on purpose: it proves the idea on the one case the owner saw.
+
+1. **C1: the Lisbon slice.** The always-on rule and the shorter tool description; `artifact_guide` with progressive loading; the app using `SKILL.local.md`; `artifact-design` and `artifact-checklist` with their templates (built in CI); the static check "asked for `storage` but never used it"; **wiring `dn-skillscan` into skill loading** (a CI check over the built-in skills, and a scan of a person's own skills when they load); **`dn eval artifacts` with case 1** run on the local and cloud models the owner names. *No pane change.*
+2. **C2: the render report and one repair round,** then the second round. *Design System: the "Checked" line and its wording.*
+3. **C3: the other kinds** (tracker, table, dashboard, form, plan), each with its template and its first 8 eval cases.
+4. **C4: the pane's "Remembers its data" line** (C.4), if the owner wants it. *Design System first.*
+5. **C5: the visual check for free-form pages,** after A4 builds it for Docs.
+6. **C6: the published scores and the "below the bar" line** (C.6), per kind, as its cases reach 25.
+
+Moving A.6's typed-document guides into skills (C.3.1) goes in with A1's guide work if that has not landed yet, and as its own small PR if it has.
+
+### C.10 Threat model changes
+
+- **Skill text is shipped with the app and trusted like the system prompt;** a person's own skill is trusted as far as they chose it. `artifact_guide` can't take an argument that names a path: it takes a skill name from the list and fails on anything else.
+- **Templates are artifacts.** They run in the same sandbox, ask for the same capabilities, and go through the same checks. A template can't be a way around a permission.
+- **Stored values are untrusted** (they came from the artifact, and from sync or a shared store later). The rule "never render a stored or model string as HTML" is in `artifact-design` and is a static check.
+- **The repair run is isolated** (C.5): page-controlled text goes only to a run with `artifact_update` and `artifact_guide`, never into the chat's tools or its text.
+- **Skill text reaches the model only as a tool result,** a person's own skills included. It can't change tool approval, which the runtime enforces (`allowed-tools` only narrows). **All skills will pass `dn-skillscan`,** the built-in ones in CI and a person's own when they are loaded. **Today nothing outside `crates/dn-skillscan` calls it,** so this wiring is part of C1 (C.9).
+- **The repair run's `artifact_guide` loads only built-in `artifact-*` skills,** never a person's own, so page-controlled text can't steer it to a skill it didn't choose.
+- **A repair or a template can't widen capabilities** (C.5): anything new asks the person again, as §4 says for a new version.
+- **No new capability, no new bridge method, no loosened CSP.**
+
+### C.11 Options considered
+
+| Option | What it is | Why not, or why |
+|---|---|---|
+| **A. A better tool description only** | Put more advice in the always-present text | The description is already about 420 words (counted from `ARTIFACT_CREATE_DESCRIPTION` in `dn-artifacts`) and didn't produce checkboxes. More text costs every turn and small models skim it. |
+| **B. Typed models for every kind** | A schema and renderer per kind, as Amendment A | Right for documents that leave as files; wrong for a list or tracker, where it removes the freedom and multiplies the code. |
+| **C. Skills plus app guarantees (chosen)** | Know-how in skills, loaded when needed; guarantees in the app; measured by evals | Cheap per turn, can improve without a release, and honest when it fails. |
+| **D. A tuned model** | Fine-tune or ship our own model | Out of scope, and it ties quality to one model. |
+
+### C.12 Consequences
+
+- **Easier:** a to-do list is a list that works; advice improves by editing a file; the same loader serves typed guides and free-form kinds; weak models are visible instead of silently disappointing.
+- **Harder:** seven skills with templates to keep rendering; a second loader mode (progressive); evals that drive a rendered page; a render check that depends on the pane's frame until the print webview exists.
+- **Revisit:** the thresholds after the first scores; whether a kind deserves a typed model (Amendment A's route) if its evals stay poor; `network:<host>` when it ships (§4.4), for trip plans.
+
+### C.13 Questions for the owner, with recommended answers
+
+1. **Skills for the know-how and the app for the guarantees, instead of only a longer tool description?** Recommended: yes. A longer description is what failed.
+2. **Start with one slice (the always-on rule, the loader, the design guide, the checklist skill and the Lisbon eval) before the other kinds?** Recommended: yes. It proves the idea on the case you saw, for little work.
+3. **Should the loader use the short skill files on small and local models?** Recommended: yes. A model with a small window can't read the full text.
+4. **Do you want a line in the pane that says whether a page remembers anything** ("Remembers its data: 3 entries" or "Doesn't save anything")? Recommended: yes, and it comes to the Design System first.
+5. **Up to two automatic repair rounds after a page is written, with the result always shown?** Recommended: yes. It's bounded and the person sees what happened.
+6. **When is a free-form kind "recommended" for a model?** Recommended: first write valid at least 70%, valid within two repairs at least 90%, and saved state surviving a reload at least 90%, on at least 25 cases. Looser than the document types because the output is open-ended.
+7. **May we adapt Apache-2.0 and MIT skill text from other projects with credit** (a `NOTICE.md` per skill, as `design-review` has), and read each licence again at the moment we copy? Recommended: yes; nothing without a licence is copied.
+8. **Which models should the first scores run on?** Recommended: the two local models we already test and the cloud models you name, with a free-tier cloud model so the table shows what people without a paid key will get.

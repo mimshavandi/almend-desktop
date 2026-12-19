@@ -22,6 +22,7 @@
 //! Every answering run writes one JSON report (schema `dn.eval.v1`), never anything else, and
 //! sends nothing anywhere: the model is a local GGUF or the endpoint you name.
 
+mod artifacts;
 mod cache;
 mod calibrate;
 mod compaction;
@@ -31,6 +32,8 @@ mod judge_memory;
 mod longmemeval;
 mod parity;
 mod references;
+mod roles;
+mod roles_run;
 mod speed;
 mod tools;
 
@@ -83,6 +86,16 @@ enum Suite {
     /// Whether a long chat keeps working once its earlier messages are summarised: facts
     /// kept in the summary and recalled, against the whole chat (#510).
     Compaction(compaction::CompactionArgs),
+    /// Whether a model makes a free-form artifact that works (ADR-0024 Amendment C.6): a
+    /// one-sentence brief through the real artifact tools and guides, checked from the page's
+    /// source.
+    Artifacts(artifacts::ArtifactsArgs),
+    /// Check the frozen task set for the Roles evaluation (ADR-0033 §10) and build setup A.
+    /// Does not run the evaluation.
+    Roles(roles::RolesArgs),
+    /// Run the Roles evaluation (ADR-0033 §10): answer the tasks under setup A, B or C, judge
+    /// them, compare the setups. Steps: run, suggest, judge, report.
+    RolesRun(roles_run::RolesRunArgs),
 }
 
 pub async fn run(a: EvalArgs) -> Result<(), String> {
@@ -97,6 +110,9 @@ pub async fn run(a: EvalArgs) -> Result<(), String> {
         Suite::Cache(a) => cache::run(a).await,
         Suite::Tools(a) => tools::run(a).await,
         Suite::Compaction(a) => compaction::run(a).await,
+        Suite::Artifacts(a) => artifacts::run(a).await,
+        Suite::Roles(a) => roles::run(a).await,
+        Suite::RolesRun(a) => roles_run::run(a).await,
     }
 }
 
@@ -164,6 +180,23 @@ impl ModelArgs {
     /// The model as given (a GGUF path or catalogue id; with `--endpoint`, the server's name).
     pub fn model_name(&self) -> String {
         self.model.clone()
+    }
+
+    /// The model's short name: a GGUF's file name without `.gguf`, or the server's model name.
+    pub fn name(&self) -> String {
+        if !self.is_local() {
+            return self.model.clone();
+        }
+        let file = Path::new(&self.model)
+            .file_name()
+            .map_or_else(|| self.model.clone(), |s| s.to_string_lossy().into_owned());
+        file.strip_suffix(".gguf")
+            .map_or(file.clone(), str::to_string)
+    }
+
+    /// Whether the model runs on this computer (a GGUF, not a server).
+    pub fn is_local(&self) -> bool {
+        self.endpoint.is_none()
     }
 
     /// Loads the model. `min_ctx`: context the suite needs at least (in-process only).

@@ -15,9 +15,8 @@
 
 use super::draft;
 use super::slots::{self, SlotCache, Source};
-use super::{BenchRun, Loaded, context, piece, prompt_tokens, sampler, send, utf8::Utf8Buf};
+use super::{BenchRun, Loaded, context, piece, request_tokens, sampler, send, utf8::Utf8Buf};
 use crate::harmony::{HarmonyParser, Piece};
-use crate::prompt;
 use crate::stream::Item;
 use crate::tags::TagParser;
 use crate::{InferenceError, Result};
@@ -69,14 +68,10 @@ pub(super) fn spawn(
     let thread = std::thread::Builder::new()
         .name("dn-llamacpp-model".into())
         .spawn(move || {
-            super::WORKERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            {
-                let mut w = Worker::new(&l);
-                while let Ok(job) = rx.recv() {
-                    w.run(job);
-                }
+            let mut w = Worker::new(&l);
+            while let Ok(job) = rx.recv() {
+                w.run(job);
             }
-            super::WORKERS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         })
         .map_err(|e| InferenceError::Runtime(e.to_string()))?;
     Ok((tx, thread))
@@ -318,7 +313,7 @@ impl<'m> Worker<'m> {
 
     fn chat(&mut self, req: &ChatRequest, thinking: bool, tx: &mpsc::Sender<Item>) -> Result<()> {
         let l = self.l;
-        let (tokens, in_think) = prompt_tokens(l, &prompt::turns(req), thinking)?;
+        let (tokens, in_think) = request_tokens(l, req, thinking)?;
         let vocab = l.model.vocab();
         let n_prompt = tokens.len();
         if n_prompt as u32 >= l.n_ctx {
@@ -344,6 +339,7 @@ impl<'m> Worker<'m> {
         let mut out = Emitter {
             tx,
             vocab: &vocab,
+            markers: &l.harmony_markers,
             parser: if l.harmony {
                 Reader::Harmony(HarmonyParser::new().with_tools(!req.tools.is_empty()))
             } else {
@@ -551,6 +547,8 @@ impl Reader {
 struct Emitter<'a, 'v> {
     tx: &'a mpsc::Sender<Item>,
     vocab: &'a llama_cpp_2::vocab::LlamaVocab<'v>,
+    /// The harmony markers' token ids (empty for other models).
+    markers: &'a [(LlamaToken, &'static str)],
     parser: Reader,
     utf8: Utf8Buf,
     generated: usize,
@@ -581,12 +579,15 @@ impl Emitter<'_, '_> {
         // A harmony model's `<|call|>` and `<|return|>` also end generation: the reader sees
         // them first. Only a control token is handed over as `Special`; what the model wrote
         // as text never is.
+        let marker = self.markers.iter().find(|(t, _)| *t == token).map(|m| m.1);
         if let Reader::Harmony(h) = &mut self.parser
-            && self.vocab.is_control(token)
+            && (marker.is_some() || self.vocab.is_control(token))
         {
-            let sp =
+            // Any other control token goes to the reader too, which ignores it: it is never
+            // shown as text.
+            let other =
                 String::from_utf8(self.vocab.token_to_piece(token, true, None)).unwrap_or_default();
-            for ev in h.feed(Piece::Special(&sp)) {
+            for ev in h.feed(Piece::Special(marker.unwrap_or(&other))) {
                 if !send(self.tx, ev) {
                     return Flow::Closed;
                 }

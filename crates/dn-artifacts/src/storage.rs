@@ -662,8 +662,8 @@ mod tests {
     fn the_migration_backfills_the_stores_origins() {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-        // The backfill is the migration before the model-use table and the paused flag.
-        let all = &crate::store::migrations()[..crate::store::migrations().len() - 2];
+        // The backfill is the migration before the model-use table, the paused flag and the images.
+        let all = &crate::store::migrations()[..crate::store::migrations().len() - 3];
         for m in &all[..all.len() - 1] {
             c.execute_batch(m).unwrap();
         }

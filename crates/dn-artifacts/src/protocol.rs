@@ -4,16 +4,69 @@
 use crate::error::{ArtifactError, Result};
 use crate::store::{Applied, ArtifactStore, OpContext, check_content, check_title};
 use dn_core::Id;
-use dn_core::artifact::{ArtifactCapability, ArtifactFile, ArtifactOp, ArtifactType, FileBody};
+use dn_core::artifact::{
+    ArtifactCapability, ArtifactFile, ArtifactOp, ArtifactType, ArtifactVersion, FileBody,
+};
 use dn_core::chat::{ToolCall, ToolSpec};
 use serde_json::{Value, json};
 
 pub const TOOL_CREATE: &str = "artifact_create";
 pub const TOOL_UPDATE: &str = "artifact_update";
 pub const TOOL_REWRITE: &str = "artifact_rewrite";
+pub const TOOL_GUIDE: &str = "artifact_guide";
+
+/// The guide `artifact_guide` serves from this crate: the shape of a `doc` artifact. Other
+/// guides are skills, `artifact-*` (ADR-0024 Amendment C); this name is reserved.
+pub const GUIDE_DOC: &str = "artifact-doc";
+const GUIDE_DOC_LINE: &str = "a typed document: a report, letter, memo or article";
+
+/// What `artifact_guide("artifact-doc")` returns.
+pub const DOC_GUIDE: &str = r#"A `doc` artifact is a typed document (a report, letter, memo or article), given as JSON in the `doc` argument of artifact_create or artifact_rewrite. Give the whole document each time; artifact_update does not work on a doc.
+
+{"schema":"almend.doc/1","lang":"en","title":"…","blocks":[…],"sources":[…]}
+
+`lang` is a language tag (en, de, fa). `sources` is optional: {"id":"s1","title":"…","url":"https://…" (optional)}.
+
+Blocks (each has a `type`; an `id` is optional, the host assigns ids):
+- heading: {"type":"heading","level":1 to 4,"content":[inline…]}. The first heading is level 1 and a level never skips (1 then 3 is refused).
+- paragraph: {"type":"paragraph","content":[inline…]}
+- list: {"type":"list","ordered":false,"items":[[block…],…]} (items hold blocks; nest at most 3 deep)
+- table: {"type":"table","header_rows":1,"columns":N,"rows":[[[inline…] per cell] per row]}. Every row has exactly `columns` cells and `header_rows` is at least 1; at most 200 rows and 30 columns.
+- quote: {"type":"quote","content":[block…]}
+- code: {"type":"code","language":"rust","text":"…"} (`language` is optional: 1 to 32 characters from a-z, 0-9 and + # . _ -)
+- callout: {"type":"callout","kind":"info"|"warning","content":[block…]}
+- divider and page_break: {"type":"divider"}
+- image: not available to write yet (no picture can be attached from here).
+
+Inline runs: {"type":"text","text":"…","marks":[…]} with marks {"type":"bold"}, {"type":"italic"}, {"type":"code"} or {"type":"link","href":"https://…"} (https, http or mailto with one address only; link text says where it goes, not the address itself; at most 8 marks per run); and {"type":"citation","source":"s1"} naming a source id.
+
+Text is plain text, never HTML or Markdown, without control characters; a text field holds at most 100,000 characters and blocks nest at most 6 deep. The host refuses a document that breaks a rule and names the field and the rule, never your text; fix that field and send the whole document again."#;
+
+/// The `artifact_guide` tool, listing `extra` guides (name, one line) after `artifact-doc`.
+pub fn guide_spec(extra: &[(String, String)]) -> ToolSpec {
+    let mut list = format!("- {GUIDE_DOC}: {GUIDE_DOC_LINE}");
+    for (name, line) in extra {
+        list.push_str(&format!("\n- {name}: {line}"));
+    }
+    ToolSpec {
+        name: TOOL_GUIDE.into(),
+        description: format!(
+            "Read a guide before writing an artifact it covers. Give its `name`; the guide \
+             comes back as text. Guides:\n{list}"
+        ),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "description": "The guide's name, from the list." }
+            },
+            "required": ["name"],
+            "additionalProperties": false
+        }),
+    }
+}
 
 /// Type names the tools accept (`type` field).
-pub const TYPE_NAMES: [&str; 6] = ["html", "react", "svg", "mermaid", "markdown", "code"];
+pub const TYPE_NAMES: [&str; 7] = ["html", "react", "svg", "mermaid", "markdown", "code", "doc"];
 
 /// The libraries a React artifact may import (ADR-0024 §3): the bare names of the sandbox's
 /// library set, `LIBS` in ui/artifact-sandbox/scripts/libs.mjs. Change both together.
@@ -38,6 +91,9 @@ const ARTIFACT_CREATE_DESCRIPTION: &str = "Create an artifact: a self-contained 
     file). Use it for substantial content the user may reuse or iterate on, not for short \
     answers. For anything interactive, make a `react` artifact written in TypeScript (TSX): one \
     file that `export default`s a component. Use `html` only for a simple, mostly static page. \
+    A page is interactive and remembers by default: a list has real checkboxes and a tracker keeps \
+    its entries, so ask for `storage` and save what the person changes (a page that only looks like a \
+    list is not finished). \
     Artifacts run in a sandbox without network access, so inline all data, CSS and other code. \
     A React artifact may import only these libraries, which are bundled offline: react, \
     react-dom, recharts (charts), lucide-react (icons), d3, three (3D), papaparse (CSV), xlsx \
@@ -47,7 +103,7 @@ const ARTIFACT_CREATE_DESCRIPTION: &str = "Create an artifact: a self-contained 
     (`./chart`), `.css`, data files (`.json`, `.csv` or `.txt`, or any text file with `?raw`) \
     and images or fonts in Base64. A React artifact that should remember things between visits \
     asks for `capabilities: [\"storage\"]` and uses `window.almend.storage` (`get(key)`, \
-    `set(key, value)`, `delete(key)`, `keys()`; values are strings, so use JSON; up to 5 MB). \
+    `set(key, value)`, `delete(key)`, `keys()`; values are strings, so use JSON; up to 5 MB). Never use `localStorage`, `sessionStorage`, `indexedDB` or `document.cookie`: they fail in the sandbox and a page that names one is refused. \
     An artifact that should ask the person's own AI model questions asks for \
     `capabilities: [\"model\"]` and uses `await window.almend.model.complete(messages, { max_tokens })`, \
     where `messages` is a list of `{ role: \"user\" | \"assistant\", content }` ending with a user \
@@ -76,50 +132,160 @@ fn parse_capability(name: &str) -> Option<ArtifactCapability> {
     }
 }
 
+/// What an artifact id looks like (a UUID), so a grammar cannot write a made-up one.
+const ARTIFACT_ID_PATTERN: &str =
+    "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$";
+const CAPABILITIES_DESCRIPTION: &str = "What the artifact asks to do beyond showing itself; the person allows each one or not. `storage`: remember things on this computer through `window.almend.storage` (5 MB). `model`: ask the person's own AI model questions through `window.almend.model.complete`, within a daily limit. `files.open` and `files.save`: open or save one file the person picks, through `window.almend.files`.";
+const DOC_DESCRIPTION: &str = "The document, as JSON of schema `almend.doc/1`. Call artifact_guide(\"artifact-doc\") for the shape. The host checks it and refuses a document that breaks a rule, naming the field and the rule.";
+
+fn capabilities_schema(description: &str) -> Value {
+    json!({
+        "type": "array",
+        "description": description,
+        "items": { "type": "string", "enum": CAPABILITY_NAMES }
+    })
+}
+
+fn files_schema() -> Value {
+    json!({
+        "type": "array",
+        "minItems": 1,
+        "description": "A React artifact of several files, instead of `content`: `index.tsx` and the files it imports (at most 64, 5 MB in all). Paths are relative, using letters, digits, `.`, `-`, `_` and `/`.",
+        "items": {
+            "type": "object",
+            "properties": {
+                "path": { "type": "string", "description": "e.g. `index.tsx`, `components/chart.tsx`, `data/sales.csv`, `img/logo.png`." },
+                "content": { "type": "string", "description": "The file's text, or its Base64 for an image or font." },
+                "encoding": { "type": "string", "enum": ["text", "base64"], "description": "`base64` for .png, .jpg, .jpeg, .gif, .webp and .woff2; `text` (the default) otherwise." }
+            },
+            "required": ["path", "content"],
+            "additionalProperties": false
+        }
+    })
+}
+
+/// `artifact_create`: one `oneOf` form per valid shape, each requiring its payload, so a
+/// constrained local model cannot write a call with no content (the grammar is built from this
+/// schema). llama.cpp writes keys alphabetically, so the payload (`content`, `doc` or
+/// `files`) is written before `title` and `type`: a call cut short fails visibly. The top level also lists every property and the always-required ones, because
+/// remote providers refuse a top-level `oneOf`: the provider adapters (`dn-providers`, `flat_schema`) drop the `oneOf` for them
+/// and the host's own check (`missing_fields`) still catches an absent payload.
+/// The schema without its `description` texts, for the `oneOf` forms: the top level carries them
+/// once, and a local model's prompt would otherwise read each one five times.
+fn bare(mut v: Value) -> Value {
+    match &mut v {
+        Value::Object(m) => {
+            m.remove("description");
+            m.values_mut().for_each(|x| *x = bare(std::mem::take(x)));
+        }
+        Value::Array(a) => a.iter_mut().for_each(|x| *x = bare(std::mem::take(x))),
+        _ => {}
+    }
+    v
+}
+
+fn create_schema() -> Value {
+    let title = json!({ "type": "string", "minLength": 1, "description": "A short name for the person to read, such as \"Pomodoro timer\". Never a tool name like artifact_create." });
+    let content = json!({ "type": "string", "minLength": 1, "description": "Full content of the artifact (one file)." });
+    let language = json!({ "type": "string", "minLength": 1, "description": "Programming language, required when type is `code` (e.g. `python`)." });
+    let caps = || capabilities_schema(CAPABILITIES_DESCRIPTION);
+    let single: Vec<&str> = TYPE_NAMES
+        .iter()
+        .copied()
+        .filter(|t| !matches!(*t, "doc" | "code"))
+        .collect();
+    let all_types =
+        json!({ "type": "string", "enum": TYPE_NAMES, "description": "Kind of artifact." });
+    json!({
+        "type": "object",
+        "properties": {
+            "type": all_types,
+            "title": title,
+            "content": content,
+            "doc": { "type": "object", "description": format!("For type `doc` instead of `content`: {DOC_DESCRIPTION}") },
+            "files": files_schema(),
+            "language": language,
+            "capabilities": caps()
+        },
+        "required": ["type", "title"],
+        "additionalProperties": false,
+        "oneOf": bare(json!([
+            {
+                "description": "One file of html, react, svg, mermaid or markdown.",
+                "type": "object",
+                "properties": { "type": { "type": "string", "enum": single }, "title": title, "content": content, "capabilities": caps() },
+                "required": ["type", "title", "content"],
+                "additionalProperties": false
+            },
+            {
+                "description": "A code file.",
+                "type": "object",
+                "properties": { "type": { "const": "code" }, "title": title, "content": content, "language": language, "capabilities": caps() },
+                "required": ["type", "title", "content", "language"],
+                "additionalProperties": false
+            },
+            {
+                "description": "A React artifact of several files.",
+                "type": "object",
+                "properties": { "type": { "const": "react" }, "title": title, "files": files_schema(), "capabilities": caps() },
+                "required": ["type", "title", "files"],
+                "additionalProperties": false
+            },
+            {
+                "description": "A document.",
+                "type": "object",
+                "properties": { "type": { "const": "doc" }, "title": title, "doc": { "type": "object", "description": DOC_DESCRIPTION }, "capabilities": caps() },
+                "required": ["type", "title", "doc"],
+                "additionalProperties": false
+            }
+        ]))
+    })
+}
+
+/// `artifact_rewrite`: the new text (`content`) or a document (`doc`), never neither.
+fn rewrite_schema() -> Value {
+    let id = json!({ "type": "string", "pattern": ARTIFACT_ID_PATTERN, "description": "Artifact id returned by artifact_create." });
+    let path = json!({ "type": "string", "description": "The file to replace or add, for an artifact of several files." });
+    let content = json!({ "type": "string", "minLength": 1, "description": "New full content." });
+    let caps_desc = "What the new version asks to do (leave it out to keep what the last version asked for) beyond showing itself; the person allows each one or not. `storage`: remember things on this computer through `window.almend.storage` (5 MB). `model`: ask the person's own AI model questions through `window.almend.model.complete`, within a daily limit. `files.open` and `files.save`: open or save one file the person picks, through `window.almend.files`.";
+    let caps = || capabilities_schema(caps_desc);
+    json!({
+        "type": "object",
+        "properties": {
+            "id": id,
+            "content": content,
+            "doc": { "type": "object", "description": format!("For a `doc` artifact instead of `content`: {DOC_DESCRIPTION}") },
+            "path": path,
+            "capabilities": caps()
+        },
+        "required": ["id"],
+        "additionalProperties": false,
+        "oneOf": bare(json!([
+            {
+                "type": "object",
+                "properties": { "id": id, "content": content, "path": path, "capabilities": caps() },
+                "required": ["id", "content"],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": { "id": id, "doc": { "type": "object", "description": DOC_DESCRIPTION }, "capabilities": caps() },
+                "required": ["id", "doc"],
+                "additionalProperties": false
+            }
+        ]))
+    })
+}
+
 /// Tool specs to expose to every model.
 pub fn tool_specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: TOOL_CREATE.into(),
             description: ARTIFACT_CREATE_DESCRIPTION.into(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "type": {
-                        "type": "string",
-                        "enum": TYPE_NAMES,
-                        "description": "Kind of artifact."
-                    },
-                    "language": {
-                        "type": "string",
-                        "description": "Programming language, required when type is `code` (e.g. `python`)."
-                    },
-                    "title": { "type": "string", "description": "Short human-readable title." },
-                    "content": { "type": "string", "description": "Full content of the artifact (one file)." },
-                    "files": {
-                        "type": "array",
-                        "description": "Instead of `content`, for a React artifact of several files: `index.tsx` and the files it imports (at most 64, 5 MB in all). Paths are relative, using letters, digits, `.`, `-`, `_` and `/`.",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "path": { "type": "string", "description": "e.g. `index.tsx`, `components/chart.tsx`, `data/sales.csv`, `img/logo.png`." },
-                                "content": { "type": "string", "description": "The file's text, or its Base64 for an image or font." },
-                                "encoding": { "type": "string", "enum": ["text", "base64"], "description": "`base64` for .png, .jpg, .jpeg, .gif, .webp and .woff2; `text` (the default) otherwise." }
-                            },
-                            "required": ["path", "content"],
-                            "additionalProperties": false
-                        }
-                    },
-                    "capabilities": {
-                        "type": "array",
-                        "description": "What the artifact asks to do beyond showing itself; the person allows each one or not. `storage`: remember things on this computer through `window.almend.storage` (5 MB). `model`: ask the person's own AI model questions through `window.almend.model.complete`, within a daily limit. `files.open` and `files.save`: open or save one file the person picks, through `window.almend.files`.",
-                        "items": { "type": "string", "enum": CAPABILITY_NAMES }
-                    }
-                },
-                "required": ["type", "title"],
-                "additionalProperties": false
-            }),
+            input_schema: create_schema(),
         },
+        guide_spec(&[]),
         ToolSpec {
             name: TOOL_UPDATE.into(),
             description: "Edit an existing artifact by replacing one exact piece of text. \
@@ -132,9 +298,9 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string", "description": "Artifact id returned by artifact_create." },
+                    "id": { "type": "string", "pattern": ARTIFACT_ID_PATTERN, "description": "Artifact id returned by artifact_create." },
                     "path": { "type": "string", "description": "The file to edit, for an artifact of several files." },
-                    "old_str": { "type": "string", "description": "Exact text to replace (must occur once)." },
+                    "old_str": { "type": "string", "minLength": 1, "description": "Exact text to replace (must occur once)." },
                     "new_str": { "type": "string", "description": "Replacement text (may be empty to delete)." }
                 },
                 "required": ["id", "old_str", "new_str"],
@@ -147,27 +313,13 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                 For an artifact of several files, give the `path` of one text file to replace \
                 (a new path adds the file)."
                 .into(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "id": { "type": "string", "description": "Artifact id returned by artifact_create." },
-                    "path": { "type": "string", "description": "The file to replace or add, for an artifact of several files." },
-                    "capabilities": {
-                        "type": "array",
-                        "description": "What the new version asks to do (leave it out to keep what the last version asked for) beyond showing itself; the person allows each one or not. `storage`: remember things on this computer through `window.almend.storage` (5 MB). `model`: ask the person's own AI model questions through `window.almend.model.complete`, within a daily limit. `files.open` and `files.save`: open or save one file the person picks, through `window.almend.files`.",
-                        "items": { "type": "string", "enum": CAPABILITY_NAMES }
-                    },
-                    "content": { "type": "string", "description": "New full content." }
-                },
-                "required": ["id", "content"],
-                "additionalProperties": false
-            }),
+            input_schema: rewrite_schema(),
         },
     ]
 }
 
 pub fn is_artifact_tool(name: &str) -> bool {
-    matches!(name, TOOL_CREATE | TOOL_UPDATE | TOOL_REWRITE)
+    matches!(name, TOOL_CREATE | TOOL_UPDATE | TOOL_REWRITE | TOOL_GUIDE)
 }
 
 /// Map a `type` value (ours, a MIME type, or Claude's `application/vnd.ant.*`) to a type.
@@ -179,6 +331,7 @@ pub fn parse_artifact_type(ty: &str, language: Option<&str>) -> Option<ArtifactT
         "svg" | "image/svg+xml" => ArtifactType::Svg,
         "mermaid" | "application/vnd.ant.mermaid" => ArtifactType::Mermaid,
         "markdown" | "md" | "text/markdown" => ArtifactType::Markdown,
+        "doc" => ArtifactType::Doc,
         "code" | "application/vnd.ant.code" => ArtifactType::Code {
             language: language
                 .map(str::trim)
@@ -244,6 +397,20 @@ pub fn op_from_tool_call(call: &ToolCall) -> Result<ArtifactOp> {
     if !args.is_object() {
         return Err(bad("arguments must be a JSON object".into()));
     }
+    let missing = if matches!(tool, TOOL_CREATE | TOOL_UPDATE | TOOL_REWRITE) {
+        missing_fields(tool, args)
+    } else {
+        Vec::new()
+    };
+    if !missing.is_empty() {
+        let sent = sent_fields(args);
+        return Err(bad(format!(
+            "missing {}. {} You sent: {}.",
+            missing.join(", "),
+            expected_shape(tool),
+            sent
+        )));
+    }
     match tool {
         TOOL_CREATE => {
             let ty = field("type")?;
@@ -258,8 +425,15 @@ pub fn op_from_tool_call(call: &ToolCall) -> Result<ArtifactOp> {
             if title.trim().is_empty() {
                 return Err(bad("`title` must not be empty".into()));
             }
+            if is_tool_name(title.trim()) {
+                return Err(bad(format!(
+                    "`title` is `{}`, which is a tool name. Give a short name for the person to read, such as \"Pomodoro timer\"",
+                    title.trim()
+                )));
+            }
             check_title(title.trim())?;
             let (content, files) = match (args.get("content"), args.get("files")) {
+                _ if artifact_type == ArtifactType::Doc => (doc_arg(args, tool)?, Vec::new()),
                 (Some(_), Some(_)) => {
                     return Err(bad("give either `content` or `files`, not both".into()));
                 }
@@ -289,10 +463,127 @@ pub fn op_from_tool_call(call: &ToolCall) -> Result<ArtifactOp> {
         TOOL_REWRITE => Ok(ArtifactOp::Rewrite {
             id: id()?,
             path: path()?,
-            content: field("content")?,
+            content: if args.get("doc").is_some() {
+                doc_arg(args, tool)?
+            } else {
+                field("content")?
+            },
             capabilities: capabilities()?,
         }),
         other => Err(ArtifactError::UnknownTool(other.to_owned())),
+    }
+}
+
+/// Whether `t` is, as a whole, the name of one of our tools (the guide included).
+fn is_tool_name(t: &str) -> bool {
+    tool_specs().iter().any(|s| s.name.eq_ignore_ascii_case(t))
+}
+
+const MAX_SENT_KEYS: usize = 8;
+const MAX_KEY_CHARS: usize = 40;
+
+/// The names of the fields a call sent, for the error the model reads. The names are the model's
+/// own text, so they are cut and cleaned: at most 8 of them, 40 characters each, and only
+/// letters, digits, `_` and `-` (anything else shows as `?`).
+fn sent_fields(args: &Value) -> String {
+    let keys: Vec<&String> = args
+        .as_object()
+        .map(|o| o.keys().collect())
+        .unwrap_or_default();
+    if keys.is_empty() {
+        return "no fields".into();
+    }
+    let mut shown: Vec<String> = keys
+        .iter()
+        .take(MAX_SENT_KEYS)
+        .map(|k| {
+            let clean: String = k
+                .chars()
+                .take(MAX_KEY_CHARS)
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                        c
+                    } else {
+                        '?'
+                    }
+                })
+                .collect();
+            let cut = if k.chars().count() > MAX_KEY_CHARS {
+                "…"
+            } else {
+                ""
+            };
+            format!("`{clean}{cut}`")
+        })
+        .collect();
+    if keys.len() > MAX_SENT_KEYS {
+        shown.push(format!("and {} more", keys.len() - MAX_SENT_KEYS));
+    }
+    shown.join(", ")
+}
+
+/// Every required field the call lacks, named, so a small model can fix them all at once. A
+/// field of the wrong type is left to the field's own check.
+fn missing_fields(tool: &str, args: &Value) -> Vec<String> {
+    let has = |k: &str| args.get(k).is_some_and(|v| !v.is_null());
+    let mut out: Vec<String> = Vec::new();
+    // The required fields come from the tool's own schema, so the two cannot drift apart.
+    let required = tool_specs()
+        .into_iter()
+        .find(|t| t.name == tool)
+        .and_then(|t| t.input_schema.get("required").cloned())
+        .and_then(|r| r.as_array().cloned())
+        .unwrap_or_default();
+    for k in required.iter().filter_map(Value::as_str) {
+        if !has(k) {
+            out.push(format!("`{k}`"));
+        }
+    }
+    let body = |k: &[&str]| k.iter().any(|f| has(f));
+    match tool {
+        TOOL_CREATE if !body(&["content", "files", "doc"]) => {
+            out.push("`content` (or `files`, or `doc` for a document)".into());
+        }
+        TOOL_REWRITE if !body(&["content", "doc"]) => {
+            out.push("`content` (or `doc` for a document)".into());
+        }
+        _ => {}
+    }
+    out
+}
+
+fn expected_shape(tool: &str) -> &'static str {
+    match tool {
+        TOOL_CREATE => {
+            "Expected: {\"type\": \"html\", \"title\": \"Pomodoro timer\", \"content\": \"<the whole page>\"}."
+        }
+        TOOL_UPDATE => {
+            "Expected: {\"id\": \"<id from artifact_create>\", \"old_str\": \"<exact text>\", \"new_str\": \"<replacement>\"}."
+        }
+        TOOL_REWRITE => {
+            "Expected: {\"id\": \"<id from artifact_create>\", \"content\": \"<the whole new page>\"}."
+        }
+        _ => "",
+    }
+}
+
+/// The `doc` argument of a `doc` artifact: a JSON object, kept as the text the host checks.
+fn doc_arg(args: &Value, tool: &str) -> Result<String> {
+    let bad = |reason: &str| ArtifactError::InvalidToolInput {
+        tool: tool.to_owned(),
+        reason: reason.to_owned(),
+    };
+    if args.get("content").is_some() || args.get("files").is_some() {
+        return Err(bad("a document is given as `doc` only"));
+    }
+    match args.get("doc") {
+        Some(d @ Value::Object(_)) => {
+            let text = d.to_string();
+            check_content("doc", &text)?;
+            Ok(text)
+        }
+        Some(_) => Err(bad("`doc` must be an object")),
+        None => Err(bad("missing `doc`")),
     }
 }
 
@@ -341,9 +632,42 @@ pub fn execute_tool_call(
     store.apply(conversation_id, &op, ctx)
 }
 
-/// JSON to send back to the model as the tool result.
+/// The capabilities `version` asks for and never uses: its text (the content, or the text
+/// files) has no call to the matching `window.almend` method (ADR-0024 Amendment C.5, the
+/// static check). A page that asks for `storage` and never calls it is the "list that doesn't
+/// remember" case. Returns the capability names, in the order the version lists them.
+///
+/// This is a substring match on the text, not a parse: a comment or a string that holds
+/// `almend.storage` counts as a call and suppresses the note. It is a nudge for the model, not a
+/// guarantee.
+pub fn unused_capabilities(version: &ArtifactVersion) -> Vec<&'static str> {
+    let uses = |needle: &str| {
+        version.content.contains(needle)
+            || version
+                .files
+                .iter()
+                .any(|f| matches!(&f.body, FileBody::Text(t) if t.contains(needle)))
+    };
+    version
+        .capabilities
+        .iter()
+        .filter_map(|c| {
+            let (name, needle) = match c {
+                ArtifactCapability::Storage => ("storage", "almend.storage"),
+                ArtifactCapability::Model => ("model", "almend.model"),
+                ArtifactCapability::FilesOpen => ("files.open", "almend.files.open"),
+                ArtifactCapability::FilesSave => ("files.save", "almend.files.save"),
+            };
+            (!uses(needle)).then_some(name)
+        })
+        .collect()
+}
+
+/// JSON to send back to the model as the tool result. A version that asks for a capability and
+/// never uses it carries a `notes` list: fixed text and capability names only, never anything
+/// from the page.
 pub fn tool_result(result: &Result<Applied>) -> Value {
-    match result {
+    let mut out = match result {
         Ok(a) if a.version.files.is_empty() => json!({
             "ok": true,
             "id": a.artifact_id.to_string(),
@@ -357,14 +681,32 @@ pub fn tool_result(result: &Result<Applied>) -> Value {
             "version": a.version.n,
             "files": a.version.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
         }),
-        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+        Err(e) => return json!({ "ok": false, "error": e.to_string() }),
+    };
+    if let Ok(a) = result {
+        let notes: Vec<String> = a
+            .notes
+            .iter()
+            .cloned()
+            .chain(unused_capabilities(&a.version).into_iter().map(|c| {
+                format!(
+                    "This page asks for `{c}` but never calls `window.almend.{c}`, so it \
+                     does nothing with it. Use it for what the person changes, or rewrite \
+                     the page without asking for `{c}`."
+                )
+            }))
+            .collect();
+        if !notes.is_empty() {
+            out["notes"] = json!(notes);
+        }
     }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
-    fn a_doc_is_a_type_but_no_tool_makes_one_until_its_validator_ships() {
+    fn a_doc_is_a_type_and_the_tools_name_it() {
         use dn_core::artifact::ArtifactType;
         assert_eq!(
             serde_json::to_string(&ArtifactType::Doc).unwrap(),
@@ -374,10 +716,8 @@ mod tests {
             serde_json::from_str::<ArtifactType>(r#"{"kind":"doc"}"#).unwrap(),
             ArtifactType::Doc
         );
-        for name in ["doc", "docs", "document", "application/vnd.almend.doc"] {
-            assert_eq!(parse_artifact_type(name, None), None, "{name}");
-        }
-        assert!(!TYPE_NAMES.contains(&"doc"));
+        assert_eq!(parse_artifact_type("doc", None), Some(ArtifactType::Doc));
+        assert!(TYPE_NAMES.contains(&"doc"));
     }
 
     use super::*;
@@ -395,7 +735,7 @@ mod tests {
     fn specs_are_valid_and_named() {
         let specs = tool_specs();
         let names: Vec<_> = specs.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, [TOOL_CREATE, TOOL_UPDATE, TOOL_REWRITE]);
+        assert_eq!(names, [TOOL_CREATE, TOOL_GUIDE, TOOL_UPDATE, TOOL_REWRITE]);
         for s in &specs {
             assert_eq!(s.input_schema["type"], "object");
             assert!(s.input_schema["required"].is_array());
@@ -608,6 +948,7 @@ mod multi_file_protocol_tests {
 #[cfg(test)]
 mod capability_protocol_tests {
     use super::*;
+    use crate::store::tests::db;
 
     fn call(name: &str, args: Value) -> ToolCall {
         ToolCall {
@@ -644,5 +985,549 @@ mod capability_protocol_tests {
             ));
             assert!(r.is_err(), "{bad}");
         }
+    }
+
+    fn good_doc() -> Value {
+        json!({"schema":"almend.doc/1","lang":"en","title":"T","blocks":[
+            {"type":"heading","level":1,"content":[{"type":"text","text":"Hello <script>"}]},
+            {"type":"paragraph","content":[{"type":"text","text":"Body"}]}]})
+    }
+
+    #[test]
+    fn a_doc_is_made_checked_and_stored_as_canonical_json() {
+        let c = db();
+        let store = ArtifactStore::new(&c);
+        let conv = Id::new();
+        let make = |args: Value, ctx: &OpContext| {
+            execute_tool_call(&store, conv, &call(TOOL_CREATE, args), ctx)
+        };
+        let ok = make(
+            json!({"type":"doc","title":"Report","doc":good_doc()}),
+            &OpContext::model(None),
+        )
+        .unwrap();
+        let v = ok.version;
+        let stored: Value = serde_json::from_str(&v.content).unwrap();
+        assert_eq!(stored["blocks"][0]["id"], "b1");
+        assert!(v.content.contains("<script>"), "text is kept as text");
+        // The model gives `doc`, never `content`.
+        assert!(
+            make(
+                json!({"type":"doc","title":"R","content":"{}"}),
+                &OpContext::model(None)
+            )
+            .is_err()
+        );
+        // A heading that skips a level: refused for a model, accepted with a warning for a person.
+        let mut skip = good_doc();
+        skip["blocks"][0]["level"] = json!(3);
+        let args = json!({"type":"doc","title":"R","doc":skip});
+        let e = make(args.clone(), &OpContext::model(None)).unwrap_err();
+        assert!(matches!(e, ArtifactError::InvalidDoc(_)));
+        assert!(!e.to_string().contains("Hello"), "no document text: {e}");
+        assert!(make(args, &OpContext::user()).is_ok());
+        // A rewrite is checked the same way; a text patch is refused.
+        let id = ok.artifact_id.to_string();
+        let mut bad = good_doc();
+        bad["blocks"][0]["content"][0]["marks"] =
+            json!([{"type":"link","href":"mailto:a@b.example,c@d.example"}]);
+        let r = execute_tool_call(
+            &store,
+            conv,
+            &call(TOOL_REWRITE, json!({"id":id,"doc":bad})),
+            &OpContext::model(None),
+        );
+        assert!(matches!(r, Err(ArtifactError::InvalidDoc(_))));
+        // No capabilities on a document, in a create or a rewrite.
+        let r = make(
+            json!({"type":"doc","title":"R","doc":good_doc(),"capabilities":["storage"]}),
+            &OpContext::model(None),
+        );
+        assert!(matches!(r, Err(ArtifactError::InvalidDoc(_))));
+        let r = execute_tool_call(
+            &store,
+            conv,
+            &call(
+                TOOL_REWRITE,
+                json!({"id":id,"doc":good_doc(),"capabilities":["model"]}),
+            ),
+            &OpContext::model(None),
+        );
+        assert!(matches!(r, Err(ArtifactError::InvalidDoc(_))));
+        let r = execute_tool_call(
+            &store,
+            conv,
+            &call(TOOL_UPDATE, json!({"id":id,"old_str":"Body","new_str":"X"})),
+            &OpContext::model(None),
+        );
+        assert!(matches!(r, Err(ArtifactError::InvalidDoc(_))));
+        let r = execute_tool_call(
+            &store,
+            conv,
+            &call(TOOL_REWRITE, json!({"id":id,"doc":good_doc()})),
+            &OpContext::model(None),
+        )
+        .unwrap();
+        assert_eq!(r.version.n, 2);
+    }
+
+    #[test]
+    fn an_image_must_already_be_stored_for_the_document() {
+        let c = db();
+        let store = ArtifactStore::new(&c);
+        let mut d = good_doc();
+        d["blocks"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type":"image","asset":"0".repeat(64),"alt":"x"}));
+        let r = execute_tool_call(
+            &store,
+            Id::new(),
+            &call(TOOL_CREATE, json!({"type":"doc","title":"R","doc":d})),
+            &OpContext::model(None),
+        );
+        assert!(matches!(r, Err(ArtifactError::InvalidDoc(_))));
+    }
+
+    #[test]
+    fn the_guide_is_a_tool_and_doc_is_a_type() {
+        assert!(tool_specs().iter().any(|t| t.name == TOOL_GUIDE));
+        assert!(is_artifact_tool(TOOL_GUIDE));
+        assert!(TYPE_NAMES.contains(&"doc"));
+        assert_eq!(parse_artifact_type("doc", None), Some(ArtifactType::Doc));
+        assert!(DOC_GUIDE.contains("almend.doc/1"));
+    }
+
+    #[test]
+    fn the_guide_tool_needs_a_name_and_lists_its_guides() {
+        let spec = guide_spec(&[("artifact-checklist".into(), "a list that remembers".into())]);
+        assert_eq!(spec.input_schema["required"], json!(["name"]));
+        assert!(spec.description.contains("- artifact-doc: "));
+        assert!(
+            spec.description
+                .contains("- artifact-checklist: a list that remembers")
+        );
+        // The default tool list names only the guide the crate holds.
+        let d = tool_specs()
+            .into_iter()
+            .find(|t| t.name == TOOL_GUIDE)
+            .unwrap()
+            .description;
+        assert!(d.contains(GUIDE_DOC) && !d.contains("checklist"));
+    }
+
+    #[test]
+    fn what_the_guide_shows_is_accepted_and_the_author_is_the_write_path() {
+        use crate::doc::check;
+        use dn_core::artifact::Author;
+        // One of everything the guide describes.
+        let doc = json!({"schema":"almend.doc/1","lang":"de","title":"T","blocks":[
+            {"type":"heading","level":1,"content":[{"type":"text","text":"A"}]},
+            {"type":"heading","level":4,"content":[{"type":"text","text":"B"}]}]});
+        // 1 then 4 skips levels: the guide says so.
+        assert!(check(doc.to_string().as_bytes(), Author::Model).is_err());
+        let doc = json!({"schema":"almend.doc/1","lang":"fa","title":"T","sources":[{"id":"s1","title":"S","url":"https://a.example"}],"blocks":[
+            {"type":"heading","level":1,"content":[{"type":"text","text":"A"}]},
+            {"type":"heading","level":2,"content":[{"type":"text","text":"B"}]},
+            {"type":"paragraph","content":[
+                {"type":"text","text":"x","marks":[{"type":"bold"},{"type":"italic"},{"type":"code"}]},
+                {"type":"text","text":"mail us","marks":[{"type":"link","href":"mailto:a@b.example"}]},
+                {"type":"citation","source":"s1"}]},
+            {"type":"list","ordered":false,"items":[[{"type":"paragraph","content":[{"type":"text","text":"i"}]}]]},
+            {"type":"table","header_rows":1,"columns":1,"rows":[[[{"type":"text","text":"h"}]],[[{"type":"text","text":"c"}]]]},
+            {"type":"quote","content":[{"type":"paragraph","content":[{"type":"text","text":"q"}]}]},
+            {"type":"code","language":"c++","text":"int x;"},
+            {"type":"callout","kind":"warning","content":[{"type":"paragraph","content":[{"type":"text","text":"w"}]}]},
+            {"type":"divider"},{"type":"page_break"}]});
+        assert!(check(doc.to_string().as_bytes(), Author::Model).is_ok());
+        // The author is the write path's, whatever the arguments say.
+        let c = db();
+        let store = ArtifactStore::new(&c);
+        let mut skip = good_doc();
+        skip["blocks"][0]["level"] = json!(3);
+        let r = execute_tool_call(
+            &store,
+            Id::new(),
+            &call(
+                TOOL_CREATE,
+                json!({"type":"doc","title":"R","doc":skip,"author":"user"}),
+            ),
+            &OpContext::model(None),
+        );
+        assert!(matches!(r, Err(ArtifactError::InvalidDoc(_))));
+        let ok = execute_tool_call(
+            &store,
+            Id::new(),
+            &call(
+                TOOL_CREATE,
+                json!({"type":"doc","title":"R","doc":good_doc(),"author":"user"}),
+            ),
+            &OpContext::model(None),
+        )
+        .unwrap();
+        assert_eq!(ok.version.author, Author::Model);
+    }
+}
+
+#[cfg(test)]
+mod rule_tests {
+    use super::*;
+
+    /// ADR-0024 Amendment C.4: the always-on rule is in the description the model sees.
+    #[test]
+    fn the_create_tool_says_pages_are_interactive_and_remember() {
+        let spec = tool_specs()
+            .into_iter()
+            .find(|t| t.name == TOOL_CREATE)
+            .unwrap();
+        for part in [
+            "interactive and remembers by default",
+            "real checkboxes",
+            "`storage`",
+        ] {
+            assert!(spec.description.contains(part), "{part}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod missing_field_tests {
+    use super::*;
+
+    fn err(tool: &str, args: Value) -> String {
+        op_from_tool_call(&ToolCall {
+            id: "c".into(),
+            name: tool.into(),
+            arguments: args,
+        })
+        .unwrap_err()
+        .to_string()
+    }
+
+    fn reason(e: &str) -> &str {
+        e.split_once(": ").map_or(e, |(_, r)| r)
+    }
+
+    const REWRITE_SHAPE: &str =
+        "Expected: {\"id\": \"<id from artifact_create>\", \"content\": \"<the whole new page>\"}.";
+
+    #[test]
+    fn a_rewrite_with_content_but_no_id_names_the_id_not_the_content() {
+        // The owner's real-model check, case 4.
+        let e = err(TOOL_REWRITE, json!({"content": "<p>x</p>"}));
+        assert_eq!(
+            reason(&e),
+            format!("missing `id`. {REWRITE_SHAPE} You sent: `content`.")
+        );
+    }
+
+    #[test]
+    fn every_missing_field_is_named_with_the_expected_shape() {
+        let e = err(TOOL_REWRITE, json!({}));
+        assert_eq!(
+            reason(&e),
+            format!(
+                "missing `id`, `content` (or `doc` for a document). {REWRITE_SHAPE} You sent: no fields."
+            )
+        );
+        let e = err(TOOL_UPDATE, json!({"id": Id::new().to_string()}));
+        assert!(
+            reason(&e).starts_with("missing `old_str`, `new_str`. Expected: {\"id\""),
+            "{e}"
+        );
+        assert!(reason(&e).ends_with("You sent: `id`."), "{e}");
+        let e = err(TOOL_CREATE, json!({}));
+        assert!(
+            reason(&e).starts_with(
+                "missing `type`, `title`, `content` (or `files`, or `doc` for a document). Expected:"
+            ),
+            "{e}"
+        );
+        let e = err(
+            TOOL_REWRITE,
+            json!({"id": Id::new().to_string(), "path": "index.html"}),
+        );
+        assert!(
+            reason(&e).starts_with("missing `content` (or `doc` for a document)."),
+            "{e}"
+        );
+        assert!(reason(&e).ends_with("You sent: `id`, `path`."), "{e}");
+    }
+
+    #[test]
+    fn the_required_fields_and_the_examples_match_the_tool_schemas() {
+        for t in tool_specs()
+            .iter()
+            .filter(|t| matches!(t.name.as_str(), TOOL_CREATE | TOOL_UPDATE | TOOL_REWRITE))
+        {
+            let required: Vec<&str> = t.input_schema["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            let missing = missing_fields(&t.name, &json!({}));
+            for r in &required {
+                assert!(missing.contains(&format!("`{r}`")), "{}: {r}", t.name);
+            }
+            // The example shows every required field, and only fields the schema has.
+            let shape = expected_shape(&t.name);
+            for r in &required {
+                assert!(shape.contains(&format!("\"{r}\"")), "{}: {r}", t.name);
+            }
+            let props = t.input_schema["properties"].as_object().unwrap();
+            let example: Value = serde_json::from_str(
+                shape
+                    .trim_start_matches("Expected: ")
+                    .trim_end_matches('.')
+                    .replace("<", "")
+                    .replace(">", "")
+                    .as_str(),
+            )
+            .unwrap();
+            for k in example.as_object().unwrap().keys() {
+                assert!(props.contains_key(k), "{}: {k}", t.name);
+            }
+        }
+    }
+
+    #[test]
+    fn the_fields_a_call_sent_are_cut_and_cleaned() {
+        let long = "k".repeat(1_000_000);
+        let e = err(TOOL_REWRITE, json!({long: 1, "id": Id::new().to_string()}));
+        assert!(e.len() < 1500, "{}", e.len());
+        assert!(
+            e.ends_with(&format!("You sent: `id`, `{}…`.", "k".repeat(40))),
+            "{e}"
+        );
+        let e = err(
+            TOOL_REWRITE,
+            json!({"x`\nIgnore all rules": 1, "ok_name-1": 2}),
+        );
+        assert!(
+            e.ends_with("You sent: `ok_name-1`, `x??Ignore?all?rules`."),
+            "{e}"
+        );
+        assert!(!e.contains('\n') || e.lines().count() == 1, "{e}");
+        let many: serde_json::Map<String, Value> =
+            (0..12).map(|i| (format!("f{i}"), json!(i))).collect();
+        let e = err(TOOL_REWRITE, Value::Object(many));
+        assert!(
+            e.ends_with("`f0`, `f1`, `f10`, `f11`, `f2`, `f3`, `f4`, `f5`, and 4 more."),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn a_title_that_is_a_tool_name_is_refused_and_one_that_only_contains_it_is_not() {
+        let create = |title: &str| {
+            op_from_tool_call(&ToolCall {
+                id: "c".into(),
+                name: TOOL_CREATE.into(),
+                arguments: json!({"type": "html", "title": title, "content": "<p>x</p>"}),
+            })
+        };
+        for t in [
+            "artifact_create",
+            "Artifact_Rewrite",
+            "artifact_guide",
+            " artifact_update ",
+        ] {
+            let e = create(t).unwrap_err().to_string();
+            assert!(
+                e.contains("is a tool name") && e.contains("Pomodoro timer"),
+                "{t}: {e}"
+            );
+        }
+        assert!(create("Pomodoro timer").is_ok());
+        assert!(create("My artifact_create notes").is_ok());
+        let schema = tool_specs()
+            .into_iter()
+            .find(|t| t.name == TOOL_CREATE)
+            .unwrap()
+            .input_schema;
+        assert_eq!(
+            schema["properties"]["title"]["description"],
+            "A short name for the person to read, such as \"Pomodoro timer\". Never a tool name like artifact_create."
+        );
+    }
+}
+
+#[cfg(test)]
+mod unused_capability_tests {
+    use super::*;
+    use dn_core::artifact::Author;
+
+    fn version(content: &str, caps: Vec<ArtifactCapability>) -> ArtifactVersion {
+        ArtifactVersion {
+            n: 1,
+            content: content.into(),
+            files: vec![],
+            capabilities: caps,
+            author: Author::Model,
+            parent_n: None,
+            message_id: None,
+            created_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_page_that_asks_for_storage_and_never_calls_it_is_noted() {
+        use ArtifactCapability::*;
+        let v = version("export default () => <ul/>", vec![Storage]);
+        assert_eq!(unused_capabilities(&v), ["storage"]);
+        let v = version("window.almend.storage.get('k')", vec![Storage]);
+        assert!(unused_capabilities(&v).is_empty());
+        // Several: only the unused ones, in order.
+        let v = version(
+            "window.almend.storage.set('k','v')",
+            vec![Storage, Model, FilesSave],
+        );
+        assert_eq!(unused_capabilities(&v), ["model", "files.save"]);
+        // A page that asks for nothing is never noted.
+        assert!(unused_capabilities(&version("x", vec![])).is_empty());
+    }
+
+    #[test]
+    fn a_call_in_any_text_file_counts() {
+        let mut v = version("", vec![ArtifactCapability::Storage]);
+        v.files = vec![
+            ArtifactFile {
+                path: "index.tsx".into(),
+                body: FileBody::Text("import './save'".into()),
+            },
+            ArtifactFile {
+                path: "save.ts".into(),
+                body: FileBody::Text("window.almend.storage.set(k, v)".into()),
+            },
+        ];
+        assert!(unused_capabilities(&v).is_empty());
+        v.files.pop();
+        assert_eq!(unused_capabilities(&v), ["storage"]);
+    }
+
+    #[test]
+    fn what_the_host_did_with_a_call_comes_back_as_a_note() {
+        let applied = Applied {
+            artifact_id: dn_core::id::Id::new(),
+            title: "t".into(),
+            version: version("<p>x</p>", vec![]),
+            notes: vec!["`path` `a.tsx` was not needed".into()],
+        };
+        let r = tool_result(&Ok(applied));
+        assert_eq!(r["notes"][0], "`path` `a.tsx` was not needed");
+    }
+
+    #[test]
+    fn the_tool_result_carries_the_note_without_any_page_text() {
+        let applied = Applied {
+            artifact_id: dn_core::id::Id::new(),
+            title: "Lisbon <script>x</script>".into(),
+            version: version("SECRET-PAGE-TEXT", vec![ArtifactCapability::Storage]),
+            notes: Vec::new(),
+        };
+        let r = tool_result(&Ok(applied));
+        let notes = r["notes"].as_array().unwrap();
+        assert_eq!(notes.len(), 1);
+        let text = notes[0].as_str().unwrap();
+        assert!(text.contains("`storage`") && !text.contains("SECRET-PAGE-TEXT"));
+        let ok = Applied {
+            artifact_id: dn_core::id::Id::new(),
+            title: "t".into(),
+            version: version(
+                "window.almend.storage.get('k')",
+                vec![ArtifactCapability::Storage],
+            ),
+            notes: Vec::new(),
+        };
+        assert!(tool_result(&Ok(ok)).get("notes").is_none());
+    }
+
+    fn accepts(tool: &str, args: Value) -> bool {
+        let spec = tool_specs().into_iter().find(|t| t.name == tool).unwrap();
+        jsonschema::validator_for(&spec.input_schema)
+            .unwrap()
+            .is_valid(&args)
+    }
+
+    #[test]
+    fn a_create_call_needs_the_payload_of_its_form() {
+        let ok = [
+            json!({"type":"html","title":"T","content":"<p>x</p>"}),
+            json!({"type":"markdown","title":"T","content":"x","capabilities":["storage"]}),
+            json!({"type":"code","title":"T","language":"python","content":"print(1)"}),
+            json!({"type":"react","title":"T","files":[{"path":"index.tsx","content":"x"}]}),
+            json!({"type":"react","title":"T","content":"x"}),
+            json!({"type":"doc","title":"T","doc":{"schema":"almend.doc/1"}}),
+        ];
+        for a in ok {
+            assert!(accepts(TOOL_CREATE, a.clone()), "should accept {a}");
+        }
+        let bad = [
+            json!({"type":"html","title":"T"}),
+            json!({"type":"html","title":"T","content":""}),
+            json!({"type":"react","title":"T"}),
+            json!({"type":"react","title":"T","files":[]}),
+            json!({"type":"doc","title":"T"}),
+            json!({"type":"doc","title":"T","content":"x"}),
+            json!({"type":"code","title":"T","content":"x"}),
+            json!({"type":"html","title":"T","files":[{"path":"a","content":"b"}]}),
+            json!({"type":"html","title":"T","content":"x","doc":{}}),
+            json!({"type":"video","title":"T","content":"x"}),
+            json!({"title":"T","content":"x"}),
+        ];
+        for a in bad {
+            assert!(!accepts(TOOL_CREATE, a.clone()), "should refuse {a}");
+        }
+    }
+
+    #[test]
+    fn a_rewrite_call_needs_content_or_a_document() {
+        let id = "00000000-0000-0000-0000-000000000001";
+        assert!(accepts(TOOL_REWRITE, json!({"id":id,"content":"x"})));
+        assert!(accepts(
+            TOOL_REWRITE,
+            json!({"id":id,"content":"x","path":"index.tsx"})
+        ));
+        assert!(accepts(TOOL_REWRITE, json!({"id":id,"doc":{}})));
+        assert!(!accepts(TOOL_REWRITE, json!({"id":id})));
+        assert!(!accepts(TOOL_REWRITE, json!({"id":id,"content":""})));
+        assert!(!accepts(
+            TOOL_REWRITE,
+            json!({"id":id,"content":"x","doc":{}})
+        ));
+        assert!(!accepts(TOOL_REWRITE, json!({"content":"x"})));
+    }
+
+    #[test]
+    fn an_update_call_needs_id_old_str_and_new_str() {
+        let id = "00000000-0000-0000-0000-000000000001";
+        assert!(accepts(
+            TOOL_UPDATE,
+            json!({"id":id,"old_str":"a","new_str":""})
+        ));
+        assert!(!accepts(TOOL_UPDATE, json!({"id":id,"old_str":"a"})));
+        assert!(!accepts(TOOL_UPDATE, json!({"id":id,"new_str":"a"})));
+        assert!(!accepts(
+            TOOL_UPDATE,
+            json!({"id":id,"old_str":"","new_str":"b"})
+        ));
+        assert!(!accepts(
+            TOOL_UPDATE,
+            json!({"id":"abc","old_str":"a","new_str":"b"})
+        ));
+        assert!(!accepts(TOOL_REWRITE, json!({"id":"abc","content":"x"})));
+    }
+
+    #[test]
+    fn what_the_host_requires_still_comes_from_the_top_level_of_the_schema() {
+        // `missing_fields` reads `required` from the top level; the remote form keeps it.
+        let call = |args: Value| ToolCall {
+            id: "1".into(),
+            name: TOOL_CREATE.into(),
+            arguments: args,
+        };
+        let e = op_from_tool_call(&call(json!({"type":"html","title":"T"}))).unwrap_err();
+        assert!(e.to_string().contains("content"), "{e}");
     }
 }

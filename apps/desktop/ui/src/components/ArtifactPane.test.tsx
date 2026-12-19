@@ -1,5 +1,7 @@
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Api } from "../ipc/commands";
 import { ArtifactPane, NO_ARTIFACT_TOOLS, askedCapabilities, sha256Hex } from "./ArtifactPane";
 
@@ -37,6 +39,50 @@ describe("ArtifactPane", () => {
   it("shows no notice for a model with tool calling", () => {
     render(<ArtifactPane {...props} notice={null} />);
     expect(screen.queryByTestId("artifacts-notice")).toBeNull();
+  });
+});
+
+describe("ArtifactPane on a narrow window (design system §3: under 1024 px it is an overlay with a back button)", () => {
+  it("has a back button that closes the pane, and Esc does the same", () => {
+    const onClose = vi.fn();
+    render(<ArtifactPane {...props} onClose={onClose} />);
+    fireEvent.click(screen.getByRole("button", { name: "Back to chat" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(screen.getByRole("complementary", { name: "Artifacts" }), { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  // jsdom doesn't lay out or apply media queries, so this reads the stylesheet. The bug it guards
+  // (#1047): the under-1280 rule has a :not(), so a plainer under-1024 rule lost to it, the grid
+  // kept three columns, the title bar covered only the first two and the chat was squeezed away.
+  // The columns are the variable --app-cols (#1113): the title bar uses the same one.
+  const css = readFileSync(join(dirname(new URL(import.meta.url).pathname), "..", "styles.css"), "utf8");
+  const block = (query: string) => {
+    const start = css.indexOf(`@media (${query}) {`);
+    expect(start).toBeGreaterThan(-1);
+    let depth = 0;
+    for (let i = css.indexOf("{", start); i < css.length; i++) {
+      if (css[i] === "{") depth++;
+      if (css[i] === "}" && --depth === 0) return css.slice(start, i + 1);
+    }
+    throw new Error(`unclosed @media (${query})`);
+  };
+
+  it("drops the third column and spans the title bar over both, with the sidebar open", () => {
+    expect(block("max-width: 1023px")).toContain(
+      '.app.artifacts-open:not(.sidebar-collapsed) { --app-cols: var(--dn-sidebar-width) minmax(0, 1fr); grid-template-areas: "title title" "side main"; }',
+    );
+  });
+
+  it("does the same with the sidebar hidden, and floats the pane over the chat", () => {
+    const narrow = block("max-width: 1023px");
+    expect(narrow).toContain('.app.artifacts-open.sidebar-collapsed { --app-cols: minmax(0, 1fr); grid-template-areas: "title" "main"; }');
+    expect(narrow).toContain("position: fixed");
+    expect(narrow).toMatch(/\.artifacts-back \{ display: inline-flex;/);
+  });
+
+  it("shows the back button only there", () => {
+    expect(css).toMatch(/^\.artifacts-back \{ display: none; \}$/m);
   });
 });
 

@@ -1,0 +1,77 @@
+[
+ {
+  "name": "no_artifact_delivered_tool_errors",
+  "description": "Run ends with no artifact created because the agent's tool calls are rejected with errors",
+  "kind": "regex",
+  "code_or_prompt": "import json\nfrom autofa.trace import steps\n\ndef detect(item, llm_client=None):\n    hist = steps(item)\n    if not hist:\n        library.abstain(\"no trajectory\")\n    errors = 0\n    success = 0\n    for s in hist:\n        if s.source != \"tool\":\n            continue\n        obs = s.observation or \"\"\n        data = s.observation_data\n        if isinstance(data, dict) and data.get(\"ok\") is True and (\"id\" in data or \"version\" in data):\n            success += 1\n        elif obs.startswith(\"Error\"):\n            errors += 1\n    return errors >= 3 and success == 0\n",
+  "scores": {
+   "precision": 1.0,
+   "recall": 0.5300751879699248,
+   "specificity": 1.0,
+   "fpr": 0.0,
+   "n": 141.0,
+   "n_fail": 141.0,
+   "n_pass": 0.0
+  }
+ },
+ {
+  "name": "run_stopped_by_harness_after_tool_errors",
+  "description": "Run is cut off by the harness after the agent's tool calls keep failing, before any artifact write was ever accepted",
+  "kind": "python",
+  "code_or_prompt": "import re\nfrom autofa.trace import steps\n\ndef detect(item, llm_client=None):\n    hist = steps(item)\n    if not hist:\n        library.abstain(\"no trajectory\")\n    last = None\n    for s in reversed(hist):\n        if s.source == \"assistant\" and (s.message or \"\").strip():\n            last = s\n            break\n    if last is None:\n        return False\n    stopped = re.search(r\"\\[The run was stopped: (ToolErrors|RepeatedCall)\\.\\]\", last.message) is not None\n    if not stopped:\n        return False\n    errors = 0\n    for s in hist:\n        if s.source != \"tool\":\n            continue\n        d = s.observation_data\n        if isinstance(d, dict) and d.get(\"ok\") is True and (\"id\" in d or \"version\" in d):\n            return False\n        if (s.observation or \"\").startswith(\"Error\"):\n            errors += 1\n    return errors >= 3\n",
+  "scores": {
+   "precision": 1.0,
+   "recall": 0.5300751879699248,
+   "specificity": 1.0,
+   "fpr": 0.0,
+   "n": 141.0,
+   "n_fail": 141.0,
+   "n_pass": 0.0
+  }
+ },
+ {
+  "name": "harness_stop_with_unfinished_artifact",
+  "description": "Run is cut off by the harness after repeated tool errors that blocked the agent from creating or completing the requested artifact",
+  "kind": "llm",
+  "code_or_prompt": null,
+  "scores": {
+   "precision": 1.0,
+   "recall": 0.5523809523809512,
+   "specificity": 1.0,
+   "fpr": 0.0,
+   "n": 144.18691588785043,
+   "n_fail": 144.18691588785043,
+   "n_pass": 0.0
+  }
+ },
+ {
+  "name": "last_artifact_omits_explicit_request_requirement",
+  "description": "Delivered artifact omits a feature or constraint that the user's request names explicitly",
+  "kind": "llm",
+  "code_or_prompt": null,
+  "scores": {
+   "precision": 0.761658169190525,
+   "recall": 0.34042553191489383,
+   "specificity": 0.9342105263157896,
+   "fpr": 0.06578947368421041,
+   "n": 52.22250944521773,
+   "n_fail": 39.77570093457943,
+   "n_pass": 12.446808510638299
+  }
+ },
+ {
+  "name": "runaway_repetition_hits_length_limit_before_any_artifact",
+  "description": "Model's output degenerates into runaway repetition and hits the length limit before any artifact is created",
+  "kind": "python",
+  "code_or_prompt": "import re, json\nfrom autofa.trace import steps\n\ndef detect(item, llm_client=None):\n    hist = steps(item)\n    if not hist:\n        library.abstain(\"no trajectory\")\n    for s in hist:\n        if s.source == \"tool\":\n            d = s.observation_data\n            if isinstance(d, dict) and d.get(\"ok\") is True and (\"id\" in d or \"version\" in d):\n                return False\n    asst = [s for s in hist if s.source == \"assistant\"]\n    if not asst:\n        library.abstain(\"no assistant steps\")\n    last = asst[-1]\n    if not re.search(r\"\\[The run was stopped: Length\\.\\]\", last.message or \"\"):\n        return False\n    prior = asst[:-1]\n    if not prior:\n        library.abstain(\"no output before length stop\")\n    p = prior[-1]\n    text = (p.message or \"\") + json.dumps(list(p.tool_calls), ensure_ascii=False)\n    if len(text) < 4000:\n        return False\n    seen = set()\n    rep = 0\n    total = 0\n    for i in range(0, len(text) - 40, 40):\n        w = text[i:i + 40]\n        total += 1\n        if w in seen:\n            rep += 1\n        seen.add(w)\n    return total > 0 and rep / total >= 0.6\n",
+  "scores": {
+   "precision": 1.0,
+   "recall": 0.007518796992481203,
+   "specificity": 1.0,
+   "fpr": 0.0,
+   "n": 2.0,
+   "n_fail": 2.0,
+   "n_pass": 0.0
+  }
+ }
+]

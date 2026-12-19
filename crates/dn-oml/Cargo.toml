@@ -1,0 +1,28 @@
+[package]
+name = "dn-oml"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Open Model Link host: grants, manifests, model matching and the transport-agnostic API core (ADR-0030)."
+
+# ADR-0030 §2: dn-oml must never depend on dn-agent, dn-memory, dn-knowledge, dn-tools,
+# dn-connect, dn-sync, dn-runtime or dn-data. tests/boundary.rs enforces it.
+[dependencies]
+dn-core.workspace = true
+dn-models.workspace = true
+jiff.workspace = true
+jsonschema.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+dn-store.workspace = true
+
+[lints]
+workspace = true

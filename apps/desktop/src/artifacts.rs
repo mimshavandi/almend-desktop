@@ -261,9 +261,9 @@ pub struct ArtifactView {
 
 fn store_error(e: ArtifactError) -> IpcError {
     match e {
-        ArtifactError::NotFound { .. } | ArtifactError::VersionNotFound { .. } => {
-            IpcError::new("not_found", e.to_string())
-        }
+        ArtifactError::NotFound { .. }
+        | ArtifactError::NotInChat { .. }
+        | ArtifactError::VersionNotFound { .. } => IpcError::new("not_found", e.to_string()),
         ArtifactError::Db(_) | ArtifactError::Corrupt(_) => {
             tracing::warn!("artifact store error: {e}");
             IpcError::new("storage", "Could not read or write local data.")
@@ -657,10 +657,38 @@ pub struct ArtifactTools {
     pub sink: Arc<dyn EventSink>,
 }
 
+/// What `artifact_guide` returns for `args`: the named guide, or an error that lists them.
+/// The name picks a guide from a fixed list (the crate's `artifact-doc`, the `artifact-*`
+/// skills); it never names a path.
+fn guide_output(
+    skills: &crate::skills::Library,
+    args: &serde_json::Value,
+    local: bool,
+) -> ToolOutput {
+    let Some(name) = args.get("name").and_then(|n| n.as_str()) else {
+        return ToolOutput::error("Give the `name` of the guide to read.");
+    };
+    if name == dn_artifacts::protocol::GUIDE_DOC {
+        return ToolOutput::text(dn_artifacts::protocol::DOC_GUIDE);
+    }
+    match skills.guide(name, local) {
+        Ok(text) => ToolOutput::text(text),
+        Err(message) => ToolOutput::error(message),
+    }
+}
+
 impl ArtifactTools {
     fn specs(&self) -> Vec<ToolSpec> {
+        let guides = self.state.skills.guides();
         dn_artifacts::tool_specs()
             .into_iter()
+            .map(|s| {
+                if s.name == dn_artifacts::protocol::TOOL_GUIDE {
+                    dn_artifacts::protocol::guide_spec(&guides)
+                } else {
+                    s
+                }
+            })
             .filter(|s| {
                 capability_id(&s.name).is_some_and(|c| self.state.agent.manifest.allows_tool(&c))
             })
@@ -668,9 +696,33 @@ impl ArtifactTools {
     }
 }
 
+impl RunTools {
+    /// The tools this run adds on top of the connected servers': the app's own.
+    fn own_specs(&self) -> Vec<ToolSpec> {
+        let mut v = Vec::new();
+        if let Some(a) = &self.artifacts {
+            v.extend(a.specs());
+        }
+        if let Some(d) = &self.data {
+            v.extend(d.specs());
+        }
+        if self.contrast {
+            v.push(dn_tools::contrast::tool_spec());
+        }
+        if let Some(c) = &self.chats {
+            v.extend(c.specs());
+        }
+        v
+    }
+}
+
 impl ToolExecutor for RunTools {
     fn run_finished(&self, run_id: Id) {
         self.base.run_finished(run_id);
+    }
+
+    fn is_own_tool(&self, name: &str) -> bool {
+        self.own_specs().iter().any(|s| s.name == name)
     }
 
     fn tools(&self) -> Vec<ToolSpec> {
@@ -765,6 +817,13 @@ impl RunTools {
                     call.name
                 )));
             };
+            if call.name == dn_artifacts::protocol::TOOL_GUIDE {
+                let local = self
+                    .gate
+                    .as_ref()
+                    .is_some_and(|g| g.locality != dn_core::origin::Locality::Cloud);
+                return Ok(guide_output(&a.state.skills, &call.arguments, local));
+            }
             let state = Arc::clone(&a.state);
             let (conversation_id, message_id) = (a.conversation_id, a.message_id);
             let owned = call.clone();
@@ -827,6 +886,23 @@ fn capped(state: &AppState, call: &ToolCall, ctx: &ToolContext, out: ToolOutput)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_guide_tool_serves_the_doc_guide_and_refuses_what_it_does_not_know() {
+        use serde_json::json;
+        let lib = crate::skills::Library::default();
+        let doc = guide_output(&lib, &json!({"name": "artifact-doc"}), false);
+        assert!(!doc.is_error);
+        assert!(format!("{:?}", doc.content).contains("almend.doc/1"));
+        for args in [
+            json!({}),
+            json!({"name": 3}),
+            json!({"name": "../x"}),
+            json!({"name": "nope"}),
+        ] {
+            assert!(guide_output(&lib, &args, false).is_error, "{args}");
+        }
+    }
 
     fn req(uri: &str) -> Request<Vec<u8>> {
         Request::builder().uri(uri).body(vec![]).unwrap()
@@ -1129,9 +1205,11 @@ mod permission_tests {
     fn keeping_restores_what_a_model_version_paused_and_only_for_the_version_seen() {
         with_state(|st| {
             let (storage, model) = (ArtifactCapability::Storage, ArtifactCapability::Model);
-            let (conv, id) = artifact(st, false, &[storage, model]);
+            let save = ArtifactCapability::FilesSave;
+            let (conv, id) = artifact(st, false, &[storage, model, save]);
             set_grant(st, conv, id, storage, true).unwrap();
             set_grant(st, conv, id, model, true).unwrap();
+            set_grant(st, conv, id, save, true).unwrap();
             let db = st.db().unwrap();
             ArtifactStore::new(&db)
                 .update(conv, id, None, "x", "y", &OpContext::model(None))
@@ -1141,7 +1219,9 @@ mod permission_tests {
             assert!(g.iter().any(|g| g.capability == model && g.paused));
             // A stale notice decides nothing.
             assert!(resolve_paused(st, conv, id, 1, true).is_err());
-            assert_eq!(resolve_paused(st, conv, id, 2, true).unwrap(), vec![model]);
+            let kept = resolve_paused(st, conv, id, 2, true).unwrap();
+            assert_eq!(kept.len(), 2);
+            assert!(kept.contains(&model) && kept.contains(&save));
             let g = permissions(st, conv, id).unwrap().grants;
             assert!(g.iter().all(|g| g.allowed && !g.paused));
             // Nothing is paused now, so a second answer restores nothing new.
@@ -1152,11 +1232,16 @@ mod permission_tests {
                 .update(conv, id, None, "y", "z", &OpContext::model(None))
                 .unwrap();
             drop(db);
-            assert_eq!(resolve_paused(st, conv, id, 3, false).unwrap(), vec![model]);
+            let off = resolve_paused(st, conv, id, 3, false).unwrap();
+            assert!(off.len() == 2 && off.contains(&model) && off.contains(&save));
             let g = permissions(st, conv, id).unwrap().grants;
             assert!(
                 g.iter()
                     .any(|g| g.capability == model && !g.allowed && !g.paused)
+            );
+            assert!(
+                g.iter()
+                    .any(|g| g.capability == save && !g.allowed && !g.paused)
             );
             assert!(g.iter().any(|g| g.capability == storage && g.allowed));
         });

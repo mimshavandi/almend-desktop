@@ -138,6 +138,12 @@ export function useDictation({
     capture.current = null;
     void finish(c.stop());
   }, [finish]);
+  // The timers below call these through refs: a parent's new `api` or `setDraft` gives a
+  // new `stop`, and that must not restart a timer and stretch its limit.
+  const stopRef = useRef(stop);
+  stopRef.current = stop;
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
 
   const cancel = useCallback(() => {
     if (opening.current !== null) {
@@ -247,8 +253,8 @@ export function useDictation({
   useEffect(() => {
     if (phase.kind !== "listening" || status?.settings.close_on_blur === false) return;
     const blur = () => {
-      stop();
-      toast({ tone: "info", title: "Microphone off: window lost focus" });
+      stopRef.current();
+      toastRef.current({ tone: "info", title: "Microphone off: window lost focus" });
     };
     const hidden = () => {
       if (document.hidden) blur();
@@ -277,15 +283,16 @@ export function useDictation({
       window.removeEventListener("focus", arm);
       window.removeEventListener("blur", blur);
     };
-  }, [phase.kind, status?.settings.close_on_blur, stop, toast]);
+  }, [phase.kind, status?.settings.close_on_blur]);
 
   // The longest dictation, by the clock too: a hidden or throttled page may deliver audio
   // late, but the mic still closes on time.
+  const since = phase.kind === "listening" ? phase.since : null;
   useEffect(() => {
-    if (phase.kind !== "listening") return;
-    const t = window.setTimeout(stop, (status?.settings.max_seconds ?? 60) * 1000);
+    if (since === null) return;
+    const t = window.setTimeout(() => stopRef.current(), since + max * 1000 - Date.now());
     return () => window.clearTimeout(t);
-  }, [phase.kind, status?.settings.max_seconds, stop]);
+  }, [since, max]);
 
   // The mic never outlives the composer.
   useEffect(
@@ -326,8 +333,9 @@ export function useDictation({
   } else if (phase.kind === "transcribing") {
     button = (
       <span className="dictation-pill" data-testid="dictation-transcribing">
+        <span className="dictation-where">Turning speech into text…</span>
         <Button size="sm" variant="ghost" loading onClick={cancel}>
-          Turning speech into text… Cancel
+          Cancel
         </Button>
       </span>
     );
@@ -339,6 +347,7 @@ export function useDictation({
         shortcut={SHORTCUT}
         className={`composer-mic${status.active_model === null ? " needs-model" : ""}`}
         data-testid="dictate-button"
+        data-tour="dictate"
         disabled={!enabled}
         aria-pressed={phase.kind === "opening" || undefined}
         onClick={toggle}

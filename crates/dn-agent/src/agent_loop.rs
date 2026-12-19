@@ -46,6 +46,11 @@ pub struct LoopConfig {
 
 /// The default for [`LoopConfig::max_identical_calls`].
 pub const MAX_IDENTICAL_CALLS: u32 = 3;
+/// How the stop note starts when the model's own calls to the app's tools kept failing. The UI
+/// shows its Choose model and Try again buttons for a note that starts with it (design
+/// ToolCallCard, approved 2026-12-17).
+pub const MODEL_FAILED_PREFIX: &str = "This model couldn't finish after ";
+
 /// The default for [`LoopConfig::max_tool_error_streak`].
 pub const MAX_TOOL_ERROR_STREAK: u32 = 3;
 
@@ -320,6 +325,8 @@ async fn run(
     let mut call_counts: std::collections::HashMap<(String, String), u32> =
         std::collections::HashMap::new();
     let mut error_streak = 0u32;
+    // Every failed call of the current streak was one of the app's own tools.
+    let mut streak_own = true;
 
     for step in 0..cfg.max_steps {
         if cancel.is_cancelled() {
@@ -411,7 +418,9 @@ async fn run(
                 None => break,
                 Some(Err(e)) => {
                     call_span.record(gen_ai::ERROR_TYPE, error_kind(&e));
-                    tracing::warn!(parent: &call_span, error = %e, "model call failed");
+                    // The kind only: a provider's error can echo the request, and the
+                    // request can hold mail. The full text goes only to the person.
+                    tracing::warn!(parent: &call_span, error = error_kind(&e), "model call failed");
                     return Err(e);
                 }
                 Some(Ok(StreamEvent::TextDelta { text: t })) => {
@@ -627,7 +636,15 @@ async fn run(
                 call_id: call.id.clone(),
                 output,
             });
-            error_streak = if failed { error_streak + 1 } else { 0 };
+            if failed {
+                if error_streak == 0 {
+                    streak_own = true;
+                }
+                streak_own &= tools.is_own_tool(&call.name);
+                error_streak += 1;
+            } else {
+                error_streak = 0;
+            }
             if error_streak >= cfg.max_tool_error_streak {
                 not_run(
                     &mut messages,
@@ -635,11 +652,18 @@ async fn run(
                     "Not run: the request stopped.",
                 );
                 let mut o = outcome(messages, meter, StopReason::ToolErrors, final_text, &last);
-                o.stop_note = Some(format!(
-                    "Stopped: {error_streak} tool calls in a row failed, the last one {}. \
-                     Check the tool, then try again.",
-                    shown_name(&call.name)
-                ));
+                o.stop_note = Some(if streak_own {
+                    format!(
+                        "{MODEL_FAILED_PREFIX}{error_streak} tries in a row. A larger model may \
+                         do better: choose another model and try again."
+                    )
+                } else {
+                    format!(
+                        "Stopped: {error_streak} tool calls in a row failed, the last one {}. \
+                         Check the tool, then try again.",
+                        shown_name(&call.name)
+                    )
+                });
                 return Ok(o);
             }
         }

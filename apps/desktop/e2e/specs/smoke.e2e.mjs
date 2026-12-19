@@ -1,6 +1,6 @@
 // Installer smoke test (release-preview workflow): the installed release build launches and
 // its main UI renders. A release build has no model, so the empty "no model" state is the
-// expected screen. Run with `npm run smoke` and DEMIOS_E2E_APP set to the installed binary.
+// expected screen. Run with `npm run smoke` and ALMEND_E2E_APP set to the installed binary.
 
 import { $, browser } from "@wdio/globals";
 

@@ -5,9 +5,10 @@
 // custom licences (any licence is allowed).
 
 import { Copy, Cpu, Download, Pause, Play, Plus, RotateCcw, ThumbsUp, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Api } from "../ipc/commands";
 import { errorMessage, type AddModelLink, type FitStatus, type LocalCompute, type LocalModelRow } from "../ipc/types";
+import { cachedName, uploadLine } from "../models";
 import { Badge, Button, ICON, IconButton, InlineMessage } from "./primitives";
 import { SetDefault } from "./SetDefault";
 import { useToast } from "./toast";
@@ -50,6 +51,30 @@ export const FIT: Record<FitStatus, { label: string; tone: "success" | "warning"
   memory_pressure: { label: "Memory pressure", tone: "warning" },
   memory_blocked: { label: "Won't fit", tone: "danger" },
 };
+
+const FIT_RANK: Record<FitStatus, number> = { ready: 0, caution: 1, memory_pressure: 1, memory_blocked: 2 };
+
+/** The list, best fit first (#1049): the models recommended for this computer, then the others
+ * that fit, then those that fit with limits, then those that won't fit; the largest first in
+ * each step; equal sizes keep their order. A model that won't fit is last even when it carries
+ * the Recommended chip. An estimated fit (a model not downloaded yet) ranks like a measured one. Files found in the Hugging Face cache come last, in the order they arrived: the
+ * person put them there, so they are not ranked. Plain code over the fit result and the size. */
+export function bestFitFirst(rows: LocalModelRow[]): LocalModelRow[] {
+  const key = (r: LocalModelRow): [number, number, number] =>
+    r.origin === "hf_cache"
+      ? [3, 0, 0]
+      : [r.fit.status === "memory_blocked" ? 2 : r.recommended === true ? 0 : 1, FIT_RANK[r.fit.status], -r.size];
+  return [...rows].sort((a, b) => {
+    const [x, y] = [key(a), key(b)];
+    return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+  });
+}
+
+/** Why a model fits or not. The "Fits" badge already says it fits, so that sentence is read to a
+ * screen reader only; every other status shows its sentence (#1049). */
+export function FitReason({ status, reason }: { status: FitStatus; reason: string }) {
+  return <span className={status === "ready" ? "dn-visually-hidden" : "dn-help"}>{reason}</span>;
+}
 
 export function LocalModelsCard({
   api,
@@ -195,52 +220,64 @@ export function LocalModelsCard({
               {h.d.label}
             </span>
             <span className="dn-help local-origin">From Hugging Face</span>
-            {h.kind !== "failed" && (
-              <div className="dl-progress">
-                <div
-                  className="dl-bar"
-                  role="progressbar"
-                  aria-labelledby={`hubdl-${key}`}
-                  aria-valuemin={0}
-                  aria-valuemax={h.total}
-                  aria-valuenow={h.done}
-                  aria-valuetext={`${formatBytes(h.done)} of ${formatBytes(h.total)}`}
-                >
-                  <span style={{ width: `${h.total > 0 ? Math.min(100, (h.done / h.total) * 100) : 0}%` }} />
-                </div>
-                <span className="dn-help">
-                  {h.kind === "paused" ? "Paused at " : ""}
-                  {formatBytes(h.done)} of {formatBytes(h.total)}
-                </span>
-              </div>
-            )}
             {h.kind === "failed" && <InlineMessage tone="error">{h.error}</InlineMessage>}
           </div>
-          <div className="row-actions local-actions">
-            {h.kind === "running" ? (
+          {h.kind === "failed" && (
+            <div className="row-actions local-actions">
               <Button
                 size="sm"
-                icon={<Pause {...ICON} aria-hidden="true" />}
+                icon={<RotateCcw {...ICON} aria-hidden="true" />}
                 aria-describedby={`hubdl-${key}`}
-                onClick={() =>
-                  void pauseHubDownload(api, h.d).catch((e: unknown) =>
-                    toast({ tone: "error", title: `Couldn't pause the download. ${errorMessage(e)}` }),
-                  )
-                }
+                onClick={() => runHub(h.d, 0)}
               >
-                Pause
+                Retry
               </Button>
-            ) : (
-              <Button
-                size="sm"
-                icon={(h.kind === "paused" ? <Play {...ICON} aria-hidden="true" /> : <RotateCcw {...ICON} aria-hidden="true" />)}
-                aria-describedby={`hubdl-${key}`}
-                onClick={() => runHub(h.d, h.kind === "paused" ? h.done : 0)}
+            </div>
+          )}
+          {h.kind !== "failed" && (
+            <div className="dl-strip">
+              <div
+                className="dl-bar"
+                role="progressbar"
+                aria-labelledby={`hubdl-${key}`}
+                aria-valuemin={0}
+                aria-valuemax={h.total}
+                aria-valuenow={h.done}
+                aria-valuetext={`${formatBytes(h.done)} of ${formatBytes(h.total)}`}
               >
-                {h.kind === "paused" ? "Resume" : "Retry"}
-              </Button>
-            )}
-          </div>
+                <span style={{ width: `${h.total > 0 ? Math.min(100, (h.done / h.total) * 100) : 0}%` }} />
+              </div>
+              <span className="dn-help dl-text">
+                {h.kind === "paused" ? "Paused at " : ""}
+                {formatBytes(h.done)} of {formatBytes(h.total)}
+              </span>
+              <span className="dl-controls">
+                {h.kind === "running" ? (
+                  <IconButton
+                    size="sm"
+                    label="Pause download"
+                    aria-label={`Pause download of ${h.d.label}`}
+                    onClick={() =>
+                      void pauseHubDownload(api, h.d).catch((e: unknown) =>
+                        toast({ tone: "error", title: `Couldn't pause the download. ${errorMessage(e)}` }),
+                      )
+                    }
+                  >
+                    <Pause {...ICON} aria-hidden="true" />
+                  </IconButton>
+                ) : (
+                  <IconButton
+                    size="sm"
+                    label="Resume download"
+                    aria-label={`Resume download of ${h.d.label}`}
+                    onClick={() => runHub(h.d, h.done)}
+                  >
+                    <Play {...ICON} aria-hidden="true" />
+                  </IconButton>
+                )}
+              </span>
+            </div>
+          )}
         </div>
       ))}
       {watchError !== null && (
@@ -256,9 +293,21 @@ export function LocalModelsCard({
         </InlineMessage>
       )}
       {watchError === null && rows.length === 0 && <p className="dn-help">No models in the catalogue.</p>}
-      {rows.map((r) => (
-        <LocalModelRowView key={r.id} api={api} row={r} onChanged={onReady} />
-      ))}
+      {bestFitFirst(rows)
+        .filter((r) => r.origin !== "hf_cache")
+        .map((r) => (
+          <LocalModelRowView key={r.id} api={api} row={r} onChanged={onReady} />
+        ))}
+      {rows.some((r) => r.origin === "hf_cache") && (
+        <>
+          <h3 className="local-found">Found on this computer</h3>
+          {rows
+            .filter((r) => r.origin === "hf_cache")
+            .map((r) => (
+              <LocalModelRowView key={r.id} api={api} row={r} onChanged={onReady} />
+            ))}
+        </>
+      )}
       <div className="dn-visually-hidden" role="status" aria-live="polite">
         {announce}
       </div>
@@ -320,8 +369,16 @@ function LocalModelRowView({
   const removing = row.removing === true;
   const blockedId = `local-${row.id}-blocked`;
 
-  const progress = (done: number, total: number, label: string) => (
-    <div className="dl-progress">
+  // The in-progress line (design-system §4): bar, size and time, then the icon-only controls,
+  // all on one line. `children` are the controls.
+  const strip = (body: ReactNode, children: ReactNode) => (
+    <div className="dl-strip" data-testid="dl-strip">
+      {body}
+      <span className="dl-controls">{children}</span>
+    </div>
+  );
+  const bar = (done: number, total: number, label: string) => (
+    <>
       <div
         className="dl-bar"
         role="progressbar"
@@ -333,15 +390,26 @@ function LocalModelRowView({
       >
         <span style={{ width: `${total > 0 ? Math.min(100, (done / total) * 100) : 0}%` }} />
       </div>
-      <span className="dn-help">{label}</span>
-    </div>
+      <span className="dn-help dl-text">{label}</span>
+    </>
+  );
+  const cancelButton = (
+    <IconButton
+      size="sm"
+      label="Cancel download"
+      aria-label={`Cancel download of ${row.name}`}
+      disabled={busy}
+      onClick={() => void cancel()}
+    >
+      <X {...ICON} aria-hidden="true" />
+    </IconButton>
   );
 
   return (
     <div className="row local-row" data-testid="local-model-row" data-state={s.state}>
       <div className="row-main">
         <span className="row-title" id={nameId}>
-          {row.name} <span className="dn-help">{row.quant} · {formatBytes(row.size)}</span>
+          {row.origin === "hf_cache" ? cachedName(row.repo) || row.name : row.name} <span className="dn-help">{row.quant} · {formatBytes(row.size)}</span>
           {row.recommended && (
             <>
               {" "}
@@ -351,16 +419,21 @@ function LocalModelRowView({
         </span>
         {row.origin !== "catalog" && (
           <span className="dn-help local-origin">
-            {row.origin === "hub" ? "From Hugging Face" : "From your Hugging Face cache, used where it is"}
+            {row.origin === "hub" ? "From Hugging Face" : `${uploadLine(row.repo)}, used where it is`}
             {row.location !== null ? (
               <>
                 {" · "}
-                <code>{row.location}</code>
+                <code>{row.origin === "hf_cache" ? row.location.split(/[\\/]/).pop() : row.location}</code>
               </>
             ) : null}
           </span>
         )}
         <span className="local-meta">
+          {s.state === "ready" && !removing && (
+            <Badge tone="local" icon={<Cpu {...SMALL} aria-hidden="true" />}>
+              On this device
+            </Badge>
+          )}
           <Badge
             tone={fit.tone}
             icon={<Cpu {...SMALL} aria-hidden="true" />}
@@ -368,11 +441,13 @@ function LocalModelRowView({
             {fit.label}
             {row.fit.estimated ? " (estimate)" : ""}
           </Badge>
-          <span className="dn-help">{row.fit.reason}</span>
+          <FitReason status={row.fit.status} reason={row.fit.reason} />
         </span>
         <span className="dn-help local-license">
-          Licence: {row.license === "" ? "not stated" : row.license} · Model card:{" "}
-          <code>{row.card_url.replace(/^https:\/\//, "")}</code>
+          <span className="local-license-text">
+            Licence: {row.license === "" ? "not stated" : row.license} · Model card:
+          </span>
+          <code title={row.card_url}>{row.card_url.replace(/^https:\/\//, "")}</code>
           <IconButton
             size="sm"
             label="Copy model card link"
@@ -390,19 +465,7 @@ function LocalModelRowView({
             Check the licence before downloading: it is missing, non-commercial or custom.
           </InlineMessage>
         )}
-        {s.state === "downloading" &&
-          progress(
-            s.done,
-            s.total,
-            [`${formatBytes(s.done)} of ${formatBytes(s.total)}`, formatEta(s.total - s.done, s.bytes_per_sec)]
-              .filter(Boolean)
-              .join(" · "),
-          )}
-        {s.state === "paused" && progress(s.done, s.total, `Paused at ${formatBytes(s.done)} of ${formatBytes(s.total)}`)}
         {s.state === "verifying" && <span className="dn-help">Checking the file…</span>}
-        {s.state === "queued" && (
-          <span className="dn-help">{s.resuming ? "Checking the partial download…" : "Starting…"}</span>
-        )}
         {s.state === "failed" && (
           <InlineMessage tone="error">{s.message}</InlineMessage>
         )}
@@ -423,29 +486,9 @@ function LocalModelRowView({
             loading={busy}
             onClick={() => void download()}
             aria-describedby={nameId}
+            {...(row.recommended === true ? { "data-tour": "get-model" } : {})}
           >
             Download model
-          </Button>
-        )}
-        {(s.state === "downloading" || s.state === "queued") && (
-          <Button icon={<Pause {...ICON} aria-hidden="true" />} loading={busy} onClick={() => void pause()}>
-            Pause
-          </Button>
-        )}
-        {s.state === "paused" && (
-          <Button icon={<Play {...ICON} aria-hidden="true" />} loading={busy} onClick={() => void download()}>
-            Resume
-          </Button>
-        )}
-        {(s.state === "downloading" || s.state === "queued" || s.state === "paused") && (
-          <Button
-            size="sm"
-            icon={<X {...ICON} aria-hidden="true" />}
-            disabled={busy}
-            aria-label={`Cancel download of ${row.name}`}
-            onClick={() => void cancel()}
-          >
-            Cancel download
           </Button>
         )}
         {s.state === "failed" && (
@@ -460,21 +503,17 @@ function LocalModelRowView({
         )}
         {s.state === "ready" && !removing && (
           <>
-            <Badge tone="local" icon={<Cpu {...SMALL} aria-hidden="true" />}>
-              On this device
-            </Badge>
             <SetDefault modelRef={row.model_ref} name={row.name} />
-            <Button
+            <IconButton
               size="sm"
-              icon={<Trash2 {...ICON} aria-hidden="true" />}
-              loading={busy}
-              disabled={row.remove_blocked !== null}
+              label="Remove model"
               aria-label={`Remove ${row.name} (${formatBytes(row.size)})`}
+              disabled={busy || row.remove_blocked !== null}
               {...(row.remove_blocked !== null ? { "aria-describedby": blockedId } : {})}
               onClick={() => void remove()}
             >
-              Remove
-            </Button>
+              <Trash2 {...ICON} aria-hidden="true" />
+            </IconButton>
           </>
         )}
         {row.fit.status === "memory_blocked" && s.state === "not_downloaded" && (
@@ -483,6 +522,62 @@ function LocalModelRowView({
           </span>
         )}
       </div>
+      {s.state === "downloading" &&
+        strip(
+          bar(
+            s.done,
+            s.total,
+            [`${formatBytes(s.done)} of ${formatBytes(s.total)}`, formatEta(s.total - s.done, s.bytes_per_sec)]
+              .filter(Boolean)
+              .join(" · "),
+          ),
+          <>
+            <IconButton
+              size="sm"
+              label="Pause download"
+              aria-label={`Pause download of ${row.name}`}
+              disabled={busy}
+              onClick={() => void pause()}
+            >
+              <Pause {...ICON} aria-hidden="true" />
+            </IconButton>
+            {cancelButton}
+          </>,
+        )}
+      {s.state === "queued" &&
+        strip(
+          <span className="dn-help dl-text dl-text-fill">
+            {s.resuming ? "Checking the partial download…" : "Starting…"}
+          </span>,
+          <>
+            <IconButton
+              size="sm"
+              label="Pause download"
+              aria-label={`Pause download of ${row.name}`}
+              disabled={busy}
+              onClick={() => void pause()}
+            >
+              <Pause {...ICON} aria-hidden="true" />
+            </IconButton>
+            {cancelButton}
+          </>,
+        )}
+      {s.state === "paused" &&
+        strip(
+          bar(s.done, s.total, `Paused at ${formatBytes(s.done)} of ${formatBytes(s.total)}`),
+          <>
+            <IconButton
+              size="sm"
+              label="Resume download"
+              aria-label={`Resume download of ${row.name}`}
+              disabled={busy}
+              onClick={() => void download()}
+            >
+              <Play {...ICON} aria-hidden="true" />
+            </IconButton>
+            {cancelButton}
+          </>,
+        )}
     </div>
   );
 }

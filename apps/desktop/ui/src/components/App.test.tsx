@@ -2,7 +2,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { LangContext, dirOf } from "../i18n";
 import type { Api } from "../ipc/commands";
+import { tourText } from "../tour/text";
 import type {
   AddModelLink,
   ApprovalPrompt,
@@ -14,8 +16,10 @@ import type {
   ChatFile,
   ProjectFile,
   Settings,
+  TourState,
   StoredMessage,
   ChatSummary,
+  DefinitionView,
   LocalModelEvent,
   LocalModelRow,
   ToolEvent,
@@ -35,6 +39,13 @@ const noAddons = {
     throw { code: "node_addons_unavailable", message: "unavailable" };
   },
   nodeAddonConsent: async () => null,
+  nodeConnectServers: async () => {
+    throw { code: "node_not_paired", message: "No Node." };
+  },
+  nodeConnectAdd: async () => ({ warning: null }),
+  nodeConnectRemove: async () => ({ warning: null }),
+  nodeConnectSignin: async () => null,
+  nodeConnectCancelSignin: async () => null,
   nodeAddonsSetPaused: async (p: boolean) => p,
   addonsWatch: async () => null,
   addonDetail: async () => {
@@ -156,6 +167,8 @@ function fakeApi() {
     updates: [] as [string, string, string][],
     moves: [] as [string, string | null][],
     renames: [] as [string, string][],
+    /** Pinned project and chat ids (#1141), most recent first. */
+    pins: { projects: [] as string[], chats: [] as string[] },
   };
   let approvalSink: ((e: ToolEvent) => void) | null = null;
   const responses: [string, string][] = [];
@@ -165,6 +178,7 @@ function fakeApi() {
   const downloads: string[] = [];
   const pauses: string[] = [];
   const chatSkills = new Map<string, string | null>();
+  const modelCalls: [string, string][] = [];
   const answerSkills: { message_id: string; name: string; label: string }[] = [];
   const localRows: LocalModelRow[] = [
     {
@@ -227,6 +241,7 @@ function fakeApi() {
     chat_model_tools: true,
     compute: null,
   });
+  let tourState: TourState = { status: "new", done: [], hidden: false, collapsed: false };
   const api: Api = {
     voiceStatus: async () => ({
       settings: { dictation: null, model: null, language: null, close_on_blur: true, max_seconds: 60 },
@@ -255,6 +270,7 @@ function fakeApi() {
     artifactChildClose: async () => null,
     messageSources: async () => null,
     knowledgeStatus: async () => ({ offer: "ask", model: null, embedding: null }),
+    titlebarDoubleClick: async () => null,
     knowledgeOffer: async () => null,
     appInfo: async () => ({ version: "0.1.0", dev_fake_model: true, data_dir: "/tmp", models_dir: "/tmp/models", updates: launch.mode }),
     checkForUpdate: async () => ({ status: "up_to_date", current: "0.1.0" }) as const,
@@ -319,9 +335,10 @@ function fakeApi() {
       return null;
     },
     listConversations: async () => [...convs],
-    createConversation: async (projectId = null) => {
+    createConversation: async (projectId = null, model = null) => {
       created.push(projectId);
-      const c = { id: id(), title: "New chat", model: null, project_id: projectId, incognito: false, created_at: n, updated_at: n };
+      const c = { id: id(), title: "New chat", model, project_id: projectId, incognito: false, created_at: n, updated_at: n };
+      if (model !== null) modelCalls.push([c.id, model]);
       convs.unshift(c);
       msgs.set(c.id, []);
       return c;
@@ -383,6 +400,14 @@ function fakeApi() {
       return before;
     },
     listProjectFiles: async (pid) => files.filter((f) => f.project_id === pid),
+    listPins: async () => ({ projects: [...project.pins.projects], chats: [...project.pins.chats] }),
+    setPinned: async (kind, pid, pinned) => {
+      const list = kind === "project" ? project.pins.projects : project.pins.chats;
+      const i = list.indexOf(pid);
+      if (pinned && i < 0) list.unshift(pid);
+      if (!pinned && i >= 0) list.splice(i, 1);
+      return null;
+    },
     listDefinitions: async () => ({ definitions: [], files: [] }),
     saveDefinition: async () => {
       throw { code: "invalid", message: "not in this test" };
@@ -518,14 +543,15 @@ function fakeApi() {
     },
     listChatFiles: async (cid) =>
       chat.files.filter((f) => f.conversation_id === cid && !f.removed).map(({ removed: _r, ...f }) => f),
-    addChatFiles: async (cid, projectId, onProgress) => {
+    addChatFiles: async (cid, projectId, model, onProgress) => {
       chat.addCalls.push([cid, projectId]);
       if (chat.pick.length === 0 && chat.skipped.length === 0) {
         return { cancelled: true, added: [], skipped: [], conversation_id: null };
       }
       let conversationId = cid;
       if (conversationId === null) {
-        const c = { id: id(), title: "New chat", model: null, project_id: projectId, incognito: false, created_at: n, updated_at: n };
+        const c = { id: id(), title: "New chat", model, project_id: projectId, incognito: false, created_at: n, updated_at: n };
+        if (model !== null) modelCalls.push([c.id, model]);
         convs.unshift(c);
         msgs.set(c.id, []);
         conversationId = c.id;
@@ -587,6 +613,12 @@ function fakeApi() {
       chatSkills.set(cid, skill);
       return null;
     },
+    setChatModel: async (cid, model) => {
+      modelCalls.push([cid, model]);
+      const c = convs.find((x) => x.id === cid);
+      if (c) c.model = model;
+      return { grants_reset: false };
+    },
     sendMessage: async (cid, text, onEvent) => {
       listener = onEvent;
       const u = m(cid, "user", text, "complete");
@@ -595,13 +627,18 @@ function fakeApi() {
       const c = convs.find((x) => x.id === cid);
       if (c) c.title = text;
       const sk = chatSkills.get(cid);
-      return { user_message: u, assistant_message: a, title: text, skill: sk === "proofread" ? "Proofread" : null };
+      return { user_message: u, assistant_message: a, title: text, skill: sk === "proofread" ? "Proofread" : null, grants_reset: false };
     },
     regenerate: async () => {
       throw { code: "invalid_input", message: "Nothing to regenerate." };
     },
     stopGeneration: async () => true,
     getSettings: async () => settings,
+    getTour: async () => tourState,
+    setTour: async (t) => {
+      tourState = t;
+      return t;
+    },
     updateSettings: async (s) => {
       settings = s;
       return s;
@@ -631,6 +668,10 @@ function fakeApi() {
     setRemoteServerForwards: async () => catalog(),
     deleteProviderKey: async () => catalog(),
     restoreProviderKey: async () => catalog(),
+    freePlanPresets: async () => [],
+    addFreePlanServer: async () => catalog(),
+    setGeminiRegion: async () => catalog(),
+    checkProviderKey: async () => 0,
     watchLocalModels: async (onEvent) => {
       localSink = onEvent;
       return localRows;
@@ -680,6 +721,25 @@ function fakeApi() {
       return structuredClone(a);
     },
     listUnknownOutcomes: async () => [...unknowns],
+    listActivity: async () => ({ entries: [], more: false, keep_full_text: false, unrecorded: 0 }),
+    deleteActivity: async () => null,
+    nodeActivityStatus: async () => ({
+      paired: false,
+      name: null,
+      last_copied_ms: null,
+      problem: null,
+      delete_pending: false,
+      failures: 0,
+    }),
+    retryNodeActivity: async () => ({
+      paired: false,
+      name: null,
+      last_copied_ms: null,
+      problem: null,
+      delete_pending: false,
+      failures: 0,
+    }),
+    setActivityFullText: async () => null,
     resolveUnknownOutcome: async (key, happened) => {
       resolved.push([key, happened]);
       unknowns.splice(0);
@@ -688,6 +748,7 @@ function fakeApi() {
   };
   return {
     api,
+    modelCalls,
     launch,
     chat,
     project,
@@ -851,7 +912,7 @@ describe("App", () => {
       });
     });
     expect(await screen.findByText(/summarising the earlier messages failed/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Start a new chat" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start new chat" }));
     expect(await screen.findByText("What can I help with?")).toBeTruthy();
   });
 
@@ -895,7 +956,7 @@ describe("App", () => {
     expect(box.getAttribute("aria-describedby")).toContain("composer-disclosure");
     expect(document.getElementById("composer-disclosure")?.textContent).toContain("can be wrong");
 
-    fireEvent.click(screen.getByRole("button", { name: "Got it" }));
+    fireEvent.click(screen.getByRole("button", { name: "Not now" }));
     await waitFor(() => expect(screen.queryByText(/Almend lets you chat with AI models you choose/)).toBeNull());
     expect(document.activeElement).toBe(box);
     expect(saved).toMatchObject({ ai_notice_seen: true });
@@ -1020,7 +1081,7 @@ describe("App", () => {
     render(<App api={api} />);
     await openSettings("General");
     fireEvent.click(await screen.findByRole("button", { name: "Privacy policy" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Accessibility statement" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Accessibility" }));
     await waitFor(() => expect(links).toEqual(["https://almend.ai/privacy", "https://almend.ai/accessibility"]));
     expect(screen.queryByText(/Couldn't open the page/)).toBeNull();
     expect(screen.queryByRole("button", { name: /Impressum|Imprint|Legal notice/ })).toBeNull();
@@ -1095,6 +1156,170 @@ describe("App", () => {
     expect(document.getElementById("composer-disclosure")).toBeTruthy();
   });
 
+  it("says so when a turn with another model reset the chat's allowed tools", async () => {
+    const { api } = fakeApi();
+    const send = api.sendMessage;
+    api.sendMessage = async (...args) => ({ ...(await send(...args)), grants_reset: true });
+    render(<App api={api} />);
+    const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "hi" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByText("Allowed tools were reset because the model changed")).toBeTruthy();
+  });
+
+  describe("a model per chat (#878)", () => {
+    /** The fixture's catalog with another local model and a provider model without a key. */
+    function withModels(api: Api, keyed = false) {
+      const list = api.listModels;
+      api.listModels = async () => {
+        const c = await list();
+        return {
+          ...c,
+          models: [
+            ...c.models,
+            { model_ref: "local:other", label: "Other", source: "dev", capabilities: ["chat"], available: true, note: null },
+            { model_ref: "byok:openai:gpt-5", label: "gpt-5", source: "byok", capabilities: ["chat"], available: keyed, note: null },
+          ],
+        };
+      };
+    }
+
+    async function openPicker() {
+      const trigger = await screen.findByRole("button", { name: /^Model for this chat:/ });
+      trigger.focus();
+      fireEvent.keyDown(trigger, { key: "Enter" });
+      return screen.findByRole("menu");
+    }
+
+    it("picks a new chat's model before its first message and keeps the Chat slot", async () => {
+      const { api, modelCalls } = fakeApi();
+      withModels(api);
+      render(<App api={api} />);
+      const menu = await openPicker();
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /Other/ }));
+      expect(await screen.findByRole("button", { name: /^Model for this chat: On this device · Other/ })).toBeTruthy();
+      const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+      fireEvent.change(box, { target: { value: "hi" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      await waitFor(() => expect(modelCalls).toEqual([["id-1", "local:other"]]));
+    });
+
+    it("switches an open chat, says so in the chat, and offers Set up for a model without a key", async () => {
+      const { api, modelCalls } = fakeApi();
+      withModels(api);
+      const conv = await api.createConversation(null);
+      await api.setChatModel(conv.id, "local:dev-fake");
+      modelCalls.length = 0;
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: conv.title }));
+      let menu = await openPicker();
+      expect(within(menu).getByRole("menuitem", { name: /gpt-5, not set up/ })).toBeTruthy();
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /Other/ }));
+      await waitFor(() => expect(modelCalls).toEqual([[conv.id, "local:other"]]));
+      expect(await screen.findByRole("button", { name: /^Model for this chat: On this device · Other/ })).toBeTruthy();
+      menu = await openPicker();
+      fireEvent.click(within(menu).getByRole("menuitem", { name: /gpt-5/ }));
+      expect(await screen.findByRole("heading", { level: 1, name: "Models" })).toBeTruthy();
+      expect(modelCalls).toHaveLength(1);
+    });
+
+    it("a chat whose model is gone offers Choose another model, which opens the picker", async () => {
+      const { api } = fakeApi();
+      withModels(api);
+      api.sendMessage = async () => {
+        throw { code: "model_unavailable", message: "This chat's model isn't available. Choose another model.", recovery: [] };
+      };
+      render(<App api={api} />);
+      const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+      fireEvent.change(box, { target: { value: "hi" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      fireEvent.click(await screen.findByRole("button", { name: "Choose another model" }));
+      expect(await screen.findByRole("menu")).toBeTruthy();
+    });
+
+    it("a picked model that can't answer creates no chat and sends nothing (#944)", async () => {
+      const { api, modelCalls } = fakeApi();
+      withModels(api);
+      const create = api.createConversation;
+      api.createConversation = async (projectId = null, model = null) => {
+        if (model !== null) throw { code: "model_unavailable", message: "Other isn't available.", recovery: [] };
+        return create(projectId, model);
+      };
+      let sent = 0;
+      api.sendMessage = async () => {
+        sent += 1;
+        throw new Error("not reached");
+      };
+      render(<App api={api} />);
+      const menu = await openPicker();
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /Other/ }));
+      const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+      fireEvent.change(box, { target: { value: "hi" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      expect(await screen.findByText(/Other isn't available/)).toBeTruthy();
+      expect(await api.listConversations()).toEqual([]);
+      expect(sent).toBe(0);
+      expect(modelCalls).toEqual([]);
+    });
+
+    it("a model picked before attaching a file is the new chat's, and its provider is named", async () => {
+      const { api, modelCalls, chat } = fakeApi();
+      withModels(api, true);
+      render(<App api={api} />);
+      const menu = await openPicker();
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /gpt-5/ }));
+      chat.pick = [{ name: "orders.csv", size: 676 }];
+      fireEvent.click(await screen.findByRole("button", { name: "Attach a data file" }));
+      expect(await screen.findByText("orders.csv")).toBeTruthy();
+      await waitFor(() => expect(modelCalls).toEqual([["id-1", "byok:openai:gpt-5"]]));
+      expect(screen.getByText(/OpenAI gets what the data tools compute/)).toBeTruthy();
+    });
+
+    it("consent finishes the switch in the chat it was asked for", async () => {
+      const { api, modelCalls } = fakeApi();
+      withModels(api, true);
+      const a = await api.createConversation(null);
+      const b = await api.createConversation(null);
+      await api.renameConversation(a.id, "Chat A");
+      await api.renameConversation(b.id, "Chat B");
+      let refused = false;
+      const set = api.setChatModel;
+      api.setChatModel = async (cid, model) => {
+        if (!refused) {
+          refused = true;
+          throw { code: "consent_needed", message: "This chat has content from Gmail.", consent: { server_id: "gmail", name: "Gmail" } };
+        }
+        return set(cid, model);
+      };
+      api.setCloudConsent = async (_id, allowed) => ({ allowed, asked: true });
+      modelCalls.length = 0;
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Chat A" }));
+      const menu = await openPicker();
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /gpt-5/ }));
+      expect(await screen.findByText("Can Gmail's content go to your cloud chat model?")).toBeTruthy();
+      // Another chat opens while the question is up.
+      const other = screen.getByRole("button", { name: "Chat B", hidden: true });
+      fireEvent.click(other);
+      await waitFor(() => expect(other.getAttribute("aria-current")).toBe("page"));
+      fireEvent.click(screen.getByRole("button", { name: "Allow cloud models" }));
+      await waitFor(() => expect(modelCalls).toEqual([[a.id, "byok:openai:gpt-5"]]));
+    });
+
+    it("can't switch while a reply streams", async () => {
+      const { api } = fakeApi();
+      withModels(api);
+      render(<App api={api} />);
+      const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+      fireEvent.change(box, { target: { value: "hi" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      await waitFor(() =>
+        expect((screen.getByRole("button", { name: /^Model for this chat:/ }) as HTMLButtonElement).disabled).toBe(true),
+      );
+      expect(screen.getByRole("button", { name: /Wait for the reply to finish, or stop it/ })).toBeTruthy();
+    });
+  });
+
   it("keeps the prompt when sending fails", async () => {
     const { api } = fakeApi();
     api.sendMessage = async () => {
@@ -1127,9 +1352,9 @@ describe("App", () => {
     fireEvent.keyDown(box, { key: "Enter" });
     fireEvent.click(await screen.findByRole("button", { name: "Allow Gmail's content for cloud models" }));
     expect(await screen.findByText("Can Gmail's content go to your cloud chat model?")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Allow for cloud models" }));
+    fireEvent.click(screen.getByRole("button", { name: "Allow cloud models" }));
     await waitFor(() => expect(asked).toEqual([["gmail", true]]));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Choose a local model" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Choose local model" })).toBeNull());
     expect(sent).toBe(1);
     expect(box.value).toBe("hi");
   });
@@ -1267,15 +1492,99 @@ describe("App", () => {
     };
     render(<App api={api} />);
     await openSettings("Models");
-    fireEvent.click(await screen.findByRole("button", { name: "Set Tiny Model as default for Chat" }));
+    // One task suits it here (the fake has one chat slot): a button that names the task.
+    const use = await screen.findByRole("button", { name: "Use for Chat (Tiny Model)" });
+    expect(use.textContent).toBe("Use for Chat");
+    fireEvent.click(use);
     expect(await screen.findByText("Now used for Chat")).toBeTruthy();
     expect((await api.getSettings()).slots["chat"]).toBe("local:m1");
-    expect(await screen.findByText("Default for Chat")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Set Tiny Model as default for Chat" })).toBeNull();
+    expect(await screen.findByText("Default for new chats")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Use for Chat (Tiny Model)" })).toBeNull();
     // A provider's models, once its key is saved, have it too.
     fireEvent.click(screen.getByRole("tab", { name: "Providers" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Set gpt-5 as default for Chat" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Use for Chat (gpt-5)" }));
     await waitFor(async () => expect((await api.getSettings()).slots["chat"]).toBe("byok:openai:gpt-5"));
+  });
+
+  it("a provider's model, with Chat and Background both open, has one Default for… menu", async () => {
+    const f = fakeApi();
+    const { api } = f;
+    await api.updateSettings({ slots: {}, telemetry_enabled: false, ai_notice_seen: true });
+    const list = api.listModels;
+    api.listModels = async () => {
+      const c = await list();
+      const claude = { model_ref: "byok:openai:gpt-5", label: "OpenAI · gpt-5", source: "byok" as const, capabilities: ["chat" as const], available: true, note: null };
+      const fast = { slot_id: "fast", label: "Background", description: "Background jobs", capability: "chat" as const };
+      return { ...c, slots: [...c.slots, fast], models: [...c.models, claude], providers: [{ id: "openai", name: "OpenAI", key: "saved" as const }] };
+    };
+    render(<App api={api} />);
+    await openSettings("Models");
+    fireEvent.click(await screen.findByRole("tab", { name: "Providers" }));
+    const trigger = await screen.findByRole("button", { name: "Default for… (gpt-5)" });
+    expect(trigger.textContent).toBe("Default for…");
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    const items = await screen.findAllByRole("menuitem");
+    expect(items.map((i) => i.textContent)).toEqual(["Chat", "Background"]);
+    fireEvent.click(items[1]!);
+    await waitFor(async () => expect((await api.getSettings()).slots["fast"]).toBe("byok:openai:gpt-5"));
+    // Chat is still open: the row now has a button that names it.
+    expect(await screen.findByRole("button", { name: "Use for Chat (gpt-5)" })).toBeTruthy();
+    expect(screen.getByText("Default for Background")).toBeTruthy();
+  });
+
+  // Provider rows (#1138): one row per model, the warning once per provider, the menu named for what it does.
+  it("a provider's models: one note for the provider, a search line per model, and a reminder only once it is on", async () => {
+    const f = fakeApi();
+    const { api } = f;
+    await api.updateSettings({ slots: {}, telemetry_enabled: false, ai_notice_seen: true });
+    const list = api.listModels;
+    const claude = (id: string, label: string, available = true) => ({
+      model_ref: `byok:anthropic:${id}`,
+      label: `Anthropic · ${label}`,
+      source: "byok" as const,
+      capabilities: ["chat" as const],
+      available,
+      note: available ? null : "Not in this build yet",
+    });
+    api.listModels = async () => {
+      const c = await list();
+      return {
+        ...c,
+        // Chat and Background both open, so each usable model has the menu.
+        slots: [...c.slots, { slot_id: "fast", label: "Background", description: "Background jobs", capability: "chat" as const }],
+        models: [...c.models, claude("a", "Claude A"), claude("b", "Claude B"), claude("c", "Claude C", false)],
+        providers: [{ id: "anthropic", name: "Anthropic", key: "saved" as const }],
+      };
+    };
+    render(<App api={api} />);
+    await openSettings("Models");
+    fireEvent.click(await screen.findByRole("tab", { name: "Providers" }));
+    const rows = await screen.findAllByTestId("provider-model");
+    expect(rows).toHaveLength(3);
+    // The warning is said once, above the list, not under each model.
+    const note = "Turn on Search the web for a model and Anthropic searches the web for its chats.";
+    expect(screen.getAllByText(new RegExp(`^${note}`.replace(/\./g, "\\.")))).toHaveLength(1);
+    expect(screen.getAllByText(/instructions planted on a page/)).toHaveLength(1);
+    expect(screen.getByText("Models that search the web.")).toBeTruthy();
+    // Each usable model has its own switch and a Default for… menu, and the label is in its row.
+    const a = within(rows[0]!);
+    const sw = await a.findByRole("switch", { name: "Search the web with Claude A" });
+    expect(a.getByRole("button", { name: "Default for… (Claude A)" })).toBeTruthy();
+    expect(await within(rows[1]!).findByRole("switch", { name: "Search the web with Claude B" })).toBeTruthy();
+    // The switch is in the model's row, not inside its name column.
+    expect(sw.closest(".model-row-name")).toBeNull();
+    expect(sw.closest("[data-testid=provider-model]")).toBe(rows[0]);
+    // A model that isn't usable has no switch and no menu.
+    expect(within(rows[2]!).queryByRole("switch")).toBeNull();
+    expect(within(rows[2]!).queryByRole("button", { name: /^Default for/ })).toBeNull();
+    // No reminder while off; one line once on, tied to the switch.
+    expect(screen.queryByText(/unchecked/)).toBeNull();
+    fireEvent.click(sw);
+    const line = await a.findByText("Pages it finds go straight to Claude A, unchecked. Tools that act still ask you first.");
+    expect(sw.getAttribute("aria-describedby")).toBe(line.id);
+    expect(within(rows[1]!).queryByText(/unchecked/)).toBeNull();
+    expect(screen.getAllByText(/instructions planted on a page/)).toHaveLength(1);
   });
 
   it("shows models and settings with telemetry off", async () => {
@@ -1301,7 +1610,8 @@ describe("App", () => {
     expect(screen.getByText(/Read-only tools run without asking/)).toBeTruthy();
     // No inert telemetry switch; a plain statement instead (T-STORE-11).
     expect(await screen.findByText(/Almend collects no usage data/)).toBeTruthy();
-    expect(screen.queryByRole("switch")).toBeNull();
+    // The only switch in Settings is the Activity one (#897); none is for usage data.
+    expect(screen.queryByRole("switch", { name: /usage|telemetry|analytics/i })).toBeNull();
     expect(screen.getByText("Where your data goes")).toBeTruthy();
   });
 
@@ -1450,7 +1760,7 @@ describe("App", () => {
     const card = await screen.findByTestId("approval-card");
     expect(card.textContent).toContain('"path": "notes/todo.md"');
     expect(screen.getByText("Changes local data")).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Always allow in this chat/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Allow 8 hours/ })).toBeTruthy();
     expect(f.responses).toEqual([]);
     // Keys in the first 500 ms after the card appears are ignored.
     fireEvent.keyDown(card, { key: "Enter", metaKey: true, ctrlKey: true });
@@ -1464,7 +1774,7 @@ describe("App", () => {
     // Destructive: no "always allow"; Esc denies.
     act(() => f.approve({ type: "requested", prompt: prompt("destructive") }));
     const card2 = await screen.findByTestId("approval-card");
-    expect(screen.queryByRole("button", { name: /Always allow in this chat/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Allow 8 hours/ })).toBeNull();
     await act(() => new Promise((r) => setTimeout(r, 550)));
     fireEvent.keyDown(card2, { key: "Escape" });
     await waitFor(() => expect(f.responses[1]).toEqual(["r-destructive", "deny"]));
@@ -1493,7 +1803,7 @@ describe("App", () => {
       }),
     );
     const card = await screen.findByTestId("approval-card");
-    expect(screen.queryByRole("button", { name: /Always allow in this chat/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Allow 8 hours/ })).toBeNull();
     expect(screen.getByRole("button", { name: /Allow once/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Deny/ })).toBeTruthy();
     const why = screen.getByTestId("approval-why");
@@ -1709,7 +2019,7 @@ describe("App", () => {
     const bar = await screen.findByRole("progressbar");
     expect(bar.getAttribute("aria-valuenow")).toBe("500000000");
     expect(screen.getByText(/500 MB of 2.0 GB · 3 min left/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Pause download of / }));
     await waitFor(() => expect(f.pauses).toEqual(["m1"]));
 
     act(() =>
@@ -1864,13 +2174,70 @@ describe("Launch update check (#95)", () => {
   });
 });
 
+/** Opens a project from the Projects page (the sidebar lists only pinned ones, #1141). */
+async function openProject(name: string) {
+  fireEvent.click(await screen.findByTestId("open-projects"));
+  const page = await screen.findByTestId("projects-page");
+  fireEvent.click(within(page).getByRole("button", { name }));
+  return screen.findByRole("heading", { level: 1, name });
+}
+
+/** From a project's home to its settings, optionally by a summary link. */
+async function openProjectSettings() {
+  fireEvent.click(await screen.findByRole("button", { name: "Project settings" }));
+  return screen.findByRole("heading", { level: 1, name: "Project settings" });
+}
+
+/** A chat's menu on the project's home (its title is also in the sidebar's Recent list). */
+async function homeChatMenuItem(title: string, item: string) {
+  const list = screen.getByTestId("project-chats");
+  const trigger = await within(list).findByRole("button", { name: `More actions for “${title}”` });
+  trigger.focus();
+  fireEvent.keyDown(trigger, { key: "Enter" });
+  fireEvent.click(await screen.findByRole("menuitem", { name: item }));
+}
+
+const def = (id: string, kind: DefinitionView["kind"], status: DefinitionView["status"], target: DefinitionView["target"]): DefinitionView => ({
+  id,
+  kind,
+  name: id,
+  synonyms: [],
+  description: null,
+  words: id,
+  status,
+  set_at_ms: 0,
+  source: { kind: "added" },
+  unusable: null,
+  target,
+  versions: [],
+});
+
+const proj = (id: string, name: string, extra: Partial<Project> = {}): Project => ({
+  id,
+  name,
+  instructions: "",
+  created_at: 0,
+  updated_at: 0,
+  ...extra,
+});
+const conv = (id: string, title: string, project_id: string | null, updated_at = 0): Conversation => ({
+  id,
+  title,
+  model: null,
+  project_id,
+  incognito: false,
+  created_at: 0,
+  updated_at,
+});
+
 describe("Projects", () => {
   it("shows the chat list's error, not a guessed list, if reloading after a project delete fails", async () => {
     const { api, projects, convs } = fakeApi();
-    projects.push({ id: "p1", name: "Thesis", instructions: "", created_at: 0, updated_at: 0 });
-    convs.push({ id: "c1", title: "In project", model: null, project_id: "p1", incognito: false, created_at: 0, updated_at: 0 });
+    projects.push(proj("p1", "Thesis"));
+    convs.push(conv("c1", "In project", "p1"));
     render(<App api={api} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Thesis" }));
+    await openProject("Thesis");
+    await openProjectSettings();
     api.listConversations = async () => {
       throw { code: "storage", message: "Could not read or write local data." };
     };
@@ -1879,11 +2246,13 @@ describe("Projects", () => {
     expect(screen.queryByRole("button", { name: "In project" })).toBeNull();
   });
 
-  it("lists none at first, asks for a name and opens the new project", async () => {
+  it("has no project list in the sidebar: a Projects item opens the page, which asks for a name and opens the new project", async () => {
     const { api, projects } = fakeApi();
     render(<App api={api} />);
-    expect(await screen.findByText("Group chats with their own files and instructions.")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "New project" }));
+    expect(await screen.findByText(/Nothing pinned/)).toBeTruthy();
+    fireEvent.click(screen.getByTestId("open-projects"));
+    expect(await screen.findByRole("heading", { level: 2, name: "No projects yet" })).toBeTruthy();
+    fireEvent.click(screen.getAllByRole("button", { name: "New project" })[0]!);
     const name = await screen.findByLabelText("Name");
     expect(document.activeElement).toBe(name);
     fireEvent.click(screen.getByRole("button", { name: "Create project" }));
@@ -1893,8 +2262,14 @@ describe("Projects", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create project" }));
     const heading = await screen.findByRole("heading", { level: 1, name: "Thesis" });
     await waitFor(() => expect(document.activeElement).toBe(heading));
-    expect(await screen.findByRole("button", { name: "Thesis" })).toBeTruthy();
-    expect(screen.getByText("No files yet.")).toBeTruthy();
+    expect(await screen.findByText(/No chats yet\. Type above to start the first one/)).toBeTruthy();
+    expect(await screen.findByText("No files yet")).toBeTruthy();
+    expect(screen.getByText("None yet")).toBeTruthy();
+    expect(screen.getByText("Not set")).toBeTruthy();
+    // The new project is open, so the sidebar keeps it in view, marked not pinned.
+    const item = screen.getByTestId("project-item");
+    expect(item.textContent).toContain("Thesis");
+    expect(item.textContent).toContain("not pinned");
   });
 
   it("shows an error with Retry when projects can't load", async () => {
@@ -1904,20 +2279,22 @@ describe("Projects", () => {
     expect(await screen.findByText(/Couldn't load projects/)).toBeTruthy();
     project.failList = false;
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByText("Group chats with their own files and instructions.")).toBeTruthy();
+    expect(await screen.findByText(/Nothing pinned/)).toBeTruthy();
   });
 
   it("keeps unsaved instructions while a chat is open, then saves them", async () => {
     const { api, project, projects } = fakeApi();
-    projects.push({ id: "p1", name: "Thesis", instructions: "", created_at: 0, updated_at: 0 });
+    projects.push(proj("p1", "Thesis"));
     render(<App api={api} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Thesis" }));
+    await openProject("Thesis");
+    await openProjectSettings();
     const box = await screen.findByLabelText("Instructions");
     fireEvent.change(box, { target: { value: "Cite sources." } });
     expect(screen.getByText("Unsaved changes")).toBeTruthy();
     // Look at a chat and come back: the draft is still there.
     fireEvent.click(screen.getByTestId("new-chat"));
-    fireEvent.click(await screen.findByRole("button", { name: "Thesis" }));
+    await openProject("Thesis");
+    await openProjectSettings();
     expect(((await screen.findByLabelText("Instructions")) as HTMLTextAreaElement).value).toBe("Cite sources.");
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     expect(await screen.findByText("Project saved")).toBeTruthy();
@@ -1925,41 +2302,83 @@ describe("Projects", () => {
     expect(screen.queryByText("Unsaved changes")).toBeNull();
   });
 
+  it("asks before leaving the settings with unsaved changes, and goes back to the home without asking when there are none", async () => {
+    const { api, project, projects } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    render(<App api={api} />);
+    await openProject("Thesis");
+    await openProjectSettings();
+    // Nothing changed: Back goes straight to the project's home.
+    fireEvent.click(screen.getByRole("button", { name: "Thesis" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Thesis" })).toBeTruthy();
+    await openProjectSettings();
+    fireEvent.change(await screen.findByLabelText("Instructions"), { target: { value: "Cite sources." } });
+    fireEvent.click(screen.getByRole("button", { name: "Thesis" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Leave without saving?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Keep editing" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(screen.getByRole("heading", { level: 1, name: "Project settings" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Thesis" }));
+    // The confirm button arms a moment after the dialog opens (ConfirmDialog).
+    const discard = await screen.findByRole("button", { name: "Discard changes" });
+    await waitFor(() => expect((discard as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(discard);
+    expect(await screen.findByRole("heading", { level: 1, name: "Thesis" })).toBeTruthy();
+    expect(project.updates).toHaveLength(0);
+    // The discarded text is gone.
+    await openProjectSettings();
+    expect(((await screen.findByLabelText("Instructions")) as HTMLTextAreaElement).value).toBe("");
+  });
+
   it("refuses instructions over the limit without calling the backend", async () => {
     const { api, project, projects } = fakeApi();
-    projects.push({ id: "p1", name: "Thesis", instructions: "", created_at: 0, updated_at: 0 });
+    projects.push(proj("p1", "Thesis"));
     render(<App api={api} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Thesis" }));
+    await openProject("Thesis");
+    await openProjectSettings();
     fireEvent.change(await screen.findByLabelText("Instructions"), { target: { value: "x".repeat(8001) } });
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     expect(await screen.findByText(/Instructions can be at most 8,000 characters/)).toBeTruthy();
     expect(project.updates).toHaveLength(0);
   });
 
-  it("starts a chat in the project on the first message", async () => {
+  it("starts a chat in the project from its home, with the first message", async () => {
     const { api, projects, created } = fakeApi();
-    projects.push({ id: "p1", name: "Thesis", instructions: "", created_at: 0, updated_at: 0 });
+    projects.push(proj("p1", "Thesis"));
     render(<App api={api} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Thesis" }));
-    fireEvent.click(await screen.findByRole("button", { name: "New chat" }));
-    const box = await screen.findByLabelText("Message");
-    expect(screen.getByText("Thesis / New chat")).toBeTruthy();
+    await openProject("Thesis");
+    const box = await screen.findByPlaceholderText("Start a chat in Thesis");
     fireEvent.change(box, { target: { value: "Outline chapter 2" } });
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(created).toEqual(["p1"]));
-    // The chat shows on the project page.
-    fireEvent.click(screen.getByRole("button", { name: "Thesis" }));
+    // The chat is open, in the project, and the message was sent.
+    expect((await screen.findAllByText("Outline chapter 2")).length).toBeGreaterThan(0);
+    // Back on the project's home the chat is listed.
+    await openProject("Thesis");
     const list = await screen.findByTestId("project-chats");
     expect(list.textContent).toContain("Outline chapter 2");
   });
 
+  it("tags a project's chats in Recent with the project's name", async () => {
+    const { api, projects, convs } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    convs.push(conv("c1", "In project", "p1"), conv("c2", "Loose", null));
+    render(<App api={api} />);
+    const inProject = await screen.findByRole("button", { name: /^In project/ });
+    expect(inProject.textContent).toBe("In project· Thesis");
+    expect(screen.getByRole("button", { name: "Loose" }).textContent).toBe("Loose");
+  });
+
   it("adds files, reports skipped ones, and removes with Undo", async () => {
     const { api, project, projects, files } = fakeApi();
-    projects.push({ id: "p1", name: "Thesis", instructions: "", created_at: 0, updated_at: 0 });
+    projects.push(proj("p1", "Thesis"));
     project.pick = [{ name: "notes.md", size: 2048 }];
     project.skipped = [{ name: "video.mov", reason: "It's larger than 50 MB." }];
     render(<App api={api} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Thesis" }));
+    await openProject("Thesis");
+    // "Add files" on the summary opens the settings at the Files card.
+    fireEvent.click(await screen.findByRole("button", { name: "Add files" }));
+    await waitFor(() => expect(document.activeElement?.textContent).toBe("Files"));
     fireEvent.click(await screen.findByRole("button", { name: "Add files" }));
     expect(await screen.findByText("Added “notes.md”")).toBeTruthy();
     expect(screen.getByText(/video.mov: It's larger than 50 MB./)).toBeTruthy();
@@ -1974,20 +2393,249 @@ describe("Projects", () => {
 
   it("deletes a project with its chats and brings both back with Undo", async () => {
     const { api, projects, convs } = fakeApi();
-    projects.push({ id: "p1", name: "Thesis", instructions: "", created_at: 0, updated_at: 0 });
-    convs.push({ id: "c1", title: "In project", model: null, project_id: "p1", incognito: false, created_at: 0, updated_at: 0 });
-    convs.push({ id: "c2", title: "Loose", model: null, project_id: null, incognito: false, created_at: 0, updated_at: 0 });
+    projects.push(proj("p1", "Thesis"));
+    convs.push(conv("c1", "In project", "p1"), conv("c2", "Loose", null));
     render(<App api={api} />);
-    expect(await screen.findByRole("button", { name: "In project" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Thesis" }));
+    expect(await screen.findByRole("button", { name: /^In project/ })).toBeTruthy();
+    await openProject("Thesis");
+    await openProjectSettings();
     fireEvent.click(await screen.findByRole("button", { name: "Delete project" }));
     expect(await screen.findByText("Deleted “Thesis” and its chat")).toBeTruthy();
-    await waitFor(() => expect(screen.queryByRole("button", { name: "In project" })).toBeNull());
-    expect(screen.queryByRole("button", { name: "Thesis" })).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("button", { name: /^In project/ })).toBeNull());
     expect(screen.getByRole("button", { name: "Loose" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
-    expect(await screen.findByRole("button", { name: "In project" })).toBeTruthy();
-    expect(await screen.findByRole("button", { name: "Thesis" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /^In project/ })).toBeTruthy();
+    fireEvent.click(screen.getByTestId("open-projects"));
+    expect(await within(await screen.findByTestId("projects-page")).findByRole("button", { name: "Thesis" })).toBeTruthy();
+  });
+});
+
+describe("Pinned projects and chats (#1141)", () => {
+  it("lists only pinned projects in the sidebar, alphabetically; pinning on the Projects page adds one, unpinning removes it", async () => {
+    const { api, projects, project } = fakeApi();
+    projects.push(proj("p1", "Work"), proj("p2", "Thesis"), proj("p3", "Garden"));
+    project.pins.projects.push("p1", "p2");
+    render(<App api={api} />);
+    const sidebar = await screen.findByRole("navigation", { name: "Chats" });
+    await waitFor(() =>
+      expect(within(sidebar).getAllByTestId("project-item").map((i) => i.textContent)).toEqual(["Thesis", "Work"]),
+    );
+    expect(within(sidebar).queryByText(/Nothing pinned/)).toBeNull();
+
+    fireEvent.click(screen.getByTestId("open-projects"));
+    const page = await screen.findByTestId("projects-page");
+    const pin = within(page).getByRole("button", { name: "Pin Garden" });
+    expect(pin.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(pin);
+    await waitFor(() =>
+      expect(within(sidebar).getAllByTestId("project-item").map((i) => i.textContent)).toEqual(["Garden", "Thesis", "Work"]),
+    );
+    expect(within(page).getByRole("button", { name: "Pin Garden" }).getAttribute("aria-pressed")).toBe("true");
+    expect(project.pins.projects).toContain("p3");
+
+    fireEvent.click(within(page).getByRole("button", { name: "Pin Garden" }));
+    fireEvent.click(within(page).getByRole("button", { name: "Pin Thesis" }));
+    fireEvent.click(within(page).getByRole("button", { name: "Pin Work" }));
+    expect(await within(sidebar).findByText(/Nothing pinned/)).toBeTruthy();
+    expect(within(sidebar).queryAllByTestId("project-item")).toHaveLength(0);
+  });
+
+  it("pins from the project's home, and the Projects page lists pinned ones first whatever the sort", async () => {
+    const { api, projects } = fakeApi();
+    projects.push(
+      proj("p1", "Alpha", { created_at: 1, updated_at: 5 }),
+      proj("p2", "Beta", { created_at: 2, updated_at: 9 }),
+      proj("p3", "Gamma", { created_at: 3, updated_at: 1 }),
+    );
+    render(<App api={api} />);
+    await openProject("Gamma");
+    const toggle = screen.getByRole("button", { name: "Pin to sidebar" });
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(toggle);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Pin to sidebar" }).getAttribute("aria-pressed")).toBe("true"));
+    fireEvent.click(screen.getByTestId("open-projects"));
+    const page = await screen.findByTestId("projects-page");
+    const order = () => within(page).getAllByTestId("project-row").map((r) => r.querySelector(".project-row-name")?.textContent);
+    // Recent activity is the default; the pinned one leads the list.
+    expect(order()).toEqual(["Gamma", "Beta", "Alpha"]);
+    fireEvent.change(within(page).getByLabelText("Sort by"), { target: { value: "name" } });
+    expect(order()).toEqual(["Gamma", "Alpha", "Beta"]);
+    fireEvent.change(within(page).getByLabelText("Sort by"), { target: { value: "created" } });
+    expect(order()).toEqual(["Gamma", "Beta", "Alpha"]);
+  });
+
+  it("searches names and instructions, counts the matches and offers Clear search when nothing matches", async () => {
+    const { api, projects } = fakeApi();
+    projects.push(
+      proj("p1", "Thesis", { instructions: "Answer in British English." }),
+      proj("p2", "Garden"),
+      proj("p3", "Taxes", { instructions: "Keep receipts." }),
+    );
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByTestId("open-projects"));
+    const page = await screen.findByTestId("projects-page");
+    expect(within(page).getAllByRole("status").map((x) => x.textContent)).toContain("3 projects");
+    const search = within(page).getByLabelText("Search projects");
+    fireEvent.change(search, { target: { value: "british" } });
+    expect(within(page).getAllByTestId("project-row")).toHaveLength(1);
+    expect(within(page).getAllByRole("status").map((x) => x.textContent)).toContain("1 of 3 projects");
+    fireEvent.change(search, { target: { value: "zzz" } });
+    expect(within(page).getByRole("heading", { level: 2, name: "No projects match “zzz”" })).toBeTruthy();
+    fireEvent.click(within(page).getByRole("button", { name: "Clear search" }));
+    expect(within(page).getAllByTestId("project-row")).toHaveLength(3);
+  });
+
+  it("puts a pinned chat first on the project's home, from the chat's menu", async () => {
+    const { api, projects, convs, project } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    convs.push(conv("c1", "Newest", "p1", 30), conv("c2", "Middle", "p1", 20), conv("c3", "Oldest", "p1", 10));
+    render(<App api={api} />);
+    await openProject("Thesis");
+    const titles = () => screen.getAllByTestId("project-chat").map((r) => r.querySelector(".project-chat-title")?.textContent);
+    expect(titles()).toEqual(["Newest", "Middle", "Oldest"]);
+    expect(screen.queryByRole("heading", { level: 2, name: "Pinned" })).toBeNull();
+    await homeChatMenuItem("Oldest", "Pin chat");
+    await waitFor(() => expect(titles()).toEqual(["Oldest", "Newest", "Middle"]));
+    expect(screen.getByRole("heading", { level: 2, name: "Pinned" })).toBeTruthy();
+    expect(project.pins.chats).toEqual(["c3"]);
+    await homeChatMenuItem("Oldest", "Unpin chat");
+    await waitFor(() => expect(titles()).toEqual(["Newest", "Middle", "Oldest"]));
+  });
+
+  it("shows the latest chats and the rest behind Show all", async () => {
+    const { api, projects, convs } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    for (let i = 1; i <= 8; i++) convs.push(conv(`c${i}`, `Chat ${i}`, "p1", 100 - i));
+    render(<App api={api} />);
+    await openProject("Thesis");
+    expect(screen.getAllByTestId("project-chat")).toHaveLength(6);
+    fireEvent.click(screen.getByRole("button", { name: "Show all 8 chats" }));
+    expect(screen.getAllByTestId("project-chat")).toHaveLength(8);
+  });
+
+  it("summarises the instructions, files and definitions, and each link opens the settings", async () => {
+    const { api, projects } = fakeApi();
+    projects.push(proj("p1", "Thesis", { instructions: "Answer in British English." }));
+    api.listDefinitions = async () => ({
+      definitions: [
+        def("d1", "term", "confirmed", { kind: "term" }),
+        def("d2", "metric", "draft", { kind: "metric", file: "orders.csv", query: { op: "sum", measure: "amount" } }),
+      ],
+      files: [],
+    });
+    render(<App api={api} />);
+    await openProject("Thesis");
+    expect(await screen.findByText("Answer in British English.")).toBeTruthy();
+    expect(await screen.findByText("1 term · 1 metric · 0 joins · 1 draft")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Edit instructions" }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("Instructions")));
+  });
+
+  it("keeps focus on the chat and says so when pinning moves it to another list", async () => {
+    const { api, projects, convs } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    convs.push(conv("c1", "Newest", "p1", 30), conv("c2", "Oldest", "p1", 10));
+    render(<App api={api} />);
+    await openProject("Thesis");
+    await homeChatMenuItem("Oldest", "Pin chat");
+    await waitFor(() => expect(document.activeElement?.getAttribute("data-chat-id")).toBe("c2"));
+    expect(within(screen.getByTestId("project-chats")).getByRole("status").textContent).toBe("Pinned Oldest");
+  });
+
+  it("keeps focus on the project's pin button and says so when pinning moves it to the other group", async () => {
+    const { api, projects } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByTestId("open-projects"));
+    const page = await screen.findByTestId("projects-page");
+    expect(document.activeElement).toBe(within(page).getByRole("heading", { level: 1, name: "Projects" }));
+    fireEvent.click(within(page).getByRole("button", { name: "Pin Thesis" }));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(within(page).getByRole("button", { name: "Pin Thesis" })),
+    );
+    expect(within(page).getByRole("button", { name: "Pin Thesis" }).getAttribute("aria-pressed")).toBe("true");
+    expect(within(page).getAllByRole("status").map((x) => x.textContent)).toContain("Pinned Thesis");
+  });
+
+  it("shows the error and Retry on the Projects page too when projects can't load", async () => {
+    const { api, project } = fakeApi();
+    project.failList = true;
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByTestId("open-projects"));
+    const page = await screen.findByTestId("projects-page");
+    expect(await within(page).findByText(/Couldn't load projects/)).toBeTruthy();
+    project.failList = false;
+    fireEvent.click(within(page).getByRole("button", { name: "Retry" }));
+    expect(await within(page).findByRole("heading", { level: 2, name: "No projects yet" })).toBeTruthy();
+  });
+
+  it("keeps the typed message and says why when the chat can't be created from the project's home", async () => {
+    const { api, projects } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    api.createConversation = async () => {
+      throw { code: "storage", message: "Could not read or write local data." };
+    };
+    render(<App api={api} />);
+    await openProject("Thesis");
+    const box = (await screen.findByPlaceholderText("Start a chat in Thesis")) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "Outline chapter 2" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByText(/Couldn't start the chat/)).toBeTruthy();
+    expect(((await screen.findByPlaceholderText("Start a chat in Thesis")) as HTMLTextAreaElement).value).toBe("Outline chapter 2");
+    expect((screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("opens the chat with the reason, and the message back in the box, when the first answer can't start", async () => {
+    const { api, projects, created } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    api.sendMessage = async () => {
+      throw { code: "model_unavailable", message: "The model isn't available." };
+    };
+    render(<App api={api} />);
+    await openProject("Thesis");
+    const box = await screen.findByPlaceholderText("Start a chat in Thesis");
+    fireEvent.change(box, { target: { value: "Outline chapter 2" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(created).toEqual(["p1"]));
+    expect(await screen.findByText("The model isn't available.")).toBeTruthy();
+    expect(((await screen.findByLabelText("Message")) as HTMLTextAreaElement).value).toBe("Outline chapter 2");
+  });
+
+  it("deletes and renames a chat from the project's home", async () => {
+    const { api, projects, convs, project } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    convs.push(conv("c1", "Notes", "p1"));
+    render(<App api={api} />);
+    await openProject("Thesis");
+    await homeChatMenuItem("Notes", "Rename");
+    const input = await screen.findByLabelText("Chat name");
+    fireEvent.change(input, { target: { value: "Final notes" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.submit(input.closest("form")!);
+    await waitFor(() => expect(project.renames).toEqual([["c1", "Final notes"]]));
+    // Renaming hands focus back to the chat's row on the next frame; a menu opened before that
+    // loses focus and closes.
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(screen.getByTestId("project-chats")).getByRole("button", { name: /^Final notes/ }),
+      ),
+    );
+    await homeChatMenuItem("Final notes", "Delete");
+    expect(await screen.findByText("Deleted “Final notes”")).toBeTruthy();
+    // The project's home stays open.
+    expect(screen.getByRole("heading", { level: 1, name: "Thesis" })).toBeTruthy();
+    await waitFor(() => expect(screen.queryAllByTestId("project-chat")).toHaveLength(0));
+  });
+
+  it("removes a chat from its project from the project's home", async () => {
+    const { api, projects, convs } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    convs.push(conv("c1", "Notes", "p1"));
+    render(<App api={api} />);
+    await openProject("Thesis");
+    await homeChatMenuItem("Notes", "Remove from project");
+    expect(await screen.findByText("Removed from “Thesis”")).toBeTruthy();
+    await waitFor(() => expect(screen.queryAllByTestId("project-chat")).toHaveLength(0));
   });
 });
 
@@ -2022,6 +2670,30 @@ describe("Settings quick fixes (#174 review)", () => {
     fireEvent.click(screen.getByTestId("new-chat"));
     expect(await screen.findByTestId("artifact-pane")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Hide artifacts" })).toBeTruthy();
+  });
+
+  // jsdom lays nothing out, so where the box sits is in titlebar-layout.test.ts (the CSS) and was
+  // measured in a browser; this is the markup that CSS relies on (#1113).
+  it("keeps the title and the model chip in one box, apart from the bar's buttons, pane open or closed", async () => {
+    const { api } = fakeApi();
+    render(<App api={api} />);
+    expect(await screen.findByTestId("artifact-pane")).toBeTruthy();
+    const bar = screen.getByRole("banner");
+    const inBox = (el: HTMLElement) => bar.querySelector(".titlebar-main")!.contains(el);
+    const check = () => {
+      const chip = screen.getByRole("button", { name: /^Model for this chat:/ });
+      expect(inBox(chip)).toBe(true);
+      expect(inBox(bar.querySelector(".titlebar-title")!)).toBe(true);
+      expect(inBox(screen.getByRole("button", { name: /sidebar$/ }))).toBe(false);
+      expect(inBox(screen.getByRole("button", { name: /artifacts$/ }))).toBe(false);
+    };
+    check();
+    fireEvent.click(screen.getByRole("button", { name: "Hide artifacts" }));
+    expect(document.querySelector(".app")?.classList.contains("artifacts-open")).toBe(false);
+    check();
+    fireEvent.click(screen.getByRole("button", { name: "Hide sidebar" }));
+    expect(document.querySelector(".app")?.classList.contains("sidebar-collapsed")).toBe(true);
+    check();
   });
 });
 
@@ -2218,9 +2890,113 @@ describe("No silent fallbacks (#141)", () => {
     const { api } = fakeApi();
     api.updateSettings = async () => fail();
     render(<App api={api} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Got it" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Not now" }));
     expect(await screen.findByText(/Couldn't save that you've read the notice/)).toBeTruthy();
     expect(screen.getByText(/Almend lets you chat with AI models you choose/)).toBeTruthy();
+  });
+
+  it("the first-run card starts the tour, saves that the notice was read and shows the checklist", async () => {
+    const { api } = fakeApi();
+    let saved: Settings | null = null;
+    const update = api.updateSettings;
+    api.updateSettings = async (s) => {
+      saved = s;
+      return update(s);
+    };
+    render(<App api={api} />);
+    expect(await screen.findByTestId("tour-start")).toBeTruthy();
+    // The sidebar has no checklist until the tour starts.
+    expect(screen.queryByTestId("tour-card")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Take the tour" }));
+    expect(await screen.findByTestId("tour-card")).toBeTruthy();
+    expect(screen.queryByTestId("tour-start")).toBeNull();
+    expect(saved).toMatchObject({ ai_notice_seen: true });
+    expect((await api.getTour()).status).toBe("started");
+    // Nothing was chosen, sent or downloaded for the person.
+    expect(screen.getByTestId("tour-progress").textContent).toBe("1 of 4 essentials done");
+  });
+
+  it("Not now keeps the checklist out of the way and the tour can be replayed from Settings", async () => {
+    const { api } = fakeApi();
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Not now" }));
+    await waitFor(() => expect(screen.queryByTestId("tour-start")).toBeNull());
+    expect(screen.queryByTestId("tour-card")).toBeNull();
+    expect((await api.getTour()).status).toBe("new");
+    fireEvent.click(screen.getByRole("button", { name: /Settings/ }));
+    fireEvent.click(await screen.findByTestId("tour-replay"));
+    expect(await screen.findByTestId("tour-card")).toBeTruthy();
+    expect((await api.getTour()).status).toBe("started");
+  });
+
+  it.each(["de", "ar", "fa"] as const)("the tour starts and is replayed from Settings in %s, with only its own surfaces right to left", async (lang) => {
+    const t = tourText(lang);
+    const { api } = fakeApi();
+    render(
+      <LangContext.Provider value={lang}>
+        <App api={api} />
+      </LangContext.Provider>,
+    );
+    const start = await screen.findByTestId("tour-start");
+    expect(start.getAttribute("dir")).toBe(dirOf(lang));
+    expect(within(start).getByRole("heading").textContent).toBe(t.start.title);
+    fireEvent.click(within(start).getByRole("button", { name: t.start.take }));
+    expect((await screen.findByTestId("tour-card")).getAttribute("dir")).toBe(dirOf(lang));
+    // The rest of the app keeps its own direction.
+    expect(document.documentElement.getAttribute("dir")).toBeNull();
+    expect(screen.getByRole("navigation", { name: "Chats" }).closest("[dir='rtl']")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Settings/ }));
+    const replay = await screen.findByTestId("tour-replay");
+    expect(replay.textContent).toBe(t.settings.replay);
+    expect(replay.getAttribute("dir")).toBe(dirOf(lang));
+    expect(await screen.findByText(t.settings.about)).toBeTruthy();
+  });
+
+  describe("example prompts on a new chat", () => {
+    const EXAMPLES = [
+      "Explain how a hash map works, with a short Rust example",
+      "Draft a polite reply declining a meeting",
+      "Give me a checklist for reviewing a pull request",
+    ];
+
+    it("an example goes into the message box with focus there, and nothing is sent until Enter", async () => {
+      const { api } = fakeApi();
+      const sent: string[] = [];
+      const send = api.sendMessage;
+      api.sendMessage = async (id, text, onEvent) => {
+        sent.push(text);
+        return send(id, text, onEvent);
+      };
+      render(<App api={api} />);
+      const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+      const list = screen.getByRole("list", { name: "Example prompts" });
+      const buttons = within(list).getAllByRole("button");
+      expect(buttons.map((b) => b.textContent)).toEqual(EXAMPLES);
+      // Real buttons: Tab reaches them, Enter and Space select them.
+      for (const b of buttons) expect((b as HTMLButtonElement).type).toBe("button");
+
+      fireEvent.click(buttons[1]!);
+      expect(box.value).toBe(EXAMPLES[1]);
+      expect(document.activeElement).toBe(box);
+      await new Promise((r) => setTimeout(r, 50));
+      expect(sent).toEqual([]);
+      // Another example replaces it.
+      fireEvent.click(buttons[2]!);
+      expect(box.value).toBe(EXAMPLES[2]);
+
+      fireEvent.keyDown(box, { key: "Enter" });
+      await waitFor(() => expect(sent).toEqual([EXAMPLES[2]]));
+      expect(box.value).toBe("");
+    });
+  });
+
+  it("shows the first-run notice on its own when the tour's saved state can't be read", async () => {
+    const { api } = fakeApi();
+    api.getTour = async () => fail();
+    render(<App api={api} />);
+    expect(await screen.findByRole("button", { name: "Got it" })).toBeTruthy();
+    expect(screen.queryByTestId("tour-start")).toBeNull();
+    expect(screen.queryByTestId("tour-card")).toBeNull();
   });
 
   it("shows a model-list error with Retry instead of a stale catalog", async () => {
