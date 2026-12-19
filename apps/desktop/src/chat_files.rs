@@ -278,7 +278,9 @@ pub fn list_for_ui(state: &AppState, conversation_id: Id) -> IpcResult<Vec<ChatF
     let mut files = list(&*state.db()?, conversation_id)?;
     if let Some(root) = state.chat_files_root() {
         for f in &mut files {
-            f.missing = !file_path(root, f).is_file();
+            // A document is also missing when the text taken from it is gone.
+            f.missing = !file_path(root, f).is_file()
+                || (dn_docs::kind_of(&f.name).is_some() && !text_path(root, f).is_file());
         }
     }
     Ok(files)
@@ -463,10 +465,14 @@ pub fn add_with(
 fn read_document(name: &str, copy: &Path, text: &Path) -> Result<Vec<String>, String> {
     let bytes = std::fs::read(copy).map_err(|_| "it couldn't be read.".to_string())?;
     let got = dn_docs::extract(name, &bytes).map_err(|e| e.to_string())?;
-    std::fs::write(text, &got.text).map_err(|e| {
+    // Private to this user, like the copy; a half-written text is removed with the failure.
+    let kept = crate::projects::create_private_file(text)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, got.text.as_bytes()));
+    if let Err(e) = kept {
         tracing::warn!("could not keep a document's text: {e}");
-        "it couldn't be saved.".to_string()
-    })?;
+        let _ = std::fs::remove_file(text);
+        return Err("it couldn't be saved.".to_string());
+    }
     Ok(got.notes.iter().map(ToString::to_string).collect())
 }
 

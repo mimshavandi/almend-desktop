@@ -12,7 +12,7 @@
 //!   (one byte of memory for each).
 
 use crate::{DEADLINE, DocError, Extracted, MAX_PAGES, MAX_TEXT_BYTES, Note};
-use flate2::read::ZlibDecoder;
+use flate2::read::{DeflateDecoder, ZlibDecoder};
 use pdf_extract::{Document, Object, ObjectId, PlainTextOutput, Stream, output_doc_page};
 use std::collections::HashSet;
 use std::io::Read;
@@ -105,8 +105,8 @@ pub(crate) fn extract(bytes: &[u8]) -> Result<Extracted, DocError> {
 }
 
 /// Counts what every deflated stream of the file unpacks to, from the bytes alone, before
-/// the document is loaded. A stream is what lies between `stream` and `endstream` and starts
-/// like zlib data; anything else (encrypted, other filters) is left to [`check_streams`].
+/// the document is loaded. A stream is what lies between `stream` and `endstream`; data that
+/// doesn't unpack as deflate counts nothing (encrypted, other filters: left to [`check_streams`]).
 fn check_raw(bytes: &[u8]) -> Result<(), DocError> {
     let mut total = 0u64;
     let mut at = 0;
@@ -127,18 +127,33 @@ fn check_raw(bytes: &[u8]) -> Result<(), DocError> {
         start += 1;
         let end = find(&bytes[start..], b"endstream").map_or(bytes.len(), |e| start + e);
         let data = &bytes[start..end];
-        if data.first() == Some(&0x78) {
-            let cap = MAX_RAW_STREAM_BYTES + 1;
-            let n = std::io::copy(&mut ZlibDecoder::new(data).take(cap), &mut std::io::sink())
-                .unwrap_or(0);
-            total = total.saturating_add(n);
-            if n >= cap || total > MAX_RAW_TOTAL_BYTES {
-                return Err(DocError::TooMuchData);
-            }
+        let cap = MAX_RAW_STREAM_BYTES + 1;
+        // Whatever the first byte says: the loader also unpacks data whose zlib header is
+        // wrong, as raw deflate after the two header bytes, so both readings are counted.
+        let mut n = count(ZlibDecoder::new(data), cap);
+        if n < cap && data.len() > 2 {
+            n = n.max(count(DeflateDecoder::new(&data[2..]), cap));
+        }
+        total = total.saturating_add(n);
+        if n >= cap || total > MAX_RAW_TOTAL_BYTES {
+            return Err(DocError::TooMuchData);
         }
         at = end;
     }
     Ok(())
+}
+
+/// How much `reader` gives before it ends, breaks or reaches `cap`, without keeping it.
+fn count(mut reader: impl Read, cap: u64) -> u64 {
+    let mut buf = [0u8; 64 * 1024];
+    let mut n = 0u64;
+    while n < cap {
+        match reader.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(k) => n += k as u64,
+        }
+    }
+    n
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -163,12 +178,16 @@ fn check_streams(doc: &Document) -> Result<bool, DocError> {
             .get(b"Subtype")
             .ok()
             .and_then(|o| o.as_name().ok());
+        // A stream that draws the page is content whatever it calls itself.
+        let draws = page_content.contains(id) || subtype == Some(b"Form".as_slice());
         if subtype == Some(b"Image".as_slice()) {
             images = true;
-            continue;
+            if !draws {
+                continue;
+            }
         }
         let size = unpacked_size(stream)?;
-        if page_content.contains(id) || subtype == Some(b"Form".as_slice()) {
+        if draws {
             content = content.saturating_add(size);
         } else {
             other = other.saturating_add(size);
@@ -188,10 +207,23 @@ fn unpacked_size(stream: &Stream) -> Result<u64, DocError> {
         Ok(Object::Array(a)) => a.iter().filter_map(|o| o.as_name().ok()).collect(),
         _ => Vec::new(),
     };
-    let mut size = stream.content.len() as u64;
-    for (i, filter) in filters.iter().enumerate() {
+    // Text encodings in front of the Flate (`[/ASCII85Decode /FlateDecode]`, which many
+    // writers use) are undone first, cheaply, so the Flate is counted exactly like a first one.
+    let mut data = std::borrow::Cow::Borrowed(stream.content.as_slice());
+    let mut rest = filters.as_slice();
+    while let [first, tail @ ..] = rest {
+        let decoded = match *first {
+            b"ASCII85Decode" | b"A85" => ascii85(&data),
+            b"ASCIIHexDecode" | b"AHx" => ascii_hex(&data),
+            _ => break,
+        };
+        data = std::borrow::Cow::Owned(decoded);
+        rest = tail;
+    }
+    let mut size = data.len() as u64;
+    for (i, filter) in rest.iter().enumerate() {
         size = match *filter {
-            b"FlateDecode" | b"Fl" if i == 0 => inflated_size(&stream.content)?,
+            b"FlateDecode" | b"Fl" if i == 0 => inflated_size(&data)?,
             b"FlateDecode" | b"Fl" => size.saturating_mul(FLATE_BEST_RATIO),
             b"RunLengthDecode" | b"RL" => size.saturating_mul(64),
             b"LZWDecode" | b"LZW" => size.saturating_mul(256),
@@ -199,6 +231,64 @@ fn unpacked_size(stream: &Stream) -> Result<u64, DocError> {
         };
     }
     Ok(size)
+}
+
+/// ASCII85 data decoded; whatever isn't valid is skipped (the extractor will find the stream
+/// damaged, and this only has to size it).
+pub(crate) fn ascii85(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len() / 5 * 4);
+    let (mut group, mut n) = ([0u8; 5], 0usize);
+    let flush = |group: &[u8; 5], n: usize, out: &mut Vec<u8>| {
+        let mut full = *group;
+        for g in full.iter_mut().skip(n) {
+            *g = 84;
+        }
+        let v = full
+            .iter()
+            .fold(0u32, |a, g| a.wrapping_mul(85).wrapping_add(u32::from(*g)));
+        out.extend_from_slice(&v.to_be_bytes()[..n - 1]);
+    };
+    for &b in data {
+        match b {
+            b'~' => break,
+            b'z' if n == 0 => out.extend_from_slice(&[0; 4]),
+            b'!'..=b'u' => {
+                group[n] = b - b'!';
+                n += 1;
+                if n == 5 {
+                    flush(&group, 5, &mut out);
+                    n = 0;
+                }
+            }
+            _ => {}
+        }
+    }
+    if n > 1 {
+        flush(&group, n, &mut out);
+    }
+    out
+}
+
+/// ASCII hex data decoded, skipping anything that isn't a digit.
+pub(crate) fn ascii_hex(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len() / 2);
+    let mut high = None;
+    for &b in data {
+        if b == b'>' {
+            break;
+        }
+        let Some(v) = (b as char).to_digit(16) else {
+            continue;
+        };
+        match high.take() {
+            None => high = Some(v as u8),
+            Some(h) => out.push(h << 4 | v as u8),
+        }
+    }
+    if let Some(h) = high {
+        out.push(h << 4);
+    }
+    out
 }
 
 /// The size `data` inflates to, counted without keeping it; stops past the cap.

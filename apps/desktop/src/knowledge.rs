@@ -441,7 +441,7 @@ fn search_failed(e: String) -> IpcError {
     tracing::warn!("knowledge search: {e}");
     IpcError::new(
         "knowledge",
-        "Searching this project's files failed. Try again, or check the embedding model in Settings › Models.",
+        "Searching the files failed. Try again, or check the embedding model in Settings › Models.",
     )
 }
 
@@ -531,14 +531,19 @@ fn document_hits(
     let mut next = 0i64;
     let total: usize = docs.iter().map(|d| d.text.chars().count()).sum();
     if total <= WHOLE_DOCUMENTS_CHARS {
+        // One excerpt for each document, whole: chunks overlap, so their sizes would add up
+        // to more than the documents' and the budget would cut the last ones off unseen.
         return Ok(docs
             .iter()
-            .flat_map(|d| {
-                dn_knowledge::chunk::chunk(&d.text)
-                    .into_iter()
-                    .map(move |c| (d, c))
+            .map(|d| {
+                let lines = u32::try_from(d.text.lines().count()).unwrap_or(u32::MAX);
+                let whole = dn_knowledge::chunk::Chunk {
+                    start_line: 1,
+                    end_line: lines.max(1),
+                    text: d.text.clone(),
+                };
+                hit(&mut next, d, whole)
             })
-            .map(|(d, c)| hit(&mut next, d, c))
             .collect());
     }
     let conn = Connection::open_in_memory().map_err(|e| search_failed(e.to_string()))?;
@@ -555,9 +560,15 @@ fn document_hits(
             content: d.text.clone().into_bytes(),
         })
         .collect();
-    index
+    let report = index
         .sync_source(CHAT_DOCUMENTS, &files, None)
         .map_err(|e| search_failed(e.to_string()))?;
+    if !report.skipped.is_empty() {
+        return Err(search_failed(format!(
+            "documents left out of the search: {:?}",
+            report.skipped
+        )));
+    }
     let mut hits = index
         .search_with(&[CHAT_DOCUMENTS], question, TOP_K, None)
         .map_err(|e| search_failed(e.to_string()))?;
@@ -1272,6 +1283,27 @@ mod tests {
             .unwrap();
         assert_eq!(s.mode, SearchMode::Keyword);
         assert_eq!(s.citations[0].display_path, "plan.pdf");
+    }
+
+    #[test]
+    fn a_document_just_under_the_limit_is_given_to_its_last_line() {
+        let st = AppState::in_memory().unwrap();
+        let db = st.db().unwrap();
+        let conv = dn_store::chat::create_conversation(&db, "New chat").unwrap();
+        // Many short lines: chunks overlap, so their sizes add up to more than the text's.
+        let text: String = (1..=1600).map(|i| format!("l{i}\n")).collect();
+        assert!(text.chars().count() <= WHOLE_DOCUMENTS_CHARS);
+        let items = context_for(
+            &db,
+            conv.id,
+            Id::new(),
+            "summarise",
+            &SearchPrep::default(),
+            &[doc("list.pdf", text)],
+        )
+        .unwrap();
+        assert_eq!(items.len(), 1);
+        assert!(items[0].text.contains("l1600"), "the last line is there");
     }
 
     #[test]
