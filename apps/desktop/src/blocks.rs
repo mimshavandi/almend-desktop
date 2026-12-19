@@ -96,6 +96,9 @@ pub fn prepare(
     call_id: &str,
     action: &BlockAction,
 ) -> Result<Prepared, IpcError> {
+    if holder.redacted {
+        return Err(invalid("That block's message was removed."));
+    }
     if holder.role != dn_core::chat::Role::Assistant {
         return Err(invalid("Only a block the assistant showed can be used."));
     }
@@ -227,5 +230,50 @@ pub fn render_for_model(send: &BlockSend) -> String {
             untrusted::NOTICE,
             typed.join("\n")
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn holder() -> StoredMessage {
+        let mut m = StoredMessage {
+            id: dn_core::Id::new(),
+            conversation_id: dn_core::Id::new(),
+            role: dn_core::chat::Role::Assistant,
+            content: vec![],
+            tool_calls: vec![],
+            tool_call_id: None,
+            model: None,
+            status: dn_store::chat::MessageStatus::Complete,
+            finish_reason: None,
+            error: None,
+            created_at: 1,
+            updated_at: 1,
+            origins: Default::default(),
+            redacted: false,
+            web_citations: vec![],
+            search_suggestions: None,
+        };
+        m.tool_calls = vec![dn_core::chat::ToolCall {
+            id: "b1".into(),
+            name: TOOL_NAME.into(),
+            arguments: serde_json::json!({"version":"1.0","createSurface":{"surfaceId":"s","catalogId":dn_blocks::CATALOG_ID,"components":[{"id":"root","component":"ActionButton","label":"Go","action":{"event":{"name":"send_message"}}}]}}),
+        }];
+        m
+    }
+
+    #[test]
+    fn a_block_on_a_redacted_message_cannot_be_clicked() {
+        let mut h = holder();
+        assert!(prepare(&h, "b1", &BlockAction::Click).is_ok());
+        h.redacted = true;
+        let e = prepare(&h, "b1", &BlockAction::Click).unwrap_err();
+        assert!(e.message.contains("was removed"), "{e:?}");
+        // Redaction also empties the call's arguments: refused either way.
+        let mut h = holder();
+        h.tool_calls[0].arguments = serde_json::json!({});
+        assert!(prepare(&h, "b1", &BlockAction::Click).is_err());
     }
 }
