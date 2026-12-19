@@ -22,9 +22,10 @@ thiserror.workspace = true
 unicode-normalization.workspace = true
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
-# The helper caps its own address space on Linux (`setrlimit`), as the sandbox launcher does.
-[target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1.1", features = ["process"] }
+# The helper caps its own address space on Linux (`setrlimit`), as the sandbox launcher does,
+# and keeps its reply off fd 1 (`dup`, `dup2`).
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["process", "stdio"] }
 
 [dev-dependencies]
 dn-sandbox = { path = "../dn-sandbox", version = "0.1.0" }

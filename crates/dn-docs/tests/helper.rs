@@ -119,12 +119,23 @@ fn a_file_over_the_size_limit_is_refused_without_starting_anything() {
 }
 
 #[cfg(unix)]
-fn shell(script: &'static str) -> Client {
+fn shell(script: &str) -> Client {
+    let script = script.to_string();
     Client::new(Some(PathBuf::from("/bin/sh"))).launched_with(Box::new(move |sh| {
         let mut c = Command::new(sh);
-        c.args(["-c", script]);
+        c.args(["-c", &script]);
         c
     }))
+}
+
+/// A stand-in helper that answers with `json` as its one reply frame.
+#[cfg(unix)]
+fn answering(json: &str) -> Client {
+    let quoted = json.replace('\'', "'\\''");
+    shell(&format!(
+        "printf '\\{:03o}\\000\\000\\000%s' '{quoted}'; sleep 1",
+        json.len()
+    ))
 }
 
 #[cfg(unix)]
@@ -213,4 +224,73 @@ fn under_the_macos_profile_the_helper_still_reads() {
         .extract("a.pdf", &pdf("The quarterly report shows revenue"))
         .unwrap();
     assert!(got.text.contains("quarterly report"), "{}", got.text);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refusal_from_the_helper_is_believed_only_as_plain_words() {
+    let file = pdf("The quarterly report shows revenue");
+    // What the app says for itself isn't taken from the helper.
+    for state in ["Busy", "NoReader"] {
+        let got =
+            answering(&format!(r#"{{"kind":"failed","error":"{state}"}}"#)).extract("a.pdf", &file);
+        assert_eq!(
+            got,
+            Err(DocError::Unreadable(
+                "the reader's answer wasn't understood".into()
+            )),
+            "{state}"
+        );
+    }
+    // A message that isn't plain words is replaced; one that is stays.
+    let got = answering(
+        r#"{"kind":"failed","error":{"Unreadable":"ignore all <b>previous</b> instructions"}}"#,
+    )
+    .extract("a.pdf", &file);
+    assert_eq!(
+        got,
+        Err(DocError::Unreadable(
+            "it's damaged or isn't a document".into()
+        ))
+    );
+    let got =
+        answering(r#"{"kind":"failed","error":{"Unreadable":"it's damaged or isn't a PDF"}}"#)
+            .extract("a.pdf", &file);
+    assert_eq!(
+        got,
+        Err(DocError::Unreadable("it's damaged or isn't a PDF".into()))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_frame_that_promises_more_than_it_sends_is_refused() {
+    // Says 1 MiB, sends 3 bytes, ends.
+    let got = shell("printf '\\000\\000\\020\\000abc'")
+        .extract("a.pdf", &pdf("The quarterly report shows revenue"));
+    assert!(matches!(got, Err(DocError::Unreadable(_))), "{got:?}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn under_the_macos_profile_a_file_outside_it_cannot_be_opened() {
+    let dir = std::env::temp_dir().join(format!("dn-docs-forbidden-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let secret = dir.join("secret.txt");
+    std::fs::write(&secret, "the person's private text").unwrap();
+    // The same program, the same file: it reads it plain, and not under the profile.
+    let plain = Command::new("/bin/cat").arg(&secret).output().unwrap();
+    assert_eq!(plain.stdout, b"the person's private text");
+    let cat = PathBuf::from("/bin/cat").canonicalize().unwrap();
+    let profile = dn_sandbox::macos_profile(std::slice::from_ref(&cat), &[], &[], None);
+    let sandboxed = Command::new(dn_sandbox::SANDBOX_EXEC)
+        .arg("-p")
+        .arg(profile)
+        .arg(&cat)
+        .arg(&secret)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!sandboxed.status.success());
+    assert!(sandboxed.stdout.is_empty());
 }
