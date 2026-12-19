@@ -1,0 +1,216 @@
+//! The helper process and its client, end to end, with the real `almend-docs` binary.
+
+use dn_docs::{Client, DocError, Limits};
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::Duration;
+
+fn helper() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_almend-docs"))
+}
+
+fn client() -> Client {
+    Client::new(Some(helper()))
+}
+
+/// A one-page PDF with `text` drawn on it.
+fn pdf(text: &str) -> Vec<u8> {
+    let content = format!("BT /F1 12 Tf 72 720 Td ({text}) Tj ET");
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+    ];
+    assemble(&objs.map(String::into_bytes))
+}
+
+fn assemble(objs: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offsets = vec![];
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in &offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objs.len() + 1
+        )
+        .as_bytes(),
+    );
+    out
+}
+
+/// An object stream that unpacks to `mb` MiB.
+fn bomb(mb: usize) -> Vec<u8> {
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    z.write_all(b"5 0 <<>>").unwrap();
+    let blanks = vec![b' '; 1 << 20];
+    for _ in 0..mb {
+        z.write_all(&blanks).unwrap();
+    }
+    let data = z.finish().unwrap();
+    let mut s = format!(
+        "<< /Type /ObjStm /N 1 /First 4 /Length {} /Filter /FlateDecode >>\nstream\n",
+        data.len()
+    )
+    .into_bytes();
+    s.extend(&data);
+    s.extend(b"\nendstream");
+    assemble(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec(),
+        s,
+    ])
+}
+
+#[test]
+fn a_document_is_read_by_the_helper() {
+    let got = client()
+        .extract("a.pdf", &pdf("The quarterly report shows revenue"))
+        .unwrap();
+    assert!(got.text.contains("quarterly report"), "{}", got.text);
+    assert_eq!(got.pages, Some(1));
+}
+
+#[test]
+fn the_helpers_refusals_come_back_as_they_are() {
+    let c = client();
+    assert_eq!(
+        c.extract("a.pdf", b"not a pdf at all"),
+        Err(DocError::Unreadable("it's damaged or isn't a PDF".into()))
+    );
+    assert_eq!(c.extract("a.csv", b"x"), Err(DocError::Unsupported));
+    assert_eq!(c.extract("old.doc", b"x"), Err(DocError::OldWord));
+    // A bomb is refused (by the scan inside the helper), not read.
+    assert_eq!(c.extract("a.pdf", &bomb(40)), Err(DocError::TooMuchData));
+}
+
+#[test]
+fn a_missing_helper_is_said_so_and_never_read_in_process() {
+    let good = pdf("The quarterly report shows revenue");
+    assert_eq!(
+        Client::new(None).extract("a.pdf", &good),
+        Err(DocError::NoReader)
+    );
+    assert_eq!(
+        Client::new(Some(PathBuf::from("/nonexistent/almend-docs"))).extract("a.pdf", &good),
+        Err(DocError::NoReader)
+    );
+}
+
+#[test]
+fn a_file_over_the_size_limit_is_refused_without_starting_anything() {
+    let big = vec![0u8; dn_docs::MAX_FILE_BYTES + 1];
+    assert_eq!(
+        Client::new(None).extract("a.pdf", &big),
+        Err(DocError::TooLarge)
+    );
+}
+
+#[cfg(unix)]
+fn shell(script: &'static str) -> Client {
+    Client::new(Some(PathBuf::from("/bin/sh"))).launched_with(Box::new(move |sh| {
+        let mut c = Command::new(sh);
+        c.args(["-c", script]);
+        c
+    }))
+}
+
+#[cfg(unix)]
+#[test]
+fn a_helper_that_runs_too_long_is_killed() {
+    let c = shell("sleep 30").limited_to(Limits {
+        wall: Duration::from_millis(400),
+        ..Limits::default()
+    });
+    let start = std::time::Instant::now();
+    assert_eq!(
+        c.extract("a.pdf", &pdf("The quarterly report shows revenue")),
+        Err(DocError::TooSlow)
+    );
+    assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_helper_that_uses_too_much_memory_is_killed() {
+    // A shell holding about 60 MB while it waits.
+    let c = shell("x=$(head -c 60000000 /dev/zero | tr '\\0' a); sleep 30").limited_to(Limits {
+        memory: 30 * 1024 * 1024,
+        ..Limits::default()
+    });
+    let start = std::time::Instant::now();
+    assert_eq!(
+        c.extract("a.pdf", &pdf("The quarterly report shows revenue")),
+        Err(DocError::TooMuchData)
+    );
+    assert!(start.elapsed() < Duration::from_secs(20));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_helper_that_stops_without_answering_is_reported() {
+    let got = shell("exit 3").extract("a.pdf", &pdf("The quarterly report shows revenue"));
+    assert!(matches!(got, Err(DocError::Unreadable(_))), "{got:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_answer_that_is_not_one_is_refused() {
+    // 4-byte length 2, then `{}`: not a reply.
+    let got = shell("printf '\\002\\000\\000\\000{}'; sleep 1")
+        .extract("a.pdf", &pdf("The quarterly report shows revenue"));
+    assert!(matches!(got, Err(DocError::Unreadable(_))), "{got:?}");
+    // A length far over the limit is never allocated.
+    let got = shell("printf '\\377\\377\\377\\177'; sleep 1")
+        .extract("a.pdf", &pdf("The quarterly report shows revenue"));
+    assert!(matches!(got, Err(DocError::Unreadable(_))), "{got:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn reads_past_the_number_of_places_wait_then_are_refused_as_busy() {
+    let c = std::sync::Arc::new(shell("sleep 3").limited_to(Limits {
+        at_once: 1,
+        wait: Duration::from_millis(200),
+        wall: Duration::from_millis(1500),
+        ..Limits::default()
+    }));
+    let first = {
+        let c = c.clone();
+        std::thread::spawn(move || c.extract("a.pdf", &pdf("The quarterly report shows revenue")))
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        c.extract("a.pdf", &pdf("The quarterly report shows revenue")),
+        Err(DocError::Busy)
+    );
+    assert_eq!(first.join().unwrap(), Err(DocError::TooSlow));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn under_the_macos_profile_the_helper_still_reads() {
+    let c = client().launched_with(Box::new(|h| {
+        let real = h.canonicalize().unwrap();
+        let profile = dn_sandbox::macos_profile(std::slice::from_ref(&real), &[], &[], None);
+        let mut cmd = Command::new(dn_sandbox::SANDBOX_EXEC);
+        cmd.arg("-p").arg(profile).arg(&real);
+        cmd
+    }));
+    let got = c
+        .extract("a.pdf", &pdf("The quarterly report shows revenue"))
+        .unwrap();
+    assert!(got.text.contains("quarterly report"), "{}", got.text);
+}
