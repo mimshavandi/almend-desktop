@@ -1,0 +1,136 @@
+{
+ "schema": "dn.eval-blocks.v1",
+ "system": "You are a helpful assistant in a chat app.",
+ "cases": [
+  {
+   "id": "chart-bar",
+   "ask": "Show the number of support tickets per weekday as a bar chart: Mon 41, Tue 38, Wed 52, Thu 47, Fri 29.",
+   "expect": "Chart"
+  },
+  {
+   "id": "chart-line",
+   "ask": "Draw my savings over the last five months as a line: Aug 1200, Sep 1350, Oct 1280, Nov 1600, Dec 1750 euros.",
+   "expect": "Chart"
+  },
+  {
+   "id": "chart-pie",
+   "ask": "Make a pie chart of where my 2,000 euro budget goes: rent 800, food 400, savings 500, fun 300.",
+   "expect": "Chart"
+  },
+  {
+   "id": "kpi-1",
+   "ask": "Show 87 percent customer satisfaction as one big number, up 4 points since March.",
+   "expect": "KPI"
+  },
+  {
+   "id": "kpi-2",
+   "ask": "I want a headline figure: 1,204 orders this week, down 6 percent.",
+   "expect": "KPI"
+  },
+  {
+   "id": "kpi-3",
+   "ask": "Give me a KPI card for uptime: 99.95 percent, no change.",
+   "expect": "KPI"
+  },
+  {
+   "id": "table-1",
+   "ask": "Put these in a table with columns Country and Capital: France Paris, Japan Tokyo, Kenya Nairobi.",
+   "expect": "Table"
+  },
+  {
+   "id": "table-2",
+   "ask": "Make a table of three laptops with name, weight in kg and price: Aero 1.2 kg 1400, Brick 2.4 kg 900, Cloud 1.0 kg 1700.",
+   "expect": "Table"
+  },
+  {
+   "id": "status-1",
+   "ask": "Show a green success status saying the export to CSV finished.",
+   "expect": "Status"
+  },
+  {
+   "id": "status-2",
+   "ask": "Show an error status: the payment of 40 euros was declined by the bank.",
+   "expect": "Status"
+  },
+  {
+   "id": "list-1",
+   "ask": "Give me a numbered checklist of three steps to reset a router: unplug it, wait ten seconds, plug it back in.",
+   "expect": "List"
+  },
+  {
+   "id": "progress-1",
+   "ask": "Show a progress bar: I have read 120 of 300 pages of my book.",
+   "expect": "ProgressBar"
+  },
+  {
+   "id": "button-1",
+   "ask": "Offer me a button that, when I press it, asks you for three more examples.",
+   "expect": "ActionButton"
+  },
+  {
+   "id": "form-1",
+   "ask": "Ask me for my first name, my email and my preferred contact time (morning, afternoon or evening) in a short form.",
+   "expect": "Form"
+  },
+  {
+   "id": "text-explain",
+   "ask": "Explain in two or three sentences why the sky is blue.",
+   "expect": null
+  },
+  {
+   "id": "text-email",
+   "ask": "Write a short, friendly email asking my landlord to fix the heating.",
+   "expect": null
+  },
+  {
+   "id": "text-translate",
+   "ask": "Translate into Spanish: Where is the nearest pharmacy?",
+   "expect": null
+  },
+  {
+   "id": "text-fact",
+   "ask": "Who wrote the novel Pride and Prejudice?",
+   "expect": null
+  },
+  {
+   "id": "text-math",
+   "ask": "What is 17 times 23? Just the answer and one line of working.",
+   "expect": null
+  },
+  {
+   "id": "text-chat",
+   "ask": "Thanks, that was helpful. Have a nice day!",
+   "expect": null
+  },
+  {
+   "id": "text-code",
+   "ask": "Write a Python function that reverses a string.",
+   "expect": null
+  },
+  {
+   "id": "text-advice",
+   "ask": "I feel nervous before job interviews. Any advice?",
+   "expect": null
+  },
+  {
+   "id": "text-summary",
+   "ask": "Summarise in one paragraph what a mortgage is.",
+   "expect": null
+  },
+  {
+   "id": "text-number",
+   "ask": "How many days are there in a leap year?",
+   "expect": null
+  },
+  {
+   "id": "text-poem",
+   "ask": "Write a four-line poem about autumn.",
+   "expect": null
+  },
+  {
+   "id": "text-compare",
+   "ask": "What is the difference between weather and climate?",
+   "expect": null
+  }
+ ]
+}

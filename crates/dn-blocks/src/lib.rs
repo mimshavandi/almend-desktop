@@ -47,6 +47,36 @@ pub fn schema() -> &'static Value {
     S.get_or_init(|| generate_schema(catalog()))
 }
 
+/// The model-facing name of the tool that shows a block.
+pub const TOOL_NAME: &str = "show_block";
+
+/// What the model is told about `show_block`. The app and `dn eval blocks` both use it, so what
+/// is measured is what ships.
+pub const TOOL_DESCRIPTION: &str = "Shows one block in your answer: a chart, KPI, table, status, \
+    list, progress bar, a button that sends its label as the person's next message, or a short \
+    form. Use it for a number, a list, a small chart or a question with a few answers; write \
+    everything else as text. A pie has at most 6 slices. All text is plain text. If the call is \
+    refused, the reply lists what to fix. \"component\" is exactly one of Chart (with kind bar, line or pie), KPI, Table, Status, List, \
+    ProgressBar, ActionButton or Form. Always send this shape, with exactly these fixed values: \
+    {\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"b1\",\"catalogId\":\"almend.app:inline-blocks/v1\",\
+    \"components\":[{\"id\":\"root\",\"component\":\"KPI\",\"label\":\"Revenue\",\"value\":\"12,400\"}]}}";
+
+/// The result of a `show_block` call: a short text when the block passed, or the refusal the
+/// model reads, listing what to fix.
+pub fn reply(arguments: &Value) -> Result<String, String> {
+    match check_value(arguments) {
+        Ok(_) => Ok("The block is shown.".into()),
+        Err(problems) => Err(format!(
+            "The block was not shown. Fix these and call {TOOL_NAME} again:\n{}",
+            problems
+                .iter()
+                .map(|p| format!("- {p}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        )),
+    }
+}
+
 /// The schema for the `show_block` tool's argument: [`schema`] with every reference resolved in
 /// place and the bookkeeping keywords removed, so a grammar converter or a provider's
 /// structured-output mode that does not follow `#/components/…` pointers still gets the whole
