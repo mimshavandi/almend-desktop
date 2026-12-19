@@ -21,9 +21,9 @@ What the model can't put in a document:
 
 - Scripts, styles or raw HTML. Text that looks like markup is shown as text.
 - Pictures. The model can't add them yet; where a picture belongs, the page shows a box labelled "Picture".
-- Links to anything but web addresses (`https`, `http`) and a single `mailto:` address. A link in a document is shown with its address but doesn't open yet.
+- Links to anything but web addresses (`https`, `http`) and a single `mailto:` address. A link shows its text; its address appears when you hover over it, and the link doesn't open yet.
 
-The model's documents also have to be accessible: heading levels don't skip, pictures have a description, tables have a header row. A document that breaks a rule is refused with the rule's name, not the text, and the model fixes it.
+The model's documents also have to be accessible: heading levels don't skip, pictures have a description, tables have a header row. A document that breaks a rule is refused with the field and the rule; the document's own text isn't echoed back. The model then fixes it.
 
 Limits: a document can have up to 5,000 blocks, tables up to 200 rows and 30 columns, and up to 100 pictures and 200 sources. A document made with a newer version of Almend says so instead of opening.
 
