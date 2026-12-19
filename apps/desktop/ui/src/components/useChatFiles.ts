@@ -35,6 +35,7 @@ export function useChatFiles({
 }): Attachments {
   const [files, setFiles] = useState<ChatFile[]>([]);
   const [skipped, setSkipped] = useState<{ name: string; reason: string }[]>([]);
+  const [notes, setNotes] = useState<{ name: string; note: string }[]>([]);
   const [busy, setBusy] = useState(false);
   // Names picked and still being copied: one chip each until the copies are made.
   const [copying, setCopying] = useState<string[]>([]);
@@ -60,6 +61,7 @@ export function useChatFiles({
     if (conversationId === null || conversationId !== created.current) {
       setFiles([]);
       setSkipped([]);
+      setNotes([]);
       setStatus("");
     }
     created.current = null;
@@ -70,6 +72,7 @@ export function useChatFiles({
     void (async () => {
       setBusy(true);
       setSkipped([]);
+      setNotes([]);
       try {
         const r = await api.addChatFiles(conversationId, conversationId === null ? projectId : null, conversationId === null ? model : null, (p) => {
           if (p.state === "copying") {
@@ -86,6 +89,7 @@ export function useChatFiles({
         }
         setFiles((f) => [...f, ...r.added]);
         setSkipped(r.skipped);
+        setNotes(r.notes);
         const [only] = r.added;
         setStatus(
           r.added.length === 0
@@ -144,6 +148,7 @@ export function useChatFiles({
   return {
     files,
     skipped,
+    notes,
     busy,
     copying,
     provider,
@@ -152,5 +157,6 @@ export function useChatFiles({
     onAttach,
     onRemove,
     onDismissSkipped: () => setSkipped([]),
+    onDismissNotes: () => setNotes([]),
   };
 }

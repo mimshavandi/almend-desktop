@@ -501,41 +501,58 @@ fn tool_resolver(state: &AppState) -> CapabilityResolver {
     })
 }
 
-/// Tells the model which data files are attached to this chat (#370), so it can read them
-/// with the data tools. File names are the person's, quoted and kept to one line.
+/// Tells the model which files are attached to this chat (#370): data files it reads with the
+/// data tools, and documents whose matching passages come with each question. File names are
+/// the person's, quoted and kept to one line.
 fn attached_files_note(
     db: &dn_store::Connection,
     conversation_id: Id,
 ) -> IpcResult<Option<String>> {
-    let names: Vec<String> = crate::chat_files::list(db, conversation_id)?
-        .into_iter()
-        .filter(|f| dn_data::tool::reads(&f.name))
-        .map(|f| {
-            let flat: String = f
-                .name
-                .chars()
-                .map(|c| {
-                    // One line: no control characters, line or paragraph separators.
-                    if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
-                        ' '
-                    } else {
-                        c
-                    }
-                })
-                .collect();
-            format!(
-                "\"{}\"",
-                dn_core::untrusted::neutralise(&flat.replace('"', "'"))
-            )
-        })
-        .collect();
-    Ok((!names.is_empty()).then(|| {
+    let quote = |name: &str| {
+        let flat: String = name
+            .chars()
+            .map(|c| {
+                // One line: no control characters, line or paragraph separators.
+                if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .collect();
         format!(
+            "\"{}\"",
+            dn_core::untrusted::neutralise(&flat.replace('"', "'"))
+        )
+    };
+    let files = crate::chat_files::list(db, conversation_id)?;
+    let documents: Vec<String> = files
+        .iter()
+        .filter(|f| dn_docs::kind_of(&f.name).is_some())
+        .map(|f| quote(&f.name))
+        .collect();
+    let data: Vec<String> = files
+        .iter()
+        .filter(|f| dn_data::tool::reads(&f.name))
+        .map(|f| quote(&f.name))
+        .collect();
+    let mut notes = Vec::new();
+    if !data.is_empty() {
+        notes.push(format!(
             "Data files attached to this chat: {}. Read their numbers with data_profile and \
              data_aggregate.",
-            names.join(", ")
-        )
-    }))
+            data.join(", ")
+        ));
+    }
+    if !documents.is_empty() {
+        notes.push(format!(
+            "Documents attached to this chat: {}. The passages of them that match the question \
+             come with it as numbered excerpts; cite the ones you use as [S1], [S2], … right \
+             after the statement. If the excerpts don't hold the answer, say so.",
+            documents.join(", ")
+        ));
+    }
+    Ok((!notes.is_empty()).then(|| notes.join("\n\n")))
 }
 
 /// What one turn sends (ADR-0020 §2): the slots the assembler fills around the stored
@@ -577,7 +594,9 @@ fn turn_parts(
         .find(|m| m.role == Role::User)
         .map(|m| m.text())
         .unwrap_or_default();
-    let retrieved = crate::knowledge::context_for(db, conversation_id, exclude, &question, search)?;
+    let documents = crate::chat_files::document_texts(state, db, conversation_id)?;
+    let retrieved =
+        crate::knowledge::context_for(db, conversation_id, exclude, &question, search, &documents)?;
     let attached = attached_files_note(db, conversation_id)?;
     // The core profile (ADR-0020 §4.1): frozen per chat, in the stable prefix (#511).
     let conversation = store::get_conversation(db, conversation_id)?;
@@ -1629,6 +1648,35 @@ mod tests {
             "nothing was written"
         );
         assert!(!st.is_generating(conv.id), "the slot was released");
+    }
+
+    #[test]
+    fn the_model_is_told_which_data_files_and_which_documents_are_attached() {
+        let st = AppState::in_memory().unwrap();
+        let db = st.db().unwrap();
+        let conv = store::create_conversation(&db, "New chat").unwrap();
+        assert_eq!(attached_files_note(&db, conv.id).unwrap(), None);
+        for (i, name) in ["sales.csv", "plan \"v2\".pdf", "memo.docx"]
+            .iter()
+            .enumerate()
+        {
+            db.execute(
+                "INSERT INTO app_chat_files (id, conversation_id, name, media_type, size, sha256, created_at)
+                 VALUES (?1, ?2, ?3, 'x', 1, 'x', ?4)",
+                rusqlite::params![Id::new().to_string(), conv.id.to_string(), name, i as i64],
+            )
+            .unwrap();
+        }
+        let note = attached_files_note(&db, conv.id).unwrap().unwrap();
+        assert!(
+            note.starts_with("Data files attached to this chat: \"sales.csv\"."),
+            "{note}"
+        );
+        assert!(
+            note.contains("Documents attached to this chat: \"plan 'v2'.pdf\", \"memo.docx\"."),
+            "{note}"
+        );
+        assert!(note.contains("cite the ones you use as [S1]"), "{note}");
     }
 
     fn sink() -> (Arc<Mutex<Vec<ChatEvent>>>, impl EventSink) {

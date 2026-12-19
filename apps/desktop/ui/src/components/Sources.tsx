@@ -1,4 +1,5 @@
-// What an answer in a project chat was given from the project's files (#116, knowledge.rs).
+// What an answer was given from the project's files and the chat's attached documents (#116,
+// knowledge.rs).
 // The sources come from the retrieval itself, recorded when the turn started, not from what
 // the model wrote, so a citation can't be invented. Shown under the answer: the file and line
 // range of each excerpt, and, when no embedding model is installed, that the search was
@@ -95,10 +96,10 @@ export function Sources({ messageId }: { messageId: Id }) {
     case "ready": {
       const { citations, mode } = state.sources;
       return (
-        <section className="sources" aria-label="Sources from this project's files" data-testid="sources">
+        <section className="sources" aria-label="Sources from the files" data-testid="sources">
           {citations.length === 0 ? (
             <p className="sources-empty" data-testid="sources-empty">
-              No passages in this project's files matched this question.
+              No passages in the files matched this question.
             </p>
           ) : (
             <ol className="sources-list">
