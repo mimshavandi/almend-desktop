@@ -1,7 +1,7 @@
 import { FolderOpen, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import type { Api } from "../ipc/commands";
-import { errorMessage, type SkillsOverview } from "../ipc/types";
+import { errorMessage, type SkillInfo, type SkillsOverview } from "../ipc/types";
 import { Badge, Button, ICON, InlineMessage, Skeleton } from "./primitives";
 import { useToast } from "./toast";
 
@@ -55,7 +55,21 @@ export function SkillsCard({ api, onChanged }: { api: Api; onChanged?: () => voi
     }
   };
 
-  const tools = (t: string[]) => (t.length === 0 ? "No tools" : `Tools: ${t.join(", ")}`);
+  // A built-in tool by its plain name, with the id as a tooltip; a tool server's tools by their own names.
+  const tools = (t: SkillInfo["tools"]) =>
+    t.length === 0 ? (
+      "No tools"
+    ) : (
+      <>
+        Tools:{" "}
+        {t.map((x, i) => (
+          <span key={x.id}>
+            {i > 0 && ", "}
+            <span title={x.id}>{x.label}</span>
+          </span>
+        ))}
+      </>
+    );
 
   return (
     <section className="card" aria-labelledby="skills-h" data-testid="skills-card">
@@ -87,7 +101,7 @@ export function SkillsCard({ api, onChanged }: { api: Api; onChanged?: () => voi
                 {s.label} <Badge>{s.source === "user" ? "Yours" : "Built in"}</Badge>
               </span>
               <span className="dn-help">{s.description}</span>
-              <span className="dn-help">{tools(s.allowed_tools)}</span>
+              <span className="dn-help">{tools(s.tools)}</span>
             </div>
           </div>
         ))}
