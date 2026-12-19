@@ -184,6 +184,9 @@ A message from a peer below minor 10, like any message written before this chang
 - **It's a pure function of the row set,** so devices with the same rows agree, whatever order the rows arrived in. Nothing about it is stored per device or synced.
 - A row that arrives late can shift the threading of later rows with no `parent_id`. That's accepted; rows with a stored parent never move.
 - After the switch-on, no peer below 10 can sync. An old row that still arrives late (relayed from an earlier change) is threaded by the same rule, and never starts a fork on its own.
+  - Its predecessor can be a row on a hidden branch, so it attaches there and stays out of view until that branch is chosen. That's rare and affects only what's shown.
+- **A stored parent that doesn't sort before its child is ignored** and derived instead, and the path walk keeps a visited set, so clock skew can't make a cycle (ADR-0007 Amendment A, points 1 and 2).
+- **An older device can't erase a stored parent.** Apply sets `parent_id` only when it first writes a message. A later record for it, such as a redaction or an update from a minor-9 device that carries no `parent_id`, leaves the stored value as it is. The one exception is the `add_message_after` fix-up. Test: a redaction from a minor-9 device on a message written at minor 10 keeps its `parent_id`.
 - **Test:** two devices receive the same rows in different orders, a late old row among them, and end with the same shown path and the same sibling counts.
 - **A delete from an older peer** never promotes a hidden version (ADR-0007 Amendment A, point 4).
 
@@ -195,6 +198,8 @@ A message from a peer below minor 10, like any message written before this chang
 **Protocol**
 - `PROTOCOL_MINOR` goes from 9 to 10 in `transport.rs`, with `VERSIONS_MINOR = 10` and a line in the minor list.
 - `MessageRow` gains `parent_id` (`#[serde(default)]`). `''` means the chat's first message; absent or null means "derive it" (a minor-9 record, or a message written before this change).
+  - `''` and NULL must never be confused. No code on the path may trim, coalesce or drop an empty string: storage, record sealing, snapshot, Relay delivery.
+  - A test sends a root message (`''`) and a NULL row through a record, a snapshot and a Relay delivery, and checks both arrive unchanged.
 - **An older device tolerates the new field.** A minor-10 device sends `parent_id` before the switch-on too, and a minor-9 device ignores it:
   - `change.rs` denies unknown fields only on the op itself (`collection`, `id`, `value` or `fields`), not inside the record;
   - `MessageRow` doesn't deny unknown fields.
