@@ -35,7 +35,7 @@ import { chatModel, chatModelReady, describeModel, modelName, providerName } fro
 import { artifactFrameUrl, isMac, mod } from "../platform";
 import { chatReducer, initialChat } from "../state/chat";
 import { AddonConsent } from "./AddonConsent";
-import { ArtifactPane, NO_ARTIFACT_TOOLS } from "./ArtifactPane";
+import { ArtifactPane, artifactNotice } from "./ArtifactPane";
 import { configureSources } from "./Sources";
 import { CloudConsentDialog } from "./CloudConsentDialog";
 import { AddonView } from "./AddonView";
@@ -1504,7 +1504,7 @@ function Shell({ api }: { api: Api }) {
           mark={(type, v) => markArtifact(type, v.content, v.model, v.created_at)}
           onClose={toggleArtifacts}
           onStale={(aid) => void refreshArtifacts(openIdRef.current, aid)}
-          notice={catalog?.chat_model_tools === false ? NO_ARTIFACT_TOOLS : null}
+          notice={artifactNotice(catalog, chatModelRef)}
         />
       )}
       {consents[0] !== undefined && (
