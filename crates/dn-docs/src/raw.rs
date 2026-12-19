@@ -516,10 +516,12 @@ fn table(input: &[u8]) -> Option<(Vec<TableEntry>, Dict)> {
 /// header of that object. The loader finds objects only through these offsets, so what it
 /// unpacks is what the scan looked at, not something an offset into the middle of another
 /// token makes it read. Offsets count from the file's first `%PDF-`, as the loader counts them.
-fn check_xref(bytes: &[u8], deadline: Instant) -> Result<(), DocError> {
+/// Says whether any trailer names an `/Encrypt` dictionary.
+fn check_xref(bytes: &[u8], deadline: Instant) -> Result<bool, DocError> {
     let buf = &bytes[find(bytes, b"%PDF-").unwrap_or(0)..];
     let first = start_of_xref(buf).ok_or_else(xref_broken)?;
     let (mut todo, mut seen, mut entries) = (vec![first], HashSet::new(), 0usize);
+    let mut encrypted = false;
     while let Some(offset) = todo.pop() {
         if offset > buf.len() {
             return Err(xref_broken());
@@ -575,13 +577,14 @@ fn check_xref(bytes: &[u8], deadline: Instant) -> Result<(), DocError> {
             }
             dict
         };
+        encrypted |= dict.get(b"Encrypt").is_some();
         for key in [&b"Prev"[..], b"XRefStm"] {
             if let Some(Val::Int(n)) = dict.get(key) {
                 todo.push(usize::try_from(*n).map_err(|_| xref_broken())?);
             }
         }
     }
-    Ok(())
+    Ok(encrypted)
 }
 
 /// Sizes every stream of the file (see the module's rules). Pictures are left out unless the
@@ -603,6 +606,8 @@ pub(crate) fn check(bytes: &[u8], deadline: Instant) -> Result<(), DocError> {
     }
     late(deadline)?;
     let (mut total, mut streams) = (0u64, 0usize);
+    // What the pictures would unpack to, counted in `total` only for an encrypted file.
+    let mut pictures = 0u64;
     // What reading dictionaries may cost in all, so a file made of nothing else can't make
     // this slow.
     let mut work = 0usize;
@@ -669,12 +674,19 @@ pub(crate) fn check(bytes: &[u8], deadline: Instant) -> Result<(), DocError> {
                 })
                 .count();
             if unpacked > 0 {
-                chain_size(&filters[..unpacked], &bytes[start..end], MAX_PICTURE_BYTES)?;
+                pictures +=
+                    chain_size(&filters[..unpacked], &bytes[start..end], MAX_PICTURE_BYTES)?;
             }
             continue;
         }
         let limit = MAX_STREAM_BYTES.min(MAX_TOTAL_BYTES - total);
         total += chain_size(&filters, &bytes[start..end], limit)?;
     }
-    check_xref(bytes, deadline)
+    // The loader of an encrypted file unpacks every container the cross-reference names,
+    // whatever its type, so there a picture named as one counts like any other stream.
+    let encrypted = check_xref(bytes, deadline)?;
+    if encrypted && total.saturating_add(pictures) > MAX_TOTAL_BYTES {
+        return Err(DocError::TooMuchData);
+    }
+    Ok(())
 }
