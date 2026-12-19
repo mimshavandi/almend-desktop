@@ -11,11 +11,14 @@
 //!   because a cross-reference table can point anywhere.
 //! - **A dictionary that can't be read but is followed by `stream` refuses the file**; it is
 //!   never skipped.
-//! - **An indirect `/Length` is trusted only when its object is defined once.**
+//! - **An indirect `/Length` is refused**: the loader resolves it through the cross-reference
+//!   table, which can name another object than the text suggests.
+//! - **The file's cross-reference table is checked against the scan**: each entry must point
+//!   at the whole `N G obj` header of its object, so the loader reads what the scan read.
 
 use crate::pdf::{MAX_OBJECTS, MAX_STREAMS, chain_size};
 use crate::{DocError, late};
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::time::Instant;
 
 /// Most one stream may unpack to, and all of them together.
@@ -24,7 +27,7 @@ const MAX_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
 /// Most one picture may unpack to. Pictures aren't counted in all (the text extractor never
 /// unpacks them), but the loader unpacks any stream a cross-reference entry names as a
 /// container, so one picture at a time is bounded.
-const MAX_PICTURE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_PICTURE_BYTES: u64 = 32 * 1024 * 1024;
 /// Most bytes in one row of a predictor's image (the loader allocates two).
 const MAX_ROW_BYTES: i64 = 16 * 1024 * 1024;
 const MAX_DEPTH: usize = 32;
@@ -45,6 +48,25 @@ enum Val {
 struct Dict(Vec<(Vec<u8>, Val)>);
 
 impl Dict {
+    /// The same entries as the library's dictionary (values the checks don't read become null).
+    fn to_lopdf(&self) -> pdf_extract::Dictionary {
+        fn object(v: &Val) -> pdf_extract::Object {
+            match v {
+                Val::Name(n) => pdf_extract::Object::Name(n.clone()),
+                Val::Int(n) => pdf_extract::Object::Integer(*n),
+                Val::Ref(n) => pdf_extract::Object::Reference((u32::try_from(*n).unwrap_or(0), 0)),
+                Val::Array(a) => pdf_extract::Object::Array(a.iter().map(object).collect()),
+                Val::Dict(d) => pdf_extract::Object::Dictionary(d.to_lopdf()),
+                Val::Other => pdf_extract::Object::Null,
+            }
+        }
+        let mut d = pdf_extract::Dictionary::new();
+        for (k, v) in &self.0 {
+            d.set(k.clone(), object(v));
+        }
+        d
+    }
+
     /// The last value under `key`, as the loader takes it.
     fn get(&self, key: &[u8]) -> Option<&Val> {
         self.0.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v)
@@ -288,53 +310,38 @@ fn object_after(bytes: &[u8], after: usize, work: &mut usize) -> Object {
     Object::Stream(dict, after + lex.at + eol)
 }
 
-/// The number of the object whose `obj` keyword starts at `at`: the second number before it.
-fn object_number(bytes: &[u8], at: usize) -> Option<i64> {
-    let mut i = at;
-    let mut number = || -> Option<i64> {
-        while i > 0 && is_space(bytes[i - 1]) {
-            i -= 1;
+/// The `N G obj` header at `offset` (white space before it is allowed): its object number,
+/// generation, and where the object after it starts. `None` unless it is a whole header, so an
+/// offset that points at the `7` inside `17 0 obj` isn't one.
+fn header_at(bytes: &[u8], offset: usize) -> Option<(i64, i64, usize)> {
+    let mut i = offset;
+    while bytes.get(i).is_some_and(|c| is_space(*c)) {
+        i += 1;
+    }
+    if i > 0 && bytes.get(i - 1).is_some_and(u8::is_ascii_digit) {
+        return None;
+    }
+    let number = |i: &mut usize| -> Option<i64> {
+        let start = *i;
+        while bytes.get(*i).is_some_and(u8::is_ascii_digit) {
+            *i += 1;
         }
-        let end = i;
-        while i > 0 && bytes[i - 1].is_ascii_digit() {
-            i -= 1;
-        }
-        if i == end || end - i > 10 {
+        if *i == start || *i - start > 10 {
             return None;
         }
-        std::str::from_utf8(&bytes[i..end]).ok()?.parse().ok()
+        let n = std::str::from_utf8(&bytes[start..*i]).ok()?.parse().ok()?;
+        (bytes.get(*i).is_some_and(|c| is_space(*c))).then(|| {
+            while bytes.get(*i).is_some_and(|c| is_space(*c)) {
+                *i += 1;
+            }
+            n
+        })
     };
-    number()?;
-    number()
-}
-
-/// What each object number is defined as: `Some(n)` when it is defined once, as the integer
-/// `n` (what an indirect `/Length` points at), `None` when it is defined more than once (an
-/// incremental update, or an object hidden in stream data) or as anything else. The loader
-/// takes the last definition the cross-reference table names, so only a single definition is
-/// trusted.
-fn definitions(bytes: &[u8], objs: &[usize]) -> HashMap<i64, Option<i64>> {
-    let mut found: HashMap<i64, Option<i64>> = HashMap::new();
-    for &after in objs {
-        let Some(number) = object_number(bytes, after - 3) else {
-            continue;
-        };
-        let rest = &bytes[after..bytes.len().min(after + 64)];
-        let mut lex = Lex { b: rest, at: 0 };
-        lex.skip();
-        let word = lex.word().to_vec();
-        lex.skip();
-        let integer = std::str::from_utf8(&word)
-            .ok()
-            .filter(|w| !w.is_empty() && w.len() < 16)
-            .and_then(|w| w.parse::<i64>().ok())
-            .filter(|_| rest[lex.at..].starts_with(b"endobj"));
-        found
-            .entry(number)
-            .and_modify(|v| *v = None)
-            .or_insert(integer);
-    }
-    found
+    let num = number(&mut i)?;
+    let generation = number(&mut i)?;
+    bytes[i..]
+        .starts_with(b"obj")
+        .then_some((num, generation, i + 3))
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -343,6 +350,153 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 
 fn unframed() -> DocError {
     DocError::Unreadable("a stream's length is missing or doesn't match its data".into())
+}
+
+/// Where the data of the stream starting at `start` ends: after its direct `/Length`, with
+/// `endstream` following. An indirect length is refused (the loader resolves it through the
+/// cross-reference table, which can name a different object than the text suggests), as is any
+/// length that doesn't fit.
+fn frame(bytes: &[u8], dict: &Dict, start: usize) -> Result<usize, DocError> {
+    let Some(Val::Int(length)) = dict.get(b"Length") else {
+        return Err(unframed());
+    };
+    let length = usize::try_from(*length).map_err(|_| unframed())?;
+    let end = start.checked_add(length).ok_or_else(unframed)?;
+    let mut after_data = end;
+    if bytes
+        .get(after_data..)
+        .is_some_and(|r| r.starts_with(b"\r\n"))
+    {
+        after_data += 2;
+    } else if matches!(bytes.get(after_data), Some(b'\n' | b'\r')) {
+        after_data += 1;
+    }
+    if end > bytes.len() || !bytes[after_data..].starts_with(b"endstream") {
+        return Err(unframed());
+    }
+    Ok(end)
+}
+
+fn xref_mismatch() -> DocError {
+    DocError::Unreadable("its cross-reference table doesn't match its objects".into())
+}
+
+/// Checks the file's own cross-reference sections, from the last `startxref` and along their
+/// `/Prev` and `/XRefStm` links: every entry must point at the whole `N G obj` header of that
+/// object. The loader finds objects only through these offsets, so what it unpacks is what the
+/// scan looked at, not something an offset into the middle of another token makes it read.
+fn check_xref(bytes: &[u8], deadline: Instant) -> Result<(), DocError> {
+    let broken = || DocError::Unreadable("it's damaged or isn't a PDF".into());
+    let at = bytes
+        .windows(b"startxref".len())
+        .rposition(|w| w == b"startxref")
+        .ok_or_else(broken)?;
+    let mut lex = Lex {
+        b: bytes,
+        at: at + b"startxref".len(),
+    };
+    lex.skip();
+    let first = std::str::from_utf8(lex.word())
+        .ok()
+        .and_then(|w| w.parse::<usize>().ok())
+        .ok_or_else(broken)?;
+    let (mut todo, mut seen, mut entries) = (vec![first], HashSet::new(), 0usize);
+    while let Some(offset) = todo.pop() {
+        if !seen.insert(offset) {
+            continue;
+        }
+        if seen.len() > 256 {
+            return Err(DocError::TooMuchData);
+        }
+        late(deadline)?;
+        let mut at = offset;
+        while bytes.get(at).is_some_and(|c| is_space(*c)) {
+            at += 1;
+        }
+        let mut check_entry = |number: i64, offset: u64, generation: i64| {
+            entries += 1;
+            if entries > MAX_OBJECTS * 2 {
+                return Err(DocError::TooMuchData);
+            }
+            let ok = usize::try_from(offset)
+                .ok()
+                .and_then(|o| header_at(bytes, o))
+                .is_some_and(|(n, g, _)| n == number && g == generation);
+            if ok { Ok(()) } else { Err(xref_mismatch()) }
+        };
+        let dict = if bytes.get(at..).is_some_and(|r| r.starts_with(b"xref")) {
+            // A table: `start count` then `offset generation n|f` for each, then `trailer`.
+            let mut lex = Lex {
+                b: bytes,
+                at: at + 4,
+            };
+            loop {
+                lex.skip();
+                if bytes[lex.at..].starts_with(b"trailer") {
+                    lex.at += b"trailer".len();
+                    lex.skip();
+                    break lex.dict(0).ok_or_else(broken)?;
+                }
+                let int = |lex: &mut Lex<'_>| -> Result<i64, DocError> {
+                    lex.skip();
+                    std::str::from_utf8(lex.word())
+                        .ok()
+                        .and_then(|w| w.parse().ok())
+                        .ok_or_else(broken)
+                };
+                let (start, count) = (int(&mut lex)?, int(&mut lex)?);
+                if !(0..=MAX_OBJECTS as i64 * 2).contains(&count) {
+                    return Err(DocError::TooMuchData);
+                }
+                for k in 0..count {
+                    let (offset, generation) = (int(&mut lex)?, int(&mut lex)?);
+                    lex.skip();
+                    match lex.word() {
+                        b"n" => check_entry(
+                            start + k,
+                            u64::try_from(offset).map_err(|_| xref_mismatch())?,
+                            generation,
+                        )?,
+                        b"f" => {}
+                        _ => return Err(broken()),
+                    }
+                }
+            }
+        } else {
+            // A stream: an object whose dictionary says `/Type /XRef`.
+            let (_, _, after) = header_at(bytes, at).ok_or_else(xref_mismatch)?;
+            let mut work = 0usize;
+            let Object::Stream(dict, start) = object_after(bytes, after, &mut work) else {
+                return Err(broken());
+            };
+            if dict.name(b"Type") != Some(b"XRef") {
+                return Err(broken());
+            }
+            let end = frame(bytes, &dict, start)?;
+            // Sized with every other stream, so the loader's own decoder can be used here.
+            let stream = pdf_extract::Stream::new(dict.to_lopdf(), bytes[start..end].to_vec());
+            let (xref, _) =
+                std::panic::catch_unwind(|| pdf_extract::xref::decode_xref_stream(stream))
+                    .map_err(|_| broken())?
+                    .map_err(|_| broken())?;
+            for (number, entry) in &xref.entries {
+                if let pdf_extract::xref::XrefEntry::Normal { offset, generation } = entry {
+                    check_entry(
+                        i64::from(*number),
+                        u64::from(*offset),
+                        i64::from(*generation),
+                    )?;
+                }
+            }
+            dict
+        };
+        for key in [&b"Prev"[..], b"XRefStm"] {
+            if let Some(Val::Int(n)) = dict.get(key) {
+                todo.push(usize::try_from(*n).map_err(|_| broken())?);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Sizes every stream of the file (see the module's rules). Pictures are left out unless the
@@ -363,7 +517,6 @@ pub(crate) fn check(bytes: &[u8], deadline: Instant) -> Result<(), DocError> {
         }
     }
     late(deadline)?;
-    let lengths = definitions(bytes, &objs);
     let (mut total, mut streams) = (0u64, 0usize);
     // What reading dictionaries may cost in all, so a file made of nothing else can't make
     // this slow.
@@ -395,27 +548,7 @@ pub(crate) fn check(bytes: &[u8], deadline: Instant) -> Result<(), DocError> {
         if streams > MAX_STREAMS {
             return Err(DocError::TooMuchData);
         }
-        let length = match dict.get(b"Length") {
-            Some(Val::Int(n)) => Some(*n),
-            Some(Val::Ref(id)) => lengths.get(id).copied().flatten(),
-            _ => None,
-        };
-        let length = length
-            .and_then(|n| usize::try_from(n).ok())
-            .ok_or_else(unframed)?;
-        let end = start.checked_add(length).ok_or_else(unframed)?;
-        let mut after_data = end;
-        if bytes
-            .get(after_data..)
-            .is_some_and(|r| r.starts_with(b"\r\n"))
-        {
-            after_data += 2;
-        } else if matches!(bytes.get(after_data), Some(b'\n' | b'\r')) {
-            after_data += 1;
-        }
-        if end > bytes.len() || !bytes[after_data..].starts_with(b"endstream") {
-            return Err(unframed());
-        }
+        let end = frame(bytes, &dict, start)?;
         late(deadline)?;
         // A predictor makes the loader allocate two rows as wide as it says.
         if let Some(Val::Dict(parms)) = dict.get(b"DecodeParms") {
@@ -465,5 +598,5 @@ pub(crate) fn check(bytes: &[u8], deadline: Instant) -> Result<(), DocError> {
         let limit = MAX_STREAM_BYTES.min(MAX_TOTAL_BYTES - total);
         total += chain_size(&filters, &bytes[start..end], limit)?;
     }
-    Ok(())
+    check_xref(bytes, deadline)
 }
