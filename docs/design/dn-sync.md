@@ -173,25 +173,28 @@ A device knows the Node's minor from the handshake, but not the other devices'. 
 - **A false flag** only locks out devices below 10. Any member can already do that by removing them.
 
 **When versions switch on**
-- **Where a fork can exist at the switch-on.** Before the switch-on no Edit adds a version, and rows from devices below 10 carry no `parent_id`. Each device threads such a row after the message before it by `(created_at, id)`, so it continues the line and never starts a fork itself. A fork exists only where a device at minor 10 named a parent that already had another child: two devices added to the same chat at the same time, and at least one of them was at minor 10. (If both were below 10, both rows are threaded and no fork forms.)
+- **Where a fork can exist at the switch-on.** Before the switch-on no Edit adds a version. A row with no `parent_id` takes its predecessor by `(created_at, id)` as its parent (below), so it continues the line and never starts a fork on its own. A fork exists only where a row with a stored parent and another row share that parent: two devices added to the same chat at the same time, and at least one of them was at minor 10. If both were below 10, both rows are threaded and no fork forms.
 - **Such a fork becomes two versions.** Each device shows the newer one by `(created_at, id)`, and the arrows say "Continued on two devices". Before, both were shown inline with the notice.
+- **A fast clock can win.** "Newest by `(created_at, id)`" uses the author's time, so a device whose clock runs ahead has its branch shown first. §4.3 refuses a change more than 10 minutes in the future, which bounds this. It's accepted: the other branch is one arrow away, and nothing is lost.
 - **Every other chat reads the same before and after.** A chat where no two devices added at the same time has no fork, so the switch-on changes nothing in it.
 
 **Rows from older devices**
-Before the switch-on, a message from a peer below minor 10 has no `parent_id`.
-- Each device that applies it threads it after the message before it by `(created_at, id)`, which is today's order.
-- That parent is local to each device. It isn't synced, and stays local after the switch-on, so devices can place such a row differently once versions are on.
-- After the switch-on, no peer below 10 can sync, so no new such rows arrive.
+A message from a peer below minor 10, like any message written before this change, has no `parent_id`.
+- **Its parent is derived at read time and never stored** (ADR-0007 Amendment A, point 2): its predecessor by `(created_at, id)` among all the chat's rows, hidden versions included. That's today's order.
+- **It's a pure function of the row set,** so devices with the same rows agree, whatever order the rows arrived in. Nothing about it is stored per device or synced.
+- A row that arrives late can shift the threading of later rows with no `parent_id`. That's accepted; rows with a stored parent never move.
+- After the switch-on, no peer below 10 can sync. An old row that still arrives late (relayed from an earlier change) is threaded by the same rule, and never starts a fork on its own.
+- **Test:** two devices receive the same rows in different orders, a late old row among them, and end with the same shown path and the same sibling counts.
 - **A delete from an older peer** never promotes a hidden version (ADR-0007 Amendment A, point 4).
 
 **The one change to `parent_id`**
-- `add_message_after` (content put back after a marker, #484, its only use today) moves the children of `after` under the new message (ADR-0007 Amendment A, point 1).
+- `add_message_after` (content put back after a marker, #484, its only use today) moves the children of `after` under the new message (ADR-0007 Amendment A, point 1). A child whose parent was derived gets a stored one.
 - Messages are append records, and `parent_id` is part of the record. That move is the only exception to append-immutability: it's logged as a fixed-up field (`parent_id`) on each moved child, and peers apply it.
 - Any other change to `parent_id` in a record is refused.
 
 **Protocol**
 - `PROTOCOL_MINOR` goes from 9 to 10 in `transport.rs`, with `VERSIONS_MINOR = 10` and a line in the minor list.
-- `MessageRow` gains `parent_id` (`#[serde(default)]`), so a minor-9 record reads as no parent.
+- `MessageRow` gains `parent_id` (`#[serde(default)]`). `''` means the chat's first message; absent or null means "derive it" (a minor-9 record, or a message written before this change).
 - **An older device tolerates the new field.** A minor-10 device sends `parent_id` before the switch-on too, and a minor-9 device ignores it:
   - `change.rs` denies unknown fields only on the op itself (`collection`, `id`, `value` or `fields`), not inside the record;
   - `MessageRow` doesn't deny unknown fields.
