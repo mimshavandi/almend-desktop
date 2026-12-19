@@ -262,6 +262,9 @@ export interface StoredMessage {
 export type ChatEvent =
   | { type: "text_delta"; message_id: Id; /** UTF-16 length before this chunk. */ offset: number; text: string }
   | { type: "reasoning_delta"; message_id: Id; text: string }
+  /** A tool call is being written and hasn't closed: its name and the size of its arguments so
+   * far, in bytes. Never the text. */
+  | { type: "tool_call_progress"; message_id: Id; name: string; bytes: number }
   | {
       type: "tool_call_started";
       message_id: Id;

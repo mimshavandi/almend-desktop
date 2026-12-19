@@ -19,10 +19,11 @@ import { StartCard } from "../tour/StartCard";
 import { useTour } from "../tour/TourProvider";
 import { chatModelsAvailable, describeModel } from "../models";
 import { mod } from "../platform";
-import { canRegenerate, type ChatState, type LiveToolCall } from "../state/chat";
+import { canRegenerate, type ChatState, type LiveToolCall, type RunActivity } from "../state/chat";
 import { AlmendMark } from "./AlmendLogo";
 import { ArtifactCard } from "./ArtifactPane";
 import { AttachButton, FileChips, NotAttached } from "./ChatAttachments";
+import { RunProgress } from "./RunProgress";
 import { Dictation } from "./Dictation";
 import type { Api } from "../ipc/commands";
 import { Sources } from "./Sources";
@@ -402,6 +403,7 @@ export function ChatView(p: Props) {
                   skill={p.answerSkills?.[m.id]}
                   onOpenArtifact={p.onOpenArtifact}
                   summarising={p.state.summarising === m.id}
+                  activity={m.id === p.state.streamingId ? p.state.activity : null}
                   newChat={p.newChatFor?.includes(m.id) ? p.onNewChat : undefined}
                   rateLimited={p.rateLimited?.[m.id]}
                   onChooseModel={p.onChooseModel}
@@ -650,6 +652,7 @@ export function Message({
   canRetry,
   onRetry,
   summarising,
+  activity = null,
   newChat,
   needsSize,
   sizeSaved,
@@ -676,6 +679,8 @@ export function Message({
   onRetry: () => void;
   /** The earlier messages are being summarised before this answer. */
   summarising: boolean;
+  /** What the stream has shown so far for this answer, while it is being written. */
+  activity?: RunActivity | null;
   /** Offered with the error when the chat is too long: start a new chat. */
   newChat: (() => void) | undefined;
   rateLimited?: { limit: RateLimit; at: number } | undefined;
@@ -739,7 +744,7 @@ export function Message({
       data-status={m.status}
     >
       {text === "" && streaming && calls.length === 0 ? (
-        <span className="thinking">{summarising ? "Summarising earlier messages…" : "Thinking…"}</span>
+        <RunProgress summarising={summarising} activity={activity} />
       ) : (
         text !== "" && (
           <div className="msg-body">
@@ -782,7 +787,7 @@ export function Message({
         ),
       )}
       {m.status === "complete" && m.finish_reason === "length" && isLast && (
-        <InlineMessage tone="info">The answer hit the length limit.</InlineMessage>
+        <InlineMessage tone="info">{m.error ?? "The answer hit the length limit."}</InlineMessage>
       )}
       {m.status === "complete" && m.finish_reason === "tool_calls" && isLast && (
         <InlineMessage tone="info">Stopped after the maximum number of tool steps.</InlineMessage>
