@@ -62,7 +62,7 @@ build-options:
     LIBCLANG_PATH: /usr/lib/sdk/llvm20/lib
 
 modules:
-  # cargo-about generates the Open-source licences list (Settings › General › About). It is
+  # cargo-about generates the Open-source licences list (Settings › General › Help and legal). It is
   # a build tool only: installed into the build sandbox and deleted from the final app.
   - name: cargo-about
     buildsystem: simple

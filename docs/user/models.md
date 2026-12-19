@@ -41,7 +41,7 @@ When the download finishes, the app checks the file against its published checks
 
 To free the space a downloaded model takes, select **Remove** on its row. It's removed at once: it's no longer offered in the menus, and a task it was the model for (such as **Chat**) is emptied, so that task asks you to choose a model instead of using another one on its own. You can undo it for 10 seconds, from the message or from the row; the file is deleted after that. The app never deletes models in your Hugging Face cache or in a models folder you chose: there **Remove** is turned off, and the row says why.
 
-Models are stored in a folder shared with the `dn` command-line tool. **Settings → General → About** shows where.
+Models are stored in a folder shared with the `dn` command-line tool. **Settings → Models** shows where.
 
 ## Add a model from Hugging Face
 
