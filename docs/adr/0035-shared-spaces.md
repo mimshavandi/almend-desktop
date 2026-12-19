@@ -87,12 +87,12 @@ Every entry that answers a request names the **hash of the request or directive*
 
 **Who the steward is.** At creation it is the creating owner's Node if they have one, otherwise the desktop they used. It runs no jobs and holds nothing the others don't. It signs entries, wraps keys and checks requests. It moves by `Handover` to another owner's device. **The steward hands over before its own member is removed or demoted.** A `RemoveMember` or `SetRole` aimed at the steward's own member is refused unless a `Handover` comes first. Who may take over a space whose steward is lost is open (Open question 3).
 
-**Content sync never waits for the steward.** Adding, removing, re-keying, role changes and checkpoints do. The space's page says "Membership changes wait for ‹device› to come online."
+**Content sync never waits for the steward;** membership changes and checkpoints do ("Membership changes wait for ‹device› to come online.").
 
 **Requests and directives: a durable path.** The call mailbox (ADR-0016 Amendment B) doesn't fit these. Its one-hour TTL, 10-minute freshness, no-resend rule and member-only senders are wrong for a steward that may be offline for days. So:
-- **The steward owns a restricted request mailbox** for the space, with its own key pair and a 30-day TTL (ADR-0016 §6's maximum). It grants delivery to **every member device**, whatever its role, and in an organisation space to each admin device's **delivery key for this space** (§10.1). It renews the grants as membership changes. Because every member holds a grant, the grants don't tell the Relay who the owners are, and the mailbox's own key doesn't tell it which device is the steward. Addresses and timing still can (§9).
+- **The steward owns a restricted request mailbox** for the space, with its own key pair and a 30-day TTL (ADR-0016 §6's maximum). It grants delivery to **every member device**, whatever its role, and in an organisation space to each admin device's **delivery key for this space** (§10.1). It renews the grants as membership changes, and **rotates the mailbox on every removal**, so removed devices lose their grants. Because every member holds a grant, the grants don't tell the Relay who the owners are, and the mailbox's own key doesn't tell it which device is the steward. Addresses and timing still can (§9).
 - **A request** (from a member) or **directive** (from an admin) is a signed message in ADR-0014 §6a's envelope shape: a label (`dn-space-request v1` or `dn-space-directive v1`), a newline, and a `canonical_json` object with `space`, `signer`, `signed_at`, `nonce`, `replaces`, `expires_at` (at most 7 days after `signed_at`) and the kind's fields. A directive also names the organisation chain head it was made under (§10.2).
-- **`replaces`** is `null`, or the nonce of the signer's earlier request of the same kind about the same target (member, device or setting) that this one supersedes. The steward applies a request only if `replaces` equals the nonce of the last applied request of that kind and target, which the chain records. Otherwise it answers `superseded`.
+- **`replaces`** is scoped to **any signer, per kind and target** (member, device or setting): it is `null` for the first request of that kind and target, otherwise the nonce of the last applied one. Each answering chain entry records the nonce it applied, so the steward applies a request only if `replaces` equals that recorded nonce, and otherwise answers `superseded`.
 - **The sender resends** until the answering entry appears in the chain or a signed refusal comes back. Sending again is safe: the steward refuses a request whose hash an entry already names, and its nonce table keeps (`signer`, `nonce`) until `expires_at`.
 - **Refusals** go to the requesting member device's sync mailbox. A directive from an admin who isn't a member names a **reply mailbox** of its per-space delivery key, with a grant for the steward, and the refusal goes there.
 - **Who may ask, and for what, is the steward's check, by role:**
@@ -147,7 +147,7 @@ Unchanged:
 - **Stale devices learn of membership changes.** Any change from an up-to-date member carries a newer head.
 - **A newer epoch is a signal too.** After a `Rotate`, a stale device can't open new-epoch envelopes, so it can't read their `head`. But the epoch is in the envelope's clear header (dn-sync §7.2). **An envelope whose epoch is newer than any the device knows makes it fetch the chain at once** (from the steward through the request mailbox, answered to its sync mailbox) and hold the envelope until it has the key.
 
-**Fan-out.** A change goes to every other member device's mailbox: 19 deliveries in a space of 10 people with two devices each. That's fine at first. Larger spaces would need a mailbox that several devices read, which the Relay doesn't have (Open question 6).
+**Fan-out.** A change goes to every other member device's mailbox: 19 deliveries for 10 people with two devices each. Larger spaces would need a multi-reader mailbox (Open question 6).
 
 **Relays.** Each device's mailbox descriptor names its Relay, and senders deliver there. This relies on ADR-0016 Amendment C1's descriptor, which is still Proposed. ADR-0016 §7 ("one Relay at a time") governs the device's own mailboxes, not where it delivers. If Amendment C isn't accepted, every member of a space must use the same Relay.
 
@@ -161,7 +161,7 @@ Unchanged:
 | Artifact versions, definition versions | Keep both as a fork (dn-sync §6.4): "Edited by two people"; a person picks which carries on |
 | Comments | Append, in (clock, id) order |
 
-**Sync never merges text in the first release.** Keep-both suits short fields and whole files, where concurrent edits are rare. It becomes tiresome for long text that several people edit at once, such as an artifact's source. A CRDT would help there. Options only: **Automerge** and **Yrs**. A CRDT document would travel inside the same signed, sealed envelopes, so it changes the merge, not the security model (Open question 7).
+**Sync never merges text in the first release.** Keep-both becomes tiresome for long text several people edit at once; a CRDT (options only: **Automerge**, **Yrs**) would help there, travelling inside the same signed, sealed envelopes (Open question 7).
 
 #### 5.3 Shared definitions
 There is no approval gate. Every change is a new version naming its member, every member is told, and the editor is first warned that the definition is shared, who set it and what uses it. Inside each device the assistant still only suggests, and only the person saves.
@@ -206,13 +206,13 @@ There is no approval gate. Every change is a new version naming its member, ever
 
 **Every member device judges every change itself. The verdict is a pure function of the change and the chain,** so every device that holds the same chain reaches the same verdict.
 
-1. **Hold until the head is known.** If the device's chain doesn't reach `head_pos`, it holds the change and fetches the chain. **A fetch that fails for now** (steward offline, peer behind) **doesn't refuse**: the change stays held, and the space shows "‹n› changes from ‹member› are waiting for membership updates from ‹device›." The change is refused **only on proof**: the device holds a different entry at `head_pos`. That is a forgery, or a fork, which also stops sync (dn-sync §8.2). Held changes count against the inbox's limits per author.
+1. **Hold until the head is known.** If the device's chain doesn't reach `head_pos`, it holds the change and fetches the chain. **A fetch that fails for now** (steward offline, peer behind) **doesn't refuse**: the change stays held, and the space shows "‹n› changes from ‹member› are waiting for membership updates from ‹device›." `head` and `head_pos` are only the author's claim. **If the device holds a different entry at `head_pos`,** it first fetches the steward-signed entry at that position, then decides: if the signed entry doesn't match `head`, the change is **refused and counted against its author** (it counts as applied, step 5). **Sync stops only when the device holds two steward-signed entries at the same position**, a fork (dn-sync §8.2). Held changes count against the inbox's limits per author.
 2. **Open and verify** the change against the author's space identity at that head (dn-sync §7.2).
 3. **The author's role is the role at `head`.** A later entry can only **lower** it: a cutoff (`SetRole` to a lower role, `RemoveDevice`, `RemoveMember`) whose last `seq` is below the change's `seq` gives the lower role, or none. **A later entry never raises it.** A promotion counts only for changes whose `head` includes the `SetRole`, so a device that judged a change before seeing the promotion and one that judges it after reach the same verdict. Nothing in the change itself is trusted for the role.
 4. **Each operation is checked against that role** (§7). A change with any operation the role doesn't allow is refused whole.
 5. **A refused change still counts as applied, with no effect.** It advances the author's vector, so the author's later changes don't stall: change numbers have no gaps (dn-sync §4.1). Refusals are counted per member and shown.
 
-**The verdict only moves one way.** `head` is fixed in the change, and later entries can only lower the role, so a verdict can go from accepted to refused, never back. When a cutoff refuses a change a device already applied, the device undoes it. It installs the checkpoint the steward writes right after the cutoff entry (§3) and reapplies the changes after it. **Devices keep every change after the latest checkpoint,** even ones compaction would otherwise drop (an exception to dn-sync §9.2), so the reapply is always possible. The member sees: "‹member›'s changes after ‹time› were not accepted, because their role changed."
+**The verdict only moves one way.** `head` is fixed in the change, and later entries can only lower the role, so a verdict can go from accepted to refused, never back. When a cutoff refuses a change a device already applied, the device undoes it. It uses the checkpoint the steward writes right after the cutoff entry (§3): a checkpoint holds only a digest, so the device fetches the records at that checkpoint from any member and checks them against the digest, as in §4.3, then reapplies the changes after it. **Devices keep every change after the latest checkpoint,** even ones compaction would otherwise drop (an exception to dn-sync §9.2), so the reapply is always possible. The member sees: "‹member›'s changes after ‹time› were not accepted, because their role changed."
 
 **A malicious member can** read, copy and leak the space and keep it after removal (§6); do anything its role allows, badly (history, versions and trash remain, within Open question 9); change its own copy; fill other members' mailboxes up to the Relay's caps (ADR-0016 §5); withhold changes; and sign two histories, which is detected (§5.1). **While the others run honest clients, it can't** make them accept an operation its role doesn't allow, forge another member's change, change membership, or read what is sealed after every member has applied its removal.
 
@@ -223,7 +223,7 @@ There is no approval gate. Every change is a new version naming its member, ever
 - refuse or delay requests and directives, **including removals**, so a removed member keeps receiving from devices that never learn of it;
 - sign a **false checkpoint**, forging the state every new device starts from (§4.3);
 - **back-date a cutoff:** a `SetRole` or `RemoveDevice` naming a low last `seq` rolls back work every member had already accepted;
-- **show one joiner a different chain or welcome.** The joiner finds out only when it meets a change whose `head_pos` names a different entry from its own, which is a detected fork;
+- **show one joiner a different chain or welcome.** When the joiner meets a change whose `head` differs from its own entry at `head_pos`, it fetches the steward-signed entry at that position; if that yields a second steward-signed entry at the same position, it has a detected fork and stops;
 - name the wrong copy in an equivocation (§5.1);
 - fork the chain, which every device that sees both branches detects and stops on.
 
@@ -235,6 +235,7 @@ Nothing new in kind beyond ADR-0016 §3, but a space links several people:
 - **Mailbox ids** of every member device in the space.
 - **The envelope's clear header:** the space id and epoch (dn-sync §7.2). They tie every mailbox that receives them to one space for certain, and each epoch increase shows that a removal or re-key happened, so the Relay can count them.
 - **Admin delivery keys:** each admin device delivers to a space under a delivery key for that space only (§10.1), so the Relay can't link an admin across spaces by key. Addresses and timing still can.
+- **The organisation steward's key** is the grantee on every organisation mailbox (§10.1), so the Relay can group one organisation's mailboxes and roughly count its devices.
 - **The grantee's space identity on each delivery** (ADR-0016 Amendment C6). It can link one device's deliveries within the space, and so infer **which devices share a space and roughly how many**. Per-space identities (§4.1) keep it from linking a device across spaces by key.
 - **Network addresses** at each request, held in memory as a daily salted hash (ADR-0016 §6). **The same address fetching several mailboxes, or the same timing, can still link a device across spaces and to its owner's personal mailboxes.** Separate connections reduce this; they don't remove it.
 - **Fan-out** (suggesting the space's size), padded **sizes**, **timing**, and **invitations**, created from the inviter's address and answered from the invitee's, linking the two.
@@ -265,7 +266,7 @@ A directive uses the signed message shape of §3, signed with the admin's own ke
 
 **A steward accepts a directive only if** its organisation chain descends from the pinned root; the signer's admin key is listed at `org_head` and **not revoked in the latest organisation chain the steward holds** (fetched before acting; the directive is held if it can't be); the times are valid; (`signer`, `nonce`) is new; `replaces` matches (§3); and no chain entry names its hash yet.
 
-**Removal from the organisation** reaches every member device too. Each one checks the directive the same way and stops delivering to that person's devices at once, without waiting for its steward (§6).
+**Removal from the organisation** reaches every member device too: the organisation steward relays the directive, sealed, to every organisation mailbox (§10.1). Each device checks it the same way and stops delivering to that person's devices at once, without waiting for its steward (§6).
 
 **The admin panel** is in the app: members, invitations, spaces (names reported by stewards, sealed to the admins) and audit history. No admin website, no directory server.
 
@@ -360,7 +361,7 @@ Slack first, then Microsoft Teams, through **official APIs only**, on the member
 | The Relay links people | Per-space identities and admin delivery keys; ids name no one | The clear space id and epoch, grantee keys within a space, fan-out, addresses, timing, invitations (§9) |
 | The Relay drops or delays envelopes | Gaps in `seq` noticed; resend | Delay |
 | Invitation link intercepted | Sign-in bound to the device key, or the check phrase | An owner who skips the check without sign-in |
-| A member edits beyond its role | Each honest client judges each change (§8) | Its own copy |
+| A member edits beyond its role, or names a false head | Each honest client judges each change; a false head is refused and counted against its author (§8) | Its own copy |
 | A member leaks the space | — | Full copies by design |
 | A removed member reads new changes | Rotate, mailbox rotation, heads, newer-epoch fetch, removal directives | Changes from devices that haven't applied the removal (§6), and everything held before |
 | A removed member keeps sending | Cutoff `seq`; grants die with old mailboxes | Mailbox filling until rotation |
