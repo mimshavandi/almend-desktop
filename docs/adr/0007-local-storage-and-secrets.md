@@ -25,6 +25,7 @@ Single-user, zero-setup. The team product syncs selected tables (ADR-0008), so s
 3. **Versions are siblings.** Messages with the same parent are versions of one turn, ordered by `(created_at, id)`. "2 of 3" is a message's place among them.
    - Today only **Edit** adds a sibling. It's refused while an answer is streaming, and for a message that isn't on the shown path.
    - **Versions are on only once every device in the sync group is at protocol minor 10** (owner, 2026-12-19). Until then Edit replaces the message and what came after it, as today, and the Edit menu names the device that is out of date. A device in no sync group has versions on from the start. Details are in `dn-sync.md` §6.3.1.
+   - A device that already holds versions doesn't join a sync group where versions are off and a device is below minor 10: "Update *Work laptop*, or remove it, first" (owner, 2026-12-19).
    - At most 20 versions per turn: Edit is refused past that, with a clear error. The cap applies only when this device adds a version. Sync never refuses a record because its fork is over the cap (two devices can each add the 20th), and the arrows show the real count.
    - **Regenerate** still replaces the old answer. Keeping regenerated answers as versions is a later question for the owner, and needs no further schema change.
 4. **The shown path.** A chat shows one path from its first message: at each fork, the version chosen on this device, or else the newest. Until versions are on, the shown path is every message in `(created_at, id)` order, as today.
