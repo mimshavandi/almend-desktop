@@ -540,6 +540,7 @@ async fn run(
             allowed_tools: Vec::new(),
             incognito: cfg.incognito,
             origins: Default::default(),
+            tainted: false,
         };
         for (i, call) in calls.iter().enumerate() {
             if time_up() {

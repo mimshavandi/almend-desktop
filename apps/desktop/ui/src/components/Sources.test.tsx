@@ -25,6 +25,19 @@ describe("Sources", () => {
     expect(screen.getByTestId("sources-keyword-only").textContent).toBe(KEYWORD_ONLY);
   });
 
+  it("advises the search model only when the project's files were searched", async () => {
+    const doc = { ...cite, label: "S1", display_path: "report.pdf", document: true };
+    configureSources(async () => ({ mode: "keyword", citations: [doc] }));
+    const first = render(<Sources messageId="m5" />);
+    await waitFor(() => expect(screen.getByTestId("source")).toBeTruthy());
+    expect(screen.queryByTestId("sources-keyword-only")).toBeNull();
+    first.unmount();
+    configureSources(async () => ({ mode: "keyword", citations: [doc, { ...cite, label: "S2" }] }));
+    render(<Sources messageId="m6" />);
+    await waitFor(() => expect(screen.getAllByTestId("source")).toHaveLength(2));
+    expect(screen.getByTestId("sources-keyword-only")).toBeTruthy();
+  });
+
   it("shows nothing outside a project chat", async () => {
     configureSources(async () => null);
     const { container } = render(<Sources messageId="m3" />);

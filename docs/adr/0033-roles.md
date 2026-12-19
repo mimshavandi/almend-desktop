@@ -100,7 +100,7 @@ Isolation keeps injected text out of the **context** of a risky Role. It does no
   - a third-party reading tool's result;
   - a result from a Role that read third-party content;
   - attachments, project knowledge and retrieved items with such a source (ADR-0020 §2.4);
-  - the text of a document (PDF, Word) attached to a chat or project, whoever wrote it: a file the person picked is still third-party text. (Data files, which the model reads only through computed numbers, are not tainted by this rule today; whether they should be is open, [#1175](https://github.com/mimshavandi/almend-desktop/issues/1175).)
+  - the text of a document (PDF, Word) attached to a chat or project, whoever wrote it: a file the person picked is still third-party text. (Built for documents attached to a chat: while one is attached, a call at the external-write tier or above asks for a fresh approval, set in the tool executor's call context. Data files, which the model reads only through computed numbers, are not tainted by this rule today; whether they should be is open, [#1175](https://github.com/mimshavandi/almend-desktop/issues/1175).)
   - any content carrying an ADR-0022 origin;
   - `search_chats` results from a chat that was itself tainted.
   Stored content carries a taint flag so that search across chats passes it on. Taint lasts for the rest of the chat; compaction does not clear it.

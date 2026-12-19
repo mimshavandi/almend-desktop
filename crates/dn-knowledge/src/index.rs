@@ -865,6 +865,7 @@ pub fn seed_sentinel_for_tests(
         display_path: hit.display_path,
         start_line: hit.start_line,
         end_line: hit.end_line,
+        document: false,
     };
     conn.execute(
         "INSERT INTO knowledge_sources (message_id, conversation_id, mode, citations) \
@@ -1083,6 +1084,7 @@ mod origin_tests {
                     display_path: hit.display_path.clone(),
                     start_line: hit.start_line,
                     end_line: hit.end_line,
+                    document: false,
                 }],
             },
         )

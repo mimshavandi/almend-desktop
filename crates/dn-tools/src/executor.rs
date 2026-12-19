@@ -24,6 +24,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+/// The lowest risk tier that needs a fresh approval in a chat that holds attached third-party
+/// text (ADR-0033 §3.5): writes outside the computer, deletions, and sensitive calls.
+pub const TAINT_APPROVAL_FROM: RiskTier = RiskTier::ExternalWrite;
+
 /// Per-call context from the agent loop, or built by the host for an add-on's own call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallContext {
@@ -45,6 +49,10 @@ pub struct CallContext {
     /// What the calling run has read from connected services (ADR-0022 Amendment A): an
     /// add-on tool called from it starts with that, so it can't drop the tag.
     pub origins: dn_core::origin::Origins,
+    /// The run's chat holds third-party text the person attached (ADR-0033 §3.5): a call at
+    /// [`TAINT_APPROVAL_FROM`] or above needs a fresh approval, as a tool that always needs
+    /// one does.
+    pub tainted: bool,
     /// For a held call a device answered: that device's name when it answered (#940).
     pub via_device: Option<String>,
 }
@@ -142,6 +150,7 @@ impl CallContext {
             allowed_tools: Vec::new(),
             approval: None,
             origins: Default::default(),
+            tainted: false,
             via_device: None,
         }
     }
@@ -156,6 +165,7 @@ impl CallContext {
             allowed_tools: inherited,
             approval: None,
             origins: Default::default(),
+            tainted: false,
             via_device: None,
         }
     }
@@ -1715,7 +1725,11 @@ impl Executor {
         let job_auto = Self::check_origin(ctx, &cap, self.limit_tier(&cap))?;
         let target = self.target(&cap)?;
 
-        let required = cap.spec.approval_required;
+        // In a chat that holds attached third-party text, a call that acts outside the
+        // computer needs a fresh approval each time (ADR-0033 §3.5). The person's own-data
+        // writes (below that tier) stay on their standing choice.
+        let required =
+            cap.spec.approval_required || (ctx.tainted && cap.spec.risk >= TAINT_APPROVAL_FROM);
         let approved_already = if required {
             ctx.approval.is_some()
         } else {

@@ -169,6 +169,15 @@ pub fn has_data_files(conn: &Connection, conversation_id: Id) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether the chat has an attached document. Its text is third-party text (ADR-0033 §3.5), so
+/// a risky tool call in the chat needs a fresh approval. A chat whose files can't be read
+/// counts as having one: the safe side.
+pub fn has_documents(conn: &Connection, conversation_id: Id) -> bool {
+    list(conn, conversation_id).map_or(true, |fs| {
+        fs.iter().any(|f| dn_docs::kind_of(&f.name).is_some())
+    })
+}
+
 /// The extracted text of a document's copy.
 fn text_path(root: &Path, f: &ChatFile) -> PathBuf {
     file_path(root, f).with_file_name(format!("{}.txt", f.id))
@@ -873,6 +882,37 @@ mod tests {
         // Nothing is left behind for the refused ones: the copy and the text of one file.
         let root = st.chat_files_root().unwrap();
         assert_eq!(std::fs::read_dir(chat_dir(root, c.id)).unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_chat_is_tainted_only_while_it_has_a_document() {
+        let (st, dir) = state();
+        let c = st.create_conversation().unwrap();
+        assert!(!has_documents(&st.db().unwrap(), c.id));
+        add(&st, c.id, &[src(&dir, "sales.csv", b"a,b\n1,2\n")]).unwrap();
+        assert!(
+            !has_documents(&st.db().unwrap(), c.id),
+            "a table is not text"
+        );
+        let f = add(
+            &st,
+            c.id,
+            &[src(
+                &dir,
+                "plan.pdf",
+                &pdf(Some("A sentence with more than twenty letters")),
+            )],
+        )
+        .unwrap()
+        .added
+        .remove(0);
+        assert!(has_documents(&st.db().unwrap(), c.id));
+        remove(&st, c.id, f.id).unwrap().unwrap();
+        assert!(
+            !has_documents(&st.db().unwrap(), c.id),
+            "removed: not in the context"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
