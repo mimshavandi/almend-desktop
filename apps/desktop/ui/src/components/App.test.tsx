@@ -272,6 +272,8 @@ function fakeApi() {
     knowledgeStatus: async () => ({ offer: "ask", model: null, embedding: null }),
     titlebarDoubleClick: async () => null,
     knowledgeOffer: async () => null,
+    blockCheck: async () => ({ component: null, problems: [] }),
+    sendBlockAction: async () => { throw new Error("not used"); },
     appInfo: async () => ({ version: "0.1.0", dev_fake_model: true, data_dir: "/tmp", models_dir: "/tmp/models", updates: launch.mode }),
     checkForUpdate: async () => ({ status: "up_to_date", current: "0.1.0" }) as const,
     installUpdate: async () => null,

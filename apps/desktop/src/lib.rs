@@ -490,6 +490,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::list_messages,
             commands::get_chat_summary,
             commands::send_message,
+            commands::block_check,
             commands::send_block_action,
             commands::regenerate,
             commands::stop_generation,
