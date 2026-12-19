@@ -717,7 +717,7 @@ mod tests {
             parent_id: None,
         };
         let tagged_row = row(SENTINEL, gen1.clone(), None);
-        assert!(sync_rows::insert_message(&c, &tagged_row, i64::MAX / 4).unwrap());
+        assert!(sync_rows::insert_message(&c, &tagged_row, None).unwrap());
         assert!(
             !chat::list_messages(&c, conv.id).unwrap()[0]
                 .origins
@@ -729,9 +729,9 @@ mod tests {
         redacted.content =
             serde_json::json!([{ "type": "text", "text": MARKER_REVOKED }]).to_string();
         redacted.redacted_at = Some(5);
-        sync_rows::insert_message(&c, &redacted, i64::MAX / 4).unwrap();
+        sync_rows::insert_message(&c, &redacted, None).unwrap();
         // Content arriving again afterwards doesn't bring it back.
-        sync_rows::insert_message(&c, &tagged_row, i64::MAX / 4).unwrap();
+        sync_rows::insert_message(&c, &tagged_row, None).unwrap();
         assert_eq!(
             chat::list_messages(&c, conv.id).unwrap()[0].text(),
             MARKER_REVOKED
@@ -740,7 +740,7 @@ mod tests {
         // After a revocation, content of that generation from another device isn't stored.
         revoke(&c, &g).unwrap();
         assert!(matches!(
-            sync_rows::insert_message(&c, &row(SENTINEL, gen1.clone(), None), i64::MAX / 4),
+            sync_rows::insert_message(&c, &row(SENTINEL, gen1.clone(), None), None),
             Err(StoreError::OriginRemoved(_))
         ));
         let mut chat_row = sync_rows::chat(&c, &conv.id.to_string()).unwrap().unwrap();

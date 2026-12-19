@@ -355,7 +355,9 @@ pub fn edit(
 
 /// Shows the version `id` of its turn, with the answers below it. The choice stays on this
 /// device; the chat search follows what is shown.
-pub fn choose_version(state: &AppState, conversation_id: Id, id: Id) -> IpcResult<()> {
+pub fn choose_version(state: &Arc<AppState>, conversation_id: Id, id: Id) -> IpcResult<()> {
+    // Not while an answer is being written: the path it extends must stay put.
+    let _busy = state.reserve(conversation_id)?;
     let db = state.db()?;
     let m = store::get_message(&db, id)?;
     if m.conversation_id != conversation_id {
@@ -2000,12 +2002,23 @@ mod tests {
         assert_eq!(msgs[1].status, MessageStatus::Complete);
     }
 
+    /// The one switch, forced in tests: nothing in the app turns versions on yet.
+    fn force_versions(st: &AppState, on: bool) {
+        st.db()
+            .unwrap()
+            .execute(
+                "UPDATE store_message_versions SET versions_on = ?1",
+                [i64::from(on)],
+            )
+            .unwrap();
+    }
+
     /// With versions on, Edit keeps the old message and its answer behind the arrows, and
     /// switching back shows them; the model only sees the shown path.
     #[tokio::test(flavor = "multi_thread")]
     async fn edit_keeps_the_old_version_when_versions_are_on() {
         let st = state(0);
-        store::set_versions_on(&st.db().unwrap(), true).unwrap();
+        force_versions(&st, true);
         let conv = st.create_conversation().unwrap();
         let (_e, s1) = sink();
         let first = send(&st, conv.id, "one".into(), s1).unwrap();
@@ -2036,7 +2049,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn edit_replaces_when_versions_are_off() {
         let st = state(0);
-        store::set_versions_on(&st.db().unwrap(), false).unwrap();
+        force_versions(&st, false);
         let conv = st.create_conversation().unwrap();
         let (_e, s1) = sink();
         let first = send(&st, conv.id, "one".into(), s1).unwrap();
@@ -2055,6 +2068,31 @@ mod tests {
         let all = store::list_all_messages(&db, conv.id).unwrap();
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].text(), "two");
+    }
+
+    /// Switching is refused while versions are off (a choice row would mean this device holds
+    /// versions) and while an answer is being written.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn switching_versions_is_refused_when_off_or_busy() {
+        let st = state(20);
+        let conv = st.create_conversation().unwrap();
+        let (_e, s1) = sink();
+        let first = send(&st, conv.id, "one".into(), s1).unwrap();
+        let q = first.user_message.unwrap().id;
+        force_versions(&st, true);
+        assert_eq!(choose_version(&st, conv.id, q).unwrap_err().code, "busy");
+        assert!(stop(&st, conv.id));
+        wait_idle(&st, conv.id).await;
+        force_versions(&st, false);
+        assert!(choose_version(&st, conv.id, q).is_err());
+        let n: i64 = st
+            .db()
+            .unwrap()
+            .query_row("SELECT count(*) FROM store_message_choice", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(n, 0);
     }
 
     #[tokio::test(flavor = "multi_thread")]

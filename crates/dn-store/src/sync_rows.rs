@@ -612,9 +612,10 @@ pub fn removal_of(
 ///
 /// `hlc_ms` is the physical time of the change that carried it: a new message's
 /// `created_at` is stored as at most ten minutes past it, so a far-future time is bounded
-/// the same way on every device. Its `parent_id` is set here, when it is first written, and
-/// a later record never changes it (ADR-0007 Amendment A).
-pub fn insert_message(conn: &Connection, row: &MessageRow, hlc_ms: i64) -> Result<bool> {
+/// the same way on every device, and the store's clock floor rises to it, so a reply here is
+/// never dated before what it answers. Its `parent_id` is set here, when it is first written,
+/// and a later record never changes it (ADR-0007 Amendment A).
+pub fn insert_message(conn: &Connection, row: &MessageRow, hlc_ms: Option<i64>) -> Result<bool> {
     let chat = check_message(row)?;
     let cleaned = row
         .web_citations
@@ -677,7 +678,9 @@ pub fn insert_message(conn: &Connection, row: &MessageRow, hlc_ms: i64) -> Resul
             row.status,
             row.finish_reason,
             row.error,
-            row.created_at.min(hlc_ms.saturating_add(CREATED_AHEAD_MS)),
+            hlc_ms.map_or(row.created_at, |h| row
+                .created_at
+                .min(h.saturating_add(CREATED_AHEAD_MS))),
             row.updated_at,
             origins.to_json(),
             row.redacted_at,
@@ -685,6 +688,9 @@ pub fn insert_message(conn: &Connection, row: &MessageRow, hlc_ms: i64) -> Resul
             row.parent_id,
         ],
     )?;
+    if let Some(h) = hlc_ms {
+        crate::chat::raise_clock_floor(conn, h)?;
+    }
     Ok(n == 1)
 }
 
@@ -718,9 +724,6 @@ mod tests {
     use super::*;
     use crate::chat::{self, MessageOutcome, MessageStatus, NewMessage};
     use crate::migrate::{MigrationSet, run_migrations};
-
-    /// An HLC far enough ahead that no test row is clamped.
-    const NO_CLAMP: i64 = i64::MAX / 4;
 
     #[test]
     fn an_existing_database_migrates_in_place_and_logs_what_it_has() {
@@ -895,9 +898,9 @@ mod tests {
             web_citations: None,
             parent_id: None,
         };
-        assert!(insert_message(&conn, &m, NO_CLAMP).unwrap());
+        assert!(insert_message(&conn, &m, None).unwrap());
         assert!(
-            !insert_message(&conn, &m, NO_CLAMP).unwrap(),
+            !insert_message(&conn, &m, None).unwrap(),
             "a message never changes"
         );
         assert_eq!(message(&conn, &m.id).unwrap().unwrap(), m);
@@ -906,7 +909,7 @@ mod tests {
         assert!(message(&conn, &m.id).unwrap().is_none());
         assert!(chat::is_purged(&conn, &c.id).unwrap());
         // A message for a chat that isn't here is refused.
-        assert!(insert_message(&conn, &m, NO_CLAMP).is_err());
+        assert!(insert_message(&conn, &m, None).is_err());
         purge_project(&conn, &p.id, 10).unwrap();
         assert!(project(&conn, &p.id).unwrap().is_none());
     }
@@ -975,9 +978,9 @@ mod tests {
                 ..ok.clone()
             },
         ] {
-            assert!(insert_message(&conn, &bad, NO_CLAMP).is_err(), "{bad:?}");
+            assert!(insert_message(&conn, &bad, None).is_err(), "{bad:?}");
         }
-        assert!(insert_message(&conn, &ok, NO_CLAMP).unwrap());
+        assert!(insert_message(&conn, &ok, None).unwrap());
     }
 
     #[test]
@@ -1126,7 +1129,7 @@ mod tests {
             web_citations: None,
             parent_id: None,
         };
-        assert!(insert_message(&conn, &row, NO_CLAMP).is_err());
+        assert!(insert_message(&conn, &row, None).is_err());
     }
 
     #[test]
@@ -1192,7 +1195,7 @@ mod tests {
         old.parent_id = None;
         old.created_at = 3;
         for r in [&root, &old] {
-            assert!(insert_message(&from, r, NO_CLAMP).unwrap());
+            assert!(insert_message(&from, r, None).unwrap());
         }
         let chat = ChatRow {
             id: root.conversation_id.clone(),
@@ -1210,7 +1213,7 @@ mod tests {
             let json = serde_json::to_string(&read).unwrap();
             let back: MessageRow = serde_json::from_str(&json).unwrap();
             assert_eq!(back.parent_id, r.parent_id, "{json}");
-            assert!(insert_message(&to, &back, NO_CLAMP).unwrap());
+            assert!(insert_message(&to, &back, None).unwrap());
             assert_eq!(message(&to, &r.id).unwrap().unwrap().parent_id, r.parent_id);
         }
         // A record from an older device has no field at all: that reads as null.
@@ -1222,6 +1225,42 @@ mod tests {
         );
     }
 
+    /// A device below minor 10 decodes a record that carries `parent_id`: its row type has no
+    /// such field and refuses no unknown ones, so the field is ignored.
+    #[test]
+    fn a_minor_nine_device_reads_a_record_with_a_parent() {
+        /// `MessageRow` as a minor-9 device has it.
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        struct MinorNine {
+            id: String,
+            conversation_id: String,
+            role: String,
+            content: String,
+            tool_calls: String,
+            tool_call_id: Option<String>,
+            model: Option<String>,
+            status: String,
+            finish_reason: Option<String>,
+            error: Option<String>,
+            created_at: i64,
+            updated_at: i64,
+            #[serde(default)]
+            origins: Option<String>,
+            #[serde(default)]
+            redacted_at: Option<i64>,
+            #[serde(default)]
+            web_citations: Option<String>,
+        }
+        let conn = db();
+        let mut row = cited_row(&conn, "hi", None);
+        row.parent_id = Some(Id::new().to_string());
+        let json = serde_json::to_string(&row).unwrap();
+        assert!(json.contains("parent_id"));
+        let old: MinorNine = serde_json::from_str(&json).unwrap();
+        assert_eq!(old.id, row.id);
+    }
+
     /// A redaction from a device below minor 10 carries no `parent_id`: the stored one stays.
     #[test]
     fn a_later_record_never_changes_a_stored_parent() {
@@ -1231,21 +1270,21 @@ mod tests {
         let mut row = cited_row(&conn, "tagged", None);
         row.origins = dn_core::origin::Origins::one(g, stamp).to_json();
         row.parent_id = Some(String::new());
-        assert!(insert_message(&conn, &row, NO_CLAMP).unwrap());
+        assert!(insert_message(&conn, &row, None).unwrap());
         let mut removal = row.clone();
         removal.content =
             serde_json::json!([{ "type": "text", "text": dn_core::origin::MARKER_REVOKED }])
                 .to_string();
         removal.redacted_at = Some(9);
         removal.parent_id = None;
-        insert_message(&conn, &removal, NO_CLAMP).unwrap();
+        insert_message(&conn, &removal, None).unwrap();
         let now = message(&conn, &row.id).unwrap().unwrap();
         assert!(now.redacted_at.is_some());
         assert_eq!(now.parent_id.as_deref(), Some(""));
         // Nor does a record naming another parent.
         let mut other = row.clone();
         other.parent_id = Some(Id::new().to_string());
-        insert_message(&conn, &other, NO_CLAMP).unwrap();
+        insert_message(&conn, &other, None).unwrap();
         assert_eq!(
             message(&conn, &row.id)
                 .unwrap()
@@ -1263,7 +1302,7 @@ mod tests {
         let conn = db();
         let mut row = cited_row(&conn, "ahead", None);
         row.created_at = 10_000_000_000_000;
-        assert!(insert_message(&conn, &row, 1_000).unwrap());
+        assert!(insert_message(&conn, &row, Some(1_000)).unwrap());
         assert_eq!(
             message(&conn, &row.id).unwrap().unwrap().created_at,
             1_000 + 10 * 60 * 1000
@@ -1275,7 +1314,7 @@ mod tests {
         let conn = db();
         let mut row = cited_row(&conn, "x", None);
         row.parent_id = Some("NOT-AN-ID".into());
-        assert!(insert_message(&conn, &row, NO_CLAMP).is_err());
+        assert!(insert_message(&conn, &row, None).is_err());
     }
 
     /// A shown version deleted by another device: the other version isn't promoted.
@@ -1297,14 +1336,14 @@ mod tests {
         let from = db();
         let to = db();
         let row = cited_row(&from, "answer", Some(CITED));
-        assert!(insert_message(&from, &row, NO_CLAMP).unwrap());
+        assert!(insert_message(&from, &row, None).unwrap());
         let sent = message(&from, &row.id).unwrap().unwrap();
         assert_eq!(sent.web_citations.as_deref(), Some(CITED));
         // The other device has the chat, then applies the row.
         let chat_row = chat(&from, &row.conversation_id).unwrap().unwrap();
         put_chat(&to, &chat_row).unwrap();
         check_message(&sent).unwrap();
-        assert!(insert_message(&to, &sent, NO_CLAMP).unwrap());
+        assert!(insert_message(&to, &sent, None).unwrap());
         let got = crate::chat::list_messages(&to, id(&row.conversation_id).unwrap()).unwrap();
         assert_eq!(got[0].web_citations.len(), 1);
         assert_eq!(got[0].web_citations[0].url, "https://example.com/a");
@@ -1322,7 +1361,7 @@ mod tests {
         assert!(json.get("web_citations").is_none(), "nothing is sent");
         let back: MessageRow = serde_json::from_value(json).unwrap();
         assert_eq!(back.web_citations, None);
-        assert!(insert_message(&conn, &back, NO_CLAMP).unwrap());
+        assert!(insert_message(&conn, &back, None).unwrap());
         assert_eq!(
             message(&conn, &row.id).unwrap().unwrap().web_citations,
             None
@@ -1338,7 +1377,7 @@ mod tests {
     fn a_redaction_clears_citations_whichever_comes_first() {
         let conn = db();
         let row = cited_row(&conn, "answer", Some(CITED));
-        insert_message(&conn, &row, NO_CLAMP).unwrap();
+        insert_message(&conn, &row, None).unwrap();
         tagged(&conn, &row);
         let redacted = MessageRow {
             content: marker_json(),
@@ -1347,13 +1386,13 @@ mod tests {
             web_citations: None,
             ..row.clone()
         };
-        insert_message(&conn, &redacted, NO_CLAMP).unwrap();
+        insert_message(&conn, &redacted, None).unwrap();
         assert_eq!(
             message(&conn, &row.id).unwrap().unwrap().web_citations,
             None
         );
         // The unredacted row arriving afterwards changes nothing.
-        assert!(!insert_message(&conn, &row, NO_CLAMP).unwrap());
+        assert!(!insert_message(&conn, &row, None).unwrap());
         let n: String = conn
             .query_row(
                 "SELECT web_citations FROM store_messages WHERE id = ?1",
@@ -1420,7 +1459,7 @@ mod tests {
         let hostile = format!(r#"[{{"url":"https://a.example/","x":"{big}"}}]"#);
         let row = cited_row(&from, "a", Some(&hostile));
         check_message(&row).unwrap();
-        assert!(insert_message(&from, &row, NO_CLAMP).unwrap());
+        assert!(insert_message(&from, &row, None).unwrap());
         let stored: String = from
             .query_row(
                 "SELECT web_citations FROM store_messages WHERE id = ?1",
@@ -1461,7 +1500,7 @@ mod tests {
             tool_calls: calls.into(),
             ..cited_row(&conn, "the answer", None)
         };
-        insert_message(&conn, &row, NO_CLAMP).unwrap();
+        insert_message(&conn, &row, None).unwrap();
         tagged(&conn, &row);
         let ok = MessageRow {
             content: marker_json(),
@@ -1489,14 +1528,14 @@ mod tests {
             ..ok.clone()
         };
         for bad in [forged, calls_back, with_error, with_cites] {
-            assert!(insert_message(&conn, &bad, NO_CLAMP).is_err());
+            assert!(insert_message(&conn, &bad, None).is_err());
         }
         assert_eq!(
             message(&conn, &row.id).unwrap().unwrap().content,
             row.content
         );
         // The real thing: kept as this app writes it (the sender's extra field is gone).
-        insert_message(&conn, &ok, NO_CLAMP).unwrap();
+        insert_message(&conn, &ok, None).unwrap();
         let got = message(&conn, &row.id).unwrap().unwrap();
         assert_eq!(got.content, marker_json());
         assert_eq!(
@@ -1506,12 +1545,12 @@ mod tests {
         assert_eq!(got.redacted_at, Some(9));
         // A message with no origin can't be removed this way at all.
         let plain = cited_row(&conn, "plain", None);
-        insert_message(&conn, &plain, NO_CLAMP).unwrap();
+        insert_message(&conn, &plain, None).unwrap();
         let fake = MessageRow {
             content: marker_json(),
             redacted_at: Some(9),
             ..plain.clone()
         };
-        assert!(insert_message(&conn, &fake, NO_CLAMP).is_err());
+        assert!(insert_message(&conn, &fake, None).is_err());
     }
 }
