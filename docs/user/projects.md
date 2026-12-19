@@ -19,7 +19,7 @@ Pin a project to keep it in the sidebar, under **Pinned projects**, in alphabeti
 
 ## Project settings
 
-Select **Project settings** on a project's home page to change its instructions and files, manage its definitions, or delete it. **Edit instructions**, **Manage files** and **Manage definitions** in the summary open the settings at that section. The button at the top, named after the project, goes back to its home.
+Select **Project settings** on a project's home page to change its instructions and files, manage its definitions, or delete it. **Edit instructions**, **Manage files** and **Manage definitions** in the summary open the settings at that section. The button at the top, named after the project, goes back to its home, and so does Esc.
 
 ## Instructions
 
@@ -77,6 +77,6 @@ For a new chat, choosing a project before the first message starts the chat in t
 
 ## Delete a project
 
-At the bottom of the project's settings, select **Delete project**. You can also choose **Delete project** from a project's menu on the Projects page. Its chats and files are deleted with it. A message lets you **Undo** for 10 seconds; until the app restarts, Undo brings back the project, its chats and its files. After that, they're removed for good.
+At the bottom of the project's settings, select **Delete project**. You can also choose **Delete project** from a project's menu on the Projects page. Its chats and files are deleted with it. A message lets you **Undo** for 10 seconds; until the app restarts, Undo brings back the project, its chats and its files. Unsaved changes to its name and instructions come back with it. After that, they're removed for good.
 
 **Delete all local data** removes every project too. See [Privacy and your data](privacy.md).
