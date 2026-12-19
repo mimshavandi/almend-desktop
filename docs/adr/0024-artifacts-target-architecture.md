@@ -936,7 +936,7 @@ Amendment A made the app's look *available*: a page that writes `var(--dn-color-
 
 ### D.2 What the base layer styles
 
-One sheet, about 4.7 KB minified, drawn on the 64 tokens of Amendment A and nothing else (every `var(--dn-…)` in it must be in `artifact-tokens.allowlist`). It styles elements, never classes, so it cannot clash with a page's own class names:
+One sheet, about 4.8 KB minified, drawn on the 64 tokens of Amendment A and nothing else (every `var(--dn-…)` in it must be in `artifact-tokens.allowlist`). It styles elements, never classes, so it cannot clash with a page's own class names:
 
 | Group | Elements | What |
 |---|---|---|
@@ -980,7 +980,7 @@ No special switch. A page overrides the layer with its own CSS, as D.3 says. To 
 
 ### D.6 Size
 
-Budget: the minified sheet at most **5 KB** (now about 4.7 KB, minified as in D.2; the margin is thin, so a later addition raises the budget by amendment, not by drift), so a document carries at most about 8 KB of tokens plus base, inline. That is smaller than the bridge runtime in every document and is built once; there is no network cost. The build fails above the budget.
+Budget: the minified sheet at most **5 KB** (now about 4.8 KB, minified as in D.2; the margin is thin, so a later addition raises the budget by amendment, not by drift), so a document carries at most about 8 KB of tokens plus base, inline. That is smaller than the bridge runtime in every document and is built once; there is no network cost. The build fails above the budget.
 
 ### D.7 Safety
 
