@@ -375,6 +375,19 @@ pub async fn restore_conversation(state: AppStateRef<'_>, conversation_id: Id) -
     .await
 }
 
+/// The blocks of a chat that were already used, so a reloaded chat still shows them as sent.
+#[tauri::command]
+pub async fn list_block_sends(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+) -> IpcResult<Vec<crate::blocks::SentBlock>> {
+    blocking(&state, move |s| {
+        let db = s.db()?;
+        crate::blocks::sent_blocks(&db, conversation_id)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn list_messages(
     state: AppStateRef<'_>,

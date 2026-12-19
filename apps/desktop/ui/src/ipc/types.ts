@@ -740,6 +740,12 @@ export interface BlockEvent {
 }
 
 /** What the person did on a block; the engine builds the message from the stored block. */
+/** A block that was already used, with what was sent (empty for a button). */
+export interface SentBlock {
+  holder_id: Id;
+  call_id: string;
+  values: Record<string, string>;
+}
 export type BlockAction = { kind: "click" } | { kind: "submit"; values: Record<string, string> };
 
 export interface AppInfo {

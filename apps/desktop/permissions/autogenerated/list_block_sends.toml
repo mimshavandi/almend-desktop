@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-block-sends"
+description = "Enables the list_block_sends command without any pre-configured scope."
+commands.allow = ["list_block_sends"]
+
+[[permission]]
+identifier = "deny-list-block-sends"
+description = "Denies the list_block_sends command without any pre-configured scope."
+commands.deny = ["list_block_sends"]

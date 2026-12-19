@@ -4,6 +4,7 @@ import {
   messageText,
   type ApprovalDecision,
   type BlockAction,
+  type SentBlock,
   type ApprovalPrompt,
   type ArtifactType,
   type ChatFile,
@@ -75,6 +76,8 @@ interface Props {
   onChooseModel?: () => void;
   /** A click on an inline block of an answer (ADR-0034); false when it did not start. */
   onBlockAction?: (messageId: Id, callId: string, action: BlockAction) => Promise<boolean>;
+  /** Blocks of this chat that were already used (from the engine's record). */
+  sentBlocks?: SentBlock[];
   /** The error is that the chat's model can't answer: it offers the picker. */
   modelGone?: boolean;
   /** Settings › Models › Providers, where the keychain problem is explained (#200). */
@@ -408,6 +411,7 @@ export function ChatView(p: Props) {
                   rateLimited={p.rateLimited?.[m.id]}
                   onChooseModel={p.onChooseModel}
                   onBlockAction={p.onBlockAction}
+                  sentBlocks={p.sentBlocks}
                   switched={m.model != null && p.model !== null && m.model !== p.model}
                 />
                 </Fragment>
@@ -667,6 +671,7 @@ export function Message({
   rateLimited,
   onChooseModel,
   onBlockAction,
+  sentBlocks,
   switched = false,
 }: {
   /** Label of the skill this answer was written with. */
@@ -686,6 +691,7 @@ export function Message({
   rateLimited?: { limit: RateLimit; at: number } | undefined;
   onChooseModel?: (() => void) | undefined;
   onBlockAction?: ((messageId: Id, callId: string, action: BlockAction) => Promise<boolean>) | undefined;
+  sentBlocks?: SentBlock[] | undefined;
   /** The chat has another model than this answer's (#878). */
   switched?: boolean;
   /** This failed answer's model has no known context size (design ContextSize). */
@@ -757,6 +763,7 @@ export function Message({
         <InlineBlock
           key={c.call_id}
           args={c.arguments}
+          used={sentBlocks?.find((s) => s.holder_id === m.id && s.call_id === c.call_id)?.values}
           onAction={onBlockAction === undefined ? undefined : (a) => onBlockAction(m.id, c.call_id, a)}
         />
       ))}

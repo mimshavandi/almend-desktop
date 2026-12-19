@@ -128,6 +128,35 @@ pub enum BlockAction {
     Submit { values: BTreeMap<String, String> },
 }
 
+/// A block that was used, as the window draws it: locked, with what was sent.
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+pub struct SentBlock {
+    pub holder_id: dn_core::Id,
+    pub call_id: String,
+    /// What the person typed, by field name (empty for a button).
+    pub values: BTreeMap<String, String>,
+}
+
+/// Every block of the chat that was used, read from the stored markers so "Sent" survives a
+/// reload.
+pub fn sent_blocks(
+    conn: &rusqlite::Connection,
+    conversation_id: dn_core::Id,
+) -> Result<Vec<SentBlock>, IpcError> {
+    let mut out: Vec<SentBlock> = dn_store::block_send::for_conversation(conn, conversation_id)?
+        .into_values()
+        .map(|b| SentBlock {
+            holder_id: b.holder_id,
+            call_id: b.call_id,
+            values: b.names.into_iter().zip(b.typed).collect(),
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        (a.holder_id.to_string(), &a.call_id).cmp(&(b.holder_id.to_string(), &b.call_id))
+    });
+    Ok(out)
+}
+
 /// The message a click sends, built from the stored block.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Prepared {
@@ -169,19 +198,22 @@ pub fn prepare(
                 text: label.clone(),
                 send: BlockSend {
                     holder_id: holder.id,
+                    call_id: call_id.to_owned(),
                     handler: "send_message".into(),
                     written_by_model: vec![label],
                     typed: vec![],
+                    names: vec![],
                 },
             })
         }
-        (Some("Form"), BlockAction::Submit { values }) => prepare_form(holder, c, values),
+        (Some("Form"), BlockAction::Submit { values }) => prepare_form(holder, call_id, c, values),
         _ => Err(invalid("That action doesn't fit this block.")),
     }
 }
 
 fn prepare_form(
     holder: &StoredMessage,
+    call_id: &str,
     c: &Value,
     values: &BTreeMap<String, String>,
 ) -> Result<Prepared, IpcError> {
@@ -191,7 +223,8 @@ fn prepare_form(
             return Err(invalid(format!("The form has no field `{name}`.")));
         }
     }
-    let (mut lines, mut labels, mut typed) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut lines, mut labels, mut typed, mut names) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for f in &fields {
         let name = f["name"].as_str().unwrap_or_default();
         let label = f["label"].as_str().unwrap_or_default();
@@ -206,6 +239,7 @@ fn prepare_form(
         lines.push(format!("{label}: {value}"));
         labels.push(label.to_owned());
         typed.push(value.to_owned());
+        names.push(name.to_owned());
     }
     if lines.is_empty() {
         return Err(invalid("The form is empty."));
@@ -217,9 +251,11 @@ fn prepare_form(
         text: lines.join("\n"),
         send: BlockSend {
             holder_id: holder.id,
+            call_id: call_id.to_owned(),
             handler: "submit_form".into(),
             written_by_model: labels,
             typed,
+            names,
         },
     })
 }

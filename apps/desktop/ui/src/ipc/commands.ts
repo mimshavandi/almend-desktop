@@ -23,6 +23,7 @@ import type {
   MessageSources,
   AppInfo,
   BlockAction,
+  SentBlock,
   BlockCheck,
   ApprovalDecision,
   ArtifactCapability,
@@ -143,6 +144,7 @@ interface Commands {
   addon_answer_held: { args: { heldId: Id; approve: boolean; argumentsSha256: string }; ret: null };
   app_info: { args: Record<string, never>; ret: AppInfo };
   block_check: { args: { arguments: unknown }; ret: BlockCheck };
+  list_block_sends: { args: { conversationId: Id }; ret: SentBlock[] };
   send_block_action: {
     args: { conversationId: Id; messageId: Id; callId: string; action: BlockAction; onEvent: Channel<ChatEvent> };
     ret: TurnStarted;
@@ -407,6 +409,7 @@ export const api = {
   /** The engine's verdict on one `show_block` call's argument (ADR-0034). */
   blockCheck: (args: unknown) => call("block_check", { arguments: args }),
   /** A click on a block: the engine builds the message from the stored block (ADR-0034 §5). */
+  listBlockSends: (conversationId: Id) => call("list_block_sends", { conversationId }),
   sendBlockAction: (conversationId: Id, messageId: Id, callId: string, action: BlockAction, onEvent: (ev: ChatEvent) => void) =>
     call("send_block_action", { conversationId, messageId, callId, action, onEvent: channel(onEvent) }),
   /** Asks GitHub Releases for a newer version; downloads nothing. */
