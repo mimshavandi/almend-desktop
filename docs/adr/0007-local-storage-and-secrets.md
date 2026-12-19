@@ -22,6 +22,7 @@ Single-user, zero-setup. The team product syncs selected tables (ADR-0008), so s
      - A slow clock can't put a message before the one it follows.
      - A parent dated far ahead can't push its replies further than 10 minutes past this device's clock.
      - If the cap applies, the child may not sort after its parent. The reader rule (point 2) then derives its parent instead, which is safe.
+     - A receiver also clamps a message's `created_at` to the carrying change's HLC + 10 minutes when it first stores it, so a time from a record that broke this cap stays bounded on every device the same way (`dn-sync.md` §6.3.1).
    - **`parent_id` is set when a row is first written, and apply never changes it after that.** A later record for the same message keeps the stored `parent_id`, whatever it carries. That includes a redaction or an update from a device below minor 10, whose record has no `parent_id` at all. The one exception is the `add_message_after` fix-up below.
    - `add_message_after(after, m)` (content put back after a marker, #484) gives `m` the parent `after`. Children of `after` get `m` as their stored parent in the same transaction, so the put-back sits in the middle of the path as it does today and no fork appears.
    - **How ids compare.** Ids are compared as canonical lowercase hyphenated text, byte by byte, which is the same as the order of the 128-bit UUID values. A record whose id isn't canonical is refused.
