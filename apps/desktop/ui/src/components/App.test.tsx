@@ -240,7 +240,7 @@ function fakeApi() {
     keychain: { state: "ok" },
     settings,
     chat_model: null,
-    chat_model_tools: true,
+    tool_models: ["local:dev-fake"],
     compute: null,
   });
   let tourState: TourState = { status: "new", done: [], hidden: false, collapsed: false };

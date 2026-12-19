@@ -495,8 +495,10 @@ pub struct ModelCatalog {
     /// The model chat uses now: the Chat slot's model when it resolves (#219: never an
     /// automatic pick); `None` otherwise.
     pub chat_model: Option<String>,
-    /// Whether `chat_model` makes tool calls (without them the model can't make artifacts).
-    pub chat_model_tools: bool,
+    /// The models in `models` that make tool calls, by the check the agent uses to offer the
+    /// artifact tools ([`ModelRegistry::supports_tools`]). Without tool calls a model can't make
+    /// artifacts; the pane looks up the model the visible chat uses, not the Chat slot's.
+    pub tool_models: Vec<String>,
     /// Where local models run on this computer (T-INF-24): shown above the local models, so
     /// running on the processor is a stated mode. `None` when local models are off.
     pub compute: Option<LocalCompute>,
@@ -624,6 +626,15 @@ pub fn catalog(
         .as_ref()
         .map(|l| l.rows())
         .unwrap_or_default();
+    let tool_models = models
+        .iter()
+        .filter(|m| {
+            m.model_ref
+                .parse()
+                .is_ok_and(|r: ModelRef| registry.supports_tools(&r))
+        })
+        .map(|m| m.model_ref.clone())
+        .collect();
     ModelCatalog {
         slots: SLOTS.iter().filter(|s| s.shown).cloned().collect(),
         models,
@@ -634,7 +645,7 @@ pub fn catalog(
         keychain: keys.status.clone(),
         settings: settings.clone(),
         chat_model: None,
-        chat_model_tools: false,
+        tool_models,
         compute: registry
             .local
             .as_ref()
@@ -784,6 +795,38 @@ mod tests {
         assert!(!reg.supports_tools(&"remote:gone:m".parse().unwrap()));
         assert!(reg.supports_tools(&"remote:lan:tools".parse().unwrap()));
         assert!(reg.supports_tools(&"byok:openai:gpt-5".parse().unwrap()));
+    }
+
+    // The notice above the artifacts follows the model a chat uses, which may differ from the Chat
+    // slot (here: no slot at all), by the check the agent uses to offer the artifact tools.
+    #[test]
+    fn the_catalog_lists_the_models_that_make_tool_calls_whatever_the_chat_slot_holds() {
+        let keys = Keys::memory();
+        let reg = ModelRegistry::default();
+        let settings = Settings {
+            remote_servers: vec![remote(
+                "lan",
+                "http://192.168.1.2:11434/v1",
+                vec![
+                    rm("tools", Some(true), None),
+                    rm("plain", Some(false), None),
+                ],
+            )],
+            ..Default::default()
+        };
+        assert!(settings.slot("chat").is_none());
+        reg.set_remote_servers(&settings.remote_servers);
+        let c = catalog(&reg, "test", &check(&keys, &settings), &settings);
+        assert_eq!(c.tool_models, ["remote:lan:tools"]);
+        for m in &c.models {
+            let r: ModelRef = m.model_ref.parse().unwrap();
+            assert_eq!(
+                c.tool_models.contains(&m.model_ref),
+                reg.supports_tools(&r),
+                "{}",
+                m.model_ref
+            );
+        }
     }
 
     #[test]

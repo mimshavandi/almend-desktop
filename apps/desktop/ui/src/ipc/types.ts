@@ -700,8 +700,8 @@ export interface ModelCatalog {
   settings: Settings;
   /** The Chat slot's model when it resolves (#219: no automatic pick); null otherwise. */
   chat_model: string | null;
-  /** Whether the chat model makes tool calls; without them it can't make artifacts. */
-  chat_model_tools: boolean;
+  /** Models that make tool calls (the check the agent uses); a chat on any other can't make artifacts. */
+  tool_models: string[];
   /** Where local models run on this computer; null when local models are off. */
   compute: LocalCompute | null;
 }

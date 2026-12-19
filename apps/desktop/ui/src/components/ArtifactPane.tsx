@@ -132,6 +132,21 @@ export function askedCapabilities(caps: readonly string[], webview: boolean): Ar
   );
 }
 
+/**
+ * The notice above the artifacts when the model this chat answers with can't make them: it
+ * follows the chat's own model (the title-bar pick), not the Chat slot's, and uses the catalog's
+ * tool-call list, the check the agent makes before it offers the artifact tools. A model the
+ * catalog doesn't list gets no notice here; the chat says why it can't answer.
+ */
+export function artifactNotice(
+  catalog: { models: { model_ref: string }[]; tool_models: string[] } | null,
+  chatModelRef: string | null | undefined,
+): string | null {
+  if (catalog === null || !chatModelRef) return null;
+  const listed = catalog.models.some((m) => m.model_ref === chatModelRef);
+  return listed && !catalog.tool_models.includes(chatModelRef) ? NO_ARTIFACT_TOOLS : null;
+}
+
 export function ArtifactPane(p: ArtifactPaneProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<SandboxView | null>(null);

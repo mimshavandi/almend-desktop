@@ -47,7 +47,7 @@ function fake(statuses: RemoteServerStatus[] = [{ state: "connected", models: 4 
     keychain: { state: "ok" },
     settings: { slots: {}, telemetry_enabled: false },
     chat_model: null,
-    chat_model_tools: false,
+    tool_models: [],
     compute: null,
   });
   const api = {

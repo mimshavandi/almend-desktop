@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Api } from "../ipc/commands";
-import { ArtifactPane, NO_ARTIFACT_TOOLS, askedCapabilities, sha256Hex } from "./ArtifactPane";
+import { ArtifactPane, NO_ARTIFACT_TOOLS, artifactNotice, askedCapabilities, sha256Hex } from "./ArtifactPane";
 
 afterEach(cleanup);
 
@@ -20,6 +20,23 @@ const props = {
   onClose: () => {},
   onStale: () => {},
 };
+
+describe("artifactNotice", () => {
+  const catalog = {
+    models: [{ model_ref: "local:gpt-oss" }, { model_ref: "local:plain" }],
+    tool_models: ["local:gpt-oss"],
+  };
+  it("follows the model the chat uses, whatever the Chat slot holds", () => {
+    // The Chat slot may be empty or hold a model without tools; the chat picked gpt-oss.
+    expect(artifactNotice(catalog, "local:gpt-oss")).toBeNull();
+    expect(artifactNotice(catalog, "local:plain")).toBe(NO_ARTIFACT_TOOLS);
+  });
+  it("says nothing while the catalog or the chat's model is not known", () => {
+    expect(artifactNotice(null, "local:plain")).toBeNull();
+    expect(artifactNotice(catalog, null)).toBeNull();
+    expect(artifactNotice(catalog, "local:unlisted")).toBeNull();
+  });
+});
 
 describe("sha256Hex", () => {
   // The same as the bridge's `content_hash` in Rust, which refuses a copy from before a removal.

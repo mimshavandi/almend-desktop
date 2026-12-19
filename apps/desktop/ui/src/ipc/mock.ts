@@ -669,7 +669,7 @@ export function createMockApi(): Api {
     keychain: { state: "ok" },
     settings,
     chat_model: settings.slots["chat"] ?? null,
-    chat_model_tools: true,
+    tool_models: [],
     compute: {
       mode: "shared_gpu",
       name: "Apple M3",
@@ -680,6 +680,7 @@ export function createMockApi(): Api {
   // The first suitable model fills an empty slot once, as the app does (#219).
   const catalog = (): ModelCatalog => {
     const c = listed();
+    c.tool_models = c.models.filter((m) => m.capabilities.includes("chat")).map((m) => m.model_ref);
     for (const slot of c.slots) {
       const filled = settings.slots_filled ?? [];
       if (settings.slots[slot.slot_id] !== undefined) {
