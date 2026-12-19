@@ -23,7 +23,7 @@ In the sidebar, open the chat's **More actions** menu (the … button) and choos
 
 ## Delete a project or a project file
 
-On the project's page, **Delete project** deletes it with its chats and files, and the remove button next to a file removes that file. Both can be undone for 10 seconds and are removed for good, including the file copies, the next time the app starts. See [Projects](projects.md).
+In the project's settings (or the project's menu on the Projects page), **Delete project** deletes it with its chats and files, and the remove button next to a file removes that file. Both can be undone for 10 seconds and are removed for good, including the file copies, the next time the app starts. See [Projects](projects.md).
 
 ## Delete all local data
 

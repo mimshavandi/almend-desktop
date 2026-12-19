@@ -1,9 +1,9 @@
-import { Folder, FolderInput, FolderPlus, MessageSquarePlus, MoreHorizontal, Pencil, Settings, Trash2 } from "lucide-react";
+import { Folder, FolderInput, FolderOpen, MessageSquarePlus, MoreHorizontal, Pencil, Settings, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { errorMessage, type AddonViewSummary, type Conversation, type Id, type ProjectSummary } from "../ipc/types";
 import { mod } from "../platform";
 import { DropdownMenu } from "./DropdownMenu";
-import { Button, EmptyState, ICON, IconButton, InlineMessage, Skeleton } from "./primitives";
+import { Button, EmptyState, ICON, InlineMessage, Skeleton } from "./primitives";
 import { GettingStarted } from "../tour/GettingStarted";
 
 export type ListState = { kind: "loading" } | { kind: "ready" } | { kind: "error"; message: string };
@@ -14,9 +14,13 @@ interface Props {
   activeId: Id | null;
   projects: ProjectSummary[];
   projectsState: ListState;
+  /** Pinned projects (#1141): the only ones the sidebar lists. */
+  pinnedProjects: Id[];
   /** The open project page ("new" while creating one), if any. */
   activeProject: Id | "new" | null;
-  onNewProject: () => void;
+  /** The Projects page is open. */
+  projectsOpen: boolean;
+  onOpenProjects: () => void;
   onOpenProject: (id: Id) => void;
   onRetryProjects: () => void;
   /** Add-on views that have their own sidebar entry, and the one open (ADR-0013 §9.3). */
@@ -38,6 +42,11 @@ interface Props {
 }
 
 export function Sidebar(p: Props) {
+  // The pinned projects, by name. The open project stays in the list while it is open, marked
+  // "not pinned", so the page you are on is never missing from the navigation.
+  const shownProjects = p.projects
+    .filter((x) => p.pinnedProjects.includes(x.id) || x.id === p.activeProject)
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
   return (
     <nav className="sidebar" aria-label="Chats">
       <button
@@ -52,22 +61,22 @@ export function Sidebar(p: Props) {
         <kbd>{mod}N</kbd>
       </button>
 
+      <button
+        type="button"
+        className={p.projectsOpen ? "nav active" : "nav"}
+        aria-current={p.projectsOpen ? "page" : undefined}
+        onClick={p.onOpenProjects}
+        data-testid="open-projects"
+        data-tour="projects"
+      >
+        <FolderOpen {...ICON} aria-hidden="true" />
+        Projects
+      </button>
+
       <div className="conv-scroll">
-        <div className="group-head">
-          <h2 className="group" id="projects-h">
-            Projects
-          </h2>
-          <IconButton
-            size="sm"
-            label="New project"
-            onClick={p.onNewProject}
-            aria-current={p.activeProject === "new" ? "page" : undefined}
-            data-testid="new-project-button"
-            data-tour="projects"
-          >
-            <FolderPlus {...ICON} aria-hidden="true" />
-          </IconButton>
-        </div>
+        <h2 className="group" id="projects-h">
+          Pinned projects
+        </h2>
         {p.projectsState.kind === "loading" && (
           <ul className="conv-list" aria-busy="true" aria-label="Loading projects">
             {[60, 40].map((w) => (
@@ -89,27 +98,41 @@ export function Sidebar(p: Props) {
             Couldn't load projects. {p.projectsState.message}
           </InlineMessage>
         )}
-        {p.projectsState.kind === "ready" && p.projects.length === 0 && (
-          <p className="dn-help group-empty">Group chats with their own files and instructions.</p>
-        )}
-        {p.projectsState.kind === "ready" && p.projects.length > 0 && (
-          <ul className="conv-list" aria-labelledby="projects-h">
-            {p.projects.map((x) => (
-              <li key={x.id} className={x.id === p.activeProject ? "conv active" : "conv"}>
-                <button
-                  type="button"
-                  className="conv-open project-open"
-                  data-testid="project-item"
-                  aria-current={x.id === p.activeProject ? "page" : undefined}
-                  onClick={() => p.onOpenProject(x.id)}
-                  title={x.name}
-                >
-                  <Folder {...ICON} aria-hidden="true" />
-                  <span className="project-open-name">{x.name}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
+        {p.projectsState.kind === "ready" && (
+          <>
+            {shownProjects.length > 0 && (
+              <ul className="conv-list" aria-labelledby="projects-h">
+                {shownProjects.map((x) => {
+                  const active = x.id === p.activeProject;
+                  return (
+                    <li key={x.id} className={active ? "conv active" : "conv"}>
+                      <button
+                        type="button"
+                        className="conv-open project-open"
+                        data-testid="project-item"
+                        aria-current={active ? "page" : undefined}
+                        onClick={() => p.onOpenProject(x.id)}
+                        title={x.name}
+                      >
+                        <Folder {...ICON} aria-hidden="true" />
+                        <span className="project-open-name">{x.name}</span>
+                        {!p.pinnedProjects.includes(x.id) && <span className="conv-tag">not pinned</span>}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {p.pinnedProjects.length === 0 && (
+              <p className="dn-help group-empty">
+                Nothing pinned. Pin a project on the{" "}
+                <button type="button" className="linklike" onClick={p.onOpenProjects}>
+                  Projects page
+                </button>{" "}
+                to keep it here.
+              </p>
+            )}
+          </>
         )}
 
         <h2 className="group" id="recent-h">
@@ -147,6 +170,7 @@ export function Sidebar(p: Props) {
                 c={c}
                 active={c.id === p.activeId}
                 projects={p.projects}
+                projectName={p.projects.find((x) => x.id === c.project_id)?.name ?? null}
                 onOpen={p.onOpen}
                 onDelete={p.onDelete}
                 onMove={p.onMove}
@@ -212,6 +236,7 @@ function ChatRow({
   c,
   active,
   projects,
+  projectName,
   onOpen,
   onDelete,
   onMove,
@@ -220,6 +245,8 @@ function ChatRow({
   c: Conversation;
   active: boolean;
   projects: ProjectSummary[];
+  /** The chat's project, shown quietly after its title. */
+  projectName: string | null;
   onOpen: (id: Id) => void;
   onDelete: (c: Conversation) => void;
   onMove: (c: Conversation, projectId: Id | null) => Promise<void>;
@@ -315,9 +342,10 @@ function ChatRow({
         data-testid="conversation-item"
         aria-current={active ? "page" : undefined}
         onClick={() => onOpen(c.id)}
-        title={c.title}
+        title={projectName === null ? c.title : `${c.title} · ${projectName}`}
       >
-        {c.title}
+        <span className="conv-title">{c.title}</span>
+        {projectName !== null && <span className="conv-tag">· {projectName}</span>}
       </button>
       <DropdownMenu
         label={`More actions for “${c.title}”`}

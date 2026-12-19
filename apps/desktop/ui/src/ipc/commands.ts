@@ -45,6 +45,8 @@ import type {
   ChatFilesProgress,
   Project,
   ProjectFile,
+  PinKind,
+  Pins,
   DefinitionInput,
   DefinitionStatus,
   DefinitionView,
@@ -194,6 +196,8 @@ interface Commands {
   restore_project: { args: { projectId: Id }; ret: null };
   move_conversation: { args: { conversationId: Id; projectId: Id | null }; ret: Id | null };
   list_project_files: { args: { projectId: Id }; ret: ProjectFile[] };
+  list_pins: { args: Record<string, never>; ret: Pins };
+  set_pinned: { args: { kind: PinKind; id: Id; pinned: boolean }; ret: null };
   list_definitions: { args: { projectId: Id }; ret: DefinitionsView };
   save_definition: { args: { projectId: Id; id: Id | null; input: DefinitionInput }; ret: DefinitionView };
   set_definition_status: { args: { projectId: Id; id: Id; status: DefinitionStatus }; ret: DefinitionView };
@@ -496,6 +500,9 @@ export const api = {
   moveConversation: (conversationId: Id, projectId: Id | null) =>
     call("move_conversation", { conversationId, projectId }),
   listProjectFiles: (projectId: Id) => call("list_project_files", { projectId }),
+  listPins: () => call("list_pins", {}),
+  /** Pins or unpins a project or a chat; a pin stays on this computer. */
+  setPinned: (kind: PinKind, id: Id, pinned: boolean) => call("set_pinned", { kind, id, pinned }),
   /** The project's definitions, and its data files' columns for the form. */
   listDefinitions: (projectId: Id) => call("list_definitions", { projectId }),
   /** Adds (`id` null) or edits a definition the person wrote. */

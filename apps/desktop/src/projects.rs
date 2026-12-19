@@ -12,6 +12,7 @@ use crate::state::AppState;
 use dn_core::Id;
 use dn_store::Connection;
 use dn_store::chat as store;
+use dn_store::pin::{self, PinKind, Pins};
 use dn_store::project::{self, NewProjectFile, Project, ProjectFile, ProjectSummary};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -402,6 +403,27 @@ pub async fn move_conversation(
         crate::chat_profile::forget_chat(&db, conversation_id)
             .map_err(|e| IpcError::new("storage", format!("Couldn't move the chat: {e}")))?;
         Ok(before)
+    })
+    .await
+}
+
+/// The pinned projects and chats (#1141): the sidebar shows the pinned projects, and a
+/// project's chat list puts its pinned chats first.
+#[tauri::command]
+pub async fn list_pins(state: AppStateRef<'_>) -> IpcResult<Pins> {
+    crate::commands::blocking(&state, |s| Ok(pin::list_pins(&*s.db()?)?)).await
+}
+
+/// Pins or unpins a project or a chat. A pin stays on this computer.
+#[tauri::command]
+pub async fn set_pinned(
+    state: AppStateRef<'_>,
+    kind: PinKind,
+    id: Id,
+    pinned: bool,
+) -> IpcResult<()> {
+    crate::commands::blocking(&state, move |s| {
+        Ok(pin::set_pinned(&*s.db()?, kind, id, pinned)?)
     })
     .await
 }

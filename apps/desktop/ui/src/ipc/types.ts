@@ -67,6 +67,14 @@ export interface ProjectSummary extends Project {
   files: number;
 }
 
+/** Pinned projects and chats (#1141), most recently pinned first. Kept on this computer. */
+export interface Pins {
+  projects: Id[];
+  chats: Id[];
+}
+
+export type PinKind = "project" | "chat";
+
 /** A file added to a project: a copy kept in the app data folder. */
 // ---- data definitions (apps/desktop/src/definitions.rs, dn-data definitions)
 

@@ -17,6 +17,7 @@
 pub mod chat;
 pub mod migrate;
 pub mod paths;
+pub mod pin;
 pub mod project;
 pub mod retention;
 pub mod summary;

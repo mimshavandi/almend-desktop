@@ -1,4 +1,5 @@
-import { FilePlus, FileText, MessageSquarePlus, Trash2 } from "lucide-react";
+import { ArrowLeft, FilePlus, FileText, Trash2 } from "lucide-react";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { DataDefinitions } from "./DataDefinitions";
 import { BetterSearchOffer } from "./BetterSearch";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
@@ -7,13 +8,13 @@ import {
   errorMessage,
   PROJECT_INSTRUCTIONS_MAX,
   PROJECT_NAME_MAX,
-  type Conversation,
   type Id,
   type Project,
   type ProjectFile,
 } from "../ipc/types";
 import { formatBytes } from "./LocalModels";
 import { Button, ICON, IconButton, InlineMessage, Skeleton, TextField } from "./primitives";
+import type { SettingsTarget } from "./ProjectHome";
 import { useToast } from "./toast";
 
 /** Unsaved edits of a project's name and instructions, kept while the user looks elsewhere. */
@@ -90,30 +91,30 @@ export function NewProjectView({ api, onCreated }: { api: Api; onCreated: (p: Pr
 }
 
 /**
- * The project page (T-PRJ-01): name and standing instructions, files, and the
- * project's chats. Deleting the project acts at once and offers Undo (handled by the app).
+ * Project settings (#1141): the name and standing instructions, the files and the data
+ * definitions, and deleting the project. The project's chats are on its home. Deleting acts
+ * at once and offers Undo (handled by the app).
  */
-export function ProjectView({
+export function ProjectSettings({
   api,
   project,
-  chats,
   draft,
+  focus,
   onDraft,
   onSaved,
-  onNewChat,
-  onOpenChat,
+  onBack,
   onDelete,
   onFilesChanged,
 }: {
   api: Api;
   project: Project;
-  /** Live chats of this project, newest first. */
-  chats: Conversation[];
   draft: ProjectDraft | null;
+  /** The card the person came for: it scrolls into view and takes focus. */
+  focus?: SettingsTarget | undefined;
   onDraft: (d: ProjectDraft | null) => void;
   onSaved: (p: Project) => void;
-  onNewChat: () => void;
-  onOpenChat: (id: Id) => void;
+  /** Back to the project's home. */
+  onBack: () => void;
   onDelete: () => void;
   onFilesChanged: () => void;
 }) {
@@ -130,12 +131,24 @@ export function ProjectView({
   const over = instructions.length > PROJECT_INSTRUCTIONS_MAX;
   const headingRef = useRef<HTMLHeadingElement>(null);
 
-  // A project opened: reset messages and move focus to its heading (the view changed).
+  const cardsRef = useRef<HTMLDivElement>(null);
+  const [leaving, setLeaving] = useState(false);
+
+  // A project's settings opened: reset messages and move focus to the card asked for, or to
+  // the heading (the view changed). The instructions go to their field.
   useEffect(() => {
     setNameError(null);
     setSaveError(null);
-    headingRef.current?.focus();
-  }, [project.id]);
+    const target =
+      focus === "details"
+        ? document.getElementById(instructionsId)
+        : focus === undefined
+          ? headingRef.current
+          : cardsRef.current?.querySelector<HTMLElement>(`[data-card="${focus}"] h2`);
+    if (target instanceof HTMLElement && target.tagName === "H2") target.tabIndex = -1;
+    target?.focus();
+    if (focus !== undefined) target?.scrollIntoView?.({ block: "start" });
+  }, [project.id, focus, instructionsId]);
 
   const edit = (d: Partial<ProjectDraft>) => {
     setSaveError(null);
@@ -168,18 +181,29 @@ export function ProjectView({
 
   return (
     <section className="settings" aria-labelledby={`${instructionsId}-title`}>
-      <div className="settings-column project-page" data-testid="project-view">
+      <div className="settings-column project-page" data-testid="project-settings">
+        <Button
+          variant="ghost"
+          size="sm"
+          className="project-back"
+          icon={<ArrowLeft {...ICON} aria-hidden="true" />}
+          onClick={() => (dirty ? setLeaving(true) : onBack())}
+        >
+          {project.name}
+        </Button>
         <div className="project-head">
-          <h1 id={`${instructionsId}-title`} className="project-title" ref={headingRef} tabIndex={-1}>
-            {project.name}
-          </h1>
-          <Button variant="primary" icon={<MessageSquarePlus {...ICON} aria-hidden="true" />} onClick={onNewChat}>
-            New chat
-          </Button>
+          <div>
+            <h1 id={`${instructionsId}-title`} className="project-title" ref={headingRef} tabIndex={-1}>
+              Project settings
+            </h1>
+            <p className="dn-help">{project.name}</p>
+          </div>
         </div>
 
+        <div className="project-cards" ref={cardsRef}>
         <form
           className="card project-form"
+          data-card="details"
           aria-labelledby={`${instructionsId}-h`}
           noValidate
           onSubmit={(e) => {
@@ -229,28 +253,14 @@ export function ProjectView({
           </div>
         </form>
 
-        <ProjectFiles api={api} projectId={project.id} onChanged={onFilesChanged} />
+        <div data-card="files">
+          <ProjectFiles api={api} projectId={project.id} onChanged={onFilesChanged} />
+        </div>
 
-        <DataDefinitions api={api} projectId={project.id} />
-
-        <section className="card" aria-labelledby={`${instructionsId}-chats`}>
-          <h2 id={`${instructionsId}-chats`}>Chats</h2>
-          {chats.length === 0 ? (
-            <p className="dn-help project-empty">
-              No chats yet. Chats you start with New chat on this page get the project's instructions.
-            </p>
-          ) : (
-            <ul className="project-list" data-testid="project-chats">
-              {chats.map((c) => (
-                <li key={c.id}>
-                  <button type="button" className="project-chat" onClick={() => onOpenChat(c.id)}>
-                    {c.title}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
+        <div data-card="definitions">
+          <DataDefinitions api={api} projectId={project.id} />
+        </div>
+        </div>
 
         <section className="card project-danger">
           <div className="row">
@@ -267,6 +277,20 @@ export function ProjectView({
           </div>
         </section>
       </div>
+      <ConfirmDialog
+        open={leaving}
+        onOpenChange={setLeaving}
+        title="Leave without saving?"
+        confirmLabel="Discard changes"
+        cancelLabel="Keep editing"
+        onConfirm={() => {
+          setLeaving(false);
+          onDraft(null);
+          onBack();
+        }}
+      >
+        Your changes to the name and instructions aren't saved yet.
+      </ConfirmDialog>
     </section>
   );
 }
