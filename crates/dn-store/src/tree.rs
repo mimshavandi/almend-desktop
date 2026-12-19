@@ -139,10 +139,7 @@ impl Tree {
         let mut out = vec![];
         let mut seen = HashSet::new();
         let mut at: Option<usize> = None;
-        loop {
-            let Some(kids) = self.children.get(&at) else {
-                break;
-            };
+        while let Some(kids) = self.children.get(&at) {
             let key = at.map_or(ROOT, |p| self.nodes[p].id.as_str());
             let next = match choices.get(key) {
                 Some(chosen) => match kids.iter().find(|&&k| self.nodes[k].id == *chosen) {

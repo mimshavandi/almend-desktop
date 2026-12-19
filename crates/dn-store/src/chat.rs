@@ -1282,14 +1282,25 @@ pub fn truncate_from(conn: &Connection, conversation_id: Id, from: Id) -> Result
             "message {from} in conversation {conversation_id}"
         )));
     }
-    // `from` and what follows it on its own branch, never another version (ADR-0007
-    // Amendment A, point 6).
-    let doomed: Vec<String> = View::load(&tx, conversation_id)?
-        .tree
-        .descendants(&from.to_string())
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
+    // With versions on: `from` and what follows it on its own branch, never another version
+    // (ADR-0007 Amendment A, point 6). With them off the chat is one list, as before: `from`
+    // and every later message, whatever parent a row names.
+    let view = View::load(&tx, conversation_id)?;
+    let from_key = from.to_string();
+    let doomed: Vec<String> = if view.on {
+        view.tree
+            .descendants(&from_key)
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    } else {
+        let all = view.path();
+        let at = all
+            .iter()
+            .position(|id| *id == from_key)
+            .unwrap_or(all.len());
+        all[at..].iter().map(|id| (*id).to_owned()).collect()
+    };
     keep_place(&tx, conversation_id, &from.to_string())?;
     for id in &doomed {
         tx.execute(
@@ -1414,7 +1425,7 @@ mod tests {
             .unwrap();
         let mut last = q.id;
         for i in 1..MAX_VERSIONS {
-            last = edit_message(&c, conv, last, NewMessage::user_text(&format!("v{i}")))
+            last = edit_message(&c, conv, last, NewMessage::user_text(format!("v{i}")))
                 .unwrap()
                 .id;
         }
@@ -1453,6 +1464,31 @@ mod tests {
         truncate_from(&c, conv, q2.id).unwrap();
         add_message(&c, conv, NewMessage::user_text("q2c")).unwrap();
         assert_eq!(shown(&c, conv), ["q1", "q2c"]);
+    }
+
+    /// With versions off, a row that names an early parent (from a hostile device) still
+    /// goes when what came before it is regenerated: the chat is one list, as before.
+    #[test]
+    fn with_versions_off_truncate_deletes_every_later_message() {
+        let c = crate::open_in_memory(&[]).unwrap();
+        let conv = create_conversation(&c, "t").unwrap().id;
+        let q = add_message(&c, conv, NewMessage::user_text("q")).unwrap();
+        let a = add_message(&c, conv, NewMessage::user_text("a")).unwrap();
+        raw(
+            &c,
+            conv,
+            "0190a000-0000-7000-8000-0000000000ff",
+            a.created_at + 5,
+            Some(""),
+            "planted",
+        );
+        truncate_from(&c, conv, a.id).unwrap();
+        let left: Vec<Id> = list_all_messages(&c, conv)
+            .unwrap()
+            .iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(left, [q.id]);
     }
 
     #[test]
