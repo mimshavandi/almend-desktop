@@ -1064,8 +1064,9 @@ function Shell({ api }: { api: Api }) {
     try {
       // Start from the stored settings, not this render's copy (another screen may have saved).
       const current = await api.getSettings();
-      const settings = await api.updateSettings({ ...current, slots: { ...current.slots, chat: ref } });
-      setCatalog((c) => (c === null ? c : { ...c, settings }));
+      await api.updateSettings({ ...current, slots: { ...current.slots, chat: ref } });
+      // Reload: the catalog's chat_model (the picker's default marker) follows the slot.
+      setCatalog(await api.listModels());
       toast({ tone: "success", title: `New chats will use ${name}` });
     } catch (e) {
       toast({ tone: "error", title: `Couldn't change the model for new chats. ${errorMessage(e)}` });
