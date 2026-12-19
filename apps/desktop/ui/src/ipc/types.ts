@@ -163,7 +163,7 @@ export interface AddedFiles {
   skipped: { name: string; reason: string }[];
 }
 
-/** A data file attached to a chat (#370): a copy kept with the chat, on this computer only. */
+/** A data file or document (PDF, Word) attached to a chat (#370): a copy kept with the chat, on this computer only. */
 export interface ChatFile {
   id: Id;
   conversation_id: Id;
@@ -194,6 +194,8 @@ export interface AddedChatFiles {
   added: ChatFile[];
   /** Each with the engine's reason, shown as is. */
   skipped: { name: string; reason: string }[];
+  /** What was left out of an attached document's text (pictures, pages), shown as is. */
+  notes: { name: string; note: string }[];
   /** The chat the files are in: a new one when none was open and something was picked. */
   conversation_id: Id | null;
 }

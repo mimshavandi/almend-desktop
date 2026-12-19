@@ -546,7 +546,7 @@ function fakeApi() {
     addChatFiles: async (cid, projectId, model, onProgress) => {
       chat.addCalls.push([cid, projectId]);
       if (chat.pick.length === 0 && chat.skipped.length === 0) {
-        return { cancelled: true, added: [], skipped: [], conversation_id: null };
+        return { cancelled: true, added: [], skipped: [], notes: [], conversation_id: null };
       }
       let conversationId = cid;
       if (conversationId === null) {
@@ -574,7 +574,7 @@ function fakeApi() {
         missing: false,
       }));
       chat.files.push(...added.map((f) => ({ ...f, removed: false })));
-      return { cancelled: false, added, skipped: chat.skipped, conversation_id: conversationId };
+      return { cancelled: false, added, skipped: chat.skipped, notes: [], conversation_id: conversationId };
     },
     removeChatFile: async (_cid, fid) => {
       const f = chat.files.find((x) => x.id === fid);
@@ -1269,7 +1269,7 @@ describe("App", () => {
       const menu = await openPicker();
       fireEvent.click(within(menu).getByRole("menuitemradio", { name: /gpt-5/ }));
       chat.pick = [{ name: "orders.csv", size: 676 }];
-      fireEvent.click(await screen.findByRole("button", { name: "Attach a data file" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Attach files" }));
       expect(await screen.findByText("orders.csv")).toBeTruthy();
       await waitFor(() => expect(modelCalls).toEqual([["id-1", "byok:openai:gpt-5"]]));
       expect(screen.getByText(/OpenAI gets what the data tools compute/)).toBeTruthy();
@@ -2041,7 +2041,7 @@ describe("Data files attached to a chat (#370)", () => {
   it("a new chat is created only after a real pick, and cancelling creates nothing", async () => {
     const { api, chat, convs } = fakeApi();
     render(<App api={api} />);
-    const attach = await screen.findByRole("button", { name: "Attach a data file" });
+    const attach = await screen.findByRole("button", { name: "Attach files" });
     // The picker was closed: no chat, no files.
     fireEvent.click(attach);
     await waitFor(() => expect(chat.addCalls).toEqual([[null, null]]));
@@ -2077,8 +2077,8 @@ describe("Data files attached to a chat (#370)", () => {
       { name: "budget.xlsx", size: 2_458 },
     ];
     // A refused file's chip goes as soon as it's skipped; its reason comes with the result.
-    chat.skipped = [{ name: "notes.pdf", reason: "only tables (CSV, TSV, TXT) and spreadsheets can be attached for now." }];
-    fireEvent.click(await screen.findByRole("button", { name: "Attach a data file" }));
+    chat.skipped = [{ name: "notes.pdf", reason: "only PDF, Word (DOCX), CSV, TSV, TXT and Excel files can be attached." }];
+    fireEvent.click(await screen.findByRole("button", { name: "Attach files" }));
     const copying = await screen.findByText("orders.csv");
     expect(screen.queryByText("notes.pdf")).toBeNull();
     expect(copying.closest("li")?.getAttribute("aria-busy")).toBe("true");
@@ -2094,14 +2094,14 @@ describe("Data files attached to a chat (#370)", () => {
   it("says why files weren't attached: one sentence, or a list for several", async () => {
     const { api, chat } = fakeApi();
     render(<App api={api} />);
-    const attach = await screen.findByRole("button", { name: "Attach a data file" });
-    chat.skipped = [{ name: "notes.pdf", reason: "only tables (CSV, TSV, TXT) and spreadsheets can be attached for now." }];
+    const attach = await screen.findByRole("button", { name: "Attach files" });
+    chat.skipped = [{ name: "notes.pdf", reason: "only PDF, Word (DOCX), CSV, TSV, TXT and Excel files can be attached." }];
     fireEvent.click(attach);
     expect(
-      await screen.findByText("notes.pdf wasn't attached: only tables (CSV, TSV, TXT) and spreadsheets can be attached for now."),
+      await screen.findByText("notes.pdf wasn't attached: only PDF, Word (DOCX), CSV, TSV, TXT and Excel files can be attached."),
     ).toBeTruthy();
     chat.skipped = [
-      { name: "notes.pdf", reason: "only tables (CSV, TSV, TXT) and spreadsheets can be attached for now." },
+      { name: "notes.pdf", reason: "only PDF, Word (DOCX), CSV, TSV, TXT and Excel files can be attached." },
       { name: "big.xlsx", reason: "it's larger than 50 MB." },
     ];
     fireEvent.click(attach);
@@ -2114,7 +2114,7 @@ describe("Data files attached to a chat (#370)", () => {
   it("removing takes the chip away at once, with Undo and no confirmation", async () => {
     const { api, chat } = fakeApi();
     render(<App api={api} />);
-    const attach = await screen.findByRole("button", { name: "Attach a data file" });
+    const attach = await screen.findByRole("button", { name: "Attach files" });
     chat.pick = [{ name: "orders.csv", size: 676 }];
     fireEvent.click(attach);
     fireEvent.click(await screen.findByRole("button", { name: "Remove orders.csv" }));
