@@ -602,6 +602,9 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .card h2 { font-size: var(--dn-text-base); line-height: var(--dn-leading-base); font-weight: var(--dn-weight-semibold); }
 .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--dn-space-2) var(--dn-space-4); padding: var(--dn-space-3) 0; border-top: 1px solid var(--dn-color-border); }
 .card h2 + .row, .card .dn-help + .row { border-top: 0; }
+/* Settings › Activity: the three filters share one pattern (label above the control) in an even row. */
+.activity-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(calc(var(--dn-space-16) * 2.5), 1fr)); gap: var(--dn-space-3) var(--dn-space-4); padding: var(--dn-space-3) 0; }
+.activity-filters .dn-select { width: 100%; }
 .row-form { align-items: flex-start; }
 .row-main { flex: 1 1 calc(var(--dn-space-16) * 4); min-width: 0; display: grid; gap: calc(var(--dn-space-1) / 2); }
 .row-title { font-weight: var(--dn-weight-medium); }

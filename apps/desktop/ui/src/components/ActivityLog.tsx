@@ -259,60 +259,67 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
   const empty = view !== null && rows.length === 0;
   return (
     <section className="card" aria-labelledby="activity-h">
-      <h2 id="activity-h">Activity</h2>
+      <div className="card-head">
+        <h2 id="activity-h">Activity</h2>
+        <Button
+          ref={deleteRef}
+          variant="secondary"
+          disabled={view === null || (rows.length === 0 && !filtered && view.unrecorded === 0)}
+          onClick={() => setConfirming(true)}
+        >
+          Delete activity
+        </Button>
+      </div>
       <p className="dn-help">What your tools did, with who asked and who allowed it. Kept for 90 days on this computer.</p>
-      <div className="row">
+      <div className="activity-filters">
         <TextField
           label="Search tools and chats"
           type="search"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
-        <label htmlFor="activity-who" className="dn-label">
-          Who asked
-        </label>
-        <Select
-          id="activity-who"
-          value={filter.who_kind ?? "all"}
-          placeholder="All"
-          emptyText="None"
-          groups={[
-            {
-              label: "Who asked",
-              options: [
-                { value: "all", label: "All" },
-                { value: "chat", label: "Chats" },
-                { value: "addon", label: "Add-ons" },
-                { value: "node", label: "Node" },
-              ],
-            },
-          ]}
-          onValueChange={(v) => setFilter({ ...filter, who_kind: v === "all" ? null : (v as "chat" | "addon" | "node") })}
-        />
-        <label htmlFor="activity-result" className="dn-label">
-          Result
-        </label>
-        <Select
-          id="activity-result"
-          value={filter.outcome ?? "all"}
-          placeholder="All"
-          emptyText="None"
-          groups={[
-            {
-              label: "Result",
-              options: [
-                { value: "all", label: "All" },
-                { value: "done", label: "Done" },
-                { value: "refused", label: "Refused" },
-                { value: "failed", label: "Failed" },
-              ],
-            },
-          ]}
-          onValueChange={(v) => setFilter({ ...filter, outcome: v === "all" ? null : (v as ActivityResult) })}
-        />
-        <Button ref={deleteRef} variant="ghost" disabled={view === null || (rows.length === 0 && !filtered && view.unrecorded === 0)} onClick={() => setConfirming(true)}>
-          Delete activity
-        </Button>
+        <div className="dn-field">
+          <label htmlFor="activity-who">Who asked</label>
+          <Select
+            id="activity-who"
+            value={filter.who_kind ?? "all"}
+            placeholder="All"
+            emptyText="None"
+            groups={[
+              {
+                label: "Who asked",
+                options: [
+                  { value: "all", label: "All" },
+                  { value: "chat", label: "Chats" },
+                  { value: "addon", label: "Add-ons" },
+                  { value: "node", label: "Node" },
+                ],
+              },
+            ]}
+            onValueChange={(v) => setFilter({ ...filter, who_kind: v === "all" ? null : (v as "chat" | "addon" | "node") })}
+          />
+        </div>
+        <div className="dn-field">
+          <label htmlFor="activity-result">Result</label>
+          <Select
+            id="activity-result"
+            value={filter.outcome ?? "all"}
+            placeholder="All"
+            emptyText="None"
+            groups={[
+              {
+                label: "Result",
+                options: [
+                  { value: "all", label: "All" },
+                  { value: "done", label: "Done" },
+                  { value: "refused", label: "Refused" },
+                  { value: "failed", label: "Failed" },
+                ],
+              },
+            ]}
+            onValueChange={(v) => setFilter({ ...filter, outcome: v === "all" ? null : (v as ActivityResult) })}
+          />
+        </div>
       </div>
       <Switch
         label="Keep full text for sensitive tools"
