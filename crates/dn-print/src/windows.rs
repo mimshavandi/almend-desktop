@@ -146,6 +146,14 @@ fn run(hwnd: HWND, html: &str, page: Page, out: &Path) -> Result<(), PrintError>
         } else {
             (page.width, page.height)
         };
+        // PROBE (temporary): DN_PRINT_PROBE="w,h,L|P" overrides the above.
+        let (w, h, landscape) = match std::env::var("DN_PRINT_PROBE") {
+            Ok(v) => {
+                let p: Vec<&str> = v.split(',').collect();
+                (p[0].parse().unwrap(), p[1].parse().unwrap(), p[2] == "L")
+            }
+            Err(_) => (w, h, landscape),
+        };
         settings.SetPageWidth(w).map_err(engine)?;
         settings.SetPageHeight(h).map_err(engine)?;
         if landscape {
