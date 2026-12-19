@@ -909,3 +909,41 @@ fn a_crlf_checkout_of_the_pinned_file_still_passes() {
         Vec::<String>::new()
     );
 }
+
+#[test]
+fn dn_print_engine_files_are_exactly_the_approved_text() {
+    for (rel, approved, real) in [
+        (
+            PRINT_MACOS,
+            PRINT_MACOS_APPROVED,
+            "../dn-print/src/macos.rs",
+        ),
+        (
+            PRINT_WINDOWS,
+            PRINT_WINDOWS_APPROVED,
+            "../dn-print/src/windows.rs",
+        ),
+    ] {
+        ok(rel, approved);
+        // Comments and doc text may change; code may not.
+        ok(rel, &format!("// a comment\n{approved}"));
+        bad(rel, &format!("{approved}\nfn extra() {{}}\n"));
+        bad(
+            rel,
+            &format!("{approved}\n#[allow(unsafe_code)]\nfn more() {{ unsafe {{ }} }}\n"),
+        );
+        let on_disk =
+            std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(real))
+                .unwrap();
+        ok(rel, &on_disk);
+    }
+    // No other file of the crate may hold `unsafe`, nor lower the lint.
+    for rel in [
+        "crates/dn-print/src/lib.rs",
+        "crates/dn-print/src/linux.rs",
+        "crates/dn-print/src/spike.rs",
+    ] {
+        bad(rel, "fn f() { unsafe { } }\n");
+        bad(rel, "#[allow(unsafe_code)]\nfn f() {}\n");
+    }
+}
