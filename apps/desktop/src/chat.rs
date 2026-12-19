@@ -189,16 +189,16 @@ fn model_for_turn(
     state.agent.ready()?;
     let own = chat_model(state, conversation_id)?;
     let settings = state.settings()?;
-    // Only the key the chosen model needs: none for a local or remote model, its
-    // provider's for a cloud one. All of them only while the Chat slot is empty, since
-    // filling it depends on which cloud models have a key.
+    // Only the key the chosen model needs, from the per-launch record: none for a local or
+    // remote model, its provider's for a cloud one. While the Chat slot is empty, every key
+    // freshly from the store, since filling the slot depends on which cloud models have one.
     let keys = match (settings.slot("chat"), own.clone()) {
         (None, _) => crate::models::provider_keys(&state.keys),
         (Some(slot), own) => match own.unwrap_or(slot) {
             ModelRef::Byok { provider_id, .. } => {
-                crate::secrets::KeyCheck::run(&state.keys, [provider_id])
+                crate::secrets::KeyCheck::recorded(&state.keys, [provider_id])
             }
-            _ => crate::secrets::KeyCheck::run(&state.keys, std::iter::empty::<String>()),
+            _ => crate::secrets::KeyCheck::recorded(&state.keys, std::iter::empty::<String>()),
         },
     };
     let settings = crate::commands::fill_empty_slots(state, settings, &keys)?;
@@ -3857,6 +3857,36 @@ mod tests {
             wait_idle(&st, cloud.id).await;
         }
         assert_eq!(*counting.reads.lock().unwrap(), reads);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_empty_chat_slot_is_filled_from_the_store_not_from_the_record() {
+        let counting = Arc::new(CountingStore::default());
+        let mut models = crate::models::ModelRegistry::default();
+        models.register(
+            "local:dev-fake".parse().unwrap(),
+            Arc::new(FakeChatModel {
+                delay: Duration::ZERO,
+            }),
+        );
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        s.keys = crate::secrets::Keys::over(counting.clone(), "counting");
+        let st = Arc::new(s);
+        // The record says "no OpenAI key"; then one is saved outside the app.
+        assert!(!st.keys.has_recorded("openai").unwrap());
+        dn_secrets::SecretStore::set(
+            &counting.inner,
+            &dn_secrets::SecretId::provider("openai"),
+            &dn_secrets::Secret::new("sk-test"),
+        )
+        .unwrap();
+        let conv = st.create_conversation().unwrap();
+        let (_e, sk) = sink();
+        // With the key there are several chat models: nothing is picked for the person.
+        let e = send(&st, conv.id, "hi".into(), sk).unwrap_err();
+        assert_eq!(e.code, "model_choice_required", "{e:?}");
+        assert_eq!(st.settings().unwrap().slot("chat"), None);
     }
 
     fn model_of(st: &AppState, conv: Id) -> Option<String> {

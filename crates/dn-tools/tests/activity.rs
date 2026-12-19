@@ -436,3 +436,37 @@ async fn the_fingerprint_key_is_read_from_the_key_store_once_for_many_sensitive_
     }
     assert_eq!(keys.reads.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn after_delete_activity_the_next_call_uses_a_new_key_not_the_one_kept_in_memory() {
+    let (ex, mut rx, db) = fixture().await;
+    let keys = Arc::new(MemorySecretStore::new());
+    ex.set_activity_key_store(keys.clone());
+    sensitive_note(&ex);
+    let run = dn_core::Id::new();
+    let ex2 = ex.clone();
+    let task = tokio::spawn(async move { ex2.execute(&ctx_in("c", run), &note(1)).await });
+    rx.recv().await.unwrap().respond(ApprovalDecision::Approve);
+    task.await.unwrap().unwrap();
+    let old_fp = rows(&ex, &db)[0].fingerprint.clone().unwrap();
+    let old_key = dn_tools::SecretStore::get(&*keys, "activity.fingerprint_key")
+        .unwrap()
+        .unwrap();
+    ex.delete_activity().unwrap();
+    let ex2 = ex.clone();
+    let run = dn_core::Id::new();
+    let mut task = tokio::spawn(async move { ex2.execute(&ctx_in("c", run), &note(1)).await });
+    tokio::select! {
+        r = &mut task => { r.unwrap().unwrap(); }
+        a = rx.recv() => {
+            a.unwrap().respond(ApprovalDecision::Approve);
+            task.await.unwrap().unwrap();
+        }
+    }
+    let new_key = dn_tools::SecretStore::get(&*keys, "activity.fingerprint_key")
+        .unwrap()
+        .expect("a new key was made");
+    assert_ne!(new_key, old_key);
+    // Same arguments, new key: the earlier fingerprint can't be matched.
+    assert_ne!(rows(&ex, &db)[0].fingerprint.clone().unwrap(), old_fp);
+}
