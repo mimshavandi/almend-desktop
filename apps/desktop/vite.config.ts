@@ -40,5 +40,6 @@ export default defineConfig({
     // No built sandbox needed for unit tests (CI's ui job doesn't build it).
     alias: { "@dn-artifacts": fileURLToPath(new URL("./ui/src/test/dn-artifacts-stub.ts", import.meta.url)) },
     include: ["src/**/*.test.{ts,tsx}"],
+    setupFiles: ["src/test/setup.ts"],
   },
 });
