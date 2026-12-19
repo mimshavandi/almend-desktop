@@ -911,7 +911,6 @@ function Shell({ api }: { api: Api }) {
       if (into !== undefined) {
         try {
           const before = await api.moveConversation(into, p.id);
-          await Promise.all([refreshConversations(), refreshProjects()]);
           toast({
             tone: "info",
             title: `Moved to “${p.name}”`,
@@ -929,6 +928,8 @@ function Shell({ api }: { api: Api }) {
         } catch (e) {
           toast({ tone: "error", title: `Couldn't move the chat. ${errorMessage(e)}` });
         }
+        // The lists show their own load errors; a failed refresh isn't a failed move.
+        await Promise.all([refreshConversations(), refreshProjects()]);
       }
       setView({ kind: "project", id: p.id });
     },
