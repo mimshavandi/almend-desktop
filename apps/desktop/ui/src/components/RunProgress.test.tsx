@@ -32,7 +32,7 @@ describe("RunProgress", () => {
   });
 
   it("counts the time and says nothing about silence at first", () => {
-    render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0 }} />);
+    render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0, tool: null }} />);
     tick(5000);
     expect(screen.getByText("Thinking…")).toBeTruthy();
     expect(screen.getByText("5 seconds so far")).toBeTruthy();
@@ -40,12 +40,29 @@ describe("RunProgress", () => {
   });
 
   it("shows how much the model has reasoned", () => {
-    render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 1840 }} />);
+    render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 1840, tool: null }} />);
     expect(screen.getByText("Reasoned 1,840 characters so far")).toBeTruthy();
   });
 
+  it("says which tool call is being written and how much of it, in the units used elsewhere", () => {
+    const at = (tool: { name: string; bytes: number }) => (
+      <RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0, tool }} />
+    );
+    const { rerender } = render(at({ name: "artifact_create", bytes: 34 * 1024 }));
+    expect(screen.getByText("Writing artifact_create: 34 KB so far")).toBeTruthy();
+    rerender(at({ name: "mcp__docs__search_files", bytes: 340 }));
+    expect(screen.getByText("Writing search_files (docs server): 340 bytes so far")).toBeTruthy();
+    rerender(at({ name: "artifact_create", bytes: 1_258_291 }));
+    expect(screen.getByText("Writing artifact_create: 1.2 MB so far")).toBeTruthy();
+  });
+
+  it("says nothing about a tool call when none is being written", () => {
+    render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0, tool: null }} />);
+    expect(screen.queryByText(/Writing/)).toBeNull();
+  });
+
   it("says how long nothing has arrived once it has been quiet for a while, and the time keeps counting", () => {
-    render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0 + 3000, reasoning: 0 }} />);
+    render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0 + 3000, reasoning: 0, tool: null }} />);
     tick(14_000);
     expect(screen.queryByText(/No response/)).toBeNull();
     tick(5000);
@@ -56,7 +73,7 @@ describe("RunProgress", () => {
   });
 
   it("announces the silence to a screen reader every 30 seconds, not every second", () => {
-    render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0 }} />);
+    render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0, tool: null }} />);
     const status = screen.getByRole("status");
     tick(20_000);
     expect(status.textContent).toBe("");
@@ -69,16 +86,16 @@ describe("RunProgress", () => {
   });
 
   it("clears the silence line as soon as something arrives", () => {
-    const { rerender } = render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0 }} />);
+    const { rerender } = render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0, tool: null }} />);
     tick(40_000);
     expect(screen.getByText("No response for 40 seconds")).toBeTruthy();
-    rerender(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0 + 40_000, reasoning: 12 }} />);
+    rerender(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0 + 40_000, reasoning: 12, tool: null }} />);
     expect(screen.queryByText(/No response/)).toBeNull();
     expect(screen.getByRole("status").textContent).toBe("");
   });
 
   it("keeps the summarising title", () => {
-    render(<RunProgress summarising activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0 }} />);
+    render(<RunProgress summarising activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0, tool: null }} />);
     expect(screen.getByText("Summarising earlier messages…")).toBeTruthy();
   });
 });

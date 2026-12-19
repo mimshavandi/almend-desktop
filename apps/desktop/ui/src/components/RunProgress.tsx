@@ -4,6 +4,8 @@
 
 import { useEffect, useState } from "react";
 import type { RunActivity } from "../state/chat";
+import { formatBytes } from "./ArtifactPermissions";
+import { toolLabel } from "./ToolCards";
 
 /** Silence shorter than this is normal for a model that is starting up. */
 export const QUIET_SECONDS = 15;
@@ -28,6 +30,12 @@ export function useNow(): number {
   return now;
 }
 
+/** "Writing create_artifact: 34 KB so far": the tool call the model is writing, as the tool cards name it. */
+export function writingLine({ name, bytes }: { name: string; bytes: number }): string {
+  const { server, tool } = toolLabel(name);
+  return `Writing ${tool}${server !== null ? ` (${server} server)` : ""}: ${formatBytes(bytes)} so far`;
+}
+
 export function RunProgress({ summarising, activity }: { summarising: boolean; activity: RunActivity | null }) {
   const now = useNow();
   const title = summarising ? "Summarising earlier messages…" : "Thinking…";
@@ -42,6 +50,7 @@ export function RunProgress({ summarising, activity }: { summarising: boolean; a
       {activity.reasoning > 0 && (
         <span className="dn-help">{`Reasoned ${activity.reasoning.toLocaleString()} characters so far`}</span>
       )}
+      {activity.tool !== null && <span className="dn-help">{writingLine(activity.tool)}</span>}
       {quiet && <span className="run-quiet">{`No response for ${formatWait(idle)}`}</span>}
       <span className="dn-visually-hidden" role="status" aria-live="polite">
         {announced > 0 ? `No response for ${announced} seconds` : ""}
