@@ -52,6 +52,13 @@ pub enum ArtifactError {
     },
 
     #[error(
+        "this write is {actual} characters; one write may be at most {max}. Split the artifact \
+         into several files (create it with `files`, for example `App.tsx`, `styles.ts`, \
+         `data.ts`) and write one file per call, or change only part of it with artifact_update"
+    )]
+    WriteTooLarge { max: usize, actual: usize },
+
+    #[error(
         "the limit of {max} {what} is reached, so this change was not saved; change an existing \
          artifact instead of creating more, or start a new chat"
     )]
