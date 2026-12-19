@@ -190,6 +190,37 @@ describe("chatReducer", () => {
       expect(s.activity?.lastAt).toBe(4000);
     });
 
+    it("takes a call's size as a sign of life only when it grows", () => {
+      const progress = (bytes: number): ChatEvent => ({ type: "tool_call_progress", message_id: "a1", name: "artifact_create", bytes });
+      let s = chatReducer(started(1000), { kind: "event", event: progress(4096), at: 2000 });
+      s = chatReducer(s, { kind: "event", event: progress(4096), at: 9000 });
+      s = chatReducer(s, { kind: "event", event: progress(100), at: 9500 });
+      expect(s.activity?.lastAt).toBe(2000);
+      expect(s.activity?.tool).toEqual({ name: "artifact_create", bytes: 4096 });
+      s = chatReducer(s, { kind: "event", event: progress(8192), at: 12_000 });
+      expect(s.activity?.lastAt).toBe(12_000);
+      // Another call's name is a new call, whatever its size.
+      const other: ChatEvent = { type: "tool_call_progress", message_id: "a1", name: "other", bytes: 10 };
+      s = chatReducer(s, { kind: "event", event: other, at: 13_000 });
+      expect(s.activity?.tool).toEqual({ name: "other", bytes: 10 });
+    });
+
+    it("lets go of the call line when the answer ends, fails, the turn fails or another chat opens", () => {
+      const writing = (): ChatState =>
+        chatReducer(started(1000), {
+          kind: "event",
+          event: { type: "tool_call_progress", message_id: "a1", name: "artifact_create", bytes: 4096 },
+          at: 2000,
+        });
+      expect(writing().activity?.tool).not.toBeNull();
+      expect(chatReducer(writing(), { kind: "event", event: done(), at: 3000 }).activity).toBeNull();
+      expect(
+        chatReducer(writing(), { kind: "event", event: { type: "error", message_id: "a1", message: "boom", recovery: [] }, at: 3000 }).activity,
+      ).toBeNull();
+      expect(chatReducer(writing(), { kind: "turn_failed" }).activity).toBeNull();
+      expect(chatReducer(writing(), { kind: "open", conversationId: "c2", messages: [] }).activity).toBeNull();
+    });
+
     it("ends with the answer, and when the turn fails", () => {
       const s = chatReducer(started(1000), { kind: "event", event: done(), at: 2000 });
       expect(s.activity).toBeNull();

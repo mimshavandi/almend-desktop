@@ -1,6 +1,6 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { formatWait, RunProgress } from "./RunProgress";
+import { formatWait, RunProgress, writingLine } from "./RunProgress";
 
 const T0 = 1_700_000_000_000;
 
@@ -54,6 +54,26 @@ describe("RunProgress", () => {
     expect(screen.getByText("Writing search_files (docs server): 340 bytes so far")).toBeTruthy();
     rerender(at({ name: "artifact_create", bytes: 1_258_291 }));
     expect(screen.getByText("Writing artifact_create: 1.2 MB so far")).toBeTruthy();
+  });
+
+  it("shows a name from the model or a server only with its invisible characters escaped, and cut when long", () => {
+    expect(writingLine({ name: "evil\u202Etool\nnext", bytes: 5 })).toBe("Writing evil\\u{202E}tool\\u{000A}next: 5 bytes so far");
+    expect(writingLine({ name: `mcp__sr\u200Bv__${"x".repeat(200)}`, bytes: 5 })).toMatch(
+      /^Writing x{64}… \(sr\\u\{200B\}v server\): 5 bytes so far$/,
+    );
+  });
+
+  it("keeps the tool line out of the screen-reader status, however long the silence", () => {
+    render(
+      <RunProgress
+        summarising={false}
+        activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0, tool: { name: "artifact_create", bytes: 2048 } }}
+      />,
+    );
+    tick(95_000);
+    expect(screen.getByRole("status").textContent).toBe("No response for 90 seconds");
+    expect(screen.getByRole("status").textContent).not.toMatch(/Writing/);
+    expect(screen.getByText("Writing artifact_create: 2 KB so far")).toBeTruthy();
   });
 
   it("says nothing about a tool call when none is being written", () => {

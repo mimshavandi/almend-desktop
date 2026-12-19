@@ -72,6 +72,8 @@ export const initialChat: ChatState = {
  */
 function applyActivity(a: RunActivity, ev: ChatEvent, at: number): RunActivity | null {
   if (isTerminal(ev)) return null;
+  // A call's size only counts when it grows: the same size again is no sign of life.
+  if (ev.type === "tool_call_progress" && a.tool?.name === ev.name && ev.bytes <= a.tool.bytes) return a;
   return {
     ...a,
     lastAt: at,
