@@ -18,13 +18,24 @@ Single-user, zero-setup. The team product syncs selected tables (ADR-0008), so s
 **Decision.**
 1. **Each message written from now on names the message before it on its path.** `store_messages` gets a `parent_id` column.
    - A message written at protocol minor 10 or later stores its parent: the end of the shown path (point 4), or `''` for a chat's first message.
-   - **A child always sorts after its parent.** Every new message gets `created_at = max(now, parent.created_at + 1)`, so a slow clock can't put a message before the one it follows. If the parent is already ahead of this device's clock, the child still gets `parent + 1`. That's bounded: a message more than 10 minutes ahead is held on apply (`dn-sync.md` §6.3.1), so no device holds such a parent to inherit from.
+   - **A child sorts after its parent, within limits.** Every new message gets `created_at = min(max(now, parent.created_at + 1), now + 10 minutes)`.
+     - A slow clock can't put a message before the one it follows.
+     - A parent dated far ahead can't push its replies further than 10 minutes past this device's clock.
+     - If the cap applies, the child may not sort after its parent. The reader rule (point 2) then derives its parent instead, which is safe.
    - **`parent_id` is set when a row is first written, and apply never changes it after that.** A later record for the same message keeps the stored `parent_id`, whatever it carries. That includes a redaction or an update from a device below minor 10, whose record has no `parent_id` at all. The one exception is the `add_message_after` fix-up below.
    - `add_message_after(after, m)` (content put back after a marker, #484) gives `m` the parent `after`. Children of `after` get `m` as their stored parent in the same transaction, so the put-back sits in the middle of the path as it does today and no fork appears.
-   - **Where `m` sorts.** Every child of `after` must sort strictly after `m`, or the reader rule (point 2) would ignore its new parent. So `m` takes `after`'s own `created_at`, `A`, and an id strictly between `after`'s id and the smallest id among the children of `after` whose `created_at` is also `A` (if there are none, there's no upper bound).
-     - Why this holds: `(A, after.id) < (A, m.id)` because `m.id > after.id`. A child at `A` sorts after `m` by the id bound. A child after `A` sorts after `m` because its time is later. A child at exactly `A + 1`, which the writer rule normally gives, is in that last group, so the tie that a time of `A + 1` would cause can't happen.
-     - Choosing the id: a fresh UUIDv7 if it falls in the interval; otherwise `after.id` plus one in its random tail, with the version and variant bits kept. The interval is empty only if the upper bound is exactly that id. That's a 2^-62 chance, and the put-back then fails with a clear error and writes nothing (one transaction).
-     - Test: a child at exactly `A + 1`, and one at `A`, both sort after `m`, and the put-back shows in place on every device.
+   - **How ids compare.** Ids are compared as canonical lowercase hyphenated text, byte by byte, which is the same as the order of the 128-bit UUID values. A record whose id isn't canonical is refused.
+   - **Where `m` sorts.** Every child of `after` must sort strictly after `m`, or the reader rule (point 2) would ignore its new parent. And no other row may sort between `after` and `m`, or it could take `after` as its derived parent instead of following `m`. So `m` takes `after`'s own `created_at`, `A`, and the id `after.id + 1`, adding one to the 128-bit value.
+     - **Why this holds:** the two ids are adjacent, so nothing can sort between `after` and `m`.
+       - A child of `after` at `A` has an id above `after.id`, so it's above `m.id` too unless it *is* `after.id + 1`. That case is refused below.
+       - A child after `A` sorts after `m` because its time is later. That includes a child at exactly `A + 1`, which the writer rule normally gives, so there's no tie at `A + 1`.
+     - **When it fails:** the put-back fails with a clear error and writes nothing (one transaction) in three cases:
+       - a row with id `after.id + 1` already exists;
+       - that id isn't below the smallest child of `after` at `A`;
+       - the addition would change the UUID's version or variant bits.
+       Each is about a 2^-62 chance.
+     - A fresh UUIDv7 isn't used: it could land above some other row at `A` (a hidden version, a tool row) and take that row's derived parent.
+     - **Tests:** a child at exactly `A + 1` and one at `A` both sort after `m`, and the put-back shows in place on every device. Another row at `A`, whose id is above `after.id` but which isn't a child of `after`, keeps its derived parent.
    - This is the only change to `parent_id`, and #484 is its only use today. It syncs as a fixed-up field that peers apply (`dn-sync.md` §6.3.1); any other change to `parent_id` is refused.
 2. **Older messages get their parent at read time, never stored.** A message with `parent_id` NULL is one written before this change, here or by a device below minor 10.
    - Its parent is derived each time the chat is read: its predecessor by `(created_at, id)` among all the chat's rows, hidden versions included. It's never written back.
