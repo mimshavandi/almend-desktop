@@ -68,6 +68,8 @@ DELETE FROM store_conversations WHERE purged_at IS NOT NULL;
     "ALTER TABLE store_messages ADD COLUMN search_suggestions TEXT;",
     // #1141: pinned projects and chats, kept on this computer.
     crate::pin::MIGRATION,
+    // ADR-0034: messages sent from an inline block, and what in them the model wrote.
+    crate::block_send::MIGRATION,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

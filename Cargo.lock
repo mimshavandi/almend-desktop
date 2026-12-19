@@ -1357,6 +1357,7 @@ dependencies = [
  "dn-addons",
  "dn-agent",
  "dn-artifacts",
+ "dn-blocks",
  "dn-connect",
  "dn-core",
  "dn-data",

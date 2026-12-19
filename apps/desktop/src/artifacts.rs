@@ -525,6 +525,9 @@ pub(crate) fn capability_id(tool: &str) -> Option<String> {
     if tool == dn_tools::contrast::TOOL_NAME {
         return Some(dn_tools::contrast::CAPABILITY_ID.into());
     }
+    if tool == crate::blocks::TOOL_NAME {
+        return Some(crate::blocks::CAPABILITY_ID.into());
+    }
     if let Some(c) = crate::data_tools::capability_id(tool) {
         return Some(c.into());
     }
@@ -560,6 +563,8 @@ pub struct RunTools {
     /// Offer `contrast_check` (#365): a pure function, so it runs without approval and
     /// writes nothing. See [`contrast_offered`].
     pub contrast: bool,
+    /// Offer `show_block` (ADR-0034): a pure check; the block is drawn from the stored call.
+    pub blocks: bool,
     /// `None` outside a project, or for a model without tool calls.
     pub data: Option<crate::data_tools::DataTools>,
     /// `search_chats` (#346): `None` for a model without tool calls. Offered per call only when
@@ -709,6 +714,9 @@ impl RunTools {
         if self.contrast {
             v.push(dn_tools::contrast::tool_spec());
         }
+        if self.blocks {
+            v.push(crate::blocks::tool_spec());
+        }
         if let Some(c) = &self.chats {
             v.extend(c.specs());
         }
@@ -738,6 +746,11 @@ impl ToolExecutor for RunTools {
         if self.contrast {
             v.retain(|s| s.name != dn_tools::contrast::TOOL_NAME);
             v.push(dn_tools::contrast::tool_spec());
+        }
+        // Only the built-in one, and only when offered.
+        v.retain(|s| s.name != crate::blocks::TOOL_NAME);
+        if self.blocks {
+            v.push(crate::blocks::tool_spec());
         }
         // Never from another executor: only the built-in one, and only when offered.
         v.retain(|s| s.name != crate::chat_search::TOOL_NAME);
@@ -776,6 +789,12 @@ impl RunTools {
         ctx: &'a ToolContext,
     ) -> BoxFuture<'a, Result<ToolOutput, CoreError>> {
         Box::pin(async move {
+            if self.blocks && call.name == crate::blocks::TOOL_NAME {
+                return Ok(match crate::blocks::call(&call.arguments) {
+                    Ok(text) => ToolOutput::text(text),
+                    Err(e) => ToolOutput::error(e),
+                });
+            }
             if self.contrast && call.name == dn_tools::contrast::TOOL_NAME {
                 return Ok(match dn_tools::contrast::call(&call.arguments) {
                     Ok(json) => ToolOutput::text(json),
