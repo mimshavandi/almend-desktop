@@ -4,7 +4,7 @@
 import * as RSelect from "@radix-ui/react-select";
 import * as RSwitch from "@radix-ui/react-switch";
 import * as RTooltip from "@radix-ui/react-tooltip";
-import { Check, ChevronDown, Info, LoaderCircle, OctagonAlert, TriangleAlert, CircleCheck } from "lucide-react";
+import { Check, ChevronDown, Info, LoaderCircle, OctagonAlert, Search, TriangleAlert, CircleCheck } from "lucide-react";
 import {
   forwardRef,
   useId,
@@ -202,6 +202,20 @@ export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function T
     </div>
   );
 });
+
+// ---- SearchField: a TextField of type search with the magnifier inside the input, at its start.
+// A filter bar's search (`.filter-bar`); `wide` takes two columns where the bar has room.
+
+export const SearchField = forwardRef<HTMLInputElement, Omit<TextFieldProps, "type"> & { wide?: boolean }>(
+  function SearchField({ wide = false, ...rest }, ref) {
+    return (
+      <div className={`filter-search${wide ? " filter-wide" : ""}`}>
+        <Search {...ICON} aria-hidden="true" />
+        <TextField ref={ref} type="search" {...rest} />
+      </div>
+    );
+  },
+);
 
 // ---- Switch: on, off, disabled · only for settings that apply immediately
 

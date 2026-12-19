@@ -132,11 +132,12 @@ describe("ActivityLog", () => {
   it("the three filters share one pattern, a label above the control, and Delete sits in the header", async () => {
     const { container } = render(<ActivityLog api={api({})} />);
     await screen.findByText("When a tool runs, it shows up here.");
-    const filters = container.querySelector(".activity-filters")!;
+    const filters = container.querySelector(".filter-bar")!;
     const fields = [...filters.children];
     expect(fields).toHaveLength(3);
     for (const [i, label] of ["Search tools and chats", "Who asked", "Result"].entries()) {
-      const field = fields[i]!;
+      // The search sits in a wrapper that also holds the magnifier, inside the input's box.
+      const field = i === 0 ? fields[0]!.querySelector(".dn-field")! : fields[i]!;
       expect(field.classList.contains("dn-field")).toBe(true);
       // The label is the field's first child, so it is drawn above the control.
       expect(field.firstElementChild?.tagName).toBe("LABEL");
