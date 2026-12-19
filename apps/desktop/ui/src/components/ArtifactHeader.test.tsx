@@ -11,7 +11,13 @@ import { ArtifactPane, frameKeyAction, frameKeyGate, versionKey } from "./Artifa
 import { TooltipProvider } from "./primitives";
 import { ToastProvider } from "./toast";
 
-const view = vi.hoisted(() => ({ shown: [] as number[], barSlot: null as HTMLElement | null }));
+type FrameKey = { key: string; ctrl: boolean; meta: boolean; alt: boolean; shift: boolean };
+const view = vi.hoisted(() => ({
+  shown: [] as number[],
+  barSlot: null as HTMLElement | null,
+  /** The frame's key reports, as the sandbox passes them to the pane. */
+  onKey: null as ((k: FrameKey) => void) | null,
+}));
 
 vi.mock("@dn-artifacts", () => ({
   ArtifactView: class {
@@ -20,10 +26,11 @@ vi.mock("@dn-artifacts", () => ({
     private a: { versions: { n: number }[] } | null = null;
     constructor(
       el: HTMLElement,
-      private opts: { onShow?: (a: unknown, v: unknown) => void },
+      private opts: { onShow?: (a: unknown, v: unknown) => void; onKey?: (k: FrameKey) => void },
     ) {
       el.append(this.barSlot, this.noticeSlot);
       view.barSlot = this.barSlot;
+      view.onKey = opts.onKey ?? null;
     }
     setArtifact(a: { versions: { n: number }[] }) {
       this.a = a;
@@ -86,7 +93,7 @@ describe("the artifact menu's entries", () => {
 
   it("on an older version: Restore, and Previous disabled at the first", () => {
     const e = artifactMenuEntries({ ...base, detail: detail([version(1), version(2)]), shown: 1 });
-    expect(labels(e)).toEqual(["About this artifact", "—", "Versions", "Next version", "Previous version (This is the first)", "Restore this version"]);
+    expect(labels(e)).toEqual(["About this artifact", "—", "Versions", "Next version", "Previous version (This is the first)", "Restore v1"]);
   });
 
   it("leaves the model out of About for the person's own restore", () => {
@@ -224,6 +231,46 @@ describe("the artifact pane's header", () => {
     expect(screen.getByTestId("artifact-version-announce").textContent).toBe("Showing v1 of 3");
   });
 
+  // The artifact's own code can send key reports from the frame (rate-limited to one step a
+  // half second). They may step versions, but never under an open menu or dialog, and the live
+  // region never speaks for them.
+  const mac = navigator.platform.toLowerCase().includes("mac");
+  const frameBack = (): FrameKey => ({ key: "ArrowLeft", alt: true, shift: false, meta: mac, ctrl: !mac });
+
+  it("a forged frame step can't change the version under the open menu, so Restore keeps its version", async () => {
+    const props = show(detail([version(1), version(2), version(3)]));
+    await screen.findByTestId("artifact-menu");
+    const pane = screen.getByRole("complementary", { name: "Artifacts" });
+    act(() => void fireEvent.keyDown(pane, { key: "ArrowLeft", altKey: true, ...(mac ? { metaKey: true } : { ctrlKey: true }) }));
+    await waitFor(() => expect(view.shown.at(-1)).toBe(2));
+    await openMenu();
+    const count = view.shown.length;
+    act(() => view.onKey?.(frameBack()));
+    expect(view.shown.length).toBe(count);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Restore v2" }));
+    expect(props.onRestore).toHaveBeenCalledWith("a1", 2);
+  });
+
+  it("a forged frame step can't change the version while a dialog (Permissions) is open", async () => {
+    show(detail([version(1), version(2)]));
+    await screen.findByTestId("artifact-menu");
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    document.body.append(dialog);
+    const count = view.shown.length;
+    act(() => view.onKey?.(frameBack()));
+    expect(view.shown.length).toBe(count);
+    dialog.remove();
+  });
+
+  it("a frame step with nothing open changes the version but isn't announced", async () => {
+    show(detail([version(1), version(2)]));
+    await screen.findByTestId("artifact-menu");
+    act(() => view.onKey?.(frameBack()));
+    await waitFor(() => expect(view.shown.at(-1)).toBe(1));
+    expect(screen.getByTestId("artifact-version-announce").textContent).toBe("");
+  });
+
   it("restores an older version from the menu", async () => {
     const props = show(detail([version(1), version(2)]));
     await screen.findByTestId("artifact-menu");
@@ -235,7 +282,7 @@ describe("the artifact pane's header", () => {
       });
     });
     await openMenu();
-    fireEvent.click(screen.getByRole("menuitem", { name: "Restore this version" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Restore v\d+$/ }));
     expect(props.onRestore).toHaveBeenCalledWith("a1", 1);
   });
 });

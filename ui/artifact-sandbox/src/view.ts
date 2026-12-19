@@ -23,7 +23,7 @@ export interface FixRequest {
 export interface ArtifactViewOptions {
   /** Frame shell URL on the artifact origin (see ArtifactFrameOptions.frameUrl). */
   frameUrl: string;
-  /** "Restore this version": the host calls the store's rollback, then `setArtifact`. */
+  /** "Restore vN" on the older-version banner: the host calls the store's rollback, then `setArtifact`. */
   onRestore?: (artifactId: string, n: number) => void;
   /** "Ask to fix": send the problems to the model. */
   onFix?: (req: FixRequest) => void;
@@ -330,6 +330,7 @@ export class ArtifactView {
     this.ui.by.hidden = by === null;
     this.ui.old.hidden = n === newest;
     this.ui.oldText.textContent = `Viewing v${n}. The latest is v${newest}.`;
+    this.ui.restore.textContent = `Restore v${n}`;
     this.ui.restore.hidden = !this.opts.onRestore;
     this.issues = [];
     this.networkBlocked = false;

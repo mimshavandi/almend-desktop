@@ -97,7 +97,7 @@ export function artifactMenuEntries(p: Omit<ArtifactMenuProps, "triggerRef">): M
   ];
   const restore = p.onRestore;
   if (restore !== undefined && v.n !== newest.n) {
-    entries.push({ kind: "item", label: "Restore this version", failure: "Couldn't restore this version", run: () => restore(v.n) });
+    entries.push({ kind: "item", label: `Restore v${v.n}`, failure: `Couldn't restore v${v.n}`, run: () => restore(v.n) });
   }
   if (p.permissions !== null) {
     const s = p.permissions;
