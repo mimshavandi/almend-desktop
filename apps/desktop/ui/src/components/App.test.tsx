@@ -2816,7 +2816,8 @@ describe("Move a chat into or out of a project (#136)", () => {
   };
   const openMoveSub = async () => {
     await openTitleMenu();
-    const sub = screen.getByRole("menuitem", { name: /^Move to project/ });
+    // The entry needs the project list, which may still be loading when the menu opens.
+    const sub = await screen.findByRole("menuitem", { name: /^Move to project/ });
     sub.focus();
     fireEvent.keyDown(sub, { key: "ArrowRight" });
   };
