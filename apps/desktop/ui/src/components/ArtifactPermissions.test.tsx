@@ -1,7 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ArtifactCapability, ArtifactGrant, ArtifactPermissionsView } from "../ipc/types";
-import { ArtifactPermissions, formatBytes, type ArtifactPermissionsProps } from "./ArtifactPermissions";
+import type { PermissionSummary } from "./ArtifactMenu";
+import { ArtifactPermissions, formatBytes, summarise, type ArtifactPermissionsProps } from "./ArtifactPermissions";
 import { TooltipProvider } from "./primitives";
 import { ToastProvider } from "./toast";
 
@@ -48,12 +51,32 @@ function fake(opts: { incognito?: boolean; used?: number; grants?: ArtifactGrant
   return { api, calls };
 }
 
-function setup(api: ArtifactPermissionsProps["api"], over: Partial<ArtifactPermissionsProps> = {}) {
+type Props = Omit<ArtifactPermissionsProps, "openRequest" | "menuTrigger" | "onSummary">;
+
+/** Stands in for the pane: a "Permissions…" button where the "…" menu's entry would be. */
+function WithMenu({ barSlot, summaries, ...props }: Props & { barSlot: HTMLElement; summaries: (PermissionSummary | null)[] }) {
+  const [request, setRequest] = useState(0);
+  const trigger = useRef<HTMLButtonElement>(null);
+  return (
+    <>
+      {createPortal(
+        <button ref={trigger} type="button" data-testid="artifact-permissions-open" onClick={() => setRequest((r) => r + 1)}>
+          Permissions…
+        </button>,
+        barSlot,
+      )}
+      <ArtifactPermissions {...props} openRequest={request} menuTrigger={trigger} onSummary={(x) => summaries.push(x)} />
+    </>
+  );
+}
+
+function setup(api: ArtifactPermissionsProps["api"], over: Partial<Props> = {}) {
+  const summaries: (PermissionSummary | null)[] = [];
   const barSlot = document.createElement("div");
   const noticeSlot = document.createElement("div");
   document.body.append(barSlot, noticeSlot);
   const events: string[] = [];
-  const props: ArtifactPermissionsProps = {
+  const props: Props = {
     api,
     conversationId: "c1",
     artifactId: "a1",
@@ -61,7 +84,6 @@ function setup(api: ArtifactPermissionsProps["api"], over: Partial<ArtifactPermi
     asks: ["storage"],
     version: 2,
     newest: true,
-    barSlot,
     noticeSlot,
     notNow: false,
     onNotNow: () => events.push("not now"),
@@ -72,11 +94,11 @@ function setup(api: ArtifactPermissionsProps["api"], over: Partial<ArtifactPermi
   const r = render(
     <TooltipProvider>
       <ToastProvider>
-        <ArtifactPermissions {...props} />
+        <WithMenu {...props} barSlot={barSlot} summaries={summaries} />
       </ToastProvider>
     </TooltipProvider>,
   );
-  return { barSlot, noticeSlot, events, rerender: r.rerender };
+  return { barSlot, noticeSlot, events, summaries, rerender: r.rerender };
 }
 
 describe("ArtifactPermissions", () => {
@@ -120,8 +142,10 @@ describe("ArtifactPermissions", () => {
             asks={["storage"]}
             version={2}
             newest
-            barSlot={s.barSlot}
             noticeSlot={s.noticeSlot}
+            openRequest={0}
+            menuTrigger={{ current: null }}
+            onSummary={() => {}}
             notNow={false}
             onNotNow={() => {}}
             modelLine={() => null}
@@ -212,13 +236,39 @@ describe("ArtifactPermissions", () => {
     const a = setup(incognito.api);
     await waitFor(() => expect(incognito.calls).toEqual(["read"]));
     expect(a.noticeSlot.childElementCount).toBe(0);
-    expect(a.barSlot.childElementCount).toBe(0);
+    expect(a.summaries.at(-1) ?? null).toBeNull();
     cleanup();
     const none = fake();
     const b = setup(none.api, { asks: [] });
     await act(async () => {});
     expect(none.calls).toEqual([]);
-    expect(b.barSlot.childElementCount).toBe(0);
+    expect(b.summaries.at(-1) ?? null).toBeNull();
+  });
+
+  it("tells the menu what is waiting, then what is allowed", async () => {
+    const { api } = fake();
+    const { noticeSlot, summaries } = setup(api);
+    await waitFor(() => expect(summaries.at(-1)).toEqual({ waiting: 1, allowed: [] }));
+    fireEvent.click(await waitFor(() => within(noticeSlot).getByRole("button", { name: "Allow: Remember things" })));
+    await waitFor(() => expect(summaries.at(-1)).toEqual({ waiting: 0, allowed: ["Storage"] }));
+  });
+
+  it("counts paused grants as waiting only on the newest version", () => {
+    const view = (grants: ArtifactGrant[]): ArtifactPermissionsView => ({
+      grants,
+      storage_used: 0,
+      storage_max: 1,
+      incognito: false,
+      model: null,
+      model_calls: 0,
+      model_tokens: 0,
+      model_max_calls: 1,
+      model_max_tokens: 1,
+    });
+    const paused: ArtifactGrant = { capability: "model", allowed: true, paused: true, decided_at: "x" };
+    const kept: ArtifactGrant = { capability: "storage", allowed: true, paused: false, decided_at: "x" };
+    expect(summarise(view([kept, paused]), ["storage", "model", "files.open"], true)).toEqual({ waiting: 2, allowed: ["Storage"] });
+    expect(summarise(view([kept, paused]), ["storage", "model"], false)).toEqual({ waiting: 0, allowed: ["Storage"] });
   });
 
   it("Turn off takes effect at once, with Undo", async () => {

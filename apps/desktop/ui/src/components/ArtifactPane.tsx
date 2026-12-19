@@ -1,15 +1,18 @@
 // Right-hand artifact pane (ADR-0004, T-ART-06; design standard §4). The renderer and its
-// chrome (version switcher, restore, error bar + Ask to fix, network notice) come from
-// ui/artifact-sandbox; this component lists the chat's artifacts and mounts that view.
+// chrome (the one-row bar, the older-version banner, error bar + Ask to fix, network notice) come
+// from ui/artifact-sandbox; this component lists the chat's artifacts, mounts that view and draws
+// the bar's "…" menu (Design System ArtifactHeader, approved 2026-12-19).
 // The sandbox package is loaded only when an artifact is shown (its renderers are large).
 
 import { ArrowLeft, Code2, FileText, Image, LayoutTemplate, Network, Sparkles } from "lucide-react";
-import { useEffect, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
+import { createPortal } from "react-dom";
 import type { ArtifactView as SandboxView, Artifact as SandboxArtifact, KeyPress } from "@dn-artifacts";
 import { ArtifactWebviewFrame } from "../artifactWebview";
 import type { Api } from "../ipc/commands";
 import { isMac, usesArtifactWebview } from "../platform";
 import type { ArtifactCapability, ArtifactDetail, ArtifactSummary, ArtifactType, ArtifactVersionView, Id } from "../ipc/types";
+import { ArtifactMenu, type PermissionSummary } from "./ArtifactMenu";
 import { ArtifactPermissions, type ModelLine } from "./ArtifactPermissions";
 import { Button, ICON, InlineMessage } from "./primitives";
 
@@ -94,19 +97,36 @@ export const FRAME_SHORTCUTS: ReadonlySet<string> = new Set(["n", ",", "\\"]);
 /** Forwarded shortcuts closer together than this are dropped (a forged report can't loop one). */
 export const FRAME_SHORTCUT_GAP_MS = 500;
 
-/** What a key pressed in the frame does: close the pane, run an app shortcut, or nothing. */
-export function frameKeyAction(k: KeyPress, mac = isMac): "close" | "shortcut" | null {
+/**
+ * Previous and next version: ⌥⌘← and ⌥⌘→ on macOS, Ctrl+Alt+← and → elsewhere (ArtifactHeader,
+ * owner decision 3).
+ */
+export function versionKey(k: KeyPress, mac = isMac): "prev" | "next" | null {
+  const mods = mac ? k.meta && k.alt && !k.ctrl : k.ctrl && k.alt && !k.meta;
+  if (!mods || k.shift) return null;
+  return k.key === "ArrowLeft" ? "prev" : k.key === "ArrowRight" ? "next" : null;
+}
+
+type FrameKeyAction = "close" | "shortcut" | "prev" | "next";
+
+/**
+ * What a key pressed in the frame does: close the pane, run an app shortcut, show the previous or
+ * next version, or nothing. A forged report can at most move between this artifact's own versions.
+ */
+export function frameKeyAction(k: KeyPress, mac = isMac): FrameKeyAction | null {
   if (k.key === "Escape" && !k.ctrl && !k.meta && !k.alt) return "close";
+  const step = versionKey(k, mac);
+  if (step !== null) return step;
   const mod = mac ? k.meta : k.ctrl;
   return mod && !k.alt && !k.shift && FRAME_SHORTCUTS.has(k.key.toLowerCase()) ? "shortcut" : null;
 }
 
-/** `frameKeyAction` with a rate limit on shortcuts (Escape only closes, so it isn't limited). */
-export function frameKeyGate(now: () => number = () => Date.now()): (k: KeyPress, mac?: boolean) => "close" | "shortcut" | null {
+/** `frameKeyAction` with a rate limit on shortcuts and version steps (Escape only closes, so it isn't limited). */
+export function frameKeyGate(now: () => number = () => Date.now()): (k: KeyPress, mac?: boolean) => FrameKeyAction | null {
   let last = Number.NEGATIVE_INFINITY;
   return (k, mac = isMac) => {
     const action = frameKeyAction(k, mac);
-    if (action !== "shortcut") return action;
+    if (action === null || action === "close") return action;
     const t = now();
     if (t - last < FRAME_SHORTCUT_GAP_MS) return null;
     last = t;
@@ -143,6 +163,12 @@ export function ArtifactPane(p: ArtifactPaneProps) {
   // notice was folded with "Not now" (this session only).
   const [shown, setShown] = useState<{ id: Id; n: number; asks: ArtifactCapability[] } | null>(null);
   const [notNow, setNotNow] = useState<ReadonlySet<Id>>(new Set());
+  // The "…" menu: the permissions' summary, a request to open their dialog, and its button.
+  const [permSummary, setPermSummary] = useState<PermissionSummary | null>(null);
+  const [permRequest, setPermRequest] = useState(0);
+  const menuTrigger = useRef<HTMLButtonElement | null>(null);
+  const [announce, setAnnounce] = useState("");
+  const versionLabel = useRef<((v: ArtifactVersionView) => string) | null>(null);
   // The view keeps the callbacks it was built with; route them through a ref.
   const latest = useRef(p);
   latest.current = p;
@@ -176,6 +202,7 @@ export function ArtifactPane(p: ArtifactPaneProps) {
           onKey: (k) => {
             const action = keyGate(k);
             if (action === "close") latest.current.onClose();
+            else if (action === "prev" || action === "next") step.current(action);
             else if (action === "shortcut") {
               window.dispatchEvent(
                 new KeyboardEvent("keydown", { key: k.key, ctrlKey: k.ctrl, metaKey: k.meta, altKey: k.alt, shiftKey: k.shift, bubbles: true, cancelable: true }),
@@ -207,6 +234,7 @@ export function ArtifactPane(p: ArtifactPaneProps) {
           ...(usesArtifactWebview && { createFrame: (container, opts) => new ArtifactWebviewFrame(m, container, opts) }),
         });
         viewRef.current = view;
+        versionLabel.current = m.versionLabel as (v: ArtifactVersionView) => string;
         setLoadError(null);
         setViewReady((n) => n + 1);
       })
@@ -242,13 +270,43 @@ export function ArtifactPane(p: ArtifactPaneProps) {
     }
   }, [p.detail, viewReady]);
 
+  /** Shows version `n` (menu, shortcuts) and says so: "Showing v2 of 3". */
+  const showVersion = (n: number) => {
+    const d = p.detail;
+    if (d === null || viewRef.current === null) return;
+    void viewRef.current.showVersion(n);
+    setAnnounce(`Showing v${n} of ${d.versions.at(-1)?.n ?? n}`);
+  };
+  const stepVersion = (dir: "prev" | "next") => {
+    const d = p.detail;
+    if (d === null || shown?.id !== d.id) return;
+    const at = d.versions.findIndex((v) => v.n === shown.n);
+    const to = d.versions[dir === "prev" ? at - 1 : at + 1];
+    if (to !== undefined) showVersion(to.n);
+  };
+  // The frame's key reports come through the view's callbacks, built once.
+  const step = useRef(stepVersion);
+  step.current = stepVersion;
+  const madeBy = useCallback(
+    (v: ArtifactVersionView) => (v.author !== "model" ? null : v.model === null ? "an AI model" : p.modelName(v.model)),
+    [p],
+  );
+
   return (
     <aside
       className="artifacts"
       aria-label="Artifacts"
       data-testid="artifact-pane"
       onKeyDown={(e) => {
+        // Only keys pressed in the pane itself: a menu or dialog it opened is portalled out of
+        // it, and its Esc closes that menu or dialog, not the pane (React bubbles portal events).
+        if (!(e.target instanceof Node) || !e.currentTarget.contains(e.target)) return;
         if (e.key === "Escape") p.onClose();
+        const dir = versionKey({ key: e.key, ctrl: e.ctrlKey, meta: e.metaKey, alt: e.altKey, shift: e.shiftKey });
+        if (dir !== null) {
+          e.preventDefault();
+          stepVersion(dir);
+        }
       }}
     >
       {/* Shown only where the pane is an overlay over the chat (under 1024 px, design system §3). */}
@@ -298,6 +356,27 @@ export function ArtifactPane(p: ArtifactPaneProps) {
             hidden={!hasDetail}
             data-testid="artifact-host"
           />
+          {viewRef.current !== null &&
+            p.detail !== null &&
+            shown?.id === p.detail.id &&
+            versionLabel.current !== null &&
+            createPortal(
+              <ArtifactMenu
+                detail={p.detail}
+                shown={shown.n}
+                versionLabel={versionLabel.current}
+                madeBy={madeBy}
+                onShow={showVersion}
+                onRestore={(n) => p.detail !== null && p.onRestore(p.detail.id, n)}
+                permissions={permSummary}
+                onOpenPermissions={() => setPermRequest((r) => r + 1)}
+                triggerRef={menuTrigger}
+              />,
+              viewRef.current.barSlot,
+            )}
+          <div className="dn-visually-hidden" role="status" aria-live="polite" data-testid="artifact-version-announce">
+            {announce}
+          </div>
           {viewRef.current !== null && p.detail !== null && shown?.id === p.detail.id && (
             <ArtifactPermissions
               key={p.detail.id}
@@ -308,8 +387,10 @@ export function ArtifactPane(p: ArtifactPaneProps) {
               asks={shown.asks}
               version={shown.n}
               newest={p.detail.versions.at(-1)?.n === shown.n}
-              barSlot={viewRef.current.barSlot}
               noticeSlot={viewRef.current.noticeSlot}
+              openRequest={permRequest}
+              menuTrigger={menuTrigger}
+              onSummary={setPermSummary}
               modelLine={p.modelLine}
               notNow={notNow.has(p.detail.id)}
               onNotNow={() => {

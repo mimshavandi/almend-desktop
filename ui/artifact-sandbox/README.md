@@ -1,6 +1,6 @@
 # @demios-desktop/artifact-sandbox
 
-Sandboxed renderer for Claude-style artifacts (ADR-0004): `html`, `svg`, `mermaid`, `markdown`, `code` and single-file `react` (JSX/TSX), each in an opaque-origin iframe with no network, a `postMessage` bridge for size, runtime and console errors, and a version switcher with restore and "Fix this".
+Sandboxed renderer for Claude-style artifacts (ADR-0004): `html`, `svg`, `mermaid`, `markdown`, `code` and single-file `react` (JSX/TSX), each in an opaque-origin iframe with no network, a `postMessage` bridge for size, runtime and console errors, and a older-version banner (Back to latest, Restore), a bar slot for the host's version menu, and "Fix this".
 
 Strict TypeScript, framework-agnostic DOM (the desktop shell can wrap it in any UI framework). Security model and shell requirements: [`docs/security/artifact-sandbox.md`](../../docs/security/artifact-sandbox.md).
 
