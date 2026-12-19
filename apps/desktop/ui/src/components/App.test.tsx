@@ -612,6 +612,10 @@ function fakeApi() {
     skillsOverview: async () => ({ skills: [], problems: [], folder: "/tmp/skills" }),
     reloadSkills: async () => ({ skills: [], problems: [], folder: "/tmp/skills" }),
     openSkillsFolder: async () => null,
+    pickSkillFolder: async () => null,
+    importPickedSkill: async () => {
+      throw new Error("not used");
+    },
     setChatSkill: async (cid, skill) => {
       chatSkills.set(cid, skill);
       return null;
