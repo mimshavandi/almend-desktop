@@ -760,7 +760,7 @@ export function Message({
         ),
       )}
       {m.status === "complete" && m.finish_reason === "length" && isLast && (
-        <InlineMessage tone="info">The answer hit the length limit.</InlineMessage>
+        <InlineMessage tone="info">{m.error ?? "The answer hit the length limit."}</InlineMessage>
       )}
       {m.status === "complete" && m.finish_reason === "tool_calls" && isLast && (
         <InlineMessage tone="info">Stopped after the maximum number of tool steps.</InlineMessage>

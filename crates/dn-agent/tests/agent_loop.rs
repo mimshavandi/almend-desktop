@@ -531,6 +531,29 @@ async fn length_finish_never_runs_tool_calls() {
     assert_eq!(out.messages.len(), 1);
     assert!(out.messages[0].tool_calls.is_empty());
     assert_eq!(out.result.usage.output_tokens, 64);
+    // The person is told why, and that nothing was changed.
+    let note = out.stop_note.expect("a note");
+    assert!(note.contains("still writing a tool call") && note.contains("nothing was changed"));
+}
+
+#[tokio::test]
+async fn length_finish_in_plain_text_says_the_answer_was_cut_off() {
+    let model = ScriptedModel::new(vec![vec![text("Half"), done(FinishReason::Length, 5, 64)]]);
+    let out = run_loop(
+        &model,
+        &NotesTools::default(),
+        &cfg(),
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    let note = out.stop_note.expect("a note");
+    assert!(
+        note.starts_with("The model ran out of room before it finished"),
+        "{note}"
+    );
 }
 
 #[tokio::test]
