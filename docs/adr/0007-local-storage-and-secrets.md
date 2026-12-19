@@ -24,9 +24,10 @@ Single-user, zero-setup. The team product syncs selected tables (ADR-0008), so s
    - The backfill changes neither `updated_at` nor the sync log. It runs with `store_sync_state.enabled = 0` and restores the old value after, so the message triggers log nothing. An upgrade therefore re-sends no message, unlike the minor-8 removal catch-up.
 3. **Versions are siblings.** Messages with the same parent are versions of one turn, ordered by `(created_at, id)`. "2 of 3" is a message's place among them.
    - Today only **Edit** adds a sibling. It's refused while an answer is streaming, and for a message that isn't on the shown path.
+   - **Versions are on only once every device in the sync group is at protocol minor 10** (owner, 2026-12-19). Until then Edit replaces the message and what came after it, as today, and the Edit menu names the device that is out of date. A device in no sync group has versions on from the start. Details are in `dn-sync.md` §6.3.1.
    - At most 20 versions per turn: Edit is refused past that, with a clear error. The cap applies only when this device adds a version. Sync never refuses a record because its fork is over the cap (two devices can each add the 20th), and the arrows show the real count.
    - **Regenerate** still replaces the old answer. Keeping regenerated answers as versions is a later question for the owner, and needs no further schema change.
-4. **The shown path.** A chat shows one path from its first message: at each fork, the version chosen on this device, or else the newest.
+4. **The shown path.** A chat shows one path from its first message: at each fork, the version chosen on this device, or else the newest. Until versions are on, the shown path is every message in `(created_at, id)` order, as today.
    - The choice lives in a new table `store_message_choice (conversation_id, parent_key, chosen_id)`, where `parent_key` is the fork's parent id or `''` for the first message. Rows go with the chat (`ON DELETE CASCADE`).
    - **The choice stays on each device and doesn't sync.** It's a view choice: each device shows the newest version until the person picks another there.
    - Switching versions writes only the choice row. No message changes, so nothing is re-logged for sync.
@@ -42,6 +43,7 @@ Single-user, zero-setup. The team product syncs selected tables (ADR-0008), so s
 
 **Consequences.**
 - Every caller of `list_messages` gets the shown path without a change. The ones that need every row move to `list_all_messages` or a query by id (point 5).
-- Sync carries `parent_id` from protocol minor 10. An edit stays on its device until every device in the group is at minor 10 (ADR-0014 §3, Amendment of 2026-12-19; `docs/design/dn-sync.md` §6.3.1).
+- Sync carries `parent_id` from protocol minor 10. Versions switch on for a sync group once every device in it is at minor 10, and after that no device below 10 may sync (ADR-0014 §3, Amendment of 2026-12-19; `docs/design/dn-sync.md` §6.3.1). Nobody gets versions until the last device updates or is removed.
+- Considered and not chosen (`dn-sync.md` §6.3.1): holding an edit back on its device until every device is at 10, and keeping versions on their device only.
 - Artifacts stay chat-wide and append-only. An artifact made by a hidden answer stays in the pane's list, but its card shows only with its answer.
 - Shared spaces don't share chats (ADR-0035), so versions don't interact with them.
