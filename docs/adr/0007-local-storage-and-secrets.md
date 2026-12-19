@@ -19,7 +19,7 @@ Single-user, zero-setup. The team product syncs selected tables (ADR-0008), so s
 1. **Each message names the message before it on its path.** `store_messages` gets a `parent_id` column, NULL for a chat's first message.
    - New messages get the end of the shown path (point 3) as their parent.
    - `add_message_after(after, m)` (content put back after a marker, #484) gives `m` the parent `after`. Children of `after` move under `m` in the same transaction, so the put-back sits in the middle of the path as it does today and no fork appears.
-   - `parent_id` never changes otherwise.
+   - This is the only change to `parent_id`, and #484 is its only use today. It syncs as a fixed-up field that peers apply (`dn-sync.md` §6.3.1); any other change to `parent_id` is refused.
 2. **Backfill.** A migration fills `parent_id` for existing chats: each message's parent is the one before it by `(created_at, id)`, where equal times are ordered by id. Existing chats stay linear, and nothing is deleted.
    - The backfill changes neither `updated_at` nor the sync log. It runs with `store_sync_state.enabled = 0` and restores the old value after, so the message triggers log nothing. An upgrade therefore re-sends no message, unlike the minor-8 removal catch-up.
 3. **Versions are siblings.** Messages with the same parent are versions of one turn, ordered by `(created_at, id)`. "2 of 3" is a message's place among them.
