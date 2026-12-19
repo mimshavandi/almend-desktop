@@ -2,6 +2,7 @@
 // executes artifact content; it only places it into this document, escaped where it is data.
 
 import importMap from "runtime:importmap";
+import { ARTIFACT_STYLE, type ArtifactTheme } from "../../design-tokens/artifact-tokens";
 import paperTokens from "runtime:tokens";
 import type { ArtifactFile, ArtifactType } from "./types";
 import { drawDoc } from "./doc-html";
@@ -25,6 +26,8 @@ export interface DocumentOptions {
   libSources?: string;
   /** A multi-file React version's files (ADR-0024 §2), delivered with the document. */
   files?: ArtifactFile[];
+  /** The app's theme when it builds the document (ADR-0010 Amendment A): following the system, or forced. */
+  theme?: ArtifactTheme;
 }
 
 /** Inline runtime scripts, loaded lazily per artifact type (see runtimes.ts). */
@@ -155,6 +158,8 @@ export function buildDocument(type: ArtifactType, content: string, rt: Runtimes,
     '<meta name="referrer" content="no-referrer">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     `<style>${ERROR_CSS}</style>`,
+    // The starter tokens (ADR-0010 Amendment A): html and react only, variables and nothing else.
+    type.kind === "html" || type.kind === "react" ? `<style id="dn-starter">${ARTIFACT_STYLE[opts.theme ?? "system"]}</style>` : "",
     inlineScript(rt.bridge, ` data-nonce="${escapeHtml(opts.nonce)}"`),
   ].join("");
 
