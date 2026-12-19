@@ -531,9 +531,9 @@ async fn length_finish_never_runs_tool_calls() {
     assert_eq!(out.messages.len(), 1);
     assert!(out.messages[0].tool_calls.is_empty());
     assert_eq!(out.result.usage.output_tokens, 64);
-    // The person is told why, and that nothing was changed.
+    // The person is told why, and that the call didn't run.
     let note = out.stop_note.expect("a note");
-    assert!(note.contains("still writing a tool call") && note.contains("nothing was changed"));
+    assert!(note.contains("still writing a tool call") && note.contains("that call didn't run"));
 }
 
 #[tokio::test]

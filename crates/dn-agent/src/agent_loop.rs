@@ -139,18 +139,15 @@ pub struct RunOutcome {
 }
 
 /// Why a step ended on the length limit, in plain words, and what the person can do. A
-/// call the model was still writing never runs, so nothing was changed.
+/// call the model was still writing never runs (earlier steps may have changed things).
 pub fn length_note(dropped_call: bool) -> String {
     let what = if dropped_call {
         "The model ran out of room while it was still writing a tool call (an artifact, for \
-         example), so nothing was changed."
+         example), so that call didn't run."
     } else {
         "The model ran out of room before it finished its answer."
     };
-    format!(
-        "{what} Ask for a smaller piece (one section or one change at a time), or choose a model \
-         with a longer context window, and try again."
-    )
+    format!("{what} Ask for a smaller piece (one section or one change at a time) and try again.")
 }
 
 /// Feeds a progress event into a [`RunMeter`]: a surface that needs a result for a run
