@@ -7,6 +7,7 @@
 //!   `updated_at` so they can sync later (ADR-0008).
 //! - [`project`]: projects (T-PRJ-01): chats, files and standing instructions grouped
 //!   together, with tombstones like chats.
+//! - [`tree`]: a chat's messages as a tree, for message versions (ADR-0007 Amendment A).
 //! - [`retention`]: data origin and retention (ADR-0022): the generations of each origin,
 //!   the clock that never goes back, and the runner that removes an origin's content from
 //!   every storing crate.
@@ -22,6 +23,7 @@ pub mod project;
 pub mod retention;
 pub mod summary;
 pub mod sync_rows;
+pub mod tree;
 
 pub use migrate::{MigrationSet, run_migrations};
 pub use rusqlite::Connection;
