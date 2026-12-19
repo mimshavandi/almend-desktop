@@ -1,6 +1,7 @@
 // Generates tokens.css + tokens.ts from tokens.json and verifies WCAG contrast pairs.
 // Usage: node scripts/build.mjs            (write files)
 //        node scripts/build.mjs --check    (fail if files are stale or contrast fails)
+import { baseProblems, minify as baseMinify, selfTest as baseSelfTest } from "./base-check.mjs";
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -140,18 +141,12 @@ export type ArtifactTheme = keyof typeof ARTIFACT_STYLE;
 // allowlisted tokens only, no forbidden construct, and within the size budget (D.6).
 const BASE_BUDGET = 5000;
 const baseSrc = readFileSync(join(root, "artifact-base.css"), "utf8");
-const baseMin = baseSrc.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, " ").replace(/\s*([{};,])\s*/g, "$1").trim();
-const baseFail = (m) => { console.error(`artifact-base.css: ${m}`); process.exit(1); };
-const baseM = /^@layer dn-base\{([\s\S]*)\}$/.exec(baseMin);
-if (!baseM) baseFail("it must be one @layer dn-base block and nothing else");
-const baseRules = baseM[1].split("}").map((r) => r.trim()).filter(Boolean);
-for (const r of baseRules) {
-  const sel = r.split("{")[0];
-  if (!/^(:where\([^()]*(\([^()]*\)[^()]*)*\))(,:where\([^()]*(\([^()]*\)[^()]*)*\))*$/.test(sel)) baseFail(`selector ${sel} is not made of :where() only`);
-}
-for (const m of baseMin.matchAll(/var\((--[a-z0-9-]+)/g)) if (!allowlist.includes(m[1])) baseFail(`${m[1]} is not in artifact-tokens.allowlist`);
-for (const bad of [/!important/, /@import/, /url\(/, /\bposition\s*:/, /expression\(/, /@(?!layer)/]) if (bad.test(baseMin)) baseFail(`${bad} is not allowed`);
-if (baseMin.length > BASE_BUDGET) baseFail(`${baseMin.length} bytes minified; the budget is ${BASE_BUDGET} (ADR-0024 D.6): raise it by amendment`);
+const baseFail = (list) => { for (const m of list) console.error(`artifact-base.css: ${m}`); process.exit(1); };
+const selfBad = baseSelfTest(allowlist);
+if (selfBad.length) { for (const m of selfBad) console.error(`base-check self-test: ${m}`); process.exit(1); }
+const baseBad = baseProblems(baseSrc, allowlist, BASE_BUDGET);
+if (baseBad.length) baseFail(baseBad);
+const baseMin = baseMinify(baseSrc);
 const baseTs = `// GENERATED from artifact-base.css by scripts/build.mjs — do not edit. ADR-0024 Amendment D.
 /** The base layer html and react artifact documents get after the starter tokens, minified. */
 export const ARTIFACT_BASE = ${JSON.stringify(baseMin)};
