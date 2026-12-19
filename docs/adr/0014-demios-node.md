@@ -60,6 +60,11 @@ This ADR decides the Node's shape: pairing, sync, models, approvals, secrets, op
   - **Deletes are tombstones,** so deleting a chat on one device deletes it everywhere. A purge also removes the data behind it on every runtime (§8).
   - Text that two devices change at once keeps both versions and shows a conflict. It never silently picks one.
   - The details (record format, clock, compaction) go into a `dn-sync` design note before implementation.
+  - **Amendment (proposed, 2026-12-19; [ADR-0007](0007-local-storage-and-secrets.md) Amendment A):** messages name their parent, so an edited message can keep its versions. The message record carries `parent_id` from **protocol minor 10**.
+    - A device or Node **holds back from a peer below minor 10** every message that isn't on the newest path: an older version and everything after it. An older peer orders messages by time, so it would show hidden versions inline and give them to its model.
+    - Once that peer reports minor 10 or later, the held-back messages are sent, once, as removals are at minor 8.
+    - A message from an older peer has no parent, so it goes at the end of its chat's path, as today.
+    - Which version a device shows doesn't sync. Details are in `dn-sync.md` §6.3.
 
 ### 4. The Node never needs Demios servers
 - **Pairing, sync, models, tools and approvals all work with no Demios server.** Devices connect to the Node directly or through a Relay the user runs (§4a).
