@@ -1660,6 +1660,30 @@ pub(crate) mod tests {
         }
     }
 
+    /// The two contents the owner's report shows (v1 to v6 of one chat): the source wrapped in a
+    /// ```mermaid fence, the body indented under it and the closing fence indented by four spaces.
+    #[test]
+    fn the_owner_reported_diagrams_lose_their_fence_and_keep_their_lines() {
+        let subgraphs = "```mermaid\n    graph TD\n        subgraph Training\n            A[Large Dataset of Text] --> B[Model]\n            B --> C[Identifies Patterns]\n        end\n        subgraph Generation\n            D[Prompt] --> E[Model]\n            E --> F[Generates Text]\n        end\n        subgraph Context\n            G[Previous Interactions] --> H[Model]\n            H --> I[Understands Context]\n        end\n        B -->|Learns from| C\n        E -->|Uses| C\n        H -->|Uses| I\n    ```";
+        let flat = "```mermaid\n    graph TD\n        A[Large Dataset of Text] --> B[Model]\n        B --> C[Identifies Patterns]\n        D[Prompt] --> E[Model]\n        E --> F[Generates Text]\n        G[Previous Interactions] --> H[Model]\n        H --> I[Understands Context]\n        B -->|Learns from| C\n        E -->|Uses| C\n        H -->|Uses| I\n    ```";
+        for (name, content) in [("subgraphs", subgraphs), ("flat", flat)] {
+            let conn = db();
+            let store = ArtifactStore::new(&conn);
+            let applied = diagram_op(&store, Id::new(), content);
+            let stored = store.latest(applied.artifact_id).unwrap().content;
+            assert!(stored.starts_with("graph TD\n"), "{name}: {stored:?}");
+            assert!(!stored.contains("```"), "{name}");
+            // Every line after the type is the model's own, indentation and all.
+            let body: Vec<&str> = content
+                .lines()
+                .skip(2)
+                .take_while(|l| l.trim() != "```")
+                .collect();
+            assert_eq!(stored.lines().skip(1).collect::<Vec<_>>(), body, "{name}");
+            assert_eq!(applied.notes.len(), 1, "{name}");
+        }
+    }
+
     #[test]
     fn a_diagram_without_a_fence_is_stored_as_written_with_no_note() {
         let conn = db();

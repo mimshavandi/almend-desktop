@@ -259,6 +259,15 @@ test.describe("every v1 type renders", () => {
     await expect(page.getByTestId("artifact-issues")).toContainText("no ``` fences");
   });
 
+  test("a diagram as the host stores the owner's reported one (fence gone, body still indented) draws", async ({ page }) => {
+    await openDemo(page);
+    const stored =
+      "graph TD\n        subgraph Training\n            A[Large Dataset of Text] --> B[Model]\n            B --> C[Identifies Patterns]\n        end\n        B -->|Learns from| C";
+    await page.evaluate((c) => window.dnDemo.show({ kind: "mermaid" }, c), stored);
+    await expect(frame(page).locator("#root svg")).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId("artifact-issues")).toBeHidden();
+  });
+
   test("markdown", async ({ page }) => {
     await openDemo(page);
     await page.getByRole("button", { name: "Markdown" }).click();
