@@ -1431,6 +1431,7 @@ export function createMockApi(): Api {
     }),
     reloadSkills: async () => ({ skills: structuredClone(skills), problems: [], folder: "~/.local/share/almend/skills" }),
     openSkillsFolder: async () => null,
+    cancelSkillImport: async () => null,
     pickSkillFolder: async () => ({ name: "meeting-notes", exists: false }),
     importPickedSkill: async () => {
       const added: SkillInfo = { name: "meeting-notes", label: "Meeting notes", description: "Turns rough notes into decisions and actions.", allowed_tools: [], tools: [], source: "user" };
