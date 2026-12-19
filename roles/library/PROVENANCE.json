@@ -1,0 +1,207 @@
+{
+  "researcher": {
+    "written_from": [
+      {
+        "repo": "google/adk-samples",
+        "licence": "Apache-2.0",
+        "what": "core/python/deep-search: plan, search, then check the evidence for gaps"
+      },
+      {
+        "repo": "VoltAgent/awesome-claude-code-subagents",
+        "licence": "MIT",
+        "what": "categories/10-research-analysis/research-analyst: question, sources, synthesis"
+      }
+    ],
+    "text": "Rewritten in our own words; no source text is copied."
+  },
+  "fact-checker": {
+    "written_from": [
+      {
+        "repo": "google/adk-samples",
+        "licence": "Apache-2.0",
+        "what": "contrib/python/llm-auditor critic: list claims, verify each, give a verdict with reasons"
+      }
+    ],
+    "text": "Rewritten in our own words; no source text is copied."
+  },
+  "editor": {
+    "written_from": [
+      {
+        "repo": "google/adk-samples",
+        "licence": "Apache-2.0",
+        "what": "contrib/python/llm-auditor reviser: change as little as needed, add nothing new"
+      },
+      {
+        "repo": "VoltAgent/awesome-claude-code-subagents",
+        "licence": "MIT",
+        "what": "categories/08-business-product/content-quality-editor: edit for clarity and consistency"
+      }
+    ],
+    "text": "Rewritten in our own words; no source text is copied."
+  },
+  "content-writer": {
+    "written_from": [
+      {
+        "repo": "anthropics/knowledge-work-plugins",
+        "licence": "Apache-2.0",
+        "what": "marketing/skills/content-creation and draft-content: audience, goal, channel, voice first"
+      }
+    ],
+    "text": "Rewritten in our own words; no source text is copied."
+  },
+  "support-triage": {
+    "written_from": [
+      {
+        "repo": "anthropics/knowledge-work-plugins",
+        "licence": "Apache-2.0",
+        "what": "customer-support/skills/ticket-triage and draft-response: categorise, prioritise, route, draft"
+      }
+    ],
+    "text": "Rewritten in our own words; no source text is copied."
+  },
+  "sales-follow-up": {
+    "written_from": [
+      {
+        "repo": "anthropics/knowledge-work-plugins",
+        "licence": "Apache-2.0",
+        "what": "sales/skills/draft-outreach and call-summary: ground in context, short draft, clear ask"
+      }
+    ],
+    "text": "Rewritten in our own words; no source text is copied."
+  },
+  "campaign-planner": {
+    "written_from": [
+      {
+        "repo": "anthropics/knowledge-work-plugins",
+        "licence": "Apache-2.0",
+        "what": "marketing/skills/campaign-plan and competitive-brief"
+      },
+      {
+        "repo": "google/adk-samples",
+        "licence": "Apache-2.0",
+        "what": "contrib/python/brand-search-optimization: find the search terms people use, compare against competitors"
+      }
+    ],
+    "text": "Rewritten in our own words; no source text is copied."
+  },
+  "bookkeeper": {
+    "written_from": [
+      {
+        "repo": "anthropics/knowledge-work-plugins",
+        "licence": "Apache-2.0",
+        "what": "finance/skills/reconciliation and journal-entry-prep: match, classify differences, prepare entries for review"
+      }
+    ],
+    "text": "Rewritten in our own words; no source text is copied."
+  },
+  "expense-reviewer": {
+    "written_from": [
+      {
+        "repo": "google/adk-samples",
+        "licence": "Apache-2.0",
+        "what": "core/python/ambient-expense-agent: auto-pass small claims, review the rest, human approval"
+      }
+    ],
+    "text": "Rewritten in our own words; no source text is copied."
+  },
+  "scheduler": {
+    "written_from": [
+      {
+        "repo": "anthropics/knowledge-work-plugins",
+        "licence": "Apache-2.0",
+        "what": "productivity/skills/task-management and sales/skills/schedule-meeting: options from free times, time zones stated"
+      }
+    ],
+    "text": "Rewritten in our own words; no source text is copied."
+  },
+  "project-manager": {
+    "written_from": [
+      {
+        "repo": "VoltAgent/awesome-claude-code-subagents",
+        "licence": "MIT",
+        "what": "categories/08-business-product/project-manager: plan, risks, stakeholder updates"
+      },
+      {
+        "repo": "anthropics/knowledge-work-plugins",
+        "licence": "Apache-2.0",
+        "what": "operations/skills/status-report"
+      }
+    ],
+    "text": "Rewritten in our own words; no source text is copied."
+  },
+  "process-documenter": {
+    "written_from": [
+      {
+        "repo": "anthropics/knowledge-work-plugins",
+        "licence": "Apache-2.0",
+        "what": "operations/skills/process-doc and runbook"
+      }
+    ],
+    "text": "Rewritten in our own words; no source text is copied."
+  },
+  "onboarding-planner": {
+    "written_from": [
+      {
+        "repo": "anthropics/knowledge-work-plugins",
+        "licence": "Apache-2.0",
+        "what": "human-resources/skills/onboarding: pre-start, day one, week one, 30/60/90 goals"
+      }
+    ],
+    "text": "Rewritten in our own words; no source text is copied."
+  },
+  "data-analyst": {
+    "written_from": [
+      {
+        "repo": "anthropics/knowledge-work-plugins",
+        "licence": "Apache-2.0",
+        "what": "data/skills/analyze and validate-data: profile first, pre-share checks, caveats"
+      }
+    ],
+    "text": "Rewritten in our own words; no source text is copied."
+  },
+  "document-analyst": {
+    "written_from": [
+      {
+        "repo": "google/adk-samples",
+        "licence": "Apache-2.0",
+        "what": "contrib/python/high-volume-document-analyzer: iterative reading in batches, partial summaries, sort order by question"
+      }
+    ],
+    "text": "Rewritten in our own words; no source text is copied."
+  },
+  "presentation-drafter": {
+    "written_from": [
+      {
+        "repo": "google/adk-samples",
+        "licence": "Apache-2.0",
+        "what": "contrib/python/brand-aligned-presentations: strategy brief, slide-by-slide content, citations, visual plan, brand rules"
+      }
+    ],
+    "text": "Rewritten in our own words; no source text is copied."
+  },
+  "code-reviewer": {
+    "written_from": [
+      {
+        "repo": "VoltAgent/awesome-claude-code-subagents",
+        "licence": "MIT",
+        "what": "categories/04-quality-security/code-reviewer: correctness, security, performance, maintainability"
+      }
+    ],
+    "text": "Rewritten in our own words; no source text is copied."
+  },
+  "security-reviewer": {
+    "written_from": [
+      {
+        "repo": "google/adk-samples",
+        "licence": "Apache-2.0",
+        "what": "contrib/python/code-security-fixer: find the weakness, propose the smallest fix, add a test"
+      },
+      {
+        "repo": "VoltAgent/awesome-claude-code-subagents",
+        "licence": "MIT",
+        "what": "categories/04-quality-security/security-auditor"
+      }
+    ],
+    "text": "Rewritten in our own words; no source text is copied."
+  }
+}
