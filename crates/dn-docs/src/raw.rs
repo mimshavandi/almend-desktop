@@ -11,6 +11,7 @@
 //!   because a cross-reference table can point anywhere.
 //! - **A dictionary that can't be read but is followed by `stream` refuses the file**; it is
 //!   never skipped.
+//! - **An indirect `/Length` is trusted only when its object is defined once.**
 
 use crate::pdf::{MAX_OBJECTS, MAX_STREAMS, chain_size};
 use crate::{DocError, late};
@@ -20,8 +21,12 @@ use std::time::Instant;
 /// Most one stream may unpack to, and all of them together.
 const MAX_STREAM_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
-/// How far past `obj` a dictionary is read; a stream's is a few hundred bytes.
-const WINDOW: usize = 64 * 1024;
+/// Most one picture may unpack to. Pictures aren't counted in all (the text extractor never
+/// unpacks them), but the loader unpacks any stream a cross-reference entry names as a
+/// container, so one picture at a time is bounded.
+const MAX_PICTURE_BYTES: u64 = 64 * 1024 * 1024;
+/// Most bytes in one row of a predictor's image (the loader allocates two).
+const MAX_ROW_BYTES: i64 = 16 * 1024 * 1024;
 const MAX_DEPTH: usize = 32;
 
 /// A value in a dictionary, as far as the checks need it.
@@ -32,9 +37,11 @@ enum Val {
     /// `N G R`: the object number.
     Ref(i64),
     Array(Vec<Val>),
+    Dict(Dict),
     Other,
 }
 
+#[derive(Debug)]
 struct Dict(Vec<(Vec<u8>, Val)>);
 
 impl Dict {
@@ -151,10 +158,7 @@ impl Lex<'_> {
                 }
                 None
             }
-            b'<' if self.b[self.at..].starts_with(b"<<") => {
-                self.dict(depth + 1)?;
-                Some(Val::Other)
-            }
+            b'<' if self.b[self.at..].starts_with(b"<<") => Some(Val::Dict(self.dict(depth + 1)?)),
             b'<' => {
                 let end = self.b[self.at..].iter().position(|c| *c == b'>')?;
                 self.at += end + 1;
@@ -249,9 +253,11 @@ enum Object {
     Unreadable,
 }
 
-/// The object after the `obj` keyword that ended at `after`.
+/// The object after the `obj` keyword that ended at `after`. The loader allows any amount of
+/// white space and comments before and between the parts, so no distance is a limit here; what
+/// is read is counted in `work`.
 fn object_after(bytes: &[u8], after: usize, work: &mut usize) -> Object {
-    let window = &bytes[after..bytes.len().min(after + WINDOW)];
+    let window = &bytes[after..];
     let mut lex = Lex { b: window, at: 0 };
     lex.skip();
     let parsed = if window[lex.at..].starts_with(b"<<") {
@@ -302,35 +308,31 @@ fn object_number(bytes: &[u8], at: usize) -> Option<i64> {
     number()
 }
 
-/// Objects whose whole body is one integer, by number (what an indirect `/Length` points at);
-/// `None` where a number is defined with two values.
-fn plain_integers(bytes: &[u8], objs: &[usize]) -> HashMap<i64, Option<i64>> {
+/// What each object number is defined as: `Some(n)` when it is defined once, as the integer
+/// `n` (what an indirect `/Length` points at), `None` when it is defined more than once (an
+/// incremental update, or an object hidden in stream data) or as anything else. The loader
+/// takes the last definition the cross-reference table names, so only a single definition is
+/// trusted.
+fn definitions(bytes: &[u8], objs: &[usize]) -> HashMap<i64, Option<i64>> {
     let mut found: HashMap<i64, Option<i64>> = HashMap::new();
     for &after in objs {
+        let Some(number) = object_number(bytes, after - 3) else {
+            continue;
+        };
         let rest = &bytes[after..bytes.len().min(after + 64)];
         let mut lex = Lex { b: rest, at: 0 };
         lex.skip();
-        let digits = lex.word().to_vec();
+        let word = lex.word().to_vec();
         lex.skip();
-        let is_int = !digits.is_empty()
-            && digits.len() < 16
-            && digits.iter().all(u8::is_ascii_digit)
-            && rest[lex.at..].starts_with(b"endobj");
-        let (true, Some(number)) = (is_int, object_number(bytes, after - 3)) else {
-            continue;
-        };
-        let value: i64 = std::str::from_utf8(&digits)
-            .unwrap_or("0")
-            .parse()
-            .unwrap_or(0);
+        let integer = std::str::from_utf8(&word)
+            .ok()
+            .filter(|w| !w.is_empty() && w.len() < 16)
+            .and_then(|w| w.parse::<i64>().ok())
+            .filter(|_| rest[lex.at..].starts_with(b"endobj"));
         found
             .entry(number)
-            .and_modify(|v| {
-                if *v != Some(value) {
-                    *v = None;
-                }
-            })
-            .or_insert(Some(value));
+            .and_modify(|v| *v = None)
+            .or_insert(integer);
     }
     found
 }
@@ -361,14 +363,14 @@ pub(crate) fn check(bytes: &[u8], deadline: Instant) -> Result<(), DocError> {
         }
     }
     late(deadline)?;
-    let lengths = plain_integers(bytes, &objs);
+    let lengths = definitions(bytes, &objs);
     let (mut total, mut streams) = (0u64, 0usize);
     // What reading dictionaries may cost in all, so a file made of nothing else can't make
     // this slow.
     let mut work = 0usize;
     let budget = bytes.len().saturating_mul(4) + 4 * 1024 * 1024;
     for (i, &after) in objs.iter().enumerate() {
-        if i.is_multiple_of(1024) {
+        if i.is_multiple_of(256) {
             late(deadline)?;
         }
         if work > budget {
@@ -377,8 +379,9 @@ pub(crate) fn check(bytes: &[u8], deadline: Instant) -> Result<(), DocError> {
         let (dict, start) = match object_after(bytes, after, &mut work) {
             Object::Plain => continue,
             Object::Unreadable => {
-                let window = &bytes[after..bytes.len().min(after + WINDOW)];
-                let object = &window[..find(window, b"endobj").unwrap_or(window.len())];
+                let rest = &bytes[after..];
+                let object = &rest[..find(rest, b"endobj").unwrap_or(rest.len())];
+                work += object.len();
                 if find(object, b"stream").is_some() {
                     return Err(DocError::Unreadable(
                         "a stream's dictionary can't be read".into(),
@@ -413,10 +416,23 @@ pub(crate) fn check(bytes: &[u8], deadline: Instant) -> Result<(), DocError> {
         if end > bytes.len() || !bytes[after_data..].starts_with(b"endstream") {
             return Err(unframed());
         }
-        let loaded = matches!(dict.name(b"Type"), Some(b"ObjStm" | b"XRef"));
-        if dict.name(b"Subtype") == Some(b"Image") && !loaded {
-            continue;
+        late(deadline)?;
+        // A predictor makes the loader allocate two rows as wide as it says.
+        if let Some(Val::Dict(parms)) = dict.get(b"DecodeParms") {
+            let number = |key: &[u8]| match parms.get(key) {
+                Some(Val::Int(n)) => (*n).max(1),
+                _ => 1,
+            };
+            let row = number(b"Columns")
+                .saturating_mul(number(b"Colors"))
+                .saturating_mul(number(b"BitsPerComponent").max(8))
+                / 8;
+            if row > MAX_ROW_BYTES {
+                return Err(DocError::TooMuchData);
+            }
         }
+        let loaded = matches!(dict.name(b"Type"), Some(b"ObjStm" | b"XRef"));
+        let picture = dict.name(b"Subtype") == Some(b"Image") && !loaded;
         let filters: Vec<&[u8]> = match dict.get(b"Filter") {
             Some(Val::Name(n)) => vec![n.as_slice()],
             // The loader takes an array with anything but names in it as no filter at all.
@@ -429,6 +445,23 @@ pub(crate) fn check(bytes: &[u8], deadline: Instant) -> Result<(), DocError> {
                 .collect(),
             _ => Vec::new(),
         };
+        if picture {
+            // Only as far as the loader can unpack (Flate, LZW, ASCII85): a picture codec
+            // ends the chain, and a stream the loader can't open costs nothing.
+            let unpacked = filters
+                .iter()
+                .take_while(|f| {
+                    matches!(
+                        **f,
+                        b"FlateDecode" | b"Fl" | b"LZWDecode" | b"LZW" | b"ASCII85Decode" | b"A85"
+                    )
+                })
+                .count();
+            if unpacked > 0 {
+                chain_size(&filters[..unpacked], &bytes[start..end], MAX_PICTURE_BYTES)?;
+            }
+            continue;
+        }
         let limit = MAX_STREAM_BYTES.min(MAX_TOTAL_BYTES - total);
         total += chain_size(&filters, &bytes[start..end], limit)?;
     }

@@ -279,13 +279,14 @@ pub(crate) fn ascii_hex(data: &[u8]) -> Vec<u8> {
 }
 
 /// The size `data` inflates to, counted without keeping it; refused past `limit`. A stream
-/// that breaks part-way counts what it gave before (the loader keeps that too), and one whose
-/// zlib header is wrong is also read as raw deflate after two bytes, as the loader does.
+/// that breaks part-way counts what it gave before (the loader keeps that too), and one that
+/// gives nothing is read again as raw deflate after two bytes, as the loader does.
 fn flate_size(data: &[u8], limit: u64) -> Result<u64, DocError> {
     let cap = limit.saturating_add(1);
     let mut n = count(ZlibDecoder::new(data), cap);
-    if n < cap && data.len() > 2 {
-        n = n.max(count(DeflateDecoder::new(&data[2..]), cap));
+    // The loader's retry, only when nothing came out.
+    if n == 0 && data.len() > 2 {
+        n = count(DeflateDecoder::new(&data[2..]), cap);
     }
     if n >= cap {
         return Err(DocError::TooMuchData);
