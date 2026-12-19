@@ -202,7 +202,7 @@ export function ArtifactPane(p: ArtifactPaneProps) {
           onKey: (k) => {
             const action = keyGate(k);
             if (action === "close") latest.current.onClose();
-            else if (action === "prev" || action === "next") step.current(action);
+            else if (action === "prev" || action === "next") step.current(action, "frame");
             else if (action === "shortcut") {
               window.dispatchEvent(
                 new KeyboardEvent("keydown", { key: k.key, ctrlKey: k.ctrl, metaKey: k.meta, altKey: k.alt, shiftKey: k.shift, bubbles: true, cancelable: true }),
@@ -270,19 +270,26 @@ export function ArtifactPane(p: ArtifactPaneProps) {
     }
   }, [p.detail, viewReady]);
 
-  /** Shows version `n` (menu, shortcuts) and says so: "Showing v2 of 3". */
-  const showVersion = (n: number) => {
+  /**
+   * Shows version `n` (menu, shortcuts) and says so: "Showing v2 of 3". A step the frame
+   * reported isn't announced: the artifact's code can send keys, and the live region speaks
+   * only for what the person did here.
+   */
+  const showVersion = (n: number, from: "host" | "frame" = "host") => {
     const d = p.detail;
     if (d === null || viewRef.current === null) return;
     void viewRef.current.showVersion(n);
-    setAnnounce(`Showing v${n} of ${d.versions.at(-1)?.n ?? n}`);
+    if (from === "host") setAnnounce(`Showing v${n} of ${d.versions.at(-1)?.n ?? n}`);
   };
-  const stepVersion = (dir: "prev" | "next") => {
+  const stepVersion = (dir: "prev" | "next", from: "host" | "frame" = "host") => {
     const d = p.detail;
     if (d === null || shown?.id !== d.id) return;
+    // While a menu or dialog is open (the "…" menu, Permissions), the frame can't change the
+    // version under it: a forged step could swap what Restore or a grant applies to.
+    if (from === "frame" && overlayOpen()) return;
     const at = d.versions.findIndex((v) => v.n === shown.n);
     const to = d.versions[dir === "prev" ? at - 1 : at + 1];
-    if (to !== undefined) showVersion(to.n);
+    if (to !== undefined) showVersion(to.n, from);
   };
   // The frame's key reports come through the view's callbacks, built once.
   const step = useRef(stepVersion);
@@ -404,6 +411,11 @@ export function ArtifactPane(p: ArtifactPaneProps) {
       )}
     </aside>
   );
+}
+
+/** A menu or dialog is open in the app (Radix marks both with their roles while open). */
+function overlayOpen(): boolean {
+  return document.querySelector('[role="menu"], [role="dialog"], [role="alertdialog"]') !== null;
 }
 
 /** Artifact card in a message (design standard §4): title, type icon, version, "Open". */

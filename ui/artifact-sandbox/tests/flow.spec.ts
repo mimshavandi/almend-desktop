@@ -44,7 +44,8 @@ test("create → render → update → v2 → rollback", async ({ page }) => {
   await select.selectOption("1");
   await expect(f.locator("#greeting")).toHaveText("Hello from version 1");
 
-  // Roll back: a new v3 whose parent is v1.
+  // Roll back: a new v3 whose parent is v1. The button names the version it restores.
+  await expect(page.getByTestId("version-restore")).toHaveText("Restore v1");
   await page.getByTestId("version-restore").click();
   await expect(select.locator("option:checked")).toHaveText(/^v3 — restored from v1 · you/);
   await expect(page.getByTestId("artifact-made-by")).toBeHidden();

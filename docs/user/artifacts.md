@@ -45,7 +45,7 @@ Each artifact runs in a sealed-off frame: it can't reach your files, the rest of
 
 Each time the model changes an artifact, it becomes a new version. Open the **…** menu at the top right of the artifact and use **Versions**, or **Previous version** and **Next version**, to look at earlier ones. The shortcuts ⌥⌘← and ⌥⌘→ do the same on a Mac (Ctrl+Alt+← and → on Windows and Linux). When you're looking at an older version, the pane says which version is the latest, and **Back to latest** takes you there.
 
-To go back to an older version, select **Restore this version** (on the banner, or in the **…** menu). This doesn't delete anything: it adds a new version that is a copy of the old one, labelled for example "v3 — restored from v1 · you".
+To go back to an older version, select **Restore v2** (the number is the version you see; on the banner, or in the **…** menu). This doesn't delete anything: it adds a new version that is a copy of the old one, labelled for example "v3 — restored from v1 · you".
 
 ## Network access
 
