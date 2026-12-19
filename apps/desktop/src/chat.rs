@@ -35,6 +35,13 @@ pub enum ChatEvent {
         message_id: Id,
         text: String,
     },
+    /// The model is writing a tool call that hasn't closed: its name and the size of its
+    /// arguments so far (bytes). Names and sizes only (ADR-0003 amendment B).
+    ToolCallProgress {
+        message_id: Id,
+        name: String,
+        bytes: u32,
+    },
     /// The model asked for a tool; it may now wait for approval.
     ToolCallStarted {
         message_id: Id,
@@ -1060,6 +1067,13 @@ fn on_agent_event(
         AgentEvent::ReasoningDelta { text, .. } => {
             sink.send(ChatEvent::ReasoningDelta { message_id, text })
         }
+        AgentEvent::ToolCallProgress { name, bytes, .. } => {
+            sink.send(ChatEvent::ToolCallProgress {
+                message_id,
+                name,
+                bytes,
+            })
+        }
         AgentEvent::ToolCallStarted { call, .. } => sink.send(ChatEvent::ToolCallStarted {
             message_id,
             call_id: call.id,
@@ -1690,6 +1704,37 @@ mod tests {
         let events = Arc::new(Mutex::new(vec![]));
         let e2 = Arc::clone(&events);
         (events, move |ev| e2.lock().unwrap().push(ev))
+    }
+
+    #[test]
+    fn a_calls_progress_reaches_the_ui_as_a_name_and_a_size() {
+        let st = state(0);
+        let (events, sink) = sink();
+        let id = Id::new();
+        on_agent_event(
+            AgentEvent::ToolCallProgress {
+                step: 0,
+                name: "create_artifact".into(),
+                bytes: 1024,
+            },
+            &st,
+            id,
+            &sink,
+            &mut CallLog::default(),
+            &mut crate::citations::MarkerFilter::new(Default::default()),
+        );
+        let evs = events.lock().unwrap().clone();
+        assert_eq!(
+            evs,
+            vec![ChatEvent::ToolCallProgress {
+                message_id: id,
+                name: "create_artifact".into(),
+                bytes: 1024,
+            }]
+        );
+        let json = serde_json::to_value(&evs[0]).unwrap();
+        assert_eq!(json["type"], "tool_call_progress");
+        assert_eq!(json["bytes"], 1024);
     }
 
     /// Waits until no message in the conversation is still streaming (stored outcome).
