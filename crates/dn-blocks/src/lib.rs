@@ -97,28 +97,50 @@ fn invisible(c: char) -> bool {
         // variation selectors: Mongolian, VS1-16, VS17-256
         0x180B..=0x180D | 0x180F | 0xFE00..=0xFE0F | 0xE0100..=0xE01EF
         // combining grapheme joiner, Khmer inherent vowels, Hangul fillers, braille blank
-        | 0x034F | 0x17B4 | 0x17B5 | 0x115F | 0x1160 | 0x3164 | 0xFFA0 | 0x2800)
+        | 0x034F | 0x17B4 | 0x17B5 | 0x115F | 0x1160 | 0x3164 | 0xFFA0 | 0x2800 | 0x16FE4)
 }
 
-/// Characters that may be followed by U+FE0F (VS16, "draw as emoji"): any other symbol
-/// (category So), a keycap base (`#`, `*`, a digit) and the few emoji that are not So.
-/// Elsewhere U+FE0F draws nothing and is refused like any invisible character.
+/// Characters that draw as an emoji when U+FE0F (VS16) follows: the Unicode emoji characters
+/// that have a text form, kept as ranges (a hand-kept list of Emoji=Yes, not all of category So,
+/// so a degree sign or a bullet cannot carry a hidden mark). A digit, `#` or `*` is not in it:
+/// those take U+FE0F only as part of a keycap (see [`bad_text`]). Where the Unicode emoji data
+/// grows, new emoji are refused until this list is updated.
 fn emoji_base(c: char) -> bool {
-    get_general_category(c) == GeneralCategory::OtherSymbol
-        || matches!(c, '#' | '*' | '0'..='9')
-        || matches!(
-            c as u32,
-            0x203C | 0x2049 | 0x2139 | 0x2194..=0x2199 | 0x21A9 | 0x21AA | 0x3030 | 0x303D
-        )
+    matches!(
+        c as u32,
+        0xA9 | 0xAE | 0x203C | 0x2049 | 0x2122 | 0x2139 | 0x2194..=0x2199 | 0x21A9..=0x21AA
+            | 0x231A..=0x231B | 0x2328 | 0x23CF | 0x23E9..=0x23F3 | 0x23F8..=0x23FA | 0x24C2
+            | 0x25AA..=0x25AB | 0x25B6 | 0x25C0 | 0x25FB..=0x25FE | 0x2600..=0x2604 | 0x260E
+            | 0x2611 | 0x2614..=0x2615 | 0x2618 | 0x261D | 0x2620 | 0x2622..=0x2623 | 0x2626
+            | 0x262A | 0x262E..=0x262F | 0x2638..=0x263A | 0x2640 | 0x2642 | 0x2648..=0x2653
+            | 0x265F..=0x2660 | 0x2663 | 0x2665..=0x2666 | 0x2668 | 0x267B | 0x267E..=0x267F
+            | 0x2692..=0x2697 | 0x2699 | 0x269B..=0x269C | 0x26A0..=0x26A1 | 0x26A7
+            | 0x26AA..=0x26AB | 0x26B0..=0x26B1 | 0x26BD..=0x26BE | 0x26C4..=0x26C5 | 0x26C8
+            | 0x26CE..=0x26CF | 0x26D1 | 0x26D3..=0x26D4 | 0x26E9..=0x26EA | 0x26F0..=0x26F5
+            | 0x26F7..=0x26FA | 0x26FD | 0x2702 | 0x2705 | 0x2708..=0x270D | 0x270F | 0x2712
+            | 0x2714 | 0x2716 | 0x271D | 0x2721 | 0x2728 | 0x2733..=0x2734 | 0x2744 | 0x2747
+            | 0x274C | 0x274E | 0x2753..=0x2755 | 0x2757 | 0x2763..=0x2764 | 0x2795..=0x2797
+            | 0x27A1 | 0x27B0 | 0x27BF | 0x2934..=0x2935 | 0x2B05..=0x2B07 | 0x2B1B..=0x2B1C
+            | 0x2B50 | 0x2B55 | 0x3030 | 0x303D | 0x3297 | 0x3299 | 0x1F004 | 0x1F0CF
+            | 0x1F170..=0x1F171 | 0x1F17E..=0x1F17F | 0x1F18E | 0x1F191..=0x1F19A
+            | 0x1F1E6..=0x1F1FF | 0x1F201..=0x1F202 | 0x1F21A | 0x1F22F | 0x1F232..=0x1F23A
+            | 0x1F250..=0x1F251 | 0x1F300..=0x1F64F | 0x1F680..=0x1F6FF | 0x1F7E0..=0x1F7EB
+            | 0x1F900..=0x1F9FF | 0x1FA70..=0x1FAFF
+    )
 }
 
 /// The first problem in one piece of text, if any. `breaks_ok` allows line breaks and tabs (a
-/// status body).
+/// status body). U+FE0F is allowed only right after an emoji, or after a digit, `#` or `*` when
+/// U+20E3 follows (a keycap).
 fn bad_text(s: &str, breaks_ok: bool) -> bool {
-    let mut prev: Option<char> = None;
-    for c in s.chars() {
+    let cs: Vec<char> = s.chars().collect();
+    for (i, &c) in cs.iter().enumerate() {
+        let prev = i.checked_sub(1).map(|j| cs[j]);
         let ok = if c == '\u{FE0F}' {
-            prev.is_some_and(emoji_base)
+            prev.is_some_and(|p| {
+                emoji_base(p)
+                    || (matches!(p, '#' | '*' | '0'..='9') && cs.get(i + 1) == Some(&'\u{20E3}'))
+            })
         } else if breaks_ok && (c == '\n' || c == '\t') {
             true
         } else {
@@ -127,7 +149,6 @@ fn bad_text(s: &str, breaks_ok: bool) -> bool {
         if !ok {
             return true;
         }
-        prev = Some(c);
     }
     false
 }
@@ -142,7 +163,15 @@ fn text_rules(v: &Value, key: &str, out: &mut Vec<String>) {
             }
             if matches!(
                 key,
-                "label" | "submitLabel" | "title" | "items" | "columns" | "options"
+                "label"
+                    | "submitLabel"
+                    | "title"
+                    | "items"
+                    | "columns"
+                    | "options"
+                    | "value"
+                    | "delta"
+                    | "unit"
             ) && s.trim().is_empty()
             {
                 out.push(format!("{key}: is empty"));
@@ -191,6 +220,9 @@ pub fn check_value(v: &Value) -> Result<Block, Vec<String>> {
     let surface = &v["createSurface"];
     let comp = surface["components"][0].clone();
     let mut extra = Vec::new();
+    if bad_text(surface["surfaceId"].as_str().unwrap_or_default(), false) {
+        extra.push("surfaceId: text holds a control, direction or invisible character".into());
+    }
     text_rules(&comp, "", &mut extra);
     let arr = |k: &str| comp[k].as_array().cloned().unwrap_or_default();
     match comp["component"].as_str() {
@@ -409,6 +441,24 @@ mod tests {
         // a second selector, or one after a letter, draws nothing and is refused
         assert!(check(&kpi("\u{2764}\u{fe0f}\u{fe0f}")).is_err());
         assert!(check(&kpi("a\u{fe0f}")).is_err());
+        // Only after an emoji; a keycap base needs U+20E3 after it.
+        assert!(check(&kpi("5\u{fe0f}")).is_err());
+        assert!(check(&kpi("\u{b0}\u{fe0f}")).is_err());
+        assert!(check(&kpi("\u{2022}\u{fe0f}")).is_err());
+        assert!(check(&kpi("5\u{fe0f}\u{20e3}")).is_ok());
+        assert!(check(&kpi("\u{2764}\u{fe0f}")).is_ok());
+        // The Khitan filler draws nothing.
+        assert!(check(&kpi("a\u{16fe4}b")).is_err());
+        // The surface id is text too.
+        let sid = wrap(json!({"id":"root","component":"KPI","label":"a","value":1}))
+            .replace("\"s1\"", "\"s\\u200b1\"");
+        assert!(check(&sid).is_err());
+        // A KPI's value, delta and unit may not be only spaces.
+        for k in ["value", "delta", "unit"] {
+            let mut c = json!({"id":"root","component":"KPI","label":"a","value":"1"});
+            c[k] = json!("  ");
+            assert!(check(&wrap(c)).is_err(), "{k}");
+        }
         // other variation selectors stay refused after an emoji
         assert!(check(&kpi("\u{2764}\u{fe0e}")).is_err());
     }
