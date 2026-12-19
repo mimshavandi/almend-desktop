@@ -52,14 +52,37 @@ pub const TOOL_NAME: &str = "show_block";
 
 /// What the model is told about `show_block`. The app and `dn eval blocks` both use it, so what
 /// is measured is what ships.
-pub const TOOL_DESCRIPTION: &str = "Shows one block in your answer: a chart, KPI, table, status, \
-    list, progress bar, a button that sends its label as the person's next message, or a short \
-    form. Use it for a number, a list, a small chart or a question with a few answers; write \
-    everything else as text. A pie has at most 6 slices. All text is plain text. If the call is \
-    refused, the reply lists what to fix. \"component\" is exactly one of Chart (with kind bar, line or pie), KPI, Table, Status, List, \
-    ProgressBar, ActionButton or Form. Always send this shape, with exactly these fixed values: \
-    {\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"b1\",\"catalogId\":\"almend.app:inline-blocks/v1\",\
-    \"components\":[{\"id\":\"root\",\"component\":\"KPI\",\"label\":\"Revenue\",\"value\":\"12,400\"}]}}";
+pub const TOOL_DESCRIPTION: &str = "Shows one block in your answer. This is the only way to show a chart, \
+    table, number card, status, checklist, progress bar, button or form: never write one as a \
+    markdown table, list or ASCII picture. Call it when the person asks to see a chart, a headline number, a table, a status, a \
+    checklist or steps, a progress bar, a button, or a form to fill in. For anything else \
+    (explanations, advice, writing, code, chat) do not call it: answer in text. All text is \
+    plain text; a pie has at most 6 slices. If the call is refused, the reply lists what to \
+    fix. Always send {\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"b1\",\"catalogId\":\
+    \"almend.app:inline-blocks/v1\",\"components\":[ONE]}} where ONE has id \"root\" and is one of: \
+    {\"component\":\"Chart\",\"kind\":\"bar\",\"title\":\"Tickets\",\"points\":[{\"label\":\"Mon\",\"value\":41}]} (kind bar, line or pie); \
+    {\"component\":\"KPI\",\"label\":\"Revenue\",\"value\":\"12,400\",\"delta\":\"+4%\",\"trend\":\"up\"}; \
+    {\"component\":\"Table\",\"columns\":[\"Name\",\"Price\"],\"rows\":[[\"A\",\"10\"]]}; \
+    {\"component\":\"Status\",\"level\":\"ok\",\"title\":\"Done\"}; \
+    {\"component\":\"List\",\"kind\":\"numbered\",\"items\":[\"Unplug\",\"Wait\"]}; \
+    {\"component\":\"ProgressBar\",\"label\":\"Pages\",\"value\":120,\"max\":300}; \
+    {\"component\":\"ActionButton\",\"label\":\"More examples\",\"action\":{\"event\":{\"name\":\"send_message\"}}} (its label is sent as the person's next message); \
+    {\"component\":\"Form\",\"fields\":[{\"name\":\"city\",\"label\":\"City\",\"kind\":\"text\",\"required\":true}],\"submitLabel\":\"Send\",\"action\":{\"event\":{\"name\":\"submit_form\"}}} (field kind text, email, number or choice; choice needs options).";
+
+/// Requests in `dn eval blocks`'s built-in set that want a block, and that should be answered
+/// in text.
+pub const EVAL_WANTED: u32 = 14;
+pub const EVAL_PLAIN: u32 = 12;
+/// A model is offered the tool only if it gets the right block at least this often (of
+/// [`EVAL_WANTED`])…
+pub const MIN_RIGHT: u32 = 8;
+/// …and calls it for a request that wants text at most this often (of [`EVAL_PLAIN`]).
+pub const MAX_FALSE_POSITIVES: u32 = 2;
+
+/// Whether a measured run is good enough for the tool to be offered to that model.
+pub fn qualifies(right: u32, false_positives: u32) -> bool {
+    right >= MIN_RIGHT && false_positives <= MAX_FALSE_POSITIVES
+}
 
 /// The result of a `show_block` call: a short text when the block passed, or the refusal the
 /// model reads, listing what to fix.

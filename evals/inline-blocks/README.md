@@ -13,23 +13,52 @@ dn eval blocks <model.gguf> --out report.json
 Cases: `apps/cli/eval/blocks.default.json`. Not graded: whether the numbers and labels in a block
 match the request.
 
-| Model | Block wanted: right component accepted | First call accepted | Plain text better: called the tool anyway | Refused calls |
-|---|---|---|---|---|
-| Llama 3.2 3B Q4_K_M | 10 / 14 | 13 / 14 | 12 / 12 | 4 |
-| gpt-oss 20B Q4_K_M | 4 / 14 | 4 / 14 | 0 / 12 | 0 |
-| gpt-oss 20B, description without the example call | 0 / 14 | 0 / 14 | 0 / 12 | 35 |
+| Model, tool description | Block wanted: right component accepted | First call accepted | Plain text better: called the tool anyway | Refused calls | Gets the tool in the app |
+|---|---|---|---|---|---|
+| Llama 3.2 3B Q4_K_M, shipped wording | 10 / 14 | 12 / 14 | 12 / 12 | 6 | no |
+| gpt-oss 20B Q4_K_M, shipped wording | 5 / 14 | 5 / 14 | 0 / 12 | 1 | no |
+| gpt-oss 20B, before: one example call | 4 / 14 | 4 / 14 | 0 / 12 | 0 | |
+| gpt-oss 20B, before: no example call | 0 / 14 | 0 / 14 | 0 / 12 | 35 | |
+
+The tool is offered only to a model that was measured here and passed: the right component at
+least 8 of 14 times and at most 2 of 12 calls when text was better. `MEASURED` in
+`apps/desktop/src/blocks.rs` is the list; today it is empty, because neither model passes. A model
+that was not measured does not get the tool. `dn eval blocks` prints whether the model would
+qualify.
 
 What the numbers say:
 
-- The 3B model writes valid blocks (13/14 on the first call) but shows one for every request,
-  including "thanks, have a nice day". It also repeats the call on each step. A small model needs
-  the choice made for it; this is the false-positive rate that matters for the default.
-- gpt-oss 20B rarely calls the tool (4/14), but when it does the call passes. Without a complete
-  example in the tool description it invented the catalog id, the component names and the
-  version (all 35 calls refused); the example and the list of component names fixed that.
-- The description now carries one example call and the component list, because the schema alone
-  was not enough for that model. These numbers are for that wording.
+- The 3B model writes valid blocks (12 of 14 first calls) but shows one for every request,
+  including "thanks, have a nice day", and repeats the call on each step. That would make chats
+  worse, so it is not offered the tool.
+- gpt-oss 20B rarely calls the tool (5 of 14), but when it does the call passes, and it never
+  calls it when text is better. The shipped wording (when to call it, when not to, one example per
+  component) moved it from 4 to 5 of 14: within the noise of one run, not a fix. In the 9 cases it
+  missed it answered in text instead.
+- Without a complete example call in the description gpt-oss invented the catalog id, the
+  component names and the version (all 35 calls refused); an example fixed that.
+- One run per prompt, greedy, reasoning off. Reasoning on (the app's default for prose) was not
+  tried, and may change gpt-oss's numbers.
 
-Not measured: hosted models (OpenAI, Anthropic, Gemini) with their structured-output modes, which
-need paid keys; other local models; prompts written by someone other than the author. The
-generated schema's shape for each provider is checked offline in the app's tests.
+## Hosted models
+
+Not run (needs an API key). `dn eval blocks` takes any OpenAI-compatible endpoint:
+
+```
+OPENAI_API_KEY=... dn eval blocks <model-name> --endpoint https://api.openai.com/v1 \
+  --api-key-env OPENAI_API_KEY --repeats 3 --out report.json
+```
+
+An Anthropic or Gemini model needs an endpoint that speaks the OpenAI chat format with tool
+calls; the same flags apply. That route was not tried here, and the provider-native request
+(structured-output mode) is a different code path from this one, so a run through it measures the
+model, not the adapter.
+
+Cost: the tool spec is about 6 KB (about 1.8k tokens), sent on every step. One pass of 26 prompts is
+about 26 × 2 steps × 2.2k ≈ 115k input tokens and about 7k output tokens; 3 repeats about 350k input
+and 20k output. At typical mid-tier prices of $1 to $3 per million input and $5 to $15 per million
+output tokens that is roughly $0.5 to $2 per model for 3 repeats. These prices are my assumption,
+not a price list I checked.
+
+Not measured: hosted models, other local models, prompts written by someone other than the author,
+reasoning on. The generated schema's shape for each provider is checked offline in the app's tests.
