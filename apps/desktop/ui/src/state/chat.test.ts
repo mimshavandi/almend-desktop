@@ -178,6 +178,37 @@ describe("chatReducer", () => {
       expect(chatReducer(started(1000), { kind: "turn_failed" }).activity).toBeNull();
     });
 
+    it("shows nothing for a chat opened while its answer is already streaming, however long it goes on", () => {
+      let s = chatReducer(opened, {
+        kind: "open",
+        conversationId: "c1",
+        messages: [msg("u1", "user", "q"), msg("a1", "assistant", "", "streaming")],
+      });
+      expect(s.streamingId).toBe("a1");
+      s = chatReducer(s, { kind: "event", event: reasoning("abc"), at: 5000 });
+      expect(s.activity).toBeNull();
+    });
+
+    it("starts afresh for a regenerated answer, and leaves another answer's events out of it", () => {
+      let s = started(1000);
+      s = chatReducer(s, { kind: "event", event: reasoning("abc"), at: 2000 });
+      s = chatReducer(s, { kind: "event", event: done(), at: 3000 });
+      s = chatReducer(s, {
+        kind: "turn_started",
+        at: 9000,
+        conversationId: "c1",
+        turn: { user_message: null, assistant_message: msg("a2", "assistant", "", "streaming"), title: "t", skill: null, grants_reset: false },
+      });
+      expect(s.activity).toEqual({ id: "a2", since: 9000, lastAt: 9000, reasoning: 0 });
+      s = chatReducer(s, { kind: "event", event: reasoning("zzzz", "a1"), at: 9500 });
+      expect(s.activity).toEqual({ id: "a2", since: 9000, lastAt: 9000, reasoning: 0 });
+    });
+
+    it("counts characters, not UTF-16 units", () => {
+      const s = chatReducer(started(0), { kind: "event", event: reasoning("a😀b"), at: 1 });
+      expect(s.activity?.reasoning).toBe(3);
+    });
+
     it("counts events that arrived before the turn's reply", () => {
       let s = chatReducer(opened, { kind: "sending" });
       s = chatReducer(s, { kind: "event", event: reasoning("abc"), at: 500 });

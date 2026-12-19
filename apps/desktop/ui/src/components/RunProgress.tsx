@@ -38,12 +38,12 @@ export function RunProgress({ summarising, activity }: { summarising: boolean; a
   return (
     <span className="thinking run-progress" data-testid="run-progress">
       <span>{title}</span>
-      <span className="dn-help">{formatWait(now - activity.since)}</span>
+      <span className="dn-help">{`${formatWait(now - activity.since)} so far`}</span>
       {activity.reasoning > 0 && (
         <span className="dn-help">{`Reasoned ${activity.reasoning.toLocaleString()} characters so far`}</span>
       )}
       {quiet && <span className="run-quiet">{`No response for ${formatWait(idle)}`}</span>}
-      <span className="dn-visually-hidden" role="status">
+      <span className="dn-visually-hidden" role="status" aria-live="polite">
         {announced > 0 ? `No response for ${announced} seconds` : ""}
       </span>
     </span>

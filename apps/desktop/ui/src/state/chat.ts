@@ -64,14 +64,16 @@ export const initialChat: ChatState = {
   activity: null,
 };
 
-/** The progress record after `ev` (arriving `at`) for the answer `streamingId`. */
-function applyActivity(a: RunActivity | null, ev: ChatEvent, at: number): RunActivity | null {
+/**
+ * The progress record after `ev` (arriving `at`). It is made when the turn starts and never
+ * here: a chat opened while an answer is already streaming has no start time to show.
+ */
+function applyActivity(a: RunActivity, ev: ChatEvent, at: number): RunActivity | null {
   if (isTerminal(ev)) return null;
-  const base = a !== null && a.id === ev.message_id ? a : { id: ev.message_id, since: at, lastAt: at, reasoning: 0 };
   return {
-    ...base,
+    ...a,
     lastAt: at,
-    reasoning: ev.type === "reasoning_delta" ? base.reasoning + ev.text.length : base.reasoning,
+    reasoning: ev.type === "reasoning_delta" ? a.reasoning + [...ev.text].length : a.reasoning,
   };
 }
 
@@ -187,7 +189,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         assistant = applyEvent(assistant, ev);
         tools = applyTools(tools, ev);
         sum = applySummary({ ...state, ...sum }, ev);
-        activity = applyActivity(activity, ev, action.at);
+        activity = activity === null ? null : applyActivity(activity, ev, action.at);
       }
       const { [assistant.id]: _drop, ...pending } = state.pending;
       return {
@@ -222,7 +224,10 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         streamingId,
         tools: applyTools(state.tools, ev),
         ...applySummary(state, ev),
-        activity: state.streamingId === ev.message_id ? applyActivity(state.activity, ev, action.at) : state.activity,
+        activity:
+          state.activity !== null && state.activity.id === ev.message_id
+            ? applyActivity(state.activity, ev, action.at)
+            : state.activity,
       };
     }
     case "turn_failed":

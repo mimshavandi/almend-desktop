@@ -35,7 +35,7 @@ describe("RunProgress", () => {
     render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0 }} />);
     tick(5000);
     expect(screen.getByText("Thinking…")).toBeTruthy();
-    expect(screen.getByText("5 seconds")).toBeTruthy();
+    expect(screen.getByText("5 seconds so far")).toBeTruthy();
     expect(screen.queryByText(/No response/)).toBeNull();
   });
 
@@ -50,7 +50,7 @@ describe("RunProgress", () => {
     expect(screen.queryByText(/No response/)).toBeNull();
     tick(5000);
     expect(screen.getByText("No response for 16 seconds")).toBeTruthy();
-    expect(screen.getByText("19 seconds")).toBeTruthy();
+    expect(screen.getByText("19 seconds so far")).toBeTruthy();
     tick(120_000);
     expect(screen.getByText("No response for 2 min 16 s")).toBeTruthy();
   });
@@ -66,6 +66,15 @@ describe("RunProgress", () => {
     expect(status.textContent).toBe("No response for 30 seconds");
     tick(25_000);
     expect(status.textContent).toBe("No response for 60 seconds");
+  });
+
+  it("clears the silence line as soon as something arrives", () => {
+    const { rerender } = render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0 }} />);
+    tick(40_000);
+    expect(screen.getByText("No response for 40 seconds")).toBeTruthy();
+    rerender(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0 + 40_000, reasoning: 12 }} />);
+    expect(screen.queryByText(/No response/)).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe("");
   });
 
   it("keeps the summarising title", () => {
