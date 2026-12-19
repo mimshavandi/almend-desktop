@@ -5,11 +5,15 @@ import { errorMessage } from "../ipc/types";
 import { ICON, IconButton } from "./primitives";
 import { useToast } from "./toast";
 
+/** One option of a choice; `hint` is a line under its label, e.g. what a skill does. */
+export type MenuOption = { value: string; label: string; hint?: string | undefined };
+
 /**
  * One entry of a {@link DropdownMenu}.
  * - `item`: an action. `run` may be async; if it fails, the menu shows `failure` with the
  *   error as a toast. Nothing is retried or swallowed.
  * - `choice`: a submenu where exactly one value is chosen (the current one is marked).
+ * - `radio`: the same choice, in the menu itself rather than a submenu.
  * - `separator`.
  */
 export type MenuEntry =
@@ -36,7 +40,7 @@ export type MenuEntry =
       /** Accessible name of the choice group inside the submenu. */
       groupLabel: string;
       value: string;
-      options: { value: string; label: string }[];
+      options: MenuOption[];
       failure: string;
       onChoose: (value: string) => void | Promise<void>;
       /** Shows the chosen option's label on the right of the entry (not for `hideValue`). */
@@ -47,6 +51,15 @@ export type MenuEntry =
       description?: string;
       /** An action after the choices and a separator, e.g. "New project…". */
       extra?: { label: string; icon?: ReactNode; failure: string; run: () => void | Promise<void> } | undefined;
+    }
+  | {
+      kind: "radio";
+      /** Accessible name of the choice group. */
+      groupLabel: string;
+      value: string;
+      options: MenuOption[];
+      failure: string;
+      onChoose: (value: string) => void | Promise<void>;
     }
   | { kind: "separator" };
 
@@ -65,6 +78,11 @@ export function DropdownMenu({
   align = "end",
   triggerRef,
   onTriggerKeyDown,
+  side = "bottom",
+  triggerSize = "sm",
+  disabled = false,
+  triggerNote,
+  triggerDescribedBy,
 }: {
   /** The trigger's accessible name, e.g. "More actions for “Report”". */
   label: string;
@@ -77,6 +95,14 @@ export function DropdownMenu({
   align?: "start" | "end";
   triggerRef?: Ref<HTMLButtonElement>;
   onTriggerKeyDown?: (e: KeyboardEvent<HTMLButtonElement>) => void;
+  /** Where the menu opens; "top" for a trigger at the bottom of the window (the composer). */
+  side?: "top" | "bottom";
+  triggerSize?: "sm" | "md";
+  disabled?: boolean;
+  /** A second line in the icon trigger's tooltip, also its accessible description. */
+  triggerNote?: string | undefined;
+  /** The id of an element that describes the trigger. */
+  triggerDescribedBy?: string | undefined;
 }) {
   const toast = useToast();
   const focusNext = useRef<(() => HTMLElement | null) | null>(null);
@@ -103,12 +129,23 @@ export function DropdownMenu({
             aria-label={label}
             className={triggerClassName}
             data-testid={testId}
+            disabled={disabled}
+            aria-describedby={triggerDescribedBy}
             onKeyDown={onTriggerKeyDown}
           >
             {trigger}
           </button>
         ) : (
-          <IconButton size="sm" label={label} className={triggerClassName} data-testid={testId}>
+          <IconButton
+            ref={triggerRef}
+            size={triggerSize}
+            label={label}
+            note={triggerNote}
+            className={triggerClassName}
+            data-testid={testId}
+            disabled={disabled}
+            aria-describedby={triggerDescribedBy}
+          >
             {trigger}
           </IconButton>
         )}
@@ -117,6 +154,7 @@ export function DropdownMenu({
         <RMenu.Content
           className="dn-menu"
           align={align}
+          side={side}
           sideOffset={4}
           onCloseAutoFocus={(e) => {
             const next = focusNext.current;
@@ -129,6 +167,20 @@ export function DropdownMenu({
         >
           {entries.map((entry, i) => {
             if (entry.kind === "separator") return <RMenu.Separator key={`sep-${i}`} className="dn-menu-sep" />;
+            if (entry.kind === "radio") {
+              return (
+                <RMenu.RadioGroup
+                  key={`radio-${entry.groupLabel}`}
+                  aria-label={entry.groupLabel}
+                  value={entry.value}
+                  onValueChange={(v) => {
+                    if (v !== entry.value) attempt(entry.failure, () => entry.onChoose(v));
+                  }}
+                >
+                  <RadioOptions options={entry.options} />
+                </RMenu.RadioGroup>
+              );
+            }
             if (entry.kind === "item") {
               return (
                 <RMenu.Item
@@ -175,14 +227,7 @@ export function DropdownMenu({
                         if (v !== entry.value) attempt(entry.failure, () => entry.onChoose(v));
                       }}
                     >
-                      {entry.options.map((o) => (
-                        <RMenu.RadioItem key={o.value} value={o.value} className="dn-menu-item">
-                          <span>{o.label}</span>
-                          <RMenu.ItemIndicator className="dn-menu-check">
-                            <Check {...ICON} aria-hidden="true" />
-                          </RMenu.ItemIndicator>
-                        </RMenu.RadioItem>
-                      ))}
+                      <RadioOptions options={entry.options} />
                     </RMenu.RadioGroup>
                     {extra !== undefined && (
                       <>
@@ -201,5 +246,31 @@ export function DropdownMenu({
         </RMenu.Content>
       </RMenu.Portal>
     </RMenu.Root>
+  );
+}
+
+function RadioOptions({ options }: { options: MenuOption[] }) {
+  return (
+    <>
+      {options.map((o) => (
+        <RMenu.RadioItem
+          key={o.value}
+          value={o.value}
+          className={`dn-menu-item${o.hint !== undefined ? " dn-menu-item-hinted" : ""}`}
+        >
+          {o.hint !== undefined ? (
+            <span className="dn-menu-text">
+              <span>{o.label}</span>
+              <span className="dn-menu-sub">{o.hint}</span>
+            </span>
+          ) : (
+            <span>{o.label}</span>
+          )}
+          <RMenu.ItemIndicator className="dn-menu-check">
+            <Check {...ICON} aria-hidden="true" />
+          </RMenu.ItemIndicator>
+        </RMenu.RadioItem>
+      ))}
+    </>
   );
 }

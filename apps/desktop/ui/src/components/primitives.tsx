@@ -49,12 +49,14 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
 type IconButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   label: string;
   shortcut?: string;
+  /** A second line in the tooltip, also the button's accessible description. */
+  note?: string | undefined;
   size?: "sm" | "md";
   children: ReactNode;
 };
 
 export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(function IconButton(
-  { label, shortcut, size = "md", children, className, ...rest },
+  { label, shortcut, note, size = "md", children, className, ...rest },
   ref,
 ) {
   return (
@@ -65,6 +67,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
           type="button"
           aria-label={label}
           aria-keyshortcuts={shortcut}
+          aria-description={note}
           {...rest}
           className={`dn-iconbtn dn-iconbtn-${size}${className ? ` ${className}` : ""}`}
         >
@@ -75,6 +78,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
         <RTooltip.Content className="dn-tooltip" sideOffset={6}>
           {label}
           {shortcut !== undefined && <kbd>{shortcut}</kbd>}
+          {note !== undefined && <span className="dn-tooltip-note">{note}</span>}
         </RTooltip.Content>
       </RTooltip.Portal>
     </RTooltip.Root>
