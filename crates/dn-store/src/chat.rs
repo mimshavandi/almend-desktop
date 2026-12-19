@@ -611,9 +611,21 @@ fn insert_message(
     created_at: Option<i64>,
 ) -> Result<StoredMessage> {
     let tx = conn.unchecked_transaction()?;
+    let msg = insert_message_in(&tx, conversation_id, m, created_at)?;
+    tx.commit()?;
+    Ok(msg)
+}
+
+/// [`insert_message`] inside a transaction the caller owns and commits.
+pub(crate) fn insert_message_in(
+    tx: &Connection,
+    conversation_id: Id,
+    m: NewMessage,
+    created_at: Option<i64>,
+) -> Result<StoredMessage> {
     // Fail with NotFound rather than a foreign-key error.
-    get_conversation(&tx, conversation_id)?;
-    crate::retention::check_writable(&tx, &m.origins)?;
+    get_conversation(tx, conversation_id)?;
+    crate::retention::check_writable(tx, &m.origins)?;
     let now = now_ms();
     let created = created_at.unwrap_or(now);
     let msg = StoredMessage {
@@ -660,8 +672,7 @@ fn insert_message(
             "conversation {conversation_id}"
         )));
     }
-    bump_conversation(&tx, conversation_id, now)?;
-    tx.commit()?;
+    bump_conversation(tx, conversation_id, now)?;
     Ok(msg)
 }
 

@@ -338,7 +338,7 @@ pub fn send_block(
             return Err(IpcError::invalid("That block isn't in this chat."));
         }
         if dn_store::block_send::already_sent(&db, holder.id, call_id)? {
-            return Err(IpcError::invalid("That block was already used."));
+            return Err(IpcError::invalid(dn_store::block_send::ALREADY_USED));
         }
         (
             crate::blocks::prepare(&holder, call_id, action)?,
