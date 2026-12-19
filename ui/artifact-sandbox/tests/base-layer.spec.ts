@@ -12,9 +12,9 @@ const rt = { bridge: "/*bridge*/", renderer: "/*renderer*/" };
 const base = (html: string): string | null => /<style id="dn-base">([^<]*)<\/style>/.exec(html)?.[1] ?? null;
 
 // Pinned: a change to the sheet changes this and must be made on purpose (rerun
-// `node ui/design-tokens/scripts/build.mjs`, then update the hash). The card the owner approved
+// `node ui/design-tokens/scripts/build.mjs`, then update the hash). This test is the pin: the build checks the rules, not the text. The card the owner approved
 // (docs/design/artifact-base.html) is built from the same source file.
-const GOLDEN = "e2bda6141a6d0c886d842fc174406c3d0877c669efeb92083b04ec9674932ae2";
+const GOLDEN = "314a16872481bafba12495e9d953b725bee6a2f39d63fe0ffe855d5f2872a83d";
 
 test("only html and react documents get the base layer, after the starter tokens, whatever the settings", () => {
   for (const [kind, content] of [["html", "<p>a</p>"], ["react", "x"], ["svg", "<svg></svg>"], ["markdown", "# a"], ["mermaid", "graph TD; A-->B"], ["code", "x"]] as const) {
@@ -103,6 +103,13 @@ for (const theme of ["light", "dark"] as const) {
     expect(ring["outline-width"]).toBe("2px");
     await f.locator("a").hover();
     expect((await style(f, "a", ["color"]))["color"]).toBe(link["color"]);
+    // Hover keeps every button readable (D.8 item 5).
+    for (const id of ["#go", "#re"]) {
+      await f.locator(id).hover();
+      await page.waitForTimeout(250); // the colour transition
+      const h = await style(f, id, ["background-color", "color"]);
+      expect(ratio(h["color"] as string, h["background-color"] as string), `hover ${id}`).toBeGreaterThanOrEqual(4.5);
+    }
   });
 }
 
@@ -111,7 +118,7 @@ test("a page's own CSS wins, in or out of its own layers, and revert drops the b
   const css = `<style>button.x{background:rgb(255,0,0);color:rgb(255,255,255)} body{font:20px serif}</style>
 <style>@layer app, dn-base; @layer app { #lay{background:rgb(0,0,255)} }</style>
 <style>#rv{all:revert}</style>`;
-  await show(page, { kind: "html" }, `${css}<p><button class="x" id="plain" type="submit">a</button> <button id="lay" type="submit">b</button> <button id="rv" type="submit">c</button></p><div id="t">t</div>`);
+  await show(page, { kind: "html" }, `${css}<p><button class="x" id="plain" type="submit">a</button> <button id="lay" type="submit">b</button> <button id="rv" type="submit">c</button> <button id="base" type="submit">d</button></p><div id="t">t</div>`);
   const f = frame(page);
   await expect(f.locator("#t")).toBeVisible();
   expect((await style(f, "#plain", ["background-color"]))["background-color"]).toBe("rgb(255, 0, 0)");
@@ -121,6 +128,28 @@ test("a page's own CSS wins, in or out of its own layers, and revert drops the b
   // revert returns the element to the browser's own button, not the layer's accent fill.
   const rv = await style(f, "#rv", ["background-color", "min-height", "border-top-left-radius"]);
   expect(rv["min-height"]).not.toBe("32px");
+  // The layer's accent fill is gone from it: an untouched button of the same page still has it.
+  const untouched = await style(f, "#base", ["background-color", "min-height"]);
+  expect(untouched["min-height"]).toBe("32px");
+  expect(rv["background-color"]).not.toBe(untouched["background-color"]);
+});
+
+test("unlayered page CSS wins for padding too, and a page that redeclares the layer only restyles what it names", async ({ page }) => {
+  await page.goto("/demo/index.html?theme=light");
+  await show(
+    page,
+    { kind: "html" },
+    `<style>body{padding:3px} #x{padding:0 40px}</style><style>@layer dn-base { #y { background: rgb(0,128,0); } }</style>
+<p><button id="x" type="submit">x</button> <button id="y" type="submit">y</button></p>`,
+  );
+  const f = frame(page);
+  await expect(f.locator("#x")).toBeVisible();
+  expect((await style(f, "body", ["padding-top"]))["padding-top"]).toBe("3px");
+  expect((await style(f, "#x", ["padding-left"]))["padding-left"]).toBe("40px");
+  // Redeclaring the layer joins it: the page's rule applies and the sheet's other rules still do.
+  const y = await style(f, "#y", ["background-color", "min-height"]);
+  expect(y["background-color"]).toBe("rgb(0, 128, 0)");
+  expect(y["min-height"]).toBe("32px");
 });
 
 test("the common reset keeps the page readable", async ({ page }) => {
