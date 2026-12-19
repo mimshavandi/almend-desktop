@@ -102,6 +102,10 @@ struct RunArgs {
     /// llama.cpp's fixed 0.95 (with top-k 40, min-p 0.05); 0 makes repeats identical.
     #[arg(long, default_value_t = 0.7)]
     temperature: f32,
+    /// Send no temperature: the server's own sampling. For a model that refuses one
+    /// (claude-sonnet-5-5 answers 400 to any); the report then says "none".
+    #[arg(long)]
+    no_temperature: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
@@ -118,6 +122,9 @@ struct SuggestArgs {
     /// Sampling temperature of the model under test (pinned: 0.7).
     #[arg(long, default_value_t = 0.7)]
     temperature: f32,
+    /// Send no temperature (see `run --no-temperature`).
+    #[arg(long)]
+    no_temperature: bool,
     #[command(flatten)]
     common: Common,
 }
@@ -1475,8 +1482,13 @@ fn report(
             loaded[0].repeats[0]
         ));
     }
-    if temperature.contains("None") || temperature.contains("Some(0.0)") {
+    if temperature.contains("Some(0.0)") {
         notes.push("greedy decoding: repeats of a task are identical".into());
+    }
+    if temperature.contains("None") {
+        notes.push(
+            "no temperature was sent: the model's own sampling (repeats still differ)".into(),
+        );
     }
     if taint.contains("On") {
         notes.push(
@@ -1576,7 +1588,7 @@ async fn cmd_run(a: RunArgs) -> Result<(), String> {
     let name = a.model.name();
     let m = a.model.load(Some(16384)).await?;
     let mut cfg = loop_cfg(&m, 1500, 12);
-    cfg.temperature = Some(a.temperature);
+    cfg.temperature = (!a.no_temperature).then_some(a.temperature);
     let items = run_all(
         &m.chat,
         &cfg,
@@ -1622,7 +1634,7 @@ async fn cmd_suggest(a: SuggestArgs) -> Result<(), String> {
     let name = a.model.name();
     let m = a.model.load(Some(8192)).await?;
     let mut cfg = loop_cfg(&m, 40, 1);
-    cfg.temperature = Some(a.temperature);
+    cfg.temperature = (!a.no_temperature).then_some(a.temperature);
     let suggestions = suggest_all(&m.chat, &cfg, &world, &a.common.only).await;
     let right = suggestions
         .iter()
