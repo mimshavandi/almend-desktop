@@ -1,37 +1,33 @@
 # ADR-0035: Shared spaces: team sharing over the Relay, end-to-end encrypted, with a full copy on every member's device
 
-**Status:** Proposed · **Date:** 2026-12-19 · **Deciders:** project owner, lead · **Extends:** [ADR-0014](0014-demios-node.md) (§2, §3), [ADR-0015](0015-encrypted-sharing-and-forms.md), [ADR-0016](0016-demios-relay.md) (§4.4 says shared spaces get their own ADR; this is it), [ADR-0025](0025-node-is-a-role.md), the `dn-sync` design note ([docs/design/dn-sync.md](../design/dn-sync.md)) · **Relates to:** [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0009](0009-security-baseline.md), [ADR-0033](0033-roles.md), the data definitions design ([docs/design/data-definitions.md](../design/data-definitions.md))
+**Status:** Proposed · **Date:** 2026-12-19 (revised 2026-12-19 after security review) · **Deciders:** project owner, lead · **Extends:** [ADR-0014](0014-demios-node.md) (§2, §3), [ADR-0016](0016-demios-relay.md) (§4.4 says shared spaces get their own ADR; this is it), [ADR-0025](0025-node-is-a-role.md), the `dn-sync` design note ([docs/design/dn-sync.md](../design/dn-sync.md)) · **Relates to:** [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0009](0009-security-baseline.md), [ADR-0015](0015-encrypted-sharing-and-forms.md), [ADR-0022](0022-data-origin-and-retention.md), [ADR-0033](0033-roles.md), the data definitions design ([docs/design/data-definitions.md](../design/data-definitions.md))
 
-This ADR decides the design. It doesn't implement it. Screens go to the Design System for the owner's review before any code. Where something is undecided, it is listed under Open questions rather than decided here.
+This ADR decides the design. It doesn't implement it. Screens go to the Design System for the owner's review before any code. Anything undecided is listed under Open questions. The threat detail is in Appendix A and moves to `docs/security/shared-spaces.md` before phase 1 is built.
 
 ## Context
 
-Today Almend keeps one person's data on that person's devices. `dn-sync` keeps a person's desktop, phone and Node in step through a **device group**: one Node orders membership, one group key seals every change, and the Relay carries sealed envelopes between devices that aren't online together (dn-sync §8, §10.2; ADR-0016 §4.3).
+Today `dn-sync` keeps one person's desktop, phone and Node in step through a **device group**. One Node orders membership, one group key seals every change, and the Relay carries sealed envelopes between devices that aren't online together (dn-sync §8, §10.2; ADR-0016 §4.3).
 
-People who work together need to share some of their work:
-- a project, with its files, so everyone works from the same material;
-- its artifacts, the finished work and its versions;
-- its definitions (the shared dictionary of terms, metrics and joins, and the ontology built on them), so "revenue" means one thing for everyone.
+People who work together need to share a project, its files and artifacts, and its definitions (terms, metrics and joins, and the ontology built on them), so that "revenue" means one thing for everyone. They also need control: who is in, who may change what, how someone is removed, and for organisations, sign-in with the company's identity provider.
 
-They also need control: who is in, who may change what, a way to remove someone, and for organisations, sign-in with the company's identity provider.
-
-**The direction, decided by the owner on 2026-12-19:**
-1. Team sharing runs over the **blind Relay** (ADR-0016). There is **no central server that stores team data**. An earlier internal direction, a central team server with a database that stored every space's operations and could optionally read them, is replaced by this ADR.
-2. Shared spaces are **always end-to-end encrypted**. There is no unencrypted mode.
-3. In the first release, **every member, viewers included, holds a full local copy** of the space. Per-member keys and precise revocation come later (§12).
-4. **Permissions per space:** owner, editor, commenter (reads and comments) and viewer. An **organisation admin** manages membership.
+**The owner's direction (2026-12-19):**
+1. Team sharing runs over the **blind Relay** (ADR-0016). **No central server stores team data.** This replaces an earlier design in which a central team server stored every space's operations and could optionally read them.
+2. Shared spaces are **always end-to-end encrypted**.
+3. In the first release, **every member, viewers included, holds a full local copy**. Per-member keys and precise revocation come later (§12).
+4. **Roles per space:** owner, editor, commenter (reads and comments) and viewer. An **organisation admin** manages membership.
 5. Organisation sign-in supports **OIDC, SAML and SCIM**.
-6. The Relay for a team is an **Almend-hosted or organisation-hosted Relay**.
-7. **First shared:** projects, artifacts and definitions. **Shared Roles come later,** after the Role loader and the Roles evaluation (ADR-0033 §10).
-8. **Connectors:** Slack first, then Microsoft Teams, through their official APIs only. Mostly out of scope here (§13).
-9. **No libraries are chosen.** CRDT and OIDC/SAML libraries appear here as options only. Every new dependency needs the owner's approval.
+6. A team uses an **Almend-hosted or organisation-hosted Relay**.
+7. **Shared first:** projects, artifacts and definitions. **Shared Roles come later,** after the Role loader and the Roles evaluation (ADR-0033 §10).
+8. **Connectors:** Slack first, then Microsoft Teams, through official APIs only (§13).
+9. **No libraries are chosen.** CRDT, OIDC and SAML libraries are options only. Each new dependency needs the owner's approval.
 
-**What the device group doesn't cover.** A device group belongs to one person and has one Node. A shared space has several people, each with several devices, any of whom may be offline for days. They need their own membership, their own key, an order for membership changes, and permissions that hold even though the Relay can't read anything. This ADR designs those, reusing `dn-sync`'s formats wherever they fit.
+A device group has one person and one Node. A space has several people, each with several devices, any of whom may be offline for days. It needs its own membership, key, ordering and permissions, and they have to hold even though the Relay can't read anything.
 
-**Be honest about the limits from the start.**
-- **A member's device holds the space decrypted.** Anyone who can read a space can copy it. Permissions limit what a member can change in everyone else's copy. They don't limit what a member can read, once it's shared, and removal can't take back what a member already has (§6).
-- **The Relay can't read content, but it isn't blind to metadata** (§9).
-- **Permissions are enforced by every member's client,** not by a server (§8). A member with a modified client can do anything to their own copy. What it can't do is make honest clients accept a change its role doesn't allow.
+**The limits, stated first:**
+- **A member's device holds the space decrypted.** Permissions limit what a member can change in other members' copies. They don't limit what a member can read, and removal doesn't take back what a member already has (§6).
+- **The Relay can't read content, but it sees metadata** (§9).
+- **Each member's client enforces permissions,** not a server (§8). A modified client can do anything to its own copy. It can't make honest clients accept a change its role doesn't allow.
+- **The steward, and any organisation admin, can give themselves read access** (§3, §10). Members trust them as a person trusts their own Node.
 
 ## Decision
 
@@ -39,397 +35,401 @@ They also need control: who is in, who may change what, a way to remove someone,
 
 | Term | Meaning |
 |---|---|
-| **Shared space** | One project that its owner opted into sharing, with its files, artifacts, definitions and comments. A space has a random 16-byte id (a `dn-sync` `GroupId`). Opting in is per project; nothing else is shared. |
-| **Member** | A person in the space, with a role (§7). A member has one or more **member devices**. |
-| **Member device** | One install (desktop, Node, later a phone) that holds the space. Each has its own identity keys, as in ADR-0014 §2. |
-| **Space chain** | The space's membership, as a hash-chained list of signed entries, in the shape of dn-sync §8.2. |
-| **Steward** | The one member device that signs the space chain and so orders membership changes. It belongs to an owner. It is to a space what the Node is to a device group (dn-sync §8.1). |
-| **Space key** | The symmetric key, per epoch, that seals the space's envelopes. It is separate from every member's personal group key. |
-| **Organisation** | A group of people under one admin, who can require company sign-in and manage membership across its spaces (§10). A space may belong to an organisation or to nobody. |
-| **Organisation admin** | A person whose devices hold the organisation's admin key and sign directives (§10.2). |
+| **Shared space** | One project its owner opted into sharing. It has a random 16-byte id (a `dn-sync` `GroupId`). |
+| **Member** | A person in the space, with a role (§7) and one or more member devices. |
+| **Member device** | One install that holds the space, with a **space identity**: an Ed25519 and an X25519 key pair made for this space only (§4.1). |
+| **Space chain** | The space's membership: a hash-chained list of signed entries, in the shape of dn-sync §8.2. Its **head** is the hash of its latest entry. |
+| **Steward** | The one member device that signs the space chain. It belongs to an owner. |
+| **Space key** | The symmetric key, per epoch, that seals the space's envelopes. |
+| **Organisation** | People under one or more admins, with an organisation chain (§10.1). A space belongs to one organisation or to none. |
+| **Directive** | A signed membership instruction from an organisation admin to stewards (§10.2). |
 
-A person's own device group and their shared spaces never mix. A change to a shared space is sealed with that space's key and carries that space's id. A change to the person's own data is sealed with their personal group key. A device that is in five spaces is in six groups: its own and the five spaces.
+A person's own data and their spaces never mix. A space change carries that space's id, is signed with a space identity and is sealed with that space's key. A device in five spaces is in six groups: its own and five spaces.
+
+**Routes between people.** In the first release, envelopes between different people's devices travel **only through Relay mailboxes**. No direct channel between different people's devices is defined. A person's own devices may pass space envelopes to each other over their existing paired channel (ADR-0014 §2), because they are already authenticated to each other.
 
 ### 2. What a space holds
 
-**In the first release:**
-
 | Collection | Kind (dn-sync §3.3) | Notes |
 |---|---|---|
-| `project` | fields | The space's own project record: name and instructions (text), settings (scalars) |
-| `project_file` | fields + blob | The file's content is a blob by SHA-256 (dn-sync §10.3). Concurrent replacements keep both (§5.2) |
-| `artifact`, `artifact_version` | fields, append | Needs the version-id migration of dn-sync §6.4 before artifacts sync at all |
-| `definition` | fields + versions | A term, metric or join, as in the data definitions design. Each edit is a new version (§5.3) |
-| `comment` | append | New. A comment names its target (collection, id, and for an artifact, the version) and holds text. Comments are never edited; a comment's author or an owner can remove it (§7) |
-| `space_setting` | fields | Space-wide settings an owner sets, for example the space's name, whether comments are on, and retention (§10.4) |
+| `project` | fields | Name, instructions, settings. **Owners only** (§7), because instructions reach every member's model |
+| `project_file` | fields + blob | Content as a blob by SHA-256 (dn-sync §10.3). Concurrent replacements keep both (§5.2) |
+| `artifact`, `artifact_version` | fields, append | Needs dn-sync §6.4's version-id migration first |
+| `definition` | fields | A term, metric or join (data definitions design) |
+| `definition_version` | append | One per edit, naming its definition. The design's limit of 32 earlier versions per definition applies, so 32 edits push out older history (Open question 9) |
+| `comment` | append | Names its target (collection, id, and an artifact's version) and holds text. Removing one sets a `removed` flag; it is not a purge (§7) |
+| `space_setting` | fields | Space-wide settings, owners only: name, comments on or off, share links allowed (below), retention (§10.5) |
 
-**Not shared:** chats (a chat that uses a space stays the person's own), add-on memory, approvals, secrets, models, the knowledge index (each device rebuilds it from the shared files), and anything dn-sync §3.2 lists as never synced. **Shared Roles** come later (§12).
+**Not shared:** chats (a chat that uses a space stays the person's own), add-on memory, approvals, secrets, models and the knowledge index (each device rebuilds it). Shared Roles come later (§12).
+
+**Content from other members is untrusted.**
+- Every record carries its author member. Under ADR-0033 §3.5, an item whose source is neither the person nor Almend taints the context it is rendered into. Content written by another member is such an item, so a chat that reads it needs fresh approval for risky calls.
+- A shared artifact written by another member runs in the artifact sandbox ([threat model](../security/artifact-sandbox.md)), with network access off and anything more asked through the permission bridge (ADR-0024 §4), until this person grants it.
+
+**Share links.** Any member who can read an artifact could share it by link (ADR-0015), and that copy leaves the space. An owner can turn share links off for the space. Honest clients obey that setting; nothing stops a member from copying the artifact by other means.
 
 ### 3. The space chain and the steward
 
-The space chain reuses dn-sync §8.2's hash-chained, signed list, with these entries:
-
 | Entry | Holds |
 |---|---|
-| `Create` | The space id, the steward's public keys, the owner who created it, the organisation id and its admin public key if the space belongs to one, epoch 0 |
-| `AddMember` | The person's display name, a member id (16 random bytes), their role, and, for an organisation space, the identity they signed in with (§10.3) |
-| `AddDevice` | A member device's Ed25519 and X25519 keys, its kind, its sync mailbox descriptor (ADR-0016 Amendment C1's form), which member it belongs to, and the space key of the current epoch wrapped to it |
-| `SetRole` | A member's new role, and for each of their devices the **last change accepted under the old role** (its `seq`) |
-| `RemoveDevice`, `RemoveMember` | The device or member, who asked, and for each device the last change accepted from it |
-| `Rotate` | The new epoch, and the new space key wrapped to each remaining device |
-| `Handover`, `Takeover` | The steward role moves to another owner's device, in the shape of ADR-0025 §3 |
+| `Create` | Space id, the steward's space identity, the creating owner, epoch 0, and for an organisation space the organisation id and its chain's root hash (§10.1) |
+| `AddMember` | Member id (16 random bytes), display name, role, and for an organisation space the sign-in identity (`iss`, `sub`) (§10.3) |
+| `AddDevice` | A device's space identity public keys, its kind, its member, its sync mailbox (id, keys, Relay), and the **current** epoch's key wrapped to it |
+| `SetRole` | A member's new role, and for each of their devices the last `seq` judged under the old role |
+| `RemoveDevice`, `RemoveMember` | Who, who asked, and for each device the last `seq` accepted from it |
+| `Rotate` | The new epoch, and its key wrapped to each remaining device |
+| `Checkpoint` | A state digest at a vector (§4.3) |
+| `Handover`, `Takeover` | The steward role moves, in the shape of ADR-0025 §3 |
 
-**Why one steward.** A chain with a single signer can't fork without a misused key, so membership has one order and every member converges on it. That is how the device group works today, and the code exists (`dn_sync::membership`, `dn_sync::group`). A space without a single orderer would need a way to merge concurrent removals and key rotations, and getting that wrong lets a removed member back in.
+Every entry that answers a request names the **hash of the request or directive** it answers, so a resent request finds its answer already in the chain and is not applied twice.
 
-**Who the steward is.**
-- At creation, the steward is the creating owner's **Node** if they have one (ADR-0025: often their own desktop), otherwise the desktop they created the space on.
-- The steward role is **not** a Node in the ADR-0014 sense. It runs no jobs for the space and holds nothing others don't. It only signs chain entries, wraps keys and checks requests.
-- **The steward moves** by `Handover` to another owner's device, which that device's member accepts, as in ADR-0025 §4.1.
-- **If the steward is lost,** membership can't change until a `Takeover`. Who may take over a space whose steward is gone is open (Open question 3).
+**Why one steward.** A chain with a single signer can't fork unless its key is misused, so every member converges on one membership order. The device group works this way. The space chain follows the shape of `dn_sync::membership`, but its entries, role field and checkpoint are new code, not a reuse.
 
-**What waits for the steward and what doesn't.** Content sync between members never waits for the steward: members exchange envelopes directly or through each other's mailboxes. Adding, removing, re-keying and changing roles wait until the steward is online. The space's page says so: "Membership changes wait for ‹device› to come online."
+**Who the steward is.** At creation it is the creating owner's Node if they have one, otherwise the desktop they used. It runs no jobs and holds nothing the others don't. It signs entries, wraps keys and checks requests. It moves by `Handover` to another owner's device. **The steward hands over before its own member is removed or demoted.** A `RemoveMember` or `SetRole` aimed at the steward's own member is refused unless a `Handover` comes first. Who may take over a space whose steward is lost is open (Open question 3).
 
-**Requests to the steward.** An owner's device asks for an add, a removal or a role change with a signed request, sent as a call to the steward's call mailbox (ADR-0016 Amendment B's wrapper, with a new inner message kind for spaces) or over a direct channel. An organisation admin's directive (§10.2) arrives the same way. The steward checks the signer's role in the chain, or the admin's key in the organisation record, writes the entry and delivers it.
+**Content sync never waits for the steward.** Adding, removing, re-keying, role changes and checkpoints do. The space's page says "Membership changes wait for ‹device› to come online."
+
+**Requests and directives: a durable path.** The call mailbox (ADR-0016 Amendment B) doesn't fit these. Its one-hour TTL, 10-minute freshness, no-resend rule and member-only senders are wrong for a steward that may be offline for days. So:
+- **The steward owns a restricted request mailbox** for the space, with a 30-day TTL (ADR-0016 §6's maximum). It grants delivery to every owner device in the space, and in an organisation space to every admin device listed in the current organisation chain (§10.1). It renews the grants as membership changes.
+- **A request** (from an owner) or **directive** (from an admin) is a signed message in ADR-0014 §6a's envelope shape: a label (`dn-space-request v1` or `dn-space-directive v1`), a newline, and a `canonical_json` object with `space`, `signer`, `signed_at`, `nonce`, `replaces`, `expires_at` (at most 7 days after `signed_at`) and the kind's fields. A directive also names the organisation chain head it was made under (§10.2).
+- **The sender resends** until the answering entry appears in the chain, or a signed refusal comes back. Sending again is safe, because the steward refuses a request whose hash an entry already names, and its nonce table keeps (`signer`, `nonce`) until `expires_at`.
+- **Who may ask:** an owner device, checked against the space chain. An admin who is not a member of the space is authorised by the organisation chain the space's `Create` pins (§10.2).
 
 ### 4. Keys, invitations and joining
 
-#### 4.1 The space key
-- **Created by the steward** at `Create`: 32 random bytes, epoch 0. It is kept in each member device's secret store (dn-secrets), under the space's id and epoch, never in SQLite and never in logs, as dn-sync §8.3 does for the group key.
-- **Wrapped to each member device** with HPKE base mode (RFC 9180: X25519, HKDF-SHA256, AES-256-GCM), the suite ADR-0016 §1 uses, in the `AddDevice` and `Rotate` entries.
-- **Rotated** on every removal (§6), and when an owner asks ("Re-key this space").
-- **Envelopes** are sealed exactly as dn-sync §7.2 seals them: signed by the author device's Ed25519 key, sealed with the space key of the epoch, with the space id and epoch as associated data. A space envelope can't be opened as a personal one, or as another space's, because the id is bound in.
+#### 4.1 Space identities and the space key
+- **Each member device makes a fresh space identity for each space it joins.** That is an Ed25519 and an X25519 key pair, kept in dn-secrets under the space's id. It signs the device's space changes, requests and grants, and it owns the device's mailboxes for that space. It is never used anywhere else. Because the Relay sees the grantee key on each delivery (ADR-0016 Amendment C6), one identity key across spaces would let the Relay link a device across all its spaces.
+  - **This differs from ADR-0014 §2**, which gives each device one long-term identity. It adds keys, not primitives. The device's own identity vouches for its space identity only inside the person's own device group, never toward other members.
+- **The space key:** 32 random bytes per epoch, made by the steward and kept in dn-secrets, as dn-sync §8.3 does. It is wrapped with HPKE base mode (RFC 9180: X25519, HKDF-SHA256, AES-256-GCM, as in ADR-0016 §1) in `AddDevice` and `Rotate`.
+- **A new device gets only the current epoch's key.** It can't open envelopes from before it joined. It gets the earlier state through a checkpoint (§4.3), not old envelopes.
+- **Envelopes** are signed and sealed as in dn-sync §7.2, with the space id and epoch as associated data, so a space envelope doesn't open as another group's.
+- **Rotation** happens on every removal (§6), and when an owner asks.
 
 #### 4.2 Invitations
 Invitations use ADR-0016 §4.4's **open, one-message invitation mailbox**.
 
-1. **An owner invites** by name, and for an organisation space, by the identity the person signs in with (an email address or the identity provider's subject). They pick the role.
-2. The owner's device makes a **fresh key pair for this invitation** and an invitation mailbox on the space's Relay. The **invitation link** carries:
-   - the Relay's address and the mailbox id;
-   - the invitation's one-time X25519 public key;
-   - the steward's identity public key, so the joiner can check the welcome (step 6);
-   - the expiry (default 7 days, the mailbox's TTL);
-   - for an organisation space, the organisation's id and which sign-in it requires.
+1. **An owner invites a person** by name, and in an organisation space by their sign-in identity. The owner picks the role.
+2. **The owner's device makes the invitation:** a one-time key pair and an invitation mailbox. The link carries:
+   - the Relay address and mailbox id;
+   - the one-time X25519 public key;
+   - the steward's space identity;
+   - the expiry (default 7 days);
+   - in an organisation space, the organisation id and its chain root hash.
 
-   The link carries **no space name, no member names and no content.** The owner sends it by whatever channel they like.
-3. **The invitee's app** opens the link and, for an organisation space, signs in with the company's identity provider (§10.3). It makes or reuses its device keys and a sync mailbox for the space.
-4. **The reply,** signed by the joining device's Ed25519 key and sealed with HPKE to the invitation key, carries: the device's two public keys, the person's name, the device's sync mailbox descriptor with a grant for the steward and for the inviting device, and for an organisation space the sign-in proof (§10.3). It is padded to 4 KiB, as relay pairing pads (dn-sync §10.4).
-5. **The inviting device fetches the reply** and checks the signature and, if present, the sign-in proof. Then it checks **who** replied:
-   - **With company sign-in:** the signed-in identity must equal the one the owner invited. A mismatch is refused, and the owner sees who tried.
-   - **Without company sign-in:** both devices show a **check phrase** (a hash of the invitation key and the joiner's keys, in the form of ADR-0014 §2's phrase), and the owner confirms it with the invitee, by call or in person. **If the owner skips that check, whoever got the link first could join.** The screen says so in those words, and skipping it is a separate, deliberate action.
-6. The inviting device asks the steward to add the member (§3). The steward writes `AddMember` and `AddDevice` (with the space key wrapped to the new device) and delivers a **welcome** to the new device's mailbox: the space chain, and the sync mailbox descriptor and a grant for every current member device. The joiner believes the welcome only if the chain's `Create` names the steward key from the link, or a `Handover` chain leads from it.
-7. **The invitation mailbox** accepts one message and closes, as ADR-0016 §4.4 says.
+   The link carries **no space name, member names or content**.
+3. **The invitee's app** makes a space identity and a sync mailbox. In an organisation space it also signs in (§10.3).
+4. **The reply** is signed with the joining device's space identity, sealed with HPKE to the one-time key and padded to 4 KiB (as in dn-sync §10.4). It carries:
+   - the public keys;
+   - the person's name;
+   - the sync mailbox, with grants for the steward and the inviting device;
+   - in an organisation space, the sign-in proof.
+5. **The inviting device checks who replied:**
+   - **With company sign-in:** the proof must pass §10.3, and its (`iss`, `sub`) must equal the invited identity.
+   - **Without it:** both devices show a check phrase (a hash of the one-time key and the joiner's keys, like ADR-0014 §2's), and the owner confirms it with the invitee by call or in person. **If the owner skips this, whoever got the link first could join.** The screen says so, and skipping is a separate, deliberate action.
+6. **The steward adds the member.** The inviting device sends a request (§3). The steward writes `AddMember` and `AddDevice`, then delivers a **welcome** to the new device's mailbox: the chain, the latest checkpoint, and every member device's sync mailbox with a grant. The joiner believes the welcome only under the steward identity from the link, or through a `Handover` chain from it.
 
-**A member's other devices** join without a new invitation. An existing device of the member asks the steward to add the new device, with a request signed by the existing device and carrying the new device's keys, which the two devices exchange inside the member's own device group (they're already paired). The steward adds it under the same member and role.
+**A member's other devices** join through a request from an existing device of that member. It carries the new device's space identity, which the two devices exchanged inside the person's own device group.
 
-#### 4.3 The first copy
-dn-sync §9.4 sends snapshots only over the paired channel, because a snapshot is large and is the whole data set. Between people there often is no direct channel. So for a space:
-- A new member device gets its first copy **directly** from any member device it can reach, sealed with the space key under the snapshot label (dn-sync §9.4), signed by the sending device.
-- **If none is reachable,** a member device that is online sends the snapshot **through the new device's mailbox**, chunked to 1 MiB, within the restricted mailbox's caps (ADR-0016 §5: 256 MiB). Blobs follow under dn-sync §10.3's 64 MiB limit per blob. A space larger than the mailbox can hold in one go is sent in rounds as the new device fetches, and a blob over the limit waits for a direct connection ("Waiting to sync directly").
-- **Who may send it:** any current member device, but a snapshot from a non-owner is accepted only for the records it can prove: each record carries the signed change that last wrote each field. (dn-sync §9.4 lets the Node's signature vouch for the whole snapshot. In a space an owner's device may vouch the same way, as the steward does; any other member must prove each record.) How large that makes a snapshot is open (Open question 5).
+#### 4.3 The first copy, and checkpoints
+- **The steward writes `Checkpoint` entries:** a vector, and a SHA-256 **state digest** over the space's records at that vector, in a canonical form. That form is new: `snapshot.rs` builds a Node snapshot but defines no digest, and compaction keeps no per-field proofs. It writes one when it has applied enough changes since the last, and when asked.
+- **A new device** receives the records at a checkpoint's vector from any member device, sealed with the current space key under the snapshot label, through its mailbox in 1 MiB chunks. Blobs follow under dn-sync §10.3's limits; a blob over 64 MiB waits for one of the person's own devices or is skipped with "Too large to sync through the Relay".
+- **It accepts the state only if its recomputed digest equals a checkpoint in the chain.** Then it applies the changes after that vector as normal. Who sends the state doesn't matter; the steward's signature on the digest is what counts.
+- **Whoever vouches can forge.** The steward could sign a digest of false state, and a new device couldn't tell. This is listed under steward compromise (§8) and in Appendix A.
 
 ### 5. Ordering and merging
 
-#### 5.1 What carries over from dn-sync unchanged
-- **Change numbers and vectors** (dn-sync §4.1): each member device numbers its own changes in the space, and every change carries its vector. A change is applied only after everything it depends on.
-- **The hybrid logical clock** (dn-sync §4.2) and its 10-minute limit for clocks that are wrong (dn-sync §4.3).
-- **Scan, then apply** (dn-sync §3.6), per space.
-- **Duplicates and replays** (dn-sync §9.3): a change is identified by (author, seq); two different changes under one number are equivocation, and the device is flagged. **In a space the steward, not a Node, decides which copy stands.**
-- **Compaction** (dn-sync §9.2) once every current member device has applied an envelope. A device unseen for 90 days stops holding the log back.
-- **Routes** (dn-sync §10): direct when two member devices reach each other, otherwise through each other's sync mailboxes on the Relay, padded to the same buckets.
+#### 5.1 What carries over from dn-sync, and what's new
+Unchanged:
+- change numbers and vectors (§4.1);
+- the hybrid logical clock and its 10-minute limit (§4.2, §4.3);
+- scan, then apply (§3.6);
+- duplicates and equivocation (§9.3), where the steward, not a Node, names the copy that stands;
+- compaction (§9.2);
+- padding to buckets (§10.2).
 
-**Fan-out.** A change goes to the mailbox of every member device its author isn't connected to. A space of 10 people with two devices each means up to 19 deliveries per change. That is fine for the first release's sizes. A larger space would want a mailbox that several devices read, which the Relay doesn't offer today (Open question 6).
+**New: each space change names the chain head** it was made under (a `head` field, so a space change is a new change format version). Two things follow:
+- A receiver that doesn't hold that head **holds the change** and fetches the chain from the sender or the steward before judging it (§8).
+- **Stale devices learn of membership changes.** Any change from an up-to-date member carries a newer head, so the first such change a stale device receives makes it fetch the chain and apply the removal (§6).
+
+**Fan-out.** A change goes to every other member device's mailbox: 19 deliveries in a space of 10 people with two devices each. That's fine at first. Larger spaces would need a mailbox that several devices read, which the Relay doesn't have (Open question 6).
+
+**Relays.** Each device's mailbox descriptor names its Relay, and senders deliver there. This relies on ADR-0016 Amendment C1's descriptor, which is still Proposed. ADR-0016 §7 ("one Relay at a time") governs the device's own mailboxes, not where it delivers. If Amendment C isn't accepted, every member of a space must use the same Relay.
 
 #### 5.2 Conflicts
-dn-sync §6's rules apply, with these additions for content that several **people** edit:
 
 | What | Rule |
 |---|---|
 | Scalar fields | Last write wins (dn-sync §6.1) |
-| Text fields (project name, instructions, space settings that are text) | **Keep both** (dn-sync §6.2): the higher clock shows, the other is kept, and the field shows "Changed by ‹member› and ‹member› at the same time. Keep this, keep the other, or edit." |
-| Project file content | **Keep both.** In a device group a file's content hash is a scalar. In a space, two concurrent replacements of one file keep both: the later is the file, the other is kept as "‹file› (‹member›'s version)" next to it, and the project shows both |
-| Artifact versions | **Keep both** as a fork (dn-sync §6.4): "Edited by two people", both versions kept, a person picks which one carries on |
-| Definitions | Every edit is a new version (§5.3). Two concurrent edits of one definition are a fork, kept both, as for artifacts |
-| Comments | Append; shown in (clock, id) order |
-| Purge | A tombstone wins (dn-sync §5), but in a space only an owner may purge (§7) |
+| Text fields | Keep both (dn-sync §6.2): "Changed by ‹member› and ‹member› at the same time. Keep this, keep the other, or edit." |
+| Project file content | **Keep both**: the later is the file, the other stays beside it as "‹file› (‹member›'s version)" |
+| Artifact versions, definition versions | Keep both as a fork (dn-sync §6.4): "Edited by two people"; a person picks which carries on |
+| Comments | Append, in (clock, id) order |
 
-**Sync never merges text in the first release.** "Keep both" is right for short fields and for whole files and versions, where concurrent edits are rare and both versions matter. It becomes tiresome for **long text that several people edit at once**, such as an artifact's source or a long project instruction, where character-level merging is what people expect. That is where a CRDT would be needed. Candidates, as options only: **Automerge** and **Yrs** (the Rust port of Yjs). A CRDT document would travel as the content of an append or blob record inside the same sealed, signed envelopes, so it changes the merge, not the security model. Whether and when is open (Open question 7), and the library needs the owner's approval.
+**Sync never merges text in the first release.** Keep-both suits short fields and whole files, where concurrent edits are rare. It becomes tiresome for long text that several people edit at once, such as an artifact's source. A CRDT would help there. Options only: **Automerge** and **Yrs**. A CRDT document would travel inside the same signed, sealed envelopes, so it changes the merge, not the security model (Open question 7).
 
 #### 5.3 Shared definitions
-The data definitions design already keeps earlier versions of each definition, so team history needs no new format. For a shared space the owner's rule is:
-- **No approval gate.** An editor's change takes effect at once.
-- **Every change is a new version,** with who made it and when (`set_by` becomes the member id).
-- **Every member is told** of each change, in the space's activity list.
-- **Before changing an existing definition,** the editor is warned that it is shared, who set it, and what uses it (the metrics and chats that refer to it), so the team can align.
-
-The rules on who may *write* a definition still apply inside each device: the assistant can only suggest, and only the person saves (data definitions design, "Who can change a definition"). Sharing adds a second check, the role (§7).
+- **No approval gate:** an editor's change takes effect at once.
+- **Every change is a new version,** naming the member who made it.
+- **Every member is told** of the change in the space's activity list.
+- **The editor is warned first** that the definition is shared, who set it and what uses it.
+- **Inside each device the existing rule holds:** the assistant only suggests, and only the person saves. Sharing adds the role check.
 
 ### 6. Removing a member, and what they keep
 
-**In the first release, removal re-keys the space going forward. It does not take back what the removed member already has.**
+**In the first release, removal re-keys the space going forward. It doesn't take back what the removed member has, and it takes effect for each member only when that member's device applies it.**
 
-When an owner removes a member, or an organisation admin's directive removes them (§10.2):
-1. **At once, on the device that asked:** it stops delivering to the removed member's devices and holds their new changes, without refusing them yet (dn-sync §8.2's rule for the device that asked).
-2. **The steward writes `RemoveMember`,** naming each of the member's devices and the last change it accepts from each, then **`Rotate`** with a new space key wrapped to the remaining devices only.
-3. **Every remaining member device rotates its sync mailbox** and issues new grants to the remaining devices, as dn-sync §10.2 and ADR-0016 Amendment C5 do. The removed devices' grants die with the old mailboxes.
-4. Remaining devices seal new changes with the new epoch from the moment they apply `Rotate`. Changes from the removed devices after their last accepted `seq` are refused through every route.
+1. **The device that asked** stops delivering to the removed member's devices at once and holds their new changes, as dn-sync §8.2 does.
+2. **The steward writes `RemoveMember`**, with the last `seq` accepted from each removed device, then **`Rotate`**, with the new key wrapped to the remaining devices only.
+3. **Each remaining device, once it applies the removal:**
+   - stops delivering to the removed devices;
+   - seals new changes with the new epoch;
+   - rotates its sync mailbox and issues new grants to the remaining devices (dn-sync §10.2).
+4. Changes from removed devices after their last accepted `seq` are refused by every member.
 
-**What the removed member keeps,** said plainly in the confirmation and in this ADR:
-- **Everything their devices already hold:** the full space as it stood when they last synced, with its history, files, artifacts, definitions and comments, and every space key up to the epoch before the rotation.
-- **They can still open any old envelope** they captured before the rotation.
-- **They can't read changes sealed after the rotation,** can't fetch from the new mailboxes, and their later changes are refused by every honest member.
-- **Their local copy isn't wiped.** An unchanged Almend client that receives the removal offers to delete the space from that device. That is a courtesy of an honest client, not a guarantee: a modified client, an offline device or a backup keeps everything.
+**The window.** The removed member's own mailboxes stay open under grants they issued. **A member device that hasn't applied the removal keeps sealing with the old key and delivering to the removed member, so the removed member can read new changes from that device until it catches up.** Several things shorten the window:
+- the steward delivers the removal to every member's mailbox;
+- in an organisation space, a removal directive reaches every member device, which stops delivering to the removed member at once (§10.2);
+- any change from an up-to-date member carries the new head (§5.1).
 
-**A window to know about.** A member who hasn't yet applied `Rotate` may seal a change under the old epoch. The removed member could read it only if it reached them, and their mailbox grants are already gone. The same window exists in dn-sync §8.3.
+A device that stays offline keeps the window open for its own changes until it returns. The removal screen says how many devices haven't confirmed it yet.
 
-**A role change** (for example editor to viewer) is a `SetRole` entry and doesn't re-key: the member keeps reading, so a new key would protect nothing. It fixes the last change judged under the old role (§8).
+**What the removed member keeps:** everything their devices already hold, including the history, files, artifacts, definitions and comments, and every key up to the old epoch. That is enough to open any old envelope they captured. Their copy isn't wiped. An honest client offers to delete the space when it applies its own removal. A modified client, an offline device or a backup keeps everything.
 
-**Precise revocation is future work** (§12): per-member keys and per-item keys, so a member can be given only part of a space, and so that removing someone from one project folder doesn't re-key everything. Not in the first release.
+**The removal confirmation says:** "‹member› keeps everything they already have from this space. They won't get changes made after every member's device has caught up. ‹n› devices haven't caught up yet."
 
-### 7. Roles and what each may do
+**A role change** is a `SetRole` entry with no re-key: a demoted member still reads, so a new key would protect nothing.
+
+**"Delete all local data"** (ADR-0016 §6) also leaves every space. It sends a leave request to each steward and closes the device's space mailboxes. A mailbox it can't close is listed with the date its messages expire.
+
+### 7. Roles
 
 | Action | Owner | Editor | Commenter | Viewer |
 |---|---|---|---|---|
-| Read everything in the space | yes | yes | yes | yes |
-| Write its own sync vector (needed for compaction) | yes | yes | yes | yes |
-| Add comments; remove its own | yes | yes | yes | – |
+| Read the space; write its own sync vector | yes | yes | yes | yes |
+| Add comments; mark its own as removed | yes | yes | yes | – |
 | Add and edit files, artifacts and definitions; move them to trash | yes | yes | – | – |
-| Remove anyone's comment | yes | – | – | – |
+| Edit the project record and space settings | yes | – | – | – |
+| Mark anyone's comment as removed | yes | – | – | – |
 | Purge (delete for good) | yes | – | – | – |
-| Change space settings | yes | – | – | – |
-| Ask the steward to add, remove or change a member's role | yes | – | – | – |
-| Be or become the steward | yes | – | – | – |
+| Invite, remove, change roles (by request to the steward) | yes | – | – | – |
+| Hold the steward role | yes | – | – | – |
 
-- **Why only owners purge.** A tombstone wins everywhere and can't be undone (dn-sync §5). Editors move things to trash, which is a scalar that any editor can restore. That keeps a careless or hostile editor from destroying the space for everyone.
-- **Inviting** is an owner's action. Whether editors may invite is open (Open question 8).
-- **An organisation admin** isn't a role inside a space. An admin manages membership through directives (§10.2) and reads a space only if also a member of it.
-- **A space has at least one owner.** The last owner can't leave or be demoted until another owner exists.
+- **Only owners purge,** because a tombstone wins everywhere and can't be undone (dn-sync §5). Editors move things to trash, which any editor can restore.
+- **Only owners edit the project record,** because its instructions go into every member's model context.
+- **An organisation admin** has no role inside a space. But an admin can add itself to any of the organisation's spaces by directive, and so give itself read access (§10.2). Every such entry is visible to members.
+- **The last owner** can't leave or be demoted until another owner exists.
 
 ### 8. Enforcing permissions when the Relay is blind
 
-**Every member device enforces the roles itself, on every change it receives.** The Relay can't, because it can't read anything, and there is no server.
+**Every member device judges every change itself. The verdict is a pure function of the change and the chain,** so every device that holds the same chain reaches the same verdict.
 
-**How a change is judged.**
-1. It is opened and its signature checked against the author device's key, as the space chain stood at the change's epoch (dn-sync §7.2).
-2. **The author's role for that change** is the role the chain gives the author's member for the change's `seq`: `AddDevice` starts it, and each `SetRole` or removal fixes the last `seq` judged under the old role. Nothing about the role is trusted from the change itself.
-3. **Each operation is checked against the role** (§7): its collection, its kind (put, append, purge), and for comments, whose comment it removes. A change with **any** operation the role doesn't allow is refused whole, and the device list counts refusals per member.
-4. Only then does it enter the inbox and merge (§5).
+1. **Hold until the head is known.** If the change's `head` isn't in the device's chain, the device holds the change and fetches the chain. A `head` that is still unknown after the full chain is fetched is a forgery or a fork, so the change is refused.
+2. **Open and verify** the change against the author's space identity at that head (dn-sync §7.2).
+3. **The author's role** is the role at `head`, unless a later entry fixes a cutoff for that device (`SetRole`, `RemoveDevice`, `RemoveMember`) below the change's `seq`. Then it is the role after the cutoff, or no role. Nothing in the change itself is trusted for the role.
+4. **Each operation is checked against that role** (§7). A change with any operation the role doesn't allow is refused whole.
+5. **A refused change still counts as applied, with no effect.** It advances the author's vector, so the author's later changes don't stall: change numbers have no gaps (dn-sync §4.1). Refusals are counted per member and shown.
 
-**A change judged under a role that changes later.** If a device applied a member's change and a later `SetRole` or removal fixes that member's last accepted `seq` below it, the change is undone, from the steward's snapshot, as dn-sync §9.3 undoes an equivocating copy. The member is shown "‹member›'s changes after ‹time› were not accepted, because their role changed."
+**The verdict only moves one way.** `head` is fixed in the change, and later entries only add cutoffs, so a verdict can go from accepted to refused, never back. When a cutoff refuses a change a device already applied, the device undoes it. It does so by installing the steward's next checkpoint (§4.3) and reapplying the changes after it. The member sees: "‹member›'s changes after ‹time› were not accepted, because their role changed."
 
-**What a malicious member can do:**
-- **Read and copy** everything in the space, and keep it after removal (§6).
-- **Leak it** anywhere, including content they could only read.
-- **Do anything its role allows, badly:** an editor can overwrite files, rewrite definitions and replace artifacts. Every change is signed and kept in the history, artifacts and definitions keep earlier versions, and trash is restorable. How long previous file versions are kept is open (Open question 9).
-- **Change its own copy** freely with a modified client. Those changes stay with them.
-- **Fill other members' mailboxes** up to the Relay's caps (ADR-0016 §5), which delays sync until the owners fetch. Removal ends it.
-- **Withhold** changes it has from others. It can't stop others from exchanging them directly or through their own mailboxes.
-- **Sign two histories** under one number. That is detected and flagged (§5.1).
+**A malicious member can:**
+- read, copy and leak the space, and keep it after removal (§6);
+- do anything its role allows, badly (an editor can overwrite files and definitions; history, versions and trash remain, within Open question 9);
+- change its own copy freely;
+- fill other members' mailboxes up to the Relay's caps (ADR-0016 §5);
+- withhold changes it holds;
+- sign two histories under one number, which is detected (§5.1).
 
-**What it can't do, as long as the other members run honest clients:**
-- Make them accept a change its role doesn't allow.
-- Forge another member's change, since it holds no other device's key.
-- Change roles or membership, since only the steward signs the chain.
-- Read what is sealed after its removal.
+**It can't, while the others run honest clients:**
+- make them accept an operation its role doesn't allow;
+- forge another member's change;
+- change membership or roles;
+- read what is sealed after every member has applied its removal.
 
-**What a malicious or compromised steward can do,** since it signs the chain: add a device of its choosing (which then receives the space key), remove members, change roles, and take the space over. Every entry it signs is in the chain every member holds, so it can't do so in secret, and members see each change in the space's activity list. A fork in the chain stops sync, as in dn-sync §8.2. This is the same trust a person gives their own Node today, extended to the owner whose device is the steward. For an organisation space, whether membership entries also need the admin's countersignature is open (Open question 4).
+**A compromised or malicious steward can:**
+- add a device it controls, and so read the space from then on;
+- remove members, change roles, and hand the role to a device it controls;
+- wrap a bad key to some members in `Rotate`, cutting them off;
+- refuse or delay requests and directives, **including removals**, so a removed member keeps receiving from devices that never learn of it;
+- sign a **false checkpoint**, forging the state every new device starts from (§4.3);
+- name the wrong copy in an equivocation (§5.1);
+- fork the chain, which every device that sees both branches detects and stops on.
+
+Everything it signs is in the chain every member holds, so none of this is secret, and the activity list shows each entry. It is the trust a person gives their own Node, extended to the owner whose device is the steward. Whether organisation spaces should need an admin's countersignature on membership entries is open (Open question 4).
 
 ### 9. What the Relay can still see
 
-Nothing new in kind beyond ADR-0016 §3 and Amendment C6, but more of it, because a space links several people:
+Nothing new in kind beyond ADR-0016 §3, but a space links several people:
+- **Mailbox ids** of every member device in the space.
+- **The grantee's space identity on each delivery** (ADR-0016 Amendment C6). It can link one device's deliveries within the space, and so infer **which devices share a space and roughly how many**. Per-space identities (§4.1) keep it from linking a device across spaces by key.
+- **Network addresses** at each request, held in memory as a daily salted hash (ADR-0016 §6). **The same address fetching several mailboxes, or the same timing, can still link a device across spaces and to its owner's personal mailboxes.** Separate connections reduce this; they don't remove it.
+- **Fan-out:** one change delivered to N mailboxes within moments, which suggests the space's size.
+- **Sizes** (padded), **timing** (when people work), and **invitations**: an invitation mailbox is created from the inviter's address and answered from the invitee's, so the Relay can link the two at that moment.
 
-| It sees | Why | What limits it |
-|---|---|---|
-| **Mailbox ids** of every member device in the space | They are the addresses | Ids name no person; each device has a separate mailbox per space |
-| **The grantee's identity key on each delivery** | It checks the grant (ADR-0016 Amendment C1) | It can link one device's deliveries across all the mailboxes of a space, and so **infer which devices are in a space together, and roughly how many**. It doesn't learn names |
-| **Fan-out:** one change delivered to N mailboxes within moments | Store-and-forward | Nothing; this is inherent. It suggests the size of the space |
-| **Sizes** | It stores them | Padded to buckets (dn-sync §10.2) |
-| **Timing** | It's a mailbox | Nothing; it shows when people work |
-| **Network addresses** at the moment of a request | TCP and TLS | Held in memory for rate limits, as a daily salted hash (ADR-0016 §6) |
-| **Invitation mailboxes** being created, used once and closed | §4.2 | They hold one sealed reply each |
+**It doesn't see:** names, emails, roles, the space's name, content, the chain, keys or sign-in identities.
 
-**It doesn't see:** names, emails, roles, the space's name, its content, the chain, keys or the sign-in identity. Those are sealed or never sent to it.
+**Almend-hosted or organisation-hosted Relay:** with an organisation-hosted Relay, the organisation's operator sees this metadata, not Almend. With the Almend-hosted Relay, Almend's operator sees it, as a processor (ADR-0016 §9). Whether an organisation can require its Relay for its spaces while members' own devices use another is open (Open question 2). The sharing screen says in plain words what the Relay operator can see.
 
-**Almend-hosted or organisation-hosted Relay.** With an organisation-hosted Relay, the metadata above is seen by the organisation's operator, not by Almend. With the Almend-hosted Relay, Almend's operator sees it, as a processor (ADR-0016 §9). Members of one space can be on different Relays: each member device's mailbox descriptor names its own Relay, and senders deliver there (ADR-0016 Amendment C1). Whether an organisation can require every member device to use its Relay for its spaces, while the person's own devices use another, needs ADR-0016 §7's "one Relay at a time" to change (Open question 2).
+### 10. Organisations, admins and sign-in
 
-The space's sharing screen says, in plain words, what the Relay operator can see.
+#### 10.1 The organisation chain
+- **The first admin's device creates it:** a hash-chained list in the shape of the space chain, signed by an **organisation steward** device. Its `Create` hash is the **root**. Every organisation space pins the root in its `Create`, and every member device pins it when it joins.
+- **Entries:**
+  - admins, each with their own admin public key;
+  - members, with member id, name, sign-in identity (`iss`, `sub`) and their space identities by space;
+  - the sign-in policy: OIDC issuer (a tenant-specific issuer, never a multi-tenant one such as a "common" endpoint) and client id, or SAML entity id and signing certificate;
+  - the organisation's Relay, if it has one;
+  - and **admin revocations**.
+- **A current admin** adds or revokes admins and changes the policy, by request to the organisation steward. An admin key is revoked by an entry, and a revoked key's later directives are refused.
+- **The chain travels sealed** through members' mailboxes, like a space change. The Relay never holds it in the clear.
 
-### 10. Organisations, admin and sign-in
+#### 10.2 Directives
+A directive uses the signed message shape of §3, signed with the admin's own key, and names the organisation chain head it was made under (`org_head`). It can:
+- add a person to the organisation, so owners can invite them;
+- add a person to a space with a role, or change their role;
+- remove a person from the organisation;
+- revoke a device across spaces.
 
-#### 10.1 The organisation record
-An organisation is set up by its first admin in the app. The admin's device makes an **organisation admin key** (Ed25519), kept in the secret store of each admin's devices, and an **organisation record**: a hash-chained list signed by the admin key, in the same shape as the space chain. It lists:
-- the admins' public keys;
-- the members, by member id, name, the identity they signed in with (§10.3), and their device identity keys;
-- the sign-in policy: whether company sign-in is required, and which identity provider (issuer and client id for OIDC; entity id and signing certificate for SAML);
-- the organisation's Relay, if it has one.
+**A steward accepts a directive only if all of these hold:**
+- its organisation chain descends from the root the space pins;
+- the signer is an admin at `org_head`, and **not revoked in the latest organisation chain the steward holds** (the steward fetches it before acting, and holds the directive if it can't);
+- `signed_at` and `expires_at` are valid;
+- (`signer`, `nonce`) is new;
+- `replaces` matches its last directive of that kind for that person;
+- no chain entry already names the directive's hash.
 
-The record travels to member devices sealed, through their mailboxes, like any space change. **The Relay never holds it in the clear.** Which device keeps and orders it, if the admin has several, is open (Open question 4).
+**Removal from the organisation** reaches every member device too. Each one checks the directive the same way and stops delivering to that person's devices at once, without waiting for its steward (§6).
 
-#### 10.2 What an admin does
-An admin manages membership with **signed directives**, sent to stewards (§3):
-- **Add a person to the organisation,** with their sign-in identity, so owners can invite them.
-- **Add a person to a space** with a role, or change their role. The steward checks the directive against the organisation record named in the space's `Create`, then writes the entry. The admin doesn't need to be a member of the space or hold its key: the steward wraps the key.
-- **Remove a person from the organisation.** Every steward of every space they are in removes them and re-keys (§6). Every member device that receives the directive stops delivering to that person's devices at once, without waiting for its steward.
-- **Revoke a device** (lost laptop) across all spaces.
+**The admin panel**, in the app, shows members, invitations, spaces (names reported to admins by stewards, sealed to the admin keys) and the audit history. There is no admin website and no server holding the directory.
 
-**The admin panel** shows members, invitations, spaces by name (the admin's device learns names from the stewards' reports, sealed to the admin key), and the audit log (§10.4). It lives in the app. There is no admin website and no server that stores the directory.
+#### 10.3 Sign-in: the identity provider says who; keys stay on devices
+**OIDC.**
+- The app signs in as a native public client, with authorisation code, PKCE and a loopback redirect (RFC 8252). It does so **only at the issuer the organisation's policy names**. The joiner sees that issuer's domain and confirms it before the browser opens.
+- The OIDC `nonce` is a hash of a fixed label, the joining device's space identity and the invitation or request id.
+- **The ID token is the sign-in proof.** The inviting device and the steward check:
+  - its signature against the issuer's published keys;
+  - `iss` equal to the pinned, tenant-specific issuer;
+  - `aud` equal to the client id;
+  - the `nonce` against the device key and invitation;
+  - `iat` within the invitation's lifetime;
+  - and identity by **(`iss`, `sub`)**, never by email alone. An email used to show who was invited must come with `email_verified` true.
+- **The nonce binds the token to one device key,** and the reply must be signed by that key, so a stolen token can't be used by another device.
+- No Almend server is involved.
 
-#### 10.3 Company sign-in: OIDC, SAML and SCIM, with the Relay blind
-**The principle:** the identity provider says who a person is. The person's device keys stay on the person's devices. Clients check the identity provider's signature themselves. The Relay is never part of sign-in.
+**SAML.** SAML has no native-app profile like RFC 8252, so it needs a **sign-in bridge** registered with the identity provider. The bridge receives the signed assertion and passes it to the app.
+- The app sets the `AuthnRequest` ID to the same label-key-invitation hash, and requires `InResponseTo` to equal it.
+- The app checks the assertion's signature against the certificate in the organisation chain, and its audience, validity window and subject.
+- **Where the bridge runs is open** (Open question 10). On organisation infrastructure, Almend sees nothing. Hosted by Almend, Almend's operator would see each assertion's identity claims in the clear.
+- XML signature checking is a known source of vulnerabilities, so the library gets its own security review.
 
-**OIDC.** The member's app signs in as a **native public client** with authorisation code and PKCE, using a loopback redirect (RFC 8252). The app sets the OIDC `nonce` to a hash of a fixed label, the joining device's identity key and the invitation (or directive) id. The identity provider returns an **ID token** signed with its key. That token is the **sign-in proof** in the invitation reply (§4.2).
-- The inviting device and the steward check: the token's signature against the identity provider's published keys (fetched from the issuer over HTTPS); issuer and audience as the organisation record says; the `nonce` against the joining device's key and the invitation; the subject or email against the invited identity; and that the token was issued within the invitation's lifetime.
-- **Binding the token to the device key** means a token stolen in transit can't be used by another device: its `nonce` names one key, and the reply must be signed by that key.
-- No Almend server is involved, and the Relay sees only a sealed reply.
+**SCIM, an option, not decided.** In SCIM the identity provider calls a service's API to create and remove users and queries it for their state. That needs an always-on HTTPS endpoint that holds the directory, which a Relay can't be. The options are in the Options table; the choice is Open question 10. In every option, provisioning becomes signed directives (§10.2), and deprovisioning becomes a removal that every steward carries out (§6).
 
-**SAML.** SAML has no native-app profile like RFC 8252: the identity provider posts the assertion to a registered service-provider endpoint. So SAML needs a small **sign-in bridge** that the organisation registers with its identity provider. It receives the signed assertion and hands it to the app, which checks the assertion's signature and binds it to the device key, as for OIDC. **Where the bridge runs is open** (Open question 10). If it runs on organisation infrastructure (for example next to an organisation-hosted Relay, or on a Node the organisation controls), Almend sees nothing. If Almend hosted one, Almend's operator would see each assertion's identity claims in the clear. This ADR doesn't decide that.
+**Without company sign-in,** spaces use check phrases (§4.2). An organisation can require sign-in for its spaces.
 
-**SCIM.** SCIM is the identity provider calling a service's API to create, update and remove users, and querying it for their current state. That needs an **always-on HTTPS endpoint that holds the directory and answers queries**, which a store-and-forward Relay can't be. So:
-- A **SCIM receiver** runs on a machine the organisation controls: a Node held by an admin, reachable at a public address. It holds the directory (names, emails, groups) the identity provider sends it, which is what the identity provider already knows.
-- It turns provisioning into **directives** signed with an admin key held on that Node: add to the organisation, remove from the organisation, revoke. Stewards and member devices act on them as on any directive (§10.2).
-- **Deprovisioning is the important case:** the identity provider disables a person, the SCIM receiver signs a removal, every steward re-keys. Until a steward is online, its spaces still treat the person as a member, apart from devices that already stopped delivering to them (§10.2).
-- An Almend-hosted SCIM receiver would hold the directory in the clear. Whether to offer one is open (Open question 10).
+#### 10.4 Audit
+The audit history is what every member already holds: the signed space chain and the signed changes. Admins also see the organisation chain. Nothing is stored centrally.
 
-**Without company sign-in,** a space works with invitations and check phrases (§4.2). An organisation can require sign-in for its spaces; then every invitation reply must carry a valid proof.
-
-**Libraries.** OIDC, JWT, SAML and XML-signature libraries are options only. None is chosen here, and each needs the owner's approval. XML signature verification is a known source of vulnerabilities, so the SAML library choice gets its own security review.
-
-#### 10.4 Audit and retention
-- **The audit log is the history every member already holds:** the signed space chain (who was added, removed, re-keyed, by whom, when) and the signed changes (who changed what). The admin panel shows the organisation record and the stewards' reports. Nothing is stored centrally.
-- **Retention** (for example "purge comments after a year") is a space setting that honest clients apply. It can't reach copies on removed members' devices or in backups. The setting says so.
+#### 10.5 Retention
+Retention (for example "purge comments after a year") is a space setting that honest clients apply. It can't reach removed members' copies or backups, and the setting says so.
 
 ### 11. Phases
-
-1. **One shared project between people, no organisation.**
-   - Opt a project in; steward on the owner's Node or desktop; space chain, space key, invitations through the invitation mailbox with the check phrase.
-   - Owner, editor, commenter and viewer, enforced by clients (§8); comments.
-   - Projects, files, artifacts (after the dn-sync §6.4 migration) and definitions with versions and change notices.
-   - Keep-both conflicts; first copy direct or through the Relay (§4.3).
-   - Removal with re-key and mailbox rotation; "what they keep" stated (§6).
-   - Almend-hosted or organisation-hosted Relay, as each member's app is set.
-2. **Organisations.** Organisation record and admin key, directives, admin panel, OIDC sign-in bound to device keys, organisation-wide removal and device revocation.
+1. **One shared project between people, no organisation:**
+   - steward, space chain, space key and per-space identities;
+   - invitations with the check phrase;
+   - the four roles, enforced as in §8, with heads, checkpoints and comments;
+   - projects, files, artifacts (after dn-sync §6.4) and definitions;
+   - keep-both conflicts;
+   - removal with re-key, stated honestly (§6);
+   - Almend-hosted or organisation-hosted Relay.
+2. **Organisations:** organisation chain, directives, admin panel, OIDC sign-in.
 3. **SAML and SCIM,** once Open question 10 is answered.
-4. **Shared Roles,** after the Role loader and the Roles evaluation (ADR-0033 §10).
-5. **Later:** per-member keys and precise revocation (§12); character-level merging for long text if keep-both proves tiresome (§5.2); a multi-reader space mailbox for large spaces.
+4. **Shared Roles,** after the Role loader and the Roles evaluation.
+5. **Later:** per-member keys (§12), a CRDT for long text, and a multi-reader mailbox.
 
-Slack and Microsoft Teams connectors (§13) proceed separately.
+### 12. Future work
+- **Per-member keys and precise revocation:** partial access, limited viewers, and removal without re-keying everything. Group key agreement (for example MLS, RFC 9420) is an option for this work.
+- **Shared Roles** (ADR-0033). A shared Role only narrows. It never grants more than each member's own approvals (ADR-0033 §3.4).
+- **A shared task board and findings log** (ADR-0033 §9).
+- **Access rules in the ontology.** With full copies they could only be advisory, so they wait for per-member keys.
 
-### 12. Future work, not in the first release
-- **Per-member keys and precise revocation:** a key per member or per part of a space, so a member can be given only part of it, viewers can be limited, and removing someone doesn't re-key everything.
-- **Shared Roles** (ADR-0033). A shared Role still never grants more than each member's own approvals (ADR-0033 §3.4, §3.5): a Role from a space narrows; it never pre-approves.
-- **A shared task board and findings log** (ADR-0033 §9), after the Roles evaluation.
-- **Access rules in the ontology** (which member may see which measure). Not designed, and with full copies they could only be advisory, so they wait for per-member keys.
-
-### 13. Connectors (mostly out of scope)
-Slack first, then Microsoft Teams, through **official APIs only** (Slack's API, Microsoft Graph). A connector posts a result, notice or approval request into a channel the team already uses, and reads context a member chooses to share. It runs on the member's own device with that member's approvals, like any tool (ADR-0013 §9, ADR-0018). Content sent to Slack or Teams leaves the space's end-to-end encryption, and the connector's setup says so. The connectors get their own design.
-
-### 14. Threat model
-
-This extends dn-sync §11 and ADR-0016's threat model for spaces.
-
-| Threat | What protects against it | What doesn't |
-|---|---|---|
-| The Relay operator reads space content | Sealed with the space key; author and content are inside the seal | — |
-| The Relay operator learns who works together | Ids name no one | Grantee keys, fan-out and timing let it infer device groupings and space size (§9) |
-| The Relay drops or delays envelopes | Members sync directly and through each other's mailboxes; gaps in `seq` are noticed | Sync is delayed until another route works |
-| Someone intercepts an invitation link and replies first | Company sign-in bound to the device key, or the check phrase | An owner who skips the check phrase in a space without sign-in |
-| A member edits beyond their role | Every honest client checks the role per change (§8) | Their own copy, which they control |
-| A member leaks the space | — | Nothing technical; full copies are the first release's model |
-| A removed member reads new changes | `Rotate`, mailbox rotation, refused changes (§6) | What they already had, and old envelopes they captured |
-| A removed member keeps sending | Last accepted `seq`; mailbox grants die | Mailbox filling until rotation completes |
-| An editor destroys content | Only owners purge; trash, versions and history (§7, §8) | Overwrites of project files beyond kept versions (Open question 9) |
-| The steward's device is compromised | Every chain entry is signed and visible; a fork stops sync | It can add a device and so read the space (§8) |
-| An organisation admin key is stolen | Directives are visible in the organisation record | It can add or remove people in the organisation's spaces |
-| A forged ID token or SAML assertion | Signature checked against the identity provider's keys, issuer, audience, nonce bound to the device key | A compromised identity provider |
-| A member's device is stolen | Admin revokes the device; re-key | The thief has the copy the device held |
-| An organisation-hosted SCIM receiver is compromised | Its directives are signed and visible | It can remove or add people, as the admin key on it allows |
-
-A full threat model for spaces is its own document, `docs/security/shared-spaces.md`, before phase 1 is built.
+### 13. Connectors
+Slack first, then Microsoft Teams, through **official APIs only**. A connector posts results, notices or approval requests into a team channel, and reads context a member chooses to share. It runs on the member's device with that member's approvals (ADR-0013 §9, ADR-0018). Content sent to Slack or Teams leaves the space's encryption, and the setup screen says so. The connectors get their own design.
 
 ## Options considered
 
-### Where team data lives
-
-| Option | Server reads content? | Offline | Admin and search | Notes |
-|---|---|---|---|---|
-| **Blind Relay, full copies on members, clients enforce roles (chosen)** | No | Full | In the app only | Fits ADR-0016 and dn-sync; metadata visible (§9) |
-| Central team server storing every operation, encryption optional | Optional | Full with a queue | Server-side search, agents and admin | The earlier internal direction; a server holding team data, which the owner ruled out |
-| Peer-to-peer with no Relay | No | Only when peers meet | None | No delivery while members are offline |
-
-### Who orders membership
-
-| Option | Notes |
-|---|---|
-| **One steward per space, movable (chosen)** | A single signer can't fork without a misused key; reuses `dn_sync::membership` |
-| Any owner signs, chain merges concurrent entries | Concurrent removal and re-key need a merge rule; a mistake lets a removed member back in |
-| The organisation admin signs every space's chain | The admin would need every space key, or a space couldn't exist without an organisation |
-
-### Keys
-
-| Option | Notes |
-|---|---|
-| **One space key per epoch, wrapped per device (chosen for the first release)** | Simple; removal re-keys everything; viewers hold everything |
-| Per-member or per-item keys | Precise revocation and partial access; much more key management. Future work (§12) |
-| Group key agreement protocols (for example MLS, RFC 9420) | Efficient re-keying for large groups with forward secrecy; a new dependency and design. An option for the per-member work, not chosen |
-
-### Merging long text
-
-| Option | Notes |
-|---|---|
-| **Keep both, no automatic merge (chosen for the first release)** | Already in dn-sync; nothing lost; tiresome for long text edited at once |
-| A CRDT (Automerge or Yrs), options only | Character-level merge; a new dependency; fits inside the same envelopes |
-
-### SCIM
-
-| Option | Notes |
-|---|---|
-| **A receiver on a machine the organisation controls (chosen as the direction; where exactly is open)** | The directory stays with the organisation; needs an always-on public address |
-| A receiver on the Almend-hosted Relay infrastructure | Easier to set up; Almend would hold the directory in the clear (Open question 10) |
-| No SCIM; admins remove people by hand | Simplest; slow deprovisioning, which is what SCIM exists to fix |
+| Question | Options | Chosen |
+|---|---|---|
+| Where team data lives | Blind Relay, full copies, clients enforce · a central team server storing operations, encryption optional · peer-to-peer with no Relay | **Blind Relay.** A server would hold team data, which the owner ruled out. Peer-to-peer can't deliver while members are offline |
+| Who orders membership | One movable steward · any owner signs, chain merges · the admin signs every chain | **One steward.** Merging concurrent removals risks readmitting someone. Admin signing would need every space key and an organisation for every space |
+| Device identity in spaces | One identity across spaces · a space identity per device per space | **Per space**, so the Relay can't link spaces by key (§9) |
+| Keys | One space key per epoch · per-member or per-item keys · MLS | **One per epoch** for now; the others are future work |
+| First copy | Any owner vouches · per-field proofs · a steward-signed digest | **Steward digest.** Owner vouching lets any owner forge, and per-field proofs can't be built from today's compaction |
+| Long text | Keep both · CRDT (Automerge, Yrs) | **Keep both** for now |
+| SCIM | A receiver on a machine the organisation controls · a receiver hosted by Almend, which holds the directory in the clear · no SCIM, admins remove people by hand | **Not decided** (Open question 10) |
 
 ## Trade-offs
-- **Full copies make removal weak.** A removed member keeps everything up to removal. This is the honest cost of local-first sharing without per-member keys, and it is stated wherever removal is.
-- **Permissions depend on honest clients.** A modified client can't push forbidden changes to others, but it can do anything locally. A server-enforced model would need a server that reads or orders content, which the owner ruled out.
-- **The steward is a single point for membership.** Content keeps syncing without it; membership waits. A lost steward needs a takeover rule (Open question 3).
-- **No server-side search or agents on shared data.** Each member's device indexes and searches its own copy, with its own models.
-- **Metadata stays visible to the Relay operator,** more of it than for one person's devices (§9). An organisation that wants none of it with Almend hosts its own Relay.
-- **SAML and SCIM don't fit a blind design cleanly.** Both need an endpoint that sees identity data. They sit with the organisation, or Almend sees directory data; that choice is the owner's.
-- **Fan-out grows with members times devices.** Fine for small teams; large spaces need a Relay change.
+- **Privacy over central features.** No server holds team data, so removal is weak with full copies (§6), permissions rest on honest clients (§8), and there is no server-side search or agents on shared data.
+- **Trust in the steward and admins** is made visible, not prevented (§8, §10).
+- **More Relay metadata** than for one person's devices (§9), and fan-out that grows with members times devices.
+- **SAML and SCIM need an endpoint that sees identity data,** at the organisation or at Almend.
 
 ## Consequences
-- **`dn-sync`** gains space groups: a space chain with the entries of §3, role checks per change (§8), keep-both for file content in spaces (§5.2), first copy through the Relay (§4.3), and undo when a role change fixes a last accepted `seq`. The device group is unchanged.
-- **ADR-0016** is used as it stands for invitations (§4.4), mailboxes, grants and calls. The call wrapper (Amendment B) gains inner message kinds for steward requests and directives. Whether an organisation's Relay can be set per space is a possible amendment to §7 (Open question 2).
-- **`dn-data`** syncs definitions with versions and member ids; **`dn-artifacts`** needs the version-id migration of dn-sync §6.4 before artifacts are shared.
-- **The app** gains: sharing a project, the invitation flow with check phrase, roles, the space's members and activity, conflict and fork views, "what the Relay can see", the removal confirmation with "what they keep", and later the admin panel and company sign-in. Designed in the Design System first.
-- **Dependencies:** none chosen. HPKE, Ed25519 and AES-GCM are already in use. CRDT, OIDC/JWT and SAML libraries need the owner's approval, with licences, when building starts.
-- **Documentation:** `docs/security/shared-spaces.md`; the privacy policy's Relay section gains shared spaces, for the owner's approval.
-- **ADR-0007**'s note that a team product syncs selected tables is met here: spaces sync chosen collections through `dn-sync`, with the stable ids and clocks ADR-0007 asked for.
+- **`dn-sync`** gains space groups: the space chain with its new entries, per-space identities, a `head` on each change, checkpoints with a canonical state digest, the verdict rules of §8 (including refused changes counted as applied), keep-both for file content, and first copies through the Relay. The device group is unchanged.
+- **ADR-0016** is used for invitations, mailboxes and grants. Cross-Relay delivery depends on Amendment C (Proposed). The request mailbox is an ordinary restricted mailbox.
+- **ADR-0014 §2** gains a note: devices hold a separate identity per space.
+- **`dn-data`** syncs definitions with versions and member ids. **`dn-artifacts`** needs the dn-sync §6.4 migration.
+- **The app** gains sharing, invitations, roles, members and activity, conflict views, the Relay notice, honest removal screens, and later the admin panel and sign-in, all through the Design System first.
+- **ADR-0007's** expectation of stable ids and clocks for synced tables is met by `dn-sync`.
+- **Dependencies:** none chosen. CRDT, OIDC/JWT and SAML libraries need the owner's approval.
+- **Documents:** `docs/security/shared-spaces.md` (from Appendix A), and the privacy policy's Relay section, for the owner's approval.
 
 ## Open questions
-1. **Steward placement and availability.** Is "the creating owner's Node, else their desktop" right? Should an organisation space be able to put its steward on a Node the organisation runs, so membership changes don't wait on one person's laptop?
-2. **Relay per organisation.** Should an organisation be able to require its own Relay for its spaces while members' personal devices use another? That changes ADR-0016 §7's "one Relay at a time".
-3. **Lost steward.** Who may take over a space whose steward device is gone: any owner after a wait (as ADR-0025 §4.2 does for the Node), a second owner's countersignature, or the organisation admin?
-4. **Organisation admin and the chain.** Must membership entries in an organisation space carry the admin's countersignature, or is the admin's role only to send directives? Which device keeps and orders the organisation record when there are several admins?
-5. **First copy size.** A snapshot from a non-owner carries each field's signed change (§4.3). Is that acceptable, or should only owners' devices send first copies, vouching like a Node?
-6. **Fan-out.** At what size does per-device delivery need a Relay mailbox that several devices read, and is that a change the Relay should take?
-7. **CRDT.** Is keep-both enough for long text in the first release? If not, which fields first, and which library, for the owner's approval?
-8. **Invitations by editors.** Owners only, or editors too?
-9. **File history.** How many earlier versions of a project file a space keeps, given that an editor can overwrite.
-10. **SAML bridge and SCIM receiver.** Organisation-hosted only, or also Almend-hosted, given that an Almend-hosted one sees identity data in the clear?
-11. **Guests.** May an organisation space include people outside the organisation record, and with which roles?
-12. **Phones.** Does a phone join spaces as a member device in the first release, or later?
-13. **Wipe on removal.** Should an honest client delete a space when it applies its own removal, or only offer to?
+1. **Steward placement:** the owner's Node or desktop, or a Node the organisation runs?
+2. **Relay per organisation:** should an organisation be able to require its Relay for its spaces while members' own devices use another (ADR-0016 §7)?
+3. **Lost steward:** who may take over: any owner after a wait (as ADR-0025 §4.2), a second owner's countersignature, or an admin?
+4. **Admin countersignature:** should membership entries in organisation spaces need one? And who is the organisation steward when there are several admins?
+5. **Checkpoint frequency** and the cost of the canonical state digest.
+6. **Fan-out:** at what size does the Relay need a multi-reader mailbox?
+7. **CRDT:** is keep-both enough for long text at first? If not, which fields, and which library?
+8. **Invitations by editors:** owners only, or editors too?
+9. **History limits:** how many earlier versions of a file a space keeps, and whether the 32-version limit for definitions should be higher in spaces.
+10. **SAML bridge and SCIM receiver:** organisation-hosted only, or Almend-hosted too?
+11. **Guests** from outside the organisation: allowed, and with which roles?
+12. **Phones** as member devices in the first release?
+13. **Wipe on removal:** should an honest client delete the space automatically, or only offer to?
 
 ## Action items (to be filed as issues)
-1. Space chain, steward and space key in `dn-sync` (entries of §3), with tests: a removed member's changes refused through every route; a forked chain stops sync; old-epoch envelopes in flight.
-2. Role checks per change, and undo when a role change fixes a last accepted `seq` (§8), with tests for every row of §7.
-3. Invitations through the invitation mailbox, with the check phrase and the welcome (§4.2).
-4. First copy, direct and through the Relay (§4.3).
-5. Keep-both for project file content in spaces; definitions and comments as synced collections (§2, §5).
-6. Removal: re-key, mailbox rotation, and the "what they keep" confirmation (§6).
-7. Screens for sharing, invitations, members, activity and conflicts, to the Design System first.
-8. Threat model document for shared spaces (§14).
-9. Organisation record, directives and admin panel (phase 2).
-10. OIDC sign-in bound to the device key (phase 2), after the owner approves a library.
-11. SAML bridge and SCIM receiver (phase 3), after Open question 10.
-12. Per-member keys and precise revocation (future work, §12).
-13. Shared Roles, after the Role loader and the Roles evaluation (§12).
+1. Space chain, steward, per-space identities, space key, request mailbox (§3, §4.1).
+2. `head` on changes; the verdict rules and undo (§5.1, §8), with tests for every row of §7 and for convergence when chains arrive in different orders.
+3. Checkpoints with a canonical state digest; first copy through the Relay (§4.3).
+4. Invitations with check phrase and welcome (§4.2).
+5. Removal: re-key, mailbox rotation, honest screens, "Delete all" leaving spaces (§6).
+6. Keep-both for files; definitions, versions and comments as collections (§2, §5).
+7. Untrusted-content handling for other members' content (§2).
+8. Screens, through the Design System first.
+9. `docs/security/shared-spaces.md` from Appendix A.
+10. Organisation chain, directives, admin panel (phase 2).
+11. OIDC sign-in (phase 2), after the owner approves a library.
+12. SAML and SCIM (phase 3), after Open question 10.
+13. Per-member keys (future work).
+14. Shared Roles, after the Roles evaluation.
+
+## Appendix A: threat summary
+
+| Threat | Protection | What remains |
+|---|---|---|
+| The Relay reads content | Space key; author and content sealed | — |
+| The Relay links people | Per-space identities; ids name no one | Grantee keys within a space, fan-out, addresses, timing, invitations (§9) |
+| The Relay drops or delays envelopes | Gaps in `seq` noticed; resend | Delay |
+| Invitation link intercepted | Sign-in bound to the device key, or the check phrase | An owner who skips the check without sign-in |
+| A member edits beyond its role | Each honest client judges each change (§8) | Its own copy |
+| A member leaks the space | — | Full copies by design |
+| A removed member reads new changes | Rotate, mailbox rotation, heads, removal directives | Changes from devices that haven't applied the removal (§6), and everything held before |
+| A removed member keeps sending | Cutoff `seq`; grants die with old mailboxes | Mailbox filling until rotation |
+| An editor destroys content | Only owners purge; trash, versions | Overwrites beyond kept versions |
+| The steward is compromised | Every entry signed and visible; forks stop sync | Every case in §8, including false checkpoints: whoever vouches can forge |
+| An admin key is stolen | Revocation entries; directives checked against the latest organisation chain | Until revoked: adding itself or others, removals |
+| A directive is replayed | Nonce, expiry, `replaces`, request hash in the chain | — |
+| A forged ID token or SAML assertion | Signature, pinned tenant issuer, audience, (`iss`, `sub`), nonce or `InResponseTo` bound to the key | A compromised identity provider |
+| A phishing issuer in an invitation link | Sign-in only at the issuer the pinned organisation chain names | A first-time joiner who confirms the wrong domain |
+| Content from another member carries injected instructions | Taint under ADR-0033 §3.5; artifact sandbox | Changes to the person's own files at standing approval (ADR-0033 §3.5) |
+| A member's device is stolen | Revoke the device; re-key | The copy it held |
