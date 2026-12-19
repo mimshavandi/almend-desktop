@@ -54,6 +54,7 @@ pub mod skills;
 pub mod state;
 pub mod support;
 pub mod titlebar;
+pub mod tool_labels;
 pub mod tool_probe;
 pub mod tool_review;
 pub mod updates;

@@ -209,6 +209,8 @@ export interface SkillInfo {
   description: string;
   /** Tool patterns it allows; `[]` means no tools. It never changes approvals. */
   allowed_tools: string[];
+  /** The same tools with their plain names (a built-in's name, else the id itself). */
+  tools: { id: string; label: string }[];
   /** Shipped with the app, or a file in the user's skills folder. */
   source: "builtin" | "user";
 }

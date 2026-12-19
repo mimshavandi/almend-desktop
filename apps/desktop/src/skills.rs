@@ -42,6 +42,8 @@ pub struct SkillInfo {
     pub description: String,
     /// The tool patterns it allows (`[]` = no tools).
     pub allowed_tools: Vec<String>,
+    /// The same tools with their plain names, for the list (`crate::tool_labels`).
+    pub tools: Vec<crate::tool_labels::SkillTool>,
     pub source: SkillSource,
 }
 
@@ -80,6 +82,7 @@ impl Skill {
             label: self.skill.label(),
             description: self.skill.description.clone(),
             allowed_tools: self.skill.allowed_tools.clone(),
+            tools: crate::tool_labels::skill_tools(&self.skill.allowed_tools),
             source: self.source,
         }
     }
