@@ -10,7 +10,7 @@ import {
   type NodeActivityStatus,
 } from "../ipc/types";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { Badge, Button, EmptyState, InlineMessage, Select, Skeleton, Switch, TextField } from "./primitives";
+import { Badge, Button, EmptyState, InlineMessage, SearchField, Select, Skeleton, Switch } from "./primitives";
 
 const APPROVED_BY: Record<ActivityApproval, string> = {
   read: "Not asked (read)",
@@ -271,10 +271,10 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
         </Button>
       </div>
       <p className="dn-help">What your tools did, with who asked and who allowed it. Kept for 90 days on this computer.</p>
-      <div className="activity-filters">
-        <TextField
+      <div className="filter-bar">
+        <SearchField
+          wide
           label="Search tools and chats"
-          type="search"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />

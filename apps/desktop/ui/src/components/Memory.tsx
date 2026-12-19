@@ -1,4 +1,4 @@
-import { BookmarkCheck, FileText, MessageSquare, MoreHorizontal, Pencil, Plus, Search, Trash2, X } from "lucide-react";
+import { BookmarkCheck, FileText, MessageSquare, MoreHorizontal, Pencil, Plus, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { Api } from "../ipc/commands";
 import {
@@ -15,7 +15,7 @@ import {
 import { ConfirmDialog } from "./ConfirmDialog";
 import { DropdownMenu } from "./DropdownMenu";
 import { MapTab, WaitingMapRows } from "./MemoryMap";
-import { Badge, Button, EmptyState, ICON, IconButton, InlineMessage, Select, Skeleton, Switch, Tabs, tabPanelProps, TextField } from "./primitives";
+import { Badge, Button, EmptyState, ICON, IconButton, InlineMessage, SearchField, Select, Skeleton, Switch, Tabs, tabPanelProps, TextField } from "./primitives";
 import { useToast } from "./toast";
 
 /**
@@ -129,7 +129,7 @@ export function MemoryPage({ api }: { api: Api }) {
   if (error !== null && overview === null) {
     return (
       <section className="card" aria-labelledby="memory-h">
-        <h2 id="memory-h">Memory</h2>
+        <h2 id="memory-h">Settings</h2>
         <InlineMessage
           tone="error"
           action={
@@ -278,7 +278,7 @@ export function MemoryPage({ api }: { api: Api }) {
       )}
 
       <section className="card" aria-labelledby="memory-h">
-        <h2 id="memory-h">Memory</h2>
+        <h2 id="memory-h">Settings</h2>
         {overview === null ? (
           <Skeleton kind="block" />
         ) : (
@@ -516,19 +516,16 @@ function Toolbar({
     onChange(next as MemoryFilter);
   };
   return (
-    <div className="memory-toolbar">
-      <div className="memory-search">
-        <Search {...ICON} aria-hidden="true" />
-        <TextField
-          label="Search memories"
-          type="search"
-          value={filter.query ?? ""}
-          onChange={(e) => set({ query: e.target.value })}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") set({ query: "" });
-          }}
-        />
-      </div>
+    <div className="filter-bar">
+      <SearchField
+        wide
+        label="Search memories"
+        value={filter.query ?? ""}
+        onChange={(e) => set({ query: e.target.value })}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") set({ query: "" });
+        }}
+      />
       <div className="dn-field">
         <label htmlFor={`${id}-kind`}>Kind</label>
         <Select
