@@ -1892,6 +1892,21 @@ describe("App", () => {
     expect((plus as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it("Esc closes the + menu and returns focus to it, leaving the pane, the chat and its draft as they were", async () => {
+    const { api } = fakeApi();
+    render(<App api={api} />);
+    expect(await screen.findByTestId("artifact-pane")).toBeTruthy();
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "half a thought" } });
+    const plus = await openPlus();
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(document.activeElement).toBe(plus);
+    expect(screen.getByTestId("artifact-pane")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Conversation" })).toBeTruthy();
+    expect((screen.getByLabelText("Message") as HTMLTextAreaElement).value).toBe("half a thought");
+  });
+
   it("says when the chat's saved skill is no longer available instead of hiding it", async () => {
     const f = fakeApi();
     const c = await f.api.createConversation();
