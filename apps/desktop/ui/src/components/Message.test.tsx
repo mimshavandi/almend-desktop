@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { StoredMessage } from "../ipc/types";
 import { type ArtifactCardInfo, Message } from "./ChatView";
@@ -209,5 +209,41 @@ describe("tries of one call (ToolCallAttempts)", () => {
     );
     expect(order()).toEqual(["tool-call-card", "artifact-card"]);
     expect(screen.getByRole("button", { name: "Create artifact, done after 3 tries" })).toBeTruthy();
+  });
+
+  it("while streaming, a retry joins the same card: it stays open and keeps its place", () => {
+    const live = (calls: { id: string; status: "running" | "done" | "error"; summary?: string }[]) =>
+      calls.map((c) => ({ call_id: c.id, name: "web_search", arguments: {}, status: c.status, summary: c.summary ?? "" }));
+    const view = (calls: ReturnType<typeof live>) => (
+      <ToastProvider>
+        <TooltipProvider>
+          <Message
+            m={msg({ status: "streaming", finish_reason: null })}
+            catalog={null as never}
+            streaming
+            isLast
+            canRetry={false}
+            onRetry={() => {}}
+            summarising={false}
+            sizeSaved={[]}
+            live={calls}
+            results={new Map()}
+            artifacts={[]}
+            onOpenArtifact={() => {}}
+            newChat={undefined}
+          />
+        </TooltipProvider>
+      </ToastProvider>
+    );
+    const { rerender } = render(view(live([{ id: "c1", status: "error", summary: "bad query" }])));
+    const card = screen.getByTestId("tool-call-card");
+    fireEvent.click(within(card).getByRole("button"));
+    rerender(view(live([{ id: "c1", status: "error", summary: "bad query" }, { id: "c2", status: "running" }])));
+    expect(screen.getByTestId("tool-call-card")).toBe(card);
+    const head = screen.getByRole("button", { name: "web_search, running, try 2" });
+    expect(head.getAttribute("aria-expanded")).toBe("true");
+    rerender(view(live([{ id: "c1", status: "error", summary: "bad query" }, { id: "c2", status: "done", summary: "results" }])));
+    expect(screen.getByTestId("tool-call-card")).toBe(card);
+    expect(screen.getByTestId("tool-outcome").textContent).toBe("web_search, done after 2 tries");
   });
 });

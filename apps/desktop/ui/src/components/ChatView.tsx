@@ -776,12 +776,14 @@ export function Message({
           />
         ) : (
           <ToolCallCard
-            key={c.call.call_id}
+            // The first try's id: a retry joining the card keeps its timer and open state.
+            key={(c.tries[0] ?? c.call).call_id}
             name={c.call.name}
             args={c.call.arguments}
             status={c.call.status}
             result={c.call.summary}
             tries={c.tries.map((t) => ({ args: t.arguments, result: t.summary }))}
+            onRetry={retry && !streaming ? onRetry : undefined}
           />
         ),
       )}

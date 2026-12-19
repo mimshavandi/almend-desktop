@@ -84,16 +84,39 @@ describe("ToolCallAttempts (design, approved 2026-12-19)", () => {
     expect(document.querySelector(".tool-status-error")?.textContent).toBe(" Failed");
   });
 
-  it("announces only the final outcome, when it changes while shown", () => {
+  it("announces only the final outcome, in live regions that are always there", () => {
     const { rerender } = render(<ToolCallCard name="web_search" args={{}} status="running" result="" tries={tries} />);
-    expect(screen.queryByTestId("tool-outcome")).toBeNull();
-    rerender(<ToolCallCard name="web_search" args={{}} status="done" result="ok" tries={tries} />);
     const said = screen.getByTestId("tool-outcome");
+    const alert = screen.getByTestId("tool-outcome-failed");
     expect(said.getAttribute("role")).toBe("status");
+    expect(alert.getAttribute("role")).toBe("alert");
+    expect(said.textContent).toBe("");
+    rerender(<ToolCallCard name="web_search" args={{}} status="done" result="ok" tries={tries} />);
+    expect(screen.getByTestId("tool-outcome")).toBe(said);
     expect(said.textContent).toBe("web_search, done after 3 tries");
+    expect(alert.textContent).toBe("");
     cleanup();
     const failed = render(<ToolCallCard name="web_search" args={{}} status="running" result="" tries={tries} />);
     failed.rerender(<ToolCallCard name="web_search" args={{}} status="error" result="Timed out" tries={tries} />);
-    expect(screen.getByTestId("tool-outcome").getAttribute("role")).toBe("alert");
+    expect(screen.getByTestId("tool-outcome-failed").textContent).toBe("web_search, failed after 3 tries");
+    expect(screen.getByTestId("tool-outcome").textContent).toBe("");
+  });
+
+  it("shows each failed try's full error in its row", () => {
+    render(<ToolCallCard name="artifact_rewrite" args={{}} status="done" result="ok" tries={tries} />);
+    fireEvent.click(screen.getByRole("button", { name: "Rewrite artifact, done after 3 tries" }));
+    const rows = [...screen.getByRole("list", { name: "Attempts" }).querySelectorAll("li")];
+    expect(rows[1]?.querySelector("pre:last-of-type")?.textContent).toBe("content is empty\nmore detail");
+    expect(rows[2]?.textContent).not.toContain("Error");
+  });
+
+  it("offers Retry on a failed call when the answer can be retried", () => {
+    let retried = 0;
+    render(<ToolCallCard name="web_search" args={{}} status="error" result="Timed out" tries={tries} onRetry={() => retried++} />);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(retried).toBe(1);
+    cleanup();
+    render(<ToolCallCard name="web_search" args={{}} status="error" result="Timed out" tries={tries} />);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 });

@@ -3,7 +3,7 @@
 // a badge, "Allow 8 hours" is hidden for destructive/sensitive tools, ⌘↵ allows,
 // Esc denies, and nothing ever auto-allows (an unanswered request is denied by the backend).
 
-import { Check, ChevronRight, CircleAlert, Lock, LoaderCircle, ShieldAlert, Wrench } from "lucide-react";
+import { Check, ChevronRight, CircleAlert, Lock, LoaderCircle, RotateCcw, ShieldAlert, Wrench } from "lucide-react";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import type { ApprovalDecision, ApprovalPrompt, RiskTier, UnknownOutcome } from "../ipc/types";
 import { isMac, mod } from "../platform";
@@ -84,6 +84,7 @@ export function ToolCallCard({
   status,
   result,
   tries = [],
+  onRetry,
 }: {
   name: string;
   args: unknown;
@@ -91,6 +92,8 @@ export function ToolCallCard({
   result: string;
   /** Earlier failed tries of this call, oldest first; the card is their last try. */
   tries?: ToolAttempt[];
+  /** Answers again (the answer's own Retry), offered on a failed call when the answer can be retried. */
+  onRetry?: (() => void) | undefined;
 }) {
   const retried = tries.length > 0;
   const count = tries.length + 1;
@@ -157,15 +160,30 @@ export function ToolCallCard({
           </span>
         )}
       </button>
-      {said !== null && (
-        <span className="dn-visually-hidden" role={said.failed ? "alert" : "status"} data-testid="tool-outcome">
-          {said.text}
-        </span>
-      )}
+      {/* Always in the page, so screen readers already watch them; only the text changes. */}
+      <span className="dn-visually-hidden" role="status" data-testid="tool-outcome">
+        {said !== null && !said.failed ? said.text : ""}
+      </span>
+      <span className="dn-visually-hidden" role="alert" data-testid="tool-outcome-failed">
+        {said !== null && said.failed ? said.text : ""}
+      </span>
       {open && (
         <div className="tool-body">
-          {retried && status === "error" && (
-            <InlineMessage tone="error">{firstLine(result)}</InlineMessage>
+          {status === "error" && (retried || onRetry !== undefined) && (
+            <InlineMessage
+              tone="error"
+              {...(onRetry !== undefined
+                ? {
+                    action: (
+                      <Button size="sm" icon={<RotateCcw {...ICON} aria-hidden="true" />} onClick={onRetry}>
+                        Retry
+                      </Button>
+                    ),
+                  }
+                : {})}
+            >
+              {firstLine(result)}
+            </InlineMessage>
           )}
           {retried && (
             <>
@@ -187,6 +205,12 @@ export function ToolCallCard({
                           <span className={`tool-attempt-state${state === "Failed" ? " tool-status-error" : ""}`}>{state}</span>
                         </summary>
                         <Args value={t.args} />
+                        {state === "Failed" && (
+                          <>
+                            <div className="tool-label">Error</div>
+                            <pre className="tool-args">{t.result === "" ? "No message from the tool." : t.result}</pre>
+                          </>
+                        )}
                       </details>
                     </li>
                   );
