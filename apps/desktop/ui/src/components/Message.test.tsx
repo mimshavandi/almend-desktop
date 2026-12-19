@@ -172,3 +172,42 @@ describe("a step with nothing to show", () => {
     expect(css).toContain(".msg-assistant:empty { display: none; }");
   });
 });
+
+describe("tries of one call (ToolCallAttempts)", () => {
+  it("shows a call the model retried until it worked as one card", () => {
+    const m = msg({}, [call("c1", "web_search"), call("c2", "web_search"), call("c3", "web_search")]);
+    show(m, [
+      ["c1", { text: "bad query", isError: true }],
+      ["c2", { text: "bad query", isError: true }],
+      ["c3", { text: "results", isError: false }],
+    ]);
+    expect(order()).toEqual(["tool-call-card"]);
+    expect(screen.getByRole("button", { name: "web_search, done after 3 tries" })).toBeTruthy();
+  });
+
+  it("keeps calls to another tool, and a call after one that worked, as their own cards", () => {
+    const m = msg({}, [call("c1", "web_search"), call("c2", "fetch"), call("c3", "fetch"), call("c4", "fetch")]);
+    show(m, [
+      ["c1", { text: "bad query", isError: true }],
+      ["c2", { text: "ok", isError: false }],
+      ["c3", { text: "ok", isError: false }],
+      ["c4", { text: "nope", isError: true }],
+    ]);
+    expect(order()).toEqual(["tool-call-card", "tool-call-card", "tool-call-card", "tool-call-card"]);
+  });
+
+  it("keeps the earlier tries of an artifact call in one card above the artifact's", () => {
+    const m = msg({}, [call("c1"), call("c2"), call("c3")]);
+    show(
+      m,
+      [
+        ["c1", { text: "missing content", isError: true }],
+        ["c2", { text: "missing content", isError: true }],
+        ["c3", { text: JSON.stringify({ ok: true, id: "a1" }), isError: false }],
+      ],
+      [A1],
+    );
+    expect(order()).toEqual(["tool-call-card", "artifact-card"]);
+    expect(screen.getByRole("button", { name: "Create artifact, done after 3 tries" })).toBeTruthy();
+  });
+});
