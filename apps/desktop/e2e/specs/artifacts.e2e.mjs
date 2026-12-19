@@ -119,9 +119,18 @@ async function frameHeading(expected) {
   );
 }
 
+/** The shown version as the header's Versions list names it, e.g. "v2 · model …". */
 async function versionLabel() {
-  const select = await byTestId("version-select");
-  return browser.execute((s) => s.selectedOptions[0]?.textContent ?? "", select);
+  const host = await byTestId("artifact-host");
+  return (await host.getAttribute("data-version-label")) ?? "";
+}
+
+/** Opens the artifact header's "…" menu and chooses `label`, e.g. "Previous version". */
+async function artifactMenu(label) {
+  await (await byTestId("artifact-menu")).click();
+  const item = await $(`//*[@role="menuitem" and normalize-space()="${label}"]`);
+  await item.waitForClickable({ timeout: 10_000, timeoutMsg: `no "${label}" in the artifact menu` });
+  await item.click();
 }
 
 describe("artifacts", () => {
@@ -171,7 +180,7 @@ describe("artifacts", () => {
     await setPane(true);
     await browser.waitUntil(async () => /^v2 · model/.test(await versionLabel()), { timeout: 20_000 });
     await frameReady();
-    await (await byTestId("version-prev")).click();
+    await artifactMenu("Previous version");
     await (await byTestId("version-restore")).click();
     await browser.waitUntil(async () => /^v3 — restored from v1 · you/.test(await versionLabel()), {
       timeout: 20_000,
@@ -205,7 +214,7 @@ describe("artifacts", () => {
     expect(await versionLabel()).toMatch(/^v2 · model/);
 
     // 3. Back to v1 and restore it: a new v3 by the user, with v1's content.
-    await (await byTestId("version-prev")).click();
+    await artifactMenu("Previous version");
     await frameHeading("Version one");
     await (await byTestId("version-restore")).click();
     await browser.waitUntil(async () => /^v3 — restored from v1 · you/.test(await versionLabel()), {

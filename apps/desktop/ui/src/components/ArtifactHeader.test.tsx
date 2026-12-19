@@ -201,6 +201,12 @@ describe("the artifact pane's header", () => {
     expect(screen.getByTestId("artifact-version-announce").textContent).toBe("Showing v1 of 2");
   });
 
+  it("names the shown version on the pane's host, as the Versions list does", async () => {
+    show(detail([version(1), version(2)]));
+    await openMenu();
+    expect(screen.getByTestId("artifact-host").getAttribute("data-version-label")).toBe("v2 · model");
+  });
+
   it("Esc closes the menu, not the pane, and puts focus back on the “…”", async () => {
     const onClose = vi.fn();
     show(detail([version(1)]), { onClose });
