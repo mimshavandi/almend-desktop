@@ -112,8 +112,8 @@ pub struct SlotInfo {
 pub const SLOTS: &[SlotInfo] = &[
     SlotInfo {
         slot_id: "chat",
-        label: "Chat",
-        description: "Answers in conversations.",
+        label: "New chats",
+        description: "The model a new chat starts with. You can change it in any chat's model picker.",
         capability: Capability::Chat,
         shown: true,
     },

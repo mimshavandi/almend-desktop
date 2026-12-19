@@ -1059,6 +1059,18 @@ function Shell({ api }: { api: Api }) {
       }
     }
   };
+  // "Use for new chats" in the chat's model picker: the New chats slot gets this model.
+  const setNewChatsModel = async (ref: string, name: string) => {
+    try {
+      // Start from the stored settings, not this render's copy (another screen may have saved).
+      const current = await api.getSettings();
+      const settings = await api.updateSettings({ ...current, slots: { ...current.slots, chat: ref } });
+      setCatalog((c) => (c === null ? c : { ...c, settings }));
+      toast({ tone: "success", title: `New chats will use ${name}` });
+    } catch (e) {
+      toast({ tone: "error", title: `Couldn't change the model for new chats. ${errorMessage(e)}` });
+    }
+  };
   // The consent dialog finishes a switch with the latest pickModel (this chat, not the one
   // open when the dialog last rendered).
   pickModelRef.current = pickModel;
@@ -1166,6 +1178,7 @@ function Shell({ api }: { api: Api }) {
                 open={pickerOpen}
                 onOpenChange={setPickerOpen}
                 onPick={(ref) => void pickModel(ref)}
+                onSetDefault={(ref, label) => void setNewChatsModel(ref, label)}
                 onSetUp={() => goSettings({ section: "models", tab: "providers" })}
               />
             )}
