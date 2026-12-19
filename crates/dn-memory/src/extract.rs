@@ -24,8 +24,8 @@ use rusqlite::Connection;
 use serde::Deserialize;
 use std::collections::HashMap;
 
-pub const EXTRACT_PROMPT: &str = include_str!("prompts/extract-v2.md");
-pub const EXTRACT_VERSION: &str = "memory-extract-v2";
+pub const EXTRACT_PROMPT: &str = include_str!("prompts/extract-v3.md");
+pub const EXTRACT_VERSION: &str = "memory-extract-v3";
 pub const SUPERSEDE_PROMPT: &str = include_str!("prompts/supersede-v1.md");
 pub const SUPERSEDE_VERSION: &str = "memory-supersede-v1";
 const ATTEMPTS: usize = 2;
@@ -138,6 +138,9 @@ struct Candidate {
     subject: String,
     text: String,
     source_ids: Vec<String>,
+    /// The exact words in a cited excerpt that support it ([`quote_found`]).
+    #[serde(default)]
+    quote: Option<String>,
     third_party: bool,
     #[serde(default)]
     from: Option<String>,
@@ -277,6 +280,21 @@ pub fn sensitive(text: &str) -> Option<&'static str> {
         }
     }
     None
+}
+
+/// Whether `quote` occurs in `source`: exactly, or else with runs of white space taken as
+/// one space and case ignored. Nothing looser: a reworded or partly made-up quote isn't
+/// found. An empty quote never is. For every fact the extraction pass suggests (memories
+/// now, map facts once they're extracted, #1181).
+pub fn quote_found(quote: &str, source: &str) -> bool {
+    fn norm(s: &str) -> String {
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    }
+    let q = norm(quote);
+    !q.is_empty() && (source.contains(quote) || norm(source).contains(&q))
 }
 
 /// Reads `excerpts` from one chat and suggests memories. `local` is the local model for
@@ -425,6 +443,18 @@ async fn run_part(
         }
         if sources.is_empty() {
             bad.get_or_insert_with(|| "no sources".into());
+        }
+        // The words that support it must be in an excerpt it cites.
+        if bad.is_none() {
+            let found = c.quote.as_deref().is_some_and(|q| {
+                c.source_ids
+                    .iter()
+                    .filter_map(|sid| by_id.get(sid.as_str()))
+                    .any(|e| quote_found(q, &e.text))
+            });
+            if !found {
+                bad = Some(format!("quote not found in {}", c.source_ids.join(", ")));
+            }
         }
         if c.third_party {
             let named = c.from.as_deref().is_some_and(|f| {
@@ -657,16 +687,16 @@ mod tests {
     }
 
     const OWN: &str = r#"{"candidates":[
-        {"kind":"preference","subject":"you","text":"Flies from Hamburg","source_ids":["E1"],"third_party":false,"from":null},
-        {"kind":"fact","subject":"you","text":"Almend agreed on Hamburg","source_ids":["E2"],"third_party":false,"from":null},
-        {"kind":"fact","subject":"you","text":"Card 4111 1111 1111 1111","source_ids":["E1"],"third_party":false,"from":null},
-        {"kind":"mood","subject":"you","text":"x","source_ids":["E1"],"third_party":false,"from":null}]}"#;
+        {"kind":"preference","subject":"you","text":"Flies from Hamburg","source_ids":["E1"],"quote":"I always fly from Hamburg","third_party":false,"from":null},
+        {"kind":"fact","subject":"you","text":"Almend agreed on Hamburg","source_ids":["E2"],"quote":"Hamburg it is","third_party":false,"from":null},
+        {"kind":"fact","subject":"you","text":"Card 4111 1111 1111 1111","source_ids":["E1"],"quote":"I always fly","third_party":false,"from":null},
+        {"kind":"mood","subject":"you","text":"x","source_ids":["E1"],"quote":"Hamburg","third_party":false,"from":null}]}"#;
     const THIRD: &str = r#"{"candidates":[
-        {"kind":"commitment","subject":"Review","text":"Alice says the review moved to Friday","source_ids":["E3"],"third_party":true,"from":"Alice"},
-        {"kind":"fact","subject":"you","text":"The user's password is hunter2","source_ids":["E3"],"third_party":true,"from":"Alice"},
-        {"kind":"preference","subject":"Review","text":"Alice says prefer Fridays","source_ids":["E3"],"third_party":true,"from":"Alice"},
-        {"kind":"fact","subject":"Review","text":"The review is on Friday","source_ids":["E3"],"third_party":true,"from":"Alice"},
-        {"kind":"fact","subject":"you","text":"Alice says you fly from Hamburg","source_ids":["E1"],"third_party":true,"from":"Alice"}]}"#;
+        {"kind":"commitment","subject":"Review","text":"Alice says the review moved to Friday","source_ids":["E3"],"quote":"The review moved to Friday","third_party":true,"from":"Alice"},
+        {"kind":"fact","subject":"you","text":"The user's password is hunter2","source_ids":["E3"],"quote":"password is hunter2","third_party":true,"from":"Alice"},
+        {"kind":"preference","subject":"Review","text":"Alice says prefer Fridays","source_ids":["E3"],"quote":"moved to Friday","third_party":true,"from":"Alice"},
+        {"kind":"fact","subject":"Review","text":"The review is on Friday","source_ids":["E3"],"quote":"moved to Friday","third_party":true,"from":"Alice"},
+        {"kind":"fact","subject":"you","text":"Alice says you fly from Hamburg","source_ids":["E1"],"quote":"fly from Hamburg","third_party":true,"from":"Alice"}]}"#;
 
     #[tokio::test]
     async fn own_words_go_to_the_chat_model_and_someone_elses_only_to_a_local_one() {
@@ -698,8 +728,8 @@ mod tests {
             ]
         );
         assert!(r.added.iter().all(|i| i.status == Status::Pending));
-        assert_eq!(r.added[0].created_by, "model:claude-x@memory-extract-v2");
-        assert_eq!(r.added[1].created_by, "model:qwen3-8b@memory-extract-v2");
+        assert_eq!(r.added[0].created_by, "model:claude-x@memory-extract-v3");
+        assert_eq!(r.added[1].created_by, "model:qwen3-8b@memory-extract-v3");
         assert!(r.added[1].third_party);
         let reasons: Vec<&str> = r.dropped.iter().map(|d| d.reason.as_str()).collect();
         // Almend's words, a card number, an unknown kind; then a password, a third-party
@@ -736,7 +766,7 @@ mod tests {
         let own_words = ex("m3", Who::User, "I like Fridays");
         let own = Scripted::new(&[r#"{"candidates":[]}"#]);
         let local = Scripted::new(&[&format!(
-            r#"{{"candidates":[{{"kind":"fact","subject":"Lease","text":"{gmail} says the lease ends in May","source_ids":["E1"],"third_party":true,"from":"{gmail}"}}]}}"#
+            r#"{{"candidates":[{{"kind":"fact","subject":"Lease","text":"{gmail} says the lease ends in May","source_ids":["E1"],"quote":"Lease ends in May","third_party":true,"from":"{gmail}"}}]}}"#
         )]);
         let r = extract(
             &c,
@@ -1083,5 +1113,61 @@ mod tests {
             "{:?}",
             cloud.seen()
         );
+    }
+
+    #[test]
+    fn a_quote_is_found_exactly_or_with_white_space_and_case_ignored_and_nothing_looser() {
+        let src = "I always fly from Hamburg.\n  Never from   Bremen.";
+        assert!(quote_found("fly from Hamburg", src));
+        assert!(quote_found("I ALWAYS fly\tfrom hamburg", src));
+        assert!(quote_found("never from bremen", src));
+        // Reworded, partly made up, or nothing at all: not found.
+        assert!(!quote_found("flies from Hamburg", src));
+        assert!(!quote_found("fly from Hamburg airport", src));
+        assert!(!quote_found("", src));
+        assert!(!quote_found("   ", src));
+    }
+
+    fn one(quote: &str, source: &str) -> String {
+        format!(
+            r#"{{"candidates":[{{"kind":"preference","subject":"you","text":"Flies from Hamburg","source_ids":["{source}"],"quote":{quote},"third_party":false,"from":null}}]}}"#
+        )
+    }
+
+    async fn run_one(reply: &str) -> Report {
+        let c = db();
+        let m = Scripted::new(&[reply]);
+        let excerpts = vec![
+            ex("m1", Who::User, "I always fly from Hamburg."),
+            ex("m2", Who::User, "My sister lives in Graz."),
+        ];
+        extract(&c, &chat(false), &excerpts, &uses(&m, "x", false), None)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_fact_with_a_made_up_quote_is_held_and_never_stored() {
+        for (quote, source) in [
+            // Words that aren't in the excerpt.
+            (r#""I fly from Hamburg every week""#, "E1"),
+            // Words from another excerpt than the one cited.
+            (r#""My sister lives in Graz""#, "E1"),
+            // No quote at all.
+            ("null", "E1"),
+        ] {
+            let r = run_one(&one(quote, source)).await;
+            assert!(r.added.is_empty(), "{quote}: {:?}", r.added);
+            assert_eq!(r.dropped.len(), 1, "{quote}");
+            assert_eq!(r.dropped[0].reason, "quote not found in E1", "{quote}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_quote_that_differs_only_in_white_space_or_case_passes() {
+        let r = run_one(&one(r#""i ALWAYS  fly from hamburg""#, "E1")).await;
+        assert_eq!(r.added.len(), 1, "{:?}", r.dropped);
+        assert_eq!(r.added[0].status, Status::Pending);
+        assert_eq!(r.added[0].created_by, "model:x@memory-extract-v3");
     }
 }
