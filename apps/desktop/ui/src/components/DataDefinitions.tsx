@@ -339,7 +339,11 @@ export function DataDefinitions({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Escape") setSearch("");
+                // Clearing the search is all this Esc does: the page around it must not also go back.
+                if (e.key === "Escape" && search !== "") {
+                  e.preventDefault();
+                  setSearch("");
+                }
               }}
             />
             <label htmlFor={showId} className="dn-visually-hidden">
