@@ -22,7 +22,16 @@ match the request.
 | gpt-oss 20B, before: one example call | 4 / 14 | 4 / 14 | 0 / 12 | 0 | |
 | gpt-oss 20B, before: no example call | 0 / 14 | 0 / 14 | 0 / 12 | 35 | |
 
-The hosted rows were run through Anthropic's OpenAI-compatible endpoint (`https://api.anthropic.com/v1`), not the app's own Anthropic provider path, so they show the model and this schema, not the adapter.
+**The Claude rows were measured through Anthropic's OpenAI-compatible endpoint
+(`https://api.anthropic.com/v1`), not through the app's own Anthropic adapter.** They show the
+model and this schema, not the request the app sends. Both models are on `MEASURED` on that basis,
+and the native-path check (#1203) must land before the next preview release.
+
+**Wording provenance.** The Claude and gpt-oss "shipped wording" rows used the tool description
+committed in this PR, SHA-256 `5c2d68e6bab7d4d05c2a3f6e16cd386d6d7c0977099ae4bee0b687a132933290`
+(the result files of these runs predate the hash; from now on `dn eval blocks` records
+`tool_description_sha256` and `tool_schema_sha256` in the report summary). Rows marked "before" used
+older wordings.
 
 The tool is offered only to a model that was measured here and passed: the right component at
 least 8 of 14 times and at most 2 of 12 calls when text was better. `MEASURED` in
@@ -53,7 +62,7 @@ wants the text `"1.0"` (Haiku 29 of 64 first refusals, Sonnet 42 of 42; Haiku's 
 `version` out). The refusal names the problem and the model fixed it on the second call, which is
 why the right-component counts are high and first-call acceptance near zero. Adding "never the
 number 1.0" to the tool description moved Haiku from 5 of 14 to 12 of 14 right on one pass but did
-not stop the first-call mistake; Sonnet with the older wording was 41 of 42. In the app that
+not stop the first-call mistake; Sonnet with an older wording (not committed, so not in the result files) was about 41 of 42. In the app that
 mistake costs one extra model step per block. Whether the app's native Anthropic request has the
 same problem is not known; this run did not go through it. Not run: OpenAI and Gemini.
 

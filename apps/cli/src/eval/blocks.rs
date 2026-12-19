@@ -16,6 +16,7 @@ use dn_agent::{BoxFuture, ToolContext, ToolExecutor, ToolOutput};
 use dn_core::CoreError;
 use dn_core::chat::{ChatMessage, Role, ToolCall, ToolSpec};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -243,6 +244,21 @@ fn totals(items: &[Item]) -> Totals {
     t
 }
 
+/// SHA-256 (hex) of what the model was shown: the tool description and its schema. Recorded in
+/// every report so a result can be tied to the wording that produced it.
+fn tool_hashes() -> (String, String) {
+    let hex = |b: &[u8]| {
+        Sha256::digest(b)
+            .iter()
+            .map(|x| format!("{x:02x}"))
+            .collect::<String>()
+    };
+    (
+        hex(dn_blocks::TOOL_DESCRIPTION.as_bytes()),
+        hex(dn_blocks::tool_schema().to_string().as_bytes()),
+    )
+}
+
 pub async fn run(a: BlocksArgs) -> Result<(), String> {
     let file = match &a.cases {
         Some(p) => {
@@ -312,7 +328,14 @@ pub async fn run(a: BlocksArgs) -> Result<(), String> {
         dn_blocks::EVAL_PLAIN,
         if qualifies { "yes" } else { "no" }
     );
-    let summary = serde_json::json!({ "totals": t, "repeats": a.repeats, "qualifies": qualifies });
+    let (description_sha256, schema_sha256) = tool_hashes();
+    let summary = serde_json::json!({
+        "totals": t,
+        "repeats": a.repeats,
+        "qualifies": qualifies,
+        "tool_description_sha256": description_sha256,
+        "tool_schema_sha256": schema_sha256,
+    });
     let report = Report::new("blocks", &m, summary, items);
     let path = report.write(a.out)?;
     println!("report: {}", path.display());
@@ -343,6 +366,14 @@ mod tests {
     }
 
     #[test]
+    fn the_hashes_are_stable_hex_of_what_the_model_sees() {
+        let (d, s) = tool_hashes();
+        assert_eq!((d.len(), s.len()), (64, 64));
+        assert_eq!(tool_hashes(), (d.clone(), s));
+        eprintln!("tool description sha256: {d}");
+    }
+
+    #[test]
     fn the_built_in_set_is_consistent() {
         let f = parse(BUILTIN).unwrap();
         let wanted: std::collections::BTreeSet<_> =
@@ -350,6 +381,10 @@ mod tests {
         // Every component is asked for, and there are cases where no block is wanted.
         assert_eq!(wanted.len(), 8, "{wanted:?}");
         let plain = f.cases.iter().filter(|c| c.expect.is_none()).count();
+        // The bar (`dn_blocks::{MIN_RIGHT, MAX_FALSE_POSITIVES}`) is "of 14" and "of 12": the
+        // fixture and the constants are pinned to those numbers, so neither can drift alone.
+        assert_eq!((dn_blocks::EVAL_WANTED, dn_blocks::EVAL_PLAIN), (14, 12));
+        assert_eq!((f.cases.len() - plain, plain), (14, 12));
         assert_eq!(plain, dn_blocks::EVAL_PLAIN as usize);
         assert_eq!(f.cases.len() - plain, dn_blocks::EVAL_WANTED as usize);
         let mut ids: Vec<_> = f.cases.iter().map(|c| &c.id).collect();
