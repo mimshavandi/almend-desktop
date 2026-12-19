@@ -14,7 +14,9 @@ pub use dn_secrets::{Secret, SecretError};
 /// The key store plus a short description the settings screen shows.
 #[derive(Clone)]
 pub struct Keys {
+    /// The keychain behind [`ReadOnce`] (the same object as `once`).
     pub store: Arc<dyn SecretStore>,
+    once: Arc<ReadOnce>,
     pub description: &'static str,
 }
 
@@ -28,22 +30,29 @@ impl Keys {
                 "a test opened the real OS keychain: use Keys::memory() or AppState::open_for_tests"
             );
         }
-        Self {
-            store: Arc::new(dn_secrets::KeyringStore::default()),
-            description: "your system keychain",
-        }
+        Self::over(
+            Arc::new(dn_secrets::KeyringStore::default()),
+            "your system keychain",
+        )
     }
 
-    /// In-memory store for tests.
+    /// In-memory store for tests, behind the same read-once layer as the keychain.
     pub fn memory() -> Self {
+        Self::over(Arc::new(dn_secrets::MemoryStore::new()), "memory (tests)")
+    }
+
+    /// `store` behind the read-once layer.
+    pub fn over(store: Arc<dyn SecretStore>, description: &'static str) -> Self {
+        let once = Arc::new(ReadOnce::new(store));
         Self {
-            store: Arc::new(dn_secrets::MemoryStore::new()),
-            description: "memory (tests)",
+            store: once.clone(),
+            once,
+            description,
         }
     }
 
     pub fn has(&self, provider_id: &str) -> Result<bool, SecretError> {
-        Ok(self.store.get(&SecretId::provider(provider_id))?.is_some())
+        self.once.has(&SecretId::provider(provider_id))
     }
 
     pub fn get(&self, provider_id: &str) -> Result<Option<Secret>, SecretError> {
@@ -56,6 +65,64 @@ impl Keys {
 
     pub fn delete(&self, provider_id: &str) -> Result<bool, SecretError> {
         self.store.delete(&SecretId::provider(provider_id))
+    }
+}
+
+/// Remembers, per launch, whether each secret exists, never its value. On macOS a keychain
+/// read of an item whose ACL doesn't list this exact binary asks for the login password, so
+/// asking "is there a key?" on every message meant a prompt per message. `get` always reads
+/// the store (the caller keeps the value where it is used, e.g. a provider's adapter) and
+/// records the answer's presence; [`Self::has`] answers from that record once known. Writes
+/// and deletes go to the store first; a failed one forgets the record.
+pub struct ReadOnce {
+    inner: Arc<dyn SecretStore>,
+    present: Mutex<HashMap<SecretId, bool>>,
+}
+
+impl ReadOnce {
+    pub fn new(inner: Arc<dyn SecretStore>) -> Self {
+        Self {
+            inner,
+            present: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn present(&self) -> std::sync::MutexGuard<'_, HashMap<SecretId, bool>> {
+        self.present.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether `id` exists: from the record, or one read of the store.
+    pub fn has(&self, id: &SecretId) -> Result<bool, SecretError> {
+        if let Some(p) = self.present().get(id) {
+            return Ok(*p);
+        }
+        Ok(self.get(id)?.is_some())
+    }
+}
+
+impl SecretStore for ReadOnce {
+    fn get(&self, id: &SecretId) -> Result<Option<Secret>, SecretError> {
+        let v = self.inner.get(id)?;
+        self.present().insert(id.clone(), v.is_some());
+        Ok(v)
+    }
+
+    fn set(&self, id: &SecretId, value: &Secret) -> Result<(), SecretError> {
+        let r = self.inner.set(id, value);
+        match &r {
+            Ok(()) => self.present().insert(id.clone(), true),
+            Err(_) => self.present().remove(id),
+        };
+        r
+    }
+
+    fn delete(&self, id: &SecretId) -> Result<bool, SecretError> {
+        let r = self.inner.delete(id);
+        match &r {
+            Ok(_) => self.present().insert(id.clone(), false),
+            Err(_) => self.present().remove(id),
+        };
+        r
     }
 }
 
@@ -293,10 +360,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn failing(e: fn() -> SecretError) -> Keys {
-        Keys {
-            store: Arc::new(Failing(e)),
-            description: "failing (tests)",
-        }
+        Keys::over(Arc::new(Failing(e)), "failing (tests)")
     }
 
     #[test]
@@ -352,10 +416,7 @@ pub(crate) mod tests {
             gate: std::sync::Mutex::new(gate),
             calls: Default::default(),
         });
-        let keys = Keys {
-            store: store.clone(),
-            description: "hanging (tests)",
-        };
+        let keys = Keys::over(store.clone(), "hanging (tests)");
         let checks = KeyChecks::default();
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
