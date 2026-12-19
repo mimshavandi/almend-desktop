@@ -30,6 +30,7 @@ import {
   type UpdateCheck,
 } from "../ipc/types";
 import { markArtifact } from "../artifactMarks";
+import { autoRepairs, liveVersions } from "../autoRepair";
 import { onHubDownloadFinished } from "../hubDownloads";
 import { chatModel, chatModelReady, describeModel, modelName, providerName } from "../models";
 import { artifactFrameUrl, isMac, mod } from "../platform";
@@ -141,8 +142,6 @@ function Shell({ api }: { api: Api }) {
   // A switch waiting for the consent dialog, with the chat it is for.
   const [pendingSwitch, setPendingSwitch] = useState<{ ref: string; id: Id | null } | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
-  // Counts up when the person sends a message of their own: a fresh chain of automatic artifact repairs.
-  const [repairEpoch, setRepairEpoch] = useState(0);
   const pickModelRef = useRef<(ref: string, id: Id | null) => Promise<void>>(async () => undefined);
   // The chat's own model can't answer (gone, or no key): the error offers the picker (#878).
   const [modelGone, setModelGone] = useState(false);
@@ -592,6 +591,7 @@ function Shell({ api }: { api: Api }) {
   const onEvent = useCallback(
     (event: ChatEvent) => {
       if (event.type === "artifact_changed") {
+        liveVersions.note(event.artifact_id, event.version);
         if (event.conversation_id === openIdRef.current) {
           void refreshArtifacts(event.conversation_id, event.artifact_id);
           announceRef.current?.(`Artifact ${event.title}, version ${event.version}`);
@@ -1321,7 +1321,7 @@ function Shell({ api }: { api: Api }) {
             composerRef={composerRef}
             voiceApi={api}
             onSend={(text) => {
-              setRepairEpoch((n) => n + 1);
+              autoRepairs.reset(); // the person spoke: automatic artifact repairs count afresh
               return send(text);
             }}
             onStop={() => void stop()}
@@ -1502,7 +1502,7 @@ function Shell({ api }: { api: Api }) {
           onRestore={(aid, n) => void restoreArtifact(aid, n)}
           onFix={(prompt) => void send(prompt)}
           busy={chat.awaiting || chat.streamingId !== null}
-          repairEpoch={repairEpoch}
+          chatId={chat.conversationId}
           modelName={(ref) => modelName(ref, catalog)}
           modelLine={(ref) => {
             const info = describeModel(ref, catalog);

@@ -7,7 +7,7 @@ import { ArrowLeft, Code2, FileText, Image, LayoutTemplate, Network, Sparkles } 
 import { useEffect, useRef, useState, type ReactElement } from "react";
 import type { ArtifactView as SandboxView, Artifact as SandboxArtifact, FixRequest, KeyPress } from "@dn-artifacts";
 import { ArtifactWebviewFrame } from "../artifactWebview";
-import { AutoRepair } from "../autoRepair";
+import { autoRepairs, liveVersions } from "../autoRepair";
 import type { Api } from "../ipc/commands";
 import { isMac, usesArtifactWebview } from "../platform";
 import type { ArtifactCapability, ArtifactDetail, ArtifactSummary, ArtifactType, ArtifactVersionView, Id } from "../ipc/types";
@@ -45,8 +45,8 @@ export interface ArtifactPaneProps {
   notice?: string | null;
   /** The model is answering: an automatic repair waits until it is done. */
   busy?: boolean;
-  /** Counts up when the person says something of their own: a fresh chain of automatic repairs. */
-  repairEpoch?: number;
+  /** The chat that is open. An artifact of another chat is never repaired on its own. */
+  chatId?: Id | null;
 }
 
 /**
@@ -152,25 +152,29 @@ export function ArtifactPane(p: ArtifactPaneProps) {
   const latest = useRef(p);
   latest.current = p;
   const hasDetail = p.detail !== null;
-  // The app's own repairs of an error (autoRepair.ts): a bounded loop with two stops.
-  const repair = useRef(new AutoRepair());
+  // The app's own repairs of an error (autoRepair.ts): a bounded loop, with its state outside the
+  // pane, only for what the model made in this session, and only in the chat that is open.
   const waiting = useRef<FixRequest | null>(null);
   const [stopped, setStopped] = useState<string | null>(null);
   const consider = (req: FixRequest): void => {
     const cur = latest.current;
-    const newest = cur.detail?.id === req.artifactId ? cur.detail.versions.at(-1)?.n : undefined;
-    if (newest !== req.version) return; // an older version on screen is the person's to look at
+    const d = cur.detail;
+    if (d === null || d.id !== req.artifactId) return;
+    if (d.versions.at(-1)?.n !== req.version) return; // an older version on screen is the person's to look at
+    if (cur.chatId == null || d.conversation_id !== cur.chatId) return;
+    if (!liveVersions.isLive(req.artifactId, req.version)) return;
     if (cur.busy === true) {
       waiting.current = req;
       return;
     }
-    const d = repair.current.decide(req.artifactId, req.content, req.issues[0]?.message ?? "");
-    if (d.act === "stop") {
-      setStopped(d.message);
+    const r = autoRepairs.decide(req.artifactId, req.version, req.content, req.issues[0]?.message ?? "");
+    if (r.act === "ignore") return;
+    if (r.act === "stop") {
+      setStopped(r.message);
       return;
     }
     setStopped(null);
-    cur.onFix(req.promptFor({ auto: { n: d.n, of: d.of } }));
+    cur.onFix(req.promptFor({ auto: { n: r.n, of: r.of } }));
   };
   const considerRef = useRef(consider);
   considerRef.current = consider;
@@ -181,11 +185,6 @@ export function ArtifactPane(p: ArtifactPaneProps) {
       considerRef.current(req);
     }
   }, [p.busy]);
-  useEffect(() => {
-    repair.current.reset();
-    waiting.current = null;
-    setStopped(null);
-  }, [p.repairEpoch]);
 
   useEffect(() => {
     if (!hasDetail) return;
@@ -199,8 +198,8 @@ export function ArtifactPane(p: ArtifactPaneProps) {
           frameUrl: latest.current.frameUrl,
           onRestore: (id, n) => latest.current.onRestore(id, n),
           onFix: (req) => {
-            // The person asked: a fresh chain, and the note of a stop is answered.
-            repair.current.reset(req.artifactId);
+            // The person asked: fresh chains, and the note of a stop is answered.
+            autoRepairs.reset();
             setStopped(null);
             latest.current.onFix(req.prompt);
           },

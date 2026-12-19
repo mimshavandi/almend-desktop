@@ -16,12 +16,18 @@ export interface FixMessage {
 const HEAD =
   /^Artifact (\S+) \(version (\d+), (a page|an app|a diagram|an image|a document|code)\) reported problems while running\.(?: Automatic repair (\d+) of (\d+)\.)? /;
 const BEGIN = "<<<ARTIFACT_REPORT";
+const END = "ARTIFACT_REPORT>>>";
 
-/** `null` for any other text. */
+/**
+ * `null` for any other text. This reads the shape; the chat also requires that the artifact it
+ * names is one of this chat's before it shows the row, so a message the person typed about no
+ * artifact of theirs stays as written.
+ */
 export function parseFixMessage(text: string): FixMessage | null {
   const m = HEAD.exec(text);
   const at = text.indexOf(BEGIN);
-  if (m === null || at < 0) return null;
+  // The report closes the message, as the app writes it, and nothing follows it.
+  if (m === null || at < 0 || !text.endsWith(END)) return null;
   return {
     artifactId: m[1] as string,
     version: Number(m[2]),

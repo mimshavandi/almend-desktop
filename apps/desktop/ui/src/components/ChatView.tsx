@@ -220,6 +220,7 @@ export function ChatView(p: Props) {
   }, [focusAfterRemove, fileCount]);
   const streaming = p.state.streamingId !== null;
   const lastId = p.state.messages[p.state.messages.length - 1]?.id;
+  const chatArtifactIds = new Set(Object.values(p.artifactCards).flatMap((cards) => cards.map((c) => c.id)));
 
   // Follow the stream while the reader is near the bottom.
   useEffect(() => {
@@ -397,6 +398,7 @@ export function ChatView(p: Props) {
                   live={p.state.tools[m.id] ?? []}
                   results={results}
                   artifacts={p.artifactCards[m.id] ?? []}
+                  chatArtifactIds={chatArtifactIds}
                   skill={p.answerSkills?.[m.id]}
                   onOpenArtifact={p.onOpenArtifact}
                   summarising={p.state.summarising === m.id}
@@ -659,6 +661,7 @@ export function Message({
   results,
   artifacts,
   onOpenArtifact,
+  chatArtifactIds,
   skill,
   rateLimited,
   onChooseModel,
@@ -692,6 +695,8 @@ export function Message({
   results: Map<string, ToolResult>;
   artifacts: ArtifactCardInfo[];
   onOpenArtifact: (id: Id) => void;
+  /** Ids of this chat's artifacts: a repair row is shown only for one of them. */
+  chatArtifactIds?: ReadonlySet<Id> | undefined;
 }) {
   const toast = useToast();
   const raw = messageText(m);
@@ -712,7 +717,7 @@ export function Message({
   const cards = orderCards(calls, artifacts);
   const text = raw;
   const fix = m.role === "user" ? parseFixMessage(text) : null;
-  if (fix !== null) return <FixRow fix={fix} />;
+  if (fix !== null && chatArtifactIds?.has(fix.artifactId) === true) return <FixRow fix={fix} />;
   if (m.role === "user") {
     return (
       <article className="msg msg-user" aria-label="You" data-testid="message-user">

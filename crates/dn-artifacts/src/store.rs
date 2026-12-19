@@ -308,38 +308,40 @@ pub(crate) fn normalise_newlines(s: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// What the host says when it takes a code fence off a diagram.
-const FENCE_NOTE: &str = "The ``` fence around the diagram was removed: a diagram's content is \
-    the diagram only, starting with its type (for example `graph TD`), with no fences.";
-
 /// A diagram's content is the diagram itself. Models often wrap it in a Markdown fence
-/// (```` ```mermaid … ``` ````), which the renderer then reads as text and refuses. This takes off
-/// one leading fence line (a bare fence, or one naming `mermaid` or `mmd`) and one trailing fence
-/// line, then trims. It is a rule about the input's shape at the write boundary, not a repair of
-/// a failure: a diagram never contains a fence line of its own, and the model is told it happened.
-pub(crate) fn strip_diagram_fence(s: &str) -> Option<String> {
+/// (```` ```mermaid … ``` ````, with any info text, or `~~~`), which the renderer then reads as
+/// text and refuses. When the content opens with a fence line and closes with a fence line of
+/// the same kind (at least as long), both are taken off and the rest is trimmed. Never one half:
+/// a lone opener or closer is left for the renderer's error, which names the fix. It is a rule
+/// about the input's shape at the write boundary, not a repair of a failure, and the model is told
+/// exactly what was removed. Returns the cleaned text and the opener line that was removed.
+pub(crate) fn strip_diagram_fence(s: &str) -> Option<(String, String)> {
     let t = s.trim();
-    let mut lines: Vec<&str> = t.lines().collect();
-    let mut changed = false;
-    if let Some(first) = lines.first() {
-        let f = first.trim();
-        if let Some(rest) = f.strip_prefix("```") {
-            let tag = rest.trim().to_ascii_lowercase();
-            if tag.is_empty() || tag == "mermaid" || tag == "mmd" {
-                lines.remove(0);
-                changed = true;
-            }
-        }
+    let lines: Vec<&str> = t.lines().collect();
+    if lines.len() < 2 {
+        return None;
     }
-    if lines.last().is_some_and(|l| l.trim() == "```") {
-        lines.pop();
-        changed = true;
+    let opener = lines[0].trim();
+    let fence_char = opener.chars().next().filter(|c| *c == '`' || *c == '~')?;
+    let run = opener.chars().take_while(|c| *c == fence_char).count();
+    if run < 3 {
+        return None;
     }
-    changed.then(|| lines.join("\n").trim().to_owned())
+    // A backtick fence's info text may not contain a backtick (so a one-line ```code``` is not one).
+    if fence_char == '`' && opener[run..].contains('`') {
+        return None;
+    }
+    let closer = lines[lines.len() - 1].trim();
+    let closer_run = closer.chars().take_while(|c| *c == fence_char).count();
+    if closer_run < run || closer_run != closer.len() {
+        return None;
+    }
+    let body = lines[1..lines.len() - 1].join("\n");
+    Some((body.trim().to_owned(), opener.to_owned()))
 }
 
 /// [`strip_diagram_fence`] for a diagram artifact; anything else passes through. Adds the note
-/// for the model when something was taken off.
+/// for the model, saying which fence was removed.
 fn unfence<'a>(
     artifact_type: &ArtifactType,
     content: std::borrow::Cow<'a, str>,
@@ -349,8 +351,13 @@ fn unfence<'a>(
         return content;
     }
     match strip_diagram_fence(&content) {
-        Some(clean) => {
-            notes.push(FENCE_NOTE.to_owned());
+        Some((clean, opener)) => {
+            let shown: String = opener.chars().take(24).collect();
+            notes.push(format!(
+                "The fence around the diagram (`{shown}` and its closing line) was removed: a \
+                 diagram's content is the diagram only, starting with its type (for example \
+                 `graph TD`), with no fences."
+            ));
             std::borrow::Cow::Owned(clean)
         }
         None => content,
@@ -1635,15 +1642,17 @@ pub(crate) mod tests {
     #[test]
     fn a_fence_around_a_diagram_is_taken_off_and_the_model_is_told() {
         // The shapes a model wraps a diagram in: a named fence, a bare one, other case, CRLF,
-        // surrounding blank lines, an unclosed fence, and the whole as one line.
+        // surrounding blank lines, another language or title, a longer fence, and tildes.
         let fenced = [
             format!("```mermaid\n{DIAGRAM}\n```"),
             format!("```\n{DIAGRAM}\n```"),
             format!("```Mermaid\n{DIAGRAM}\n```\n"),
             format!("\n\n```mmd\n{DIAGRAM}\n```  \n\n"),
             format!("```mermaid\r\n{}\r\n```", DIAGRAM.replace('\n', "\r\n")),
-            format!("```mermaid\n{DIAGRAM}"),
-            format!("{DIAGRAM}\n```"),
+            format!("```js\n{DIAGRAM}\n```"),
+            format!("```mermaid title=\"How it works\"\n{DIAGRAM}\n```"),
+            format!("````mermaid\n{DIAGRAM}\n````"),
+            format!("~~~mermaid\n{DIAGRAM}\n~~~"),
         ];
         for (i, content) in fenced.iter().enumerate() {
             let conn = db();
@@ -1656,7 +1665,47 @@ pub(crate) mod tests {
                 "case {i}"
             );
             assert_eq!(applied.notes.len(), 1, "case {i}");
-            assert!(applied.notes[0].contains("fence"), "case {i}");
+            // The note says which fence it was.
+            let opener: String = content
+                .trim()
+                .lines()
+                .next()
+                .unwrap()
+                .trim()
+                .chars()
+                .take(24)
+                .collect();
+            assert!(
+                applied.notes[0].contains(&opener),
+                "case {i}: {}",
+                applied.notes[0]
+            );
+        }
+    }
+
+    #[test]
+    fn half_a_fence_is_never_taken_off() {
+        // A lone opener, a lone closer, a closer shorter than the opener, a different kind of
+        // fence at each end, and an inline ```code```: all left as written, with no note.
+        for (i, content) in [
+            format!("```mermaid\n{DIAGRAM}"),
+            format!("{DIAGRAM}\n```"),
+            format!("````mermaid\n{DIAGRAM}\n```"),
+            format!("```mermaid\n{DIAGRAM}\n~~~"),
+            "```graph TD```".to_owned(),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let conn = db();
+            let store = ArtifactStore::new(&conn);
+            let applied = diagram_op(&store, Id::new(), content);
+            assert_eq!(
+                store.latest(applied.artifact_id).unwrap().content,
+                content.trim(),
+                "case {i}"
+            );
+            assert!(applied.notes.is_empty(), "case {i}");
         }
     }
 
@@ -1691,11 +1740,6 @@ pub(crate) mod tests {
         let applied = diagram_op(&store, Id::new(), DIAGRAM);
         assert_eq!(store.latest(applied.artifact_id).unwrap().content, DIAGRAM);
         assert!(applied.notes.is_empty());
-        // A fence line that names another language is not taken for a diagram's.
-        assert_eq!(
-            strip_diagram_fence("```js\nx\n```"),
-            Some("```js\nx".to_owned())
-        );
         assert_eq!(strip_diagram_fence("graph TD\n  A --> B"), None);
     }
 
@@ -1720,8 +1764,15 @@ pub(crate) mod tests {
         assert_eq!(r.version.n, 2);
         assert_eq!(store.latest(id).unwrap().content, DIAGRAM);
         assert_eq!(r.notes.len(), 1);
-        // A patch that puts the fence in leaves a diagram without it.
-        let u = update(&store, conv, id, "graph TD", "```mermaid\ngraph TD").unwrap();
+        // A patch whose result is fenced leaves a diagram without the fence.
+        let u = update(
+            &store,
+            conv,
+            id,
+            DIAGRAM,
+            &format!("```mermaid\n{DIAGRAM}\n```"),
+        )
+        .unwrap();
         assert_eq!(u.version.n, 3);
         assert_eq!(store.latest(id).unwrap().content, DIAGRAM);
         assert_eq!(u.notes.len(), 1);

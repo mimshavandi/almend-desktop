@@ -15,6 +15,10 @@ describe("parseFixMessage", () => {
   it("reads a manual one", () => {
     expect(parseFixMessage(MANUAL)).toMatchObject({ what: "an app", auto: null });
   });
+  it("needs the report to close the message, as the app writes it", () => {
+    expect(parseFixMessage(`${AUTO} and a few words after`)).toBeNull();
+    expect(parseFixMessage(AUTO.replace("ARTIFACT_REPORT>>>", ""))).toBeNull();
+  });
   it("leaves any other message alone", () => {
     expect(parseFixMessage("Artifact a1 is nice")).toBeNull();
     expect(parseFixMessage("explain how LLMs work")).toBeNull();
