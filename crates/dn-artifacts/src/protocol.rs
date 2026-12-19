@@ -103,7 +103,7 @@ const ARTIFACT_CREATE_DESCRIPTION: &str = "Create an artifact: a self-contained 
     (`./chart`), `.css`, data files (`.json`, `.csv` or `.txt`, or any text file with `?raw`) \
     and images or fonts in Base64. A React artifact that should remember things between visits \
     asks for `capabilities: [\"storage\"]` and uses `window.almend.storage` (`get(key)`, \
-    `set(key, value)`, `delete(key)`, `keys()`; values are strings, so use JSON; up to 5 MB). Never use `localStorage`, `sessionStorage`, `indexedDB` or `document.cookie`: they fail in the sandbox and a page that names one is refused. \
+    `set(key, value)`, `delete(key)`, `keys()`; values are strings, so use JSON; up to 5 MB; each call returns a promise, so `await` it). Never use `localStorage`, `sessionStorage`, `indexedDB` or `document.cookie`: they fail in the sandbox and a page that names one is refused. \
     An artifact that should ask the person's own AI model questions asks for \
     `capabilities: [\"model\"]` and uses `await window.almend.model.complete(messages, { max_tokens })`, \
     where `messages` is a list of `{ role: \"user\" | \"assistant\", content }` ending with a user \
