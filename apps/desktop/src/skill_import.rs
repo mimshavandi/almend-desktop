@@ -28,6 +28,10 @@ pub struct PickedSkill {
 
 /// Names Windows keeps for devices, with or without an extension, in any case.
 fn reserved(n: &str) -> bool {
+    // Windows drops a trailing dot or space, so such a name can't be created as written.
+    if n.ends_with('.') || n.ends_with(' ') {
+        return true;
+    }
     let stem = n.split('.').next().unwrap_or(n).to_ascii_lowercase();
     matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
         || ["com", "lpt"].iter().any(|p| {
@@ -385,11 +389,18 @@ mod tests {
             .unwrap_or_default()
     }
 
+    /// The library as it is now: the bundled skills and what is in `user`.
+    fn library(user: &Path) -> crate::skills::Library {
+        let bundled = crate::agent::skills_dir(None).expect("repo skills/");
+        crate::skills::Library::load(Some(&bundled), Some(user.to_path_buf()))
+    }
+
     #[test]
     fn a_skill_folder_is_copied_with_its_files_and_loads() {
         let t = Tmp::new("ok");
         let src = skill(&t.0.join("elsewhere"), "meeting-notes");
         let user = user_dir(&t);
+        let lib = library(&user);
         assert_eq!(
             pick(&src, &user).unwrap(),
             PickedSkill {
@@ -398,7 +409,7 @@ mod tests {
             }
         );
         assert_eq!(
-            import(&src, &user, false, crate::skills::check_staged),
+            import(&src, &user, false, |p| crate::skills::check_staged(&lib, p)),
             Ok("meeting-notes".into())
         );
         assert_eq!(
@@ -437,12 +448,13 @@ mod tests {
     fn a_copy_the_scanner_blocks_is_not_put_in_place_and_the_old_skill_stays() {
         let t = Tmp::new("blocked");
         let user = user_dir(&t);
+        let lib = library(&user);
         let src = skill(&t.0.join("in"), "keeper");
-        import(&src, &user, false, crate::skills::check_staged).unwrap();
+        import(&src, &user, false, |p| crate::skills::check_staged(&lib, p)).unwrap();
         // A file over the scanner's per-file limit can't be read in full, so the skill is blocked.
         let big = vec![b'a'; Limits::default().max_file_bytes as usize + 1];
         fs::write(src.join("notes/huge.md"), big).unwrap();
-        let err = import(&src, &user, true, crate::skills::check_staged).unwrap_err();
+        let err = import(&src, &user, true, |p| crate::skills::check_staged(&lib, p)).unwrap_err();
         assert!(
             matches!(&err, Refused::Blocked(m) if m.contains("scanner")),
             "{err:?}"
@@ -464,7 +476,9 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            import(&moved, &user, false, crate::skills::check_staged),
+            import(&moved, &user, false, |p| crate::skills::check_staged(
+                &lib, p
+            )),
             Err(Refused::Blocked(_))
         ));
         assert!(!user.join("fresh").exists());
@@ -474,6 +488,7 @@ mod tests {
     fn a_skill_whose_name_doesnt_match_its_folder_is_blocked_before_it_is_copied_in() {
         let t = Tmp::new("mismatch");
         let user = user_dir(&t);
+        let lib = library(&user);
         let src = skill(&t.0.join("in"), "one-name");
         fs::write(
             src.join("SKILL.md"),
@@ -481,7 +496,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            import(&src, &user, false, crate::skills::check_staged),
+            import(&src, &user, false, |p| crate::skills::check_staged(&lib, p)),
             Err(Refused::Blocked(_))
         ));
         assert!(!user.join("one-name").exists());
@@ -724,5 +739,66 @@ mod tests {
         assert!(!data.join(".skills-replaced-3-4").exists());
         assert!(data.join("other").exists());
         assert!(user.exists());
+    }
+
+    #[test]
+    fn a_built_in_skills_name_is_refused_and_nothing_is_left_behind() {
+        let t = Tmp::new("builtin");
+        let user = user_dir(&t);
+        let lib = library(&user);
+        let name = lib
+            .list()
+            .into_iter()
+            .find(|s| s.source == crate::skills::SkillSource::Builtin)
+            .expect("a built-in skill")
+            .name;
+        let src = skill(&t.0.join("in"), &name);
+        let err = import(&src, &user, false, |p| crate::skills::check_staged(&lib, p)).unwrap_err();
+        assert!(
+            matches!(&err, Refused::Blocked(m) if m.contains("built-in skill")),
+            "{err:?}"
+        );
+        assert!(!user.join(&name).exists());
+        assert!(hidden_leftovers(&t).is_empty());
+        // The guide's name is reserved too.
+        let guide = skill(&t.0.join("in2"), dn_artifacts::protocol::GUIDE_DOC);
+        let err = import(&guide, &user, false, |p| {
+            crate::skills::check_staged(&lib, p)
+        })
+        .unwrap_err();
+        assert!(
+            matches!(&err, Refused::Blocked(m) if m.contains("guide")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn the_cap_on_the_persons_skills_is_refused_but_a_replace_adds_none() {
+        let t = Tmp::new("cap");
+        let user = user_dir(&t);
+        for i in 0..crate::skills::MAX_USER_SKILLS {
+            skill(&user, &format!("skill-{i}"));
+        }
+        let lib = library(&user);
+        let src = skill(&t.0.join("in"), "one-too-many");
+        let err = import(&src, &user, false, |p| crate::skills::check_staged(&lib, p)).unwrap_err();
+        assert!(
+            matches!(&err, Refused::Blocked(m) if m.contains("Only 100")),
+            "{err:?}"
+        );
+        assert!(!user.join("one-too-many").exists());
+        let again = skill(&t.0.join("in"), "skill-7");
+        assert_eq!(
+            import(&again, &user, true, |p| crate::skills::check_staged(
+                &lib, p
+            )),
+            Ok("skill-7".into())
+        );
+    }
+
+    #[test]
+    fn trailing_dots_and_spaces_are_refused_in_names_inside_the_skill() {
+        assert!(reserved("notes.") && reserved("notes "));
+        assert!(!reserved("notes.md"));
     }
 }

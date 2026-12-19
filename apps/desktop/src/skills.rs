@@ -215,35 +215,15 @@ impl Library {
             let ruleset = dn_skillscan::Ruleset::builtin(&dn_skillscan::Limits::default());
             for s in skills {
                 let file = format!("{}/{}", s.name, dn_agent::chat_skill::SKILL_FILE);
-                if s.name == dn_artifacts::protocol::GUIDE_DOC {
+                if let Some(message) = name_refusal(
+                    &s.name,
+                    out.skills.iter().any(|b| b.skill.name == s.name),
+                    taken,
+                ) {
                     out.problems.push(SkillProblem {
                         file,
                         source: SkillSource::User,
-                        message: format!(
-                            "\"{}\" is a built-in guide's name. Rename the folder and the name \
-                             in the file.",
-                            s.name
-                        ),
-                    });
-                    continue;
-                }
-                if out.skills.iter().any(|b| b.skill.name == s.name) {
-                    out.problems.push(SkillProblem {
-                        file,
-                        source: SkillSource::User,
-                        message: format!(
-                            "A built-in skill is already called \"{}\". Rename the folder and \
-                             the name in the file.",
-                            s.name
-                        ),
-                    });
-                    continue;
-                }
-                if taken == MAX_USER_SKILLS {
-                    out.problems.push(SkillProblem {
-                        file,
-                        source: SkillSource::User,
-                        message: format!("Only {MAX_USER_SKILLS} of your skills can load."),
+                        message,
                     });
                     continue;
                 }
@@ -425,10 +405,26 @@ fn scan_skill(
     scan_blocks(ruleset, folder, &texts)
 }
 
+/// Why a person's skill of this name can't load, apart from what is in its files: a built-in
+/// guide's name, a built-in skill's name, or the cap on their skills (`taken` already load).
+fn name_refusal(name: &str, is_builtin: bool, taken: usize) -> Option<String> {
+    if name == dn_artifacts::protocol::GUIDE_DOC {
+        return Some(format!(
+            "\"{name}\" is a built-in guide's name. Rename the folder and the name in the file."
+        ));
+    }
+    if is_builtin {
+        return Some(format!(
+            "A built-in skill is already called \"{name}\". Rename the folder and the name in the file."
+        ));
+    }
+    (taken >= MAX_USER_SKILLS).then(|| format!("Only {MAX_USER_SKILLS} of your skills can load."))
+}
+
 /// Whether a folder that is about to become one of the person's skills would load: the same
 /// format check, allowlist check and scanner as `reload`. `Err` is the reason, for Settings.
-/// The folder's own name must be the skill's name, as for any skill.
-pub fn check_staged(folder: &Path) -> std::result::Result<(), String> {
+/// The folder's own name must be the skill's name, as for any skill. `lib` is what is loaded now.
+pub fn check_staged(lib: &Library, folder: &Path) -> std::result::Result<(), String> {
     let first = |e: &ManifestError| {
         e.problems
             .iter()
@@ -441,6 +437,20 @@ pub fn check_staged(folder: &Path) -> std::result::Result<(), String> {
     };
     let s = dn_agent::chat_skill::load(&folder.join(dn_agent::chat_skill::SKILL_FILE))
         .map_err(|e| first(&e))?;
+    // The same name rules as `reload`. A skill that replaces one of the same name adds none.
+    let now = lib.current();
+    let taken = now
+        .skills
+        .iter()
+        .filter(|k| k.source == SkillSource::User && k.skill.name != s.name)
+        .count();
+    let builtin = now
+        .skills
+        .iter()
+        .any(|k| k.source == SkillSource::Builtin && k.skill.name == s.name);
+    if let Some(message) = name_refusal(&s.name, builtin, taken) {
+        return Err(message);
+    }
     ToolAllowlist::new(&s.allowed_tools)?;
     let local = dn_agent::chat_skill::load_local(folder, &s).map_err(|e| first(&e))?;
     let ruleset = dn_skillscan::Ruleset::builtin(&dn_skillscan::Limits::default());
