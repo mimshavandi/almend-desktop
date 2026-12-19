@@ -163,6 +163,9 @@ export function ArtifactPane(p: ArtifactPaneProps) {
     if (d.versions.at(-1)?.n !== req.version) return; // an older version on screen is the person's to look at
     if (cur.chatId == null || d.conversation_id !== cur.chatId) return;
     if (!liveVersions.isLive(req.artifactId, req.version)) return;
+    // A version that asks for the person's permission (storage, the model, files) may be
+    // reporting a refusal that waits for their Allow: that is theirs to answer, not a bug to repair.
+    if (askedCapabilities(d.versions.at(-1)?.capabilities ?? [], usesArtifactWebview).length > 0) return;
     if (cur.busy === true) {
       waiting.current = req;
       return;

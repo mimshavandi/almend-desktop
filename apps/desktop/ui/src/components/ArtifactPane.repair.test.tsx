@@ -99,6 +99,15 @@ describe("automatic repair", () => {
     expect(onFix).not.toHaveBeenCalled();
   });
 
+  it("leaves a version that asks for a permission to the person (its error may be a refusal awaiting Allow)", async () => {
+    made("a1", 1);
+    const d = detail(1, "c1");
+    (d.versions[0] as { capabilities: string[] }).capabilities = ["model"];
+    const { onFix, view } = await mount(d);
+    act(() => view().onIssues(report(1, "c1", 'dn-model {"ask":"not_allowed"}')));
+    expect(onFix).not.toHaveBeenCalled();
+  });
+
   it("refuses an artifact of another chat", async () => {
     made("a1", 1);
     const { onFix, view } = await mount(detail(1, "c1", "a1", "other-chat"));
