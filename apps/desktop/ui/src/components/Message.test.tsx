@@ -1,7 +1,8 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
-import type { StoredMessage } from "../ipc/types";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { BlockAction, StoredMessage } from "../ipc/types";
 import { type ArtifactCardInfo, Message } from "./ChatView";
+import { configureBlocks } from "./InlineBlock";
 import { TooltipProvider } from "./primitives";
 import { ToastProvider } from "./toast";
 
@@ -170,5 +171,62 @@ describe("a step with nothing to show", () => {
       "utf8",
     ) as string;
     expect(css).toContain(".msg-assistant:empty { display: none; }");
+  });
+});
+
+describe("inline blocks in an answer (ADR-0034)", () => {
+  const button = {
+    id: "root",
+    component: "ActionButton",
+    label: "Summarise",
+    action: { event: { name: "send_message" } },
+  } as const;
+  const showBlock = (id: string) =>
+    ({ id, name: "show_block", arguments: { version: "1.0", createSurface: { components: [button] } } }) as StoredMessage["tool_calls"][number];
+
+  function draw(m: StoredMessage, results: [string, { text: string; isError: boolean }][], onBlockAction?: (messageId: string, callId: string, action: BlockAction) => Promise<boolean>) {
+    configureBlocks(async () => ({ component: button, problems: [] }));
+    return render(
+      <ToastProvider>
+        <TooltipProvider>
+          <Message
+            m={m}
+            catalog={null as never}
+            streaming={false}
+            isLast={false}
+            canRetry={false}
+            onRetry={() => {}}
+            summarising={false}
+            sizeSaved={[]}
+            live={[]}
+            results={new Map(results)}
+            artifacts={[]}
+            onOpenArtifact={() => {}}
+            newChat={undefined}
+            {...(onBlockAction !== undefined ? { onBlockAction } : {})}
+          />
+        </TooltipProvider>
+      </ToastProvider>,
+    );
+  }
+
+  it("an accepted show_block call is drawn as its block, not as a tool card, and a click names the message and call", async () => {
+    const onBlockAction = vi.fn(async () => true);
+    const { container } = draw(msg({}, [showBlock("b1")]), [["b1", { text: "The block is shown.", isError: false }]], onBlockAction);
+    fireEvent.click(await screen.findByRole("button", { name: "Summarise" }));
+    expect(onBlockAction).toHaveBeenCalledWith("m1", "b1", { kind: "click" });
+    expect(container.textContent).not.toContain("show_block");
+  });
+
+  it("a refused show_block call stays a tool card with its error, and draws no block", async () => {
+    const { container } = draw(msg({}, [showBlock("b1")]), [["b1", { text: "The block was not shown.", isError: true }]]);
+    await waitFor(() => expect(container.textContent).toContain("show_block"));
+    expect(screen.queryByRole("button", { name: "Summarise" })).toBeNull();
+  });
+
+  it("an a2ui fence in the answer's text is only text", () => {
+    const fence = "```a2ui\n" + JSON.stringify({ version: "1.0", createSurface: { components: [button] } }) + "\n```";
+    draw(msg({ content: [{ type: "text", text: fence }] as StoredMessage["content"] }), []);
+    expect(screen.queryByRole("button", { name: "Summarise" })).toBeNull();
   });
 });

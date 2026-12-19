@@ -8,6 +8,7 @@ import {
   type AddonViewSummary,
   type AppInfo,
   type ApprovalDecision,
+  type BlockAction,
   type ApprovalPrompt,
   type ArtifactDetail,
   type ArtifactSummary,
@@ -36,6 +37,7 @@ import { artifactFrameUrl, isMac, mod } from "../platform";
 import { chatReducer, initialChat } from "../state/chat";
 import { AddonConsent } from "./AddonConsent";
 import { ArtifactPane, NO_ARTIFACT_TOOLS } from "./ArtifactPane";
+import { configureBlocks } from "./InlineBlock";
 import { configureSources } from "./Sources";
 import { CloudConsentDialog } from "./CloudConsentDialog";
 import { AddonView } from "./AddonView";
@@ -68,6 +70,7 @@ const MODEL_GONE = ["model_unavailable", "model_source_required"];
 
 export function App({ api = realApi }: { api?: Api }) {
   configureSources(api.messageSources, api.knowledgeStatus);
+  configureBlocks(api.blockCheck);
   return (
     <TooltipProvider>
       <ToastProvider>
@@ -711,6 +714,29 @@ function Shell({ api }: { api: Api }) {
     [api, chat.conversationId, newChatProject, onEvent, refreshConversations, skill, noteAnswerSkill, pendingModel],
   );
 
+  /** A click on an inline block: the engine sends the message built from the stored block. */
+  const sendBlock = useCallback(
+    async (messageId: Id, callId: string, action: BlockAction): Promise<boolean> => {
+      const id = chat.conversationId;
+      if (id === null) return false;
+      setError(null);
+      setConsent(null);
+      dispatch({ kind: "sending" });
+      try {
+        const turn = await api.sendBlockAction(id, messageId, callId, action, onEvent);
+        dispatch({ kind: "turn_started", conversationId: id, turn });
+        noteAnswerSkill(turn);
+        void refreshConversations();
+        return true;
+      } catch (e) {
+        dispatch({ kind: "turn_failed" });
+        failed(e);
+        return false;
+      }
+    },
+    [api, chat.conversationId, onEvent, refreshConversations, noteAnswerSkill],
+  );
+
   /** Starts a chat in a project from its home with the first message; false when it didn't start. */
   const startInProject = useCallback(
     async (projectId: Id, text: string): Promise<boolean> => {
@@ -1312,6 +1338,7 @@ function Shell({ api }: { api: Api }) {
             composerRef={composerRef}
             voiceApi={api}
             onSend={send}
+            onBlockAction={sendBlock}
             onStop={() => void stop()}
             onRegenerate={() => void regenerate()}
             contextNeeded={contextNeeded}

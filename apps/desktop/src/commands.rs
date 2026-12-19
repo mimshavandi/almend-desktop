@@ -35,6 +35,30 @@ pub(crate) async fn blocking<T: Send + 'static>(
         })?
 }
 
+/// What the chat learns about an inline block (ADR-0034): the one component that passed, or
+/// why it did not. The UI draws only a component that came back here.
+#[derive(Debug, Serialize)]
+pub struct BlockCheck {
+    pub component: Option<serde_json::Value>,
+    pub problems: Vec<String>,
+}
+
+/// Checks the argument of one `show_block` call against the catalog. The same check ran when
+/// the model made the call; it runs again so the window never trusts what it was handed.
+#[tauri::command]
+pub fn block_check(arguments: serde_json::Value) -> BlockCheck {
+    match dn_blocks::check_value(&arguments) {
+        Ok(b) => BlockCheck {
+            component: Some(b.component),
+            problems: vec![],
+        },
+        Err(problems) => BlockCheck {
+            component: None,
+            problems,
+        },
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct AppInfo {
     pub version: &'static str,

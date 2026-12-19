@@ -22,6 +22,8 @@ import type {
   KnowledgeStatus,
   MessageSources,
   AppInfo,
+  BlockAction,
+  BlockCheck,
   ApprovalDecision,
   ArtifactCapability,
   ArtifactDetail,
@@ -140,6 +142,11 @@ interface Commands {
   addon_answer_question: { args: { id: string; job: string; runNow: boolean }; ret: null };
   addon_answer_held: { args: { heldId: Id; approve: boolean; argumentsSha256: string }; ret: null };
   app_info: { args: Record<string, never>; ret: AppInfo };
+  block_check: { args: { arguments: unknown }; ret: BlockCheck };
+  send_block_action: {
+    args: { conversationId: Id; messageId: Id; callId: string; action: BlockAction; onEvent: Channel<ChatEvent> };
+    ret: TurnStarted;
+  };
   check_for_update: { args: Record<string, never>; ret: UpdateCheck };
   install_update: { args: { version: string; onProgress: Channel<UpdateProgress> }; ret: null };
   launch_update_check: { args: Record<string, never>; ret: UpdateCheck | null };
@@ -397,6 +404,11 @@ export const api = {
   /** "Download" (true) or "Not now" (false); remembered. */
   knowledgeOffer: (accept: boolean) => call("knowledge_offer", { accept }),
   appInfo: () => call("app_info", {}),
+  /** The engine's verdict on one `show_block` call's argument (ADR-0034). */
+  blockCheck: (args: unknown) => call("block_check", { arguments: args }),
+  /** A click on a block: the engine builds the message from the stored block (ADR-0034 §5). */
+  sendBlockAction: (conversationId: Id, messageId: Id, callId: string, action: BlockAction, onEvent: (ev: ChatEvent) => void) =>
+    call("send_block_action", { conversationId, messageId, callId, action, onEvent: channel(onEvent) }),
   /** Asks GitHub Releases for a newer version; downloads nothing. */
   checkForUpdate: () => call("check_for_update", {}),
   /**
