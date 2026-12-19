@@ -2882,7 +2882,12 @@ describe("Move a chat into or out of a project (#136)", () => {
     // The entry needs the project list, which may still be loading when the menu opens.
     const sub = await screen.findByRole("menuitem", { name: /^Move to project/ });
     sub.focus();
-    fireEvent.keyDown(sub, { key: "ArrowRight" });
+    // Radix can drop a key sent while it still moves focus into the menu: send it until the
+    // submenu is open.
+    await waitFor(() => {
+      if (sub.getAttribute("aria-expanded") !== "true") fireEvent.keyDown(sub, { key: "ArrowRight" });
+      expect(sub.getAttribute("aria-expanded")).toBe("true");
+    });
   };
   const pick = async (name: string) => {
     await openMoveSub();
@@ -3006,12 +3011,10 @@ describe("Move a chat into or out of a project (#136)", () => {
     render(<App api={api} />);
     await openMoveSub();
     // The submenu opens on the next tick: wait for it rather than racing it.
-    // Several renders and fake calls in a row: under a full run's load they can pass 1 s.
-    const slow = { timeout: 5_000 };
-    fireEvent.click(await screen.findByRole("menuitem", { name: "New project…" }, slow));
-    fireEvent.change(await screen.findByLabelText("Name", {}, slow), { target: { value: "Taxes" } });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "New project…" }));
+    fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Taxes" } });
     fireEvent.click(screen.getByRole("button", { name: "Create project" }));
-    expect(await screen.findByText("Moved to “Taxes”", {}, slow)).toBeTruthy();
+    expect(await screen.findByText("Moved to “Taxes”")).toBeTruthy();
     expect(project.moves.at(-1)?.[0]).toBe("c1");
   });
 
