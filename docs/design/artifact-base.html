@@ -1,9 +1,9 @@
-<!-- @dsCard group="Artifacts" height=620 -->
+<!-- @dsCard group="Artifacts" height=1170 -->
 <!doctype html><html lang="en"><head><meta charset="utf-8"><title>Artifact base layer</title>
 <style>
-/* Proposed (ADR-0024 Amendment D). Each frame is a page written with NO CSS of its own: only the starter tokens (ADR-0010 Amendment A, generated) and the base layer (the proposed `@layer dn-base` sheet) are in it. The frames take the height of their page. */
+/* Proposed (ADR-0024 Amendment D). Each frame is a page written with NO CSS of its own: only the starter tokens (ADR-0010 Amendment A, generated) and the base layer (the proposed `@layer dn-base` sheet) are in it. Each frame is 420px wide, the artifact pane's content width, and takes the height of its page; light above dark. */
 .abx{margin:0;padding:16px;font:14px system-ui,sans-serif;background:#888;box-sizing:border-box}
-.abx-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}
+.abx-grid{display:grid;grid-template-columns:minmax(0,420px);gap:16px;justify-content:center}
 .abx-cap{color:#fff;font-size:12px;margin:0 0 6px}
 .abx-frame{display:block;width:100%;height:520px;border:0;border-radius:10px;background:#fff}
 </style></head><body class="abx">
