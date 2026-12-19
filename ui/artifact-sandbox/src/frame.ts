@@ -14,6 +14,7 @@ import { isSeparateOrigin } from "./origin";
 import { CHANNEL, parseBridgeRequest, parseFrameMessage, type KeyPress } from "./protocol";
 import { runtimesFor } from "./runtimes";
 import { buildDocument, rendererFor, type DocumentOptions } from "./document";
+import type { ArtifactTheme } from "../../design-tokens/artifact-tokens";
 import type { ArtifactFile, ArtifactType, SandboxIssue } from "./types";
 
 export const SANDBOX = "allow-scripts";
@@ -70,6 +71,8 @@ export interface RenderOptions {
   title?: string;
   /** A multi-file React version's files (ADR-0024 §2). */
   files?: ArtifactFile[] | undefined;
+  /** The app's theme for the starter tokens; the system's when absent. */
+  theme?: ArtifactTheme | undefined;
   /** This render's bridge: the frame gets a port, and its requests go here. */
   bridge?: BridgeSession | undefined;
 }
@@ -78,13 +81,14 @@ export interface RenderOptions {
 export async function prepareDocument(
   type: ArtifactType,
   content: string,
-  opts: { allowNetwork?: boolean; libSources?: string; files?: ArtifactFile[] | undefined } = {},
+  opts: { allowNetwork?: boolean; libSources?: string; files?: ArtifactFile[] | undefined; theme?: ArtifactTheme | undefined } = {},
 ): Promise<{ html: string; nonce: string }> {
   const runtimes = await runtimesFor(rendererFor(type));
   const nonce = randomNonce();
   const doc: DocumentOptions = { nonce, allowNetwork: opts.allowNetwork === true };
   if (opts.libSources) doc.libSources = opts.libSources;
   if (opts.files && opts.files.length > 0) doc.files = opts.files;
+  if (opts.theme) doc.theme = opts.theme;
   return { html: buildDocument(type, content, runtimes, doc), nonce };
 }
 
@@ -116,7 +120,7 @@ export class ArtifactFrame implements FrameLike {
     const seq = ++this.renderSeq;
     const allowNetwork = opts.allowNetwork === true;
     const libSources = new URL("/lib/", new URL(this.opts.frameUrl, location.href)).href;
-    const { html, nonce } = await prepareDocument(type, content, { allowNetwork, libSources, files: opts.files });
+    const { html, nonce } = await prepareDocument(type, content, { allowNetwork, libSources, files: opts.files, theme: opts.theme });
     if (seq !== this.renderSeq) {
       opts.bridge?.close(); // superseded while loading
       return;
