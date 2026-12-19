@@ -747,7 +747,9 @@ fn a_stream_with_no_usable_length_is_refused() {
 }
 
 #[test]
-fn an_indirect_length_is_followed() {
+fn an_indirect_length_is_refused() {
+    // The loader resolves it through the cross-reference table, which can name another object
+    // than the text suggests.
     let content = "BT /F1 12 Tf 72 720 Td (The quarterly report shows revenue) Tj ET";
     let file = assemble(&[
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
@@ -757,8 +759,10 @@ fn an_indirect_length_is_followed() {
         format!("<< /Length 6 0 R >>\nstream\n{content}\nendstream").into_bytes(),
         content.len().to_string().into_bytes(),
     ]);
-    let got = extract("a.pdf", &file).unwrap();
-    assert!(got.text.contains("quarterly report"), "{}", got.text);
+    assert!(matches!(
+        extract("a.pdf", &file),
+        Err(DocError::Unreadable(_))
+    ));
 }
 
 #[test]
@@ -880,31 +884,131 @@ fn a_picture_that_unpacks_far_beyond_its_size_is_refused_but_a_modest_one_is_rea
     assert!(got.text.contains("quarterly report"), "{}", got.text);
 }
 
-#[test]
-fn an_indirect_length_with_two_definitions_is_not_trusted() {
+/// [`assemble`] with the cross-reference offset of object `number` (from 1) replaced by
+/// `offset_of(its real offset, the file so far)`.
+fn assemble_with_offset(
+    objs: &[Vec<u8>],
+    number: usize,
+    offset_of: impl Fn(usize, &[u8]) -> usize,
+) -> Vec<u8> {
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offsets = vec![];
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    offsets[number - 1] = offset_of(offsets[number - 1], &out);
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in &offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objs.len() + 1
+        )
+        .as_bytes(),
+    );
+    out
+}
+
+fn a_page_and_filler(count: usize) -> Vec<Vec<u8>> {
     let content = "BT /F1 12 Tf 72 720 Td (The quarterly report shows revenue) Tj ET";
-    let build = |extra: Vec<u8>| {
-        let mut objs = vec![
-            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
-            b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_vec(),
-            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
-            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>".to_vec(),
-            format!("<< /Length 6 0 R >>\nstream\n{content}\nendstream").into_bytes(),
-            content.len().to_string().into_bytes(),
-        ];
-        objs.push(extra);
-        assemble(&objs)
-    };
-    // Another object 6, however it is written (an update's, or one inside stream data).
-    let mut again = b"<< /Length 5 >>\nstream\n".to_vec();
-    again.extend_from_slice(b"6 0 obj\n+100000\nendobj\nendstream");
-    let file = build(again);
+    let mut objs = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>".to_vec(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+    ];
+    while objs.len() < count {
+        objs.push(b"<< >>".to_vec());
+    }
+    objs
+}
+
+#[test]
+fn a_cross_reference_entry_must_point_at_a_whole_object_header() {
+    let objs = a_page_and_filler(17);
+    // Right: read.
+    assert!(extract("a.pdf", &assemble_with_offset(&objs, 7, |o, _| o)).is_ok());
+    // Object 7 placed at the `7` inside `17 0 obj`.
+    let spoof = assemble_with_offset(&objs, 7, |_, file| {
+        let at = file.windows(8).position(|w| w == b"17 0 obj").unwrap();
+        at + 1
+    });
+    assert_eq!(
+        extract("a.pdf", &spoof),
+        Err(DocError::Unreadable(
+            "its cross-reference table doesn't match its objects".into()
+        ))
+    );
+    // Object 7 placed at the header of object 8, or in the middle of its own.
+    for shift in [1usize, 3] {
+        let f = assemble_with_offset(&objs, 7, |o, _| o + shift);
+        assert!(
+            matches!(extract("a.pdf", &f), Err(DocError::Unreadable(_))),
+            "{shift}"
+        );
+    }
+    let at_next = assemble_with_offset(&objs, 7, |_, file| {
+        file.windows(7).position(|w| w == b"8 0 obj").unwrap()
+    });
     assert!(matches!(
-        extract("a.pdf", &file),
+        extract("a.pdf", &at_next),
         Err(DocError::Unreadable(_))
     ));
-    // One definition is followed.
-    assert!(extract("a.pdf", &build(b"<< >>".to_vec())).is_ok());
+}
+
+/// A file whose cross-reference is a stream (object 6, no filter): entries `1 offset 0`.
+fn with_xref_stream(spoof_object_three_at_its_own_digit_suffix: bool) -> Vec<u8> {
+    let mut objs = a_page_and_filler(13);
+    objs.push(Vec::new()); // object 14: the stream, written below
+    let mut out = b"%PDF-1.5\n".to_vec();
+    let mut offsets = vec![];
+    for (i, o) in objs.iter().enumerate().take(13) {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    if spoof_object_three_at_its_own_digit_suffix {
+        // Object 3 at the `3` inside `13 0 obj`.
+        offsets[2] = offsets[12] + 1;
+    }
+    let me = out.len();
+    offsets.push(me);
+    let mut data = vec![0u8, 0, 0, 0, 0, 0xff, 0xff];
+    for o in &offsets {
+        data.push(1);
+        data.extend_from_slice(&(*o as u32).to_be_bytes());
+        data.extend_from_slice(&[0, 0]);
+    }
+    out.extend_from_slice(
+        format!(
+            "14 0 obj\n<< /Type /XRef /Size 15 /W [1 4 2] /Root 1 0 R /Length {} >>\nstream\n",
+            data.len()
+        )
+        .as_bytes(),
+    );
+    out.extend(data);
+    out.extend_from_slice(format!("\nendstream\nendobj\nstartxref\n{me}\n%%EOF\n").as_bytes());
+    out
+}
+
+#[test]
+fn a_cross_reference_stream_is_checked_the_same_way() {
+    let got = extract("a.pdf", &with_xref_stream(false)).unwrap();
+    assert!(got.text.contains("quarterly report"), "{}", got.text);
+    assert_eq!(
+        extract("a.pdf", &with_xref_stream(true)),
+        Err(DocError::Unreadable(
+            "its cross-reference table doesn't match its objects".into()
+        ))
+    );
 }
 
 #[test]
