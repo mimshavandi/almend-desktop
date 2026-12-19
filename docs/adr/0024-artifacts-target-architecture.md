@@ -936,7 +936,7 @@ Amendment A made the app's look *available*: a page that writes `var(--dn-color-
 
 ### D.2 What the base layer styles
 
-One sheet, about 3.8 KB minified, drawn on the 64 tokens of Amendment A and nothing else (every `var(--dn-…)` in it must be in `artifact-tokens.allowlist`). It styles elements, never classes, so it cannot clash with a page's own class names:
+One sheet, about 4.7 KB minified, drawn on the 64 tokens of Amendment A and nothing else (every `var(--dn-…)` in it must be in `artifact-tokens.allowlist`). It styles elements, never classes, so it cannot clash with a page's own class names:
 
 | Group | Elements | What |
 |---|---|---|
@@ -946,7 +946,7 @@ One sheet, about 3.8 KB minified, drawn on the 64 tokens of Amendment A and noth
 | Code | `code`, `kbd`, `samp`, `pre` | `--dn-font-mono`, `--dn-color-code-bg`, radius `--dn-radius-sm` / `-md` |
 | Tables | `table`, `th`, `td` | collapsed borders (the table keeps its natural width) on `--dn-color-border`, a sunken header row |
 | Form controls | `input`, `select`, `textarea`, `label`, `fieldset`, checkboxes and radios (accent colour) | surface background, `--dn-color-border-strong` border, `--dn-radius-md`, padding on the space scale |
-| Buttons | `button`, `input[type=button/submit/reset]` | accent background, `--dn-color-text-on-accent`, hover `--dn-color-accent-hover`, a disabled state; a `1px solid transparent` border so forced-colours mode still draws an edge |
+| Buttons | `button`, `input[type=button/submit/reset]` | compact like the app's own Button: 32 px high, `--dn-text-base`, `--dn-radius-md`, 12 px side padding, a `--dn-space-2` gap to the next button (so buttons sit side by side and wrap with a gap). **Primary** (accent fill) for a button with no `type` and for `type=submit`; **secondary** (surface fill, `--dn-color-border-strong` edge, the text colour) for `type=button` and `type=reset`. **Disabled** is a flat sunken fill with subtle text and the `not-allowed` cursor, clearly not a faded primary. The border is always 1 px (transparent colours would not draw an edge in forced-colours mode) |
 | Focus | `:focus-visible` | the 2 px `--dn-color-focus` ring, so keyboard use is visible without the page asking |
 | Misc | `details`, `img`, `svg`, `video`, `canvas` | a bordered `details`; media never wider than the page |
 
@@ -980,7 +980,7 @@ No special switch. A page overrides the layer with its own CSS, as D.3 says. To 
 
 ### D.6 Size
 
-Budget: the minified sheet at most **5 KB** (now about 3.8 KB, minified as in D.2), so a document carries at most about 8 KB of tokens plus base, inline. That is smaller than the bridge runtime in every document and is built once; there is no network cost. The build fails above the budget.
+Budget: the minified sheet at most **5 KB** (now about 4.7 KB, minified as in D.2; the margin is thin, so a later addition raises the budget by amendment, not by drift), so a document carries at most about 8 KB of tokens plus base, inline. That is smaller than the bridge runtime in every document and is built once; there is no network cost. The build fails above the budget.
 
 ### D.7 Safety
 
@@ -1018,9 +1018,10 @@ Budget: the minified sheet at most **5 KB** (now about 3.8 KB, minified as in D.
 ### D.11 Questions for the owner, with recommended answers (all accepted as recommended, 2026-12-19)
 
 1. **Do React artifacts get the layer as well as HTML?** Recommended: yes, at the lowest priority under Tailwind's own layers (D.4). On a Tailwind page it helps little (preflight resets bare elements); on a React page without Tailwind it is the same win as HTML.
-2. **Should a plain `<button>` look like the primary button (accent fill), or like a quiet one (outlined)?** Recommended: primary. A model rarely marks one button as the main one, and an unstyled grey button is what looks broken. A page that resets margins and padding (`* { margin: 0; padding: 0 }`) keeps the accent fill but loses the button padding, which looks cramped, not broken; a page with many buttons restyles the secondary ones.
+2. **Should a plain `<button>` look like the primary button (accent fill), or like a quiet one (outlined)?** Recommended: primary for a button with no `type` (the form most small models write) and for `type=submit`; secondary for `type=button` and `type=reset` (see question 8). A page that resets margins and padding (`* { margin: 0; padding: 0 }`) keeps the fills but loses the button's side gap and padding, which looks cramped, not broken.
 3. **Should the page get 16 px of padding on `body`?** Recommended: yes. Without it text touches the pane's edge. A page removes it with one line.
 4. **Opt-out: is a per-element `revert` (for example `button { all: revert }`) enough, or do you want a switch?** Recommended: no switch (D.5).
 5. **The size budget of 5 KB: fine?** Recommended: yes.
 6. **May the look go to the Design System first as the card `artifact-base.html`, and the code PR start only after you approve it?** Recommended: yes, as you asked.
 7. **Browser floor:** plain HTML artifacts now need cascade layers (Safari 15.4+; an un-updated macOS 11 loses the base look and shows browser defaults, with the notice in D.3; Windows 10 and 11 are fine; Debian 11 does not run the app). Accept that, or block until a layer check passes? Recommended: accept, with the one-line notice and the recorded check. A hard block would stop every HTML artifact on an old Mac for a styling feature.
+8. **(After the card review, 2026-12-19) Two button looks, by `type`?** The owner saw buttons that were too big, stacked, and a faded accent that read as disabled. The revised card makes buttons compact (as the app's Button), spaced side by side, and shows a primary and a secondary. Recommended: primary for no `type` and `type=submit`; secondary for `type=button` and `type=reset`; disabled as a flat sunken look. A page that writes `type="button"` on its only button gets the quiet look, which it can restyle in one line.
