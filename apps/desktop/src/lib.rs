@@ -445,6 +445,8 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             projects::restore_project,
             projects::move_conversation,
             projects::list_project_files,
+            projects::list_pins,
+            projects::set_pinned,
             definitions::list_definitions,
             definitions::save_definition,
             definitions::set_definition_status,

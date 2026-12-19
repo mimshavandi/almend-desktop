@@ -19,6 +19,7 @@ import type {
   TourState,
   StoredMessage,
   ChatSummary,
+  DefinitionView,
   LocalModelEvent,
   LocalModelRow,
   ToolEvent,
@@ -166,6 +167,8 @@ function fakeApi() {
     updates: [] as [string, string, string][],
     moves: [] as [string, string | null][],
     renames: [] as [string, string][],
+    /** Pinned project and chat ids (#1141), most recent first. */
+    pins: { projects: [] as string[], chats: [] as string[] },
   };
   let approvalSink: ((e: ToolEvent) => void) | null = null;
   const responses: [string, string][] = [];
@@ -397,6 +400,14 @@ function fakeApi() {
       return before;
     },
     listProjectFiles: async (pid) => files.filter((f) => f.project_id === pid),
+    listPins: async () => ({ projects: [...project.pins.projects], chats: [...project.pins.chats] }),
+    setPinned: async (kind, pid, pinned) => {
+      const list = kind === "project" ? project.pins.projects : project.pins.chats;
+      const i = list.indexOf(pid);
+      if (pinned && i < 0) list.unshift(pid);
+      if (!pinned && i >= 0) list.splice(i, 1);
+      return null;
+    },
     listDefinitions: async () => ({ definitions: [], files: [] }),
     saveDefinition: async () => {
       throw { code: "invalid", message: "not in this test" };
@@ -2163,13 +2174,70 @@ describe("Launch update check (#95)", () => {
   });
 });
 
+/** Opens a project from the Projects page (the sidebar lists only pinned ones, #1141). */
+async function openProject(name: string) {
+  fireEvent.click(await screen.findByTestId("open-projects"));
+  const page = await screen.findByTestId("projects-page");
+  fireEvent.click(within(page).getByRole("button", { name }));
+  return screen.findByRole("heading", { level: 1, name });
+}
+
+/** From a project's home to its settings, optionally by a summary link. */
+async function openProjectSettings() {
+  fireEvent.click(await screen.findByRole("button", { name: "Project settings" }));
+  return screen.findByRole("heading", { level: 1, name: "Project settings" });
+}
+
+/** A chat's menu on the project's home (its title is also in the sidebar's Recent list). */
+async function homeChatMenuItem(title: string, item: string) {
+  const list = screen.getByTestId("project-chats");
+  const trigger = await within(list).findByRole("button", { name: `More actions for “${title}”` });
+  trigger.focus();
+  fireEvent.keyDown(trigger, { key: "Enter" });
+  fireEvent.click(await screen.findByRole("menuitem", { name: item }));
+}
+
+const def = (id: string, kind: DefinitionView["kind"], status: DefinitionView["status"], target: DefinitionView["target"]): DefinitionView => ({
+  id,
+  kind,
+  name: id,
+  synonyms: [],
+  description: null,
+  words: id,
+  status,
+  set_at_ms: 0,
+  source: { kind: "added" },
+  unusable: null,
+  target,
+  versions: [],
+});
+
+const proj = (id: string, name: string, extra: Partial<Project> = {}): Project => ({
+  id,
+  name,
+  instructions: "",
+  created_at: 0,
+  updated_at: 0,
+  ...extra,
+});
+const conv = (id: string, title: string, project_id: string | null, updated_at = 0): Conversation => ({
+  id,
+  title,
+  model: null,
+  project_id,
+  incognito: false,
+  created_at: 0,
+  updated_at,
+});
+
 describe("Projects", () => {
   it("shows the chat list's error, not a guessed list, if reloading after a project delete fails", async () => {
     const { api, projects, convs } = fakeApi();
-    projects.push({ id: "p1", name: "Thesis", instructions: "", created_at: 0, updated_at: 0 });
-    convs.push({ id: "c1", title: "In project", model: null, project_id: "p1", incognito: false, created_at: 0, updated_at: 0 });
+    projects.push(proj("p1", "Thesis"));
+    convs.push(conv("c1", "In project", "p1"));
     render(<App api={api} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Thesis" }));
+    await openProject("Thesis");
+    await openProjectSettings();
     api.listConversations = async () => {
       throw { code: "storage", message: "Could not read or write local data." };
     };
@@ -2178,11 +2246,13 @@ describe("Projects", () => {
     expect(screen.queryByRole("button", { name: "In project" })).toBeNull();
   });
 
-  it("lists none at first, asks for a name and opens the new project", async () => {
+  it("has no project list in the sidebar: a Projects item opens the page, which asks for a name and opens the new project", async () => {
     const { api, projects } = fakeApi();
     render(<App api={api} />);
-    expect(await screen.findByText("Group chats with their own files and instructions.")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "New project" }));
+    expect(await screen.findByText(/Nothing pinned/)).toBeTruthy();
+    fireEvent.click(screen.getByTestId("open-projects"));
+    expect(await screen.findByRole("heading", { level: 2, name: "No projects yet" })).toBeTruthy();
+    fireEvent.click(screen.getAllByRole("button", { name: "New project" })[0]!);
     const name = await screen.findByLabelText("Name");
     expect(document.activeElement).toBe(name);
     fireEvent.click(screen.getByRole("button", { name: "Create project" }));
@@ -2192,8 +2262,14 @@ describe("Projects", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create project" }));
     const heading = await screen.findByRole("heading", { level: 1, name: "Thesis" });
     await waitFor(() => expect(document.activeElement).toBe(heading));
-    expect(await screen.findByRole("button", { name: "Thesis" })).toBeTruthy();
-    expect(screen.getByText("No files yet.")).toBeTruthy();
+    expect(await screen.findByText(/No chats yet\. Type above to start the first one/)).toBeTruthy();
+    expect(await screen.findByText("No files yet")).toBeTruthy();
+    expect(screen.getByText("None yet")).toBeTruthy();
+    expect(screen.getByText("Not set")).toBeTruthy();
+    // The new project is open, so the sidebar keeps it in view, marked not pinned.
+    const item = screen.getByTestId("project-item");
+    expect(item.textContent).toContain("Thesis");
+    expect(item.textContent).toContain("not pinned");
   });
 
   it("shows an error with Retry when projects can't load", async () => {
@@ -2203,20 +2279,22 @@ describe("Projects", () => {
     expect(await screen.findByText(/Couldn't load projects/)).toBeTruthy();
     project.failList = false;
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByText("Group chats with their own files and instructions.")).toBeTruthy();
+    expect(await screen.findByText(/Nothing pinned/)).toBeTruthy();
   });
 
   it("keeps unsaved instructions while a chat is open, then saves them", async () => {
     const { api, project, projects } = fakeApi();
-    projects.push({ id: "p1", name: "Thesis", instructions: "", created_at: 0, updated_at: 0 });
+    projects.push(proj("p1", "Thesis"));
     render(<App api={api} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Thesis" }));
+    await openProject("Thesis");
+    await openProjectSettings();
     const box = await screen.findByLabelText("Instructions");
     fireEvent.change(box, { target: { value: "Cite sources." } });
     expect(screen.getByText("Unsaved changes")).toBeTruthy();
     // Look at a chat and come back: the draft is still there.
     fireEvent.click(screen.getByTestId("new-chat"));
-    fireEvent.click(await screen.findByRole("button", { name: "Thesis" }));
+    await openProject("Thesis");
+    await openProjectSettings();
     expect(((await screen.findByLabelText("Instructions")) as HTMLTextAreaElement).value).toBe("Cite sources.");
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     expect(await screen.findByText("Project saved")).toBeTruthy();
@@ -2224,41 +2302,83 @@ describe("Projects", () => {
     expect(screen.queryByText("Unsaved changes")).toBeNull();
   });
 
+  it("asks before leaving the settings with unsaved changes, and goes back to the home without asking when there are none", async () => {
+    const { api, project, projects } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    render(<App api={api} />);
+    await openProject("Thesis");
+    await openProjectSettings();
+    // Nothing changed: Back goes straight to the project's home.
+    fireEvent.click(screen.getByRole("button", { name: "Thesis" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Thesis" })).toBeTruthy();
+    await openProjectSettings();
+    fireEvent.change(await screen.findByLabelText("Instructions"), { target: { value: "Cite sources." } });
+    fireEvent.click(screen.getByRole("button", { name: "Thesis" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Leave without saving?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Keep editing" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(screen.getByRole("heading", { level: 1, name: "Project settings" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Thesis" }));
+    // The confirm button arms a moment after the dialog opens (ConfirmDialog).
+    const discard = await screen.findByRole("button", { name: "Discard changes" });
+    await waitFor(() => expect((discard as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(discard);
+    expect(await screen.findByRole("heading", { level: 1, name: "Thesis" })).toBeTruthy();
+    expect(project.updates).toHaveLength(0);
+    // The discarded text is gone.
+    await openProjectSettings();
+    expect(((await screen.findByLabelText("Instructions")) as HTMLTextAreaElement).value).toBe("");
+  });
+
   it("refuses instructions over the limit without calling the backend", async () => {
     const { api, project, projects } = fakeApi();
-    projects.push({ id: "p1", name: "Thesis", instructions: "", created_at: 0, updated_at: 0 });
+    projects.push(proj("p1", "Thesis"));
     render(<App api={api} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Thesis" }));
+    await openProject("Thesis");
+    await openProjectSettings();
     fireEvent.change(await screen.findByLabelText("Instructions"), { target: { value: "x".repeat(8001) } });
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     expect(await screen.findByText(/Instructions can be at most 8,000 characters/)).toBeTruthy();
     expect(project.updates).toHaveLength(0);
   });
 
-  it("starts a chat in the project on the first message", async () => {
+  it("starts a chat in the project from its home, with the first message", async () => {
     const { api, projects, created } = fakeApi();
-    projects.push({ id: "p1", name: "Thesis", instructions: "", created_at: 0, updated_at: 0 });
+    projects.push(proj("p1", "Thesis"));
     render(<App api={api} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Thesis" }));
-    fireEvent.click(await screen.findByRole("button", { name: "New chat" }));
-    const box = await screen.findByLabelText("Message");
-    expect(screen.getByText("Thesis / New chat")).toBeTruthy();
+    await openProject("Thesis");
+    const box = await screen.findByPlaceholderText("Start a chat in Thesis");
     fireEvent.change(box, { target: { value: "Outline chapter 2" } });
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(created).toEqual(["p1"]));
-    // The chat shows on the project page.
-    fireEvent.click(screen.getByRole("button", { name: "Thesis" }));
+    // The chat is open, in the project, and the message was sent.
+    expect((await screen.findAllByText("Outline chapter 2")).length).toBeGreaterThan(0);
+    // Back on the project's home the chat is listed.
+    await openProject("Thesis");
     const list = await screen.findByTestId("project-chats");
     expect(list.textContent).toContain("Outline chapter 2");
   });
 
+  it("tags a project's chats in Recent with the project's name", async () => {
+    const { api, projects, convs } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    convs.push(conv("c1", "In project", "p1"), conv("c2", "Loose", null));
+    render(<App api={api} />);
+    const inProject = await screen.findByRole("button", { name: /^In project/ });
+    expect(inProject.textContent).toBe("In project· Thesis");
+    expect(screen.getByRole("button", { name: "Loose" }).textContent).toBe("Loose");
+  });
+
   it("adds files, reports skipped ones, and removes with Undo", async () => {
     const { api, project, projects, files } = fakeApi();
-    projects.push({ id: "p1", name: "Thesis", instructions: "", created_at: 0, updated_at: 0 });
+    projects.push(proj("p1", "Thesis"));
     project.pick = [{ name: "notes.md", size: 2048 }];
     project.skipped = [{ name: "video.mov", reason: "It's larger than 50 MB." }];
     render(<App api={api} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Thesis" }));
+    await openProject("Thesis");
+    // "Add files" on the summary opens the settings at the Files card.
+    fireEvent.click(await screen.findByRole("button", { name: "Add files" }));
+    await waitFor(() => expect(document.activeElement?.textContent).toBe("Files"));
     fireEvent.click(await screen.findByRole("button", { name: "Add files" }));
     expect(await screen.findByText("Added “notes.md”")).toBeTruthy();
     expect(screen.getByText(/video.mov: It's larger than 50 MB./)).toBeTruthy();
@@ -2273,20 +2393,249 @@ describe("Projects", () => {
 
   it("deletes a project with its chats and brings both back with Undo", async () => {
     const { api, projects, convs } = fakeApi();
-    projects.push({ id: "p1", name: "Thesis", instructions: "", created_at: 0, updated_at: 0 });
-    convs.push({ id: "c1", title: "In project", model: null, project_id: "p1", incognito: false, created_at: 0, updated_at: 0 });
-    convs.push({ id: "c2", title: "Loose", model: null, project_id: null, incognito: false, created_at: 0, updated_at: 0 });
+    projects.push(proj("p1", "Thesis"));
+    convs.push(conv("c1", "In project", "p1"), conv("c2", "Loose", null));
     render(<App api={api} />);
-    expect(await screen.findByRole("button", { name: "In project" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Thesis" }));
+    expect(await screen.findByRole("button", { name: /^In project/ })).toBeTruthy();
+    await openProject("Thesis");
+    await openProjectSettings();
     fireEvent.click(await screen.findByRole("button", { name: "Delete project" }));
     expect(await screen.findByText("Deleted “Thesis” and its chat")).toBeTruthy();
-    await waitFor(() => expect(screen.queryByRole("button", { name: "In project" })).toBeNull());
-    expect(screen.queryByRole("button", { name: "Thesis" })).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("button", { name: /^In project/ })).toBeNull());
     expect(screen.getByRole("button", { name: "Loose" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
-    expect(await screen.findByRole("button", { name: "In project" })).toBeTruthy();
-    expect(await screen.findByRole("button", { name: "Thesis" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /^In project/ })).toBeTruthy();
+    fireEvent.click(screen.getByTestId("open-projects"));
+    expect(await within(await screen.findByTestId("projects-page")).findByRole("button", { name: "Thesis" })).toBeTruthy();
+  });
+});
+
+describe("Pinned projects and chats (#1141)", () => {
+  it("lists only pinned projects in the sidebar, alphabetically; pinning on the Projects page adds one, unpinning removes it", async () => {
+    const { api, projects, project } = fakeApi();
+    projects.push(proj("p1", "Work"), proj("p2", "Thesis"), proj("p3", "Garden"));
+    project.pins.projects.push("p1", "p2");
+    render(<App api={api} />);
+    const sidebar = await screen.findByRole("navigation", { name: "Chats" });
+    await waitFor(() =>
+      expect(within(sidebar).getAllByTestId("project-item").map((i) => i.textContent)).toEqual(["Thesis", "Work"]),
+    );
+    expect(within(sidebar).queryByText(/Nothing pinned/)).toBeNull();
+
+    fireEvent.click(screen.getByTestId("open-projects"));
+    const page = await screen.findByTestId("projects-page");
+    const pin = within(page).getByRole("button", { name: "Pin Garden" });
+    expect(pin.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(pin);
+    await waitFor(() =>
+      expect(within(sidebar).getAllByTestId("project-item").map((i) => i.textContent)).toEqual(["Garden", "Thesis", "Work"]),
+    );
+    expect(within(page).getByRole("button", { name: "Pin Garden" }).getAttribute("aria-pressed")).toBe("true");
+    expect(project.pins.projects).toContain("p3");
+
+    fireEvent.click(within(page).getByRole("button", { name: "Pin Garden" }));
+    fireEvent.click(within(page).getByRole("button", { name: "Pin Thesis" }));
+    fireEvent.click(within(page).getByRole("button", { name: "Pin Work" }));
+    expect(await within(sidebar).findByText(/Nothing pinned/)).toBeTruthy();
+    expect(within(sidebar).queryAllByTestId("project-item")).toHaveLength(0);
+  });
+
+  it("pins from the project's home, and the Projects page lists pinned ones first whatever the sort", async () => {
+    const { api, projects } = fakeApi();
+    projects.push(
+      proj("p1", "Alpha", { created_at: 1, updated_at: 5 }),
+      proj("p2", "Beta", { created_at: 2, updated_at: 9 }),
+      proj("p3", "Gamma", { created_at: 3, updated_at: 1 }),
+    );
+    render(<App api={api} />);
+    await openProject("Gamma");
+    const toggle = screen.getByRole("button", { name: "Pin to sidebar" });
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(toggle);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Pin to sidebar" }).getAttribute("aria-pressed")).toBe("true"));
+    fireEvent.click(screen.getByTestId("open-projects"));
+    const page = await screen.findByTestId("projects-page");
+    const order = () => within(page).getAllByTestId("project-row").map((r) => r.querySelector(".project-row-name")?.textContent);
+    // Recent activity is the default; the pinned one leads the list.
+    expect(order()).toEqual(["Gamma", "Beta", "Alpha"]);
+    fireEvent.change(within(page).getByLabelText("Sort by"), { target: { value: "name" } });
+    expect(order()).toEqual(["Gamma", "Alpha", "Beta"]);
+    fireEvent.change(within(page).getByLabelText("Sort by"), { target: { value: "created" } });
+    expect(order()).toEqual(["Gamma", "Beta", "Alpha"]);
+  });
+
+  it("searches names and instructions, counts the matches and offers Clear search when nothing matches", async () => {
+    const { api, projects } = fakeApi();
+    projects.push(
+      proj("p1", "Thesis", { instructions: "Answer in British English." }),
+      proj("p2", "Garden"),
+      proj("p3", "Taxes", { instructions: "Keep receipts." }),
+    );
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByTestId("open-projects"));
+    const page = await screen.findByTestId("projects-page");
+    expect(within(page).getAllByRole("status").map((x) => x.textContent)).toContain("3 projects");
+    const search = within(page).getByLabelText("Search projects");
+    fireEvent.change(search, { target: { value: "british" } });
+    expect(within(page).getAllByTestId("project-row")).toHaveLength(1);
+    expect(within(page).getAllByRole("status").map((x) => x.textContent)).toContain("1 of 3 projects");
+    fireEvent.change(search, { target: { value: "zzz" } });
+    expect(within(page).getByRole("heading", { level: 2, name: "No projects match “zzz”" })).toBeTruthy();
+    fireEvent.click(within(page).getByRole("button", { name: "Clear search" }));
+    expect(within(page).getAllByTestId("project-row")).toHaveLength(3);
+  });
+
+  it("puts a pinned chat first on the project's home, from the chat's menu", async () => {
+    const { api, projects, convs, project } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    convs.push(conv("c1", "Newest", "p1", 30), conv("c2", "Middle", "p1", 20), conv("c3", "Oldest", "p1", 10));
+    render(<App api={api} />);
+    await openProject("Thesis");
+    const titles = () => screen.getAllByTestId("project-chat").map((r) => r.querySelector(".project-chat-title")?.textContent);
+    expect(titles()).toEqual(["Newest", "Middle", "Oldest"]);
+    expect(screen.queryByRole("heading", { level: 2, name: "Pinned" })).toBeNull();
+    await homeChatMenuItem("Oldest", "Pin chat");
+    await waitFor(() => expect(titles()).toEqual(["Oldest", "Newest", "Middle"]));
+    expect(screen.getByRole("heading", { level: 2, name: "Pinned" })).toBeTruthy();
+    expect(project.pins.chats).toEqual(["c3"]);
+    await homeChatMenuItem("Oldest", "Unpin chat");
+    await waitFor(() => expect(titles()).toEqual(["Newest", "Middle", "Oldest"]));
+  });
+
+  it("shows the latest chats and the rest behind Show all", async () => {
+    const { api, projects, convs } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    for (let i = 1; i <= 8; i++) convs.push(conv(`c${i}`, `Chat ${i}`, "p1", 100 - i));
+    render(<App api={api} />);
+    await openProject("Thesis");
+    expect(screen.getAllByTestId("project-chat")).toHaveLength(6);
+    fireEvent.click(screen.getByRole("button", { name: "Show all 8 chats" }));
+    expect(screen.getAllByTestId("project-chat")).toHaveLength(8);
+  });
+
+  it("summarises the instructions, files and definitions, and each link opens the settings", async () => {
+    const { api, projects } = fakeApi();
+    projects.push(proj("p1", "Thesis", { instructions: "Answer in British English." }));
+    api.listDefinitions = async () => ({
+      definitions: [
+        def("d1", "term", "confirmed", { kind: "term" }),
+        def("d2", "metric", "draft", { kind: "metric", file: "orders.csv", query: { op: "sum", measure: "amount" } }),
+      ],
+      files: [],
+    });
+    render(<App api={api} />);
+    await openProject("Thesis");
+    expect(await screen.findByText("Answer in British English.")).toBeTruthy();
+    expect(await screen.findByText("1 term · 1 metric · 0 joins · 1 draft")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Edit instructions" }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("Instructions")));
+  });
+
+  it("keeps focus on the chat and says so when pinning moves it to another list", async () => {
+    const { api, projects, convs } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    convs.push(conv("c1", "Newest", "p1", 30), conv("c2", "Oldest", "p1", 10));
+    render(<App api={api} />);
+    await openProject("Thesis");
+    await homeChatMenuItem("Oldest", "Pin chat");
+    await waitFor(() => expect(document.activeElement?.getAttribute("data-chat-id")).toBe("c2"));
+    expect(within(screen.getByTestId("project-chats")).getByRole("status").textContent).toBe("Pinned Oldest");
+  });
+
+  it("keeps focus on the project's pin button and says so when pinning moves it to the other group", async () => {
+    const { api, projects } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByTestId("open-projects"));
+    const page = await screen.findByTestId("projects-page");
+    expect(document.activeElement).toBe(within(page).getByRole("heading", { level: 1, name: "Projects" }));
+    fireEvent.click(within(page).getByRole("button", { name: "Pin Thesis" }));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(within(page).getByRole("button", { name: "Pin Thesis" })),
+    );
+    expect(within(page).getByRole("button", { name: "Pin Thesis" }).getAttribute("aria-pressed")).toBe("true");
+    expect(within(page).getAllByRole("status").map((x) => x.textContent)).toContain("Pinned Thesis");
+  });
+
+  it("shows the error and Retry on the Projects page too when projects can't load", async () => {
+    const { api, project } = fakeApi();
+    project.failList = true;
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByTestId("open-projects"));
+    const page = await screen.findByTestId("projects-page");
+    expect(await within(page).findByText(/Couldn't load projects/)).toBeTruthy();
+    project.failList = false;
+    fireEvent.click(within(page).getByRole("button", { name: "Retry" }));
+    expect(await within(page).findByRole("heading", { level: 2, name: "No projects yet" })).toBeTruthy();
+  });
+
+  it("keeps the typed message and says why when the chat can't be created from the project's home", async () => {
+    const { api, projects } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    api.createConversation = async () => {
+      throw { code: "storage", message: "Could not read or write local data." };
+    };
+    render(<App api={api} />);
+    await openProject("Thesis");
+    const box = (await screen.findByPlaceholderText("Start a chat in Thesis")) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "Outline chapter 2" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByText(/Couldn't start the chat/)).toBeTruthy();
+    expect(((await screen.findByPlaceholderText("Start a chat in Thesis")) as HTMLTextAreaElement).value).toBe("Outline chapter 2");
+    expect((screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("opens the chat with the reason, and the message back in the box, when the first answer can't start", async () => {
+    const { api, projects, created } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    api.sendMessage = async () => {
+      throw { code: "model_unavailable", message: "The model isn't available." };
+    };
+    render(<App api={api} />);
+    await openProject("Thesis");
+    const box = await screen.findByPlaceholderText("Start a chat in Thesis");
+    fireEvent.change(box, { target: { value: "Outline chapter 2" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(created).toEqual(["p1"]));
+    expect(await screen.findByText("The model isn't available.")).toBeTruthy();
+    expect(((await screen.findByLabelText("Message")) as HTMLTextAreaElement).value).toBe("Outline chapter 2");
+  });
+
+  it("deletes and renames a chat from the project's home", async () => {
+    const { api, projects, convs, project } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    convs.push(conv("c1", "Notes", "p1"));
+    render(<App api={api} />);
+    await openProject("Thesis");
+    await homeChatMenuItem("Notes", "Rename");
+    const input = await screen.findByLabelText("Chat name");
+    fireEvent.change(input, { target: { value: "Final notes" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.submit(input.closest("form")!);
+    await waitFor(() => expect(project.renames).toEqual([["c1", "Final notes"]]));
+    // Renaming hands focus back to the chat's row on the next frame; a menu opened before that
+    // loses focus and closes.
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(screen.getByTestId("project-chats")).getByRole("button", { name: /^Final notes/ }),
+      ),
+    );
+    await homeChatMenuItem("Final notes", "Delete");
+    expect(await screen.findByText("Deleted “Final notes”")).toBeTruthy();
+    // The project's home stays open.
+    expect(screen.getByRole("heading", { level: 1, name: "Thesis" })).toBeTruthy();
+    await waitFor(() => expect(screen.queryAllByTestId("project-chat")).toHaveLength(0));
+  });
+
+  it("removes a chat from its project from the project's home", async () => {
+    const { api, projects, convs } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    convs.push(conv("c1", "Notes", "p1"));
+    render(<App api={api} />);
+    await openProject("Thesis");
+    await homeChatMenuItem("Notes", "Remove from project");
+    expect(await screen.findByText("Removed from “Thesis”")).toBeTruthy();
+    await waitFor(() => expect(screen.queryAllByTestId("project-chat")).toHaveLength(0));
   });
 });
 
