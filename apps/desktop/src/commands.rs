@@ -398,6 +398,24 @@ pub async fn send_message(
     blocking(&state, move |s| chat::send(s, conversation_id, text, sink)).await
 }
 
+/// A click on a block (ADR-0034): the button of a block the assistant showed, or its form with
+/// the typed values. What is sent is built from the stored block, never from the window.
+#[tauri::command]
+pub async fn send_block_action(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    message_id: Id,
+    call_id: String,
+    action: crate::blocks::BlockAction,
+    on_event: Channel<ChatEvent>,
+) -> IpcResult<TurnStarted> {
+    let sink = channel_sink(on_event);
+    blocking(&state, move |s| {
+        chat::send_block(s, conversation_id, message_id, &call_id, &action, sink)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn regenerate(
     state: AppStateRef<'_>,

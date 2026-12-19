@@ -1,0 +1,476 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://almend.app/schemas/inline-blocks/v1/catalog.json",
+  "protocolVersion": "1.0",
+  "catalogId": "almend.app:inline-blocks/v1",
+  "title": "Almend inline blocks",
+  "description": "The catalog of ADR-0034: eight blocks, literal values only (no data binding, no function calls, no children). Each surface holds one component with id root. The message schema the engine validates with is generated from this file.",
+  "components": {
+    "Chart": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "component",
+        "kind",
+        "points"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Root"
+        },
+        "component": {
+          "const": "Chart"
+        },
+        "kind": {
+          "enum": [
+            "bar",
+            "line",
+            "pie"
+          ]
+        },
+        "title": {
+          "$ref": "#/$defs/Text"
+        },
+        "unit": {
+          "type": "string",
+          "maxLength": 12
+        },
+        "points": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "label",
+              "value"
+            ],
+            "properties": {
+              "label": {
+                "type": "string",
+                "maxLength": 60
+              },
+              "value": {
+                "type": "number",
+                "minimum": -1000000000000.0,
+                "maximum": 1000000000000.0
+              }
+            }
+          }
+        }
+      }
+    },
+    "KPI": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "component",
+        "label",
+        "value"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Root"
+        },
+        "component": {
+          "const": "KPI"
+        },
+        "label": {
+          "$ref": "#/$defs/Text"
+        },
+        "value": {
+          "type": [
+            "string",
+            "number"
+          ],
+          "maxLength": 40
+        },
+        "unit": {
+          "type": "string",
+          "maxLength": 12
+        },
+        "delta": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "trend": {
+          "enum": [
+            "up",
+            "down",
+            "flat"
+          ]
+        }
+      }
+    },
+    "Table": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "component",
+        "columns",
+        "rows"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Root"
+        },
+        "component": {
+          "const": "Table"
+        },
+        "title": {
+          "$ref": "#/$defs/Text"
+        },
+        "columns": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 12,
+          "items": {
+            "type": "string",
+            "maxLength": 60
+          }
+        },
+        "rows": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "array",
+            "maxItems": 12,
+            "items": {
+              "type": [
+                "string",
+                "number",
+                "boolean",
+                "null"
+              ],
+              "maxLength": 200
+            }
+          }
+        }
+      }
+    },
+    "Status": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "component",
+        "level",
+        "title"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Root"
+        },
+        "component": {
+          "const": "Status"
+        },
+        "level": {
+          "enum": [
+            "ok",
+            "warning",
+            "error",
+            "info"
+          ]
+        },
+        "title": {
+          "$ref": "#/$defs/Text"
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 1000
+        }
+      }
+    },
+    "ActionButton": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "component",
+        "label",
+        "action"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Root"
+        },
+        "component": {
+          "const": "ActionButton"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "action": {
+          "$ref": "#/$defs/SendEvent"
+        }
+      }
+    },
+    "Form": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "component",
+        "fields",
+        "submitLabel",
+        "action"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Root"
+        },
+        "component": {
+          "const": "Form"
+        },
+        "title": {
+          "$ref": "#/$defs/Text"
+        },
+        "fields": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 10,
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "label",
+                  "kind"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_]{0,29}$"
+                  },
+                  "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 60
+                  },
+                  "required": {
+                    "type": "boolean"
+                  },
+                  "kind": {
+                    "enum": [
+                      "text",
+                      "email",
+                      "number"
+                    ]
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "label",
+                  "kind",
+                  "options"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_]{0,29}$"
+                  },
+                  "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 60
+                  },
+                  "required": {
+                    "type": "boolean"
+                  },
+                  "kind": {
+                    "const": "choice"
+                  },
+                  "options": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 20,
+                    "items": {
+                      "type": "string",
+                      "maxLength": 60
+                    },
+                    "uniqueItems": true
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "submitLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "action": {
+          "$ref": "#/$defs/SubmitEvent"
+        }
+      }
+    },
+    "List": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "component",
+        "items"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Root"
+        },
+        "component": {
+          "const": "List"
+        },
+        "title": {
+          "$ref": "#/$defs/Text"
+        },
+        "kind": {
+          "enum": [
+            "bullet",
+            "numbered"
+          ]
+        },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        }
+      }
+    },
+    "ProgressBar": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "component",
+        "label",
+        "value",
+        "max"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Root"
+        },
+        "component": {
+          "const": "ProgressBar"
+        },
+        "label": {
+          "$ref": "#/$defs/Text"
+        },
+        "value": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1000000000000.0
+        },
+        "max": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1000000000000.0
+        },
+        "unit": {
+          "type": "string",
+          "maxLength": 12
+        }
+      }
+    }
+  },
+  "functions": {},
+  "$defs": {
+    "anyComponent": {
+      "oneOf": [
+        {
+          "$ref": "#/components/Chart"
+        },
+        {
+          "$ref": "#/components/KPI"
+        },
+        {
+          "$ref": "#/components/Table"
+        },
+        {
+          "$ref": "#/components/Status"
+        },
+        {
+          "$ref": "#/components/ActionButton"
+        },
+        {
+          "$ref": "#/components/Form"
+        },
+        {
+          "$ref": "#/components/List"
+        },
+        {
+          "$ref": "#/components/ProgressBar"
+        }
+      ]
+    },
+    "anyFunction": {
+      "not": {}
+    },
+    "Text": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "Root": {
+      "const": "root"
+    },
+    "SendEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event"
+      ],
+      "properties": {
+        "event": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name"
+          ],
+          "properties": {
+            "name": {
+              "const": "send_message"
+            }
+          }
+        }
+      }
+    },
+    "SubmitEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event"
+      ],
+      "properties": {
+        "event": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name"
+          ],
+          "properties": {
+            "name": {
+              "const": "submit_form"
+            }
+          }
+        }
+      }
+    }
+  }
+}
