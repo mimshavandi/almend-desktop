@@ -512,3 +512,50 @@ fn ascii85_and_hex_decode_as_the_pdf_spec_says() {
         b"87cURD]i,\"Ebo80~>".to_vec()
     );
 }
+
+/// A one-page PDF whose content stream is `data` under `filter` (a name like `/RunLengthDecode`).
+fn page_with_stream(filter: &str, data: &[u8]) -> Vec<u8> {
+    let mut stream =
+        format!("<< /Length {} /Filter {filter} >>\nstream\n", data.len()).into_bytes();
+    stream.extend_from_slice(data);
+    stream.extend_from_slice(b"\nendstream");
+    assemble(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>".to_vec(),
+        stream,
+    ])
+}
+
+#[test]
+fn a_run_length_stream_that_would_unpack_far_beyond_its_size_is_refused() {
+    // Each pair of bytes (129, x) stands for 128 copies of x: 64 to 1. 1 MiB is 64 MiB.
+    let data: Vec<u8> = std::iter::repeat_n([129u8, b' '], 512 * 1024)
+        .flatten()
+        .collect();
+    let file = page_with_stream("/RunLengthDecode", &data);
+    assert_eq!(extract("rl.pdf", &file), Err(DocError::TooMuchData));
+}
+
+#[test]
+fn a_page_stream_with_a_filter_that_cannot_be_sized_is_refused() {
+    let file = page_with_stream(
+        "/JBIG2Decode",
+        b"BT /F1 12 Tf 72 720 Td (hello there world) Tj ET",
+    );
+    assert_eq!(extract("odd.pdf", &file), Err(DocError::TooMuchData));
+}
+
+#[test]
+fn a_file_with_a_flood_of_tiny_streams_is_refused() {
+    let mut objs = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec(),
+    ];
+    objs.extend((0..50_100).map(|_| b"<< /Length 1 >>\nstream\n \nendstream".to_vec()));
+    assert_eq!(
+        extract("flood.pdf", &assemble(&objs)),
+        Err(DocError::TooMuchData)
+    );
+}

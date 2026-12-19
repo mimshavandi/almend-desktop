@@ -22,7 +22,13 @@ use std::time::Instant;
 /// Most the page content (and forms, which draw like pages) may unpack to, in all.
 const MAX_CONTENT_BYTES: u64 = 8 * 1024 * 1024;
 /// Most any other stream data that isn't a picture (fonts, character maps) may unpack to.
-const MAX_OTHER_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_OTHER_BYTES: u64 = 8 * 1024 * 1024;
+/// ... and the two together: 16 MiB of page content, forms, fonts and the like, in all.
+const MAX_TOTAL_BYTES: u64 = MAX_CONTENT_BYTES + MAX_OTHER_BYTES;
+/// Most objects a file may hold, and most `stream` keywords the raw scan counts: far above a
+/// real document's (a 500-page report has a few thousand), far below what costs seconds.
+const MAX_OBJECTS: usize = 200_000;
+const MAX_STREAMS: usize = 50_000;
 /// Most one deflated stream may unpack to when the file is first looked at, and all of them
 /// together (counted without keeping them, about 100 MB a second).
 const MAX_RAW_STREAM_BYTES: u64 = 64 * 1024 * 1024;
@@ -109,7 +115,7 @@ pub(crate) fn extract(bytes: &[u8]) -> Result<Extracted, DocError> {
 /// doesn't unpack as deflate counts nothing (encrypted, other filters: left to [`check_streams`]).
 fn check_raw(bytes: &[u8]) -> Result<(), DocError> {
     let mut total = 0u64;
-    let mut at = 0;
+    let (mut at, mut streams) = (0, 0usize);
     while let Some(found) = find(&bytes[at..], b"stream") {
         let mut start = at + found + b"stream".len();
         at = start;
@@ -123,6 +129,10 @@ fn check_raw(bytes: &[u8]) -> Result<(), DocError> {
         }
         if bytes.get(start) != Some(&b'\n') {
             continue;
+        }
+        streams += 1;
+        if streams > MAX_STREAMS {
+            return Err(DocError::TooMuchData);
         }
         start += 1;
         let end = find(&bytes[start..], b"endstream").map_or(bytes.len(), |e| start + e);
@@ -168,6 +178,9 @@ fn check_streams(doc: &Document) -> Result<bool, DocError> {
         .values()
         .flat_map(|id| doc.get_page_contents(*id))
         .collect();
+    if doc.objects.len() > MAX_OBJECTS {
+        return Err(DocError::TooMuchData);
+    }
     let (mut content, mut other, mut images) = (0u64, 0u64, false);
     for (id, object) in &doc.objects {
         let Object::Stream(stream) = object else {
@@ -192,7 +205,10 @@ fn check_streams(doc: &Document) -> Result<bool, DocError> {
         } else {
             other = other.saturating_add(size);
         }
-        if content > MAX_CONTENT_BYTES || other > MAX_OTHER_BYTES {
+        if content > MAX_CONTENT_BYTES
+            || other > MAX_OTHER_BYTES
+            || content.saturating_add(other) > MAX_TOTAL_BYTES
+        {
             return Err(DocError::TooMuchData);
         }
     }
@@ -227,6 +243,9 @@ fn unpacked_size(stream: &Stream) -> Result<u64, DocError> {
             b"FlateDecode" | b"Fl" => size.saturating_mul(FLATE_BEST_RATIO),
             b"RunLengthDecode" | b"RL" => size.saturating_mul(64),
             b"LZWDecode" | b"LZW" => size.saturating_mul(256),
+            // Not a filter that can be sized: a stream that isn't a picture and uses one
+            // is refused instead of read on trust.
+            other if other != b"Crypt" => return Err(DocError::TooMuchData),
             _ => size,
         };
     }
