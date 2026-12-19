@@ -38,3 +38,4 @@ Format: Context → Decision → Options (table) → Trade-offs → Consequences
 | [0032](0032-inference-queue.md) | The inference queue on the Node: one in-process scheduler for the person, paired apps and long jobs | Accepted |
 | [0033](0033-roles.md) | Roles: who does the work, with its own skills, tools and model, inline or isolated | Proposed |
 | [0034](0034-inline-blocks-a2ui.md) | Inline blocks in chat as data: A2UI v1.0 with our own catalog | Accepted |
+| [0035](0035-shared-spaces.md) | Shared spaces: team sharing over the Relay, end-to-end encrypted, with a full copy on every member's device | Accepted |
