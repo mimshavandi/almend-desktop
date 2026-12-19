@@ -68,6 +68,7 @@ async fn streams_tokens_then_done() {
                 done = Some(finish_reason);
             }
             StreamEvent::ToolCall { .. }
+            | StreamEvent::ToolCallProgress { .. }
             | StreamEvent::WebCitations { .. }
             | StreamEvent::SearchSuggestions { .. } => {}
         }
@@ -181,6 +182,7 @@ async fn run(m: &LoadedModel<LlamaCppBackend>, r: ChatRequest) -> (String, dn_co
             }
             StreamEvent::Done { usage: u, .. } => usage = Some(u),
             StreamEvent::ToolCall { .. }
+            | StreamEvent::ToolCallProgress { .. }
             | StreamEvent::WebCitations { .. }
             | StreamEvent::SearchSuggestions { .. } => {}
         }
