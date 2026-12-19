@@ -27,7 +27,7 @@ T-DES-01 tokens + standard (this ADR); T-DES-02 stylelint + behaves audit in CI 
 
 ## Amendment A (proposed, 2026-12-19): a starter set of tokens inside free-form artifacts
 
-**Status:** Proposed, for the owner's review. Follows the owner's decision of 2026-12-19 (D-232) that artifacts start from a small set of the app's own styles, exposed safely to the sandbox. No code until this is approved. **Card:** `docs/design/artifact-starter.html` (a starter page, light and dark).
+**Status:** Proposed, for the owner's review. Follows the owner's decision of 2026-12-19 that artifacts start from a small set of the app's own styles, exposed safely to the sandbox. No code until this is approved. **Card:** `docs/design/artifact-starter.html` (a starter page, light and dark).
 
 ### Why
 Artifacts of type `html` and `react` get no app CSS (ADR-0010's "Decision", ADR-0024 §3); the only defaults are `color-scheme: light dark`, the system colours and `system-ui`. The skill tells the model that `var(--dn-…)` tokens "don't exist in artifacts". So a model that writes a timer from a one-line request draws black on white with the browser's default buttons: this is what the owner saw (a gpt-oss 20B pomodoro, 2026-12-19). A small local model cannot invent a design system from a paragraph, but it copies a starter. Typed documents already get the light tokens (ADR-0024 Amendment A, `PAPER_CSS`); free-form pages get none.
