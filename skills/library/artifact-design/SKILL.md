@@ -30,6 +30,8 @@ Read this once before you write a `react` or `html` artifact. If the page is a l
 **Keyboard and screen readers.**
 - Everything you can click can be reached with Tab and used with Enter or Space. Use real `<button>`, `<input>`, `<label>` and `<a>`; do not put click handlers on a `<div>`.
 - Every input has a visible `<label>`. Every icon-only button has an `aria-label`.
+- Up to three or four actions in a row: use text buttons. More than that: use icon buttons (a small inline SVG, or lucide-react in React), each with `type="button"`, a `title` (the tooltip) and an `aria-label` with the same words, and keep the one main action as a text button. An icon button with no `title` and `aria-label` is not allowed.
+- If you set a button's background, set its text colour too.
 - Keep the focus ring visible. After you delete or add something, keep the focus on something that still exists.
 - Targets are at least 24 × 24 px (44 × 44 px for touch).
 - Announce changes that matter (an item added, a save failed) in a `role="status"` region.
