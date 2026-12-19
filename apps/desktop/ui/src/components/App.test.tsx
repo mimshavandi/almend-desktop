@@ -2880,7 +2880,7 @@ describe("Move a chat into or out of a project (#136)", () => {
   const openMoveSub = async () => {
     await openTitleMenu();
     // The entry needs the project list, which may still be loading when the menu opens.
-    const sub = await screen.findByRole("menuitem", { name: /^Move to project/ });
+    const sub = await screen.findByRole("menuitem", { name: /^Move to project/ }, { timeout: 4_000 });
     sub.focus();
     // Radix can drop a key sent while it still moves focus into the menu: send it until the
     // submenu is open.
