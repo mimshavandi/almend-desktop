@@ -137,14 +137,20 @@ export function askedCapabilities(caps: readonly string[], webview: boolean): Ar
  * host says `awaiting_answer`; the call then waits for the answer and asks again, so it does not
  * fail under an open prompt. A "no" comes back as the host's own refusal.
  */
-export async function callUntilAnswered<R extends { Ok: unknown } | { Err: { code: string } }>(
+export async function callUntilAnswered<R extends { Ok: unknown } | { Err: { code: string; message: string } }>(
   once: () => Promise<R>,
   nextAnswer: () => Promise<void>,
+  /** Counts the answers given so far: one that came while the call was in flight is not missed. */
+  answers: () => number,
+  /** Whether a prompt is open to answer; without one the call is refused instead of held. */
+  canWait: () => boolean,
 ): Promise<R> {
   for (;;) {
+    const seen = answers();
     const r = await once();
     if (!("Err" in r) || r.Err.code !== "awaiting_answer") return r;
-    await nextAnswer();
+    if (!canWait()) return { Err: { code: "not_allowed", message: "This isn't allowed for this artifact" } } as R;
+    if (answers() === seen) await nextAnswer();
   }
 }
 
@@ -159,16 +165,21 @@ export function ArtifactPane(p: ArtifactPaneProps) {
   // notice was folded with "Not now" (this session only).
   const [shown, setShown] = useState<{ id: Id; n: number; asks: ArtifactCapability[] } | null>(null);
   const [notNow, setNotNow] = useState<ReadonlySet<Id>>(new Set());
+  // A prompt is open to answer: something is asked for and "Not now" was not pressed.
   // The view keeps the callbacks it was built with; route them through a ref.
   const latest = useRef(p);
   latest.current = p;
   // Calls held for the person's answer to a permission prompt, woken when one is given.
   const answered = useRef(new Set<() => void>());
+  const answerCount = useRef(0);
+  const canPrompt = useRef(false);
   const wake = useCallback(() => {
+    answerCount.current += 1;
     const held = [...answered.current];
     answered.current.clear();
     for (const resolve of held) resolve();
   }, []);
+  canPrompt.current = shown !== null && shown.asks.length > 0 && !notNow.has(shown.id);
   const hasDetail = p.detail !== null;
 
   useEffect(() => {
@@ -223,10 +234,15 @@ export function ArtifactPane(p: ArtifactPaneProps) {
                 const r = await callUntilAnswered(
                   () => latest.current.api.artifactBridgeCall(ticket.render, ticket.token, method, params),
                   () => new Promise<void>((resolve) => answered.current.add(resolve)),
+                  () => answerCount.current,
+                  () => canPrompt.current,
                 );
                 return "Ok" in r ? { ok: true, value: r.Ok } : { ok: false, error: r.Err };
               },
-              close: () => void latest.current.api.artifactRenderClose(ticket.render, ticket.token, usesArtifactWebview).catch(() => {}),
+              close: () => {
+                wake(); // calls held for this render ask once more and end ("ended")
+                void latest.current.api.artifactRenderClose(ticket.render, ticket.token, usesArtifactWebview).catch(() => {});
+              },
             };
           },
           // Windows: the frame is in a separate webview (ADR-0012).
