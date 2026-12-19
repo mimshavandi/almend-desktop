@@ -785,6 +785,14 @@ fn start(
         .db()
         .ok()
         .is_some_and(|db| crate::chat_files::has_data_files(&db, conversation_id));
+    // A chat that already holds an artifact is mostly writing it again, and reasoning shares
+    // the output limit with the whole file: it thinks at the lowest level; prose chats keep
+    // the usual one.
+    if mode == ArtifactMode::Tools
+        && crate::artifacts::list(&state, conversation_id).is_ok_and(|a| !a.is_empty())
+    {
+        cfg.reasoning = dn_core::chat::Reasoning::Low;
+    }
     // Artifacts only through tool calls (ADR-0004): a model without tool calling gets none.
     let contrast = crate::artifacts::contrast_offered(&state, mode, skill.as_deref());
     // What the run reads (ADR-0022): the chat's stored content to start with, then every

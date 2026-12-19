@@ -141,6 +141,9 @@ pub enum Reasoning {
     #[default]
     Auto,
     On,
+    /// Think, but briefly: the work is mostly writing a long artifact, and reasoning shares
+    /// the output limit with it. A backend with effort levels asks for its lowest.
+    Low,
     Off,
 }
 
@@ -229,6 +232,10 @@ pub struct Usage {
     /// Of `draft_tokens`, those the model accepted.
     #[serde(default)]
     pub draft_accepted_tokens: u32,
+    /// Of `output_tokens`, those the model spent reasoning (a local model's thinking or
+    /// analysis channel). 0 when there was none, or when the backend doesn't report it.
+    #[serde(default)]
+    pub reasoning_tokens: u32,
 }
 
 impl Usage {
@@ -240,6 +247,7 @@ impl Usage {
         self.cache_write_tokens += o.cache_write_tokens;
         self.draft_tokens += o.draft_tokens;
         self.draft_accepted_tokens += o.draft_accepted_tokens;
+        self.reasoning_tokens += o.reasoning_tokens;
     }
 }
 

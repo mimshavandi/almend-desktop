@@ -108,7 +108,13 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
     }
     if reasoning {
         let on = inner.cfg.reasoning.thinking(req);
-        let effort = if on { "medium" } else { "none" };
+        let effort = if !on {
+            "none"
+        } else if inner.cfg.reasoning.low(req) {
+            "low"
+        } else {
+            "medium"
+        };
         o.insert("reasoning_effort".into(), json!(effort));
     }
     b
