@@ -59,6 +59,7 @@ function applyEvent(m: StoredMessage, ev: ChatEvent): StoredMessage {
       return { ...m, content: [{ type: "text", text }, ...m.content.slice(1)] };
     }
     case "reasoning_delta":
+    case "tool_call_progress":
     case "tool_call_started":
     case "tool_call_finished":
       return m;
