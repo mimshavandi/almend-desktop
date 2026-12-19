@@ -321,7 +321,9 @@ pub async fn import_picked_skill(
         return Err(IpcError::invalid("Choose a skill folder first."));
     };
     tauri::async_runtime::spawn_blocking(move || {
-        match crate::skill_import::import(&src, &user, replace, crate::skills::check_staged) {
+        match crate::skill_import::import(&src, &user, replace, |p| {
+            crate::skills::check_staged(&st.skills, p)
+        }) {
             Ok(name) => {
                 st.skills.reload();
                 Ok(ImportedSkill {
