@@ -76,8 +76,8 @@ DELETE FROM store_conversations WHERE purged_at IS NOT NULL;
 
 /// A message names the one before it (`parent_id`: `''` for a chat's first message, NULL
 /// for one written before this change, whose parent is derived when read). The version
-/// shown at each fork is chosen on this device and doesn't sync. Versions start off: the
-/// app turns them on when this device is in no sync group, or its group has them on.
+/// shown at each fork is chosen on this device and doesn't sync. Versions start off, and
+/// Edit replaces as before until they are turned on ([`set_versions_on`]).
 /// Only columns and tables are added: no row changes, so nothing is re-sent.
 const VERSIONS_MIGRATION: &str = "
 ALTER TABLE store_messages ADD COLUMN parent_id TEXT;
@@ -690,8 +690,9 @@ pub fn versions_on(conn: &Connection) -> Result<bool> {
     )? != 0)
 }
 
-/// Turns versions on or off: on when this device is in no sync group, or every device in its
-/// group is at protocol minor 10. Called by the app, which knows the sync state.
+/// Turns versions on or off: the one switch. They start off on every device and nothing
+/// turns them on yet; the next step turns them on with no sync group, and in a group once
+/// every device in it is at protocol minor 10. Tests force them on.
 pub fn set_versions_on(conn: &Connection, on: bool) -> Result<()> {
     conn.execute(
         "UPDATE store_message_versions SET versions_on = ?1 WHERE id = 1",

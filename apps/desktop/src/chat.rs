@@ -341,7 +341,8 @@ pub fn send(
 
 /// Edits the user message `of` and answers it. With message versions on, the edit is a new
 /// version and the old one stays, with its answers, behind the arrows (ADR-0007 Amendment
-/// A). With them off, it replaces `of` and everything after it, as before.
+/// A). With them off, which they are everywhere for now, it replaces `of` and everything
+/// after it, as before.
 pub fn edit(
     state: &Arc<AppState>,
     conversation_id: Id,

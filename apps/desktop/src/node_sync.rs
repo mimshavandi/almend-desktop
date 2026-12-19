@@ -93,22 +93,8 @@ impl SyncControl {
     }
 }
 
-/// Whether Edit keeps message versions here (ADR-0007 Amendment A): on with no Node paired.
-/// In a sync group they stay off until every device in it is at protocol minor 10, which
-/// the group's Node decides; until this device learns that, Edit replaces, as before.
-pub fn update_versions(db: &dn_store::Connection) -> Result<bool, String> {
-    let on = link::get(db).map_err(|e| e.to_string())?.is_none();
-    dn_store::chat::set_versions_on(db, on).map_err(|e| e.to_string())?;
-    Ok(on)
-}
-
 /// Starts the background task if a Node is paired and it isn't running.
 pub fn start(state: &Arc<AppState>) {
-    if let Ok(db) = state.db()
-        && let Err(e) = update_versions(&db)
-    {
-        tracing::warn!("message versions stay as they were: {e}");
-    }
     let paired = state
         .db()
         .ok()
@@ -183,8 +169,6 @@ pub fn leave(state: &AppState) -> Result<bool, String> {
         );
     }
     dn_store::sync_rows::disable(&db).map_err(|e| e.to_string())?;
-    // In no sync group any more: versions are on (the link itself goes after this).
-    dn_store::chat::set_versions_on(&db, true).map_err(|e| e.to_string())?;
     Ok(all_keys)
 }
 
@@ -286,7 +270,6 @@ fn prepare(state: &AppState, generation: u64) -> Result<(DeviceKeys, NodeLink), 
     let l = link::get(&db)?.ok_or(SyncError::Store("no Node is paired".into()))?;
     // Change logging is on while a Node is paired (it seeds what's already here once).
     dn_store::sync_rows::enable(&db).map_err(|e| SyncError::Store(e.to_string()))?;
-    update_versions(&db).map_err(SyncError::Store)?;
     let keys = DeviceKeys::load_or_create(&*state.keys.store)?;
     drop(db);
     Ok((keys, l))
