@@ -139,11 +139,11 @@ Keyboard and screen reader: `⇧⌘.` / `Ctrl+Shift+.` from anywhere in the wind
 
 A limit on the tokens one answer may use, counting everything the answer sends to and gets from the model across its steps (the model's input and output, summed per answer). The existing 10-minute and 8-step limits stay. Background jobs keep their daily token budget (Settings › Add-ons); this limit is for chats.
 
-- **Where:** Settings › General, a **Limits** card (after the Language card). One field, **Tokens for one answer**, a number input with its unit in the label, the line "About ‹n› words. Answers that reach it stop and keep what they wrote." and **Reset to default**. Changing it applies to the next answer, never to one already running. The default is set from measured runs, high enough not to cut off normal ones; the preview shows an example value only. The smallest value is one a normal reply can finish in; the largest is the model's own context.
+- **Where:** Settings › General, a **Limits** card (after the Language card). One field, **Tokens for one answer**, a number input with its unit in the label, the line "About ‹n› words. Answers that reach it stop and keep what they wrote." and **Reset to default**. Changing it applies to the next answer, never to one already running. **The proposed default is 200,000 tokens**, from 7,128 measured runs: the 99th percentile is 9.6k tokens, the biggest normal run 32.8k, and a 3B model stuck in a loop reached 79k. So it never cuts off a normal run and still stops a runaway one. The person can raise or lower it. The smallest value is one a normal reply can finish in; the largest is the model's own context.
 - **When an answer reaches it:** the answer stops, keeps the text so far, and an InlineMessage under it says "This answer stopped at its limit of ‹n› tokens." with **Change limit**, which opens Settings › General › Limits. It is not an error: no red, no retry.
 - **States:** loading (field skeleton), default value (**Reset to default** disabled), changed, invalid (empty, not a number, below the smallest or above the largest: the field's own error text, nothing saved), saved (the field keeps the value; no Toast).
 
-**What the owner decides:** A or B above; the default value comes from measured runs and is proposed separately; and the **Limits** card's place and name.
+**What the owner decides:** A or B above; the default of 200,000 tokens; and the **Limits** card's place and name.
 
 **New work, not wording:** one command in the shell that cancels answers, pauses jobs (and the Node's) and drains the inference queue; the menu item and the toolbar button; a per-answer token count enforced in the agent loop; a setting for the limit. Tests for each.
 
