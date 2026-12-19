@@ -487,6 +487,7 @@ export function ChatView(p: Props) {
         <div className="composer-bar">
           <ComposerPlus
             plusRef={plusRef}
+            composerRef={p.composerRef}
             ready={p.ready}
             busy={streaming || sending}
             attachments={p.attachments}
@@ -567,8 +568,9 @@ function skillOptions(skills: SkillInfo[]): MenuOption[] {
  * the chat's skill, behind one button; the chosen skill shows as a chip after it. The Role entry
  * waits for Roles. The file types are the attach command's: the menu lists none.
  */
-function ComposerPlus({
+export function ComposerPlus({
   plusRef,
+  composerRef,
   ready,
   busy,
   attachments,
@@ -578,6 +580,8 @@ function ComposerPlus({
   onManageSkills,
 }: {
   plusRef: RefObject<HTMLButtonElement | null>;
+  /** Where focus goes when the chip goes and there's no "+" to go to. */
+  composerRef: RefObject<HTMLTextAreaElement | null>;
   ready: boolean;
   /** An answer is being written: a change applies to the next message. */
   busy: boolean;
@@ -625,23 +629,26 @@ function ComposerPlus({
       extra: manage,
     });
   }
-  if (entries.length === 0) return null;
   const missing = skill !== null && chosen === undefined;
+  // A saved skill still shows (as missing) when there's nothing to put in the menu.
+  if (entries.length === 0 && !(skill !== null && onSkill !== undefined)) return null;
   return (
     <>
-      <DropdownMenu
-        label="Add files and skills"
-        trigger={<Plus {...ICON} aria-hidden="true" />}
-        entries={entries}
-        triggerSize="md"
-        side="top"
-        align="start"
-        triggerRef={plusRef}
-        triggerClassName="composer-plus"
-        testId="composer-plus"
-        disabled={!ready}
-        triggerNote={busy ? "Applies to your next message" : undefined}
-      />
+      {entries.length > 0 && (
+        <DropdownMenu
+          label="Add files and skills"
+          trigger={<Plus {...ICON} aria-hidden="true" />}
+          entries={entries}
+          triggerSize="md"
+          side="top"
+          align="start"
+          triggerRef={plusRef}
+          triggerClassName="composer-plus"
+          testId="composer-plus"
+          disabled={!ready}
+          triggerNote={busy ? "Applies to your next message" : undefined}
+        />
+      )}
       {skill !== null && onSkill !== undefined && (
         <span className={`composer-chip${missing ? " is-missing" : ""}`} data-testid="skill-chip">
           <DropdownMenu
@@ -674,7 +681,7 @@ function ComposerPlus({
             label={`Remove skill ${chosen?.label ?? skill}`}
             onClick={() => {
               choose("");
-              plusRef.current?.focus();
+              (plusRef.current ?? composerRef.current)?.focus();
             }}
           >
             <X {...ICON} aria-hidden="true" />
