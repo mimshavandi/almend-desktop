@@ -221,7 +221,10 @@ export function SkillsCard({ api, onChanged }: { api: Api; onChanged?: () => voi
       <ConfirmDialog
         open={replacing !== null}
         onOpenChange={(o) => {
-          if (!o && !replaceBusy) setReplacing(null);
+          if (!o && !replaceBusy) {
+            setReplacing(null);
+            void api.cancelSkillImport().catch((e: unknown) => toast({ tone: "error", title: errorMessage(e) }));
+          }
         }}
         title={`Replace “${replaceName}”?`}
         confirmLabel="Replace"

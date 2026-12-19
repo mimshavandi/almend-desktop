@@ -252,6 +252,7 @@ pub async fn pick_skill_folder(
     state: AppStateRef<'_>,
 ) -> IpcResult<Option<crate::skill_import::PickedSkill>> {
     use tauri_plugin_dialog::DialogExt;
+    state.skills.set_pending_import(None);
     let user = state
         .skills
         .user_dir()
@@ -289,6 +290,13 @@ pub async fn pick_skill_folder(
     checked.map(Some).map_err(IpcError::invalid)
 }
 
+/// The person cancelled the replace question: forget the pick.
+#[tauri::command]
+pub async fn cancel_skill_import(state: AppStateRef<'_>) -> IpcResult<()> {
+    state.skills.set_pending_import(None);
+    Ok(())
+}
+
 /// What an import gave: the skill's name and the list as it is now.
 #[derive(serde::Serialize)]
 pub struct ImportedSkill {
@@ -313,7 +321,7 @@ pub async fn import_picked_skill(
         return Err(IpcError::invalid("Choose a skill folder first."));
     };
     tauri::async_runtime::spawn_blocking(move || {
-        match crate::skill_import::import(&src, &user, replace) {
+        match crate::skill_import::import(&src, &user, replace, crate::skills::check_staged) {
             Ok(name) => {
                 st.skills.reload();
                 Ok(ImportedSkill {
@@ -329,6 +337,9 @@ pub async fn import_picked_skill(
                     format!("You already have a skill called \"{name}\"."),
                 ))
             }
+            Err(crate::skill_import::Refused::Blocked(m)) => Err(IpcError::invalid(format!(
+                "It wasn't imported: {m} Nothing in your skills folder changed."
+            ))),
             Err(crate::skill_import::Refused::Other(m)) => Err(IpcError::invalid(m)),
         }
     })

@@ -14,6 +14,10 @@ const mine = { name: "haiku", label: "Haiku", description: "Answers in haiku.", 
 function fake(first: SkillsOverview, afterReload: SkillsOverview, pick: PickedSkill | null | Error = null, imported?: ImportedSkill) {
   const calls: string[] = [];
   const api = {
+    cancelSkillImport: async () => {
+      calls.push("cancel");
+      return null;
+    },
     pickSkillFolder: async () => {
       calls.push("pick");
       if (pick instanceof Error) throw pick;
@@ -160,13 +164,13 @@ describe("SkillsCard", () => {
     expect(within(dialog).getByText("Replace “haiku”?")).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
-    expect(calls).toEqual(["pick"]);
+    expect(calls).toEqual(["pick", "cancel"]);
 
     await choose("Import a skill folder…");
     const again = await screen.findByRole("alertdialog");
     await waitFor(() => expect((within(again).getByRole("button", { name: "Replace" }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(within(again).getByRole("button", { name: "Replace" }));
-    await waitFor(() => expect(calls).toEqual(["pick", "pick", "import:true"]));
+    await waitFor(() => expect(calls).toEqual(["pick", "cancel", "pick", "import:true"]));
     expect(await screen.findByText("Imported Haiku")).toBeTruthy();
   });
 

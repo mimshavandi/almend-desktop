@@ -138,6 +138,9 @@ impl Library {
     /// Loads `<skills>/library` and the user's folder. A file that doesn't load is left
     /// out; the rest still load. Problems in the user's folder are kept for Settings.
     pub fn load(skills: Option<&Path>, user: Option<PathBuf>) -> Self {
+        if let Some(u) = user.as_deref() {
+            crate::skill_import::sweep_stale(u);
+        }
         let lib = Self {
             bundled: skills.map(|d| d.join(LIBRARY_DIR)),
             user,
@@ -254,14 +257,7 @@ impl Library {
                         continue;
                     }
                 };
-                let mut texts = vec![
-                    ("SKILL.md description", s.description.as_str()),
-                    ("SKILL.md", s.instructions.as_str()),
-                ];
-                if let Some(l) = &local {
-                    texts.push(("SKILL.local.md", l.as_str()));
-                }
-                if let Err(message) = scan_blocks(&ruleset, &folder, &texts) {
+                if let Err(message) = scan_skill(&ruleset, &folder, &s, local.as_deref()) {
                     out.problems.push(SkillProblem {
                         file,
                         source: SkillSource::User,
@@ -410,6 +406,45 @@ fn scan_blocks(
         "The skill scanner stopped it from loading: {}.",
         why.join("; ")
     ))
+}
+
+/// Scans a person's skill the way `reload` does: its folder, and the exact texts that will be served.
+fn scan_skill(
+    ruleset: &std::result::Result<dn_skillscan::Ruleset, dn_skillscan::RuleError>,
+    folder: &Path,
+    s: &ChatSkill,
+    local: Option<&str>,
+) -> std::result::Result<(), String> {
+    let mut texts = vec![
+        ("SKILL.md description", s.description.as_str()),
+        ("SKILL.md", s.instructions.as_str()),
+    ];
+    if let Some(l) = local {
+        texts.push(("SKILL.local.md", l));
+    }
+    scan_blocks(ruleset, folder, &texts)
+}
+
+/// Whether a folder that is about to become one of the person's skills would load: the same
+/// format check, allowlist check and scanner as `reload`. `Err` is the reason, for Settings.
+/// The folder's own name must be the skill's name, as for any skill.
+pub fn check_staged(folder: &Path) -> std::result::Result<(), String> {
+    let first = |e: &ManifestError| {
+        e.problems
+            .iter()
+            .map(|p| match p.path.trim_start_matches('/') {
+                "" => p.message.clone(),
+                field => format!("{field}: {}", p.message),
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    let s = dn_agent::chat_skill::load(&folder.join(dn_agent::chat_skill::SKILL_FILE))
+        .map_err(|e| first(&e))?;
+    ToolAllowlist::new(&s.allowed_tools)?;
+    let local = dn_agent::chat_skill::load_local(folder, &s).map_err(|e| first(&e))?;
+    let ruleset = dn_skillscan::Ruleset::builtin(&dn_skillscan::Limits::default());
+    scan_skill(&ruleset, folder, &s, local.as_deref())
 }
 
 /// A load error as Settings shows it: the file relative to the folder, and each problem
