@@ -893,7 +893,7 @@ function AboutPage({
   return (
     <>
       <section className="card" aria-labelledby="about-h">
-        <h2 id="about-h">About</h2>
+        <h2 id="about-h">Version</h2>
         <div className="row">
           <div className="row-main">
             <span className="row-title about-brand">

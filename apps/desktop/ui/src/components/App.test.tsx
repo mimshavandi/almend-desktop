@@ -1630,7 +1630,7 @@ describe("App", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "General" })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Privacy" })).toBeNull();
     expect(screen.queryByText("Where your data goes")).toBeNull();
-    expect(screen.queryByRole("heading", { level: 2, name: "About" })).toBeNull();
+    expect(screen.queryByRole("heading", { level: 2, name: "Version" })).toBeNull();
     expect(screen.queryByRole("button", { name: /Check for updates/ })).toBeNull();
     settingsSection("About");
     expect(await screen.findByRole("heading", { level: 1, name: "About" })).toBeTruthy();
@@ -1738,13 +1738,29 @@ describe("App", () => {
   });
 
   it("opens on About when About was the page open last", async () => {
-    localStorage.setItem("dn.settings", JSON.stringify({ section: "about" }));
-    const { api } = fakeApi();
-    render(<App api={api} />);
-    fireEvent.click(await screen.findByRole("button", { name: /^Settings/ }));
-    expect(await screen.findByRole("heading", { level: 1, name: "About" })).toBeTruthy();
-    expect(screen.getByRole("heading", { level: 2, name: "Privacy" })).toBeTruthy();
-    localStorage.removeItem("dn.settings");
+    try {
+      localStorage.setItem("dn.settings", JSON.stringify({ section: "about" }));
+      const { api } = fakeApi();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: /^Settings/ }));
+      expect(await screen.findByRole("heading", { level: 1, name: "About" })).toBeTruthy();
+      expect(screen.getByRole("heading", { level: 2, name: "Version" })).toBeTruthy();
+      expect(screen.getByRole("heading", { level: 2, name: "Privacy" })).toBeTruthy();
+    } finally {
+      localStorage.removeItem("dn.settings");
+    }
+  });
+
+  it("opens on General when the saved Settings page is unknown", async () => {
+    try {
+      localStorage.setItem("dn.settings", JSON.stringify({ section: "no-such-page" }));
+      const { api } = fakeApi();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: /^Settings/ }));
+      expect(await screen.findByRole("heading", { level: 1, name: "General" })).toBeTruthy();
+    } finally {
+      localStorage.removeItem("dn.settings");
+    }
   });
 
   it("shows the build channel and commit on the About screen", async () => {
