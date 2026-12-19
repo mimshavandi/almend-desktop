@@ -26,8 +26,7 @@ describe("artifactNotice", () => {
     models: [{ model_ref: "local:gpt-oss" }, { model_ref: "local:plain" }],
     tool_models: ["local:gpt-oss"],
   };
-  it("follows the model the chat uses, whatever the Chat slot holds", () => {
-    // The Chat slot may be empty or hold a model without tools; the chat picked gpt-oss.
+  it("follows the model it is given: tool-capable, no notice; without tool calls, the notice", () => {
     expect(artifactNotice(catalog, "local:gpt-oss")).toBeNull();
     expect(artifactNotice(catalog, "local:plain")).toBe(NO_ARTIFACT_TOOLS);
   });
