@@ -42,6 +42,7 @@ function show(
   m: StoredMessage,
   results: [string, { text: string; isError: boolean }][] = [],
   artifacts: ArtifactCardInfo[] = [],
+  isLast = false,
 ) {
   return render(
     <ToastProvider>
@@ -50,7 +51,7 @@ function show(
           m={m}
           catalog={null as never}
           streaming={false}
-          isLast={false}
+          isLast={isLast}
           canRetry={false}
           onRetry={() => {}}
           summarising={false}
@@ -170,5 +171,22 @@ describe("a step with nothing to show", () => {
       "utf8",
     ) as string;
     expect(css).toContain(".msg-assistant:empty { display: none; }");
+  });
+});
+
+describe("an answer that hit the length limit", () => {
+  it("tells the person why and what to do, from the run's own note", () => {
+    show(
+      msg({ finish_reason: "length", error: "The model ran out of room. Ask for a smaller piece." }),
+      [],
+      [],
+      true,
+    );
+    expect(screen.getByText(/ask for a smaller piece/i)).toBeTruthy();
+  });
+
+  it("keeps the short line when the run left no note", () => {
+    show(msg({ finish_reason: "length" }), [], [], true);
+    expect(screen.getByText("The answer hit the length limit.")).toBeTruthy();
   });
 });
