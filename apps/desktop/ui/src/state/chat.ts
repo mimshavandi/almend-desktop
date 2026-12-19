@@ -25,6 +25,8 @@ export interface RunActivity {
   lastAt: number;
   /** Characters of reasoning received so far. */
   reasoning: number;
+  /** The tool call being written, by name and the bytes of its arguments so far; null when none. */
+  tool: { name: string; bytes: number } | null;
 }
 
 export interface ChatState {
@@ -74,6 +76,13 @@ function applyActivity(a: RunActivity, ev: ChatEvent, at: number): RunActivity |
     ...a,
     lastAt: at,
     reasoning: ev.type === "reasoning_delta" ? a.reasoning + [...ev.text].length : a.reasoning,
+    // The call is closed (started) when it is no longer being written.
+    tool:
+      ev.type === "tool_call_progress"
+        ? { name: ev.name, bytes: ev.bytes }
+        : ev.type === "tool_call_started"
+          ? null
+          : a.tool,
   };
 }
 
@@ -185,7 +194,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       const buffered = state.pending[assistant.id] ?? [];
       let tools = state.tools;
       let sum: Pick<ChatState, "summary" | "summarising"> = state;
-      let activity: RunActivity | null = { id: assistant.id, since: action.at, lastAt: action.at, reasoning: 0 };
+      let activity: RunActivity | null = { id: assistant.id, since: action.at, lastAt: action.at, reasoning: 0, tool: null };
       for (const ev of buffered) {
         assistant = applyEvent(assistant, ev);
         tools = applyTools(tools, ev);
