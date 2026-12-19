@@ -124,9 +124,9 @@ Destructive actions (delete chat, delete model, remove server): act immediately,
 
 Sentence case; no full stop on labels/buttons/titles; verb + noun buttons ("Add key", never "OK"/"Submit"); user words not system words ("Model", not "inference backend"; "On this device", not "local runtime"); errors say what happened, why if known, and what to do ("Couldn't reach Anthropic. Check your connection, then retry."). Never blame the user. Numbers with units ("4.7 GB", "38 tokens/s").
 
-### Devices page (Settings › Devices; proposed 2026-12-19, for the owner's review)
+### Devices page (Settings › Devices; approved by the project owner on 2026-12-19)
 
-The Settings tab **Node** becomes **Devices**. It regroups what the Node page shows today into four cards, in this order, each answering one question. The Node's behaviour does not change: every control, message and state of `NodeSettings.tsx` keeps its wording and its conditions. What moves, what is new and what needs an approval is listed below, nothing else. The section id stays `node`, so a saved last page, the tour step and every link keep working. Preview: `docs/design/preview.html` (Devices page; use the theme buttons), and as images: ![The Devices page in light](devices-light.png) ![The Devices page in dark](devices-dark.png)
+The Settings tab **Node** becomes **Devices**. It regroups what the Node page shows today into four cards, in this order, each answering one question. The owner approved the page, including the three changes listed below and hiding the link on the phone path. The QR code stays "needs building" until the encoder dependency is approved. The Node's behaviour does not change: every control, message and state of `NodeSettings.tsx` keeps its wording and its conditions. What moves, what is new and what needs an approval is listed below, nothing else. The section id stays `node`, so a saved last page, the tour step and every link keep working. Preview: `docs/design/preview.html` (Devices page; use the theme buttons), and as images: ![The Devices page in light](devices-light.png) ![The Devices page in dark](devices-dark.png)
 
 | # | Card | Answers | Content |
 |---|---|---|---|
@@ -137,7 +137,7 @@ The Settings tab **Node** becomes **Devices**. It regroups what the Node page sh
 
 Cards 3 and 4 show only when this computer is paired with a Node or holds the role, as the device list does today.
 
-**What changes against today, and what needs the owner's yes**
+**What changes against today (approved)**
 
 1. **The device list loses two rows.** This computer and the Node are cards 1 and 2, not rows. This changes ADR-0025 §10 Screen 1, which lists them in "Devices" with a **Pair a device** button in the list header and visible **Remove device** buttons. The proposal moves the button to card 4 and keeps **Remove device** in the row menu as today. The list can now be empty while the Node is online, hence the new empty text.
 2. **Unpair this device** moves from this computer's row menu to card 2, same label, same confirm dialog.
