@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
-import { affects, crateDirs } from "./app-affected.mjs";
+import { affects, crateDirs, watched } from "./affected.mjs";
 
 const pkg = (name, deps = []) => ({
   name,
@@ -41,7 +41,7 @@ test("a dependency is checked by its directory, not by a name that starts the sa
 });
 
 test("a change to a crate, the UI, a skill or the inputs of the build is a change to the app", () => {
-  const dirs = crateDirs(metadata, "app");
+  const dirs = [...crateDirs(metadata, "app"), "ui/", "skills/", ".cargo/", "scripts/ci/"];
   for (const f of [
     "crates/store/src/lib.rs",
     "apps/app/e2e/specs/a.mjs",
@@ -52,7 +52,7 @@ test("a change to a crate, the UI, a skill or the inputs of the build is a chang
     "rust-toolchain.toml",
     ".cargo/config.toml",
     ".github/workflows/ci.yml",
-    "scripts/ci/app-affected.mjs",
+    "scripts/ci/affected.mjs",
   ]) {
     assert.equal(affects([f], dirs), true, f);
   }
@@ -74,18 +74,30 @@ test("an unknown package is an error, not an empty answer", () => {
   assert.throws(() => crateDirs(metadata, "nope"), /no workspace package named nope/);
 });
 
-test("run on this repository, a change to the desktop app or a crate it uses counts and a change to the docs does not", () => {
-  const out = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
+test("an unknown target is an error", () => {
+  assert.throws(() => watched(metadata, "nope"), /unknown target nope/);
+});
+
+test("run on this repository, the app, the iPhone core and the docs are told apart", () => {
+  const top = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
   const real = JSON.parse(
     execFileSync("cargo", ["metadata", "--no-deps", "--format-version", "1"], {
-      cwd: out,
+      cwd: top,
       encoding: "utf8",
       maxBuffer: 64 * 1024 * 1024,
     }),
   );
-  const dirs = crateDirs(real, "demios-desktop");
-  assert.ok(dirs.includes("apps/desktop/"));
-  assert.ok(dirs.includes("crates/dn-core/"));
-  assert.equal(affects(["apps/desktop/ui/src/App.tsx"], dirs), true);
-  assert.equal(affects(["docs/README.md"], dirs), false);
+  const desktop = watched(real, "desktop");
+  const ios = watched(real, "ios");
+  assert.ok(desktop.includes("apps/desktop/") && desktop.includes("crates/dn-core/"));
+  assert.ok(ios.includes("crates/dn-mobile/") && ios.includes("crates/dn-core/") && ios.includes("apps/ios/"));
+  assert.equal(affects(["apps/desktop/ui/src/App.tsx"], desktop), true);
+  assert.equal(affects(["apps/desktop/ui/src/App.tsx"], ios), false);
+  assert.equal(affects(["apps/ios/Demios/App.swift"], ios), true);
+  assert.equal(affects(["apps/ios/Demios/App.swift"], desktop), false);
+  assert.equal(affects(["crates/dn-core/src/lib.rs"], ios), true);
+  assert.equal(affects(["crates/dn-core/src/lib.rs"], desktop), true);
+  assert.equal(affects(["crates/dn-memory/src/lib.rs"], ios), false);
+  assert.equal(affects(["docs/README.md"], desktop), false);
+  assert.equal(affects(["docs/README.md"], ios), false);
 });
