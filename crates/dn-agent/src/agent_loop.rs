@@ -106,6 +106,13 @@ pub enum AgentEvent {
         step: u32,
         text: String,
     },
+    /// A tool call is being written and hasn't closed: its name and the size of its
+    /// arguments so far, no text (ADR-0003 amendment B). Throttled by the backend.
+    ToolCallProgress {
+        step: u32,
+        name: String,
+        bytes: u32,
+    },
     ToolCallStarted {
         step: u32,
         call: ToolCall,
@@ -138,6 +145,18 @@ pub struct RunOutcome {
     pub stop_note: Option<String>,
 }
 
+/// Why a step ended on the length limit, in plain words, and what the person can do. A
+/// call the model was still writing never runs (earlier steps may have changed things).
+pub fn length_note(dropped_call: bool) -> String {
+    let what = if dropped_call {
+        "The model ran out of room while it was still writing a tool call (an artifact, for \
+         example), so that call didn't run."
+    } else {
+        "The model ran out of room before it finished its answer."
+    };
+    format!("{what} Ask for a smaller piece (one section or one change at a time) and try again.")
+}
+
 /// Feeds a progress event into a [`RunMeter`]: a surface that needs a result for a run
 /// that ended in `Err` (where [`run_loop`] returns no outcome) meters its own events and
 /// finishes with [`StopReason::Failed`].
@@ -158,7 +177,9 @@ pub fn observe_event(meter: &mut RunMeter, ev: &AgentEvent) {
             finish_reason: *finish_reason,
             usage: *usage,
         }),
-        AgentEvent::ToolCallStarted { .. } | AgentEvent::ToolCallFinished { .. } => {}
+        AgentEvent::ToolCallProgress { .. }
+        | AgentEvent::ToolCallStarted { .. }
+        | AgentEvent::ToolCallFinished { .. } => {}
     }
 }
 
@@ -430,6 +451,9 @@ async fn run(
                 Some(Ok(StreamEvent::ReasoningDelta { text: t })) => {
                     on_event(AgentEvent::ReasoningDelta { step, text: t });
                 }
+                Some(Ok(StreamEvent::ToolCallProgress { name, bytes })) => {
+                    on_event(AgentEvent::ToolCallProgress { step, name, bytes });
+                }
                 Some(Ok(StreamEvent::ToolCall { call })) => calls.push(call),
                 Some(Ok(StreamEvent::WebCitations { citations })) => {
                     web_citations.extend(citations);
@@ -487,9 +511,11 @@ async fn run(
                 }],
             });
         }
+        let mut dropped_call = false;
         if finish == FinishReason::Length {
             // Out of tokens: tool calls may be half-formed, so they never run (and are not
             // kept, so history has no calls without results).
+            dropped_call = !calls.is_empty();
             calls.clear();
         }
         // Model-provided ids aren't unique (local models send "" or reuse `call_0`), and
@@ -528,7 +554,11 @@ async fn run(
             } else {
                 StopReason::Completed
             };
-            return Ok(outcome(messages, meter, stop, final_text, &last));
+            let mut o = outcome(messages, meter, stop, final_text, &last);
+            if stop == StopReason::Length {
+                o.stop_note = Some(length_note(dropped_call));
+            }
+            return Ok(o);
         }
         let ctx = ToolContext {
             agent_id: cfg.agent_id.clone(),

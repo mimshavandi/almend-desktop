@@ -51,6 +51,13 @@ pub enum ArtifactError {
         actual: usize,
     },
 
+    #[error("this write is {actual} characters; one write may be at most {max}. {advice}")]
+    WriteTooLarge {
+        max: usize,
+        actual: usize,
+        advice: &'static str,
+    },
+
     #[error(
         "the limit of {max} {what} is reached, so this change was not saved; change an existing \
          artifact instead of creating more, or start a new chat"

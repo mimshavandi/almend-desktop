@@ -322,8 +322,7 @@ impl<'m> Worker<'m> {
                 n_ctx: l.n_ctx,
             });
         }
-        let room = l.n_ctx as usize - n_prompt;
-        let max_new = req.max_tokens.map_or(room, |m| (m as usize).min(room));
+        let max_new = turn_limit(req, l.n_ctx, n_prompt);
 
         let cached = self.reuse(&tokens, &slots::adapter_key(req.adapter.as_ref()))?;
         let live = self.live()?;
@@ -555,6 +554,32 @@ struct Emitter<'a, 'v> {
     max_new: usize,
 }
 
+/// The most tokens one turn may write, reasoning included. A request that names no limit
+/// gets half the context window (at least [`MIN_DEFAULT_OUTPUT`]), not whatever is left of
+/// it: a model that loops or over-thinks would otherwise run for minutes until the window is
+/// full and then have nothing to show. Half, because reasoning and a whole-file artifact call
+/// share the limit and a smaller share cuts honest turns short. Always within `room`.
+pub(super) fn max_new_tokens(asked: Option<u32>, n_ctx: u32, room: usize) -> usize {
+    let cap = asked.map_or_else(
+        || (n_ctx as usize / 2).max(MIN_DEFAULT_OUTPUT),
+        |m| m as usize,
+    );
+    cap.min(room)
+}
+
+/// What the request gets: its own limit or the default, within the window left after the
+/// prompt.
+pub(super) fn turn_limit(req: &ChatRequest, n_ctx: u32, n_prompt: usize) -> usize {
+    max_new_tokens(
+        req.max_tokens,
+        n_ctx,
+        (n_ctx as usize).saturating_sub(n_prompt),
+    )
+}
+
+/// The least a default output limit allows, so a small window can still hold an answer.
+const MIN_DEFAULT_OUTPUT: usize = 8192;
+
 impl Emitter<'_, '_> {
     /// Before the first token.
     fn start(&self) -> Flow {
@@ -775,5 +800,35 @@ impl Speculation<'_, '_> {
             }
         }
         Ok(drafted)
+    }
+}
+
+#[cfg(test)]
+mod max_new_tests {
+    use super::{max_new_tokens, turn_limit};
+    use dn_core::chat::ChatRequest;
+
+    #[test]
+    fn no_limit_asked_gives_half_the_window_within_what_is_left() {
+        assert_eq!(max_new_tokens(None, 32768, 25975), 16384);
+        // A small window still gets room for an answer, but never more than is left.
+        assert_eq!(max_new_tokens(None, 8192, 6000), 6000);
+        assert_eq!(max_new_tokens(None, 8192, 1000), 1000);
+        // A limit the caller names is theirs, within the room.
+        assert_eq!(max_new_tokens(Some(20000), 32768, 25975), 20000);
+        assert_eq!(max_new_tokens(Some(30000), 32768, 25975), 25975);
+    }
+
+    #[test]
+    fn a_chat_request_without_a_limit_is_capped_by_the_turn_limit() {
+        // The owner's turn: 32k window, 6793 prompt tokens, no max_tokens.
+        let req: ChatRequest = serde_json::from_value(serde_json::json!({
+            "model": "local:x", "messages": [], "caller": "chat.reply"
+        }))
+        .unwrap();
+        assert_eq!(req.max_tokens, None);
+        assert_eq!(turn_limit(&req, 32768, 6793), 16384);
+        // A prompt that leaves less room than the default leaves less.
+        assert_eq!(turn_limit(&req, 32768, 30000), 2768);
     }
 }
