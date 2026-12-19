@@ -604,8 +604,30 @@ impl<'c> ArtifactStore<'c> {
             check_no_browser_storage(&artifact_type_of(tx.conn, id)?, &new_str)?;
         }
         let text = target.text(&latest)?;
-        let at = match find_unique(text, &old_str) {
-            Matches::None => return Err(ArtifactError::NoMatch { id, n: latest.n }),
+        let mut notes = notes;
+        let content = match find_unique(text, &old_str) {
+            // The text is not there as written. A model that never saw the file gets the
+            // indentation wrong more than anything else, so a match that differs only in the
+            // whitespace at the start and end of each line is taken when it is the only one,
+            // and the result says so.
+            Matches::None => match find_ignoring_indent(text, &old_str, &new_str) {
+                Loose::One(m) => {
+                    notes.push(format!(
+                        "`old_str` was found ignoring indentation and trailing spaces (line {}), \
+                         and `new_str` was re-indented to match. Copy the exact text next time.",
+                        m.line
+                    ));
+                    format!("{}{}{}", &text[..m.start], m.replacement, &text[m.end..])
+                }
+                Loose::Many(count) => {
+                    return Err(ArtifactError::AmbiguousMatch {
+                        id,
+                        n: latest.n,
+                        count,
+                    });
+                }
+                Loose::None => return Err(ArtifactError::NoMatch { id, n: latest.n }),
+            },
             Matches::Many(count) => {
                 return Err(ArtifactError::AmbiguousMatch {
                     id,
@@ -613,12 +635,14 @@ impl<'c> ArtifactStore<'c> {
                     count,
                 });
             }
-            Matches::One(at) => at,
+            Matches::One(at) => {
+                let mut c = String::with_capacity(text.len() - old_str.len() + new_str.len());
+                c.push_str(&text[..at]);
+                c.push_str(&new_str);
+                c.push_str(&text[at + old_str.len()..]);
+                c
+            }
         };
-        let mut content = String::with_capacity(text.len() - old_str.len() + new_str.len());
-        content.push_str(&text[..at]);
-        content.push_str(&new_str);
-        content.push_str(&text[at + old_str.len()..]);
         let (content, files) = target.replace(&latest, content)?;
         let from = origins_of(tx.conn, id, latest.n)?;
         let version = insert_version(
@@ -992,6 +1016,77 @@ fn find_unique(hay: &str, needle: &str) -> Matches {
         (1, Some(at)) => Matches::One(at),
         _ => Matches::Many(count),
     }
+}
+
+struct IndentMatch {
+    start: usize,
+    end: usize,
+    line: usize,
+    replacement: String,
+}
+
+/// `old` found in `text` when each line is compared without its leading and trailing whitespace,
+/// if it is found once. The replacement is `new` with the indentation of the lines it replaces:
+/// each of its lines that starts with `old`'s first-line indentation has it swapped for the
+/// file's.
+fn find_ignoring_indent(text: &str, old: &str, new: &str) -> Loose {
+    // Text with `\r` (multi-file files are not normalised) is not touched loosely: the line
+    // ends would come out mixed.
+    if text.contains('\r') {
+        return Loose::None;
+    }
+    let (old, new) = match old.strip_suffix('\n') {
+        Some(o) => (o, new.strip_suffix('\n').unwrap_or(new)),
+        None => (old, new),
+    };
+    let old_lines: Vec<&str> = old.split('\n').map(str::trim).collect();
+    if old_lines.iter().all(|l| l.is_empty()) {
+        return Loose::None;
+    }
+    let mut starts = vec![];
+    let mut at = 0;
+    for l in text.split('\n') {
+        starts.push((at, l));
+        at += l.len() + 1;
+    }
+    let n = old_lines.len();
+    let mut found = None;
+    let mut count = 0;
+    for i in 0..starts.len().saturating_sub(n - 1) {
+        if (0..n).all(|k| starts[i + k].1.trim() == old_lines[k]) {
+            count += 1;
+            found.get_or_insert(i);
+        }
+    }
+    let i = match (count, found) {
+        (1, Some(i)) => i,
+        (0, _) => return Loose::None,
+        _ => return Loose::Many(count),
+    };
+    let indent = |l: &str| l[..l.len() - l.trim_start().len()].to_owned();
+    let file_indent = indent(starts[i].1);
+    let old_indent = indent(old.split('\n').next().unwrap_or(""));
+    let replacement = new
+        .split('\n')
+        .map(|l| match l.strip_prefix(old_indent.as_str()) {
+            Some(rest) if !l.trim().is_empty() => format!("{file_indent}{rest}"),
+            _ => l.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let last = starts[i + n - 1];
+    Loose::One(IndentMatch {
+        start: starts[i].0,
+        end: last.0 + last.1.len(),
+        line: i + 1,
+        replacement,
+    })
+}
+
+enum Loose {
+    None,
+    One(IndentMatch),
+    Many(usize),
 }
 
 /// Text files with `\n` line endings, like single-file content.
@@ -1922,6 +2017,63 @@ pub(crate) mod tests {
             .create(conv, &ArtifactType::React, "T", "", &[file], &[], &m)
             .unwrap_err();
         assert!(matches!(e, ArtifactError::BrowserStorage { .. }), "{e}");
+    }
+
+    #[test]
+    fn an_old_str_that_differs_only_in_indentation_is_found_once_and_said_so() {
+        let c = db();
+        let s = ArtifactStore::new(&c);
+        let conv = Id::new();
+        let m = OpContext::model(None);
+        let file = "export default function A() {\n  const [a, setA] = useState(1);\n  const [b, setB] = useState(2);\n  return <p>{a}</p>;\n}\n";
+        let id = make(&s, conv, &ArtifactType::React, file, &m)
+            .unwrap()
+            .artifact_id;
+        // The model wrote four spaces; the file has two.
+        let r = s
+            .update(
+                conv,
+                id,
+                None,
+                "    const [a, setA] = useState(1);",
+                "    const [a, setA] = useState(5);\n    const [c, setC] = useState(3);",
+                &m,
+            )
+            .unwrap();
+        assert!(
+            r.notes[0].contains("ignoring indentation and trailing spaces (line 2)"),
+            "{:?}",
+            r.notes
+        );
+        assert_eq!(
+            r.version.content,
+            "export default function A() {\n  const [a, setA] = useState(5);\n  const [c, setC] = useState(3);\n  const [b, setB] = useState(2);\n  return <p>{a}</p>;\n}\n"
+        );
+        // Text that is not there at all is still an error, and so is a loose match found twice.
+        assert!(matches!(
+            s.update(conv, id, None, "const [zz] = 1;", "x", &m),
+            Err(ArtifactError::NoMatch { .. })
+        ));
+        // Found loosely twice (and not at all exactly): ambiguous, and nothing is written.
+        let two = make(
+            &s,
+            conv,
+            &ArtifactType::React,
+            "  a(1);\nb();\n  a(1);\n",
+            &m,
+        )
+        .unwrap()
+        .artifact_id;
+        assert!(matches!(
+            s.update(conv, two, None, "    a(1);", "    a(2);", &m),
+            Err(ArtifactError::AmbiguousMatch { count: 2, .. })
+        ));
+        assert_eq!(s.get(two).unwrap().versions.len(), 1);
+        // Text with `\r` is never matched loosely.
+        assert!(matches!(
+            find_ignoring_indent("  a(1);\r\n", "    a(1);", "x"),
+            Loose::None
+        ));
     }
 
     #[test]

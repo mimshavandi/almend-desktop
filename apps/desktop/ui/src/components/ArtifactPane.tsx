@@ -4,7 +4,7 @@
 // The sandbox package is loaded only when an artifact is shown (its renderers are large).
 
 import { ArrowLeft, Code2, FileText, Image, LayoutTemplate, Network, Sparkles } from "lucide-react";
-import { useEffect, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 import type { ArtifactView as SandboxView, Artifact as SandboxArtifact, KeyPress } from "@dn-artifacts";
 import { ArtifactWebviewFrame } from "../artifactWebview";
 import type { Api } from "../ipc/commands";
@@ -132,6 +132,31 @@ export function askedCapabilities(caps: readonly string[], webview: boolean): Ar
   );
 }
 
+/**
+ * One request from the artifact. While the person has not answered the permission prompt the
+ * host says `awaiting_answer`; the call then waits for the answer and asks again, so it does not
+ * fail under an open prompt. A "no" comes back as the host's own refusal.
+ */
+/** Calls one artifact may hold at a time; more are refused at once. */
+export const MAX_HELD_CALLS = 16;
+
+export async function callUntilAnswered<R extends { Ok: unknown } | { Err: { code: string; message: string } }>(
+  once: () => Promise<R>,
+  nextAnswer: () => Promise<void>,
+  /** Counts the answers given so far: one that came while the call was in flight is not missed. */
+  answers: () => number,
+  /** Whether a prompt is open to answer; without one the call is refused instead of held. */
+  canWait: () => boolean,
+): Promise<R> {
+  for (;;) {
+    const seen = answers();
+    const r = await once();
+    if (!("Err" in r) || r.Err.code !== "awaiting_answer") return r;
+    if (!canWait()) return { Err: { code: "not_allowed", message: "This isn't allowed for this artifact" } } as R;
+    if (answers() === seen) await nextAnswer();
+  }
+}
+
 export function ArtifactPane(p: ArtifactPaneProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<SandboxView | null>(null);
@@ -143,10 +168,20 @@ export function ArtifactPane(p: ArtifactPaneProps) {
   // notice was folded with "Not now" (this session only).
   const [shown, setShown] = useState<{ id: Id; n: number; asks: ArtifactCapability[] } | null>(null);
   const [notNow, setNotNow] = useState<ReadonlySet<Id>>(new Set());
-  // The view keeps the callbacks it was built with; route them through a ref.
+  const hasDetail = p.detail !== null;
   const latest = useRef(p);
   latest.current = p;
-  const hasDetail = p.detail !== null;
+  // Calls held for the person's answer to a permission prompt, woken when one is given.
+  const answered = useRef(new Set<() => void>());
+  const answerCount = useRef(0);
+  // An answerable notice is on screen.
+  const canPrompt = useRef(false);
+  const wake = useCallback(() => {
+    answerCount.current += 1;
+    const held = [...answered.current];
+    answered.current.clear();
+    for (const resolve of held) resolve();
+  }, []);
 
   useEffect(() => {
     if (!hasDetail) return;
@@ -197,10 +232,18 @@ export function ArtifactPane(p: ArtifactPaneProps) {
             return {
               ticket,
               call: async (method, params) => {
-                const r = await latest.current.api.artifactBridgeCall(ticket.render, ticket.token, method, params);
+                const r = await callUntilAnswered(
+                  () => latest.current.api.artifactBridgeCall(ticket.render, ticket.token, method, params),
+                  () => new Promise<void>((resolve) => answered.current.add(resolve)),
+                  () => answerCount.current,
+                  () => canPrompt.current && answered.current.size < MAX_HELD_CALLS,
+                );
                 return "Ok" in r ? { ok: true, value: r.Ok } : { ok: false, error: r.Err };
               },
-              close: () => void latest.current.api.artifactRenderClose(ticket.render, ticket.token, usesArtifactWebview).catch(() => {}),
+              close: () => {
+                wake(); // calls held for this render ask once more and end ("ended")
+                void latest.current.api.artifactRenderClose(ticket.render, ticket.token, usesArtifactWebview).catch(() => {});
+              },
             };
           },
           // Windows: the frame is in a separate webview (ADR-0012).
@@ -315,6 +358,13 @@ export function ArtifactPane(p: ArtifactPaneProps) {
               onNotNow={() => {
                 const id = p.detail?.id;
                 if (id !== undefined) setNotNow((s) => new Set(s).add(id));
+              }}
+              onAnswered={wake}
+              onAnswerable={(open) => {
+                // An answerable notice is on screen. When it goes (Not now, a newer version),
+                // held calls are let go: they ask again and are refused.
+                canPrompt.current = open;
+                if (!open) wake();
               }}
               onReload={() => void viewRef.current?.reload()}
             />
