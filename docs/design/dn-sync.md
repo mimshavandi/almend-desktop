@@ -142,25 +142,64 @@ Messages are append records, so two devices that add to one chat at the same tim
 #### 6.3.1 Holding back an edit from older devices
 A device below minor 10 orders messages by (HLC, id). It would show a new version inline after the old one's answer and give both to its model. So **an edit and everything after it stay on the device where they were made until every device in the group is at minor 10**. A version an older device already has stays there as it is, so nothing ever has to be taken back.
 
-- **What's held.** A message is held when its parent already has a child on this device (the message starts a fork), or when its parent is held. Messages on the path that every device already has are never held.
-- **`sync_held_back`** (`dn-sync`): `message_id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, created_at INTEGER NOT NULL`. A message is listed when it's held. Messages on this device follow the normal rules (shown path, choice, deletes).
+**What's held**
+- A message is held when its parent already has a child on this device (the message starts a fork), or when its parent is held.
+  - The children counted are every child of that parent on this device: hidden versions, and children received from other devices, included.
+  - Regenerate isn't held: it replaces the old answer instead of adding a version (ADR-0007 Amendment A, point 3).
+  - Messages on the path that every device already has are never held.
+- **`sync_held_back`** (`dn-sync`): `message_id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, created_at INTEGER NOT NULL`. A message is listed while it's held. On this device it follows the normal rules (shown path, choice, deletes).
+
+**While held**
 - **Sealing skips it.** Turning `store_sync_log` rows into records skips a message listed in `sync_held_back`, and the log row stays.
-  - A held message that's deleted, or redacted, leaves the list in the same transaction. A delete of something no other device has needs no record.
-  - Purge and retention reach held rows like any other (ADR-0007 Amendment A, point 9).
-- **Release.** The device seals held messages once the group floor (below) is 10 or more:
+- **A delete.** A held message that's deleted leaves the list in the same transaction, and its log rows are deleted. A delete of something no other device has needs no record.
+  - `truncate_from` deletes held descendants like any others (ADR-0007 Amendment A, point 6).
+- **A redaction** (an origin revoked or expired, ADR-0022) clears the content locally at once. The message stays held, as a redacted row, until release, and is never sealed early.
+- Purge and retention reach held rows like any other row (ADR-0007 Amendment A, point 9).
+
+**Release**
+- The device seals held messages once the group floor (below) is 10 or more:
   - in `(created_at, id)` order, so a parent goes before its children;
-  - by inserting `store_sync_log` rows for them and deleting them from `sync_held_back` in one transaction.
-  - The messages' `updated_at` doesn't change, and nothing else is re-logged.
-  - A test covers it: an edit made while one device is at minor 9 reaches every device after that device updates, and nothing else is sent again.
-- **The group floor.** A device knows the Node's minor from the handshake, but not the other devices'. So from minor 10:
-  - The Node keeps `sync_member_minor (device TEXT PRIMARY KEY, minor INTEGER NOT NULL, seen_at INTEGER NOT NULL)`, the minor each member reported in its last handshake.
-  - `SyncState` gains `minors: BTreeMap<String, u16>` (`#[serde(default)]`), the Node's own minor and every member's.
-  - The floor is the lowest minor over the group's current members (`ClientGroup`). A member the Node hasn't seen since it updated counts as below 10. So does every member when the Node itself is below 10: its `SyncState` has no `minors`.
-  - A device that is removed from the group stops counting. A device that's lost but still a member keeps the floor down, so the version arrows say which device is out of date: "Edits sync once *Work laptop* is updated."
-  - The Node reports minors but can't read records. A Node that reports too high a minor makes an older device show versions inline: that's a display problem, not a leak, since the content is the person's own.
-- **From a peer below minor 10,** a message has no `parent_id`. It's attached at the end of its chat's shown path on the device that applies it, by (HLC, id), which is today's order. This is accepted until that peer updates: a reply from an older device goes after the newest version, even if the person was replying to the version it showed.
+  - in one transaction: delete the stale `store_sync_log` rows of the held messages, insert one fresh row for each, and delete them from `sync_held_back`.
+- The messages' `updated_at` doesn't change, and nothing else is re-logged.
+- A test covers it: an edit made while one device is at minor 9 reaches every device after that device updates, and nothing else is sent again.
+- **After the first release, the group stays at 10 or later.** Once any version has been released in a group, the Node refuses sync and pairing for a device below minor 10, with "Update this device", as it does for a major mismatch.
+  - This covers a device that joins late, one that comes back after a long time, a restored backup and a downgrade.
+  - The Node records the first release in `sync_versions_released` (one row, the time) when it first receives a record that carries `parent_id` with a fork.
+
+**The group floor**
+A device knows the Node's minor from the handshake, but not the other devices'. So from minor 10:
+- The Node keeps `sync_member_minor (device TEXT PRIMARY KEY, minor INTEGER NOT NULL, seen_at INTEGER NOT NULL)`, the minor each member reported in its last handshake.
+  - Pairing writes a new member's row at once.
+  - Removing a member deletes its row.
+- `SyncState` gains `minors: BTreeMap<String, u16>` (`#[serde(default)]`), the Node's own minor and every member's.
+- The floor is the lowest minor over the group's current members (`ClientGroup`). The Node is always a member, so its own minor always counts.
+  - A member the Node hasn't seen since it updated counts as below 10.
+  - So does every member when the Node itself is below 10: its `SyncState` has no `minors`.
+- A Node that reports too high a minor makes an older device show versions inline. That's a display problem, not a leak, since the content is the person's own.
+
+**A device that never updates**
+- **Removing it is the only way out.** While a member is below 10, the version arrows name it and offer **Remove** there: "Edits sync once *Work laptop* is updated. Remove". Remove is the existing Remove device, with its confirmation.
+- **Held edits live only on the device that made them.** If that device is lost before release, its held edits are lost with it.
+- Whether the person may release edits to the up-to-date devices anyway is an open question for the owner (below).
+
+**Rows from older devices**
+- From a peer below minor 10, a message has no `parent_id`. Each device that applies it attaches it at the end of that chat's shown path there, by (HLC, id), which is today's order.
+  - That parent is local to each device. It isn't synced, and stays local after release: devices whose shown paths differed can place such a row differently.
+  - This is accepted until that peer updates: a reply from an older device goes after the newest version, even if the person was replying to the version it showed.
 - **A delete from an older peer** never promotes a hidden version (ADR-0007 Amendment A, point 4).
-- **Protocol.** `PROTOCOL_MINOR` goes from 9 to 10 in `transport.rs`, with `VERSIONS_MINOR = 10` and a line in the minor list. `MessageRow` gains `parent_id` (`#[serde(default)]`), so a minor-9 record reads as no parent.
+
+**The one change to `parent_id`**
+- `add_message_after` (content put back after a marker, #484, its only use today) moves the children of `after` under the new message (ADR-0007 Amendment A, point 1).
+- Messages are append records, and `parent_id` is part of the record. That move is the only exception to append-immutability: it's logged as a fixed-up field (`parent_id`) on each moved child, and peers apply it.
+- Any other change to `parent_id` in a record is refused.
+
+**Protocol**
+- `PROTOCOL_MINOR` goes from 9 to 10 in `transport.rs`, with `VERSIONS_MINOR = 10` and a line in the minor list.
+- `MessageRow` gains `parent_id` (`#[serde(default)]`), so a minor-9 record reads as no parent.
+
+**Later: artifact sync.** When artifacts sync (§6.4), an artifact made by a held answer is held with it, by the same rule.
+
+**Open question for the owner.** When one device is lost or never updates, may the person release held edits to the devices that are up to date anyway, accepting that the old device would show versions inline if it ever syncs again? Until the owner decides, the only way out is Remove. The wording "Continued on two devices" is also still open.
 
 Before minor 10, messages are shown in order of (HLC, id). Both devices then show the same order, even if it interleaves two conversations, and the chat shows a one-line notice where that happens: "Messages from two devices at the same time."
 
