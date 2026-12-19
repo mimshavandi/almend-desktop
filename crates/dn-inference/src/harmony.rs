@@ -26,6 +26,15 @@
 use crate::prompt::Segment;
 use dn_core::chat::{ChatRequest, ContentPart, Role, StreamEvent, ToolCall, ToolSpec};
 use serde_json::Value;
+use std::time::{Duration, Instant};
+
+/// A call's progress is sent when its arguments have grown by this many bytes since the last one.
+const PROGRESS_STEP_BYTES: usize = 256;
+/// ...and no more often than this: a few a second at most.
+const PROGRESS_GAP: Duration = Duration::from_millis(250);
+/// Longest function name sent in a progress event. A longer one, or one with characters a
+/// function name doesn't have, gets no progress event (the call itself is unaffected).
+const PROGRESS_NAME_MAX: usize = 64;
 
 /// Every marker's text, as the vocabulary spells it (one token each). `<|constrain|>` isn't
 /// structure the reader needs (the call's header is read without it); it is listed so it is
@@ -114,6 +123,9 @@ pub struct HarmonyParser {
     stopped: bool,
     /// Parse calls (only when the request offered tools); off, a call is shown as text.
     tools: bool,
+    /// When the last [`StreamEvent::ToolCallProgress`] went out, and the argument size it gave.
+    last_progress: Option<(Instant, usize)>,
+    progress_gap: Duration,
 }
 
 impl Default for HarmonyParser {
@@ -133,7 +145,15 @@ impl HarmonyParser {
             since_end: 0,
             stopped: false,
             tools: true,
+            last_progress: None,
+            progress_gap: PROGRESS_GAP,
         }
+    }
+
+    /// The least time between two progress events of a call (tests use zero).
+    pub fn with_progress_gap(mut self, gap: Duration) -> Self {
+        self.progress_gap = gap;
+        self
     }
 
     pub fn with_tools(mut self, yes: bool) -> Self {
@@ -201,6 +221,7 @@ impl HarmonyParser {
                     _ => return out,
                 };
                 self.args.clear();
+                self.last_progress = None;
                 self.since_end += 1;
                 if self.since_end > MAX_MESSAGES {
                     self.state = State::Between;
@@ -247,8 +268,42 @@ impl HarmonyParser {
                 out.push(StreamEvent::ReasoningDelta { text: s.into() })
             }
             State::Body(Kind::Text) => out.push(StreamEvent::TextDelta { text: s.into() }),
-            State::Body(Kind::Call(_)) => self.args.push_str(s),
+            State::Body(Kind::Call(_)) => {
+                self.args.push_str(s);
+                self.progress(out);
+            }
         }
+    }
+
+    /// While a call is being written, says so: its name and how many bytes of arguments there
+    /// are so far, never the text. Sent each time the arguments have grown by
+    /// [`PROGRESS_STEP_BYTES`] since the last one and the gap since it has passed, so a short
+    /// call sends nothing.
+    fn progress(&mut self, out: &mut Vec<StreamEvent>) {
+        let State::Body(Kind::Call(name)) = &self.state else {
+            return;
+        };
+        if name.is_empty()
+            || name.len() > PROGRESS_NAME_MAX
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+        {
+            return;
+        }
+        let bytes = self.args.len();
+        if let Some((at, sent)) = self.last_progress {
+            if bytes < sent + PROGRESS_STEP_BYTES || at.elapsed() < self.progress_gap {
+                return;
+            }
+        } else if bytes < PROGRESS_STEP_BYTES {
+            return;
+        }
+        self.last_progress = Some((Instant::now(), bytes));
+        out.push(StreamEvent::ToolCallProgress {
+            name: name.clone(),
+            bytes: u32::try_from(bytes).unwrap_or(u32::MAX),
+        });
     }
 
     /// What the header just read says the message is.
@@ -929,6 +984,105 @@ mod tests {
             !ev.iter()
                 .any(|e| matches!(e, StreamEvent::TextDelta { .. }))
         );
+    }
+
+    /// A call written in pieces: the open marker sequence, then `pieces` of arguments.
+    fn feed_call(
+        p: &mut HarmonyParser,
+        name: &str,
+        pieces: &[&str],
+        close: bool,
+    ) -> Vec<StreamEvent> {
+        let mut out = vec![];
+        out.extend(p.feed(Piece::Special("<|start|>")));
+        out.extend(p.feed(Piece::Text("assistant")));
+        out.extend(p.feed(Piece::Special("<|channel|>")));
+        out.extend(p.feed(Piece::Text(&format!("commentary to=functions.{name} "))));
+        out.extend(p.feed(Piece::Special("<|message|>")));
+        for piece in pieces {
+            out.extend(p.feed(Piece::Text(piece)));
+        }
+        if close {
+            out.extend(p.feed(Piece::Special("<|call|>")));
+        }
+        out
+    }
+
+    fn progress_of(ev: &[StreamEvent]) -> Vec<(String, u32)> {
+        ev.iter()
+            .filter_map(|e| match e {
+                StreamEvent::ToolCallProgress { name, bytes } => Some((name.clone(), *bytes)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_long_call_reports_its_name_and_size_while_it_is_written() {
+        let mut p = HarmonyParser::new().with_progress_gap(Duration::ZERO);
+        let chunk = "x".repeat(100);
+        let json_open = "{\"html\":\"";
+        let mut pieces = vec![json_open];
+        pieces.extend(std::iter::repeat_n(chunk.as_str(), 10));
+        pieces.push("\"}");
+        let ev = feed_call(&mut p, "create_artifact", &pieces, true);
+        let progress = progress_of(&ev);
+        // From the first 256 bytes, then every 256 bytes or more; never every token.
+        assert!(progress.first().is_some_and(|p| p.1 >= 256), "{progress:?}");
+        assert!(
+            progress.len() >= 3 && progress.len() < pieces.len(),
+            "{progress:?}"
+        );
+        assert!(
+            progress.windows(2).all(|w| w[1].1 >= w[0].1 + 256),
+            "{progress:?}"
+        );
+        assert!(progress.iter().all(|(n, _)| n == "create_artifact"));
+        // The call itself still arrives whole, after the progress.
+        let last = ev.last().unwrap();
+        assert!(matches!(last, StreamEvent::ToolCall { call } if call.name == "create_artifact"));
+        // Nothing of the arguments is in any progress event.
+        let dump = format!(
+            "{:?}",
+            ev.iter()
+                .filter(|e| matches!(e, StreamEvent::ToolCallProgress { .. }))
+                .collect::<Vec<_>>()
+        );
+        assert!(!dump.contains("xxxx") && !dump.contains("html"), "{dump}");
+    }
+
+    #[test]
+    fn progress_waits_for_the_gap_so_a_fast_stream_sends_a_few_a_second() {
+        // The default gap is a quarter second: a burst of 5 KiB in no time sends only the
+        // first event.
+        let mut p = HarmonyParser::new();
+        let chunk = "y".repeat(512);
+        let pieces: Vec<&str> = std::iter::repeat_n(chunk.as_str(), 10).collect();
+        let ev = feed_call(&mut p, "create_artifact", &pieces, false);
+        assert_eq!(progress_of(&ev), vec![("create_artifact".to_string(), 512)]);
+    }
+
+    #[test]
+    fn a_name_that_is_not_a_function_name_gets_no_progress_but_the_call_still_parses() {
+        let mut p = HarmonyParser::new().with_progress_gap(Duration::ZERO);
+        let long = "a".repeat(PROGRESS_NAME_MAX + 1);
+        for name in [long.as_str(), "bad<name>"] {
+            let ev = feed_call(&mut p, name, &["{}"], true);
+            assert!(progress_of(&ev).is_empty(), "{name}");
+            assert!(
+                ev.iter().any(|e| matches!(e, StreamEvent::ToolCall { .. })),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn reasoning_and_answers_send_no_progress() {
+        let (ev, _) = replay(CAPTURE_CALL, true);
+        // A short call sends no progress at all.
+        assert!(progress_of(&ev).is_empty(), "{ev:?}");
+        let (ev, _) = replay(CAPTURE_ANSWER, true);
+        assert!(progress_of(&ev).is_empty());
     }
 
     #[test]
