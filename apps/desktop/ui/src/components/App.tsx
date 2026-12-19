@@ -31,7 +31,7 @@ import {
 } from "../ipc/types";
 import { markArtifact } from "../artifactMarks";
 import { onHubDownloadFinished } from "../hubDownloads";
-import { chatModel, chatModelReady, describeModel, modelName, providerName } from "../models";
+import { chatModel, chatModelFor, chatModelReady, describeModel, modelName, providerName } from "../models";
 import { artifactFrameUrl, isMac, mod } from "../platform";
 import { chatReducer, initialChat } from "../state/chat";
 import { AddonConsent } from "./AddonConsent";
@@ -1036,8 +1036,11 @@ function Shell({ api }: { api: Api }) {
   const presets = usePresets(api);
   // The model this chat answers with: its own, or for a chat not created yet, the one picked
   // for it or the Chat slot's.
-  const chatModelRef =
-    chat.conversationId === null ? (pendingModel ?? model) : (activeConversation?.model ?? model);
+  const chatModelRef = chatModelFor(catalog, {
+    conversationId: chat.conversationId,
+    pendingModel,
+    conversationModel: activeConversation?.model,
+  });
   const pickModel = async (ref: string, id: Id | null = chat.conversationId) => {
     const name = describeModel(ref, catalog)?.text ?? ref;
     try {

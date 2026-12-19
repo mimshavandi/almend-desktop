@@ -37,6 +37,18 @@ export function chatModel(catalog: ModelCatalog | null, _devFake: boolean): stri
   return chosen !== undefined && chosen !== "" ? chosen : null;
 }
 
+/**
+ * The model the visible chat answers with: an open chat's own model, else (a chat not created
+ * yet) the one picked for it, else the Chat slot's. The artifact notice follows this, not the slot.
+ */
+export function chatModelFor(
+  catalog: ModelCatalog | null,
+  chat: { conversationId: unknown; pendingModel: string | null; conversationModel: string | null | undefined },
+): string | null {
+  const slot = chatModel(catalog, false);
+  return chat.conversationId === null ? (chat.pendingModel ?? slot) : (chat.conversationModel ?? slot);
+}
+
 /** Chat models that could answer, for "Choose a model for Chat" (several and none chosen). */
 export function chatModelsAvailable(catalog: ModelCatalog | null): boolean {
   return catalog?.models.some((m) => m.available && m.capabilities.includes("chat")) ?? false;
