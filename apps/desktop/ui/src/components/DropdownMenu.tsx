@@ -2,7 +2,7 @@ import * as RMenu from "@radix-ui/react-dropdown-menu";
 import { Check, ChevronRight } from "lucide-react";
 import { useRef, type ReactNode } from "react";
 import { errorMessage } from "../ipc/types";
-import { ICON, IconButton } from "./primitives";
+import { Button, ICON, IconButton } from "./primitives";
 import { useToast } from "./toast";
 
 /**
@@ -53,6 +53,7 @@ export function DropdownMenu({
   entries,
   triggerClassName,
   testId,
+  text,
 }: {
   /** The trigger's accessible name, e.g. "More actions for “Report”". */
   label: string;
@@ -60,6 +61,8 @@ export function DropdownMenu({
   entries: MenuEntry[];
   triggerClassName?: string;
   testId?: string;
+  /** A trigger with a visible name (`trigger` is its icon) instead of an icon button. */
+  text?: string;
 }) {
   const toast = useToast();
   const focusNext = useRef<(() => HTMLElement | null) | null>(null);
@@ -78,9 +81,15 @@ export function DropdownMenu({
   return (
     <RMenu.Root modal={false}>
       <RMenu.Trigger asChild>
-        <IconButton size="sm" label={label} className={triggerClassName} data-testid={testId}>
-          {trigger}
-        </IconButton>
+        {text !== undefined ? (
+          <Button variant="secondary" icon={trigger} aria-label={label} className={triggerClassName} data-testid={testId}>
+            {text}
+          </Button>
+        ) : (
+          <IconButton size="sm" label={label} className={triggerClassName} data-testid={testId}>
+            {trigger}
+          </IconButton>
+        )}
       </RMenu.Trigger>
       <RMenu.Portal>
         <RMenu.Content

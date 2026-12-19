@@ -116,9 +116,25 @@ pub struct Library {
     bundled: Option<PathBuf>,
     user: Option<PathBuf>,
     loaded: RwLock<Arc<Loaded>>,
+    /// The folder the person picked for Import, until they confirm or the next pick.
+    pending_import: std::sync::Mutex<Option<PathBuf>>,
 }
 
 impl Library {
+    pub fn set_pending_import(&self, p: Option<PathBuf>) {
+        *self
+            .pending_import
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = p;
+    }
+
+    pub fn take_pending_import(&self) -> Option<PathBuf> {
+        self.pending_import
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+
     /// Loads `<skills>/library` and the user's folder. A file that doesn't load is left
     /// out; the rest still load. Problems in the user's folder are kept for Settings.
     pub fn load(skills: Option<&Path>, user: Option<PathBuf>) -> Self {
@@ -126,6 +142,7 @@ impl Library {
             bundled: skills.map(|d| d.join(LIBRARY_DIR)),
             user,
             loaded: Default::default(),
+            pending_import: Default::default(),
         };
         lib.reload();
         lib

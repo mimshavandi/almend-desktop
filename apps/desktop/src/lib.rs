@@ -50,6 +50,7 @@ pub mod sandbox_permission;
 pub mod search_suggestions;
 pub mod secrets;
 pub mod settings;
+pub mod skill_import;
 pub mod skills;
 pub mod state;
 pub mod support;
@@ -435,6 +436,8 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::skills_overview,
             commands::reload_skills,
             commands::open_skills_folder,
+            commands::pick_skill_folder,
+            commands::import_picked_skill,
             commands::get_chat_skill,
             commands::set_chat_skill,
             commands::set_chat_model,

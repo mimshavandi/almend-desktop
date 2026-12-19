@@ -231,6 +231,17 @@ export interface SkillsOverview {
   folder: string | null;
 }
 
+/** A folder picked for Import: the skill's name, and whether the person already has one (skill_import.rs). */
+export interface PickedSkill {
+  name: string;
+  exists: boolean;
+}
+
+export interface ImportedSkill {
+  name: string;
+  overview: SkillsOverview;
+}
+
 export type MessageStatus = "streaming" | "complete" | "cancelled" | "error";
 
 /** A web page a cloud model's own search cited (#369). Untrusted: shown as text only. */
