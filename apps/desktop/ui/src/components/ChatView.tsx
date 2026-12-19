@@ -1,4 +1,4 @@
-import { ArrowUp, Copy, Flag, FoldVertical, RotateCcw, Square } from "lucide-react";
+import { ArrowUp, Copy, Flag, FoldVertical, Library, Paperclip, Plus, RotateCcw, Sparkles, Square, X } from "lucide-react";
 import { Fragment, useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import {
   messageText,
@@ -20,7 +20,8 @@ import { mod } from "../platform";
 import { canRegenerate, type ChatState, type LiveToolCall } from "../state/chat";
 import { AlmendMark } from "./AlmendLogo";
 import { ArtifactCard } from "./ArtifactPane";
-import { AttachButton, FileChips, NotAttached } from "./ChatAttachments";
+import { FileChips, NotAttached } from "./ChatAttachments";
+import { DropdownMenu, type MenuEntry, type MenuOption } from "./DropdownMenu";
 import { Dictation } from "./Dictation";
 import type { Api } from "../ipc/commands";
 import { Sources } from "./Sources";
@@ -29,7 +30,7 @@ import { WebSources } from "./WebSources";
 import { Markdown } from "./Markdown";
 import { RateLimitedMessage, type RateLimit } from "./RateLimited";
 import { ModelBadge } from "./ModelBadge";
-import { Badge, Button, ICON, IconButton, InlineMessage, Select, Skeleton } from "./primitives";
+import { Badge, Button, ICON, IconButton, InlineMessage, Skeleton } from "./primitives";
 import { ApprovalCard, ToolCallCard, UnknownOutcomeCard } from "./ToolCards";
 import { useToast } from "./toast";
 
@@ -99,6 +100,8 @@ interface Props {
   /** Answers written with a skill: message id → the skill's label (T-SKL-03). */
   answerSkills?: Record<Id, string>;
   onSkill?: (name: string | null) => void;
+  /** Opens the skills library (Settings → Skills), from the "+" menu and the skill chip. */
+  onManageSkills?: () => void;
   /** Data files attached to this chat (#370). Absent where chats can't have files. */
   attachments?: Attachments;
 }
@@ -199,7 +202,8 @@ export function ChatView(p: Props) {
   const [voicePanel, setVoicePanel] = useState<HTMLDivElement | null>(null);
   const [sending, setSending] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
-  const attachRef = useRef<HTMLButtonElement>(null);
+  // The "+" (design ComposerPlus): focus lands here after the last file or the skill chip goes.
+  const plusRef = useRef<HTMLButtonElement>(null);
   const removeRefs = useRef<(HTMLButtonElement | null)[]>([]);
   // After a removal, focus goes to the chip that took its place, or to the paperclip.
   const [focusAfterRemove, setFocusAfterRemove] = useState<number | null>(null);
@@ -207,7 +211,7 @@ export function ChatView(p: Props) {
   useEffect(() => {
     if (focusAfterRemove === null) return;
     const next = focusAfterRemove >= 0 ? removeRefs.current[focusAfterRemove] : null;
-    (next ?? attachRef.current)?.focus();
+    (next ?? plusRef.current)?.focus();
     setFocusAfterRemove(null);
   }, [focusAfterRemove, fileCount]);
   const streaming = p.state.streamingId !== null;
@@ -459,7 +463,7 @@ export function ChatView(p: Props) {
             }}
             onRemove={(f, i) => {
               p.attachments?.onRemove(f);
-              // The next chip moves into this index; with none left, the paperclip.
+              // The next chip moves into this index; with none left, the "+".
               setFocusAfterRemove(i < fileCount - 1 ? i : -1);
             }}
           />
@@ -481,18 +485,21 @@ export function ChatView(p: Props) {
           onKeyDown={onKeyDown}
         />
         <div className="composer-bar">
-          {p.attachments !== undefined && (
-            <AttachButton
-              ref={attachRef}
-              disabled={!p.ready}
-              busy={p.attachments.busy}
-              onAttach={p.attachments.onAttach}
-            />
-          )}
-          {p.skills !== undefined && p.skills.length > 0 && p.onSkill !== undefined && (
-            <SkillPicker skills={p.skills} value={p.skill ?? null} onChange={p.onSkill} />
-          )}
-          <span id="composer-hint" className="composer-hint">
+          <ComposerPlus
+            plusRef={plusRef}
+            ready={p.ready}
+            busy={streaming || sending}
+            attachments={p.attachments}
+            skills={p.onSkill !== undefined ? (p.skills ?? []) : []}
+            skill={p.skill ?? null}
+            onSkill={p.onSkill}
+            onManageSkills={p.onManageSkills}
+          />
+          {/* Chips take its place on screen; it stays the text's description. */}
+          <span
+            id="composer-hint"
+            className={p.skill != null && p.onSkill !== undefined ? "dn-visually-hidden" : "composer-hint"}
+          >
             Enter to send · Shift+Enter for a new line
           </span>
           {p.voiceApi !== undefined && (
@@ -548,49 +555,141 @@ export function ChatView(p: Props) {
   );
 }
 
-/** Picks the chat's skill: a labelled select, so Tab and the arrow keys work. */
-function SkillPicker({
+const SKILL_ABOUT = "Skills change how the assistant works in this chat. They never skip a tool approval.";
+
+/** The skill choices: No skill, then each skill with what it does. */
+function skillOptions(skills: SkillInfo[]): MenuOption[] {
+  return [{ value: "", label: "No skill" }, ...skills.map((s) => ({ value: s.name, label: s.label, hint: s.description }))];
+}
+
+/**
+ * The composer's "+" (design ComposerPlus, approved 2026-12-19): attaching files and choosing
+ * the chat's skill, behind one button; the chosen skill shows as a chip after it. The Role entry
+ * waits for Roles. The file types are the attach command's: the menu lists none.
+ */
+function ComposerPlus({
+  plusRef,
+  ready,
+  busy,
+  attachments,
   skills,
-  value,
-  onChange,
+  skill,
+  onSkill,
+  onManageSkills,
 }: {
+  plusRef: RefObject<HTMLButtonElement | null>;
+  ready: boolean;
+  /** An answer is being written: a change applies to the next message. */
+  busy: boolean;
+  attachments: Attachments | undefined;
   skills: SkillInfo[];
-  value: string | null;
-  onChange: (name: string | null) => void;
+  skill: string | null;
+  onSkill: ((name: string | null) => void) | undefined;
+  onManageSkills: (() => void) | undefined;
 }) {
-  const chosen = skills.find((s) => s.name === value);
+  const [said, setSaid] = useState("");
+  const chosen = skills.find((s) => s.name === skill);
+  const choose = (name: string) => {
+    const next = name === "" ? null : name;
+    onSkill?.(next);
+    setSaid(next === null ? "No skill chosen" : `Skill ${skills.find((s) => s.name === next)?.label ?? next} chosen`);
+  };
+  const manage =
+    onManageSkills !== undefined
+      ? { label: "Manage skills", icon: <Library {...ICON} aria-hidden="true" />, failure: "Couldn't open the skills", run: onManageSkills }
+      : undefined;
+  const entries: MenuEntry[] = [];
+  if (attachments !== undefined) {
+    entries.push({
+      kind: "item",
+      label: "Attach files…",
+      icon: <Paperclip {...ICON} aria-hidden="true" />,
+      disabled: attachments.busy ? "Adding files…" : undefined,
+      failure: "Couldn't attach the files",
+      // Focus comes back here; once files are added, the attach moves it to the text.
+      run: attachments.onAttach,
+    });
+  }
+  if (skills.length > 0 && onSkill !== undefined) {
+    entries.push({
+      kind: "choice",
+      label: "Skill",
+      icon: <Sparkles {...ICON} aria-hidden="true" />,
+      groupLabel: "Skill",
+      value: chosen?.name ?? "",
+      options: skillOptions(skills),
+      showValue: true,
+      description: SKILL_ABOUT,
+      failure: "Couldn't choose the skill",
+      onChoose: choose,
+      extra: manage,
+    });
+  }
+  if (entries.length === 0) return null;
+  const missing = skill !== null && chosen === undefined;
   return (
-    <div className="composer-skill" data-testid="skill-picker">
-      <label htmlFor="composer-skill" className="dn-visually-hidden">
-        Skill
-      </label>
-      <Select
-        id="composer-skill"
-        value={chosen?.name ?? ""}
-        placeholder="No skill"
-        emptyText="No skills"
-        aria-describedby="composer-skill-d"
-        groups={[
-          {
-            label: "Skills",
-            options: skills.map((s) => ({ value: s.name, label: s.label, hint: s.description })),
-          },
-        ]}
-        onValueChange={(v) => onChange(v === "" ? null : v)}
+    <>
+      <DropdownMenu
+        label="Add files and skills"
+        trigger={<Plus {...ICON} aria-hidden="true" />}
+        entries={entries}
+        triggerSize="md"
+        side="top"
+        align="start"
+        triggerRef={plusRef}
+        triggerClassName="composer-plus"
+        testId="composer-plus"
+        disabled={!ready}
+        triggerNote={busy ? "Applies to your next message" : undefined}
       />
-      {value !== null && chosen === undefined && (
-        <span className="composer-skill-missing" role="status" data-testid="skill-missing">
-          “{value}” isn't available
+      {skill !== null && onSkill !== undefined && (
+        <span className={`composer-chip${missing ? " is-missing" : ""}`} data-testid="skill-chip">
+          <DropdownMenu
+            label={`Skill: ${chosen?.label ?? skill}${missing ? ", missing" : ""}. Change skill`}
+            trigger={
+              <>
+                Skill: {chosen?.label ?? skill}
+                {missing && <span className="composer-chip-note"> · missing</span>}
+              </>
+            }
+            textTrigger
+            side="top"
+            align="start"
+            triggerClassName="composer-chip-name"
+            triggerDescribedBy="composer-skill-d"
+            entries={[
+              {
+                kind: "radio",
+                groupLabel: "Skill",
+                value: chosen?.name ?? "",
+                options: skillOptions(skills),
+                failure: "Couldn't choose the skill",
+                onChoose: choose,
+              },
+              ...(manage !== undefined ? [{ kind: "separator" } as const, { kind: "item", ...manage } as const] : []),
+            ]}
+          />
+          <IconButton
+            size="sm"
+            label={`Remove skill ${chosen?.label ?? skill}`}
+            onClick={() => {
+              choose("");
+              plusRef.current?.focus();
+            }}
+          >
+            <X {...ICON} aria-hidden="true" />
+          </IconButton>
+          <span id="composer-skill-d" className="dn-visually-hidden">
+            {missing
+              ? `The skill “${skill}” chosen for this chat was removed or didn't load. Choose another skill or No skill.`
+              : `${chosen?.description ?? ""} Applies from the next answer. It never skips a tool approval.`}
+          </span>
         </span>
       )}
-      <span id="composer-skill-d" className="dn-visually-hidden">
-        {value !== null && chosen === undefined
-          ? `The skill “${value}” chosen for this chat was removed or didn't load. Choose another skill or No skill.`
-          : chosen === undefined
-          ? "Skills change how the assistant works in this chat. They never skip a tool approval."
-          : `${chosen.description} Applies from the next answer. It never skips a tool approval.`}
+      <span className="dn-visually-hidden" role="status" aria-live="polite" data-testid="skill-status">
+        {said}
       </span>
-    </div>
+    </>
   );
 }
 

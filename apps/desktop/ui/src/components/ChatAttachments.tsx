@@ -1,5 +1,4 @@
-import { FileSpreadsheet, Paperclip, TriangleAlert, X } from "lucide-react";
-import { forwardRef } from "react";
+import { FileSpreadsheet, TriangleAlert, X } from "lucide-react";
 import type { ChatFile } from "../ipc/types";
 import { ICON, IconButton, InlineMessage, Skeleton } from "./primitives";
 
@@ -32,25 +31,6 @@ export const COPY_HELP = "Almend keeps a copy in this chat. Changes to the origi
 export function providerHelp(provider: string): string {
   return `${provider} gets what the data tools compute from these files to answer: column names, counts, totals, averages, smallest and largest values and the most common values, per group when a question asks, such as each customer's total. A narrow question can show single entries.`;
 }
-
-/** The paperclip in the composer bar. */
-export const AttachButton = forwardRef<
-  HTMLButtonElement,
-  { disabled: boolean; busy: boolean; onAttach: () => void }
->(function AttachButton({ disabled, busy, onAttach }, ref) {
-  return (
-    <IconButton
-      ref={ref}
-      label="Attach a data file"
-      data-testid="attach-button"
-      disabled={disabled || busy}
-      aria-busy={busy || undefined}
-      onClick={onAttach}
-    >
-      <Paperclip {...ICON} aria-hidden="true" />
-    </IconButton>
-  );
-});
 
 /** "Files in this chat": the chips, with the copy (and provider) help under the label. */
 export function FileChips({
