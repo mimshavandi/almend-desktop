@@ -294,6 +294,9 @@ export function ArtifactPane(p: ArtifactPaneProps) {
   // The frame's key reports come through the view's callbacks, built once.
   const step = useRef(stepVersion);
   step.current = stepVersion;
+  const shownVersion =
+    p.detail !== null && shown?.id === p.detail.id ? p.detail.versions.find((v) => v.n === shown.n) : undefined;
+  const shownLabel = shownVersion !== undefined && versionLabel.current !== null ? versionLabel.current(shownVersion) : undefined;
   const madeBy = useCallback(
     (v: ArtifactVersionView) => (v.author !== "model" ? null : v.model === null ? "an AI model" : p.modelName(v.model)),
     [p],
@@ -362,6 +365,8 @@ export function ArtifactPane(p: ArtifactPaneProps) {
             className={`artifact-host${usesArtifactWebview ? " artifact-host--webview" : ""}`}
             hidden={!hasDetail}
             data-testid="artifact-host"
+            // The version shown, as the menu's Versions list names it (end-to-end tests read it).
+            data-version-label={shownLabel}
           />
           {viewRef.current !== null &&
             p.detail !== null &&
