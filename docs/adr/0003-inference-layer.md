@@ -58,3 +58,14 @@ Accepted by the lead under the owner's delegation (#854).
   - `resets_in_seconds` is capped at 7 days.
 - The headers read are `retry-after` (seconds or an HTTP date) and `x-ratelimit-*`.
 - A value that doesn't parse strictly is left out. No header text reaches the UI or the logs, and logs stay kind-only.
+
+## Amendment B (2026-12-19): a tool call being written is reported by name and size
+
+Accepted by the lead under the owner's delegation (the owner asked for it after a local model spent minutes writing an artifact with no sign of progress).
+
+- `StreamEvent::ToolCallProgress { name, bytes }` (`dn-core`) says that a tool call has begun and hasn't closed: the function's name and how many bytes of arguments the model has written so far. It is a new variant, so every `match` on `StreamEvent` names it. A backend that receives a call whole sends none; the variant is for showing that a long call is under way.
+- **Names and sizes only.** No argument text, and no model text of any kind other than the function name. The name is sent only when it is 1 to 64 characters of letters, digits, `_`, `.` and `-`; otherwise no progress is sent for that call and the call itself is unaffected.
+- **Throttled.** The harmony reader (`dn-inference`) sends the first one when the arguments reach 256 bytes, then one each time the arguments have grown by 256 bytes since the last, and never sooner than 250 ms after it. A short call sends none. The call still arrives whole as `ToolCall` when it closes.
+- It carries on as `AgentEvent::ToolCallProgress` (`dn-agent`) and `ChatEvent::ToolCallProgress` (the app's event to the UI). The run meter ignores it, so it doesn't count as a first token. It is not stored, logged or sent to a provider.
+- Not changed: model loading and prompt processing still send nothing; token usage still arrives only with `Done`.
+- Other readers (the tag reader for other local models, and the providers' adapters) don't send it yet; each can, under this amendment, when it has the same silence.

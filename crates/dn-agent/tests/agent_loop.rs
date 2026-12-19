@@ -156,6 +156,56 @@ fn texts(m: &ChatMessage) -> String {
 }
 
 #[tokio::test]
+async fn a_calls_progress_goes_to_the_ui_and_changes_nothing_else() {
+    let model = ScriptedModel::new(vec![
+        vec![
+            StreamEvent::ToolCallProgress {
+                name: "search".into(),
+                bytes: 256,
+            },
+            StreamEvent::ToolCallProgress {
+                name: "search".into(),
+                bytes: 768,
+            },
+            call("c1", "search", json!({"q": "grocery"})),
+            done(FinishReason::ToolCalls, 100, 10),
+        ],
+        vec![text("Done."), done(FinishReason::Stop, 130, 2)],
+    ]);
+    let tools = NotesTools::default();
+    let mut events = Vec::new();
+    let out = run_loop(
+        &model,
+        &tools,
+        &cfg(),
+        history(),
+        &CancelToken::new(),
+        &mut |e| events.push(e),
+    )
+    .await
+    .unwrap();
+    let progress: Vec<(String, u32)> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::ToolCallProgress { name, bytes, .. } => Some((name.clone(), *bytes)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        progress,
+        vec![("search".to_string(), 256), ("search".to_string(), 768)]
+    );
+    // The call still ran once and the answer came.
+    assert_eq!(out.result.stop, StopReason::Completed);
+    assert_eq!(out.final_text, "Done.");
+    let started = events
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::ToolCallStarted { .. }))
+        .count();
+    assert_eq!(started, 1);
+}
+
+#[tokio::test]
 async fn runs_a_two_step_tool_chain() {
     let model = ScriptedModel::new(vec![
         vec![

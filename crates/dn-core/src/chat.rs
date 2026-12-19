@@ -265,6 +265,13 @@ pub enum StreamEvent {
     ToolCall {
         call: ToolCall,
     },
+    /// The model is writing a tool call that hasn't closed yet: `bytes` of its arguments so
+    /// far. Names and sizes only, never argument text (ADR-0003 amendment B). A backend that
+    /// reads a call whole doesn't send it; it is for showing that a long call is under way.
+    ToolCallProgress {
+        name: String,
+        bytes: u32,
+    },
     /// Pages the provider's own search cited (#369); an adapter sends them when it has them
     /// (with the text, or at the end). Collected onto the assistant message.
     WebCitations {

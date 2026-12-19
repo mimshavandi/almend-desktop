@@ -112,6 +112,13 @@ pub enum AgentEvent {
         step: u32,
         text: String,
     },
+    /// A tool call is being written and hasn't closed: its name and the size of its
+    /// arguments so far, no text (ADR-0003 amendment B). Throttled by the backend.
+    ToolCallProgress {
+        step: u32,
+        name: String,
+        bytes: u32,
+    },
     ToolCallStarted {
         step: u32,
         call: ToolCall,
@@ -164,7 +171,9 @@ pub fn observe_event(meter: &mut RunMeter, ev: &AgentEvent) {
             finish_reason: *finish_reason,
             usage: *usage,
         }),
-        AgentEvent::ToolCallStarted { .. } | AgentEvent::ToolCallFinished { .. } => {}
+        AgentEvent::ToolCallProgress { .. }
+        | AgentEvent::ToolCallStarted { .. }
+        | AgentEvent::ToolCallFinished { .. } => {}
     }
 }
 
@@ -441,6 +450,9 @@ async fn run(
                 }
                 Some(Ok(StreamEvent::ReasoningDelta { text: t })) => {
                     on_event(AgentEvent::ReasoningDelta { step, text: t });
+                }
+                Some(Ok(StreamEvent::ToolCallProgress { name, bytes })) => {
+                    on_event(AgentEvent::ToolCallProgress { step, name, bytes });
                 }
                 Some(Ok(StreamEvent::ToolCall { call })) => calls.push(call),
                 Some(Ok(StreamEvent::WebCitations { citations })) => {
