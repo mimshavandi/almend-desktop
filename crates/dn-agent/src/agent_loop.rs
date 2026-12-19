@@ -138,6 +138,18 @@ pub struct RunOutcome {
     pub stop_note: Option<String>,
 }
 
+/// Why a step ended on the length limit, in plain words, and what the person can do. A
+/// call the model was still writing never runs (earlier steps may have changed things).
+pub fn length_note(dropped_call: bool) -> String {
+    let what = if dropped_call {
+        "The model ran out of room while it was still writing a tool call (an artifact, for \
+         example), so that call didn't run."
+    } else {
+        "The model ran out of room before it finished its answer."
+    };
+    format!("{what} Ask for a smaller piece (one section or one change at a time) and try again.")
+}
+
 /// Feeds a progress event into a [`RunMeter`]: a surface that needs a result for a run
 /// that ended in `Err` (where [`run_loop`] returns no outcome) meters its own events and
 /// finishes with [`StopReason::Failed`].
@@ -487,9 +499,11 @@ async fn run(
                 }],
             });
         }
+        let mut dropped_call = false;
         if finish == FinishReason::Length {
             // Out of tokens: tool calls may be half-formed, so they never run (and are not
             // kept, so history has no calls without results).
+            dropped_call = !calls.is_empty();
             calls.clear();
         }
         // Model-provided ids aren't unique (local models send "" or reuse `call_0`), and
@@ -528,7 +542,11 @@ async fn run(
             } else {
                 StopReason::Completed
             };
-            return Ok(outcome(messages, meter, stop, final_text, &last));
+            let mut o = outcome(messages, meter, stop, final_text, &last);
+            if stop == StopReason::Length {
+                o.stop_note = Some(length_note(dropped_call));
+            }
+            return Ok(o);
         }
         let ctx = ToolContext {
             agent_id: cfg.agent_id.clone(),
