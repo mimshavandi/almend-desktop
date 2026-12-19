@@ -153,18 +153,32 @@ A device below minor 10 orders messages by (HLC, id). It would show a new versio
 - **Sealing skips it.** Turning `store_sync_log` rows into records skips a message listed in `sync_held_back`, and the log row stays.
 - **A delete.** A held message that's deleted leaves the list in the same transaction, and its log rows are deleted. A delete of something no other device has needs no record.
   - `truncate_from` deletes held descendants like any others (ADR-0007 Amendment A, point 6).
-- **A redaction** (an origin revoked or expired, ADR-0022) clears the content locally at once. The message stays held, as a redacted row, until release, and is never sealed early.
+- **A redaction** (an origin revoked or expired, ADR-0022) clears the content locally at once. The message stays held, as a redacted row, until release, and is never sent early.
 - Purge and retention reach held rows like any other row (ADR-0007 Amendment A, point 9).
 
 **Release**
-- The device seals held messages once the group floor (below) is 10 or more:
+- **The order.** When the group floor (below) is 10 or more, the device asks the Node first and sends only after a yes:
+  1. It sends a minor-10 `VersionsReleased` message.
+  2. It sends held messages only after a positive answer. Until then the rows stay held and `sync_held_back` stays as it is.
+- **The Node checks before it agrees.** It records the release in `sync_versions_released` (one row, the time) only if every current `sync_member_minor` row is 10 or above.
+  - The check and the insert run under the same lock or transaction as pairing and handshake admission, so no device below 10 can be admitted in between.
+  - Otherwise it answers "not yet" with the current minors, and the device keeps holding.
+- **Retries.** If the answer is lost, the device sends `VersionsReleased` again. The Node answers idempotently: `INSERT OR IGNORE`, and the same yes once the row exists.
+- **Sending.** After the yes, the device sends the held messages:
   - in `(created_at, id)` order, so a parent goes before its children;
   - in one transaction: delete the stale `store_sync_log` rows of the held messages, insert one fresh row for each, and delete them from `sync_held_back`.
-- The messages' `updated_at` doesn't change, and nothing else is re-logged.
+  - The messages' `updated_at` doesn't change, and nothing else is re-logged.
 - A test covers it: an edit made while one device is at minor 9 reaches every device after that device updates, and nothing else is sent again.
-- **After the first release, the group stays at 10 or later.** Once any version has been released in a group, the Node refuses sync and pairing for a device below minor 10, with "Update this device", as it does for a major mismatch.
-  - This covers a device that joins late, one that comes back after a long time, a restored backup and a downgrade.
-  - Before its first release, a device tells the Node with a minor-10 message, `VersionsReleased`. The Node records it in `sync_versions_released` (one row, the time) and answers, and only then does the device seal. The Node needn't read any record to enforce this.
+
+**After the first release, the group stays at 10 or later**
+- Once the Node has recorded a release, it refuses sync and pairing for a device below minor 10, with "Update this device", as it does for a major mismatch. This covers a device that joins late, one that comes back after a long time, a restored backup and a downgrade.
+- **Every exchange is checked,** not only the handshake. A session that is open when the flag is set stops at its next exchange if the peer is below 10.
+- **Delivery that skips the Node.** Direct and Relay-mailbox delivery don't go through the Node's handshake. So the sender checks each recipient's last known minor (`minors` from `SyncState`) before it delivers a released message envelope, and holds it for a member below 10.
+  - What remains: a member that downgraded and hasn't done a handshake since still looks up to date. It can receive a released envelope by direct or Relay delivery until its next handshake, which the Node refuses.
+- **A restored Node.** A device that has released remembers it locally and sends `versions_released: true` in its hello.
+  - The Node ORs that into `sync_versions_released` before it admits anyone else or accepts records.
+  - After a restore, `sync_member_minor` starts empty, so every member counts as below 10 until the Node sees it again.
+- **A false flag** only locks out devices below 10. Any member can already do that by removing them.
 
 **The group floor**
 A device knows the Node's minor from the handshake, but not the other devices'. So from minor 10:
@@ -197,9 +211,14 @@ A device knows the Node's minor from the handshake, but not the other devices'. 
 - `PROTOCOL_MINOR` goes from 9 to 10 in `transport.rs`, with `VERSIONS_MINOR = 10` and a line in the minor list.
 - `MessageRow` gains `parent_id` (`#[serde(default)]`), so a minor-9 record reads as no parent.
 
+**Simpler alternative considered: versions only once every device is on 10.** No hold-back at all: versions switch on for a group once every member is at minor 10, and until then Edit works as today (it replaces the message and deletes what came after).
+- *For it:* far less to build and to get wrong. There's no `sync_held_back`, no release step, no `VersionsReleased` and no delivery checks, and nothing is ever kept on one device only, so losing a device loses nothing. Older devices see exactly what they see today.
+- *Against it:* the version arrows and kept answers don't exist anywhere until the last device updates, even on the device the person is using. One old phone in a drawer turns the feature off for every device. The switch-on moment still needs the floor and the same lock-out of older devices afterwards (Node check, every exchange, restore), so about half of the protocol work remains.
+- *The trade:* the hold-back gives versions at once on the device that makes them, at the cost of a more complex sync path and edits that can be lost with their device. The alternative is simpler and loses nothing, but gives nobody versions until the whole group has updated.
+
 **Later: artifact sync.** When artifacts sync (§6.4), an artifact made by a held answer is held with it, by the same rule.
 
-**Open question for the owner.** When one device is lost or never updates, may the person release held edits to the devices that are up to date anyway, accepting that the old device would show versions inline if it ever syncs again? Until the owner decides, the only way out is Remove.
+**Open questions for the owner.** First, the hold-back or the simpler alternative above. Second, when one device is lost or never updates, may the person release held edits to the devices that are up to date anyway, accepting that the old device would show versions inline if it ever syncs again? Until the owner decides, the only way out is Remove.
 
 Before minor 10, messages are shown in order of (HLC, id). Both devices then show the same order, even if it interleaves two conversations, and the chat shows a one-line notice where that happens: "Messages from two devices at the same time."
 
