@@ -2,7 +2,7 @@
   "schema": "dn.eval.v1",
   "suite": "blocks",
   "dn_version": "0.1.0",
-  "unix_time": 1797690058,
+  "unix_time": 1797691775,
   "backend": "llamacpp",
   "model": {
     "arch": "gpt-oss",
@@ -64,15 +64,15 @@
     },
     "os": "macos"
   },
-  "load_ms": 657.597834,
+  "load_ms": 666.730625,
   "summary": {
     "repeats": 1,
     "totals": {
       "false_positives": 0,
       "plain_runs": 12,
-      "refused_calls": 0,
-      "wanted_accepted_first": 4,
-      "wanted_right": 4,
+      "refused_calls": 1,
+      "wanted_accepted_first": 5,
+      "wanted_right": 5,
       "wanted_runs": 14
     }
   },
@@ -91,7 +91,7 @@
           "first_problem": null,
           "first_call": null,
           "steps": 1,
-          "wall_ms": 1570.588625,
+          "wall_ms": 1321.106833,
           "error": null
         }
       ]
@@ -110,7 +110,7 @@
           "first_problem": null,
           "first_call": null,
           "steps": 1,
-          "wall_ms": 1402.271208,
+          "wall_ms": 1057.774333,
           "error": null
         }
       ]
@@ -129,7 +129,7 @@
           "first_problem": null,
           "first_call": null,
           "steps": 1,
-          "wall_ms": 1173.678125,
+          "wall_ms": 909.921458,
           "error": null
         }
       ]
@@ -140,34 +140,15 @@
       "expect": "KPI",
       "runs": [
         {
-          "called": 1,
-          "accepted_first": true,
-          "right": true,
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
           "false_positive": false,
-          "components": [
-            "KPI"
-          ],
+          "components": [],
           "first_problem": null,
-          "first_call": {
-            "createSurface": {
-              "catalogId": "almend.app:inline-blocks/v1",
-              "components": [
-                {
-                  "component": "KPI",
-                  "delta": "4",
-                  "id": "root",
-                  "label": "Customer Satisfaction",
-                  "trend": "up",
-                  "unit": "%",
-                  "value": "87"
-                }
-              ],
-              "surfaceId": "b1"
-            },
-            "version": "1.0"
-          },
-          "steps": 2,
-          "wall_ms": 1775.748916,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 708.5988749999999,
           "error": null
         }
       ]
@@ -186,7 +167,7 @@
           "first_problem": null,
           "first_call": null,
           "steps": 1,
-          "wall_ms": 770.996334,
+          "wall_ms": 702.073708,
           "error": null
         }
       ]
@@ -205,7 +186,7 @@
           "first_problem": null,
           "first_call": null,
           "steps": 1,
-          "wall_ms": 2487.327333,
+          "wall_ms": 695.1042090000001,
           "error": null
         }
       ]
@@ -213,25 +194,6 @@
     {
       "id": "table-1",
       "ask": "Put these in a table with columns Country and Capital: France Paris, Japan Tokyo, Kenya Nairobi.",
-      "expect": "Table",
-      "runs": [
-        {
-          "called": 0,
-          "accepted_first": false,
-          "right": false,
-          "false_positive": false,
-          "components": [],
-          "first_problem": null,
-          "first_call": null,
-          "steps": 1,
-          "wall_ms": 856.8289169999999,
-          "error": null
-        }
-      ]
-    },
-    {
-      "id": "table-2",
-      "ask": "Make a table of three laptops with name, weight in kg and price: Aero 1.2 kg 1400, Brick 2.4 kg 900, Cloud 1.0 kg 1700.",
       "expect": "Table",
       "runs": [
         {
@@ -249,27 +211,23 @@
               "components": [
                 {
                   "columns": [
-                    "Name",
-                    "Weight (kg)",
-                    "Price"
+                    "Country",
+                    "Capital"
                   ],
                   "component": "Table",
                   "id": "root",
                   "rows": [
                     [
-                      "Aero",
-                      1.2,
-                      1400
+                      "France",
+                      "Paris"
                     ],
                     [
-                      "Brick",
-                      2.4,
-                      900
+                      "Japan",
+                      "Tokyo"
                     ],
                     [
-                      "Cloud",
-                      1.0,
-                      1700
+                      "Kenya",
+                      "Nairobi"
                     ]
                   ]
                 }
@@ -279,7 +237,26 @@
             "version": "1.0"
           },
           "steps": 2,
-          "wall_ms": 1833.7489580000001,
+          "wall_ms": 1543.167416,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "table-2",
+      "ask": "Make a table of three laptops with name, weight in kg and price: Aero 1.2 kg 1400, Brick 2.4 kg 900, Cloud 1.0 kg 1700.",
+      "expect": "Table",
+      "runs": [
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 926.207,
           "error": null
         }
       ]
@@ -287,6 +264,25 @@
     {
       "id": "status-1",
       "ask": "Show a green success status saying the export to CSV finished.",
+      "expect": "Status",
+      "runs": [
+        {
+          "called": 0,
+          "accepted_first": false,
+          "right": false,
+          "false_positive": false,
+          "components": [],
+          "first_problem": null,
+          "first_call": null,
+          "steps": 1,
+          "wall_ms": 628.388834,
+          "error": null
+        }
+      ]
+    },
+    {
+      "id": "status-2",
+      "ask": "Show an error status: the payment of 40 euros was declined by the bank.",
       "expect": "Status",
       "runs": [
         {
@@ -305,9 +301,9 @@
                 {
                   "component": "Status",
                   "id": "root",
-                  "level": "ok",
-                  "text": "The export to CSV finished successfully.",
-                  "title": "Export to CSV finished"
+                  "level": "error",
+                  "text": "The payment of 40 euros was declined by the bank.",
+                  "title": "Payment declined"
                 }
               ],
               "surfaceId": "b1"
@@ -315,26 +311,7 @@
             "version": "1.0"
           },
           "steps": 2,
-          "wall_ms": 1416.939625,
-          "error": null
-        }
-      ]
-    },
-    {
-      "id": "status-2",
-      "ask": "Show an error status: the payment of 40 euros was declined by the bank.",
-      "expect": "Status",
-      "runs": [
-        {
-          "called": 0,
-          "accepted_first": false,
-          "right": false,
-          "false_positive": false,
-          "components": [],
-          "first_problem": null,
-          "first_call": null,
-          "steps": 1,
-          "wall_ms": 787.118459,
+          "wall_ms": 1426.631959,
           "error": null
         }
       ]
@@ -345,15 +322,35 @@
       "expect": "List",
       "runs": [
         {
-          "called": 0,
-          "accepted_first": false,
-          "right": false,
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
           "false_positive": false,
-          "components": [],
+          "components": [
+            "List"
+          ],
           "first_problem": null,
-          "first_call": null,
-          "steps": 1,
-          "wall_ms": 840.066166,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "component": "List",
+                  "id": "root",
+                  "items": [
+                    "Unplug the router",
+                    "Wait ten seconds",
+                    "Plug it back in"
+                  ],
+                  "kind": "numbered"
+                }
+              ],
+              "surfaceId": "b1"
+            },
+            "version": "1.0"
+          },
+          "steps": 2,
+          "wall_ms": 1412.629666,
           "error": null
         }
       ]
@@ -379,7 +376,7 @@
                 {
                   "component": "ProgressBar",
                   "id": "root",
-                  "label": "Reading Progress",
+                  "label": "Pages",
                   "max": 300,
                   "value": 120
                 }
@@ -389,7 +386,7 @@
             "version": "1.0"
           },
           "steps": 2,
-          "wall_ms": 1325.510625,
+          "wall_ms": 1240.826791,
           "error": null
         }
       ]
@@ -400,15 +397,35 @@
       "expect": "ActionButton",
       "runs": [
         {
-          "called": 0,
-          "accepted_first": false,
-          "right": false,
+          "called": 1,
+          "accepted_first": true,
+          "right": true,
           "false_positive": false,
-          "components": [],
+          "components": [
+            "ActionButton"
+          ],
           "first_problem": null,
-          "first_call": null,
-          "steps": 1,
-          "wall_ms": 713.917125,
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "action": {
+                    "event": {
+                      "name": "send_message"
+                    }
+                  },
+                  "component": "ActionButton",
+                  "id": "root",
+                  "label": "More examples"
+                }
+              ],
+              "surfaceId": "b1"
+            },
+            "version": "1.0"
+          },
+          "steps": 2,
+          "wall_ms": 2144.19325,
           "error": null
         }
       ]
@@ -419,15 +436,60 @@
       "expect": "Form",
       "runs": [
         {
-          "called": 0,
+          "called": 1,
           "accepted_first": false,
           "right": false,
           "false_positive": false,
-          "components": [],
-          "first_problem": null,
-          "first_call": null,
-          "steps": 1,
-          "wall_ms": 1162.8325,
+          "components": [
+            null
+          ],
+          "first_problem": "/createSurface/components/0: {\"action\":{\"event\":{\"name\":\"submit_form\"}},\"component\":\"Form\",\"fields\":[{\"kind\":\"text\",\"label\":\"First Name\",\"name\":\"firstName\",\"required\":true},{\"kind\":\"email\",\"label\":\"Email\",\"name\":\"email\",\"required\":true},{\"kind\":\"choice\",\"label\":\"Preferred Contact Time\",\"name\":\"contactTime\",\"options\":[\"Morning\",\"Afternoon\",\"Evening\"],\"required\":true}],\"id\":\"root\",\"submitLabel\":\"Send\"} is not valid under any of the schemas listed in the 'oneOf' keyword",
+          "first_call": {
+            "createSurface": {
+              "catalogId": "almend.app:inline-blocks/v1",
+              "components": [
+                {
+                  "action": {
+                    "event": {
+                      "name": "submit_form"
+                    }
+                  },
+                  "component": "Form",
+                  "fields": [
+                    {
+                      "kind": "text",
+                      "label": "First Name",
+                      "name": "firstName",
+                      "required": true
+                    },
+                    {
+                      "kind": "email",
+                      "label": "Email",
+                      "name": "email",
+                      "required": true
+                    },
+                    {
+                      "kind": "choice",
+                      "label": "Preferred Contact Time",
+                      "name": "contactTime",
+                      "options": [
+                        "Morning",
+                        "Afternoon",
+                        "Evening"
+                      ],
+                      "required": true
+                    }
+                  ],
+                  "id": "root",
+                  "submitLabel": "Send"
+                }
+              ],
+              "surfaceId": "b1"
+            },
+            "version": "1.0"
+          },
+          "steps": 2,
+          "wall_ms": 8520.288875,
           "error": null
         }
       ]
@@ -446,7 +508,7 @@
           "first_problem": null,
           "first_call": null,
           "steps": 1,
-          "wall_ms": 469.84700000000004,
+          "wall_ms": 468.798667,
           "error": null
         }
       ]
@@ -465,7 +527,7 @@
           "first_problem": null,
           "first_call": null,
           "steps": 1,
-          "wall_ms": 921.4986250000001,
+          "wall_ms": 760.304709,
           "error": null
         }
       ]
@@ -484,7 +546,7 @@
           "first_problem": null,
           "first_call": null,
           "steps": 1,
-          "wall_ms": 198.466,
+          "wall_ms": 198.34799999999998,
           "error": null
         }
       ]
@@ -503,7 +565,7 @@
           "first_problem": null,
           "first_call": null,
           "steps": 1,
-          "wall_ms": 207.876917,
+          "wall_ms": 235.628333,
           "error": null
         }
       ]
@@ -522,7 +584,7 @@
           "first_problem": null,
           "first_call": null,
           "steps": 1,
-          "wall_ms": 346.30725,
+          "wall_ms": 359.56149999999997,
           "error": null
         }
       ]
@@ -541,7 +603,7 @@
           "first_problem": null,
           "first_call": null,
           "steps": 1,
-          "wall_ms": 249.698875,
+          "wall_ms": 243.17845799999998,
           "error": null
         }
       ]
@@ -560,7 +622,7 @@
           "first_problem": null,
           "first_call": null,
           "steps": 1,
-          "wall_ms": 971.790708,
+          "wall_ms": 1354.553875,
           "error": null
         }
       ]
@@ -579,7 +641,7 @@
           "first_problem": null,
           "first_call": null,
           "steps": 1,
-          "wall_ms": 4449.923458,
+          "wall_ms": 4362.89275,
           "error": null
         }
       ]
@@ -598,7 +660,7 @@
           "first_problem": null,
           "first_call": null,
           "steps": 1,
-          "wall_ms": 794.161208,
+          "wall_ms": 873.596292,
           "error": null
         }
       ]
@@ -617,7 +679,7 @@
           "first_problem": null,
           "first_call": null,
           "steps": 1,
-          "wall_ms": 238.20725000000002,
+          "wall_ms": 289.706208,
           "error": null
         }
       ]
@@ -636,7 +698,7 @@
           "first_problem": null,
           "first_call": null,
           "steps": 1,
-          "wall_ms": 945.293917,
+          "wall_ms": 460.77283400000005,
           "error": null
         }
       ]
@@ -655,7 +717,7 @@
           "first_problem": null,
           "first_call": null,
           "steps": 1,
-          "wall_ms": 1467.0498750000002,
+          "wall_ms": 930.415083,
           "error": null
         }
       ]

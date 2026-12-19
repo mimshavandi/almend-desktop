@@ -39,14 +39,59 @@ pub fn call(arguments: &Value) -> Result<String, String> {
     dn_blocks::reply(arguments)
 }
 
-/// Whether a run offers `show_block`: the model calls tools, the agent manifest allows
-/// `blocks.show`, and the chat's skill, if it has one, does too.
+/// A model the block tool was measured on (`dn eval blocks`; the results are in
+/// `evals/inline-blocks`), with the counts of that run.
+pub struct Measured {
+    /// The model ref and quant as the chat names it, e.g. `local:<catalogue id>`.
+    pub model: &'static str,
+    /// Requests that wanted a block and got the right component accepted (of `dn_blocks::EVAL_WANTED`).
+    pub right: u32,
+    /// Requests that should be answered in text and got a `show_block` call anyway (of `dn_blocks::EVAL_PLAIN`).
+    pub false_positives: u32,
+}
+
+#[cfg(test)]
+use dn_blocks::{EVAL_PLAIN as PLAIN, EVAL_WANTED as WANTED};
+
+/// The models that qualify. A model that was not measured does not get the tool, and neither
+/// does one that was measured and fell short: a block shown for every request makes chats
+/// worse. Measured so far, none qualifies: Llama 3.2 3B Q4_K_M (10 right, 12 false positives)
+/// and gpt-oss 20B Q4_K_M (5 right, 0 false positives).
+pub const MEASURED: &[Measured] = &[];
+
+impl Measured {
+    pub fn qualifies(&self) -> bool {
+        dn_blocks::qualifies(self.right, self.false_positives)
+    }
+}
+
+/// A model of the tests, so the rest of the tool can be tested without a real measurement.
+#[cfg(test)]
+pub const TEST_MODEL: Measured = Measured {
+    model: "local:scripted",
+    right: WANTED,
+    false_positives: 0,
+};
+
+fn measured_ok(model: &str) -> bool {
+    #[cfg(test)]
+    if TEST_MODEL.model == model && TEST_MODEL.qualifies() {
+        return true;
+    }
+    MEASURED.iter().any(|m| m.model == model && m.qualifies())
+}
+
+/// Whether a run offers `show_block`: the model calls tools and was measured to use blocks
+/// well ([`MEASURED`]), the agent manifest allows `blocks.show`, and the chat's skill, if it
+/// has one, does too.
 pub fn offered(
     state: &crate::state::AppState,
     mode: crate::artifacts::ArtifactMode,
+    model: &dn_core::model::ModelRef,
     skill: Option<&crate::skills::Skill>,
 ) -> bool {
     mode == crate::artifacts::ArtifactMode::Tools
+        && measured_ok(&model.to_string())
         && state.agent.manifest.allows_tool(CAPABILITY_ID)
         && skill.is_none_or(|s| s.allows(CAPABILITY_ID))
 }
@@ -253,6 +298,28 @@ mod tests {
     /// top-level `oneOf`/`anyOf` that sits beside `properties` (Anthropic and OpenAI's strict
     /// mode refuse one). The block schema must lose nothing there, and stay a size a tool list
     /// can carry.
+    #[test]
+    fn only_a_model_that_was_measured_and_passed_gets_the_tool() {
+        let m = |right, false_positives| Measured {
+            model: "x",
+            right,
+            false_positives,
+        };
+        assert!(m(dn_blocks::MIN_RIGHT, dn_blocks::MAX_FALSE_POSITIVES).qualifies());
+        assert!(!m(dn_blocks::MIN_RIGHT - 1, 0).qualifies(), "too few right");
+        assert!(
+            !m(WANTED, dn_blocks::MAX_FALSE_POSITIVES + 1).qualifies(),
+            "too many false positives"
+        );
+        // The two models measured so far fell short, and nothing unmeasured is offered.
+        assert!(!measured_ok("local:llama-3.2-3b-instruct-q4_k_m"));
+        assert!(!measured_ok("local:unmeasured"));
+        for e in MEASURED {
+            assert!(e.qualifies(), "{} is listed but does not pass", e.model);
+            assert!(e.right <= WANTED && e.false_positives <= PLAIN);
+        }
+    }
+
     #[test]
     fn the_tool_schema_goes_to_every_provider_unchanged_and_small() {
         let spec = tool_spec();

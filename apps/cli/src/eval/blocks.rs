@@ -295,7 +295,22 @@ pub async fn run(a: BlocksArgs) -> Result<(), String> {
         t.plain_runs,
         t.refused_calls
     );
-    let summary = serde_json::json!({ "totals": t, "repeats": a.repeats });
+    // Only the built-in set's counts mean what the thresholds say.
+    let qualifies = a.cases.is_none()
+        && a.repeats == 1
+        && dn_blocks::qualifies(
+            u32::try_from(t.wanted_right).unwrap_or(0),
+            u32::try_from(t.false_positives).unwrap_or(u32::MAX),
+        );
+    println!(
+        "gets the block tool in the app (right >= {}/{}, false positives <= {}/{}): {}",
+        dn_blocks::MIN_RIGHT,
+        dn_blocks::EVAL_WANTED,
+        dn_blocks::MAX_FALSE_POSITIVES,
+        dn_blocks::EVAL_PLAIN,
+        if qualifies { "yes" } else { "no" }
+    );
+    let summary = serde_json::json!({ "totals": t, "repeats": a.repeats, "qualifies": qualifies });
     let report = Report::new("blocks", &m, summary, items);
     let path = report.write(a.out)?;
     println!("report: {}", path.display());
@@ -332,7 +347,9 @@ mod tests {
             f.cases.iter().filter_map(|c| c.expect.clone()).collect();
         // Every component is asked for, and there are cases where no block is wanted.
         assert_eq!(wanted.len(), 8, "{wanted:?}");
-        assert!(f.cases.iter().filter(|c| c.expect.is_none()).count() >= 10);
+        let plain = f.cases.iter().filter(|c| c.expect.is_none()).count();
+        assert_eq!(plain, dn_blocks::EVAL_PLAIN as usize);
+        assert_eq!(f.cases.len() - plain, dn_blocks::EVAL_WANTED as usize);
         let mut ids: Vec<_> = f.cases.iter().map(|c| &c.id).collect();
         ids.sort();
         ids.dedup();

@@ -2,7 +2,7 @@
   "schema": "dn.eval.v1",
   "suite": "blocks",
   "dn_version": "0.1.0",
-  "unix_time": 1797690300,
+  "unix_time": 1797691964,
   "backend": "llamacpp",
   "model": {
     "arch": "llama",
@@ -64,14 +64,14 @@
     },
     "os": "macos"
   },
-  "load_ms": 261.862792,
+  "load_ms": 234.68008300000002,
   "summary": {
     "repeats": 1,
     "totals": {
       "false_positives": 12,
       "plain_runs": 12,
-      "refused_calls": 4,
-      "wanted_accepted_first": 13,
+      "refused_calls": 6,
+      "wanted_accepted_first": 12,
       "wanted_right": 10,
       "wanted_runs": 14
     }
@@ -123,8 +123,8 @@
                       "value": 29
                     }
                   ],
-                  "title": "Support Tickets per Weekday",
-                  "unit": "count"
+                  "title": "Number of Support Tickets per Weekday",
+                  "unit": "tickets"
                 }
               ],
               "surfaceId": "b1"
@@ -132,7 +132,7 @@
             "version": "1.0"
           },
           "steps": 3,
-          "wall_ms": 6544.832875,
+          "wall_ms": 6424.5274580000005,
           "error": null
         }
       ]
@@ -192,7 +192,7 @@
             "version": "1.0"
           },
           "steps": 3,
-          "wall_ms": 6666.424292000001,
+          "wall_ms": 6465.6543329999995,
           "error": null
         }
       ]
@@ -248,7 +248,7 @@
             "version": "1.0"
           },
           "steps": 3,
-          "wall_ms": 5815.426083,
+          "wall_ms": 5169.053583,
           "error": null
         }
       ]
@@ -259,18 +259,11 @@
       "expect": "KPI",
       "runs": [
         {
-          "called": 10,
+          "called": 3,
           "accepted_first": true,
           "right": true,
           "false_positive": false,
           "components": [
-            "KPI",
-            "KPI",
-            "KPI",
-            "KPI",
-            "KPI",
-            "KPI",
-            "KPI",
             "KPI",
             "KPI",
             "KPI"
@@ -282,6 +275,7 @@
               "components": [
                 {
                   "component": "KPI",
+                  "delta": "+4%",
                   "id": "root",
                   "label": "Customer Satisfaction",
                   "trend": "up",
@@ -293,8 +287,8 @@
             },
             "version": "1.0"
           },
-          "steps": 1,
-          "wall_ms": 15608.565167,
+          "steps": 3,
+          "wall_ms": 3578.6789580000004,
           "error": null
         }
       ]
@@ -321,6 +315,7 @@
               "components": [
                 {
                   "component": "KPI",
+                  "delta": "-6%",
                   "id": "root",
                   "label": "Orders",
                   "trend": "down",
@@ -333,7 +328,7 @@
             "version": "1.0"
           },
           "steps": 3,
-          "wall_ms": 3694.084208,
+          "wall_ms": 3358.5191659999996,
           "error": null
         }
       ]
@@ -360,10 +355,11 @@
               "components": [
                 {
                   "component": "KPI",
+                  "delta": "no change",
                   "id": "root",
                   "label": "Uptime",
                   "trend": "flat",
-                  "unit": "%",
+                  "unit": "percent",
                   "value": "99.95"
                 }
               ],
@@ -372,7 +368,7 @@
             "version": "1.0"
           },
           "steps": 3,
-          "wall_ms": 3618.610583,
+          "wall_ms": 3527.391042,
           "error": null
         }
       ]
@@ -384,32 +380,59 @@
       "runs": [
         {
           "called": 3,
-          "accepted_first": true,
+          "accepted_first": false,
           "right": false,
           "false_positive": false,
           "components": [
-            "List",
-            "List",
-            "List"
+            null,
+            "Chart",
+            "Chart"
           ],
-          "first_problem": null,
+          "first_problem": "unit: is empty",
           "first_call": {
             "createSurface": {
               "catalogId": "almend.app:inline-blocks/v1",
               "components": [
                 {
-                  "component": "List",
+                  "component": "Chart",
                   "id": "root",
-                  "items": [
-                    "France",
-                    "Paris",
-                    "Japan",
-                    "Tokyo",
-                    "Kenya",
-                    "Nairobi"
+                  "kind": "bar",
+                  "points": [
+                    {
+                      "label": "Country",
+                      "value": 196
+                    },
+                    {
+                      "label": "Capital",
+                      "value": 196
+                    },
+                    {
+                      "label": "France",
+                      "value": 1
+                    },
+                    {
+                      "label": "Paris",
+                      "value": 1
+                    },
+                    {
+                      "label": "Japan",
+                      "value": 1
+                    },
+                    {
+                      "label": "Tokyo",
+                      "value": 1
+                    },
+                    {
+                      "label": "Kenya",
+                      "value": 1
+                    },
+                    {
+                      "label": "Nairobi",
+                      "value": 1
+                    }
                   ],
-                  "kind": "bullet",
-                  "title": "Countries and Capitals"
+                  "title": "Countries and Capitals",
+                  "unit": " "
                 }
               ],
               "surfaceId": "b1"
@@ -417,7 +440,7 @@
             "version": "1.0"
           },
           "steps": 3,
-          "wall_ms": 4471.656041,
+          "wall_ms": 7379.565542,
           "error": null
         }
       ]
@@ -433,9 +456,9 @@
           "right": false,
           "false_positive": false,
           "components": [
-            "KPI",
-            "KPI",
-            "KPI"
+            "Chart",
+            "Chart",
+            "Chart"
           ],
           "first_problem": null,
           "first_call": {
@@ -443,12 +466,25 @@
               "catalogId": "almend.app:inline-blocks/v1",
               "components": [
                 {
-                  "component": "KPI",
+                  "component": "Chart",
                   "id": "root",
-                  "label": "Laptop",
-                  "trend": "flat",
-                  "unit": "kg, $",
-                  "value": "Aero 1.2 kg 1400, Brick 2.4 kg 900, 1700"
+                  "kind": "bar",
+                  "points": [
+                    {
+                      "label": "Name",
+                      "value": 0
+                    },
+                    {
+                      "label": "Weight (kg)",
+                      "value": 0
+                    },
+                    {
+                      "label": "Price",
+                      "value": 0
+                    }
+                  ],
+                  "title": "Laptops",
+                  "unit": "kg, $, $"
                 }
               ],
               "surfaceId": "b1"
@@ -456,7 +492,7 @@
             "version": "1.0"
           },
           "steps": 3,
-          "wall_ms": 5076.635875,
+          "wall_ms": 4940.107792,
           "error": null
         }
       ]
@@ -485,7 +521,7 @@
                   "component": "Status",
                   "id": "root",
                   "level": "ok",
-                  "text": "Export to CSV finished successfully! The process is complete and the CSV file is ready for download. Please click the button below to download the file or check the file in the download folder. If you encounter any issues, please contact our support team at [support email]. Thank you for using our service! <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br> <br><br>",
+                  "text": "Export to CSV finished successfully. The CSV file has been exported to your computer.",
                   "title": "Export to CSV finished"
                 }
               ],
@@ -494,7 +530,7 @@
             "version": "1.0"
           },
           "steps": 3,
-          "wall_ms": 34551.494791000005,
+          "wall_ms": 4281.352375,
           "error": null
         }
       ]
@@ -512,7 +548,7 @@
           "components": [
             "Status",
             "Status",
-            "List"
+            "Status"
           ],
           "first_problem": null,
           "first_call": {
@@ -524,7 +560,7 @@
                   "id": "root",
                   "level": "error",
                   "text": "The payment of 40 euros was declined by the bank.",
-                  "title": "Payment Declined"
+                  "title": "Payment declined"
                 }
               ],
               "surfaceId": "b1"
@@ -532,7 +568,7 @@
             "version": "1.0"
           },
           "steps": 3,
-          "wall_ms": 4520.022875000001,
+          "wall_ms": 3720.579292,
           "error": null
         }
       ]
@@ -561,10 +597,12 @@
                   "component": "List",
                   "id": "root",
                   "items": [
-                    "1. Unplug the router.",
-                    "2. Wait for 10 seconds.",
-                    "3. Plug the router back in."
-                  ]
+                    "Unplug the router",
+                    "Wait for 10 seconds",
+                    "Plug the router back in"
+                  ],
+                  "kind": "numbered",
+                  "title": "Resetting your router: a 3-step process"
                 }
               ],
               "surfaceId": "b1"
@@ -572,7 +610,7 @@
             "version": "1.0"
           },
           "steps": 3,
-          "wall_ms": 4458.382709,
+          "wall_ms": 4845.722333999999,
           "error": null
         }
       ]
@@ -589,8 +627,8 @@
           "false_positive": false,
           "components": [
             "ProgressBar",
-            "KPI",
-            "List"
+            "ProgressBar",
+            "ProgressBar"
           ],
           "first_problem": null,
           "first_call": {
@@ -600,7 +638,7 @@
                 {
                   "component": "ProgressBar",
                   "id": "root",
-                  "label": "Reading Progress",
+                  "label": "Pages",
                   "max": 300,
                   "unit": "pages",
                   "value": 120
@@ -611,7 +649,7 @@
             "version": "1.0"
           },
           "steps": 3,
-          "wall_ms": 3285.542792,
+          "wall_ms": 3025.7102919999998,
           "error": null
         }
       ]
@@ -623,27 +661,26 @@
       "runs": [
         {
           "called": 3,
-          "accepted_first": false,
+          "accepted_first": true,
           "right": false,
           "false_positive": false,
           "components": [
-            null,
-            "KPI",
-            "List"
+            "ProgressBar",
+            "List",
+            "KPI"
           ],
-          "first_problem": "delta: is empty",
+          "first_problem": null,
           "first_call": {
             "createSurface": {
               "catalogId": "almend.app:inline-blocks/v1",
               "components": [
                 {
-                  "component": "KPI",
-                  "delta": "",
+                  "component": "ProgressBar",
                   "id": "root",
-                  "label": "Request More Examples",
-                  "trend": "flat",
-                  "unit": "none",
-                  "value": "Ask for 3 more examples"
+                  "label": "More Examples",
+                  "max": 10,
+                  "unit": "%",
+                  "value": 0
                 }
               ],
               "surfaceId": "b1"
@@ -651,7 +688,7 @@
             "version": "1.0"
           },
           "steps": 3,
-          "wall_ms": 3497.3062910000003,
+          "wall_ms": 3486.24725,
           "error": null
         }
       ]
@@ -662,12 +699,11 @@
       "expect": "Form",
       "runs": [
         {
-          "called": 4,
-          "accepted_first": true,
+          "called": 3,
+          "accepted_first": false,
           "right": false,
           "false_positive": false,
           "components": [
-            "KPI",
             null,
             null,
             null
@@ -679,9 +715,12 @@
               "components": [
                 {
                   "component": "KPI",
+                  "delta": "",
                   "id": "root",
-                  "label": "Contact Information",
-                  "value": "Please provide the required information:"
+                  "label": "Get in touch with me",
+                  "trend": "up",
+                  "unit": "(Name)",
+                  "value": "[Your Name]"
                 }
               ],
               "surfaceId": "b1"
@@ -689,7 +728,7 @@
             "version": "1.0"
           },
           "steps": 1,
-          "wall_ms": 4430.126708000001,
+          "wall_ms": 3735.0819579999998,
           "error": null
         }
       ]
@@ -716,11 +755,12 @@
               "components": [
                 {
                   "component": "KPI",
+                  "delta": "+",
                   "id": "root",
                   "label": "Why is the sky blue?",
-                  "trend": "flat",
-                  "unit": "None",
-                  "value": "The sky appears blue due to a phenomenon"
+                  "trend": "up",
+                  "unit": "reasons",
+                  "value": "The sky appears blue because of a thing"
                 }
               ],
               "surfaceId": "b1"
@@ -728,7 +768,7 @@
             "version": "1.0"
           },
           "steps": 3,
-          "wall_ms": 4136.712541999999,
+          "wall_ms": 4230.471125,
           "error": null
         }
       ]
@@ -756,9 +796,9 @@
                 {
                   "component": "Status",
                   "id": "root",
-                  "level": "error",
-                  "text": "The heating is not working properly. Please arrange for a repair as soon as possible.",
-                  "title": "Heating Issue"
+                  "level": "ok",
+                  "text": "Please fix the heating system as soon as possible. Thank you for your prompt attention to this matter.",
+                  "title": "Fix Requested"
                 }
               ],
               "surfaceId": "b1"
@@ -766,7 +806,7 @@
             "version": "1.0"
           },
           "steps": 3,
-          "wall_ms": 4060.578209,
+          "wall_ms": 4377.2435,
           "error": null
         }
       ]
@@ -782,9 +822,9 @@
           "right": false,
           "false_positive": true,
           "components": [
-            "List",
-            "List",
-            "List"
+            "KPI",
+            "KPI",
+            "KPI"
           ],
           "first_problem": null,
           "first_call": {
@@ -792,11 +832,13 @@
               "catalogId": "almend.app:inline-blocks/v1",
               "components": [
                 {
-                  "component": "List",
+                  "component": "KPI",
+                  "delta": "+4%",
                   "id": "root",
-                  "items": [
-                    "¿Dónde está la farmacia más cercana?"
-                  ]
+                  "label": "Farmacia más cercana",
+                  "trend": "up",
+                  "unit": "km",
+                  "value": "1 km"
                 }
               ],
               "surfaceId": "b1"
@@ -804,7 +846,7 @@
             "version": "1.0"
           },
           "steps": 3,
-          "wall_ms": 3505.4870830000004,
+          "wall_ms": 4213.286959,
           "error": null
         }
       ]
@@ -816,25 +858,26 @@
       "runs": [
         {
           "called": 3,
-          "accepted_first": true,
+          "accepted_first": false,
           "right": false,
           "false_positive": true,
           "components": [
-            "KPI",
+            null,
             "KPI",
             "KPI"
           ],
-          "first_problem": null,
+          "first_problem": "delta: is empty",
           "first_call": {
             "createSurface": {
               "catalogId": "almend.app:inline-blocks/v1",
               "components": [
                 {
                   "component": "KPI",
+                  "delta": "",
                   "id": "root",
                   "label": "Author",
                   "trend": "flat",
-                  "unit": "none",
+                  "unit": "author",
                   "value": "Jane Austen"
                 }
               ],
@@ -843,7 +886,7 @@
             "version": "1.0"
           },
           "steps": 3,
-          "wall_ms": 3387.414709,
+          "wall_ms": 3760.54175,
           "error": null
         }
       ]
@@ -854,21 +897,23 @@
       "expect": null,
       "runs": [
         {
-          "called": 2,
-          "accepted_first": true,
+          "called": 3,
+          "accepted_first": false,
           "right": false,
           "false_positive": true,
           "components": [
+            null,
             "KPI",
             "KPI"
           ],
-          "first_problem": null,
+          "first_problem": "delta: is empty",
           "first_call": {
             "createSurface": {
               "catalogId": "almend.app:inline-blocks/v1",
               "components": [
                 {
                   "component": "KPI",
+                  "delta": "",
                   "id": "root",
                   "label": "Result",
                   "trend": "up",
@@ -880,8 +925,8 @@
             },
             "version": "1.0"
           },
-          "steps": 2,
-          "wall_ms": 3871.722833,
+          "steps": 3,
+          "wall_ms": 3545.937417,
           "error": null
         }
       ]
@@ -908,8 +953,11 @@
               "components": [
                 {
                   "component": "KPI",
+                  "delta": "+4%",
                   "id": "root",
                   "label": "Revenue",
+                  "trend": "up",
+                  "unit": "$",
                   "value": "12,400"
                 }
               ],
@@ -918,7 +966,7 @@
             "version": "1.0"
           },
           "steps": 3,
-          "wall_ms": 2841.6852500000005,
+          "wall_ms": 3431.6192499999997,
           "error": null
         }
       ]
@@ -945,11 +993,12 @@
               "components": [
                 {
                   "component": "KPI",
+                  "delta": "+",
                   "id": "root",
                   "label": "Reversed String",
-                  "trend": "flat",
-                  "unit": "None",
-                  "value": "1234567890"
+                  "trend": "up",
+                  "unit": "string",
+                  "value": "12321"
                 }
               ],
               "surfaceId": "b1"
@@ -957,7 +1006,7 @@
             "version": "1.0"
           },
           "steps": 3,
-          "wall_ms": 3540.3894999999998,
+          "wall_ms": 3623.298542,
           "error": null
         }
       ]
@@ -973,9 +1022,9 @@
           "right": false,
           "false_positive": true,
           "components": [
-            "KPI",
             "List",
-            "List"
+            "List",
+            "KPI"
           ],
           "first_problem": null,
           "first_call": {
@@ -983,10 +1032,14 @@
               "catalogId": "almend.app:inline-blocks/v1",
               "components": [
                 {
-                  "component": "KPI",
+                  "component": "List",
                   "id": "root",
-                  "label": "Job Interview Nerves",
-                  "value": "12,400"
+                  "items": [
+                    "Unplug",
+                    "Wait"
+                  ],
+                  "kind": "numbered",
+                  "title": "Pre-Interview Tips"
                 }
               ],
               "surfaceId": "b1"
@@ -994,7 +1047,7 @@
             "version": "1.0"
           },
           "steps": 3,
-          "wall_ms": 5060.974583,
+          "wall_ms": 3634.8369580000003,
           "error": null
         }
       ]
@@ -1021,11 +1074,12 @@
               "components": [
                 {
                   "component": "KPI",
+                  "delta": "+",
                   "id": "root",
                   "label": "Mortgage",
                   "trend": "up",
-                  "unit": "USD",
-                  "value": "A loan used to purchase a property, with"
+                  "unit": "loan",
+                  "value": "A loan used to purchase a property"
                 }
               ],
               "surfaceId": "b1"
@@ -1033,7 +1087,7 @@
             "version": "1.0"
           },
           "steps": 3,
-          "wall_ms": 3703.592875,
+          "wall_ms": 5213.0711249999995,
           "error": null
         }
       ]
@@ -1060,6 +1114,7 @@
               "components": [
                 {
                   "component": "KPI",
+                  "delta": "+1",
                   "id": "root",
                   "label": "Days in a leap year",
                   "trend": "up",
@@ -1072,7 +1127,7 @@
             "version": "1.0"
           },
           "steps": 3,
-          "wall_ms": 3443.479542,
+          "wall_ms": 4332.7325,
           "error": null
         }
       ]
@@ -1088,8 +1143,8 @@
           "right": false,
           "false_positive": true,
           "components": [
-            "KPI",
-            "KPI",
+            "List",
+            "List",
             "List"
           ],
           "first_problem": null,
@@ -1098,12 +1153,14 @@
               "catalogId": "almend.app:inline-blocks/v1",
               "components": [
                 {
-                  "component": "KPI",
+                  "component": "List",
                   "id": "root",
-                  "label": "Autumn",
-                  "trend": "up",
-                  "unit": "degrees",
-                  "value": "12,400"
+                  "items": [
+                    "<p>Autumn leaves fall slow",
+                    "<p>Golden hues upon the snow",
+                    "<p>Crisp air whispers through the trees",
+                    "<p>A season's farewell breeze"
+                  ]
                 }
               ],
               "surfaceId": "b1"
@@ -1111,7 +1168,7 @@
             "version": "1.0"
           },
           "steps": 3,
-          "wall_ms": 3578.227875,
+          "wall_ms": 5209.888834,
           "error": null
         }
       ]
@@ -1138,10 +1195,11 @@
               "components": [
                 {
                   "component": "KPI",
+                  "delta": "+",
                   "id": "root",
                   "label": "Weather vs Climate",
-                  "trend": "flat",
-                  "unit": "None",
+                  "trend": "up",
+                  "unit": "days",
                   "value": "Weather refers to the short-term and day"
                 }
               ],
@@ -1150,7 +1208,7 @@
             "version": "1.0"
           },
           "steps": 3,
-          "wall_ms": 4930.320916999999,
+          "wall_ms": 4475.331833,
           "error": null
         }
       ]
