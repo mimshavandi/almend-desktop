@@ -336,6 +336,10 @@ impl Client {
                 ProcessRefreshKind::nothing().with_memory(),
             );
             let Some(process) = sys.process(pid) else {
+                // An answer that arrived while this looked wins.
+                if let Ok(frame) = reply.try_recv() {
+                    return parse(frame);
+                }
                 // Memory that can't be watched can't be limited: not 0 bytes.
                 let _ = child.kill();
                 let _ = child.wait();
