@@ -42,7 +42,8 @@ function mockServer() {
         res.end(JSON.stringify({ version: "0.12.0" }));
       } else if (req.method === "GET" && req.url === "/api/ps") {
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ models: [{ name: "mock-chat", model: "mock-chat", context_length: 8192 }] }));
+        // Room for the tool definitions the app sends (show_block alone is about 2k tokens).
+        res.end(JSON.stringify({ models: [{ name: "mock-chat", model: "mock-chat", context_length: 16384 }] }));
       } else if (req.method === "POST" && req.url === "/api/show") {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ capabilities: ["completion", "tools"] }));
