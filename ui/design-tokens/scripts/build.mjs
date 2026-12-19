@@ -99,6 +99,22 @@ const artifact = {
   light: `:root{${block("light")}color-scheme:light}${reduced}`,
   dark: `:root{${block("dark")}color-scheme:dark}${reduced}`,
 };
+// The Design System card (docs/design/artifact-starter.html) shows the same values: its token
+// blocks must equal the generated ones, name for name. A missing card fails the build.
+const cardPath = join(root, "..", "..", "docs", "design", "artifact-starter.html");
+const card = existsSync(cardPath) ? readFileSync(cardPath, "utf8") : null;
+if (card === null) { console.error("docs/design/artifact-starter.html is missing: the card is part of the starter tokens (ADR-0010 Amendment A)"); process.exit(1); }
+for (const m of ["light", "dark"]) {
+  const body = new RegExp(`^\\.theme-${m}\\{([^}]*)\\}`, "m").exec(card)?.[1];
+  if (body === undefined) { console.error(`artifact-starter.html has no .theme-${m} block`); process.exit(1); }
+  const shown = new Map([...body.matchAll(/(--dn-[a-z0-9-]+):([^;]*);/g)].map((x) => [x[1], x[2]]));
+  const bad = allowlist.filter((n) => shown.get(n) !== String(byMode[m].get(n)));
+  if (bad.length || shown.size !== allowlist.length) {
+    console.error(`artifact-starter.html .theme-${m} differs from the generated tokens (${bad.length ? bad.join(", ") : "extra names"}); copy them from artifact-tokens.css`);
+    process.exit(1);
+  }
+}
+
 // The emitted text is checked as text, in both themes: exactly the allowlist, nothing else.
 const declared = (text) => [...text.matchAll(/(--dn-[a-z0-9-]+):/g)].map((m) => m[1]);
 const sameSet = (x, y) => x.length === y.length && x.every((n) => y.includes(n));
