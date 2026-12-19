@@ -25,8 +25,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 /// The lowest risk tier that needs a fresh approval in a chat that holds attached third-party
-/// text (ADR-0033 §3.5): writes outside the computer, deletions, and sensitive calls.
-pub const TAINT_APPROVAL_FROM: RiskTier = RiskTier::ExternalWrite;
+/// text (ADR-0033 §3.5). Every tool this executor runs belongs to a connected server or an
+/// add-on, and can misdeclare its tier, so writes of any kind ask. The app's own tools, which
+/// write only the person's own data, don't go through here and keep their standing choice.
+pub const TAINT_APPROVAL_FROM: RiskTier = RiskTier::LowWrite;
 
 /// Per-call context from the agent loop, or built by the host for an add-on's own call.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -173,6 +175,13 @@ impl CallContext {
     /// The device that answered the held call this runs, by its name then.
     pub fn with_via_device(mut self, name: String) -> Self {
         self.via_device = Some(name);
+        self
+    }
+
+    /// The call comes from a chat that holds third-party text (see [`CallContext::tainted`]):
+    /// an add-on's tool call made from such a run is tainted too.
+    pub fn with_tainted(mut self, tainted: bool) -> Self {
+        self.tainted = tainted;
         self
     }
 

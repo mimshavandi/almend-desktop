@@ -18,8 +18,10 @@
 
 mod docx;
 mod pdf;
+mod raw;
 
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 /// Largest file read.
 pub const MAX_FILE_BYTES: usize = 25 * 1024 * 1024;
@@ -33,6 +35,68 @@ pub const MAX_SECONDS: u64 = 30;
 const MIN_TEXT_CHARS: usize = 20;
 
 pub(crate) const DEADLINE: Duration = Duration::from_secs(MAX_SECONDS);
+/// Most reads running at once, abandoned ones included (see [`extract`]).
+const MAX_READS: usize = 2;
+
+/// How long a read waits for a place among the live threads before it is refused as busy.
+const WAIT_FOR_SLOT: Duration = Duration::from_secs(5);
+
+/// Reading threads alive, counted until they end, not until they are given up on.
+struct Slots {
+    live: AtomicUsize,
+    most: usize,
+    wait: Duration,
+}
+
+static SLOTS: Slots = Slots {
+    live: AtomicUsize::new(0),
+    most: MAX_READS,
+    wait: WAIT_FOR_SLOT,
+};
+
+/// A held place among the live reading threads; freed when dropped.
+struct Slot(&'static Slots);
+
+impl Slots {
+    /// A place, waiting up to `wait` for one to free.
+    fn take(&'static self) -> Option<Slot> {
+        let give_up = Instant::now() + self.wait;
+        let mut n = self.live.load(Ordering::Acquire);
+        loop {
+            if n >= self.most {
+                if Instant::now() >= give_up {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+                n = self.live.load(Ordering::Acquire);
+                continue;
+            }
+            match self
+                .live
+                .compare_exchange(n, n + 1, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return Some(Slot(self)),
+                Err(now) => n = now,
+            }
+        }
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.live.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// `Err(TooSlow)` once `deadline` has passed: the loops of a read call it, so a read that is
+/// being given up on stops where it can.
+pub(crate) fn late(deadline: Instant) -> Result<(), DocError> {
+    if Instant::now() > deadline {
+        Err(DocError::TooSlow)
+    } else {
+        Ok(())
+    }
+}
 
 /// The kinds of file this reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,6 +183,9 @@ pub enum DocError {
     TooMuchData,
     #[error("reading it took longer than {MAX_SECONDS} seconds.")]
     TooSlow,
+    /// Reads of earlier files are still running (they were given up on, but not yet over).
+    #[error("other documents are still being read. Try again in a minute.")]
+    Busy,
     /// Not a readable PDF or DOCX; the reason is plain words.
     #[error("it can't be read ({0}).")]
     Unreadable(String),
@@ -126,22 +193,31 @@ pub enum DocError {
 
 /// The text of a PDF or DOCX file, by its name. Blocking: a large PDF takes seconds, and at
 /// most [`MAX_SECONDS`]: the reading runs on its own thread, and a file that takes longer is
-/// given up on ([`DocError::TooSlow`]), the thread left to finish alone.
+/// given up on ([`DocError::TooSlow`]). The loops of a read stop at the deadline; a step inside
+/// the PDF library can't, so that thread may run on after the file is refused. At most two
+/// threads are alive at once: a third read waits a few seconds for one to end, then is
+/// refused with [`DocError::Busy`].
 pub fn extract(name: &str, bytes: &[u8]) -> Result<Extracted, DocError> {
     let (name, bytes) = (name.to_owned(), bytes.to_vec());
-    within(DEADLINE, move || read(&name, &bytes))
+    within(DEADLINE, &SLOTS, move || {
+        read(&name, &bytes, Instant::now() + DEADLINE)
+    })
 }
 
 /// Runs `work` on its own thread (with room for deep PDF structures) and waits `limit` for it.
+/// The thread holds one of `slots` until it ends, whether or not anyone waits for it.
 fn within<T: Send + 'static>(
     limit: Duration,
+    slots: &'static Slots,
     work: impl FnOnce() -> Result<T, DocError> + Send + 'static,
 ) -> Result<T, DocError> {
+    let slot = slots.take().ok_or(DocError::Busy)?;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("dn-docs".into())
         .stack_size(32 * 1024 * 1024)
         .spawn(move || {
+            let _slot = slot;
             let _ = tx.send(work());
         })
         .map_err(|e| DocError::Unreadable(format!("no thread to read it: {e}")))?;
@@ -153,7 +229,7 @@ fn within<T: Send + 'static>(
     })?
 }
 
-fn read(name: &str, bytes: &[u8]) -> Result<Extracted, DocError> {
+fn read(name: &str, bytes: &[u8], deadline: Instant) -> Result<Extracted, DocError> {
     if is_old_word(name) {
         return Err(DocError::OldWord);
     }
@@ -162,8 +238,8 @@ fn read(name: &str, bytes: &[u8]) -> Result<Extracted, DocError> {
         return Err(DocError::TooLarge);
     }
     let mut out = match kind {
-        Kind::Pdf => pdf::extract(bytes)?,
-        Kind::Docx => docx::extract(bytes)?,
+        Kind::Pdf => pdf::extract(bytes, deadline)?,
+        Kind::Docx => docx::extract(bytes, deadline)?,
     };
     out.text = tidy(&out.text);
     let letters = out.text.chars().filter(|c| c.is_alphanumeric()).count();

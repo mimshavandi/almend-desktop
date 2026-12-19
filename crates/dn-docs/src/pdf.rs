@@ -7,11 +7,11 @@
 //! - a small file can hold a stream that unpacks to gigabytes, and the extractor needs about
 //!   100 bytes of memory per unpacked byte of page content (a 255 KB file measured 9.8 GB), so
 //!   [`check_streams`] inflates every stream with a cap before anything is extracted. The
-//!   same goes for the file as it was read: [`check_raw`] counts what each deflated stream
-//!   unpacks to before the document is even loaded, because loading unpacks object streams
-//!   (one byte of memory for each).
+//!   same goes for the file as it was read: [`crate::raw`] sizes every stream's whole filter
+//!   chain before the document is even loaded, because loading unpacks object streams (one
+//!   byte of memory for each).
 
-use crate::{DEADLINE, DocError, Extracted, MAX_PAGES, MAX_TEXT_BYTES, Note};
+use crate::{DocError, Extracted, MAX_PAGES, MAX_TEXT_BYTES, Note, late};
 use flate2::read::{DeflateDecoder, ZlibDecoder};
 use pdf_extract::{Document, Object, ObjectId, PlainTextOutput, Stream, output_doc_page};
 use std::collections::HashSet;
@@ -19,22 +19,22 @@ use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
-/// Most the page content (and forms, which draw like pages) may unpack to, in all.
-const MAX_CONTENT_BYTES: u64 = 8 * 1024 * 1024;
+/// Most the page content (and forms, which draw like pages) may unpack to, in all: real text
+/// pages are a few kilobytes.
+const MAX_CONTENT_BYTES: u64 = 4 * 1024 * 1024;
 /// Most any other stream data that isn't a picture (fonts, character maps) may unpack to.
 const MAX_OTHER_BYTES: u64 = 8 * 1024 * 1024;
-/// ... and the two together: 16 MiB of page content, forms, fonts and the like, in all.
-const MAX_TOTAL_BYTES: u64 = MAX_CONTENT_BYTES + MAX_OTHER_BYTES;
+/// ... and any one stream, or all of them together: 16 MiB.
+const MAX_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
 /// Most objects a file may hold, and most `stream` keywords the raw scan counts: far above a
 /// real document's (a 500-page report has a few thousand), far below what costs seconds.
-const MAX_OBJECTS: usize = 200_000;
-const MAX_STREAMS: usize = 50_000;
-/// Most one deflated stream may unpack to when the file is first looked at, and all of them
-/// together (counted without keeping them, about 100 MB a second).
-const MAX_RAW_STREAM_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_RAW_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
-/// zlib can't pack better than about 1000 to 1; used for a stream that is compressed twice.
+pub(crate) const MAX_OBJECTS: usize = 200_000;
+pub(crate) const MAX_STREAMS: usize = 50_000;
+/// The best ratios the filters reach, for data that can't be counted exactly: zlib about
+/// 1000 to 1, run-length 64 to 1, LZW (12-bit codes repeating the longest entry) 2731 to 1,
+/// ASCII85's `z` 4 to 1.
 const FLATE_BEST_RATIO: u64 = 1032;
+const LZW_BEST_RATIO: u64 = 2732;
 
 fn damaged() -> DocError {
     DocError::Unreadable("it's damaged or isn't a PDF".into())
@@ -45,15 +45,14 @@ fn guard<T>(f: impl FnOnce() -> T) -> Result<T, DocError> {
     catch_unwind(AssertUnwindSafe(f)).map_err(|_| damaged())
 }
 
-pub(crate) fn extract(bytes: &[u8]) -> Result<Extracted, DocError> {
-    let start = Instant::now();
+pub(crate) fn extract(bytes: &[u8], deadline: Instant) -> Result<Extracted, DocError> {
     if !bytes[..bytes.len().min(1024)]
         .windows(5)
         .any(|w| w == b"%PDF-")
     {
         return Err(damaged());
     }
-    guard(|| check_raw(bytes))??;
+    guard(|| crate::raw::check(bytes, deadline))??;
     let mut doc = guard(|| Document::load_mem(bytes))?.map_err(|_| damaged())?;
     if doc.is_encrypted() {
         // Many files are "encrypted" with an empty password, only to stop editing.
@@ -70,14 +69,12 @@ pub(crate) fn extract(bytes: &[u8]) -> Result<Extracted, DocError> {
     if count > MAX_PAGES {
         return Err(DocError::TooManyPages(count));
     }
-    let has_images = guard(|| check_streams(&doc))??;
+    let has_images = guard(|| check_streams(&doc, deadline))??;
 
     let mut text = String::new();
     let mut skipped = 0u32;
     for &number in pages.keys() {
-        if start.elapsed() > DEADLINE {
-            return Err(DocError::TooSlow);
-        }
+        late(deadline)?;
         if text.len() > MAX_TEXT_BYTES {
             return Err(DocError::TooLong);
         }
@@ -110,49 +107,6 @@ pub(crate) fn extract(bytes: &[u8]) -> Result<Extracted, DocError> {
     })
 }
 
-/// Counts what every deflated stream of the file unpacks to, from the bytes alone, before
-/// the document is loaded. A stream is what lies between `stream` and `endstream`; data that
-/// doesn't unpack as deflate counts nothing (encrypted, other filters: left to [`check_streams`]).
-fn check_raw(bytes: &[u8]) -> Result<(), DocError> {
-    let mut total = 0u64;
-    let (mut at, mut streams) = (0, 0usize);
-    while let Some(found) = find(&bytes[at..], b"stream") {
-        let mut start = at + found + b"stream".len();
-        at = start;
-        // `endstream` also contains the word; a stream's data follows the keyword and a
-        // line break.
-        if bytes[..start - b"stream".len()].ends_with(b"end") {
-            continue;
-        }
-        if bytes.get(start) == Some(&b'\r') {
-            start += 1;
-        }
-        if bytes.get(start) != Some(&b'\n') {
-            continue;
-        }
-        streams += 1;
-        if streams > MAX_STREAMS {
-            return Err(DocError::TooMuchData);
-        }
-        start += 1;
-        let end = find(&bytes[start..], b"endstream").map_or(bytes.len(), |e| start + e);
-        let data = &bytes[start..end];
-        let cap = MAX_RAW_STREAM_BYTES + 1;
-        // Whatever the first byte says: the loader also unpacks data whose zlib header is
-        // wrong, as raw deflate after the two header bytes, so both readings are counted.
-        let mut n = count(ZlibDecoder::new(data), cap);
-        if n < cap && data.len() > 2 {
-            n = n.max(count(DeflateDecoder::new(&data[2..]), cap));
-        }
-        total = total.saturating_add(n);
-        if n >= cap || total > MAX_RAW_TOTAL_BYTES {
-            return Err(DocError::TooMuchData);
-        }
-        at = end;
-    }
-    Ok(())
-}
-
 /// How much `reader` gives before it ends, breaks or reaches `cap`, without keeping it.
 fn count(mut reader: impl Read, cap: u64) -> u64 {
     let mut buf = [0u8; 64 * 1024];
@@ -166,13 +120,9 @@ fn count(mut reader: impl Read, cap: u64) -> u64 {
     n
 }
 
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|w| w == needle)
-}
-
 /// Inflates every stream of the file with a cap, before the extractor touches it. Pictures
 /// aren't counted (the text extractor doesn't unpack them). Returns whether there are any.
-fn check_streams(doc: &Document) -> Result<bool, DocError> {
+fn check_streams(doc: &Document, deadline: Instant) -> Result<bool, DocError> {
     let page_content: HashSet<ObjectId> = doc
         .get_pages()
         .values()
@@ -182,7 +132,10 @@ fn check_streams(doc: &Document) -> Result<bool, DocError> {
         return Err(DocError::TooMuchData);
     }
     let (mut content, mut other, mut images) = (0u64, 0u64, false);
-    for (id, object) in &doc.objects {
+    for (n, (id, object)) in doc.objects.iter().enumerate() {
+        if n.is_multiple_of(1024) {
+            late(deadline)?;
+        }
         let Object::Stream(stream) = object else {
             continue;
         };
@@ -199,7 +152,7 @@ fn check_streams(doc: &Document) -> Result<bool, DocError> {
                 continue;
             }
         }
-        let size = unpacked_size(stream)?;
+        let size = unpacked_size(stream, MAX_TOTAL_BYTES.saturating_sub(content + other))?;
         if draws {
             content = content.saturating_add(size);
         } else {
@@ -215,18 +168,25 @@ fn check_streams(doc: &Document) -> Result<bool, DocError> {
     Ok(images)
 }
 
-/// What a stream unpacks to, as far as it matters: exact for a first Flate filter (counted
-/// through a capped reader), a worst case for the others.
-fn unpacked_size(stream: &Stream) -> Result<u64, DocError> {
+/// What a stream unpacks to, as far as it matters (see [`chain_size`]); more than `limit` is
+/// refused.
+fn unpacked_size(stream: &Stream, limit: u64) -> Result<u64, DocError> {
     let filters: Vec<&[u8]> = match stream.dict.get(b"Filter") {
         Ok(Object::Name(n)) => vec![n.as_slice()],
         Ok(Object::Array(a)) => a.iter().filter_map(|o| o.as_name().ok()).collect(),
         _ => Vec::new(),
     };
-    // Text encodings in front of the Flate (`[/ASCII85Decode /FlateDecode]`, which many
-    // writers use) are undone first, cheaply, so the Flate is counted exactly like a first one.
-    let mut data = std::borrow::Cow::Borrowed(stream.content.as_slice());
-    let mut rest = filters.as_slice();
+    chain_size(&filters, &stream.content, limit)
+}
+
+/// What `data` unpacks to through `filters`, in order, refused when it is more than `limit` or
+/// when a filter can't be sized. Exact for the first Flate (counted through a capped reader,
+/// without keeping anything), a worst case for the others. Text encodings in front of the Flate
+/// (`[/ASCII85Decode /FlateDecode]`, which many writers use) are undone first, cheaply, so the
+/// Flate is counted exactly like a first one.
+pub(crate) fn chain_size(filters: &[&[u8]], data: &[u8], limit: u64) -> Result<u64, DocError> {
+    let mut data = std::borrow::Cow::Borrowed(data);
+    let mut rest = filters;
     while let [first, tail @ ..] = rest {
         let decoded = match *first {
             b"ASCII85Decode" | b"A85" => ascii85(&data),
@@ -239,21 +199,28 @@ fn unpacked_size(stream: &Stream) -> Result<u64, DocError> {
     let mut size = data.len() as u64;
     for (i, filter) in rest.iter().enumerate() {
         size = match *filter {
-            b"FlateDecode" | b"Fl" if i == 0 => inflated_size(&data)?,
+            b"FlateDecode" | b"Fl" if i == 0 => flate_size(&data, limit)?,
             b"FlateDecode" | b"Fl" => size.saturating_mul(FLATE_BEST_RATIO),
             b"RunLengthDecode" | b"RL" => size.saturating_mul(64),
-            b"LZWDecode" | b"LZW" => size.saturating_mul(256),
+            b"LZWDecode" | b"LZW" => size.saturating_mul(LZW_BEST_RATIO),
+            b"ASCII85Decode" | b"A85" => size.saturating_mul(4),
+            b"ASCIIHexDecode" | b"AHx" | b"Crypt" => size,
             // Not a filter that can be sized: a stream that isn't a picture and uses one
             // is refused instead of read on trust.
-            other if other != b"Crypt" => return Err(DocError::TooMuchData),
-            _ => size,
+            _ => return Err(DocError::TooMuchData),
         };
+        if size > limit {
+            return Err(DocError::TooMuchData);
+        }
+    }
+    if size > limit {
+        return Err(DocError::TooMuchData);
     }
     Ok(size)
 }
 
-/// ASCII85 data decoded; whatever isn't valid is skipped (the extractor will find the stream
-/// damaged, and this only has to size it).
+/// ASCII85 data decoded as far as it is valid, stopping where the loader's decoder stops (this
+/// only has to size the stream).
 pub(crate) fn ascii85(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len() / 5 * 4);
     let (mut group, mut n) = ([0u8; 5], 0usize);
@@ -269,7 +236,6 @@ pub(crate) fn ascii85(data: &[u8]) -> Vec<u8> {
     };
     for &b in data {
         match b {
-            b'~' => break,
             b'z' if n == 0 => out.extend_from_slice(&[0; 4]),
             b'!'..=b'u' => {
                 group[n] = b - b'!';
@@ -279,7 +245,9 @@ pub(crate) fn ascii85(data: &[u8]) -> Vec<u8> {
                     n = 0;
                 }
             }
-            _ => {}
+            c if c.is_ascii_whitespace() => {}
+            // Anything else ends the data, as the loader's decoder has it.
+            _ => break,
         }
     }
     if n > 1 {
@@ -310,11 +278,15 @@ pub(crate) fn ascii_hex(data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The size `data` inflates to, counted without keeping it; stops past the cap.
-fn inflated_size(data: &[u8]) -> Result<u64, DocError> {
-    let cap = MAX_OTHER_BYTES + 1;
-    // A damaged stream counts what it gave before it broke; the extractor skips it.
-    let n = std::io::copy(&mut ZlibDecoder::new(data).take(cap), &mut std::io::sink()).unwrap_or(0);
+/// The size `data` inflates to, counted without keeping it; refused past `limit`. A stream
+/// that breaks part-way counts what it gave before (the loader keeps that too), and one whose
+/// zlib header is wrong is also read as raw deflate after two bytes, as the loader does.
+fn flate_size(data: &[u8], limit: u64) -> Result<u64, DocError> {
+    let cap = limit.saturating_add(1);
+    let mut n = count(ZlibDecoder::new(data), cap);
+    if n < cap && data.len() > 2 {
+        n = n.max(count(DeflateDecoder::new(&data[2..]), cap));
+    }
     if n >= cap {
         return Err(DocError::TooMuchData);
     }
