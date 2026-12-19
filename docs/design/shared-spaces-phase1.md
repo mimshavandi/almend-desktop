@@ -98,7 +98,9 @@ They are added through `dn_sync::migrations()`.
 ### 2.4 Crate edges and the Relay
 
 - **`dn-relay` depends on `dn-sync`,** so `dn-sync` can't call `dn-relay`'s client. As with `PairingRelay`, `dn-sync` defines a **`SpaceRelay`** trait: create, fetch, acknowledge and close a mailbox, and deliver with a grant. `dn-relay`'s `client::restricted` implements it.
-- `dn-sync` tests it with a fake. One integration test runs over the real `dn_relay::store::Store`.
+- **Typed errors:** `Full`, `NoGrant`, `Closed`, `Expired`, `TooLarge`, `Unreachable`. Each is shown or retried as its own case; none is swallowed.
+- **One relay session per space:** no connection, token or client id is shared between a device's spaces, or with its device group, so the Relay can't link them by session.
+- `dn-sync` has an **in-memory implementation** from step 1b, so the steps before step 7 test over it. One integration test (step 7) runs over the real `dn_relay::store::Store`.
 - **The adapters for artifacts and definitions live in `apps/desktop`.** `dn-artifacts` and `dn-data` don't depend on `dn-sync`, and the app already depends on all three. This avoids new workspace edges.
 - If a step finds it needs one anyway, the edge is added to `docs/dependencies.md` and named to the lead.
 
@@ -109,8 +111,8 @@ They are added through `dn_sync::migrations()`.
 - **New items** made in a shared project are listed when they are created, by the app, through one `dn-sync` call.
 - **The device group's adapters skip listed items.** A space item is never also a device-group change, so another member's content is never re-authored as this device's change.
 - **Incoming space changes don't echo:** applying one records its write in the space's own `sync_space_fields`, so the next scan sees no local edit.
-- **Consequence:** a shared project reaches only devices that are members of the space. If phones aren't member devices (Open question 12), the person's phone stops showing that project once it is shared. Screen 1 says so.
-- **Leaving or being removed:** the space's items are not returned to the device group. They stay on the device only if the person keeps them (Open question 13: the ADR's default is that an honest client offers to delete), as a private copy that no longer syncs, listed as "Left ‹space›". It still holds other members' content, so it stays tainted (ADR-0033 §3.5). Keeping it is a new private project on that device only, not synced to the person's other devices.
+- **Consequence for devices that aren't members** is part of Open question 12 (§9).
+- **Leaving or being removed:** the space's items are **never returned to the device group**, because that would re-author other members' content as this person's own changes. Otherwise the plan follows the ADR: an honest client **offers to delete** the space's data (ADR-0035 §6), and step 9 builds that offer. What happens when the person declines (keep a private, unsynced copy, or nothing else is offered) is Open question 13, listed for the owner (§9). Either way, content from other members stays tainted (ADR-0033 §3.5).
 - **Stopping sharing** a project for everyone isn't designed here.
 
 ### 2.6 Other crates
@@ -158,7 +160,9 @@ They are added through `dn_sync::migrations()`.
 | `RemoveMember` | `member`; `requested_by`; each device's `last_seq` | Last-owner and steward rules. A `Rotate` must follow |
 | `Rotate` | `epoch` (+1); `keys`: the new key wrapped to every remaining device; the **new request mailbox descriptor** | The epoch rises by exactly one. One wrap per remaining device, none for a removed one |
 | `Checkpoint` | `vector`; `digest`; `records` (a count) | Right after each `Rotate` and each cutoff. Its vector covers each cutoff's `last_seq` |
-| `Handover` | `to`: the new steward's space identity; `accepted`: the target's signature over this space, `pos` and its own keys; the **new steward's request mailbox descriptor** | The target is a device of an owner, not removed, and its acceptance verifies. From the next entry on, the new steward signs |
+| `Handover` | `to`: the new steward's space identity; `accepted`: the target's signature over this space, `pos` and its own keys; the **new steward's request mailbox descriptor** | The target is **another owner's device** (ADR-0035 §3), not removed, and its acceptance verifies. From the next entry on, the new steward signs. Handing over between one owner's own devices (for example to their new Node) is a question for the owner (§9) |
+
+**A stolen steward device.** `RemoveDevice` can't target the steward's own device, and only the steward signs a `Handover`. So **a stolen steward device can't be revoked until Open question 3 (lost steward) is answered**: its holder keeps the steward key. Appendix A's "revoke the device; re-key" applies to every other device. This is stated on screen 5 and in the risks (§8).
 
 **Ordering a device enforces:**
 - A removal is followed by `Rotate`, then `Checkpoint`. Any other cutoff is followed by `Checkpoint`.
@@ -200,22 +204,28 @@ They are only the author's claim (ADR-0035 §8 step 1).
 | Outcome | When |
 |---|---|
 | `Drop` | The author isn't a device in the chain at `head`. The change is dropped **without** advancing any vector, so a member can't mint author ids that grow the vector. The drop is counted locally, for diagnostics and rate limiting |
-| `Hold(WaitChain { pos })` | This device's chain doesn't reach `head_pos`. It fetches |
-| `Hold(Unproven)` | This device's entry at `head_pos` isn't `head`, and the author hasn't produced the steward-signed entry it claims |
-| `Refuse { reason }` | Counts as applied with no effect, and is counted against its author |
+| `Hold(WaitChain { pos })` | This device's chain doesn't reach `head_pos`, and `head_pos` is within the plausibility bound (below). It fetches. This is the only kind of hold |
+| `Refuse { reason }` | Counts as applied with no effect, and is counted against its author. Includes a `head` that differs from this device's steward-signed entry at `head_pos` (below) |
 | `Accept` | — |
-| `Fork` | Two steward-signed entries at one position. Sync stops |
+| `Fork` | Two steward-signed entries at one position, whether from the chain or produced by an author. Sync stops |
 
-**Ending an unproven head (plan rule).** ADR-0035 §8 step 1 refuses a change whose author can't produce its claimed entry. "Can't produce" depends on timing, so it isn't the same on every device. In this plan:
-- **The steward refuses it at once.** It signed the only entry at `head_pos`, and knows no other exists unless its key was misused.
-- **Every other device holds it** until a checkpoint covers it. A checkpoint whose vector includes that change carries the steward's refusal into the digest, and the device adopts it when it verifies the checkpoint (§5.3).
-- So every device reaches the same verdict, and an author that stays silent can't stall verification.
+**A head that doesn't match (ADR-0035 §8 step 1, read deterministically).**
+- A device whose chain reaches `head_pos`, and whose steward-signed entry there isn't `head`, **refuses the change at once**. The refusal counts as applied (step 5), so the author's later changes aren't stalled behind it, and it is counted against the author.
+- The device still asks the author for the steward-signed entry it claims. That answer is only used to **detect a fork**: if the author produces a second valid steward-signed entry at that position, sync stops. The refusal is never reversed by waiting.
+- So the verdict depends only on the change and the chain, on every device, the steward included, and no checkpoint is needed to end it.
+
+**Bounds on held changes.** Only `WaitChain` holds, and it is bounded two ways, so no member can fill a device:
+- **Plausibility:** a change whose `head_pos` is more than `MAX_HEAD_AHEAD` positions beyond this device's chain length (proposed: 64) is **dropped without advancing the vector**, and triggers one chain fetch. Once the chain catches up, it arrives again through the gap resend (dn-sync), so an honest change is delayed, never lost.
+- **Per space:** at most `MAX_HELD_PER_SPACE` held changes (proposed: 10,000, or 64 MiB), on top of the inbox's per-author limits. When full, newly held changes are dropped the same way, and the space shows "Waiting for membership updates from ‹device›".
+- Both constants are proposed in step 3 for the lead to confirm.
 
 **The other steps** follow ADR-0035 §8 steps 2 to 5, all judged against the chain up to `prefix`:
 - the role is the role at `head`;
 - a cutoff whose `last_seq` is below the change's `seq` lowers it;
 - nothing raises it;
 - every operation goes through `role::allows`.
+
+**Monotonic:** for a fixed change, learning more of the chain never raises its role. A verdict can move from `Accept` to `Refuse` only through a back-dated cutoff (handled by undo), never from `Refuse` to `Accept`.
 
 **Undo:**
 1. A cutoff refuses a change this device already applied.
@@ -253,6 +263,7 @@ While no member can serve them, the space shows "Not caught up with ‹member›
 - An envelope whose clear epoch is newer than any this device knows is held. The device fetches the chain by request.
 - **Fetches are limited (plan rule):** one per new epoch value, with back-off, and an epoch more than one above the highest known is fetched once and then ignored from that sender until the chain arrives.
 - So a member can't make every device hammer the steward.
+- **Chain entries the steward pushes** (§4.1) bypass this back-off: they are signed by the steward and checked on arrival, so a forged epoch from a member can't use up the budget that real entries need.
 
 **Re-sealing:**
 - The version 2 envelope rule is **the change's signed epoch ≤ the envelope epoch**, and **the signed epoch ≤ the chain's epoch at the change's `head`** (a change can't claim an epoch its own head didn't have). The receiver opens with the envelope epoch's key, and checks the author's signature against the author's key **from the chain at `head`** (not from the epoch).
@@ -274,7 +285,7 @@ Every sealed or signed kind has its own label, and each label binds the space id
 | Request | Ed25519 signature | `dn-space-request v1` | `space` in the body |
 | Refusal, `superseded`, chain-fetch answer | Ed25519 by the steward's space identity, then HPKE to the device | Signature `dn-space-answer v1` ‖ space ‖ request hash; seal `dn-space v1 answer` ‖ space | Request hash. HPKE base mode doesn't authenticate the sender, so the steward's signature inside is what a device trusts (ADR-0035 §3, "signed refusal"). An answer from a former steward counts only if the request it answers was handled before that steward's `Handover` |
 | Rotation record (new mailbox descriptors and grants) | Ed25519, then sealed with the space key | `dn-space-record v1` ‖ space ‖ epoch | — |
-| Mailbox descriptor | Ed25519 by the space identity | `dn-space-mailbox v1` | Space id, device id, `mailbox_epoch`, `relay` |
+| Mailbox descriptor | Ed25519 by the space identity | `dn-space-mailbox v1` | Space id, device id, descriptor `epoch`, `relay` |
 | First copy (records at a checkpoint) | Sealed with the space key | `dn-space v1 copy` ‖ space ‖ epoch | Checkpoint `pos` |
 | State digest | SHA-256 | `dn-space v1 state` | §5 |
 | Envelope (changes) | As dn-sync §7.2 | `dn-sync v1` ‖ space ‖ epoch | Unchanged label; version 2 change format |
@@ -282,7 +293,11 @@ Every sealed or signed kind has its own label, and each label binds the space id
 ### 3.7 Requests
 
 - **Shape:** ADR-0035 §3's request shape, signed by the device's space identity. The signer is looked up in the space chain.
-- **The steward's nonce table** keeps (`signer`, `nonce`) until the request's `expires_at` (at most 7 days), with a per-signer cap. The cap is a constant to confirm in step 5.
+- **Times.** `signed_at` may be at most 10 minutes ahead of the steward's clock (clock skew, as ADR-0014 §6a's window). `expires_at` must be after `signed_at`, at most 7 days after it (ADR-0035 §3), and not yet passed. Anything else is refused. **There is no 10-minute bound into the past:** the steward may be offline for hours, and the request's own lifetime is the bound. This is a plan rule for the lead (§10).
+- **The signer's role is judged at apply time,** against the steward's current chain, not the chain when it was signed. A request from a device that has since been removed, or a member since demoted below what the request needs, is refused.
+- **The steward's nonce table** keeps (`signer`, `nonce`) until the request's `expires_at` (so at most 7 days and 10 minutes), with a per-signer cap. The cap is a constant to confirm in step 6.
+- **Refusals are kept by nonce.** A refused request's (`signer`, `nonce`) is recorded with its reason until `expires_at`. A replay of that nonce gets the same refusal **whatever its request hash**, so a request refused for its role can't apply later after a promotion.
+- **On `Handover`,** the old steward sends its nonce and refusal tables to the target, sealed to it, before signing; the target doesn't sign its first entry until it holds them. A request signed before the `Handover` entry's `at` and not in those tables is answered, signed, "Send again: the steward changed", and the sender signs it again for the new steward.
 - **A request whose hash an entry already names** is answered from the chain.
 - **`replaces`** works as in ADR-0035 §3. A stale one is answered `superseded`.
 - **Refusals** go to the sender's sync mailbox (§3.6, "answer").
@@ -299,11 +314,14 @@ Every sealed or signed kind has its own label, and each label binds the space id
 
 - **The request mailbox descriptor** is steward-signed in `Create`, `Rotate` and `Handover` (§3.1), so no member can substitute it.
 - **Grants for the request mailbox** go to each new device in the welcome, and to all devices in each rotation record.
+- **After a rotation, the old request mailbox keeps draining** for 7 days (the longest request lifetime), and its key is kept until then. Requests found there are judged like any other: a removed device's are refused by the role check.
+- **The steward pushes chain entries.** Every new entry is delivered to each current device's sync mailbox, sealed to that device (§3.1). So a device that missed a rotation learns the new request mailbox without relying on the old one, and a chain fetch is a fallback, not the only path.
 - **An invitation link used twice:** the second reply is refused by the one-message mailbox. The second joiner sees "This invitation was already used", and the owner sees that a reply was refused. That is the only sign that a link was intercepted, so both sides are told.
 
 ### 4.2 Descriptors and grants
 
-- A descriptor has Amendment C1's shape `{id, x25519, ed25519, mailbox_epoch, relay}`. **`mailbox_epoch` is the descriptor epoch of Amendment C1**, not the space epoch.
+- A descriptor has Amendment C1's shape `{id, x25519, ed25519, epoch, relay}`. **Its `epoch` is Amendment C1's descriptor epoch**, not the space epoch; the plan writes "descriptor epoch" wherever the two could be confused.
+- **C1's epoch rules carry over:** a lower or different same-epoch descriptor is dropped, and so is one whose epoch is **more than a day ahead** of the receiver's clock.
 - It is signed by the device's space identity under `dn-space-mailbox v1` (§3.6), so nothing links one device's spaces.
 - **Descriptors travel only in authenticated places:** `AddDevice`, the welcome, and rotation records.
 - **Grants** are the Relay's 136-byte form, with the receiving device's space identity as grantee. The receiver's checks are Amendment C1's, with "device list" read as "the space chain".
@@ -367,7 +385,7 @@ The **canonical state of checkpoint C** (at chain position `p`, vector `V`) is t
 
 The steward writes a `Checkpoint` at its **applied vector**:
 - **What V can contain:** vectors have no gaps, so V never includes a held change or anything after it from the same author.
-- **When:** right after every `Rotate` and every cutoff; when it has applied enough changes since the last (Open question 5; step 5 proposes a starting value for the owner to confirm); and when asked.
+- **When:** right after every `Rotate` and every cutoff; when it has applied enough changes since the last (Open question 5; step 5 proposes a starting value for the owner to confirm); and when asked, **at most once per 10 minutes per space** (proposed); further asks within that time are answered with the latest checkpoint.
 
 ### 5.3 The base and verification
 
@@ -380,7 +398,7 @@ Every device keeps a **base** (the canonical state at the latest checkpoint it v
 | This device lacks some change in `V′` | **Pending**, not a mismatch. It fetches the missing changes from any member and tries again |
 | The missing changes are no longer held by any member (every log trimmed past them) | It adopts the records at the latest checkpoint as a new device does, digest-checked (below). Its own unsent edits stay in its outbox and are scanned again on top |
 | A cutoff between the base's `pos` and `p′` lowers the role for a change already folded into the base | **Never replay.** It takes the undo path: fetch the records at the checkpoint written after that cutoff and verify them (§3.3) |
-| It has them all | It replays them onto the base, judging each under the prefix before `p′`. A change it holds as `Unproven` that `V′` covers is refused, adopting the steward's verdict (§3.3) |
+| It has them all | It replays them onto the base, judging each under the prefix before `p′`. |
 | The digest matches | This becomes the new base. Changes covered by `V′` may leave the log |
 | The digest doesn't match | Sync for the space stops and says so (screen 12). Either this device applied something the steward didn't, or the steward signed a false digest (ADR-0035 §8) |
 
@@ -427,15 +445,15 @@ Each step is one PR with its tests, in the existing `dn-sync` style (seeded rand
 |---|---|---|
 | 0 | **Threat document** `docs/security/shared-spaces.md` from Appendix A, with the phase 1 test map; the ADR-0014 §2 note on per-space identities | Review by the lead |
 | 1a | **`Scope` refactor** of `records.rs` and `inbox.rs`, no behaviour change | Device-group tests unchanged; byte-for-byte round trip |
-| 1b | **Space storage and identities.** `sync_space_*` tables, `SpaceId`, `MemberId`, `SpaceIdentity`, the secret names and index, the value rule | **Two spaces in one database don't see each other's rows. Nothing is shared between a device's spaces, or with its device group: identity keys, device ids, mailbox ids and labels all differ.** Pending identity copied and deleted on welcome. A join for a space already held is refused. Leaving deletes exactly the indexed secrets. Values: floats, 2^60 integers and the maximum HLC are refused or hex-encoded as specified |
+| 1b | **Space storage and identities.** `sync_space_*` tables, `SpaceId`, `MemberId`, `SpaceIdentity`, the secret names and index, the value rule, the `SpaceRelay` trait with typed errors and an in-memory implementation | **Two spaces in one database don't see each other's rows. Nothing is shared between a device's spaces, or with its device group: identity keys, device ids, mailbox ids and labels all differ.** Pending identity copied and deleted on welcome. A join for a space already held is refused. Leaving deletes exactly the indexed secrets. Values: floats, 2^60 integers and the maximum HLC are refused or hex-encoded as specified. **`SpaceRelay` and its in-memory implementation:** each typed error is raised and handled; two spaces on one device use separate relay sessions (no shared connection, token or client id) |
 | 2 | **The label table and the space chain.** Labels (§3.6), entry types, signing, fold and checks, `Handover` with acceptance, ordering rules, per-device delivery | Cross-label test: each kind fails to open under every other. Each entry's checks. **A fork stops sync. An entry not signed by the current steward is refused. Removing or demoting the steward's own member, or removing the steward's own device, without a `Handover`, is refused. A `Handover` without the target's acceptance is refused. The last owner can't leave or be demoted. A cutoff without its `Rotate` and `Checkpoint` is refused. A `Rotate` with a bad wrap for one device: that device reports "This device's key for ‹space› is wrong" and stops retrying; the others carry on. A back-dated cutoff is shown in the activity list** |
-| 3 | **Changes v2 and the verdict.** `head`/`head_pos`, `role::allows`, `verdict` with a prefix, refusal counting, held reasons, unknown authors | Every row of the ADR-0035 §7 table, each role, allowed and refused. Convergence of three or more devices over many orders of changes and chain entries. **A promotion counts only for changes whose `head` includes it. An unproven head is held by members and refused at once by the steward. A refused change advances the vector. A change with one forbidden operation is refused whole. A change from an unknown author is dropped without advancing the vector. A v1 change is refused in a space, and a v2 change in the device group** |
+| 3 | **Changes v2 and the verdict.** `head`/`head_pos`, `role::allows`, `verdict` with a prefix, refusal counting, held reasons, unknown authors | Every row of the ADR-0035 §7 table, each role, allowed and refused. Convergence of three or more devices over many orders of changes and chain entries. **A promotion counts only for changes whose `head` includes it. A change whose `head` differs from this device's entry at `head_pos` is refused at once on every device holding that position, the steward included, and the author's next changes still apply. An author that then produces a second steward-signed entry at that position causes a fork. A `head_pos` beyond `MAX_HEAD_AHEAD` is dropped without advancing the vector and arrives again after the chain catches up. A flood of held changes stops at `MAX_HELD_PER_SPACE`. Verdicts are monotonic (property test: extending the chain never raises a role). A refused change advances the vector. A change with one forbidden operation is refused whole. A change from an unknown author is dropped without advancing the vector. A v1 change is refused in a space, and a v2 change in the device group** |
 | 4 | **The canonical state and digest** | Equal across devices with the same set in different orders. Any change to a field, write, conflict or tombstone changes it. An unsent local edit doesn't enter it. **A cutoff written after checkpoint C doesn't break C's verification on a device that replays later** |
-| 5 | **Checkpoints, base, verification and undo**, with a proposed checkpoint cadence for the owner | **An unproven head held on a member is refused when a checkpoint covers it, with the same result as on the steward. A base that already holds changes a later cutoff refuses takes the fetch path, never a replay. A device whose missing changes no member still holds adopts the latest checkpoint and keeps its unsent edits. A tampered first copy (a record changed, added or removed) is refused. A digest mismatch stops sync. A pending checkpoint (missing changes) fetches and retries, and isn't a mismatch. A cutoff that refuses applied changes undoes them, and reapplies the rest exactly, including when the base is past the post-cutoff checkpoint (fetch and verify).** Compaction never drops a change after the latest checkpoint |
-| 6 | **Requests and the steward loop.** `dn-space-request v1`, the nonce table kept until `expires_at` with a per-signer cap, `replaces`, resend, signed answers, the steward loop in `dn-sync` (hosting in `dn-node` and the desktop is step 6b) | **A refusal or `superseded` answer not signed by the steward is ignored, and the requester keeps resending. A replayed request is refused (nonce, expiry, request hash in the chain). A stale `replaces` gets `superseded`. A viewer asking to invite is refused. A resend after the answer applies nothing twice.** Nonces past 20 minutes are still held for 7 days |
+| 5 | **Checkpoints, base, verification and undo, and the first-copy format** (seal, chunk, verify; used by step 8), with a proposed checkpoint cadence for the owner. Tests run over the in-memory `SpaceRelay` | **A base that already holds changes a later cutoff refuses takes the fetch path, never a replay. A device whose missing changes no member still holds adopts the latest checkpoint and keeps its unsent edits. A tampered first copy (a record changed, added or removed) is refused. A digest mismatch stops sync. Checkpoint asks beyond the rate limit get the latest checkpoint, not a new one. A pending checkpoint (missing changes) fetches and retries, and isn't a mismatch. A cutoff that refuses applied changes undoes them, and reapplies the rest exactly, including when the base is past the post-cutoff checkpoint (fetch and verify).** Compaction never drops a change after the latest checkpoint |
+| 6 | **Requests and the steward loop.** `dn-space-request v1`, the nonce table kept until `expires_at` with a per-signer cap, `replaces`, resend, signed answers, the steward loop in `dn-sync` (hosting in `dn-node` and the desktop is step 6b). Delivery runs over the in-memory `SpaceRelay` | **A refusal or `superseded` answer not signed by the steward is ignored, and the requester keeps resending. A replayed request is refused (nonce, expiry, request hash in the chain). A request from a signer removed or demoted since signing is refused at apply time. A refused request replayed with the same nonce but a different request hash gets the same refusal, also after a promotion. `signed_at` more than 10 minutes ahead, `expires_at` past, before `signed_at` or more than 7 days after it: each refused. After a `Handover`, the new steward refuses a replay of a nonce the old one saw, and asks for a re-signed copy of a request it has no record of. A stale `replaces` gets `superseded`. A viewer asking to invite is refused. A resend after the answer applies nothing twice.** Nonces past 20 minutes are still held for 7 days |
 | 6b | **Hosting the steward** in `dn-node` and the desktop: when it runs, wake on new requests, what the person sees while it's offline | The steward loop runs on a Node and on a desktop; "Membership changes wait for ‹device› to come online" while it's off |
-| 7 | **Space sync over the Relay.** `SpaceRelay` and its `dn-relay` implementation; sync and request mailboxes; descriptors, grants, renewal and rotation records; fan-out; the epoch signal with limits; re-sealing; the size constants for the owner | Delivery and catch-up through a fake Relay in `dn-sync`, and one test over the real Relay store. Gaps in `seq` noticed and resent after delay. **An envelope with a newer epoch is held and fetches once (no fetch storm from a forged epoch). A re-sealed change keeps its signature, opens under the v2 rule and is recognised as a duplicate. A delivery without a valid grant is refused. A lower or different same-epoch descriptor is dropped. A flood of requests from one member doesn't stop a removal request.** A full mailbox is reported. **The bytes the Relay stores contain no plaintext (no field value, name or label text)** |
-| 8 | **Invitations and joining.** Links, the 4 KiB-padded reply, the check phrase, the welcome, the first copy, a member's second device | **Without a confirmed check phrase, a wrong joiner is caught by a mismatched phrase. A link used twice: the second reply is refused and both sides are told. A welcome not from the link's steward (or a `Handover` chain from it) is refused. A different chain shown to one joiner is detected as a fork when it meets a change whose `head` differs. A first copy that doesn't match is refused, whoever sent it.** An expired link is refused. A link holds no space name or member names |
+| 7 | **Space sync over the Relay.** The `dn-relay` implementation of `SpaceRelay`; sync and request mailboxes; descriptors, grants, renewal and rotation records; fan-out; the epoch signal with limits; re-sealing; the size constants for the owner | Delivery and catch-up through a fake Relay in `dn-sync`, and one test over the real Relay store. Gaps in `seq` noticed and resent after delay. **An envelope with a newer epoch is held and fetches once (no fetch storm from a forged epoch). A re-sealed change keeps its signature, opens under the v2 rule and is recognised as a duplicate. A re-sealed change whose signed epoch is above the chain's epoch at its `head` is refused. After a request-mailbox rotation, a request left in the old mailbox is still answered within the 7-day drain, and a device that missed the rotation gets the new descriptor from the steward's push. Steward pushes arrive while a forged epoch has a sender in back-off. A descriptor epoch more than a day ahead is dropped. A delivery without a valid grant is refused. A lower or different same-epoch descriptor is dropped. A flood of requests from one member doesn't stop a removal request.** A full mailbox is reported. **The bytes the Relay stores contain no plaintext (no field value, name or label text)** |
+| 8 | **Invitations and joining.** Links, the 4 KiB-padded reply, the check phrase, the welcome, the first copy, a member's second device | **Without a confirmed check phrase, a wrong joiner is caught by a mismatched phrase. A link used twice: the second reply is refused and both sides are told. The first copy uses step 5's format. A welcome not from the link's steward (or a `Handover` chain from it) is refused. A different chain shown to one joiner is detected as a fork when it meets a change whose `head` differs. A first copy that doesn't match is refused, whoever sent it.** An expired link is refused. A link holds no space name or member names |
 | 9 | **Removal, leaving and rotation** | **The asking device stops delivering at once. After every remaining device applies a removal, nothing new opens for the removed member. Before that, a device that hasn't applied it still delivers to them (the ADR's window), and the count says so. Changes after a removed device's `last_seq` are refused. A removed device can't deliver to the new mailboxes. The steward hands over before its own member leaves** |
 | 10 | **Equivocation**, once the lead settles the entry (§10) | **Two changes with one (author, `seq`) are both held, evidence reaches the steward, and the steward's choice converges everywhere** |
 | 11a | **Item scoping** (`sync_space_items`) and the `project` and `space_setting` adapters; device-group exclusion | A listed item never appears in a device-group change. An incoming space change doesn't echo as a local edit. **An editor's edit of the project record or settings is refused** |
@@ -448,16 +466,17 @@ Each step is one PR with its tests, in the existing `dn-sync` style (seeded rand
 
 **The threat test map** (step 0) lists each row of ADR-0035 Appendix A that applies to phase 1 next to the steps above that cover it. Organisation, admin, directive and sign-in rows are phase 2.
 
-**What can start now:** steps 0 to 6 need none of the §1 prerequisites. Step 7 waits for the Relay route and Amendment C; step 11 waits for blobs, artifact ids and definition versions.
+**What can start now:** steps 0 to 6 need none of the §1 prerequisites: they test over the in-memory `SpaceRelay` from step 1b, and step 5 defines the first-copy format that step 8 uses. Step 7 waits for the Relay route and Amendment C; step 11 waits for blobs, artifact ids and definition versions.
 
 ## 8. Risks
 
 | Risk | Mitigation |
 |---|---|
-| **The steward is a single point of trust and delay** (false checkpoints, back-dated cutoffs, delayed removals; a lost steward freezes membership) | Every entry visible (screen 11); `Handover` with acceptance in step 2; a lost steward needs Open question 3 |
+| **The steward is a single point of trust and delay** (false checkpoints, back-dated cutoffs, delayed removals; a lost steward freezes membership; **a stolen steward device can't be revoked**) | Every entry visible (screen 11); `Handover` with acceptance in step 2; a lost or stolen steward needs Open question 3 |
 | **The storage refactor breaks the device group** | Step 1a alone, no behaviour change, guarded by existing tests and a byte-for-byte round trip |
 | **Digest disagreement** from a hidden non-determinism | The value rule, hex encoding, prefix-bound verdicts, rebuilding from base plus log, convergence tests; a mismatch stops loudly |
 | **Undo cost** after a back-dated cutoff | A checkpoint after every cutoff, a cadence for the rest, undo measured in step 5 |
+| **Requests lost in a mailbox rotation** | The old mailbox drains for 7 days; the steward pushes chain entries; a step 7 test |
 | **Request-mailbox flooding** by a member, aimed at blocking a removal | Honest-client rate limits, draining on every wake, a step 7 test; if the Relay's caps can't guarantee it, a lead decision |
 | **Fetch storms** from forged epochs | One fetch per new epoch with back-off (§3.5) |
 | **Relay caps and TTL** | Size constants (§4.3), full mailboxes reported, catch-up from any member |
@@ -472,16 +491,16 @@ ADR-0035 lists 13 open questions. This plan doesn't answer them. Here is when ea
 
 **Blocks building a step:**
 - **9. History limits, for project files:** how many earlier versions of a file a space keeps. Needed for step 11b. Definitions already have a default (32, ADR-0035 §2), which stands unless the owner raises it.
-- **12. Phones** as member devices in the first release. Decides whether steps 8 and 12 cover the phone app. Needed before step 8.
+- **12. Phones** as member devices in the first release. Decides whether steps 8 and 12 cover the phone app. Needed before step 8. **It also decides what the person's own phone shows:** a shared project reaches only member devices, so if phones can't be members, the phone stops showing a project once it is shared (screen 1 would say so).
 
 **Blocks release to people, not building:**
-- **3. Lost steward.** Phase 1 builds `Handover` only. Without a takeover rule, a lost steward means membership can never change again, so this must be answered before phase 1 reaches people.
+- **3. Lost steward.** Phase 1 builds `Handover` only. Without a takeover rule, a lost steward means membership can never change again, and **a stolen steward device can't be revoked** (§3.1). This must be answered before phase 1 reaches people.
 
 **Phase 1 builds on the ADR's stated default; the owner should confirm:**
 - **6. Fan-out:** the largest space, and the devices-per-member cap. The ADR gives no number; step 7 proposes two for the owner to confirm before step 7 merges.
 - **1. Steward placement:** the creating owner's Node, otherwise their desktop (ADR-0035 §3). The organisation-run Node is phase 2.
 - **5. Checkpoint frequency:** after each `Rotate` and cutoff is fixed by the ADR; step 5 proposes a value for the rest.
-- **13. Wipe on removal:** the ADR says an honest client offers to delete (§6). Step 9 builds that; automatic deletion would change screen 7.
+- **13. Wipe on removal:** the ADR says an honest client offers to delete (§6), and step 9 builds that offer. **For the owner: when the person declines,** does the device keep a private, unsynced copy (still holding other members' content), or is deletion the only choice offered? Automatic deletion would change screen 7.
 
 **Can wait until after phase 1:**
 - **7. CRDT.** Phase 1 keeps both versions, as the ADR says.
@@ -493,7 +512,9 @@ ADR-0035 lists 13 open questions. This plan doesn't answer them. Here is when ea
 - 10 (SAML bridge and SCIM receiver)
 - 11 (guests)
 
-**Also needed, not one of the 13:** a decision on **ADR-0016 Amendment C** before step 7.
+**Also needed, not one of the 13:**
+- a decision on **ADR-0016 Amendment C** before step 7;
+- **Handover between one owner's own devices** (for example from a desktop to their new Node): the ADR says "another owner's device", which leaves a space with one owner unable to move its steward at all. Needed before step 2.
 
 ## 10. For the lead: plan rules and ADR gaps
 
@@ -501,15 +522,26 @@ These are mechanism choices this plan makes, or gaps in ADR-0035 it found. They 
 
 1. **The space value rule** (§3.2): space values must be canonical-JSON encodable, and a change with a float or an over-range integer is refused whole.
 2. **Hex encoding** of u64 values in canonical forms (§3.2).
-3. **Ending an unproven head** (§3.3): the steward refuses at once, and others adopt the refusal through a checkpoint. This replaces a timing-dependent refusal on each device.
+3. **A head that doesn't match** (§3.3): every device holding that position refuses at once; asking the author is kept only to detect a fork. This is ADR-0035 §8 step 1 read deterministically.
 4. **Unknown authors are dropped** without advancing the vector (§3.3).
 5. **Verdicts in a checkpoint are judged under the chain prefix before it** (§5.1), so a later back-dated cutoff can't break verification.
 6. **Envelope epoch ≥ signed change epoch** for version 2 envelopes, so re-sealing works (§3.5).
-7. **`Handover` carries the target's acceptance**, and `RemoveDevice` can't target the steward's own device (§3.1).
+7. **`Handover` carries the target's acceptance** and goes only to another owner's device, as the ADR says; `RemoveDevice` can't target the steward's own device, so a stolen steward device waits for Open question 3 (§3.1).
 8. **The request mailbox descriptor is steward-signed in `Create`, `Rotate` and `Handover`** (§3.1, §4.1).
-9. **Epoch-signal fetches are limited** (§3.5).
+9. **Epoch-signal fetches are limited** (§3.5); chain entries the steward pushes bypass the limit.
 10. **Gap: equivocation.** ADR-0035 §5.1 says the steward names the copy that stands, but §3's entry list has no entry for it. Step 10 waits for this.
 11. **Gap: the space's Relay address is visible to co-members** through descriptors (§8). Not in ADR-0035 §9's list.
 12. **`dn-secrets` names** (§3.4): a new `SecretKind`, or flat names under `DeviceKey`.
 13. **The value rule is enforced when emitting** (§3.2), so an honest device never makes a change others refuse.
-14. **Leaving keeps at most a private, unsynced copy**; shared items don't return to the device group (§2.5).
+14. **Shared items never return to the device group** on leaving (§2.5); what else happens when the person declines deletion is Open question 13.
+15. **Request times** (§3.7): `signed_at` at most 10 minutes ahead, no past bound beyond `expires_at`; the role is judged at apply time; refusals are kept by nonce; the tables move with `Handover`.
+16. **Held-change bounds** (§3.3): `MAX_HEAD_AHEAD` and `MAX_HELD_PER_SPACE`.
+17. **The old request mailbox drains for 7 days after rotation, and the steward pushes chain entries** (§4.1).
+
+**For the owner,** because each changes what people see or can do:
+- rule 1 (no floats or integers above 2^53 in space data: a visible product restriction);
+- rule 4 (a dropped unknown-author change is never counted against anyone);
+- rule 9 (a forged epoch is fetched once, then that sender is in back-off);
+- rule 14 and Open question 13 (keep versus delete when the person declines);
+- a stolen steward device can't be revoked until Open question 3;
+- Handover between one owner's own devices (§9).
