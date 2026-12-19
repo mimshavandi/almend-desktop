@@ -9,8 +9,8 @@
 //!   refuses the file: the loader frames streams by `/Length` too.
 //! - **Every `obj` in the file is looked at, including ones inside another stream's data**,
 //!   because a cross-reference table can point anywhere.
-//! - **A dictionary that can't be read but is followed by `stream` refuses the file**; it is
-//!   never skipped.
+//! - **A dictionary the scan can't read refuses the file**; it is never skipped, and the object
+//!   is never cut at the next `endobj` (that text can sit inside a string).
 //! - **An indirect `/Length` is refused**: the loader resolves it through the cross-reference
 //!   table, which can name another object than the text suggests.
 //! - **The file's cross-reference table is checked against the scan**: each entry must point
@@ -114,6 +114,39 @@ impl Lex<'_> {
                 break;
             }
         }
+    }
+
+    /// Past `t`, if it is next.
+    fn tag(&mut self, t: &[u8]) -> bool {
+        let found = self.b[self.at..].starts_with(t);
+        if found {
+            self.at += t.len();
+        }
+        found
+    }
+
+    /// Past one end of line (`\r\n`, `\n` or `\r`).
+    fn eol(&mut self) -> bool {
+        self.tag(b"\r\n") || self.tag(b"\n") || self.tag(b"\r")
+    }
+
+    /// Past any number of spaces (only the space character).
+    fn spaces(&mut self) {
+        while self.tag(b" ") {}
+    }
+
+    /// A run of digits as a number; `None` (and nothing read) if there is none or it doesn't fit.
+    fn digits<T: std::str::FromStr>(&mut self) -> Option<T> {
+        let len = self.b[self.at..]
+            .iter()
+            .take_while(|c| c.is_ascii_digit())
+            .count();
+        let n = std::str::from_utf8(&self.b[self.at..self.at + len])
+            .ok()?
+            .parse()
+            .ok()?;
+        self.at += len;
+        Some(n)
     }
 
     fn word(&mut self) -> &[u8] {
@@ -381,27 +414,116 @@ fn xref_mismatch() -> DocError {
     DocError::Unreadable("its cross-reference table doesn't match its objects".into())
 }
 
-/// Checks the file's own cross-reference sections, from the last `startxref` and along their
-/// `/Prev` and `/XRefStm` links: every entry must point at the whole `N G obj` header of that
-/// object. The loader finds objects only through these offsets, so what it unpacks is what the
-/// scan looked at, not something an offset into the middle of another token makes it read.
-fn check_xref(bytes: &[u8], deadline: Instant) -> Result<(), DocError> {
-    let broken = || DocError::Unreadable("it's damaged or isn't a PDF".into());
-    let at = bytes
-        .windows(b"startxref".len())
-        .rposition(|w| w == b"startxref")
-        .ok_or_else(broken)?;
-    let mut lex = Lex {
-        b: bytes,
-        at: at + b"startxref".len(),
+fn xref_broken() -> DocError {
+    DocError::Unreadable("it's damaged or isn't a PDF".into())
+}
+
+/// The offset `startxref` gives, found the way the loader finds it: the last `%%EOF` in the
+/// last 512 bytes, then the last `startxref` in the 25 bytes before it.
+fn start_of_xref(buf: &[u8]) -> Option<usize> {
+    let last = |hay: &[u8], needle: &[u8], from: usize| -> Option<usize> {
+        hay.get(from..)?
+            .windows(needle.len())
+            .rposition(|w| w == needle)
+            .map(|p| from + p)
     };
+    let eof = last(buf, b"%%EOF", buf.len() - buf.len().min(512)).filter(|p| *p > 25)?;
+    let at = last(&buf[..eof], b"startxref", eof - 25)?;
+    let mut lex = Lex { b: buf, at };
+    lex.tag(b"startxref").then_some(())?;
+    lex.tag(b" ");
+    lex.eol().then_some(())?;
+    lex.spaces();
+    let negative = lex.tag(b"-");
+    if !negative {
+        lex.tag(b"+");
+    }
+    let n: i64 = lex.digits()?;
+    lex.spaces();
+    lex.eol().then_some(())?;
+    lex.tag(b"%%EOF").then_some(())?;
+    usize::try_from(n).ok().filter(|_| !negative)
+}
+
+/// An in-use entry of a cross-reference table: object number, offset, generation.
+type TableEntry = (usize, u32, u16);
+
+/// A cross-reference table at the start of `input`, read the way the loader's own parser reads
+/// it (the entry count is not used, entries run until one doesn't fit the fixed form): the
+/// in-use entries as (object number, offset, generation), and the trailer dictionary.
+fn table(input: &[u8]) -> Option<(Vec<TableEntry>, Dict)> {
+    let mut lex = Lex { b: input, at: 0 };
+    lex.tag(b"xref").then_some(())?;
+    lex.tag(b" ");
+    lex.eol().then_some(())?;
+    let mut entries = Vec::new();
+    let mut sections = 0;
+    loop {
+        let saved = lex.at;
+        let Some(start) = (|| -> Option<usize> {
+            let start = lex.digits::<usize>()?;
+            lex.tag(b" ").then_some(())?;
+            lex.digits::<u32>()?;
+            lex.tag(b" ");
+            lex.eol().then_some(())?;
+            Some(start)
+        })() else {
+            lex.at = saved;
+            break;
+        };
+        sections += 1;
+        let mut index = 0usize;
+        loop {
+            let saved = lex.at;
+            let Some((offset, generation, in_use)) = (|| -> Option<(u32, u32, bool)> {
+                let offset = lex.digits::<u32>()?;
+                lex.tag(b" ").then_some(())?;
+                let generation = lex.digits::<u32>()?;
+                lex.tag(b" ").then_some(())?;
+                let in_use = match lex.peek()? {
+                    b'n' => true,
+                    b'f' => false,
+                    _ => return None,
+                };
+                lex.at += 1;
+                (lex.tag(b" \r") || lex.tag(b" \n") || lex.tag(b"\r\n")).then_some(())?;
+                Some((offset, generation, in_use))
+            })() else {
+                lex.at = saved;
+                break;
+            };
+            if in_use && let Ok(generation) = u16::try_from(generation) {
+                entries.push((start.checked_add(index)?, offset, generation));
+            }
+            index += 1;
+            if entries.len() > MAX_OBJECTS * 2 {
+                return None;
+            }
+        }
+    }
+    (sections > 0).then_some(())?;
     lex.skip();
-    let first = std::str::from_utf8(lex.word())
-        .ok()
-        .and_then(|w| w.parse::<usize>().ok())
-        .ok_or_else(broken)?;
+    lex.tag(b"trailer").then_some(())?;
+    lex.skip();
+    if !input[lex.at..].starts_with(b"<<") {
+        return None;
+    }
+    Some((entries, lex.dict(0)?))
+}
+
+/// Checks the file's own cross-reference sections, from the one `startxref` names and along
+/// their `/Prev` and `/XRefStm` links: every in-use entry must point at the whole `N G obj`
+/// header of that object. The loader finds objects only through these offsets, so what it
+/// unpacks is what the scan looked at, not something an offset into the middle of another
+/// token makes it read. Offsets count from the file's first `%PDF-`, as the loader counts them.
+fn check_xref(bytes: &[u8], deadline: Instant) -> Result<(), DocError> {
+    let buf = &bytes[find(bytes, b"%PDF-").unwrap_or(0)..];
+    let first = start_of_xref(buf).ok_or_else(xref_broken)?;
     let (mut todo, mut seen, mut entries) = (vec![first], HashSet::new(), 0usize);
     while let Some(offset) = todo.pop() {
+        if offset > buf.len() {
+            return Err(xref_broken());
+        }
         if !seen.insert(offset) {
             continue;
         }
@@ -409,10 +531,6 @@ fn check_xref(bytes: &[u8], deadline: Instant) -> Result<(), DocError> {
             return Err(DocError::TooMuchData);
         }
         late(deadline)?;
-        let mut at = offset;
-        while bytes.get(at).is_some_and(|c| is_space(*c)) {
-            at += 1;
-        }
         let mut check_entry = |number: i64, offset: u64, generation: i64| {
             entries += 1;
             if entries > MAX_OBJECTS * 2 {
@@ -420,65 +538,32 @@ fn check_xref(bytes: &[u8], deadline: Instant) -> Result<(), DocError> {
             }
             let ok = usize::try_from(offset)
                 .ok()
-                .and_then(|o| header_at(bytes, o))
+                .and_then(|o| header_at(buf, o))
                 .is_some_and(|(n, g, _)| n == number && g == generation);
             if ok { Ok(()) } else { Err(xref_mismatch()) }
         };
-        let dict = if bytes.get(at..).is_some_and(|r| r.starts_with(b"xref")) {
-            // A table: `start count` then `offset generation n|f` for each, then `trailer`.
-            let mut lex = Lex {
-                b: bytes,
-                at: at + 4,
-            };
-            loop {
-                lex.skip();
-                if bytes[lex.at..].starts_with(b"trailer") {
-                    lex.at += b"trailer".len();
-                    lex.skip();
-                    break lex.dict(0).ok_or_else(broken)?;
-                }
-                let int = |lex: &mut Lex<'_>| -> Result<i64, DocError> {
-                    lex.skip();
-                    std::str::from_utf8(lex.word())
-                        .ok()
-                        .and_then(|w| w.parse().ok())
-                        .ok_or_else(broken)
-                };
-                let (start, count) = (int(&mut lex)?, int(&mut lex)?);
-                if !(0..=MAX_OBJECTS as i64 * 2).contains(&count) {
-                    return Err(DocError::TooMuchData);
-                }
-                for k in 0..count {
-                    let (offset, generation) = (int(&mut lex)?, int(&mut lex)?);
-                    lex.skip();
-                    match lex.word() {
-                        b"n" => check_entry(
-                            start + k,
-                            u64::try_from(offset).map_err(|_| xref_mismatch())?,
-                            generation,
-                        )?,
-                        b"f" => {}
-                        _ => return Err(broken()),
-                    }
-                }
+        let dict = if let Some((found, trailer)) = table(&buf[offset..]) {
+            for (number, at, generation) in found {
+                check_entry(number as i64, u64::from(at), i64::from(generation))?;
             }
+            trailer
         } else {
-            // A stream: an object whose dictionary says `/Type /XRef`.
-            let (_, _, after) = header_at(bytes, at).ok_or_else(xref_mismatch)?;
+            // A cross-reference stream: an object whose dictionary says `/Type /XRef`.
+            let (_, _, after) = header_at(buf, offset).ok_or_else(xref_broken)?;
             let mut work = 0usize;
-            let Object::Stream(dict, start) = object_after(bytes, after, &mut work) else {
-                return Err(broken());
+            let Object::Stream(dict, start) = object_after(buf, after, &mut work) else {
+                return Err(xref_broken());
             };
             if dict.name(b"Type") != Some(b"XRef") {
-                return Err(broken());
+                return Err(xref_broken());
             }
-            let end = frame(bytes, &dict, start)?;
-            // Sized with every other stream, so the loader's own decoder can be used here.
-            let stream = pdf_extract::Stream::new(dict.to_lopdf(), bytes[start..end].to_vec());
+            let end = frame(buf, &dict, start)?;
+            // Already sized with every other stream, so the loader's own decoder can be used.
+            let stream = pdf_extract::Stream::new(dict.to_lopdf(), buf[start..end].to_vec());
             let (xref, _) =
                 std::panic::catch_unwind(|| pdf_extract::xref::decode_xref_stream(stream))
-                    .map_err(|_| broken())?
-                    .map_err(|_| broken())?;
+                    .map_err(|_| xref_broken())?
+                    .map_err(|_| xref_broken())?;
             for (number, entry) in &xref.entries {
                 if let pdf_extract::xref::XrefEntry::Normal { offset, generation } = entry {
                     check_entry(
@@ -492,7 +577,7 @@ fn check_xref(bytes: &[u8], deadline: Instant) -> Result<(), DocError> {
         };
         for key in [&b"Prev"[..], b"XRefStm"] {
             if let Some(Val::Int(n)) = dict.get(key) {
-                todo.push(usize::try_from(*n).map_err(|_| broken())?);
+                todo.push(usize::try_from(*n).map_err(|_| xref_broken())?);
             }
         }
     }
@@ -531,16 +616,9 @@ pub(crate) fn check(bytes: &[u8], deadline: Instant) -> Result<(), DocError> {
         }
         let (dict, start) = match object_after(bytes, after, &mut work) {
             Object::Plain => continue,
+            // Never guess where such an object ends: the loader may read it differently.
             Object::Unreadable => {
-                let rest = &bytes[after..];
-                let object = &rest[..find(rest, b"endobj").unwrap_or(rest.len())];
-                work += object.len();
-                if find(object, b"stream").is_some() {
-                    return Err(DocError::Unreadable(
-                        "a stream's dictionary can't be read".into(),
-                    ));
-                }
-                continue;
+                return Err(DocError::Unreadable("a dictionary can't be read".into()));
             }
             Object::Stream(dict, start) => (dict, start),
         };
