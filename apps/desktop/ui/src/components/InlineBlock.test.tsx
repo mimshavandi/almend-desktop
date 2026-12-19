@@ -69,6 +69,71 @@ describe("InlineBlock", () => {
     expect(onAction).toHaveBeenCalledTimes(1);
   });
 
+  it("a block the engine already recorded as used is locked on arrival, a button and a form", async () => {
+    passes({ id: "root", component: "ActionButton", label: "Summarise", action: { event: { name: "send_message" } } });
+    const onAction = vi.fn(async (_a: BlockAction) => true);
+    render(<InlineBlock args={{}} onAction={onAction} used={{}} />);
+    await screen.findByText("Sent");
+    expect((screen.getByRole("button", { name: "Summarise" }) as HTMLButtonElement).disabled).toBe(true);
+    cleanup();
+    passes({ id: "root", component: "Form", fields: [{ name: "city", label: "City", kind: "text", required: true }], submitLabel: "Send", action: { event: { name: "submit_form" } } });
+    render(<InlineBlock args={{}} onAction={onAction} used={{ city: "Oslo" }} />);
+    await screen.findByText("Sent");
+    expect(screen.getByText("Oslo").tagName).toBe("OUTPUT");
+    expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(onAction).not.toHaveBeenCalled();
+  });
+
+  it("focus moves to Sent after a send here, and not on a block that arrives already sent", async () => {
+    passes({ id: "root", component: "ActionButton", label: "Go", action: { event: { name: "send_message" } } });
+    render(<InlineBlock args={{}} onAction={async () => true} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Go" }));
+    const sent = await screen.findByText("Sent");
+    await waitFor(() => expect(document.activeElement).toBe(sent));
+    cleanup();
+    render(<InlineBlock args={{}} used={{}} />);
+    const again = await screen.findByText("Sent");
+    expect(document.activeElement).not.toBe(again);
+  });
+
+  it("two forms with the same field name do not share ids, and required fields say so", async () => {
+    const form: InlineBlockComponent = {
+      id: "root",
+      component: "Form",
+      fields: [
+        { name: "city", label: "City", kind: "text", required: true },
+        { name: "plan", label: "Plan", kind: "choice", options: ["Free", "Team"], required: true },
+      ],
+      submitLabel: "Send",
+      action: { event: { name: "submit_form" } },
+    };
+    passes(form);
+    const { container } = render(
+      <>
+        <InlineBlock args={{ n: 1 }} />
+        <InlineBlock args={{ n: 2 }} />
+      </>,
+    );
+    await waitFor(() => expect(container.querySelectorAll("input").length).toBe(2));
+    const [a, b] = Array.from(container.querySelectorAll("input"));
+    expect(a?.id).not.toBe(b?.id);
+    expect(a?.required).toBe(true);
+    const selects = screen.getAllByRole("combobox", { name: /Plan/ });
+    expect(selects[0]?.getAttribute("aria-required")).toBe("true");
+  });
+
+  it("a pie with six slices draws six slices", async () => {
+    passes({
+      id: "root",
+      component: "Chart",
+      kind: "pie",
+      points: ["a", "b", "c", "d", "e", "f"].map((label, i) => ({ label, value: i + 1 })),
+    });
+    const { container } = render(<InlineBlock args={{}} />);
+    await screen.findByTestId("inline-block-chart");
+    expect(container.querySelectorAll(".ib-slice")).toHaveLength(6);
+  });
+
   it("a send that did not start leaves the button usable", async () => {
     passes({ id: "root", component: "ActionButton", label: "Go", action: { event: { name: "send_message" } } });
     const onAction = vi.fn(async (_a: BlockAction) => false);

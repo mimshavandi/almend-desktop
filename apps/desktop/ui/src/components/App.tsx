@@ -9,6 +9,7 @@ import {
   type AppInfo,
   type ApprovalDecision,
   type BlockAction,
+  type SentBlock,
   type ApprovalPrompt,
   type ArtifactDetail,
   type ArtifactSummary,
@@ -134,6 +135,7 @@ function Shell({ api }: { api: Api }) {
   const [viewTicks, setViewTicks] = useState<Record<string, number>>({});
   const [chat, dispatch] = useReducer(chatReducer, initialChat);
   const [loadingMessages, setLoadingMessages] = useState(false);
+  const [sentBlocks, setSentBlocks] = useState<SentBlock[]>([]);
   const [error, setError] = useState<string | null>(null);
   // A cloud model was refused for a service's content: the chat offers to allow it (#478).
   const [consent, setConsent] = useState<{ server_id: string; name: string } | null>(null);
@@ -492,14 +494,17 @@ function Shell({ api }: { api: Api }) {
           });
       }
       if (id === null) {
+        setSentBlocks([]);
         dispatch({ kind: "open", conversationId: null, messages: [] });
       } else {
         setLoadingMessages(true);
         try {
-          const [messages, summary] = await Promise.all([
+          const [messages, summary, sends] = await Promise.all([
             api.listMessages(id),
             api.getChatSummary(id),
+            api.listBlockSends(id),
           ]);
+          setSentBlocks(sends);
           dispatch({ kind: "open", conversationId: id, messages, summary });
         } catch (e) {
           setError(errorMessage(e));
@@ -724,6 +729,9 @@ function Shell({ api }: { api: Api }) {
       dispatch({ kind: "sending" });
       try {
         const turn = await api.sendBlockAction(id, messageId, callId, action, onEvent);
+        void api.listBlockSends(id).then((s) => {
+          if (openIdRef.current === id) setSentBlocks(s);
+        });
         dispatch({ kind: "turn_started", conversationId: id, turn });
         noteAnswerSkill(turn);
         void refreshConversations();
@@ -1339,6 +1347,7 @@ function Shell({ api }: { api: Api }) {
             voiceApi={api}
             onSend={send}
             onBlockAction={sendBlock}
+            sentBlocks={sentBlocks}
             onStop={() => void stop()}
             onRegenerate={() => void regenerate()}
             contextNeeded={contextNeeded}

@@ -8,6 +8,7 @@
   "permissions": [
     "allow-app-info",
     "allow-block-check",
+    "allow-list-block-sends",
     "allow-delete-all-local-data",
     "allow-local-data-summary",
     "allow-report-problem",
