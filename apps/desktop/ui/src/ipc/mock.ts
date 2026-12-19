@@ -331,6 +331,7 @@ export function createMockApi(): Api {
       label: "Proofread",
       description: "Fixes spelling, grammar and punctuation without changing the meaning or tone.",
       allowed_tools: [],
+      tools: [],
       source: "builtin",
     },
     {
@@ -338,6 +339,7 @@ export function createMockApi(): Api {
       label: "Explain code",
       description: "Explains what a piece of code does, step by step.",
       allowed_tools: ["artifact.*"],
+      tools: [{ id: "artifact.*", label: "Artifacts" }],
       source: "user",
     },
   ];

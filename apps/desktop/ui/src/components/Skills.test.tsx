@@ -8,8 +8,8 @@ import { ToastProvider } from "./toast";
 
 afterEach(cleanup);
 
-const builtin = { name: "summarize", label: "Summarize", description: "Key points.", allowed_tools: [], source: "builtin" as const };
-const mine = { name: "haiku", label: "Haiku", description: "Answers in haiku.", allowed_tools: ["artifact.*"], source: "user" as const };
+const builtin = { name: "summarize", label: "Summarize", description: "Key points.", allowed_tools: [], tools: [], source: "builtin" as const };
+const mine = { name: "haiku", label: "Haiku", description: "Answers in haiku.", allowed_tools: ["artifact.*"], tools: [{ id: "artifact.*", label: "Artifacts" }], source: "user" as const };
 
 function fake(first: SkillsOverview, afterReload: SkillsOverview) {
   const calls: string[] = [];
@@ -53,7 +53,11 @@ describe("SkillsCard", () => {
     ui(api);
     const rows = await screen.findAllByTestId("skill-row");
     expect(rows.map((r) => within(r).getByText(/Summarize|Haiku/).textContent)).toEqual(["Summarize Built in", "Haiku Yours"]);
-    expect(within(rows[1]!).getByText("Tools: artifact.*")).toBeTruthy();
+    // A built-in tool shows by its plain name, with the id as a tooltip for the curious.
+    const tool = within(rows[1]!).getByText("Artifacts");
+    expect(tool.getAttribute("title")).toBe("artifact.*");
+    expect(rows[1]!.textContent).toContain("Tools: Artifacts");
+    expect(rows[1]!.textContent).not.toContain("artifact.*");
     expect(within(rows[0]!).getByText("No tools")).toBeTruthy();
     const problems = screen.getByTestId("skill-problems");
     expect(within(problems).getByRole("heading", { name: "2 skills didn't load" })).toBeTruthy();
