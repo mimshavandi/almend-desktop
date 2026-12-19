@@ -8,18 +8,30 @@ fn main() {
         height: 7.5,
         margin: 0.5,
     };
-    for v in [
-        "13.333,7.5,P",
-        "13.333,7.5,L",
-        "7.5,13.333,P",
-        "7.5,13.333,L",
-        "13.333,7.5,P",
-        "8.5,11,P",
-        "8.5,11,L",
-        "11,8.5,P",
-        "11,8.5,L",
-    ] {
-        unsafe_env(v);
+    // The variable is read by the engine at call time and set safely only by a parent: one child
+    // process per combination.
+    if std::env::var_os("DN_PRINT_PROBE").is_none() {
+        let me = std::env::current_exe().expect("exe");
+        for v in [
+            "13.333,7.5,P",
+            "13.333,7.5,L",
+            "7.5,13.333,P",
+            "7.5,13.333,L",
+            "8.5,11,P",
+            "8.5,11,L",
+            "11,8.5,P",
+            "11,8.5,L",
+        ] {
+            let st = std::process::Command::new(&me)
+                .env("DN_PRINT_PROBE", v)
+                .status()
+                .expect("child");
+            println!("probe child {v}: {st}");
+        }
+        return;
+    }
+    let v = std::env::var("DN_PRINT_PROBE").unwrap_or_default();
+    {
         let out = std::env::temp_dir().join("dn-print-probe.pdf");
         let _ = std::fs::remove_file(&out);
         let r = dn_print::print_html_to_pdf(&spike::html(), page, &out);
@@ -42,12 +54,6 @@ fn main() {
         });
         println!("probe {v}: {r:?} -> {info:?}");
     }
-}
-#[cfg(target_os = "windows")]
-fn unsafe_env(v: &str) {
-    // The harness sets the variable through the process environment block via the CRT.
-    // SAFETY-free route: spawn nothing, use std::env::set_var, which is safe on this edition?
-    std::env::set_var("DN_PRINT_PROBE", v);
 }
 #[cfg(not(target_os = "windows"))]
 fn main() {}
