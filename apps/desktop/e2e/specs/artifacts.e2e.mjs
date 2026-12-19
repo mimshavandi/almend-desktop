@@ -159,7 +159,9 @@ describe("artifacts", () => {
     expect(await textOf(card)).toContain("Fake artifact");
     await frameReady();
     expect(await versionLabel()).toMatch(/^v1 · model/);
-    expect(await textOf(await byTestId("artifact-made-by"))).toMatch(/^AI-generated · Made by /);
+    // The badge says the fact; the model's name is in its tooltip (and the "…" menu).
+    expect((await textOf(await byTestId("artifact-made-by"))).trim()).toBe("AI-generated");
+    expect(await (await byTestId("artifact-made-by")).getAttribute("title")).toMatch(/^AI-generated · Made by /);
     // No iframe in the main webview: the frame lives in the artifact webview, shown over the
     // pane's frame area.
     expect((await $$('[data-testid="artifact-frame"]')).length).toBe(0);
@@ -204,7 +206,9 @@ describe("artifacts", () => {
     await frameHeading("Version one");
     expect(await versionLabel()).toMatch(/^v1 · model/);
     // AI labelling: the pane names the model, the rendered document carries the marker.
-    expect(await textOf(await byTestId("artifact-made-by"))).toMatch(/^AI-generated · Made by /);
+    // The badge says the fact; the model's name is in its tooltip (and the "…" menu).
+    expect((await textOf(await byTestId("artifact-made-by"))).trim()).toBe("AI-generated");
+    expect(await (await byTestId("artifact-made-by")).getAttribute("title")).toMatch(/^AI-generated · Made by /);
 
     // 2. Update → v2 (an exact-match patch through artifact_update).
     await send("Please update the artifact");
