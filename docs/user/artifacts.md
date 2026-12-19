@@ -10,13 +10,12 @@ When you ask for something you'd keep or use, like a web page, a small app, a di
 | React | A small interactive app |
 | SVG | An image |
 | Diagram | A diagram drawn from a text description (Mermaid) |
-| Markdown | Formatted text written in Markdown |
-| Document | A formatted page built from fixed parts, such as headings, lists and tables (see [Documents](#documents)) |
+| Document | Formatted text: a page of headings, lists and tables (see [Documents](#documents)) |
 | Code | Source code |
 
 ## Documents
 
-A **document** is formatted text the model builds from a fixed set of parts, so what you see is always plain paper and never runs anything: headings, paragraphs, lists, tables, quotes, code, notes (callouts), dividers and page breaks, with bold, italic, code and links inside the text, and numbered citations with a list of sources. It always shows as a light page, whatever your theme, and prints without the grey background.
+The pane labels every piece of formatted text "Document". It can be written in Markdown or, more often, built as a **structured document**: formatted text the model builds from a fixed set of parts, so what you see is always plain paper and never runs anything: headings, paragraphs, lists, tables, quotes, code, notes (callouts), dividers and page breaks, with bold, italic, code and links inside the text, and numbered citations with a list of sources. It always shows as a light page, whatever your theme, and prints without the grey background.
 
 What the model can't put in a document:
 
