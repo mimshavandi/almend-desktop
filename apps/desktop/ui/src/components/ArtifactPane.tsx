@@ -5,8 +5,9 @@
 
 import { ArrowLeft, Code2, FileText, Image, LayoutTemplate, Network, Sparkles } from "lucide-react";
 import { useEffect, useRef, useState, type ReactElement } from "react";
-import type { ArtifactView as SandboxView, Artifact as SandboxArtifact, KeyPress } from "@dn-artifacts";
+import type { ArtifactView as SandboxView, Artifact as SandboxArtifact, FixRequest, KeyPress } from "@dn-artifacts";
 import { ArtifactWebviewFrame } from "../artifactWebview";
+import { AutoRepair } from "../autoRepair";
 import type { Api } from "../ipc/commands";
 import { isMac, usesArtifactWebview } from "../platform";
 import type { ArtifactCapability, ArtifactDetail, ArtifactSummary, ArtifactType, ArtifactVersionView, Id } from "../ipc/types";
@@ -42,6 +43,10 @@ export interface ArtifactPaneProps {
   onStale: (id: Id) => void;
   /** Shown at the top of the pane, e.g. [`NO_ARTIFACT_TOOLS`] for a model without tool calling. */
   notice?: string | null;
+  /** The model is answering: an automatic repair waits until it is done. */
+  busy?: boolean;
+  /** Counts up when the person says something of their own: a fresh chain of automatic repairs. */
+  repairEpoch?: number;
 }
 
 /**
@@ -147,6 +152,40 @@ export function ArtifactPane(p: ArtifactPaneProps) {
   const latest = useRef(p);
   latest.current = p;
   const hasDetail = p.detail !== null;
+  // The app's own repairs of an error (autoRepair.ts): a bounded loop with two stops.
+  const repair = useRef(new AutoRepair());
+  const waiting = useRef<FixRequest | null>(null);
+  const [stopped, setStopped] = useState<string | null>(null);
+  const consider = (req: FixRequest): void => {
+    const cur = latest.current;
+    const newest = cur.detail?.id === req.artifactId ? cur.detail.versions.at(-1)?.n : undefined;
+    if (newest !== req.version) return; // an older version on screen is the person's to look at
+    if (cur.busy === true) {
+      waiting.current = req;
+      return;
+    }
+    const d = repair.current.decide(req.artifactId, req.content, req.issues[0]?.message ?? "");
+    if (d.act === "stop") {
+      setStopped(d.message);
+      return;
+    }
+    setStopped(null);
+    cur.onFix(req.promptFor({ auto: { n: d.n, of: d.of } }));
+  };
+  const considerRef = useRef(consider);
+  considerRef.current = consider;
+  useEffect(() => {
+    if (p.busy !== true && waiting.current !== null) {
+      const req = waiting.current;
+      waiting.current = null;
+      considerRef.current(req);
+    }
+  }, [p.busy]);
+  useEffect(() => {
+    repair.current.reset();
+    waiting.current = null;
+    setStopped(null);
+  }, [p.repairEpoch]);
 
   useEffect(() => {
     if (!hasDetail) return;
@@ -159,7 +198,13 @@ export function ArtifactPane(p: ArtifactPaneProps) {
         view = new m.ArtifactView(hostRef.current, {
           frameUrl: latest.current.frameUrl,
           onRestore: (id, n) => latest.current.onRestore(id, n),
-          onFix: (req) => latest.current.onFix(req.prompt),
+          onFix: (req) => {
+            // The person asked: a fresh chain, and the note of a stop is answered.
+            repair.current.reset(req.artifactId);
+            setStopped(null);
+            latest.current.onFix(req.prompt);
+          },
+          onIssues: (req) => considerRef.current(req),
           allowNetwork: (id) => network.current.has(id),
           onAllowNetwork: (id) => network.current.add(id),
           onShow: (a, v) =>
@@ -266,6 +311,11 @@ export function ArtifactPane(p: ArtifactPaneProps) {
           <InlineMessage tone="info">{p.notice}</InlineMessage>
         </div>
       ) : null}
+      {stopped !== null && (
+        <div className="artifacts-notice" data-testid="artifacts-repair-stopped">
+          <InlineMessage tone="warning">Stopped fixing this automatically. {stopped} Use “Ask to fix” to try again.</InlineMessage>
+        </div>
+      )}
       {p.artifacts.length === 0 ? (
         <div className="dn-empty">
           <Sparkles {...ICON} aria-hidden="true" />

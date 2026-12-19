@@ -308,6 +308,55 @@ pub(crate) fn normalise_newlines(s: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// What the host says when it takes a code fence off a diagram.
+const FENCE_NOTE: &str = "The ``` fence around the diagram was removed: a diagram's content is \
+    the diagram only, starting with its type (for example `graph TD`), with no fences.";
+
+/// A diagram's content is the diagram itself. Models often wrap it in a Markdown fence
+/// (```` ```mermaid … ``` ````), which the renderer then reads as text and refuses. This takes off
+/// one leading fence line (a bare fence, or one naming `mermaid` or `mmd`) and one trailing fence
+/// line, then trims. It is a rule about the input's shape at the write boundary, not a repair of
+/// a failure: a diagram never contains a fence line of its own, and the model is told it happened.
+pub(crate) fn strip_diagram_fence(s: &str) -> Option<String> {
+    let t = s.trim();
+    let mut lines: Vec<&str> = t.lines().collect();
+    let mut changed = false;
+    if let Some(first) = lines.first() {
+        let f = first.trim();
+        if let Some(rest) = f.strip_prefix("```") {
+            let tag = rest.trim().to_ascii_lowercase();
+            if tag.is_empty() || tag == "mermaid" || tag == "mmd" {
+                lines.remove(0);
+                changed = true;
+            }
+        }
+    }
+    if lines.last().is_some_and(|l| l.trim() == "```") {
+        lines.pop();
+        changed = true;
+    }
+    changed.then(|| lines.join("\n").trim().to_owned())
+}
+
+/// [`strip_diagram_fence`] for a diagram artifact; anything else passes through. Adds the note
+/// for the model when something was taken off.
+fn unfence<'a>(
+    artifact_type: &ArtifactType,
+    content: std::borrow::Cow<'a, str>,
+    notes: &mut Vec<String>,
+) -> std::borrow::Cow<'a, str> {
+    if *artifact_type != ArtifactType::Mermaid {
+        return content;
+    }
+    match strip_diagram_fence(&content) {
+        Some(clean) => {
+            notes.push(FENCE_NOTE.to_owned());
+            std::borrow::Cow::Owned(clean)
+        }
+        None => content,
+    }
+}
+
 /// A write transaction that nests: `BEGIN IMMEDIATE` (takes the write lock up front, so two
 /// writers can't both read `MAX(n)`) when the connection is in autocommit mode, otherwise a
 /// savepoint inside the caller's transaction. Rolls back on drop unless committed.
@@ -501,6 +550,8 @@ impl<'c> ArtifactStore<'c> {
         } else {
             content
         };
+        let mut notes = Vec::new();
+        let content = unfence(artifact_type, content, &mut notes);
         if !files.is_empty() {
             if !content.is_empty() {
                 return Err(ArtifactError::InvalidFiles(
@@ -567,7 +618,7 @@ impl<'c> ArtifactStore<'c> {
             artifact_id: id,
             title: title.to_owned(),
             version,
-            notes: Vec::new(),
+            notes,
         })
     }
 
@@ -598,7 +649,7 @@ impl<'c> ArtifactStore<'c> {
         let tx = WriteTx::begin(self.conn)?;
         ensure_in_for_model(tx.conn, id, conversation_id)?;
         let latest = latest_version(tx.conn, id)?;
-        let (target, notes) =
+        let (target, mut notes) =
             Target::of(&latest, path, entry_name(&artifact_type_of(tx.conn, id)?))?;
         if ctx.author == Author::Model {
             check_no_browser_storage(&artifact_type_of(tx.conn, id)?, &new_str)?;
@@ -619,6 +670,12 @@ impl<'c> ArtifactStore<'c> {
         content.push_str(&text[..at]);
         content.push_str(&new_str);
         content.push_str(&text[at + old_str.len()..]);
+        let content = unfence(
+            &artifact_type_of(tx.conn, id)?,
+            std::borrow::Cow::Owned(content),
+            &mut notes,
+        )
+        .into_owned();
         let (content, files) = target.replace(&latest, content)?;
         let from = origins_of(tx.conn, id, latest.n)?;
         let version = insert_version(
@@ -674,8 +731,9 @@ impl<'c> ArtifactStore<'c> {
         }
         let latest = latest_version(tx.conn, id)?;
         let latest_n = latest.n;
-        let (target, notes) =
+        let (target, mut notes) =
             Target::of(&latest, path, entry_name(&artifact_type_of(tx.conn, id)?))?;
+        let content = unfence(&artifact_type_of(tx.conn, id)?, content, &mut notes);
         let (content, files) = target.replace(&latest, content.into_owned())?;
         // A rewrite is usually made from the version before it, so it keeps its origins.
         let from = origins_of(tx.conn, id, latest_n)?;
@@ -1553,6 +1611,105 @@ pub(crate) mod tests {
             },
             &OpContext::model(None),
         )
+    }
+
+    const DIAGRAM: &str =
+        "graph TD\n  A[Question] --> B[Words become numbers]\n  B --> C[Guess the next word]";
+
+    fn diagram_op(store: &ArtifactStore<'_>, conv: Id, content: &str) -> Applied {
+        store
+            .apply(
+                conv,
+                &ArtifactOp::Create {
+                    capabilities: Vec::new(),
+                    files: Vec::new(),
+                    artifact_type: ArtifactType::Mermaid,
+                    title: "How LLMs work".into(),
+                    content: content.into(),
+                },
+                &OpContext::model(None),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn a_fence_around_a_diagram_is_taken_off_and_the_model_is_told() {
+        // The shapes a model wraps a diagram in: a named fence, a bare one, other case, CRLF,
+        // surrounding blank lines, an unclosed fence, and the whole as one line.
+        let fenced = [
+            format!("```mermaid\n{DIAGRAM}\n```"),
+            format!("```\n{DIAGRAM}\n```"),
+            format!("```Mermaid\n{DIAGRAM}\n```\n"),
+            format!("\n\n```mmd\n{DIAGRAM}\n```  \n\n"),
+            format!("```mermaid\r\n{}\r\n```", DIAGRAM.replace('\n', "\r\n")),
+            format!("```mermaid\n{DIAGRAM}"),
+            format!("{DIAGRAM}\n```"),
+        ];
+        for (i, content) in fenced.iter().enumerate() {
+            let conn = db();
+            let store = ArtifactStore::new(&conn);
+            let conv = Id::new();
+            let applied = diagram_op(&store, conv, content);
+            assert_eq!(
+                store.latest(applied.artifact_id).unwrap().content,
+                DIAGRAM,
+                "case {i}"
+            );
+            assert_eq!(applied.notes.len(), 1, "case {i}");
+            assert!(applied.notes[0].contains("fence"), "case {i}");
+        }
+    }
+
+    #[test]
+    fn a_diagram_without_a_fence_is_stored_as_written_with_no_note() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let applied = diagram_op(&store, Id::new(), DIAGRAM);
+        assert_eq!(store.latest(applied.artifact_id).unwrap().content, DIAGRAM);
+        assert!(applied.notes.is_empty());
+        // A fence line that names another language is not taken for a diagram's.
+        assert_eq!(
+            strip_diagram_fence("```js\nx\n```"),
+            Some("```js\nx".to_owned())
+        );
+        assert_eq!(strip_diagram_fence("graph TD\n  A --> B"), None);
+    }
+
+    #[test]
+    fn rewrite_and_update_take_the_fence_off_too_and_other_types_are_left_alone() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let id = diagram_op(&store, conv, DIAGRAM).artifact_id;
+        let r = store
+            .apply(
+                conv,
+                &ArtifactOp::Rewrite {
+                    id,
+                    path: None,
+                    content: format!("```mermaid\n{DIAGRAM}\n```"),
+                    capabilities: None,
+                },
+                &OpContext::model(None),
+            )
+            .unwrap();
+        assert_eq!(r.version.n, 2);
+        assert_eq!(store.latest(id).unwrap().content, DIAGRAM);
+        assert_eq!(r.notes.len(), 1);
+        // A patch that puts the fence in leaves a diagram without it.
+        let u = update(&store, conv, id, "graph TD", "```mermaid\ngraph TD").unwrap();
+        assert_eq!(u.version.n, 3);
+        assert_eq!(store.latest(id).unwrap().content, DIAGRAM);
+        assert_eq!(u.notes.len(), 1);
+        // A page's own backticks are never touched.
+        let page = create(&store, conv, "```mermaid\n<p>x</p>\n```");
+        assert!(
+            store
+                .latest(page)
+                .unwrap()
+                .content
+                .starts_with("```mermaid")
+        );
     }
 
     #[test]

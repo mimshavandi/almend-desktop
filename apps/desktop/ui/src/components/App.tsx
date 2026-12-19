@@ -141,6 +141,8 @@ function Shell({ api }: { api: Api }) {
   // A switch waiting for the consent dialog, with the chat it is for.
   const [pendingSwitch, setPendingSwitch] = useState<{ ref: string; id: Id | null } | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
+  // Counts up when the person sends a message of their own: a fresh chain of automatic artifact repairs.
+  const [repairEpoch, setRepairEpoch] = useState(0);
   const pickModelRef = useRef<(ref: string, id: Id | null) => Promise<void>>(async () => undefined);
   // The chat's own model can't answer (gone, or no key): the error offers the picker (#878).
   const [modelGone, setModelGone] = useState(false);
@@ -1318,7 +1320,10 @@ function Shell({ api }: { api: Api }) {
             onChooseLocal={() => goSettings({ section: "models", tab: "device" })}
             composerRef={composerRef}
             voiceApi={api}
-            onSend={send}
+            onSend={(text) => {
+              setRepairEpoch((n) => n + 1);
+              return send(text);
+            }}
             onStop={() => void stop()}
             onRegenerate={() => void regenerate()}
             contextNeeded={contextNeeded}
@@ -1496,6 +1501,8 @@ function Shell({ api }: { api: Api }) {
           onOpen={openArtifactById}
           onRestore={(aid, n) => void restoreArtifact(aid, n)}
           onFix={(prompt) => void send(prompt)}
+          busy={chat.awaiting || chat.streamingId !== null}
+          repairEpoch={repairEpoch}
           modelName={(ref) => modelName(ref, catalog)}
           modelLine={(ref) => {
             const info = describeModel(ref, catalog);

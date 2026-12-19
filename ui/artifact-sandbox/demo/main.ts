@@ -11,6 +11,7 @@ const store = new MemoryArtifactStore();
 const log = document.getElementById("log") as HTMLOListElement;
 const panel = document.getElementById("panel") as HTMLElement;
 const fixRequests: unknown[] = [];
+const issueReports: unknown[] = [];
 
 function note(text: string): void {
   const li = document.createElement("li");
@@ -81,6 +82,9 @@ const view = new ArtifactView(panel, {
     const a = store.rollback(id, n);
     note(`rollback ${id} → v${a.versions.length} (restored v${n})`);
     void view.setArtifact(a);
+  },
+  onIssues: (req) => {
+    issueReports.push(req);
   },
   onFix: (req) => {
     fixRequests.push(req);
@@ -155,6 +159,7 @@ declare global {
       showFiles: (files: ArtifactFile[]) => Promise<void>;
       bridge: { log: typeof bridgeLog; state: typeof bridgeState };
       fixRequests: unknown[];
+      issueReports: unknown[];
     };
   }
 }
@@ -164,6 +169,7 @@ window.dnDemo = {
   view,
   apply,
   fixRequests,
+  issueReports,
   show: (type, content, opts = {}) => {
     const a = store.apply(CONV, { op: "create", artifact_type: type, title: "Test artifact", content });
     if (opts.allowNetwork) networkAllowed.add(a.id);
