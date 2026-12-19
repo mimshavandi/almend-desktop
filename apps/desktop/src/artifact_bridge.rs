@@ -302,10 +302,15 @@ fn gate(
     if incognito {
         return Err(BridgeError::new("incognito", incognito_msg));
     }
-    if !ArtifactData::new(db)
-        .is_allowed(artifact, item)
-        .map_err(store_error)?
-    {
+    let data = ArtifactData::new(db);
+    if !data.is_allowed(artifact, item).map_err(store_error)? {
+        // No answer yet is not a no: the pane holds the call until the person answers.
+        if data.is_undecided(artifact, item).map_err(store_error)? {
+            return Err(BridgeError::new(
+                "awaiting_answer",
+                "Waiting for the person to answer",
+            ));
+        }
         return Err(BridgeError::new("not_allowed", not_allowed));
     }
     Ok(())
@@ -588,7 +593,7 @@ mod tests {
             let (id, conv) = artifact(st, false, &[ArtifactCapability::FilesOpen]);
             let t = r.open("main", id, 1, conv, 0);
             assert_eq!(code(&t, "files.save"), "not_declared", "its own item");
-            assert_eq!(code(&t, "files.open"), "not_allowed");
+            assert_eq!(code(&t, "files.open"), "awaiting_answer");
             ArtifactData::new(&st.db().unwrap())
                 .set_grant(id, ArtifactCapability::FilesOpen, true)
                 .unwrap();
@@ -606,7 +611,7 @@ mod tests {
                 .update(conv, saver, None, "x", "y", &OpContext::model(None))
                 .unwrap();
             let t = r.open("main", saver, 2, conv, 0);
-            assert_eq!(code(&t, "files.save"), "not_allowed", "paused");
+            assert_eq!(code(&t, "files.save"), "awaiting_answer", "paused");
         });
     }
 
@@ -634,7 +639,7 @@ mod tests {
         // Declared, not allowed: never by default.
         let (id, conv) = artifact(&st, false, &[ArtifactCapability::Model]);
         let t = renders.open("main", id, 1, conv, 0);
-        assert_eq!(ask(&t).await.unwrap_err().code, "not_allowed");
+        assert_eq!(ask(&t).await.unwrap_err().code, "awaiting_answer");
         // Incognito.
         let (secret, conv) = artifact(&st, true, &[ArtifactCapability::Model]);
         let t = renders.open("main", secret, 1, conv, 0);
@@ -655,7 +660,13 @@ mod tests {
             let r = Renders::default();
             let (id, conv) = artifact(st, false, &[ArtifactCapability::Storage]);
             let t = r.open("main", id, 1, conv, 0);
-            // No grant: refused, never allowed by default.
+            // No answer yet: refused, never allowed by default, and said to be waiting so the
+            // pane holds the call under the open prompt instead of failing it.
+            assert_eq!(set(st, &r, &t, "k").unwrap_err().code, "awaiting_answer");
+            // The person's "no" is the artifact's error.
+            ArtifactData::new(&st.db().unwrap())
+                .set_grant(id, ArtifactCapability::Storage, false)
+                .unwrap();
             assert_eq!(set(st, &r, &t, "k").unwrap_err().code, "not_allowed");
             // With the person's Allow (the pane, later), it works.
             ArtifactData::new(&st.db().unwrap())
@@ -862,13 +873,16 @@ mod tests {
                 "ended",
                 "replaced in its webview"
             );
-            assert_eq!(set(st, &r, &second, "k").unwrap_err().code, "not_allowed");
+            assert_eq!(
+                set(st, &r, &second, "k").unwrap_err().code,
+                "awaiting_answer"
+            );
             // Another webview's render stays.
             let other = r.open("artifact", id, 1, conv, 0);
             r.close("main", &second.render, "wrong");
             assert_eq!(
                 set(st, &r, &second, "k").unwrap_err().code,
-                "not_allowed",
+                "awaiting_answer",
                 "not closed without the token"
             );
             r.close("main", &second.render, &second.token);
@@ -885,7 +899,7 @@ mod tests {
                 )
                 .unwrap_err()
                 .code,
-                "not_allowed"
+                "awaiting_answer"
             );
         });
     }
