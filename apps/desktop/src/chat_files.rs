@@ -169,11 +169,12 @@ pub fn has_data_files(conn: &Connection, conversation_id: Id) -> bool {
         .unwrap_or(false)
 }
 
-/// Whether the chat has an attached document. Its text is third-party text (ADR-0033 §3.5), so
-/// a risky tool call in the chat needs a fresh approval. A chat whose files can't be read
-/// counts as having one: the safe side.
+/// Whether a document has ever been attached to the chat, removed or not. Its text is
+/// third-party text (ADR-0033 §3.5), and it stays in the chat's history and answers after the
+/// file is removed, so the chat stays tainted for good: a tool call that writes needs a fresh
+/// approval. A chat whose files can't be read counts as having one: the safe side.
 pub fn has_documents(conn: &Connection, conversation_id: Id) -> bool {
-    list(conn, conversation_id).map_or(true, |fs| {
+    select(conn, conversation_id, "1 = 1", None).map_or(true, |fs| {
         fs.iter().any(|f| dn_docs::kind_of(&f.name).is_some())
     })
 }
@@ -886,7 +887,7 @@ mod tests {
     }
 
     #[test]
-    fn a_chat_is_tainted_only_while_it_has_a_document() {
+    fn a_chat_is_tainted_for_good_once_a_document_was_attached() {
         let (st, dir) = state();
         let c = st.create_conversation().unwrap();
         assert!(!has_documents(&st.db().unwrap(), c.id));
@@ -910,9 +911,12 @@ mod tests {
         assert!(has_documents(&st.db().unwrap(), c.id));
         remove(&st, c.id, f.id).unwrap().unwrap();
         assert!(
-            !has_documents(&st.db().unwrap(), c.id),
-            "removed: not in the context"
+            has_documents(&st.db().unwrap(), c.id),
+            "removed: its text is still in the chat"
         );
+        // Not another chat.
+        let other = st.create_conversation().unwrap();
+        assert!(!has_documents(&st.db().unwrap(), other.id));
         let _ = std::fs::remove_dir_all(dir);
     }
 

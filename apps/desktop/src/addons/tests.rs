@@ -830,6 +830,28 @@ fn a_nested_tool_call_keeps_the_runs_origins() {
     });
 }
 
+/// ADR-0033 §3.5: an add-on called from a chat that holds attached documents calls its own
+/// tools tainted, so they ask for approval like the chat's own.
+#[test]
+fn a_nested_tool_call_from_a_tainted_chat_is_tainted() {
+    with_state(async |st| {
+        let a = TestAddon::new("brief", vec![], Does::Nothing);
+        let brief = a.m.clone();
+        Addons::install(&st, vec![Arc::new(a)]);
+        let caller = dn_plugin_api::Caller::for_tool(
+            &brief,
+            "plugin.brief.look",
+            RiskTier::Read,
+            Id::new(),
+            vec![],
+        );
+        let backend = backend::AppBackend::new(&st);
+        assert!(!backend.nested_context(&caller, None).tainted);
+        backend.set_tainted(true);
+        assert!(backend.nested_context(&caller, None).tainted);
+    });
+}
+
 /// Security review: what another add-on's tool returns from Gmail reaches an add-on only
 /// with its own grant.
 #[test]

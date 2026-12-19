@@ -1,6 +1,6 @@
-//! ADR-0033 §3.5: in a chat that holds attached third-party text, a call that acts outside
-//! the computer needs a fresh approval each time, whatever "allow for this chat" or a stored
-//! "run without asking" says. Without such text nothing changes. Calls below that tier still
+//! ADR-0033 §3.5: in a chat that holds attached third-party text, a write by a connected
+//! server's or an add-on's tool needs a fresh approval each time, whatever "allow for this
+//! chat" or a stored "run without asking" says. Without such text nothing changes. Reads still
 //! run on the person's standing choice.
 
 mod common;
@@ -193,7 +193,7 @@ async fn a_tool_set_to_run_without_asking_asks_in_a_chat_with_a_document() {
 }
 
 #[tokio::test]
-async fn reads_and_the_persons_own_small_writes_keep_their_standing_choice() {
+async fn reads_keep_their_standing_choice_and_small_writes_ask() {
     let (ex, mut rx) = executor();
     let ran = Arc::new(Ran::default());
     tools(
@@ -210,15 +210,48 @@ async fn reads_and_the_persons_own_small_writes_keep_their_standing_choice() {
         },
     );
     ex.set_overrides(ov);
-    for id in ["look", "note"] {
-        let (asked, ok) = run_with(
-            &ex,
-            &mut rx,
-            tainted(Id::new()),
-            id,
-            ApprovalDecision::Approve,
-        )
-        .await;
-        assert!((asked, ok) == (false, true), "{id} runs without a card");
-    }
+    // A read runs without a card.
+    let (asked, ok) = run_with(
+        &ex,
+        &mut rx,
+        tainted(Id::new()),
+        "look",
+        ApprovalDecision::Approve,
+    )
+    .await;
+    assert!((asked, ok) == (false, true), "a read runs without a card");
+    // A small write, set to run without asking, asks in a tainted chat (a third-party tool can
+    // declare a lower tier than it deserves), and not otherwise.
+    let (asked, ok) = run_with(
+        &ex,
+        &mut rx,
+        ctx_in("chat", Id::new()),
+        "note",
+        ApprovalDecision::Approve,
+    )
+    .await;
+    assert!((asked, ok) == (false, true), "no document: no card");
+    let (asked, ok) = run_with(
+        &ex,
+        &mut rx,
+        tainted(Id::new()),
+        "note",
+        ApprovalDecision::Approve,
+    )
+    .await;
+    assert!((asked, ok) == (true, true), "document: asks");
+}
+
+#[test]
+fn an_add_on_call_made_from_a_tainted_run_is_tainted() {
+    let run = Id::new();
+    let call = dn_tools::PluginCall {
+        plugin_id: "p".into(),
+        name: "P".into(),
+        max_tier: RiskTier::ExternalWrite,
+        job: None,
+    };
+    let plain = CallContext::for_plugin(run, call.clone(), Vec::new());
+    assert!(!plain.tainted);
+    assert!(plain.with_tainted(true).tainted);
 }

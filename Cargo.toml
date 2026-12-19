@@ -87,6 +87,10 @@ hpke = { version = "0.15.2", default-features = false, features = ["alloc", "x25
 rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 
+# Never set `panic = "abort"` in any profile: dn-docs relies on catching the PDF reader's panics
+# (it panics on some damaged files) and on a read thread that can fail alone; with abort, a
+# crafted document would close the app.
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 

@@ -256,7 +256,7 @@ fn an_object_stream_with_an_odd_zlib_header_is_counted_too() {
 #[test]
 fn page_content_that_calls_itself_an_image_still_counts_as_content() {
     // The picture exemption is for pictures: a page's own stream marked /Subtype /Image
-    // must meet the page-content limit (8 MiB), well under the 64 MiB the raw check allows.
+    // must meet the page-content limit (4 MiB), though the raw check passes it as a picture.
     let file = bomb_marked(20, "/Subtype /Image ");
     assert_eq!(extract("bomb.pdf", &file), Err(DocError::TooMuchData));
 }
@@ -429,15 +429,86 @@ fn right_to_left_text_gets_a_note() {
 #[test]
 fn a_read_that_takes_too_long_is_given_up_on() {
     use std::time::Duration;
-    let slow = within(Duration::from_millis(50), || {
+    static ROOM: Slots = Slots {
+        live: AtomicUsize::new(0),
+        most: 8,
+        wait: Duration::ZERO,
+    };
+    let slow = within(Duration::from_millis(50), &ROOM, || {
         std::thread::sleep(Duration::from_secs(2));
         Ok(())
     });
     assert_eq!(slow, Err(DocError::TooSlow));
-    assert_eq!(within(Duration::from_secs(5), || Ok(7)), Ok(7));
+    assert_eq!(within(Duration::from_secs(5), &ROOM, || Ok(7)), Ok(7));
     // A read that panics outside the guards is damaged, not a hang or a crash.
-    let boom: Result<(), DocError> = within(Duration::from_secs(5), || panic!("boom"));
+    let boom: Result<(), DocError> = within(Duration::from_secs(5), &ROOM, || panic!("boom"));
     assert!(matches!(boom, Err(DocError::Unreadable(_))));
+}
+
+#[test]
+fn reads_given_up_on_still_count_against_the_limit_on_live_threads() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    static TWO: Slots = Slots {
+        live: AtomicUsize::new(0),
+        most: 2,
+        wait: Duration::from_millis(30),
+    };
+    let (release, hold) = mpsc::channel::<()>();
+    let hold = std::sync::Arc::new(std::sync::Mutex::new(hold));
+    // Two reads that are given up on after 20 ms but keep running.
+    for _ in 0..2 {
+        let hold = hold.clone();
+        let r = within(Duration::from_millis(20), &TWO, move || {
+            let _ = hold.lock().unwrap().recv();
+            Ok(())
+        });
+        assert_eq!(r, Err(DocError::TooSlow));
+    }
+    assert_eq!(
+        within(Duration::from_secs(5), &TWO, || Ok(1)),
+        Err(DocError::Busy)
+    );
+    // Let them end: the room comes back.
+    drop(release);
+    let start = std::time::Instant::now();
+    loop {
+        match within(Duration::from_secs(5), &TWO, || Ok(1)) {
+            Ok(1) => break,
+            Err(DocError::Busy) if start.elapsed() < Duration::from_secs(10) => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_read_past_its_deadline_stops_in_its_own_loops() {
+    let past = Instant::now() - Duration::from_secs(1);
+    assert_eq!(
+        read("a.pdf", &pdf(&[Some(LONG)]), past),
+        Err(DocError::TooSlow)
+    );
+    let paragraphs = "<w:p><w:r><w:t>words</w:t></w:r></w:p>".repeat(5000);
+    assert_eq!(
+        read("a.docx", &docx(&body(&paragraphs), &[]), past),
+        Err(DocError::TooSlow)
+    );
+}
+
+#[test]
+fn a_docx_with_a_flood_of_entries_is_refused() {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let opts = zip::write::SimpleFileOptions::default();
+    zip.start_file("word/document.xml", opts).unwrap();
+    zip.write_all(body("<w:p><w:r><w:t>hello</w:t></w:r></w:p>").as_bytes())
+        .unwrap();
+    for i in 0..10_001 {
+        zip.start_file(format!("x/{i}"), opts).unwrap();
+    }
+    let file = zip.finish().unwrap().into_inner();
+    assert_eq!(extract("many.docx", &file), Err(DocError::TooMuchData));
 }
 
 /// ASCII85 of `data` (the reverse of the reader's decoder, for building test files).
@@ -464,7 +535,7 @@ fn a_page_packed_with_ascii85_and_flate_is_read_not_refused() {
     // filter must not be charged at the best possible zlib ratio.
     let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
     // Enough varied text that the packed form is over 8 KB: charged at 1032 times its size,
-    // that would pass the 8 MiB page-content limit.
+    // that would pass the 4 MiB page-content limit.
     let mut seed = 12345u32;
     let mut page = String::from(
         "BT /F1 12 Tf 72 720 Td (The quarterly report shows revenue of 4.2 million) Tj ET\n",
@@ -479,7 +550,7 @@ fn a_page_packed_with_ascii85_and_flate_is_read_not_refused() {
     }
     z.write_all(page.as_bytes()).unwrap();
     let data = ascii85_encode(&z.finish().unwrap());
-    assert!(data.len() as u64 * 1032 > 8 * 1024 * 1024, "{}", data.len());
+    assert!(data.len() as u64 * 1032 > 4 * 1024 * 1024, "{}", data.len());
     let mut stream = format!(
         "<< /Length {} /Filter [/ASCII85Decode /FlateDecode] >>\nstream\n",
         data.len()
@@ -558,4 +629,170 @@ fn a_file_with_a_flood_of_tiny_streams_is_refused() {
         extract("flood.pdf", &assemble(&objs)),
         Err(DocError::TooMuchData)
     );
+}
+
+/// A file whose object stream is `data` under `/Filter filter`, to be unpacked on loading.
+fn object_stream_file(filter: &str, data: &[u8]) -> Vec<u8> {
+    let mut stream = format!(
+        "<< /Type /ObjStm /N 1 /First 4 /Length {} /Filter {filter} >>\nstream\n",
+        data.len()
+    )
+    .into_bytes();
+    stream.extend_from_slice(data);
+    stream.extend_from_slice(b"\nendstream");
+    assemble(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec(),
+        stream,
+    ])
+}
+
+/// `5 0 <<>>` followed by 100 MiB of blanks, deflated to about 100 KB.
+fn blanks_zlib() -> Vec<u8> {
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    z.write_all(b"5 0 <<>>").unwrap();
+    let blanks = vec![b' '; 1 << 20];
+    for _ in 0..100 {
+        z.write_all(&blanks).unwrap();
+    }
+    z.finish().unwrap()
+}
+
+#[test]
+fn an_object_stream_packed_with_ascii85_then_flate_is_sized_whole() {
+    // [/ASCII85Decode /FlateDecode] on an object stream: about 125 KB that the loader
+    // unpacks to 100 MiB.
+    let data = ascii85_encode(&blanks_zlib());
+    let file = object_stream_file("[/ASCII85Decode /FlateDecode]", &data);
+    assert!(file.len() < 300 * 1024, "{}", file.len());
+    assert_eq!(extract("bomb.pdf", &file), Err(DocError::TooMuchData));
+}
+
+#[test]
+fn an_object_stream_packed_with_ascii_hex_then_flate_is_sized_whole() {
+    let hex: String = blanks_zlib().iter().map(|b| format!("{b:02x}")).collect();
+    let file = object_stream_file("[/ASCIIHexDecode /FlateDecode]", hex.as_bytes());
+    assert_eq!(extract("bomb.pdf", &file), Err(DocError::TooMuchData));
+}
+
+#[test]
+fn an_object_stream_packed_with_lzw_or_run_length_is_sized_at_its_best_ratio() {
+    // 8 KB of LZW could be 16 MiB or more (a code can repeat an entry thousands of bytes long).
+    let lzw: Vec<u8> = (0..8192u32).map(|i| (i * 7 + 3) as u8).collect();
+    assert_eq!(
+        extract("lzw.pdf", &object_stream_file("/LZWDecode", &lzw)),
+        Err(DocError::TooMuchData)
+    );
+    // (129, x) is 128 copies of x: 1 MiB of pairs is 64 MiB.
+    let rl: Vec<u8> = std::iter::repeat_n([129u8, b' '], 512 * 1024)
+        .flatten()
+        .collect();
+    assert_eq!(
+        extract("rl.pdf", &object_stream_file("/RunLengthDecode", &rl)),
+        Err(DocError::TooMuchData)
+    );
+    // A filter that can't be sized is refused, as for page content.
+    assert_eq!(
+        extract("odd.pdf", &object_stream_file("/JBIG2Decode", b"abcd")),
+        Err(DocError::TooMuchData)
+    );
+}
+
+#[test]
+fn a_stream_is_framed_by_its_length_not_by_the_word_endstream() {
+    // A stored deflate block that holds the bytes "endstream", then the bomb. Cutting the data
+    // at the first "endstream" would size only the stored block.
+    let mut deflated = vec![0x78, 0x9c];
+    let junk = b"junk endstream junk";
+    deflated.push(0); // a stored block that isn't the last
+    deflated.extend_from_slice(&(junk.len() as u16).to_le_bytes());
+    deflated.extend_from_slice(&(!(junk.len() as u16)).to_le_bytes());
+    deflated.extend_from_slice(junk);
+    let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+    let blanks = vec![b' '; 1 << 20];
+    for _ in 0..100 {
+        z.write_all(&blanks).unwrap();
+    }
+    deflated.extend(z.finish().unwrap());
+    deflated.extend_from_slice(&[0; 4]);
+    let file = object_stream_file("/FlateDecode", &deflated);
+    assert!(
+        file.windows(9).filter(|w| *w == b"endstream").count() >= 2,
+        "the data holds the word"
+    );
+    assert_eq!(extract("bomb.pdf", &file), Err(DocError::TooMuchData));
+}
+
+#[test]
+fn a_stream_with_no_usable_length_is_refused() {
+    let content = "BT /F1 12 Tf 72 720 Td (The quarterly report shows revenue) Tj ET";
+    let page = |dict: &str| {
+        assemble(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>".to_vec(),
+            format!("<< {dict} >>\nstream\n{content}\nendstream").into_bytes(),
+        ])
+    };
+    let unreadable = |f: Vec<u8>| matches!(extract("a.pdf", &f), Err(DocError::Unreadable(_)));
+    assert!(unreadable(page("")), "missing");
+    assert!(unreadable(page("/Length 7")), "too short for its data");
+    assert!(unreadable(page("/Length 9999")), "past the end of the file");
+    assert!(unreadable(page("/Length 99 0 R")), "points at nothing");
+    assert!(unreadable(page("/Length -5")), "negative");
+    // The right length is read.
+    let ok = extract("a.pdf", &page(&format!("/Length {}", content.len()))).unwrap();
+    assert!(ok.text.contains("quarterly report"), "{}", ok.text);
+}
+
+#[test]
+fn an_indirect_length_is_followed() {
+    let content = "BT /F1 12 Tf 72 720 Td (The quarterly report shows revenue) Tj ET";
+    let file = assemble(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>".to_vec(),
+        format!("<< /Length 6 0 R >>\nstream\n{content}\nendstream").into_bytes(),
+        content.len().to_string().into_bytes(),
+    ]);
+    let got = extract("a.pdf", &file).unwrap();
+    assert!(got.text.contains("quarterly report"), "{}", got.text);
+}
+
+#[test]
+fn an_object_stream_hidden_in_another_streams_data_is_found() {
+    // A cross-reference table can point into the data of a stream, so every `obj` in the file
+    // is looked at, not only the ones outside streams.
+    let inner = {
+        let data = blanks_zlib();
+        let mut o = format!(
+            "9 0 obj\n<< /Type /ObjStm /N 1 /First 4 /Length {} /Filter /FlateDecode >>\nstream\n",
+            data.len()
+        )
+        .into_bytes();
+        o.extend(data);
+        o.extend_from_slice(b"\nendstream\nendobj\n");
+        o
+    };
+    let mut outer = format!("<< /Length {} >>\nstream\n", inner.len()).into_bytes();
+    outer.extend(inner);
+    outer.extend_from_slice(b"\nendstream");
+    let file = assemble(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec(),
+        outer,
+    ]);
+    assert_eq!(extract("bomb.pdf", &file), Err(DocError::TooMuchData));
+}
+
+#[test]
+fn a_bomb_with_a_broken_checksum_still_counts() {
+    // The loader keeps what a broken zlib stream gave before it broke; so must the count.
+    let mut file = bomb(8);
+    let end = file.windows(10).position(|w| w == b"\nendstream").unwrap();
+    file[end - 4..end].copy_from_slice(&[0; 4]);
+    // 8 MiB passes the raw check (16 MiB) and fails the page-content limit (4 MiB).
+    assert_eq!(extract("bomb.pdf", &file), Err(DocError::TooMuchData));
 }
