@@ -8,6 +8,11 @@ permissions:
 # Actions cache budget (T-GOV-13): the repo gets 10 GB. Rust caches are saved from main only;
 # pull requests restore main's entry and never save, so they can't evict it.
 # cache-cleanup.yml removes superseded main entries and closed PRs' entries.
+env:
+  # Build whisper.cpp's ggml for a fixed CPU baseline (AVX2/FMA/F16C on x86-64), not the
+  # runner's own CPU: a native build crashes with an illegal instruction on machines without
+  # the runner's extras (#900).
+  GGML_NATIVE: "OFF"
 jobs:
   # Secret scanning (ADR-0009). On a pull request, only the PR's own commits: the checkout is
   # GitHub's merge commit, so HEAD^1 is the base and HEAD^2 the PR's head. Scanning every
@@ -27,7 +32,7 @@ jobs:
   rust:
     env:
       # No test may open the real OS keychain (dn-secrets panics if one does, #298).
-      DEMIOS_TEST_KEYCHAIN_ONLY: "1"
+      ALMEND_TEST_KEYCHAIN_ONLY: "1"
       # ggml-org/stories15M_MOE (MIT): stories15M_MOE-Q8_0.gguf.
       MOE_MODEL_REV: b6dd737497465570b5f5e962dbc9d9454ed1e0eb
       MOE_MODEL_SHA256: c7aa6863f9a4b3cdf19716e2c95622dcbd3bd06989324bf1ac8e60486ef8e881
@@ -43,13 +48,18 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-ggml-baseline
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # Tauri (apps/desktop) links WebKitGTK on Linux.
       - name: Linux webview deps
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
+          for attempt in 1 2 3; do
+            if sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev; then exit 0; fi
+            echo "apt failed (attempt $attempt of 3)"
+            [ "$attempt" -lt 3 ] && sleep $((attempt * 15))
+          done
+          exit 1
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
@@ -139,6 +149,7 @@ jobs:
           targets: aarch64-apple-ios, aarch64-apple-ios-sim
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-ggml-baseline
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: apps/ios/build-xcframework.sh debug
       # The SwiftUI app over the core, for the Simulator, unsigned.
@@ -160,6 +171,7 @@ jobs:
       - run: node ui/design-tokens/scripts/lint-ui.mjs
       # Release scripts (T-REL-02): signing checks and the updater manifest.
       - run: node --test "scripts/release/*.test.mjs"
+      - run: node --test "scripts/package/*.test.mjs"
       # Connect catalogue scripts (ADR-0018): the release signature check, key and signing.
       - run: node --test "scripts/connect/*.test.mjs"
   ui:
@@ -181,6 +193,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-ggml-baseline
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test -p dn-core --features ts ts_bindings
   # Real-app e2e (T-SHELL-05): tauri-driver + WebdriverIO against a debug build with
@@ -202,12 +215,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-ggml-baseline
           key: e2e
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Linux webview + WebDriver deps
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev webkitgtk-webdriver xvfb gnome-keyring libsecret-tools
+          for attempt in 1 2 3; do
+            if sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev webkitgtk-webdriver xvfb gnome-keyring libsecret-tools; then exit 0; fi
+            echo "apt failed (attempt $attempt of 3)"
+            [ "$attempt" -lt 3 ] && sleep $((attempt * 15))
+          done
+          exit 1
       - name: Cache tauri-driver
         id: tauri-driver-cache
         uses: actions/cache@v4
@@ -267,6 +285,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-ggml-baseline
           key: e2e
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Cache tauri-driver

@@ -1,12 +1,15 @@
-import { BookMarked, Blocks, Boxes, Cpu, ExternalLink, KeyRound, Server, SlidersHorizontal, Sparkles, Trash2, Wrench } from "lucide-react";
+import { BookMarked, Blocks, Boxes, Cpu, ExternalLink, KeyRound, Mic, Server, SlidersHorizontal, Sparkles, Trash2, Wrench } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { Api } from "../ipc/commands";
 import { AlmendLockup } from "./AlmendLogo";
+import { FreePlansCard, GeminiRegionRow, RegionFieldset, dataUseFor, usePresets } from "./FreePlans";
 import {
   errorMessage,
+  type AddonViewSummary,
   type AddModelLink,
   type AppInfo,
   type KeychainStatus,
+  type Region,
   type LocalDataSummary,
   type McpServerStatus,
   type ModelCatalog,
@@ -31,6 +34,7 @@ import {
 import { ConfirmDialog } from "./ConfirmDialog";
 import { AddonsPage } from "./Addons";
 import { Licences } from "./Licences";
+import { ActivityLog } from "./ActivityLog";
 import { ConnectCard } from "./Connect";
 import { McpServersCard } from "./McpServers";
 import { SandboxPermissionCard } from "./SandboxPermission";
@@ -38,14 +42,18 @@ import { RemoteServersCard } from "./RemoteServers";
 import { SkillsCard } from "./Skills";
 import { NodeSettings } from "./NodeSettings";
 import { MemoryPage } from "./Memory";
+import { VoicePage } from "./VoiceSettings";
 import { Updates } from "./Updates";
 import { LocalModelsCard, formatBytes } from "./LocalModels";
 import { ContextSize, ContextSizeTarget } from "./ContextSize";
+import { NativeSearch, searchNote } from "./NativeSearch";
 import { DefaultsContext, SetDefault, type Defaults } from "./SetDefault";
-import { DATA_FILES_SENT, NODE_TEXT, NODE_TITLE, PROJECT_INSTRUCTIONS_SENT } from "./privacyText";
+import { DATA_FILES_SENT, NODE_TEXT, NODE_TITLE, PROJECT_INSTRUCTIONS_SENT, WEB_SEARCH_SENT } from "./privacyText";
 import { useToast } from "./toast";
+import { useTourText } from "../tour/text";
+import { useTour } from "../tour/TourProvider";
 
-export type SettingsSection = "general" | "models" | "tools" | "skills" | "memory" | "node" | "addons";
+export type SettingsSection = "general" | "models" | "voice" | "tools" | "skills" | "memory" | "node" | "addons";
 export type ModelsTab = "device" | "servers" | "providers";
 
 /** Where Settings opens: a section, and for Models which tab. Banners and hints link here. */
@@ -54,11 +62,18 @@ export interface SettingsRoute {
   tab?: ModelsTab;
   /** A model whose context size field to focus (a chat's "Set context size"). */
   focus?: string;
+  /** For Add-ons: the add-on whose page opens, and its setting (an add-on view's button). */
+  addon?: string;
+  setting?: string;
 }
+
+/** Settings pages the first-run tour points at (its step ids are the section ids). */
+const TOUR_SECTIONS: ReadonlySet<SettingsSection> = new Set<SettingsSection>(["tools", "skills", "memory", "node"]);
 
 const SECTIONS: { id: SettingsSection; label: string; icon: typeof Cpu }[] = [
   { id: "general", label: "General", icon: SlidersHorizontal },
   { id: "models", label: "Models", icon: Boxes },
+  { id: "voice", label: "Voice", icon: Mic },
   { id: "tools", label: "Tools", icon: Wrench },
   { id: "skills", label: "Skills", icon: Sparkles },
   { id: "memory", label: "Memory", icon: BookMarked },
@@ -115,6 +130,9 @@ interface Props {
   launchUpdate?: UpdateCheck | null;
   /** A model's context size was saved (a chat waiting on it offers Retry). */
   onContextSizeSaved?: (modelRef: string) => void;
+  /** Add-on views placed in Settings, and how to draw one. */
+  settingsViews?: AddonViewSummary[];
+  renderAddonView?: (v: AddonViewSummary) => ReactNode;
   /** Bring About › Updates into view (opened from the launch notice). */
   revealUpdates?: boolean;
 }
@@ -138,6 +156,8 @@ export function SettingsView({
   launchUpdate = null,
   revealUpdates = false,
   onContextSizeSaved,
+  settingsViews,
+  renderAddonView,
 }: Props) {
   const contextTarget = useMemo(
     () => ({ focus: route.focus ?? null, onSaved: (m: string) => onContextSizeSaved?.(m) }),
@@ -155,7 +175,11 @@ export function SettingsView({
   useEffect(() => {
     api
       .addonsList()
-      .then((l) => setHasAddons(l.length > 0))
+      .then(async (l) => {
+        // A build with none of its own still has the page when a paired Node reports some.
+        const node = l.length > 0 ? true : await api.nodeAddons().then((n) => n.addons.length > 0).catch(() => false);
+        setHasAddons(node);
+      })
       .catch((e: unknown) => {
         setHasAddons(false);
         toast({ tone: "error", title: `Couldn't check for add-ons. ${errorMessage(e)}` });
@@ -273,6 +297,7 @@ export function SettingsView({
                   aria-current={id === section ? "page" : undefined}
                   data-section={id}
                   data-testid={`settings-nav-${id}`}
+                  {...(TOUR_SECTIONS.has(id) ? { "data-tour": id } : {})}
                   tabIndex={id === section ? 0 : -1}
                   onClick={() => go(id)}
                 >
@@ -339,10 +364,17 @@ export function SettingsView({
 
           {section === "skills" && <SkillsCard api={api} />}
 
+          {section === "voice" && <VoicePage api={api} />}
           {section === "memory" && <MemoryPage api={api} />}
 
           {section === "node" && <NodeSettings api={api} />}
-          {section === "addons" && <AddonsPage api={api} />}
+          {section === "addons" && <AddonsPage
+              key={route.addon ?? ""}
+              api={api}
+              open={route.addon}
+              settingsViews={settingsViews}
+              renderView={renderAddonView}
+            />}
         </div>
       </div>
     </section>
@@ -403,11 +435,16 @@ function ModelsPage({
             {...(slot.slot_id === "embed" && (s.slots["embed"] ?? "") === ""
               ? { note: <p className="dn-help row-note">No model chosen: project files are searched by keywords.</p> }
               : {})}
+            {...(slot.slot_id === "fast" ? { note: backgroundNote(catalog, s.slots["fast"] ?? "") } : {})}
             onChange={(model) => {
               const slots = { ...s.slots };
               if (model === "") delete slots[slot.slot_id];
               else slots[slot.slot_id] = model;
-              onSave({ ...s, slots }, `${slot.label} model`);
+              onSave(
+                { ...s, slots },
+                `${slot.label} model`,
+                slot.slot_id === "fast" && model !== "" ? `Now used for ${slot.label}` : undefined,
+              );
             }}
           />
         ))}
@@ -448,16 +485,21 @@ function ModelsPage({
         )}
         {shown !== "device" && <KeychainNotice api={api} status={catalog.keychain} onCatalog={onCatalog} />}
         {shown === "servers" && <RemoteServersCard api={api} catalog={catalog} onCatalog={onCatalog} />}
+        {shown === "providers" && <FreePlansCard api={api} catalog={catalog} onCatalog={onCatalog} />}
         {shown === "providers" && (
           <section className="card" aria-labelledby="keys-h">
             <h2 id="keys-h">Provider keys</h2>
             <p className="dn-help">
               Bring your own key. Keys are never shown again after you save them. Storage: {catalog.key_store}. Messages
-              in chats that use a provider's models are sent to that provider under your account with them.
+              in chats that use a provider's models are sent to that provider under your account with them.{" "}
+              {WEB_SEARCH_SENT}
             </p>
             {catalog.providers.map((p) => (
               <Fragment key={p.id}>
-                <ProviderRow api={api} provider={p} onCatalog={onCatalog} />
+                <ProviderRow api={api} catalog={catalog} provider={p} onCatalog={onCatalog} />
+                {p.key === "saved" && p.id === "gemini" && (
+                  <GeminiRegionRow api={api} catalog={catalog} onCatalog={onCatalog} />
+                )}
                 {p.key === "saved" && <ProviderModels api={api} catalog={catalog} provider={p} />}
               </Fragment>
             ))}
@@ -559,6 +601,21 @@ export function KeychainNotice({
   );
 }
 
+/** Under the Background row: nothing chosen (jobs wait), or the chosen model is gone. */
+function backgroundNote(catalog: ModelCatalog, current: string): ReactNode {
+  if (current === "") {
+    return <p className="dn-help row-note">No model chosen: background jobs that need one wait and say why.</p>;
+  }
+  const model = catalog.models.find((m) => m.model_ref === current);
+  if (model?.available) return null;
+  const name = model?.label ?? current.split(":").pop() ?? current;
+  return (
+    <InlineMessage tone="warning">
+      {name} isn&rsquo;t available any more. Choose another; background jobs wait until then.
+    </InlineMessage>
+  );
+}
+
 function SlotRow({
   slot,
   catalog,
@@ -623,7 +680,11 @@ function SlotRow({
   );
 }
 
-/** A provider's models, once its key is saved, each with "Set as default" (#219). */
+/**
+ * A provider's models, once its key is saved (#219, #1138). One row each: the name and its context
+ * size on the left, the "Default for…" menu on the right, and under them a line for the model's own
+ * web search. The search warning is said once, above the models.
+ */
 function ProviderModels({
   api,
   catalog,
@@ -636,32 +697,44 @@ function ProviderModels({
   const models = catalog.models.filter((m) => m.model_ref.startsWith(`byok:${provider.id}:`));
   if (models.length === 0) return null;
   return (
-    <ul className="provider-models" aria-label={`${provider.name} models`}>
-      {models.map((m) => {
-        const name = m.label.replace(`${provider.name} · `, "");
-        return (
-          <li key={m.model_ref} className="row" data-testid="provider-model">
-            <div className="row-main">
-              <span className="row-title">{name}</span>
-              {!m.available && <span className="dn-help">{m.note ?? "Not in this build yet"}</span>}
-              {m.available && <ContextSize api={api} modelRef={m.model_ref} name={name} provider={provider.name} />}
-            </div>
-            <span className="row-actions">
-              <SetDefault modelRef={m.model_ref} name={name} />
-            </span>
-          </li>
-        );
-      })}
-    </ul>
+    <>
+      {models.some((m) => m.available) && (
+        <InlineMessage tone="info">
+          <strong>Models that search the web.</strong> {searchNote(provider)}
+        </InlineMessage>
+      )}
+      <ul className="provider-models" aria-label={`${provider.name} models`}>
+        {models.map((m) => {
+          const name = m.label.replace(`${provider.name} · `, "");
+          return (
+            <li key={m.model_ref} className="model-row" data-testid="provider-model">
+              <div className="model-row-head">
+                <div className="model-row-name">
+                  <span className="row-title">{name}</span>
+                  {!m.available && <span className="dn-help">{m.note ?? "Not in this build yet"}</span>}
+                  {m.available && <ContextSize api={api} modelRef={m.model_ref} name={name} provider={provider.name} />}
+                </div>
+                <span className="row-actions">
+                  <SetDefault modelRef={m.model_ref} name={name} menuLabel="Default for…" />
+                </span>
+              </div>
+              {m.available && <NativeSearch api={api} modelRef={m.model_ref} name={name} />}
+            </li>
+          );
+        })}
+      </ul>
+    </>
   );
 }
 
-function ProviderRow({
+export function ProviderRow({
   api,
+  catalog,
   provider,
   onCatalog,
 }: {
   api: Api;
+  catalog: ModelCatalog;
   provider: ProviderInfo;
   onCatalog: (c: ModelCatalog) => void;
 }) {
@@ -669,19 +742,37 @@ function ProviderRow({
   const [key, setKey] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<"save" | "remove" | null>(null);
+  // Gemini: the same region question and warning as its free-plan setup (#854), so the
+  // warning can't be skipped by pasting the key here.
+  const presets = usePresets(api);
+  const regionPreset = provider.id === "gemini" ? (presets?.find((x) => x.data_use.by === "region") ?? null) : null;
+  const [region, setRegion] = useState<Region | undefined>(catalog.settings.gemini_region);
+  const [confirming, setConfirming] = useState(false);
+  const use = regionPreset === null ? null : dataUseFor(regionPreset, region);
 
   const saveKey = async () => {
     if (key.trim() === "") {
       setError("Paste the key first.");
       return;
     }
+    if (regionPreset !== null && region === undefined) {
+      setError("Say where you are first.");
+      return;
+    }
+    if (use?.tone === "warning" && !confirming) {
+      setConfirming(true);
+      return;
+    }
     setBusy("save");
     setError(null);
     try {
+      if (regionPreset !== null && region !== undefined) onCatalog(await api.setGeminiRegion(region));
       onCatalog(await api.setProviderKey(provider.id, key));
+      setConfirming(false);
       setKey("");
       toast({ tone: "success", title: `${provider.name} key saved` });
     } catch (e) {
+      setConfirming(false);
       setError(errorMessage(e));
     } finally {
       setBusy(null);
@@ -742,6 +833,7 @@ function ProviderRow({
         }
         onChange={(e) => {
           setKey(e.target.value);
+          setConfirming(false);
           if (error !== null) setError(null);
         }}
       />
@@ -752,14 +844,31 @@ function ProviderRow({
           loading={busy === "save"}
           icon={<KeyRound {...ICON} aria-hidden="true" />}
         >
-          Save key
+          {confirming ? "Use it anyway" : "Save key"}
         </Button>
+        {confirming && (
+          <Button variant="ghost" onClick={() => setConfirming(false)}>
+            Back
+          </Button>
+        )}
         {provider.key === "saved" && (
           <Button variant="ghost" loading={busy === "remove"} onClick={() => void removeKey()}>
             Remove key
           </Button>
         )}
       </div>
+      {regionPreset !== null && key !== "" && (
+        <RegionFieldset
+          region={region}
+          use={use}
+          onChange={(r) => {
+            setRegion(r);
+            setConfirming(false);
+            if (error !== null) setError(null);
+          }}
+        />
+      )}
+      {confirming && use !== null && <InlineMessage tone="warning">{use.detail}</InlineMessage>}
     </form>
   );
 }
@@ -776,6 +885,8 @@ function GeneralPage({
   revealUpdates: boolean;
 }) {
   const toast = useToast();
+  const tour = useTour();
+  const tourText = useTourText();
   const [confirming, setConfirming] = useState(false);
   const [summary, setSummary] = useState<LocalDataSummary | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -876,7 +987,7 @@ function GeneralPage({
             <span className="row-title">Model providers you add a key for</span>
             <span className="dn-help">
               Messages in chats that use a provider's models are sent to that provider under your account with them, and
-              their terms apply. {PROJECT_INSTRUCTIONS_SENT} {DATA_FILES_SENT}
+              their terms apply. {PROJECT_INSTRUCTIONS_SENT} {DATA_FILES_SENT} {WEB_SEARCH_SENT}
             </span>
           </li>
           <li>
@@ -907,9 +1018,21 @@ function GeneralPage({
         </ul>
       </section>
 
+      <ActivityLog api={api} />
+
       <section className="card" aria-labelledby="help-h">
         <h2 id="help-h">Help and legal</h2>
         <ul className="link-list">
+          {tour !== null && tour.tour !== null && (
+            <li>
+              <Button onClick={tour.replay} data-testid="tour-replay" lang={tourText.lang} dir={tourText.dir}>
+                {tour.tour.status === "new" ? tourText.t.settings.take : tourText.t.settings.replay}
+              </Button>
+              <span className="dn-help" lang={tourText.lang} dir={tourText.dir}>
+                {tourText.t.settings.about}
+              </span>
+            </li>
+          )}
           <li>
             <Button icon={<ExternalLink {...ICON} aria-hidden="true" />} onClick={() => void reportProblem()}>
               Report a problem
@@ -927,7 +1050,7 @@ function GeneralPage({
           </li>
           <li>
             <Button icon={<ExternalLink {...ICON} aria-hidden="true" />} onClick={() => void openPage(ACCESSIBILITY_URL)}>
-              Accessibility statement
+              Accessibility
             </Button>
             <span className="dn-help">How accessible Almend is and how to report a barrier, on almend.ai.</span>
           </li>

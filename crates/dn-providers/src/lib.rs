@@ -18,10 +18,14 @@ mod http;
 pub mod limits;
 mod openai;
 pub mod policy;
+pub mod presets;
+mod rate_limit;
 pub mod resolver;
+mod responses;
 mod servers;
 pub mod sse;
 mod util;
+mod web_search;
 
 pub use adapter::{
     ModelCaps, ModelInfo, ProviderAdapter, ProviderConfig, ProviderKind, ServerFamily, build,

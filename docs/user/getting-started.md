@@ -4,9 +4,9 @@
 
 ### Download the preview
 
-A preview build of Demios Desktop 0.1.0 is available for macOS (Apple silicon and Intel), Windows 10 and 11, and Linux (AppImage, `.deb` and `.rpm`). Download it from [almend.ai/download](https://almend.ai/download/) or from the [GitHub release](https://github.com/mimshavandi/almend-desktop/releases/tag/v0.1.0-preview.8cd482c). The release notes say which file is for your system.
+A preview build of Almend Desktop 0.1.0 is available for macOS (Apple silicon and Intel), Windows 10 and 11, and Linux (AppImage, `.deb` and `.rpm`). Download it from [almend.ai/download](https://almend.ai/download/) or from the [GitHub release](https://github.com/mimshavandi/almend-desktop/releases/tag/v0.1.0-preview.8cd482c). The release notes say which file is for your system.
 
-The preview isn't signed, so your system warns you the first time you open it:
+The preview isn't signed, so your system warns you the first time you open it. The current preview, 0.1.0-preview, is still called Demios Desktop: that is the name on its download files and in your system's warning. The next preview is called Almend Desktop.
 
 - **macOS:** open the `.dmg` and drag **Demios Desktop** to Applications. Open the app once and close the warning. Then go to **System Settings → Privacy & Security**, find "Demios Desktop was blocked" and select **Open Anyway**.
 - **Windows:** run the `-setup.exe`. It installs for you only and doesn't need an administrator. If SmartScreen says "Windows protected your PC", select **More info**, then **Run anyway**.
@@ -30,21 +30,38 @@ The preview isn't signed, so your system warns you the first time you open it:
 
 ```sh
 git clone https://github.com/mimshavandi/almend-desktop.git
-cd demios-desktop/apps/desktop
+cd almend-desktop/apps/desktop
 npm ci
 npm run tauri dev
 ```
 
 The first build takes a while because it compiles llama.cpp. For a faster, optimised app, run `npm run tauri build`; the result is in `target/release/bundle` at the root of the repository.
 
+## Take the tour
+
+The first time Almend opens, a card says what Almend is and offers a short tour of the real app. Select **Take the tour**, or **Not now**: both count as having read that answers come from the AI model you choose and can be wrong.
+
+The tour points at a real control and waits for you to use it. Almend never picks a model, sends a message or starts a download for you, and nothing is sent anywhere. **Getting started** in the sidebar lists the steps:
+
+- **Essentials:** get a model, choose it for chat, send your first message, open the artifact it makes.
+- **Explore:** chats and projects, tools and approvals, memory, skills, dictation, and your Node (a Pro feature; Almend works fully without it). A tool's approval shows up in the list the first time one asks.
+
+A step that needs a model waits until you have one. A download keeps running in the background, and the list shows its progress. Press Esc or select the × on a step to stop the tour; the checklist stays. Use the arrow in **Getting started** to collapse it and the × to hide it. Almend remembers how far you got, on this computer only.
+
+To play it again, or to bring the checklist back, go to **Settings → General → Help and legal → Replay the tour**.
+
+The tour speaks your computer's language when Almend has it: English, Deutsch, Français, Español, Italiano, العربية and فارسی. Arabic and Persian read right to left. In any other language it is in English. The rest of the app is in English for now, so the tour names each control as the app labels it, such as **Download model** or **Use for Chat**.
+
 ## Send your first message
 
-1. When the app opens, you'll see a short notice: answers come from the AI model you choose, and they can be wrong. Select **Got it**.
+You can do these steps yourself or follow the tour.
+
+1. When the app opens, you'll see a card that includes a short notice: answers come from the AI model you choose, and they can be wrong. Select **Take the tour** or **Not now**.
 2. Until a model is set up, the message box says "Connect a model to start chatting". Select **Connect a model**. This opens **Settings → Models → On this device**. You can also get there any time with **Settings** at the bottom of the sidebar.
 3. Add a model in one of two ways (details in [Adding a model](models.md)):
    - **On this device:** pick a model that shows **Ready** and select **Download model**.
    - **Your own key:** paste an Anthropic, OpenAI or Google Gemini API key on the **Providers** tab and select **Save key**.
-4. Go back to the chat, type a message and press Enter. Or select one of the example prompts.
+4. Go back to the chat, type a message and press Enter. Or select one of the example prompts: it goes into the message box, and nothing is sent until you press Enter.
 
 The model in use is shown at the top right of the window and under each answer.
 
@@ -55,7 +72,7 @@ The model in use is shown at the top right of the window and under each answer.
   - **Models**: which model does each task, then **On this device** (download models; the folder they're stored in) and **Providers** (your API keys).
   - **Tools**: tool servers (MCP).
   - **Skills**: built-in skills and your own.
-- **About** shows the app version. In a copy downloaded from GitHub, **Check for updates** looks for a new version when you select it. You can also turn on **Check for updates when Demios starts**; it's off unless you do.
+- **About** shows the app version. In a copy downloaded from GitHub, **Check for updates** looks for a new version when you select it. You can also turn on **Check for updates when Almend starts**; it's off unless you do.
 
 ## Next
 

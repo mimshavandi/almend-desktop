@@ -53,9 +53,9 @@ test("texts are stored once and referenced by index", () => {
   assert.deepEqual(data.packages.map((p) => p.texts), [[0], [0, 1]]);
 });
 
-test("llama.cpp and SQLite must be listed", () => {
+test("llama.cpp, SQLite, SQLCipher, OpenSSL and the speech helper's code must be listed", () => {
   const data = { packages: [{ name: "SQLite" }], texts: [] };
-  assert.deepEqual(missingRequired(data), ["llama.cpp and ggml"]);
+  assert.deepEqual(missingRequired(data), ["llama.cpp and ggml", "SQLCipher", "OpenSSL", "whisper.cpp and ggml", "whisper-rs"]);
 });
 
 test("release builds require the list; dev and debug builds may skip it", () => {
@@ -63,7 +63,7 @@ test("release builds require the list; dev and debug builds may skip it", () => 
   assert.equal(listRequired({}, skip), false);
   assert.equal(listRequired({ TAURI_ENV_DEBUG: "true" }, skip), false);
   assert.equal(listRequired({ TAURI_ENV_DEBUG: "false" }, skip), true);
-  assert.equal(listRequired({ DEMIOS_REQUIRE_LICENSES: "1" }, skip), true);
+  assert.equal(listRequired({ ALMEND_REQUIRE_LICENSES: "1" }, skip), true);
   assert.equal(listRequired({}, new Set()), true);
 });
 

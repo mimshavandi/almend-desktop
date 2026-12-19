@@ -8,7 +8,9 @@
 //! the cache and written to it, and the input cost relative to no caching, with Anthropic's
 //! published multipliers (cache reads 0.1, cache writes 1.25 of the input price).
 //!
-//! It sends the chat to the provider with your key, only when you run it.
+//! On Anthropic it sends the chat with your key, only when you run it. With `--provider
+//! local` it runs a local model, whose own prompt cache reports what it reused; nothing is
+//! sent.
 
 use super::{Report, eval_config};
 use clap::Args;
@@ -33,17 +35,68 @@ const QUESTIONS: &[&str] = &[
 
 #[derive(Args)]
 pub struct CacheArgs {
-    /// The Anthropic model id (e.g. claude-sonnet-5-5).
-    model: String,
-    /// The environment variable holding the key.
+    /// The Anthropic model id (e.g. claude-sonnet-5-5), or with `--provider local` a GGUF
+    /// path or downloaded catalogue id.
+    #[command(flatten)]
+    model: super::ModelArgs,
+    /// Where it runs: Anthropic (sends the chat with your key), or a local model (its own
+    /// prompt cache; nothing is sent).
+    #[arg(long, value_enum, default_value_t = Provider::Anthropic)]
+    provider: Provider,
+    /// The environment variable holding the Anthropic key.
     #[arg(long, default_value = "ANTHROPIC_API_KEY")]
-    api_key_env: String,
+    anthropic_key_env: String,
     /// Turns to run (at most 6).
     #[arg(long, default_value_t = 4)]
     turns: usize,
     /// Report path (default `eval-cache-<unix time>.json`).
     #[arg(long)]
     out: Option<PathBuf>,
+    /// A core profile in the prompt (#346): `frozen` keeps it the same on every turn, as the
+    /// app does; `changing` adds a memory each turn, as a profile rebuilt every turn would.
+    #[arg(long, value_enum, default_value_t = ProfileMode::None)]
+    profile: ProfileMode,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Provider {
+    Anthropic,
+    Local,
+}
+
+/// The local context the chat is read at.
+const LOCAL_CTX: u32 = 16_384;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ProfileMode {
+    None,
+    Frozen,
+    Changing,
+}
+
+/// The profile for turn `i` (0-based).
+fn profile_text(mode: ProfileMode, i: usize) -> Option<String> {
+    let items = [
+        "(preference, answers) Prefers short answers.",
+        "(style, tone) Likes a friendly, direct tone.",
+        "(person, Mira) Mira owns pricing.",
+        "(project, launch) The launch is in May.",
+        "(fact, team) The team has five people.",
+        "(commitment, review) Reviews the plan every Monday.",
+        "(preference, format) Likes bullet points for lists.",
+    ];
+    let n = match mode {
+        ProfileMode::None => return None,
+        ProfileMode::Frozen => 3,
+        ProfileMode::Changing => 3 + i,
+    };
+    let mut t = "What you remember about the person:".to_owned();
+    for (k, it) in items.iter().take(n.min(items.len())).enumerate() {
+        t.push_str(&format!("\n[M{}] {it}", k + 1));
+    }
+    Some(t)
 }
 
 #[derive(Debug, Serialize)]
@@ -92,15 +145,48 @@ fn plan(n: usize) -> String {
 
 pub async fn run(a: CacheArgs) -> Result<(), String> {
     let turns = a.turns.clamp(1, QUESTIONS.len());
-    let key = std::env::var(&a.api_key_env)
-        .map_err(|_| format!("${} is not set: the key is read from it", a.api_key_env))?;
-    let mut cfg = ProviderConfig::new("anthropic", ProviderKind::Anthropic);
-    cfg.api_key = Some(dn_secrets::Secret::new(key));
-    let provider: Arc<dyn dn_core::chat::ChatModel> =
-        dn_providers::build(cfg).map_err(|e| e.to_string())?;
-    let model_ref = ModelRef::Byok {
-        provider_id: "anthropic".into(),
-        model_id: a.model.clone(),
+    let name = a.model.model_name();
+    let (provider, model_ref, backend, info, local): (
+        Arc<dyn dn_core::chat::ChatModel>,
+        ModelRef,
+        &'static str,
+        serde_json::Value,
+        Option<Arc<super::Loaded>>,
+    ) = match a.provider {
+        Provider::Anthropic => {
+            let key = std::env::var(&a.anthropic_key_env).map_err(|_| {
+                format!(
+                    "${} is not set: the key is read from it",
+                    a.anthropic_key_env
+                )
+            })?;
+            let mut cfg = ProviderConfig::new("anthropic", ProviderKind::Anthropic);
+            cfg.api_key = Some(dn_secrets::Secret::new(key));
+            (
+                dn_providers::build(cfg).map_err(|e| e.to_string())?,
+                ModelRef::Byok {
+                    provider_id: "anthropic".into(),
+                    model_id: name.clone(),
+                },
+                "anthropic",
+                serde_json::json!({ "model_id": name }),
+                None,
+            )
+        }
+        Provider::Local => {
+            let m = a.model.load(Some(LOCAL_CTX)).await?;
+            let loaded = Arc::new(m.chat);
+            (
+                Arc::new(super::compaction::Sized {
+                    inner: Arc::clone(&loaded),
+                    n_ctx: LOCAL_CTX,
+                }),
+                m.model_ref,
+                m.backend,
+                m.info,
+                Some(loaded),
+            )
+        }
     };
     let parts = Parts {
         system: vec![
@@ -120,10 +206,12 @@ pub async fn run(a: CacheArgs) -> Result<(), String> {
     let mut items = Vec::new();
     for (i, q) in QUESTIONS.iter().take(turns).enumerate() {
         history.push(ChatMessage::text(Role::User, *q));
+        let mut turn_parts = parts.clone();
+        turn_parts.profile = profile_text(a.profile, i);
         let b = TurnBuilder::new(
             Arc::clone(&provider),
             Policy::chat(),
-            parts.clone(),
+            turn_parts,
             history.len() - 1,
             Arc::new(Estimator::default()),
             &model_ref,
@@ -189,7 +277,9 @@ pub async fn run(a: CacheArgs) -> Result<(), String> {
         f64::from(later_read) / f64::from(later_in)
     };
     let summary = serde_json::json!({
-        "model": a.model,
+        "model": name,
+        "provider": a.provider,
+        "profile": a.profile,
         "turns": items.len(),
         "input_tokens": input,
         "cache_read": read,
@@ -206,8 +296,8 @@ pub async fn run(a: CacheArgs) -> Result<(), String> {
         suite: "cache",
         dn_version: env!("CARGO_PKG_VERSION"),
         unix_time: crate::bench::now(),
-        backend: "anthropic",
-        model: serde_json::json!({ "model_id": a.model }),
+        backend,
+        model: info,
         machine: crate::bench::machine_json(),
         load_ms: None,
         summary,
@@ -215,12 +305,29 @@ pub async fn run(a: CacheArgs) -> Result<(), String> {
     };
     let out = report.write(a.out)?;
     eprintln!("wrote {}", out.display());
+    drop(provider);
+    if let Some(l) = local.and_then(|l| Arc::try_unwrap(l).ok()) {
+        l.unload().await?;
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_frozen_profile_is_the_same_every_turn_and_a_changing_one_grows() {
+        assert_eq!(profile_text(ProfileMode::None, 0), None);
+        assert_eq!(
+            profile_text(ProfileMode::Frozen, 0),
+            profile_text(ProfileMode::Frozen, 3)
+        );
+        assert_ne!(
+            profile_text(ProfileMode::Changing, 0),
+            profile_text(ProfileMode::Changing, 1)
+        );
+    }
 
     #[test]
     fn the_cost_counts_reads_at_a_tenth_and_writes_at_one_and_a_quarter() {

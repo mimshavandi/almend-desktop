@@ -2,9 +2,23 @@
 import type { ContentPart } from "./ContentPart";
 import type { Role } from "./Role";
 import type { ToolCall } from "./ToolCall";
+import type { WebCitation } from "./WebCitation";
 
 export type ChatMessage = { role: Role, content: Array<ContentPart>, tool_calls?: Array<ToolCall>, 
 /**
  * Set when `role == Tool`.
  */
-tool_call_id?: string | null, };
+tool_call_id?: string | null, 
+/**
+ * The web pages the model's own search cited for this answer (#369), on an assistant
+ * message. Untrusted: see [`WebCitation`].
+ */
+web_citations?: Array<WebCitation>, 
+/**
+ * Google's Search Suggestions for an answer Gemini grounded with Google Search
+ * (`searchEntryPoint.renderedContent`, HTML and CSS), kept unchanged because Google's
+ * terms require showing them with the answer (ADR-0020 §7, #707). Third-party markup:
+ * shown only in the sandboxed frame, never in the app's own page, and never sent to a
+ * model. At most [`MAX_SEARCH_SUGGESTIONS`] bytes.
+ */
+search_suggestions?: string | null, };

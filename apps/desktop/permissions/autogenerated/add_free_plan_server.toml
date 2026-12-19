@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-add-free-plan-server"
+description = "Enables the add_free_plan_server command without any pre-configured scope."
+commands.allow = ["add_free_plan_server"]
+
+[[permission]]
+identifier = "deny-add-free-plan-server"
+description = "Denies the add_free_plan_server command without any pre-configured scope."
+commands.deny = ["add_free_plan_server"]

@@ -2,7 +2,8 @@
 //! only ids, so tool-call and embedding support come from each server's own API:
 //!
 //! - LM Studio: `GET /api/v0/models` → `type` and `capabilities` (`tool_use`);
-//! - Ollama: `POST /api/show` per model → `capabilities` (`tools`, `embedding`);
+//! - Ollama: `POST /api/show` per model → `capabilities` (`tools`, `embedding`), and
+//!   `remote_host` / `remote_model` (the model runs on Ollama's cloud);
 //! - llama.cpp `llama-server`: `GET /props` → `chat_template_caps.supports_tool_calls`.
 //!
 //! A server that answers none of these leaves `ModelInfo::tool_calls` at `None` ("doesn't
@@ -89,6 +90,9 @@ async fn ollama(inner: &Inner, root: &str, models: &mut [ModelInfo]) {
         let Some(v) = send_json(inner, rb).await else {
             continue;
         };
+        // A model made from one of Ollama's cloud models runs there whatever its name.
+        let named = |k: &str| v[k].as_str().is_some_and(|h| !h.trim().is_empty());
+        m.runs_remotely = Some(named("remote_host") || named("remote_model"));
         if let Some(caps) = v["capabilities"].as_array() {
             let has = |c: &str| caps.iter().any(|x| x.as_str() == Some(c));
             m.tool_calls = Some(has("tools"));

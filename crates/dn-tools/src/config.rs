@@ -5,6 +5,7 @@ use crate::error::{ToolError, ToolErrorKind};
 use crate::secrets::SecretStore;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -113,6 +114,12 @@ pub struct OAuthSettings {
     /// confidential). Kept in the secret store, never in settings; needs `client_id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_secret_id: Option<String>,
+    /// The only hosts the authorization and token endpoints may be on (Google's for a
+    /// person's own Google app: `accounts.google.com`, `oauth2.googleapis.com`). Endpoints
+    /// discovered anywhere else are refused before the client secret is used. Empty means
+    /// no pin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auth_hosts: Vec<String>,
 }
 
 /// A config value: either plain (non-secret, e.g. `LOG_LEVEL=debug`) or a secret reference.
@@ -285,6 +292,11 @@ impl McpServerConfig {
                         "a client secret needs the client id it belongs to".into()
                     ));
                 }
+                if let Some(o) = oauth
+                    && o.auth_hosts.iter().any(|h| !valid_host(h))
+                {
+                    return Err(err("a pinned sign-in host isn't a host name".into()));
+                }
                 let parsed = reqwest::Url::parse(url).map_err(|e| err(format!("bad url: {e}")))?;
                 match parsed.scheme() {
                     "https" => {}
@@ -343,6 +355,48 @@ pub(crate) fn resolve_values(
             Ok((name.clone(), value))
         })
         .collect()
+}
+
+/// [`resolve_values`] for async code: looking up a secret is a keychain call, which runs on the
+/// blocking pool (a keychain unlock prompt can wait for the person, #949). Values with no secret
+/// in them touch no keychain and are resolved at once.
+pub(crate) async fn resolve_values_async(
+    capability_prefix: &str,
+    values: &BTreeMap<String, ValueRef>,
+    secrets: &Arc<dyn SecretStore>,
+) -> Result<Vec<(String, String)>, ToolError> {
+    if !values
+        .values()
+        .any(|v| matches!(v, ValueRef::Secret { .. }))
+    {
+        return resolve_values(capability_prefix, values, secrets.as_ref());
+    }
+    let prefix = capability_prefix.to_owned();
+    let values = values.clone();
+    let secrets = secrets.clone();
+    tokio::task::spawn_blocking(move || resolve_values(&prefix, &values, secrets.as_ref()))
+        .await
+        // A fixed text: the join error's own can carry the panic's message.
+        .map_err(|_| {
+            ToolError::new(
+                capability_prefix,
+                ToolErrorKind::Config,
+                "keychain task failed",
+            )
+        })?
+}
+
+/// A lower-case DNS host name, no port or path.
+fn valid_host(h: &str) -> bool {
+    !h.is_empty()
+        && h.len() <= 253
+        && h.split('.').all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && l.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+        && h.contains('.')
 }
 
 #[cfg(test)]
@@ -429,5 +483,48 @@ mod tests {
         assert!(json.contains("mcp.api.auth"));
         let back: McpServerConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(back, c);
+    }
+
+    /// Starting a server resolves its secrets on the blocking pool, so a keychain prompt
+    /// can't hold the runtime (#949).
+    #[tokio::test(flavor = "current_thread")]
+    async fn secrets_for_a_connect_are_resolved_off_the_runtime() {
+        let (gated, release) = crate::secrets::GatedStore::new();
+        release.send(()).unwrap();
+        gated.set("mcp.k", "v").unwrap();
+        let store: Arc<dyn SecretStore> = gated.clone();
+        let releaser = tokio::spawn(async move { release.send(()).unwrap() });
+        let mut values = BTreeMap::new();
+        values.insert(
+            "TOKEN".to_string(),
+            ValueRef::Secret {
+                secret_id: "mcp.k".into(),
+            },
+        );
+        values.insert("PLAIN".to_string(), ValueRef::Plain { value: "p".into() });
+        let got = resolve_values_async("mcp.x", &values, &store)
+            .await
+            .unwrap();
+        releaser.await.unwrap();
+        assert_eq!(
+            got,
+            vec![("PLAIN".into(), "p".into()), ("TOKEN".into(), "v".into())]
+        );
+        // The lookup (not the test's own `set` above) ran on another thread.
+        let here = std::thread::current().id();
+        assert_ne!(*gated.threads.lock().unwrap().last().unwrap(), here);
+    }
+
+    #[tokio::test]
+    async fn values_with_no_secret_touch_no_keychain() {
+        let (gated, _release) = crate::secrets::GatedStore::new();
+        let store: Arc<dyn SecretStore> = gated.clone();
+        let mut values = BTreeMap::new();
+        values.insert("PLAIN".to_string(), ValueRef::Plain { value: "p".into() });
+        let got = resolve_values_async("mcp.x", &values, &store)
+            .await
+            .unwrap();
+        assert_eq!(got, vec![("PLAIN".into(), "p".into())]);
+        assert!(gated.threads.lock().unwrap().is_empty());
     }
 }

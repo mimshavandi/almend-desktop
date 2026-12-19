@@ -161,7 +161,7 @@ pub fn is_frame_origin(uri: &tauri::http::Uri) -> bool {
 
 /// Who may embed the frame: the app's own window only (on Windows: the artifact webview's host
 /// page, which is on the artifact origin itself).
-fn frame_ancestors(in_child: bool) -> &'static str {
+pub(crate) fn frame_ancestors(in_child: bool) -> &'static str {
     if in_child {
         "frame-ancestors http://artifact.localhost"
     } else if cfg!(debug_assertions) {
@@ -261,9 +261,9 @@ pub struct ArtifactView {
 
 fn store_error(e: ArtifactError) -> IpcError {
     match e {
-        ArtifactError::NotFound { .. } | ArtifactError::VersionNotFound { .. } => {
-            IpcError::new("not_found", e.to_string())
-        }
+        ArtifactError::NotFound { .. }
+        | ArtifactError::NotInChat { .. }
+        | ArtifactError::VersionNotFound { .. } => IpcError::new("not_found", e.to_string()),
         ArtifactError::Db(_) | ArtifactError::Corrupt(_) => {
             tracing::warn!("artifact store error: {e}");
             IpcError::new("storage", "Could not read or write local data.")
@@ -278,6 +278,155 @@ fn store_error(e: ArtifactError) -> IpcError {
         }),
         other => IpcError::invalid(other.to_string()),
     }
+}
+
+// ---- permissions (ADR-0024 §4, the pane's ArtifactPermissions)
+
+/// What the pane shows about an artifact's permissions: the person's answers, and its storage.
+#[derive(Clone, Debug, Serialize)]
+pub struct PermissionsView {
+    pub grants: Vec<dn_artifacts::Grant>,
+    /// Bytes stored, keys and values together, of [`dn_artifacts::MAX_STORAGE_BYTES`].
+    pub storage_used: usize,
+    pub storage_max: usize,
+    /// In an incognito chat nothing is asked: the bridge refuses storage there anyway.
+    pub incognito: bool,
+    /// The model an artifact's questions would go to (the Chat slot's), if one resolves.
+    pub model: Option<String>,
+    /// What the artifact's model calls used today, and the day's limits.
+    pub model_calls: u32,
+    pub model_tokens: u64,
+    pub model_max_calls: u32,
+    pub model_max_tokens: u64,
+}
+
+/// The artifact, if it belongs to `conversation_id`, and whether that chat is incognito.
+fn in_chat(
+    db: &rusqlite::Connection,
+    conversation_id: Id,
+    artifact_id: Id,
+) -> IpcResult<(Artifact, bool)> {
+    let store = ArtifactStore::new(db);
+    if !store
+        .exists_in(artifact_id, conversation_id)
+        .map_err(store_error)?
+    {
+        return Err(IpcError::new(
+            "not_found",
+            "That artifact isn't in this chat.",
+        ));
+    }
+    let a = store.get(artifact_id).map_err(store_error)?;
+    let incognito = dn_store::chat::get_conversation(db, conversation_id)?.incognito;
+    Ok((a, incognito))
+}
+
+/// The pane's view of an artifact's permissions. Blocking.
+pub fn permissions(
+    state: &AppState,
+    conversation_id: Id,
+    artifact_id: Id,
+) -> IpcResult<PermissionsView> {
+    // The Chat slot's choice, as the pane names it, read before the database is held (settings
+    // use it too). Whether it can run is the call's business: the keychain isn't read here.
+    let model = state
+        .settings()
+        .ok()
+        .and_then(|s| s.slots.get("chat").cloned())
+        .filter(|m| !m.is_empty());
+    let db = state.db()?;
+    let (_, incognito) = in_chat(&db, conversation_id, artifact_id)?;
+    let data = dn_artifacts::ArtifactData::new(&db);
+    let used = crate::artifact_model::local_day()
+        .ok()
+        .and_then(|day| dn_artifacts::model_use::used(&db, artifact_id, day).ok())
+        .unwrap_or(dn_artifacts::model_use::Use {
+            calls: 0,
+            tokens: 0,
+        });
+    Ok(PermissionsView {
+        grants: data.grants(artifact_id).map_err(store_error)?,
+        storage_used: data.usage(artifact_id).map_err(store_error)?,
+        storage_max: dn_artifacts::MAX_STORAGE_BYTES,
+        incognito,
+        model,
+        model_calls: used.calls,
+        model_tokens: used.tokens,
+        model_max_calls: dn_artifacts::model_use::DAILY_CALLS,
+        model_max_tokens: dn_artifacts::model_use::DAILY_TOKENS,
+    })
+}
+
+/// The person's answer for one item: Allow, Don't allow, Turn off, or Undo. Only for an item
+/// a version of the artifact asks for, and never in an incognito chat. Blocking.
+pub fn set_grant(
+    state: &AppState,
+    conversation_id: Id,
+    artifact_id: Id,
+    capability: dn_core::artifact::ArtifactCapability,
+    allowed: bool,
+) -> IpcResult<dn_artifacts::Grant> {
+    let db = state.db()?;
+    let (a, incognito) = in_chat(&db, conversation_id, artifact_id)?;
+    if incognito {
+        return Err(IpcError::new(
+            "incognito",
+            "Artifacts can't be given permissions in an incognito chat.",
+        ));
+    }
+    if !a
+        .versions
+        .iter()
+        .any(|v| v.capabilities.contains(&capability))
+    {
+        return Err(IpcError::invalid("This artifact doesn't ask for that."));
+    }
+    dn_artifacts::ArtifactData::new(&db)
+        .set_grant(artifact_id, capability, allowed)
+        .map_err(store_error)
+}
+
+/// "Keep its permissions?" (ADR-0024 §4): restore exactly the answers a model's version paused,
+/// or turn them off. `seen_version` is the version the notice showed: if the artifact has
+/// changed again since, nothing is decided and the person sees the new notice. Blocking.
+pub fn resolve_paused(
+    state: &AppState,
+    conversation_id: Id,
+    artifact_id: Id,
+    seen_version: u32,
+    keep: bool,
+) -> IpcResult<Vec<dn_core::artifact::ArtifactCapability>> {
+    let db = state.db()?;
+    let (a, incognito) = in_chat(&db, conversation_id, artifact_id)?;
+    if incognito {
+        return Err(IpcError::new(
+            "incognito",
+            "Artifacts can't be given permissions in an incognito chat.",
+        ));
+    }
+    if a.versions.last().map(|v| v.n) != Some(seen_version) {
+        return Err(IpcError::new(
+            "changed",
+            "This artifact changed again. Look at it and decide again.",
+        ));
+    }
+    let data = dn_artifacts::ArtifactData::new(&db);
+    if keep {
+        data.keep_paused(artifact_id)
+    } else {
+        data.turn_off_paused(artifact_id)
+    }
+    .map_err(store_error)
+}
+
+/// Clear storage: everything the artifact stored, and the origins it held. Its open render
+/// can't use storage after this; the pane shows it again. Blocking.
+pub fn clear_storage(state: &AppState, conversation_id: Id, artifact_id: Id) -> IpcResult<usize> {
+    let db = state.db()?;
+    in_chat(&db, conversation_id, artifact_id)?;
+    dn_artifacts::ArtifactData::new(&db)
+        .clear(artifact_id)
+        .map_err(store_error)
 }
 
 /// Artifacts of a conversation, oldest first. Blocking.
@@ -447,6 +596,10 @@ impl OriginGate {
         else {
             return out;
         };
+        // The tool executor stamps it when the call starts (dn-tools `agent.rs`).
+        if out.origins.get(&origin).is_some() {
+            return out;
+        }
         let stamp = self
             .state
             .db()
@@ -504,10 +657,38 @@ pub struct ArtifactTools {
     pub sink: Arc<dyn EventSink>,
 }
 
+/// What `artifact_guide` returns for `args`: the named guide, or an error that lists them.
+/// The name picks a guide from a fixed list (the crate's `artifact-doc`, the `artifact-*`
+/// skills); it never names a path.
+fn guide_output(
+    skills: &crate::skills::Library,
+    args: &serde_json::Value,
+    local: bool,
+) -> ToolOutput {
+    let Some(name) = args.get("name").and_then(|n| n.as_str()) else {
+        return ToolOutput::error("Give the `name` of the guide to read.");
+    };
+    if name == dn_artifacts::protocol::GUIDE_DOC {
+        return ToolOutput::text(dn_artifacts::protocol::DOC_GUIDE);
+    }
+    match skills.guide(name, local) {
+        Ok(text) => ToolOutput::text(text),
+        Err(message) => ToolOutput::error(message),
+    }
+}
+
 impl ArtifactTools {
     fn specs(&self) -> Vec<ToolSpec> {
+        let guides = self.state.skills.guides();
         dn_artifacts::tool_specs()
             .into_iter()
+            .map(|s| {
+                if s.name == dn_artifacts::protocol::TOOL_GUIDE {
+                    dn_artifacts::protocol::guide_spec(&guides)
+                } else {
+                    s
+                }
+            })
             .filter(|s| {
                 capability_id(&s.name).is_some_and(|c| self.state.agent.manifest.allows_tool(&c))
             })
@@ -515,9 +696,33 @@ impl ArtifactTools {
     }
 }
 
+impl RunTools {
+    /// The tools this run adds on top of the connected servers': the app's own.
+    fn own_specs(&self) -> Vec<ToolSpec> {
+        let mut v = Vec::new();
+        if let Some(a) = &self.artifacts {
+            v.extend(a.specs());
+        }
+        if let Some(d) = &self.data {
+            v.extend(d.specs());
+        }
+        if self.contrast {
+            v.push(dn_tools::contrast::tool_spec());
+        }
+        if let Some(c) = &self.chats {
+            v.extend(c.specs());
+        }
+        v
+    }
+}
+
 impl ToolExecutor for RunTools {
     fn run_finished(&self, run_id: Id) {
         self.base.run_finished(run_id);
+    }
+
+    fn is_own_tool(&self, name: &str) -> bool {
+        self.own_specs().iter().any(|s| s.name == name)
     }
 
     fn tools(&self) -> Vec<ToolSpec> {
@@ -548,6 +753,13 @@ impl ToolExecutor for RunTools {
         ctx: &'a ToolContext,
     ) -> BoxFuture<'a, Result<ToolOutput, CoreError>> {
         Box::pin(async move {
+            // A tool that keeps what it's given (an add-on's) starts from what the run read:
+            // the chat's stored content and this run's results (ADR-0022 Amendment A).
+            let mut ctx = ctx.clone();
+            if let Some(g) = &self.gate {
+                ctx.origins = ctx.origins.union(&g.read());
+            }
+            let ctx = &ctx;
             let out = self.execute_inner(call, ctx).await?;
             Ok(match &self.gate {
                 Some(g) => g.admit(g.stamp(call, out)),
@@ -605,6 +817,13 @@ impl RunTools {
                     call.name
                 )));
             };
+            if call.name == dn_artifacts::protocol::TOOL_GUIDE {
+                let local = self
+                    .gate
+                    .as_ref()
+                    .is_some_and(|g| g.locality != dn_core::origin::Locality::Cloud);
+                return Ok(guide_output(&a.state.skills, &call.arguments, local));
+            }
             let state = Arc::clone(&a.state);
             let (conversation_id, message_id) = (a.conversation_id, a.message_id);
             let owned = call.clone();
@@ -612,18 +831,28 @@ impl RunTools {
             let read = self.gate.as_ref().map(OriginGate::read).unwrap_or_default();
             let applied = tauri::async_runtime::spawn_blocking(move || {
                 let db = state.db().map_err(|e| e.message)?;
-                Ok::<_, String>(dn_artifacts::execute_tool_call(
+                // Under the same lock as the write: content of a generation revoked while
+                // the run went on isn't saved (ADR-0022 §3; dn-artifacts has no check).
+                if dn_store::retention::check_writable(&db, &read).is_err() {
+                    return Ok(None);
+                }
+                Ok::<_, String>(Some(dn_artifacts::execute_tool_call(
                     &ArtifactStore::new(&db),
                     conversation_id,
                     &owned,
                     &OpContext::model(Some(message_id)).with_origins(read),
-                ))
+                )))
             })
             .await
             .map_err(|e| e.to_string())
             .and_then(|r| r);
             let result = match applied {
-                Ok(r) => r,
+                Ok(Some(r)) => r,
+                Ok(None) => {
+                    return Ok(ToolOutput::error(
+                        "Access to a service this chat read from ended, so this wasn't saved.",
+                    ));
+                }
                 Err(e) => {
                     tracing::warn!("artifact tool failed: {e}");
                     return Ok(ToolOutput::error(
@@ -657,6 +886,23 @@ fn capped(state: &AppState, call: &ToolCall, ctx: &ToolContext, out: ToolOutput)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_guide_tool_serves_the_doc_guide_and_refuses_what_it_does_not_know() {
+        use serde_json::json;
+        let lib = crate::skills::Library::default();
+        let doc = guide_output(&lib, &json!({"name": "artifact-doc"}), false);
+        assert!(!doc.is_error);
+        assert!(format!("{:?}", doc.content).contains("almend.doc/1"));
+        for args in [
+            json!({}),
+            json!({"name": 3}),
+            json!({"name": "../x"}),
+            json!({"name": "nope"}),
+        ] {
+            assert!(guide_output(&lib, &args, false).is_error, "{args}");
+        }
+    }
 
     fn req(uri: &str) -> Request<Vec<u8>> {
         Request::builder().uri(uri).body(vec![]).unwrap()
@@ -921,5 +1167,141 @@ mod tests {
             capability_id("data_aggregate").as_deref(),
             Some("data.aggregate")
         );
+    }
+}
+
+#[cfg(test)]
+mod permission_tests {
+    use super::*;
+    use dn_core::artifact::ArtifactCapability;
+
+    fn with_state(f: impl FnOnce(&AppState)) {
+        let dir = std::env::temp_dir().join(format!("dn-artifact-perms-{}", Id::new()));
+        let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+        f(&st);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn artifact(st: &AppState, incognito: bool, caps: &[ArtifactCapability]) -> (Id, Id) {
+        let db = st.db().unwrap();
+        let conv = dn_store::chat::create_conversation_with(&db, "Chat", None, incognito)
+            .unwrap()
+            .id;
+        let a = ArtifactStore::new(&db)
+            .create(
+                conv,
+                &ArtifactType::React,
+                "App",
+                "x",
+                &[],
+                caps,
+                &OpContext::model(None),
+            )
+            .unwrap();
+        (conv, a.artifact_id)
+    }
+
+    #[test]
+    fn keeping_restores_what_a_model_version_paused_and_only_for_the_version_seen() {
+        with_state(|st| {
+            let (storage, model) = (ArtifactCapability::Storage, ArtifactCapability::Model);
+            let save = ArtifactCapability::FilesSave;
+            let (conv, id) = artifact(st, false, &[storage, model, save]);
+            set_grant(st, conv, id, storage, true).unwrap();
+            set_grant(st, conv, id, model, true).unwrap();
+            set_grant(st, conv, id, save, true).unwrap();
+            let db = st.db().unwrap();
+            ArtifactStore::new(&db)
+                .update(conv, id, None, "x", "y", &OpContext::model(None))
+                .unwrap();
+            drop(db);
+            let g = permissions(st, conv, id).unwrap().grants;
+            assert!(g.iter().any(|g| g.capability == model && g.paused));
+            // A stale notice decides nothing.
+            assert!(resolve_paused(st, conv, id, 1, true).is_err());
+            let kept = resolve_paused(st, conv, id, 2, true).unwrap();
+            assert_eq!(kept.len(), 2);
+            assert!(kept.contains(&model) && kept.contains(&save));
+            let g = permissions(st, conv, id).unwrap().grants;
+            assert!(g.iter().all(|g| g.allowed && !g.paused));
+            // Nothing is paused now, so a second answer restores nothing new.
+            assert!(resolve_paused(st, conv, id, 2, true).unwrap().is_empty());
+            // Turning them off after another model version.
+            let db = st.db().unwrap();
+            ArtifactStore::new(&db)
+                .update(conv, id, None, "y", "z", &OpContext::model(None))
+                .unwrap();
+            drop(db);
+            let off = resolve_paused(st, conv, id, 3, false).unwrap();
+            assert!(off.len() == 2 && off.contains(&model) && off.contains(&save));
+            let g = permissions(st, conv, id).unwrap().grants;
+            assert!(
+                g.iter()
+                    .any(|g| g.capability == model && !g.allowed && !g.paused)
+            );
+            assert!(
+                g.iter()
+                    .any(|g| g.capability == save && !g.allowed && !g.paused)
+            );
+            assert!(g.iter().any(|g| g.capability == storage && g.allowed));
+        });
+    }
+
+    #[test]
+    fn an_answer_is_saved_only_for_what_the_artifact_asks_and_never_in_incognito() {
+        with_state(|st| {
+            let (conv, id) = artifact(st, false, &[ArtifactCapability::Storage]);
+            let p = permissions(st, conv, id).unwrap();
+            assert!(p.grants.is_empty(), "no answer until the person gives one");
+            assert_eq!((p.storage_used, p.storage_max), (0, 5 * 1024 * 1024));
+            assert!(!p.incognito);
+            let g = set_grant(st, conv, id, ArtifactCapability::Storage, true).unwrap();
+            assert!(g.allowed);
+            let g = set_grant(st, conv, id, ArtifactCapability::Storage, false).unwrap();
+            assert!(!g.allowed, "Turn off");
+            assert_eq!(permissions(st, conv, id).unwrap().grants, vec![g]);
+
+            // Another chat's artifact, one that asks for nothing, and an incognito chat: no.
+            let (other, _) = artifact(st, false, &[]);
+            assert_eq!(
+                set_grant(st, other, id, ArtifactCapability::Storage, true)
+                    .unwrap_err()
+                    .code,
+                "not_found"
+            );
+            let (c2, plain) = artifact(st, false, &[]);
+            assert_eq!(
+                set_grant(st, c2, plain, ArtifactCapability::Storage, true)
+                    .unwrap_err()
+                    .code,
+                "invalid_input"
+            );
+            let (c3, secret) = artifact(st, true, &[ArtifactCapability::Storage]);
+            assert!(permissions(st, c3, secret).unwrap().incognito);
+            assert_eq!(
+                set_grant(st, c3, secret, ArtifactCapability::Storage, true)
+                    .unwrap_err()
+                    .code,
+                "incognito"
+            );
+        });
+    }
+
+    #[test]
+    fn clear_storage_removes_what_it_stored() {
+        with_state(|st| {
+            let (conv, id) = artifact(st, false, &[ArtifactCapability::Storage]);
+            {
+                let db = st.db().unwrap();
+                dn_artifacts::ArtifactData::new(&db)
+                    .set(id, "k", "value", &dn_core::origin::Origins::new())
+                    .unwrap();
+            }
+            assert_eq!(permissions(st, conv, id).unwrap().storage_used, 6);
+            assert_eq!(clear_storage(st, conv, id).unwrap(), 1);
+            assert_eq!(permissions(st, conv, id).unwrap().storage_used, 0);
+            let (other, _) = artifact(st, false, &[]);
+            assert!(clear_storage(st, other, id).is_err());
+        });
     }
 }

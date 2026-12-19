@@ -1,5 +1,5 @@
 {
-  "//": "C/C++ code compiled into the app from -sys crates, which cargo-about can't see (T-STORE-07). Review this list when llama-cpp-2 / rusqlite are upgraded or their features change. Texts are copied from the vendored sources into licenses/.",
+  "//": "C/C++ code compiled into the app from -sys crates, which cargo-about can't see (T-STORE-07). Review this list when llama-cpp-2 / rusqlite (SQLCipher, OpenSSL) are upgraded or their features change. Texts are copied from the vendored sources into licenses/.",
   "npm_roots": ["ui/artifact-sandbox"],
   "npm_roots_note": "npm_roots are relative to the repo root.",
   "npm_exclude": [
@@ -45,6 +45,18 @@
       "text_files": ["licenses/llama.cpp-ggml.txt"]
     },
     {
+      "name": "whisper.cpp and ggml",
+      "version": "vendored by whisper-rs-sys 0.15.0, in the almend-whisper helper",
+      "licence": "MIT",
+      "text_files": ["licenses/whisper.cpp.txt"]
+    },
+    {
+      "name": "whisper-rs",
+      "version": "0.16.0 (+ whisper-rs-sys 0.15.0), in the almend-whisper helper",
+      "licence": "Unlicense",
+      "text_files": ["licenses/whisper-rs.txt"]
+    },
+    {
       "name": "nlohmann/json",
       "version": "vendored by llama.cpp (common)",
       "licence": "MIT",
@@ -64,9 +76,21 @@
     },
     {
       "name": "SQLite",
-      "version": "3.54.1, bundled by libsqlite3-sys 0.40.0",
+      "version": "3.54.1, inside SQLCipher 4.20.0 (sqlcipher-src, via libsqlite3-sys 0.40.0)",
       "licence": "blessing",
       "text_files": ["licenses/sqlite.txt"]
+    },
+    {
+      "name": "SQLCipher",
+      "version": "4.20.0, bundled by sqlcipher-src 420.0.0 (add-on databases, #600)",
+      "licence": "BSD-3-Clause",
+      "text_files": ["licenses/sqlcipher.txt"]
+    },
+    {
+      "name": "OpenSSL",
+      "version": "3.6.3, built from source by openssl-src 300.6.1 (SQLCipher's crypto)",
+      "licence": "Apache-2.0",
+      "text_files": ["licenses/openssl.txt"]
     },
     {
       "name": "Khronos Vulkan-Loader",

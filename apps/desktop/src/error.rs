@@ -11,6 +11,19 @@ pub struct IpcError {
     pub message: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub recovery: Vec<RecoveryAction>,
+    /// Set when a cloud model was refused for content from a service the person hasn't
+    /// allowed to go there: the chat offers to allow it (#478).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub consent: Option<ConsentNeeded>,
+}
+
+/// The service whose content a chat on a cloud model can't take yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ConsentNeeded {
+    /// The tool server's id; `None` for an origin that isn't a tool server (an add-on's
+    /// consent is given through its own dialog).
+    pub server_id: Option<String>,
+    pub name: String,
 }
 
 impl IpcError {
@@ -19,6 +32,7 @@ impl IpcError {
             code,
             message: message.into(),
             recovery: vec![],
+            consent: None,
         }
     }
 

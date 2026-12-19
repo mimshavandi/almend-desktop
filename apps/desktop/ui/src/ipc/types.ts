@@ -6,6 +6,7 @@
 
 import type { ApprovalPolicy } from "@dn-core/ApprovalPolicy";
 import type { ApprovalRequester } from "@dn-core/ApprovalRequester";
+import type { ArtifactCapability } from "@dn-core/ArtifactCapability";
 import type { ArtifactType } from "@dn-core/ArtifactType";
 import type { ArtifactVersion } from "@dn-core/ArtifactVersion";
 import type { Capability } from "@dn-core/Capability";
@@ -22,6 +23,7 @@ import type { Usage } from "@dn-core/Usage";
 export type {
   ApprovalPolicy,
   ArtifactType,
+  ArtifactCapability,
   ArtifactVersion,
   Capability,
   ContentPart,
@@ -64,6 +66,14 @@ export interface ProjectSummary extends Project {
   chats: number;
   files: number;
 }
+
+/** Pinned projects and chats (#1141), most recently pinned first. Kept on this computer. */
+export interface Pins {
+  projects: Id[];
+  chats: Id[];
+}
+
+export type PinKind = "project" | "chat";
 
 /** A file added to a project: a copy kept in the app data folder. */
 // ---- data definitions (apps/desktop/src/definitions.rs, dn-data definitions)
@@ -153,6 +163,41 @@ export interface AddedFiles {
   skipped: { name: string; reason: string }[];
 }
 
+/** A data file attached to a chat (#370): a copy kept with the chat, on this computer only. */
+export interface ChatFile {
+  id: Id;
+  conversation_id: Id;
+  /** Display name, plain text; never a path. */
+  name: string;
+  media_type: string;
+  size: number;
+  sha256: string;
+  created_at: number;
+  /** The stored copy is gone: the chip warns, and the file can only be removed. */
+  missing: boolean;
+}
+
+/**
+ * One file's progress after a real pick, in pick order: `copying`, then `attached` or
+ * `skipped` (its reason is in the result's `skipped`). Nothing is sent for a cancel.
+ */
+export interface ChatFilesProgress {
+  /** The chat the file goes into: the new one, when attaching created it. */
+  conversation_id: Id;
+  name: string;
+  state: "copying" | "attached" | "skipped";
+}
+
+export interface AddedChatFiles {
+  /** The file picker was closed without a choice: nothing was created or added. */
+  cancelled: boolean;
+  added: ChatFile[];
+  /** Each with the engine's reason, shown as is. */
+  skipped: { name: string; reason: string }[];
+  /** The chat the files are in: a new one when none was open and something was picked. */
+  conversation_id: Id | null;
+}
+
 /** Limits the backend enforces (apps/desktop/src/projects.rs, dn_store::project). */
 export const PROJECT_NAME_MAX = 100;
 export const PROJECT_INSTRUCTIONS_MAX = 8000;
@@ -186,6 +231,13 @@ export interface SkillsOverview {
 
 export type MessageStatus = "streaming" | "complete" | "cancelled" | "error";
 
+/** A web page a cloud model's own search cited (#369). Untrusted: shown as text only. */
+export interface WebCitation {
+  url: string;
+  title?: string | null;
+  cited_text?: string | null;
+}
+
 export interface StoredMessage {
   id: Id;
   conversation_id: Id;
@@ -199,6 +251,10 @@ export interface StoredMessage {
   error: string | null;
   created_at: number;
   updated_at: number;
+  /** The pages the model's own web search cited (#369). */
+  web_citations?: WebCitation[];
+  /** Google's Search Suggestions are kept for this answer (#707); shown only in their frame. */
+  has_search_suggestions?: boolean;
 }
 
 // ---- app ----
@@ -252,12 +308,20 @@ export interface ChatSummary {
   text: string;
 }
 
+/** A chat got another model (#878). */
+export interface ModelSwitched {
+  /** "Allow for this chat" answers ended: the UI says so. */
+  grants_reset: boolean;
+}
+
 export interface TurnStarted {
   user_message: StoredMessage | null;
   assistant_message: StoredMessage;
   title: string | null;
   /** Label of the skill this answer is written with, if any. */
   skill: string | null;
+  /** "Allow for this chat" answers were dropped: this turn uses another model or provider. */
+  grants_reset: boolean;
 }
 
 /** An answer written with a skill (skills.rs `AnswerSkill`). */
@@ -279,6 +343,8 @@ export interface ApprovalPrompt {
   description: string;
   risk: RiskTier;
   policy: ApprovalPolicy;
+  /** The tool always needs a fresh approval (ADR-0013 §9.4): Allow once and Deny only. */
+  approval_required?: boolean;
   /** Exactly what the tool will receive; always shown. */
   arguments: unknown;
   /** Who asked: the chat's model, or an add-on (ADR-0013). */
@@ -326,6 +392,8 @@ export interface Settings {
   slots: Record<string, string>;
   /** Slots that have had a model (#219): never filled automatically again. */
   slots_filled?: string[];
+  /** Provider models that use their provider's own web search (#369). */
+  native_web_search?: string[];
   telemetry_enabled: boolean;
   /** First-run AI notice dismissed (T-STORE-09). Missing in older saves = not seen. */
   ai_notice_seen?: boolean;
@@ -337,6 +405,44 @@ export interface Settings {
   mcp_servers?: unknown[];
   /** Managed by the server commands; passed through untouched. */
   remote_servers?: unknown[];
+  /** Where the person said they are, for Gemini's free-tier terms (#854); never guessed. */
+  gemini_region?: Region;
+}
+
+/** Where the person said they are: the EEA, Switzerland or the UK, or elsewhere. */
+export type Region = "eea_ch_uk" | "elsewhere";
+
+export interface DataUse {
+  tone: "success" | "neutral" | "warning";
+  label: string;
+  detail: string;
+}
+
+/** A provider with a free API plan (#854), from Almend's own list. */
+export interface FreePlanPreset {
+  id: string;
+  name: string;
+  summary: string;
+  target:
+    | { kind: "server"; base_url: string; model_suffix: string | null }
+    | { kind: "provider"; provider_id: string };
+  key_url: string;
+  limits: string;
+  limits_source: string;
+  data_use: { by: "fixed"; data_use: DataUse } | { by: "region"; eea_ch_uk: DataUse; elsewhere: DataUse };
+  data_use_source: string;
+  checked: string;
+}
+
+/** Where the first-run tour stands (design: FirstRunGuide). Saved on this computer only. */
+export interface TourState {
+  status: "new" | "started" | "finished" | "stopped";
+  /** Checklist items done (`TOUR_ITEMS` in `tour/model.ts`). */
+  done: string[];
+  /** "Getting started" is hidden from the sidebar. */
+  hidden: boolean;
+  /** "Getting started" is collapsed to its title. */
+  collapsed: boolean;
 }
 
 export interface SlotInfo {
@@ -373,6 +479,8 @@ export interface ProviderInfo {
   id: string;
   name: string;
   key: KeyState;
+  /** The provider's own terms. */
+  terms_url?: string;
 }
 
 /** Where a catalogue model is (design-system §4, Download row). */
@@ -536,6 +644,18 @@ export interface RemoteModelView {
   tool_support: ToolSupport;
   /** The server said it itself (otherwise the user's answer, or nothing, counts). */
   tool_support_reported: boolean;
+  /** A model Ollama runs on its own cloud: cloud whatever the server's answer. */
+  ollama_cloud: boolean;
+  /** An Ollama model it couldn't check: counted as cloud too. */
+  ollama_unchecked: boolean;
+  /** The hosts OpenRouter names for it (free-plan preset); null or missing: not known. */
+  hosts?: string[] | null;
+}
+
+/** Where a model server's address is (ADR-0022 §4a); `named`: a local address given by a name. */
+export interface ServerAddress {
+  place: "this_computer" | "network" | "cloud";
+  named: boolean;
 }
 
 /** Whether a model server answers now (from `check_remote_server`). */
@@ -550,6 +670,13 @@ export interface RemoteServerView {
   name: string;
   base_url: string;
   key: KeyState;
+  address: ServerAddress;
+  /** Whether it passes requests on to another service, as the person answered; null: not answered. */
+  forwards: boolean | null;
+  /** Chats on it can reach a cloud (not a local server that answers by itself). */
+  cloud?: boolean;
+  /** The free-plan preset it was added from (#854). */
+  preset?: string | null;
   models: RemoteModelView[];
 }
 
@@ -675,6 +802,14 @@ export interface McpServerView {
   name: string;
   transport: McpTransportView;
   status: McpServerStatus | null;
+  /** Set for a service whose content needs consent to go to a cloud chat model (#478). */
+  cloud_consent?: CloudConsent | null;
+}
+
+export interface CloudConsent {
+  allowed: boolean;
+  /** The person answered (either way): Connect doesn't ask again. */
+  asked: boolean;
 }
 
 /** Settings › Tools › Connect (ADR-0018): one reviewed service. */
@@ -692,8 +827,33 @@ export interface ConnectEntryView {
   review_source: string;
   /** False: no longer reviewed (shown only when added, to offer removal). */
   reviewed: boolean;
+  /** Connect offers it now. A reviewed entry for the person's own app isn't offered yet (#484). */
+  offered: boolean;
+  /** `oauth`, or where the person's own app is made (#478). */
+  sign_in: "oauth" | "google" | "microsoft";
+  /** An app of this provider is already set up on another server and can be used again. */
+  own_app_ready: boolean;
   /** The tool server it is added as, if it is. */
   server_id: string | null;
+  /** A Node can take it: it signs in in the browser and has no data rules. */
+  node_ok: boolean;
+}
+
+/** The services the paired Node has, and whether it is signed in to each (asked now). */
+export interface NodeConnect {
+  node: string;
+  servers: { server: string; signed_in: boolean }[];
+}
+
+/** A change on the Node that applied. `warning` when the service couldn't cancel the sign-in. */
+export interface NodeConnectDone {
+  warning: string | null;
+}
+
+/** The person's own app, pasted in the guided setup (#478). The secret goes to the keychain. */
+export interface OwnAppInput {
+  client_id: string;
+  client_secret: string | null;
 }
 
 export interface ConnectView {
@@ -750,7 +910,18 @@ export interface NodeStatus {
   devices: number;
   /** Set up with `--reachable-from-outside` (#308). Missing from older Nodes: not shown. */
   reachable_from_outside?: boolean;
+  /** The Node's licence (#377). Missing from older Nodes: not shown. */
+  licence?: NodeLicence;
 }
+
+export type LicenceKind = "trial" | "founding" | "pro" | "alpha";
+
+/** As the Node checks it, offline (ADR-0014 §9a). Times are Unix seconds. */
+export type NodeLicence =
+  | { state: "valid"; kind: LicenceKind; licensee: string; expires_at: number | null }
+  | { state: "ended"; kind: LicenceKind; licensee: string; ended_at: number }
+  | { state: "missing" }
+  | { state: "unusable"; reason: string };
 
 export interface NodeDevice {
   id: string;
@@ -824,6 +995,8 @@ export interface IpcError {
   code: string;
   message: string;
   recovery?: RecoveryAction[];
+  /** A cloud model was refused for this service's content (#478). */
+  consent?: { server_id: string | null; name: string };
 }
 
 export function isIpcError(e: unknown): e is IpcError {
@@ -873,6 +1046,8 @@ export interface McpToolView {
   /** It sends, answers or pays: it always asks and every call is recorded. Only "Ask every
    * time" and "Off" can be chosen. */
   approval_required: boolean;
+  /** Who marked it: you (can be taken off), or the Connect list (can't, here). Null when unmarked. */
+  approval_required_by: "you" | "catalogue" | null;
   flag: "new" | "changed" | null;
   /** Sent back with "Mark reviewed". */
   fingerprint: string;
@@ -953,6 +1128,33 @@ export interface ArtifactSummary {
   updated_at: string;
 }
 
+/** The person's answer for one item of one artifact (`dn_artifacts::Grant`, ADR-0024 §4). */
+export interface ArtifactGrant {
+  capability: ArtifactCapability;
+  allowed: boolean;
+  /** A version the model wrote paused this answer until the person keeps it or turns it off. */
+  paused: boolean;
+  /** RFC 3339. */
+  decided_at: string;
+}
+
+/** `artifacts::PermissionsView`: the person's answers and the artifact's storage. */
+export interface ArtifactPermissionsView {
+  grants: ArtifactGrant[];
+  /** Bytes stored, keys and values together. */
+  storage_used: number;
+  storage_max: number;
+  /** Nothing is asked in an incognito chat: storage is refused there anyway. */
+  incognito: boolean;
+  /** The model an artifact's questions would go to (the Chat slot's), if one resolves. */
+  model: string | null;
+  /** What its model calls used today, and the day's limits. */
+  model_calls: number;
+  model_tokens: number;
+  model_max_calls: number;
+  model_max_tokens: number;
+}
+
 /** A version plus the model that made it (`null` for the user's own restores). */
 export type ArtifactVersionView = ArtifactVersion & { model: string | null };
 
@@ -978,6 +1180,76 @@ export type AddonPermission =
   | "jobs"
   | "models";
 
+/** Who allowed an add-on on a Node, and when (ADR-0014 §6a). */
+export interface NodeAllowedFrom {
+  /** The paired desktop that signed the consent. */
+  device: string;
+  /** That device was removed since: its consent no longer counts. */
+  removed: boolean;
+  /** Unix seconds the consent was signed. */
+  at: number;
+}
+
+/** What the consent dialog showed for a Node's add-on, sent back with the answer: what is
+ * signed is exactly this, and a Node that changed meanwhile gets nothing signed. */
+export interface NodeShown {
+  manifest_sha256: string;
+  version: string;
+  requests: { permission: AddonPermission; request_sha256: string; kept_scope?: unknown }[];
+  origins?: { origin: string; request_sha256: string | null }[];
+}
+
+/** A permission already in force on the Node, allowed from another computer: the dialog
+ * lists it ticked, and it is signed again only if it stays ticked. */
+export interface NodeKept {
+  permission: AddonPermission;
+  request_sha256: string;
+  from: string;
+  scope: string;
+  tools: string[];
+  hosts: string[];
+}
+
+/** One add-on a paired Node reports, as a row of the "On ‹Node›" card. */
+export interface NodeAddonRow {
+  id: string;
+  name: string;
+  version: string;
+  /** `running`, `off` or `not_running`. */
+  state: "running" | "off" | "not_running";
+  /** Why it isn't running, in words, when `state` is `not_running`. */
+  reason: string | null;
+  needs_consent: boolean;
+  has_jobs: boolean;
+  allowed_from: NodeAllowedFrom | null;
+  /** What the consent dialog lists, from the Node's own list. */
+  consent: AddonConsentRequest;
+  shown: NodeShown;
+  kept: NodeKept[];
+}
+
+/** What a paired Node reports about its add-ons. */
+export interface NodeAddons {
+  /** The Node's name. */
+  node: string;
+  /** Whether the Node has background jobs paused, as it reports. */
+  jobs_paused: boolean;
+  addons: NodeAddonRow[];
+  /** Set when the Node's services couldn't be read; only the ones in use are listed. */
+  services_unavailable?: string | null;
+}
+
+/** The daily token budget for every add-on's background jobs, and today's use of it. */
+export interface AddonBudget {
+  /** The limit, or null when none is set. */
+  tokens: number | null;
+  used_today: number;
+  /** The most the jobs used on one day in the last 7 days; null when they used nothing. */
+  suggested: number | null;
+  /** Unix seconds when today's use reached the limit, once it has. */
+  reached_at: number | null;
+}
+
 /** A row of Settings › Add-ons. */
 export interface AddonSummary {
   id: string;
@@ -993,6 +1265,10 @@ export interface AddonSummary {
   has_jobs: boolean;
   /** Set when "Local models only" refused its last model run: the warning on its page and row. */
   cloud_refused: string | null;
+  /** The refusal is the one "Review…" answers: the question naming both providers. */
+  cloud_review: boolean;
+  /** Unix seconds when today's use reached the daily token budget, for an add-on with a job on. */
+  budget_reached: number | null;
 }
 
 export interface AddonPermissionView {
@@ -1039,6 +1315,16 @@ export interface AddonJob {
   /** "Run it now?", when one is waiting. */
   question: { scheduled_for: number; missed: number } | null;
   running: boolean;
+  /** The last 7 local days, newest first, today included (zeros for a quiet day); empty before the job clock runs. */
+  usage: JobDayUsage[];
+}
+
+/** What a job's runs used on one local day. */
+export interface JobDayUsage {
+  /** Days since 1970-01-01, in the person's time zone. */
+  day: number;
+  runs: number;
+  tokens: number;
 }
 
 /** A job's call held for the person. */
@@ -1056,13 +1342,38 @@ export interface HeldCall {
 export interface AddonDetail {
   summary: AddonSummary;
   permissions: AddonPermissionView[];
+  /** Connected services with data rules whose content it may read (ADR-0022 Amendment A). */
+  origins?: AddonOrigin[];
   chats_all: boolean;
   chats_projects: Id[];
   knowledge_projects: Id[];
+  /** The tools it gives models to call. */
+  tools: AddonToolView[];
   jobs: AddonJob[];
   held: HeldCall[];
   /** "Local models only" for its use of the person's models. */
   models_local_only: boolean;
+  /** Its cloud consent names the Chat and the Background model's providers. */
+  cloud_covers_background: boolean;
+}
+
+/** What "Let ‹add-on› use cloud models?" opens with. */
+export interface CloudConsentBegun {
+  /** The one-time consent that turning "Local models only" off needs. */
+  token: string;
+  /** The cloud provider of the Chat model; null for a model on this computer. */
+  chat_provider: string | null;
+  /** The cloud provider of the Background model; null when it is local or none is chosen. */
+  background_provider: string | null;
+}
+
+/** A tool an add-on adds. `approval_required_by` "addon" is its own code's mark: locked. */
+export interface AddonToolView {
+  name: string;
+  description: string;
+  tier: RiskTier;
+  approval_required: boolean;
+  approval_required_by: "you" | "addon" | null;
 }
 
 /** One consent dialog: only the permissions not asked about yet. */
@@ -1073,6 +1384,20 @@ export interface AddonConsentRequest {
   /** First start (true) or a new version asking for more. */
   first: boolean;
   permissions: AddonPermissionView[];
+  /** Services with data rules its tools reach. */
+  origins?: AddonOrigin[];
+}
+
+export interface AddonOrigin {
+  /** `mcp:<server id>`. */
+  origin: string;
+  /** The service's name for the person: "Gmail". */
+  service: string;
+  granted: boolean;
+  /** "Removed from ‹Node›." and the like. */
+  note?: string | null;
+  /** False for a grant nothing asks for any more: shown, and can't be kept. */
+  keepable?: boolean;
 }
 
 export interface AddonConsentAnswer {
@@ -1080,6 +1405,8 @@ export interface AddonConsentAnswer {
   chats_all: boolean;
   chats_projects: Id[];
   knowledge_projects: Id[];
+  /** A Node's dialog: the services (`mcp:<server>`) whose results it may read there. */
+  origins?: string[];
 }
 
 // ---- Settings › Memory (MemorySettings)
@@ -1252,4 +1579,157 @@ export interface EntityQuery {
   kind?: EntityKind;
   query?: string;
   scope?: string;
+}
+
+// ---- Add-on views (ADR-0013 §9.3 and §10): what the host sends the UI to draw. All text is the
+// add-on's, drawn as plain text.
+
+export interface AddonViewSummary {
+  addon: string;
+  addon_name: string;
+  view: string;
+  title: string;
+  placement: "sidebar" | "settings";
+}
+
+export type HostVerb =
+  | { verb: "open_mail_thread"; server: string; thread: string }
+  | { verb: "choose_model"; slot: "chat" | "background" }
+  | { verb: "open_addon_setting"; key: string; label: string }
+  | { verb: "unsupported" };
+
+export type DrawnAction =
+  | { kind: "verb"; verb: HostVerb; label: string; available: boolean }
+  | { kind: "view"; view: string; label: string }
+  | { kind: "tool"; label: string }
+  | { kind: "unsupported" };
+
+export interface DrawnItem {
+  title: string;
+  subtitle: string | null;
+  reason: string | null;
+  badges: string[];
+  actions: DrawnAction[];
+}
+
+export type Drawn =
+  | { kind: "heading"; text: string }
+  | { kind: "text"; text: string }
+  | { kind: "notice"; tone: "info" | "warning" | "error"; text: string; actions: DrawnAction[] }
+  | { kind: "key_value"; entries: [string, string][] }
+  | { kind: "items"; items: DrawnItem[] }
+  | { kind: "draft"; fields: [string, string][]; body: string; previous_body: string | null }
+  | { kind: "empty"; title: string; text: string | null }
+  | { kind: "section"; title: string; subtitle: string | null; blocks: Drawn[] }
+  | { kind: "model_text"; model: string; local: boolean; source: string; complete: boolean; lines: [string, string][] }
+  | { kind: "model_unknown" }
+  | { kind: "loading"; label: string; lines: number | null }
+  | { kind: "unsupported" };
+
+export interface RenderedView {
+  title: string;
+  blocks: Drawn[];
+}
+
+/** Where a pressed verb takes the person. A `link` is opened only through `open_link`. */
+export type VerbTarget =
+  | { open: "model_choice"; slot: "chat" | "background" }
+  | { open: "addon_setting"; addon: string; key: string }
+  | { open: "link"; url: string };
+
+/** Settings › Voice (voice.rs `VoiceSettings`, ADR-0026 stage 1). */
+export interface VoiceSettings {
+  /** The mic button; `null`: on once a speech model is ready. */
+  dictation: boolean | null;
+  model: string | null;
+  /** A Whisper language code; `null` detects the language. */
+  language: string | null;
+  close_on_blur: boolean;
+  max_seconds: number;
+}
+
+export type SpeechDownload =
+  | { state: "not_downloaded" }
+  | { state: "downloading"; done: number; total: number }
+  | { state: "verifying" }
+  | { state: "ready" }
+  | { state: "failed"; message: string };
+
+export interface SpeechModelRow {
+  id: string;
+  name: string;
+  size: number;
+  memory_mb: number;
+  license: string;
+  model_card: string;
+  recommended: boolean;
+  fit: "ready" | "caution" | "wont_fit";
+  download: SpeechDownload;
+}
+
+export interface VoiceStatus {
+  settings: VoiceSettings;
+  models: SpeechModelRow[];
+  active_model: string | null;
+  dictation_on: boolean;
+  problem: string | null;
+  languages: string[];
+  max_seconds_choices: number[];
+}
+
+// ---- Activity (#897)
+
+export type ActivityWho =
+  | { kind: "chat"; id: string | null }
+  | { kind: "addon"; id: string; name: string; job: string | null };
+export type ActivityApproval = "read" | "always" | "this_call" | "chat_grant" | "held";
+export type ActivityResult = "done" | "refused" | "failed";
+
+export interface ActivityRow {
+  id: number;
+  at_ms: number;
+  source: string;
+  capability_id: string;
+  title: string;
+  server_id: string;
+  risk: string;
+  who: ActivityWho;
+  approval: ActivityApproval | null;
+  outcome: ActivityResult;
+  reason: string | null;
+  /** Null for a Sensitive tool's call unless full text is on, and for a removed one. */
+  arguments: string | null;
+  fingerprint: string | null;
+  /** The device that answered a held call, by the name it had then. */
+  via_device: string | null;
+  chat_title: string | null;
+}
+
+export interface ActivityFilter {
+  who_kind: "chat" | "addon" | "node" | null;
+  outcome: ActivityResult | null;
+  text: string | null;
+  before_id: number | null;
+}
+
+/** What is known about the paired Node's activity rows (#999). */
+export interface NodeActivityStatus {
+  paired: boolean;
+  /** The paired Node's name. */
+  name: string | null;
+  /** When rows last came across (ms), if they ever have. */
+  last_copied_ms: number | null;
+  /** Why the last try failed, until one works. */
+  problem: { code: string; message: string } | null;
+  /** A "Delete activity" the Node hasn't heard yet. */
+  delete_pending: boolean;
+  failures: number;
+}
+
+export interface ActivityView {
+  entries: ActivityRow[];
+  more: boolean;
+  keep_full_text: boolean;
+  /** Calls since Almend started that couldn't be listed. */
+  unrecorded: number;
 }

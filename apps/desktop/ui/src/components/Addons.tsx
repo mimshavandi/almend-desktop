@@ -1,20 +1,40 @@
 import { ChevronDown, ChevronLeft, ChevronRight, CircleOff, Hand, OctagonAlert, ShieldAlert, ShieldQuestion } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { Api } from "../ipc/commands";
 import {
+  type AddonViewSummary,
+  errorCode,
   errorMessage,
+  type AddonBudget,
   type AddonConsentRequest,
   type AddonDetail,
   type AddonJob,
   type AddonPermissionView,
   type AddonSummary,
+  type CloudConsentBegun,
   type HeldCall,
   type MissedRunRule,
 } from "../ipc/types";
 import { AddonConsent } from "./AddonConsent";
+import { AddonTools } from "./AddonTools";
+import { NodeAddonsCard } from "./NodeAddons";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { permissionHelp, permissionLabel, ruleLabel, runText, scheduleText, sortPermissions, timeText } from "./addonText";
-import { Badge, Button, ICON, InlineMessage, Select, Skeleton, Switch } from "./primitives";
+import {
+  dayText,
+  isOverBudget,
+  originHelp,
+  permissionHelp,
+  permissionLabel,
+  CLOUD_HELP_BOTH,
+  CLOUD_HELP_CHAT,
+  ruleLabel,
+  runText,
+  scheduleText,
+  sortPermissions,
+  timeText,
+  tokensText,
+} from "./addonText";
+import { Badge, Button, ICON, InlineMessage, Select, Skeleton, Switch, TextField } from "./primitives";
 import { useToast } from "./toast";
 
 const BADGE_ICON = { size: 12, strokeWidth: 1.5 } as const;
@@ -42,13 +62,26 @@ function useLoad<T>(fetch: () => Promise<T>) {
  * one add-on's page with what it may do and its background jobs. Shown only in a build
  * with add-ons.
  */
-export function AddonsPage({ api }: { api: Api }) {
-  const [open, setOpen] = useState<string | null>(null);
+export function AddonsPage({
+  api,
+  open: initialOpen,
+  settingsViews = [],
+  renderView,
+}: {
+  api: Api;
+  open?: string | undefined;
+  /** The views add-ons placed in their own page here. */
+  settingsViews?: AddonViewSummary[] | undefined;
+  renderView?: ((v: AddonViewSummary) => ReactNode) | undefined;
+}) {
+  const [open, setOpen] = useState<string | null>(initialOpen ?? null);
   const [list, reloadList] = useLoad(useCallback(() => api.addonsList(), [api]));
   const [paused, setPaused] = useState<boolean | null>(null);
   const toast = useToast();
   const openButtons = useRef(new Map<string, HTMLButtonElement>());
   const [version, setVersion] = useState(0);
+  // "Set budget" on an add-on's page comes back here and asks the budget card for its field.
+  const [budgetAsk, setBudgetAsk] = useState(0);
 
   useEffect(() => {
     void reloadList();
@@ -71,11 +104,26 @@ export function AddonsPage({ api }: { api: Api }) {
   };
 
   if (open !== null) {
-    return <AddonPage api={api} id={open} version={version} onBack={back} />;
+    return (
+      <AddonPage
+        api={api}
+        id={open}
+        version={version}
+        views={settingsViews.filter((v) => v.addon === open)}
+        renderView={renderView}
+        onBack={back}
+        onSetBudget={() => {
+          setOpen(null);
+          void reloadList(true);
+          setBudgetAsk((n) => n + 1);
+        }}
+      />
+    );
   }
 
   const anyJobs = list.kind === "ready" && list.value.some((a) => a.has_jobs);
   return (
+    <>
     <section className="card" aria-label="Add-ons in this copy of Almend" aria-busy={list.kind === "loading"}>
       <p className="dn-help">
         Built into this copy of Almend. They follow the same rules as everything else: tools ask before they change
@@ -157,6 +205,179 @@ export function AddonsPage({ api }: { api: Api }) {
         </ul>
       )}
     </section>
+    {anyJobs && <BudgetCard api={api} version={version} ask={budgetAsk} />}
+    <NodeAddonsCard api={api} />
+    </>
+  );
+}
+
+const MIN_BUDGET = 1000;
+
+/** A whole number from what was typed ("12,400", "12 400"), or null. */
+function parseTokens(text: string): number | null {
+  // Commas, spaces and underscores group digits; a dot only as a thousands separator
+  // ("1.500"), so "1500.5" is refused, not read as 15005.
+  const t = text.trim();
+  const digits = /^\d{1,3}(\.\d{3})+$/.test(t) ? t.replace(/\./g, "") : t.replace(/[\s,_]/g, "");
+  if (!/^\d+$/.test(digits)) return null;
+  const n = Number(digits);
+  return Number.isSafeInteger(n) ? n : null;
+}
+
+/**
+ * The daily token budget (design system: AddonsSettings, #314): one limit for the background
+ * jobs of every add-on together. No job can be turned on without one.
+ */
+function BudgetCard({ api, version, ask }: { api: Api; version: number; ask: number }) {
+  const toast = useToast();
+  const [view, reload] = useLoad(useCallback(() => api.addonsBudget(), [api]));
+  const [on, setOn] = useState(false);
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [announce, setAnnounce] = useState("");
+  // The number the switch brings back after being turned off.
+  const remembered = useRef<number | null>(null);
+  const field = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (version > 0) void reload(true);
+  }, [version, reload]);
+
+  useEffect(() => {
+    if (view.kind !== "ready") return;
+    const t = view.value.tokens;
+    if (t === null) return;
+    setOn(true);
+    remembered.current = t;
+    setText((typed) => (parseTokens(typed) === t ? typed : t.toLocaleString()));
+  }, [view]);
+
+  // "Set budget" from a job: the switch goes on and the field is ready, nothing is saved yet.
+  useEffect(() => {
+    if (ask === 0) return;
+    setOn(true);
+    requestAnimationFrame(() => field.current?.focus());
+  }, [ask]);
+
+  const save = async (value: string) => {
+    if (value.trim() === "") return;
+    const n = parseTokens(value);
+    if (n === null || n < MIN_BUDGET) {
+      setError(`Enter a whole number of ${MIN_BUDGET.toLocaleString()} or more.`);
+      return;
+    }
+    setError(null);
+    if (view.kind === "ready" && view.value.tokens === n) return;
+    try {
+      await api.addonsSetBudget(n);
+      setAnnounce("Budget saved");
+      remembered.current = n;
+      setText(n.toLocaleString());
+      await reload(true);
+    } catch (e) {
+      toast({ tone: "error", title: `Couldn't save the budget. ${errorMessage(e)}` });
+    }
+  };
+
+  const toggle = async (next: boolean) => {
+    setOn(next);
+    setError(null);
+    try {
+      if (!next) {
+        await api.addonsSetBudget(null);
+        setAnnounce("Limit removed");
+      } else if (remembered.current !== null) {
+        await api.addonsSetBudget(remembered.current);
+        setText(remembered.current.toLocaleString());
+        setAnnounce("Budget saved");
+      } else {
+        requestAnimationFrame(() => field.current?.focus());
+      }
+      await reload(true);
+    } catch (e) {
+      setOn(!next);
+      toast({ tone: "error", title: `Couldn't change that. ${errorMessage(e)}` });
+    }
+  };
+
+  const b: AddonBudget | null = view.kind === "ready" ? view.value : null;
+  const limit = b?.tokens ?? null;
+  const reached = b !== null && limit !== null && b.used_today >= limit;
+  return (
+    <section className="card" aria-labelledby="addon-budget-h" data-testid="addon-budget">
+      <h3 id="addon-budget-h">Daily token budget</h3>
+      <p className="dn-help">
+        Counts the tokens background jobs send to your models and get back, all add-ons together. A run that wouldn't fit
+        doesn't start. A run that has started always finishes.
+      </p>
+      {reached && b !== null && b.reached_at !== null && (
+        <InlineMessage tone="warning">
+          Daily budget reached at {timeText(b.reached_at)}. Background jobs run again tomorrow, or raise the budget.
+        </InlineMessage>
+      )}
+      {view.kind === "error" && (
+        <InlineMessage
+          tone="error"
+          action={
+            <Button size="sm" onClick={() => void reload()}>
+              Retry
+            </Button>
+          }
+        >
+          Couldn't read today's token use. {view.message}
+        </InlineMessage>
+      )}
+      <Switch label="Limit tokens a day" checked={on} onCheckedChange={(v) => void toggle(v)} />
+      {on && (
+        <TextField
+          ref={field}
+          label="Tokens a day"
+          inputMode="numeric"
+          autoComplete="off"
+          value={text}
+          error={error}
+          help={
+            b === null
+              ? undefined
+              : b.suggested === null
+                ? "Your jobs haven't used any tokens in the last 7 days."
+                : `Your jobs used at most ${b.suggested.toLocaleString()} tokens on one day in the last 7 days.`
+          }
+          onChange={(e) => {
+            setText(e.target.value);
+            setError(null);
+          }}
+          onBlur={(e) => void save(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") void save(e.currentTarget.value);
+          }}
+        />
+      )}
+      {b !== null &&
+        (limit !== null ? (
+          <div className="dl-progress">
+            <div
+              className="dl-bar"
+              role="meter"
+              aria-label="Tokens used today"
+              aria-valuemin={0}
+              aria-valuemax={limit}
+              aria-valuenow={Math.min(b.used_today, limit)}
+              aria-valuetext={`${b.used_today.toLocaleString()} of ${limit.toLocaleString()} tokens used today`}
+            >
+              <span style={{ width: `${Math.min(100, (b.used_today / limit) * 100)}%` }} />
+            </div>
+            <span className="dn-help">
+              {b.used_today.toLocaleString()} of {limit.toLocaleString()} tokens used today
+            </span>
+          </div>
+        ) : (
+          <span className="dn-help">{b.used_today.toLocaleString()} tokens used today</span>
+        ))}
+      <div className="dn-visually-hidden" role="status" aria-live="polite">
+        {announce}
+      </div>
+    </section>
   );
 }
 
@@ -185,15 +406,42 @@ function StatusBadge({ a, paused }: { a: AddonSummary; paused: boolean }) {
         Needs your OK
       </Badge>
     );
+  if (a.budget_reached !== null)
+    return (
+      <Badge tone="warning" icon={<OctagonAlert {...BADGE_ICON} aria-hidden="true" />}>
+        Budget reached · {timeText(a.budget_reached)}
+      </Badge>
+    );
   if (paused && a.has_jobs) return <Badge>Paused</Badge>;
   return null;
 }
 
-function AddonPage({ api, id, version, onBack }: { api: Api; id: string; version: number; onBack: () => void }) {
+function AddonPage({
+  api,
+  id,
+  version,
+  views,
+  renderView,
+  onBack,
+  onSetBudget,
+}: {
+  api: Api;
+  id: string;
+  version: number;
+  views: AddonViewSummary[];
+  renderView: ((v: AddonViewSummary) => ReactNode) | undefined;
+  onBack: () => void;
+  onSetBudget: () => void;
+}) {
   const toast = useToast();
   const [detail, reload] = useLoad(useCallback(() => api.addonDetail(id), [api, id]));
   const [consent, setConsent] = useState<AddonConsentRequest | null>(null);
   const [announce, setAnnounce] = useState("");
+  // "Let ‹add-on› use cloud models?", from the switch or from "Review…" on a refused run.
+  const [cloudAsk, setCloudAsk] = useState<CloudConsentBegun | null>(null);
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  // The job whose switch stayed off because no daily token budget is set.
+  const [needsBudget, setNeedsBudget] = useState<string | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
@@ -201,12 +449,27 @@ function AddonPage({ api, id, version, onBack }: { api: Api; id: string; version
   }, [reload, version]);
   useEffect(() => heading.current?.focus(), [detail.kind === "ready"]);
 
-  const act = async (what: Promise<unknown>, done?: string) => {
+  const act = async (what: Promise<unknown>, done?: string): Promise<boolean> => {
+    let ok = true;
     try {
       await what;
       if (done !== undefined) setAnnounce(done);
     } catch (e) {
+      ok = false;
       toast({ tone: "error", title: errorMessage(e) });
+    }
+    await reload(true);
+    return ok;
+  };
+
+  const turnJob = async (job: AddonJob, on: boolean) => {
+    try {
+      await api.addonSetJobEnabled(id, job.id, on);
+      setNeedsBudget(null);
+      setAnnounce(`${job.name} ${on ? "on" : "off"}`);
+    } catch (e) {
+      if (errorCode(e) === "budget_required") setNeedsBudget(job.id);
+      else toast({ tone: "error", title: errorMessage(e) });
     }
     await reload(true);
   };
@@ -218,6 +481,15 @@ function AddonPage({ api, id, version, onBack }: { api: Api; id: string; version
       if (mine !== undefined) setConsent(mine);
     } catch (e) {
       toast({ tone: "error", title: errorMessage(e) });
+    }
+  };
+
+  const askCloud = async () => {
+    setCloudError(null);
+    try {
+      setCloudAsk(await api.addonCloudConsentBegin(id));
+    } catch (e) {
+      setCloudError(errorMessage(e));
     }
   };
 
@@ -278,7 +550,33 @@ function AddonPage({ api, id, version, onBack }: { api: Api; id: string; version
         )}
       </div>
       {!running && a.reason !== null && <InlineMessage tone="error">{a.reason}</InlineMessage>}
-      {running && a.cloud_refused !== null && <InlineMessage tone="warning">{a.cloud_refused}</InlineMessage>}
+      {running && a.cloud_refused !== null && (
+        <InlineMessage
+          tone="warning"
+          action={
+            a.cloud_review ? (
+              <Button size="sm" onClick={() => void askCloud()}>
+                Review…
+              </Button>
+            ) : undefined
+          }
+        >
+          {a.cloud_refused}
+        </InlineMessage>
+      )}
+      {cloudError !== null && cloudAsk === null && <InlineMessage tone="error">{cloudError}</InlineMessage>}
+      {running && a.budget_reached !== null && (
+        <InlineMessage
+          tone="warning"
+          action={
+            <Button size="sm" onClick={onSetBudget}>
+              Change budget
+            </Button>
+          }
+        >
+          Daily budget reached at {timeText(a.budget_reached)}. Its jobs run again tomorrow, or raise the budget.
+        </InlineMessage>
+      )}
 
       {d.permissions.length > 0 && (
         <section className="card" aria-labelledby="addon-perms-h">
@@ -312,20 +610,53 @@ function AddonPage({ api, id, version, onBack }: { api: Api; id: string; version
                     );
                 }}
               />
+              {p.permission === "tools.call" &&
+                (d.origins ?? []).map((o) => (
+                  <Switch
+                    key={o.origin}
+                    label={`Read what ${o.service} returns`}
+                    description={originHelp(a.name, o.service, o.granted)}
+                    checked={o.granted}
+                    disabled={!running}
+                    onCheckedChange={(on) =>
+                      void act(
+                        api.addonSetOriginGrant(a.id, o.origin, on),
+                        on
+                          ? `${a.name} can read what ${o.service} returns`
+                          : `${a.name} no longer reads ${o.service}. What it kept from ${o.service} was removed.`,
+                      ).then((ok) => {
+                        if (ok && !on) toast({ tone: "info", title: `${a.name} no longer reads ${o.service}. What it kept from ${o.service} was removed.` });
+                      })
+                    }
+                  />
+                ))}
               {p.permission === "models" && (
                 <LocalOnlyRow
                   api={api}
                   id={a.id}
                   name={a.name}
                   on={d.models_local_only}
+                  coversBackground={d.cloud_covers_background}
                   allowed={p.allowed}
                   disabled={!running}
                   act={act}
+                  onAsk={() => void askCloud()}
                 />
               )}
             </div>
           ))}
         </section>
+      )}
+
+      {d.tools.length > 0 && (
+        <AddonTools
+          api={api}
+          id={a.id}
+          name={a.name}
+          tools={d.tools}
+          off={!running || a.state === "off"}
+          onChanged={() => void reload(true)}
+        />
       )}
 
       {d.jobs.length > 0 && (
@@ -339,7 +670,8 @@ function AddonPage({ api, id, version, onBack }: { api: Api; id: string; version
               held={d.held.filter((h) => h.job_id === j.id)}
               addonName={a.name}
               disabled={!running || a.state === "off"}
-              onEnabled={(on) => void act(api.addonSetJobEnabled(a.id, j.id, on), `${j.name} ${on ? "on" : "off"}`)}
+              onEnabled={(on) => void turnJob(j, on)}
+              needsBudget={needsBudget === j.id ? onSetBudget : null}
               onRule={(r) => void act(api.addonSetMissedRule(a.id, j.id, r))}
               onAnswer={(runNow) =>
                 void act(api.addonAnswerQuestion(a.id, j.id, runNow), runNow ? `${j.name} runs now` : `${j.name} skipped`)
@@ -352,9 +684,19 @@ function AddonPage({ api, id, version, onBack }: { api: Api; id: string; version
         </section>
       )}
 
+      {renderView !== undefined && views.map((v) => <div key={v.view}>{renderView(v)}</div>)}
+
       <div className="dn-visually-hidden" role="status" aria-live="polite">
         {announce}
       </div>
+      <CloudConsentQuestion
+        api={api}
+        id={a.id}
+        name={a.name}
+        begun={cloudAsk}
+        onClose={() => setCloudAsk(null)}
+        act={act}
+      />
       {consent !== null && (
         <AddonConsent
           api={api}
@@ -376,84 +718,116 @@ function firstSentence(text: string): string {
 }
 
 /**
- * "Local models only" under "Use your Chat model" (Design System v49, AddonsSettings): on by
- * default, disabled while the permission is off. Turning it off asks once; the confirm
- * opens with a one-time consent from the backend, which turning it off needs.
+ * "Local models only" under "Use your models" (Design System v49, AddonsSettings): on by
+ * default, disabled while the permission is off. Turning it off opens the question
+ * ([`CloudConsentQuestion`]), which the page owns, as "Review…" opens it too.
  */
 function LocalOnlyRow({
   api,
   id,
   name,
   on,
+  coversBackground,
   allowed,
   disabled,
   act,
+  onAsk,
 }: {
   api: Api;
   id: string;
   name: string;
   on: boolean;
+  /** The cloud consent names the Chat and the Background model's providers. */
+  coversBackground: boolean;
   allowed: boolean;
   disabled: boolean;
-  act: (what: Promise<unknown>, done?: string) => Promise<void>;
+  act: (what: Promise<unknown>, done?: string) => Promise<unknown>;
+  onAsk: () => void;
 }) {
-  const [consent, setConsent] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
   const help = !allowed
-    ? "Allow “Use your Chat model” first."
+    ? "Allow “Use your models” first."
     : on
       ? `${name} uses your Chat model only when it runs on this computer.`
-      : `${name} uses your Chat model wherever it runs, including in the cloud. What it reads goes to that model.`;
-  const ask = async () => {
-    setError(null);
-    try {
-      setConsent(await api.addonCloudConsentBegin(id));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  };
+      : coversBackground
+        ? CLOUD_HELP_BOTH
+        : CLOUD_HELP_CHAT;
   return (
-    <>
-      <Switch
-        label="Local models only"
-        ariaLabel={`Local models only for ${name}`}
-        description={help}
-        checked={on}
-        disabled={disabled || !allowed}
-        onCheckedChange={(v) => {
-          if (v) void act(api.addonSetModelsLocalOnly(id, true), `Local models only is on for ${name}`);
-          else void ask();
-        }}
-      />
-      {error !== null && consent === null && <InlineMessage tone="error">{error}</InlineMessage>}
-      <ConfirmDialog
-        open={consent !== null}
-        onOpenChange={(o) => {
-          if (!o && !busy) setConsent(null);
-        }}
-        title={`Let ${name} use a cloud model?`}
-        cancelLabel="Keep local only"
-        confirmLabel="Allow cloud"
-        busy={busy}
-        error={error}
-        onConfirm={() => {
-          if (consent === null) return;
-          setBusy(true);
+    <Switch
+      label="Local models only"
+      ariaLabel={`Local models only for ${name}`}
+      description={help}
+      checked={on}
+      disabled={disabled || !allowed}
+      onCheckedChange={(v) => {
+        if (v) void act(api.addonSetModelsLocalOnly(id, true), `Local models only is on for ${name}`);
+        else onAsk();
+      }}
+    />
+  );
+}
+
+/** The question's body: the approved text names the providers of the Chat and Background models. */
+export function cloudQuestionBody(name: string, b: CloudConsentBegun): string {
+  // No cloud Background model: the dialog that shipped before, word for word.
+  if (b.background_provider === null)
+    return `What ${name} reads (your chats, files or tool results) may then be sent to your Chat model’s provider.`;
+  const to =
+    b.chat_provider !== null && b.background_provider !== null
+      ? `your Chat model’s provider (${b.chat_provider}) and your Background model’s provider (${b.background_provider})`
+      : `your Background model’s provider (${b.background_provider})`;
+  return `${name} reads your mail and other content. If you allow this, what it reads may be sent to ${to}. Each provider’s terms apply.`;
+}
+
+/**
+ * "Let ‹add-on› use cloud models?": asked once per add-on, naming the Chat and the Background
+ * model's providers. Open while `begun` is set; the one-time consent in it is what turning
+ * "Local models only" off needs. "Keep local only" is the default.
+ */
+function CloudConsentQuestion({
+  api,
+  id,
+  name,
+  begun,
+  onClose,
+  act,
+}: {
+  api: Api;
+  id: string;
+  name: string;
+  begun: CloudConsentBegun | null;
+  onClose: () => void;
+  act: (what: Promise<unknown>, done?: string) => Promise<unknown>;
+}) {
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  return (
+    <ConfirmDialog
+      open={begun !== null}
+      onOpenChange={(o) => {
+        if (!o && !busy) {
           setError(null);
-          void api
-            .addonSetModelsLocalOnly(id, false, consent)
-            .then(() => act(Promise.resolve(), `${name} may use a cloud model`))
-            .then(() => setConsent(null))
-            .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
-            .finally(() => setBusy(false));
-        }}
-      >
-        <p>
-          What {name} reads (your chats, files or tool results) may then be sent to your Chat model&rsquo;s provider.
-        </p>
-      </ConfirmDialog>
-    </>
+          onClose();
+        }
+      }}
+      title={begun?.background_provider === null ? `Let ${name} use a cloud model?` : `Let ${name} use cloud models?`}
+      cancelLabel="Keep local only"
+      confirmLabel={begun?.background_provider === null ? "Allow cloud" : "Allow cloud models"}
+      busy={busy}
+      error={error}
+      onConfirm={() => {
+        if (begun === null) return;
+        setBusy(true);
+        setError(null);
+        void api
+          .addonSetModelsLocalOnly(id, false, begun.token)
+          .then(() => act(Promise.resolve(), `${name} may use cloud models`))
+          .then(onClose)
+          .catch((e: unknown) => setError(errorMessage(e)))
+          .finally(() => setBusy(false));
+      }}
+    >
+      <p>{begun === null ? null : cloudQuestionBody(name, begun)}</p>
+    </ConfirmDialog>
   );
 }
 
@@ -501,6 +875,7 @@ function JobRow({
   addonName,
   disabled,
   onEnabled,
+  needsBudget,
   onRule,
   onAnswer,
   onHeld,
@@ -510,6 +885,8 @@ function JobRow({
   addonName: string;
   disabled: boolean;
   onEnabled: (on: boolean) => void;
+  /** Set when the switch stayed off for want of a budget: opens the budget card. */
+  needsBudget: (() => void) | null;
   onRule: (r: MissedRunRule | null) => void;
   onAnswer: (runNow: boolean) => void;
   onHeld: (h: HeldCall, approve: boolean) => void;
@@ -538,7 +915,14 @@ function JobRow({
         <span className="dn-help">{scheduleText(job.schedule)}</span>
         <span className="dn-help">
           {latest === undefined ? (job.enabled ? "Hasn't run yet" : "Off") : runText(latest)}
+          {latest !== undefined && isOverBudget(latest) && (
+            <>
+              {" "}
+              <Badge>Over budget</Badge>
+            </>
+          )}
         </span>
+        {tokensText(job.usage) !== null && <span className="dn-help">{tokensText(job.usage)}</span>}
         <div className="addon-job-controls">
           <label className="dn-help" htmlFor={ruleId}>
             If missed
@@ -574,11 +958,38 @@ function JobRow({
             </Button>
           )}
         </div>
+        {history && job.usage[0] !== undefined && (
+          <table className="addon-usage" aria-label={`Token use by day for ${job.name}`}>
+            <caption className="dn-help">Token use by day</caption>
+            <thead>
+              <tr>
+                <th scope="col">Day</th>
+                <th scope="col">Runs</th>
+                <th scope="col">Tokens</th>
+              </tr>
+            </thead>
+            <tbody>
+              {job.usage.map((d) => (
+                <tr key={d.day}>
+                  <th scope="row">{dayText(d.day, job.usage[0]?.day ?? d.day)}</th>
+                  <td>{d.runs === 0 ? "No runs" : d.runs}</td>
+                  <td>{d.tokens.toLocaleString()}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
         {history && (
           <ul className="addon-history">
             {job.history.map((r) => (
               <li key={r.id} className="dn-help">
                 {runText(r)}
+                {isOverBudget(r) && (
+                  <>
+                    {" "}
+                    <Badge>Over budget</Badge>
+                  </>
+                )}
               </li>
             ))}
           </ul>
@@ -624,6 +1035,18 @@ function JobRow({
             </div>
           </div>
         ))}
+        {needsBudget !== null && (
+          <InlineMessage
+            tone="info"
+            action={
+              <Button size="sm" onClick={needsBudget}>
+                Set budget
+              </Button>
+            }
+          >
+            Set a daily token budget before turning on a job, so background jobs can't use more than you planned.
+          </InlineMessage>
+        )}
       </div>
       <div className="row-actions">
         <Switch label={`Run ${job.name}`} checked={job.enabled} disabled={disabled} onCheckedChange={onEnabled} />

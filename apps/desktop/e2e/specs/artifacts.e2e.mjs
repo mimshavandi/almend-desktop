@@ -353,4 +353,75 @@ describe("artifacts", () => {
     console.log("multi-file artifact:", JSON.stringify(r));
     expect(r).toEqual({ origin: "null", charts: 1, points: 3, color: "rgb(1, 2, 3)" });
   });
+
+  // ADR-0024 §4: an artifact that asks for storage gets window.almend over its render's port,
+  // and every call goes through the app's checks in Rust (on Windows, through the artifact
+  // webview's relay). There's no way to allow it yet, so every call is refused.
+  it("window.almend is there, refuses storage until the person allows it in the pane, then works", async () => {
+    await (await byTestId("new-chat")).click();
+    await send("Make a storage artifact");
+    await finalAnswer(1, DONE);
+    await setPane(true);
+    const issues = await byTestId("artifact-issues");
+    const issueText = () => browser.execute((e) => e.textContent ?? "", issues);
+    await browser
+      .waitUntil(async () => (await issueText()).includes("dn-bridge "), { timeout: 60_000 })
+      .catch(async () => {
+        throw new Error(`the storage artifact never reported; the pane's issues: ${JSON.stringify(await issueText())}`);
+      });
+    const text = await issueText();
+    const json = text.slice(text.indexOf("dn-bridge ") + "dn-bridge ".length);
+    const r = JSON.parse(json.slice(0, json.indexOf("}") + 1));
+    console.log("storage artifact:", JSON.stringify(r));
+    expect(r).toEqual({ almend: "object", port: "undefined", set: "not_allowed", keys: "not_allowed" });
+
+    // The pane asks (outside the frame); Allow shows the artifact again, and storage works.
+    await (await byTestId("artifact-permission-allow-storage")).click();
+    await browser
+      .waitUntil(async () => (await issueText()).includes('"set":"ok"'), { timeout: 60_000 })
+      .catch(async () => {
+        throw new Error(`storage didn't work after Allow; the pane's issues: ${JSON.stringify(await issueText())}`);
+      });
+    const after = await issueText();
+    const j = after.slice(after.lastIndexOf("dn-bridge ") + "dn-bridge ".length);
+    expect(JSON.parse(j.slice(0, j.indexOf("}") + 1))).toEqual({ almend: "object", port: "undefined", set: "ok", keys: "ok" });
+  });
+
+  // ADR-0024 §4 (#863): an artifact that asks for the model gets an answer only once the person
+  // allows it, and a model-written version pauses it again until Keep. The same checks on every
+  // platform; on Windows the request goes through the artifact webview's host page.
+  it("window.almend.model is refused until allowed, answers, and pauses after a model-written version", async () => {
+    await (await byTestId("new-chat")).click();
+    await send("Make a model artifact");
+    await finalAnswer(1, DONE);
+    await setPane(true);
+    const issues = await byTestId("artifact-issues");
+    const issueText = () => browser.execute((e) => e.textContent ?? "", issues);
+    const last = async () => {
+      const t = await issueText();
+      const at = t.lastIndexOf("dn-model ");
+      if (at < 0) return null;
+      const j = t.slice(at + "dn-model ".length);
+      return JSON.parse(j.slice(0, j.indexOf("}") + 1));
+    };
+    const reports = (want, what) =>
+      browser
+        .waitUntil(async () => JSON.stringify(await last()) === JSON.stringify(want), { timeout: 90_000 })
+        .catch(async () => {
+          throw new Error(`${what}: wanted ${JSON.stringify(want)}; the pane's issues: ${JSON.stringify(await issueText())}`);
+        });
+    // No consent yet: refused before any model is asked.
+    await reports({ ask: "not_allowed", ping: false }, "before Allow");
+    // Allowed: the model answers (the dev fake model quotes the question back).
+    await (await byTestId("artifact-permission-allow-model")).click();
+    await reports({ ask: "ok", ping: true }, "after Allow");
+    // A version the model wrote pauses it until the person keeps it.
+    await send("Revise the model artifact");
+    await finalAnswer(2, DONE);
+    await setPane(true);
+    await (await byTestId("artifact-permissions-changed")).waitForExist({ timeout: 30_000 });
+    await reports({ ask: "not_allowed", ping: false }, "on the model-written version");
+    await (await byTestId("artifact-permissions-keep")).click();
+    await reports({ ask: "ok", ping: true }, "after Keep");
+  });
 });

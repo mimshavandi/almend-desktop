@@ -107,6 +107,10 @@ struct Report {
     model: serde_json::Value,
     machine: serde_json::Value,
     options: Option<dn_inference::LoadOptions>,
+    /// Whether this llama.cpp build can run layers on a GPU here, as it detected at start
+    /// (`options` is only what was asked for). `false`: every layer ran on the CPU.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gpu_offload: Option<bool>,
     load_ms: Option<f64>,
     n_prompt: u32,
     n_gen: u32,
@@ -203,6 +207,7 @@ async fn chat_once(
         caller: "bench".into(),
         cache_prefix: None,
         adapter: None,
+        native_web_search: None,
     });
     let (mut first, mut usage) = (None, None);
     while let Some(ev) = next_event(&mut s).await {
@@ -211,7 +216,10 @@ async fn chat_once(
                 first.get_or_insert_with(Instant::now);
             }
             StreamEvent::Done { usage: u, .. } => usage = Some(u),
-            StreamEvent::ToolCall { .. } => {}
+            // The benchmark never asks for the provider's own search.
+            StreamEvent::ToolCall { .. }
+            | StreamEvent::WebCitations { .. }
+            | StreamEvent::SearchSuggestions { .. } => {}
         }
     }
     let end = Instant::now();
@@ -359,7 +367,7 @@ async fn run_local(a: &BenchArgs) -> Result<Report, String> {
     let (mut opts, _) = a.load.with_ctx(ctx).auto_options(&path)?;
     let pid = sysinfo::get_current_pid().map_err(|e| e.to_string())?;
     let mem = PeakMem::start(pid);
-    opts.chat_template = checked.confirm()?;
+    checked.confirm_load(&mut opts)?;
     let t0 = Instant::now();
     let m = LoadedModel::load(
         Arc::new(LlamaCppBackend::new()),
@@ -416,6 +424,7 @@ async fn run_local(a: &BenchArgs) -> Result<Report, String> {
         model,
         machine: machine_json(),
         options: Some(opts),
+        gpu_offload: Some(LlamaCppBackend::supports_gpu()),
         load_ms: Some(load_ms),
         n_prompt: a.n_prompt,
         n_gen: a.n_gen,
@@ -473,6 +482,7 @@ async fn run_endpoint(a: &BenchArgs, ep: &str) -> Result<Report, String> {
         model,
         machine: machine_json(),
         options: None,
+        gpu_offload: None,
         load_ms: None,
         n_prompt: a.n_prompt,
         n_gen: a.n_gen,

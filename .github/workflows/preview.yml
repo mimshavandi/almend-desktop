@@ -12,6 +12,11 @@ permissions:
 concurrency:
   group: preview-${{ github.ref }}
   cancel-in-progress: true
+env:
+  # Build whisper.cpp's ggml for a fixed CPU baseline (AVX2/FMA/F16C on x86-64), not the
+  # runner's own CPU: a native build crashes with an illegal instruction on machines without
+  # the runner's extras (#900).
+  GGML_NATIVE: "OFF"
 jobs:
   macos:
     runs-on: macos-15
@@ -19,7 +24,7 @@ jobs:
     env:
       CARGO_ABOUT_VERSION: 0.9.3
       # Shown on the About screen (apps/desktop/src/commands.rs, `app_info`).
-      DEMIOS_BUILD_CHANNEL: preview
+      ALMEND_BUILD_CHANNEL: preview
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -32,6 +37,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-ggml-baseline
           key: preview
       # A release build must ship the licences screen (scripts/licenses.mjs needs cargo-about).
       - name: Cache cargo-about
@@ -49,7 +55,7 @@ jobs:
         run: |
           short="${GITHUB_SHA::7}"
           version="$(node -p "require('./apps/desktop/tauri.conf.json').version")"
-          echo "DEMIOS_BUILD_COMMIT=$short" >> "$GITHUB_ENV"
+          echo "ALMEND_BUILD_COMMIT=$short" >> "$GITHUB_ENV"
           echo "short=$short" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "name=Almend-Desktop-$version-preview-$short-macos-arm64" >> "$GITHUB_OUTPUT"
@@ -60,11 +66,11 @@ jobs:
       # spikes never reach this build. `--ci` skips the DMG's Finder layout script.
       # The sandbox launcher goes into the app, signed with it (ADR-0021 Amendment A, #515).
       - name: Stage the sandbox launcher
-        run: node scripts/package/stage-sandbox-launcher.mjs
+        run: node scripts/package/stage-sandbox-launcher.mjs && node scripts/package/stage-whisper.mjs
       - name: tauri build (release, aarch64)
         working-directory: apps/desktop
         env:
-          DEMIOS_REQUIRE_LICENSES: "1"
+          ALMEND_REQUIRE_LICENSES: "1"
         run: npx tauri build --ci --bundles app,dmg --config tauri.sandbox.conf.json
       - name: Package
         id: pkg
@@ -84,7 +90,7 @@ jobs:
         run: |
           set -euo pipefail
           bin="${{ steps.pkg.outputs.app }}/Contents/MacOS/almend-desktop"
-          for s in 'DEMIOS_FAKE_DELAY_MS' 'Made by the dev fake model' 'remote-debugging-port' 'spike_open_child' 'spike_child_report'; do
+          for s in 'ALMEND_FAKE_DELAY_MS' 'Made by the dev fake model' 'remote-debugging-port' 'spike_open_child' 'spike_child_report'; do
             if strings -a "$bin" | grep -qF -- "$s"; then echo "::error::found dev-only string '$s' in $bin"; exit 1; fi
           done
           echo "no dev-only strings found"

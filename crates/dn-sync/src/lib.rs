@@ -1,5 +1,5 @@
 //! dn-sync: device identity, pairing and (later) sync between a user's devices and their
-//! Demios Node (ADR-0014, design note `docs/design/dn-sync.md`).
+//! Almend Node (ADR-0014, design note `docs/design/dn-sync.md`).
 //!
 //! This first part has no network code:
 //! - [`identity`]: this device's long-term key pairs, kept in the secret store.
@@ -16,6 +16,9 @@
 //! - [`session`]: a sync round between a device and its Node on the direct route (step 4).
 //! - [`snapshot`]: snapshots and compaction, so a new device doesn't replay the whole
 //!   history (#294).
+//! - [`signed`]: the envelope every signed message to a Node shares (ADR-0014 §6a), signed
+//!   on the sending device and verified on the Node, its nonce table, and the transaction
+//!   that applies one.
 
 pub mod at_rest;
 pub mod b64;
@@ -23,15 +26,21 @@ pub mod change;
 pub mod devices;
 pub mod envelope;
 pub mod group;
+pub mod held_answer;
 pub mod hlc;
 pub mod identity;
 pub mod inbox;
 pub mod link;
 pub mod membership;
+pub mod node_call;
+pub mod node_kinds;
 pub mod pairing;
+pub mod pause;
 pub mod records;
 pub mod relay_pair;
+pub mod seal;
 pub mod session;
+pub mod signed;
 pub mod snapshot;
 pub mod transport;
 
@@ -50,6 +59,11 @@ pub fn migrations() -> &'static [&'static str] {
         session::MIGRATION,
         at_rest::MIGRATION,
         snapshot::MIGRATION,
+        devices::MIGRATION_NODE_LINK_RELAY,
+        signed::MIGRATION,
+        pause::MIGRATION,
+        node_call::MIGRATION,
+        records::MIGRATION_REMOVALS,
     ]
 }
 
@@ -100,6 +114,15 @@ pub enum SyncError {
     Equivocation(DeviceId),
     #[error("the Node refused the sync: {0}")]
     Refused(String),
+    /// The Node's protocol minor is below the one a request needs; nothing was sent.
+    #[error(
+        "the Node runs an older version (protocol {major}.{minor}). Update it to manage its \
+         add-ons"
+    )]
+    NodeTooOld { major: u16, minor: u16 },
+    /// A Relay refused a request or couldn't be reached; its own sentence, shown as is.
+    #[error("{0}")]
+    Relay(String),
     #[error("the local store refused a synced record: {0}")]
     Store(String),
     #[error("not yet: {0}; the next sync tries again")]

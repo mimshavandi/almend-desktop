@@ -106,6 +106,10 @@ impl<E: ToolExecutor> SearchingTools<E> {
 }
 
 impl<E: ToolExecutor> ToolExecutor for SearchingTools<E> {
+    fn is_own_tool(&self, name: &str) -> bool {
+        self.inner.is_own_tool(name)
+    }
+
     fn tools(&self) -> Vec<ToolSpec> {
         let all = self.inner.tools();
         if !self.searching(&all) {
@@ -324,6 +328,7 @@ mod tests {
             cancel: crate::CancelToken::new(),
             allowed_tools: vec![],
             incognito: false,
+            origins: Default::default(),
         }
     }
 

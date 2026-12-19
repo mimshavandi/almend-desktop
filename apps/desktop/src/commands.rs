@@ -44,9 +44,9 @@ pub struct AppInfo {
     pub models_dir: Option<String>,
     /// How this build gets updates (T-STORE-08).
     pub updates: crate::updates::UpdateMode,
-    /// Commit the build was made from, set by CI (`DEMIOS_BUILD_COMMIT`); `None` for local builds.
+    /// Commit the build was made from, set by CI (`ALMEND_BUILD_COMMIT`); `None` for local builds.
     pub commit: Option<&'static str>,
-    /// Build channel set by CI (`DEMIOS_BUILD_CHANNEL`, e.g. `preview`); `None` for local builds.
+    /// Build channel set by CI (`ALMEND_BUILD_CHANNEL`, e.g. `preview`); `None` for local builds.
     pub channel: Option<&'static str>,
     /// Why the assistant's instructions (`skills/`) didn't load, if they didn't; chats
     /// can't start until this is fixed (#141).
@@ -65,8 +65,8 @@ pub async fn app_info(app: tauri::AppHandle, state: AppStateRef<'_>) -> IpcResul
             .as_ref()
             .map(|l| l.dir().display().to_string()),
         updates: crate::updates::current_mode(app.config()),
-        commit: option_env!("DEMIOS_BUILD_COMMIT").filter(|c| !c.is_empty()),
-        channel: option_env!("DEMIOS_BUILD_CHANNEL").filter(|c| !c.is_empty()),
+        commit: option_env!("ALMEND_BUILD_COMMIT").filter(|c| !c.is_empty()),
+        channel: option_env!("ALMEND_BUILD_CHANNEL").filter(|c| !c.is_empty()),
         agent_error: state.agent.load_error().map(str::to_owned),
     })
 }
@@ -189,10 +189,11 @@ pub async fn create_conversation(
     state: AppStateRef<'_>,
     project_id: Option<Id>,
     incognito: Option<bool>,
+    model: Option<String>,
 ) -> IpcResult<Conversation> {
     let incognito = incognito.unwrap_or(false);
     blocking(&state, move |s| {
-        s.create_conversation_with(project_id, incognito)
+        crate::chat::create_chat(s, project_id, incognito, model.as_deref())
     })
     .await
 }
@@ -288,6 +289,19 @@ pub async fn get_chat_skill(
     .await
 }
 
+/// Gives a chat another model (#878); the Chat slot stays as it is.
+#[tauri::command]
+pub async fn set_chat_model(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    model: String,
+) -> IpcResult<crate::chat::ModelSwitched> {
+    blocking(&state, move |s| {
+        crate::chat::set_model(s, conversation_id, &model)
+    })
+    .await
+}
+
 /// Picks the skill for a chat (`null` = none). It applies from the next answer on.
 #[tauri::command]
 pub async fn set_chat_skill(
@@ -312,11 +326,12 @@ pub async fn set_chat_skill(
 #[tauri::command]
 pub async fn delete_conversation(state: AppStateRef<'_>, conversation_id: Id) -> IpcResult<()> {
     chat::stop(&state, conversation_id);
-    // "Always allow in this chat" grants end with the chat.
+    // "Allow for this chat" grants end with the chat.
     if let Some(exec) = &state.executor {
         exec.gate()
             .clear_conversation(&format!("conv:{conversation_id}"));
     }
+    state.forget_grants_model(conversation_id);
     blocking(&state, move |s| {
         store::delete_conversation(&*s.db()?, conversation_id)?;
         // Out of the chat search at once, not only when it's purged at the next start.
@@ -518,11 +533,64 @@ pub async fn set_provider_key(
         ));
     }
     blocking(&state, move |s| {
+        region_given(&provider_id, &s.settings()?)?;
         s.keys.set(&provider_id, &Secret::new(key))?;
         s.models.invalidate(&provider_id);
         catalog(s)
     })
     .await
+}
+
+/// Gemini's free-tier terms depend on where the person is (#854): its key is saved only
+/// once they've said. The warning for elsewhere is confirmed in the UI.
+fn region_given(provider_id: &str, settings: &crate::settings::Settings) -> IpcResult<()> {
+    if provider_id == "gemini" && settings.gemini_region.is_none() {
+        return Err(IpcError::invalid("Say where you are first."));
+    }
+    Ok(())
+}
+
+/// The free-plan presets, in the order they're listed (#854).
+#[tauri::command]
+pub fn free_plan_presets() -> &'static [dn_providers::presets::Preset] {
+    dn_providers::presets::PRESETS
+}
+
+/// Where the person said they are, for Gemini's free-tier terms (#854).
+#[tauri::command]
+pub async fn set_gemini_region(
+    state: AppStateRef<'_>,
+    region: dn_providers::presets::Region,
+) -> IpcResult<ModelCatalog> {
+    blocking(&state, move |s| {
+        let mut settings = s.settings()?;
+        settings.gemini_region = Some(region);
+        s.save_settings(&settings)?;
+        catalog(s)
+    })
+    .await
+}
+
+/// Tests a saved provider key by listing the provider's models (no tokens spent).
+/// Returns how many it lists.
+#[tauri::command]
+pub async fn check_provider_key(state: AppStateRef<'_>, provider_id: String) -> IpcResult<usize> {
+    let def =
+        models::provider(&provider_id).ok_or_else(|| IpcError::invalid("Unknown provider."))?;
+    let id = provider_id.clone();
+    let key = blocking(&state, move |s| Ok(s.keys.get(&id)?)).await?;
+    let key = key.ok_or_else(|| IpcError::invalid("Save a key first."))?;
+    let adapter = dn_providers::build(
+        dn_providers::ProviderConfig::new(&provider_id, def.kind).with_key(key),
+    )
+    .map_err(|e| IpcError::new("provider_failed", e.to_string()))?;
+    let list = adapter.list_models().await.map_err(|e| match e {
+        dn_core::CoreError::ModelUnavailable { user_message, .. } => {
+            IpcError::new("provider_failed", user_message)
+        }
+        e => IpcError::new("provider_failed", e.to_string()),
+    })?;
+    Ok(list.len())
 }
 
 /// Removes the key from the key store at once. It is held in memory for
@@ -611,6 +679,126 @@ pub struct UnknownOutcome {
     pub arguments: serde_json::Value,
     pub error: Option<String>,
     pub updated_at_ms: i64,
+}
+
+/// What the Activity screen shows (#897).
+#[derive(Serialize)]
+pub struct ActivityView {
+    pub entries: Vec<ActivityRow>,
+    /// More rows follow the last one.
+    pub more: bool,
+    pub keep_full_text: bool,
+    /// Calls since Almend started that couldn't be listed.
+    pub unrecorded: u64,
+}
+
+#[derive(Serialize)]
+pub struct ActivityRow {
+    #[serde(flatten)]
+    pub entry: dn_tools::activity::Entry,
+    /// The chat's title when the caller was a chat that still exists.
+    pub chat_title: Option<String>,
+}
+
+fn activity_error(e: dn_tools::error::ToolError) -> IpcError {
+    crate::agent::model_error(dn_core::CoreError::from(e))
+}
+
+const ACTIVITY_PAGE: usize = 50;
+
+#[tauri::command]
+pub async fn list_activity(
+    state: AppStateRef<'_>,
+    mut filter: dn_tools::activity::Filter,
+) -> IpcResult<ActivityView> {
+    blocking(&state, move |s| {
+        let exec = tools_executor(s)?;
+        // The search also matches the chat's title, which only the app knows.
+        filter.chat_ids = match filter.text.as_deref().map(str::to_lowercase) {
+            Some(t) if !t.is_empty() => store::list_conversations(&*s.db()?)?
+                .into_iter()
+                .filter(|c| c.title.to_lowercase().contains(&t))
+                .map(|c| c.id.to_string())
+                .collect(),
+            _ => Vec::new(),
+        };
+        let mut entries = exec
+            .activity_list(&filter, ACTIVITY_PAGE + 1)
+            .map_err(activity_error)?;
+        let more = entries.len() > ACTIVITY_PAGE;
+        entries.truncate(ACTIVITY_PAGE);
+        let db = s.db()?;
+        let entries = entries
+            .into_iter()
+            .map(|entry| {
+                let chat_title = match &entry.who {
+                    dn_tools::activity::Who::Chat { id: Some(id) } => {
+                        serde_json::from_value::<Id>(serde_json::Value::String(id.clone()))
+                            .ok()
+                            .and_then(|id| store::get_conversation(&db, id).ok())
+                            .map(|c| c.title)
+                    }
+                    _ => None,
+                };
+                ActivityRow { entry, chat_title }
+            })
+            .collect();
+        Ok(ActivityView {
+            entries,
+            more,
+            keep_full_text: exec.activity_keep_full_text().map_err(activity_error)?,
+            unrecorded: exec.activity_unrecorded(),
+        })
+    })
+    .await
+}
+
+/// "Delete activity": every row and the fingerprint key. A paired Node is told to drop its
+/// rows too, as soon as it can be reached.
+#[tauri::command]
+pub async fn delete_activity(state: AppStateRef<'_>) -> IpcResult<()> {
+    delete_activity_and_tell_the_node(state.inner()).await
+}
+
+pub(crate) async fn delete_activity_and_tell_the_node(state: &Arc<AppState>) -> IpcResult<()> {
+    let st = Arc::clone(state);
+    tauri::async_runtime::spawn_blocking(move || {
+        tools_executor(&st)?
+            .delete_activity()
+            .map(|_| ())
+            .map_err(activity_error)
+    })
+    .await
+    .map_err(|e| IpcError::new("activity", e.to_string()))??;
+    crate::node_activity_run::nudge(state);
+    Ok(())
+}
+
+/// What the screen shows about the paired Node's rows: reachable, unreachable (with the
+/// reason), a Delete the Node hasn't heard yet.
+#[tauri::command]
+pub async fn node_activity_status(
+    state: AppStateRef<'_>,
+) -> IpcResult<crate::node_activity_run::Status> {
+    Ok(state.node.activity.status())
+}
+
+/// "Retry": a try now; the status after it.
+#[tauri::command]
+pub async fn retry_node_activity(
+    state: AppStateRef<'_>,
+) -> IpcResult<crate::node_activity_run::Status> {
+    Ok(crate::node_activity_run::run_once(state.inner()).await)
+}
+
+#[tauri::command]
+pub async fn set_activity_full_text(state: AppStateRef<'_>, on: bool) -> IpcResult<()> {
+    blocking(&state, move |s| {
+        tools_executor(s)?
+            .set_activity_keep_full_text(on)
+            .map_err(activity_error)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -709,6 +897,62 @@ pub async fn rollback_artifact(
 ) -> IpcResult<crate::artifacts::ArtifactView> {
     blocking(&state, move |s| {
         crate::artifacts::rollback(s, conversation_id, artifact_id, to_version)
+    })
+    .await
+}
+
+/// An artifact's permissions, for the pane (ADR-0024 §4).
+#[tauri::command]
+pub async fn artifact_permissions(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+) -> IpcResult<crate::artifacts::PermissionsView> {
+    blocking(&state, move |s| {
+        crate::artifacts::permissions(s, conversation_id, artifact_id)
+    })
+    .await
+}
+
+/// The person's answer for one item of an artifact (Allow, Don't allow, Turn off, Undo).
+#[tauri::command]
+pub async fn artifact_set_grant(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+    capability: dn_core::artifact::ArtifactCapability,
+    allowed: bool,
+) -> IpcResult<dn_artifacts::Grant> {
+    blocking(&state, move |s| {
+        crate::artifacts::set_grant(s, conversation_id, artifact_id, capability, allowed)
+    })
+    .await
+}
+
+/// "Keep its permissions?": restore (`keep`) or turn off what a model's version paused.
+#[tauri::command]
+pub async fn artifact_resolve_paused(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+    seen_version: u32,
+    keep: bool,
+) -> IpcResult<Vec<dn_core::artifact::ArtifactCapability>> {
+    blocking(&state, move |s| {
+        crate::artifacts::resolve_paused(s, conversation_id, artifact_id, seen_version, keep)
+    })
+    .await
+}
+
+/// Clear storage: everything an artifact stored. It can't be undone; the pane asks first.
+#[tauri::command]
+pub async fn artifact_clear_storage(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+) -> IpcResult<usize> {
+    blocking(&state, move |s| {
+        crate::artifacts::clear_storage(s, conversation_id, artifact_id)
     })
     .await
 }
@@ -953,12 +1197,36 @@ pub async fn save_mcp_server(
     input: crate::mcp::ServerInput,
     editing: Option<String>,
 ) -> IpcResult<crate::mcp::ServersView> {
-    let cfg = blocking(&state, move |s| {
-        s.save_mcp_server(&input, editing.as_deref())
-    })
-    .await?;
     let st = Arc::clone(state.inner());
     let exec = tools_executor(&st)?;
+    // An edit stops the server first: a call still running would otherwise return after a
+    // move removed what came from it (ADR-0022). It connects again below, as saved, or as
+    // it was when the save is refused.
+    let before = match &editing {
+        Some(id) => {
+            let id = id.clone();
+            let old = blocking(&state, move |s| s.mcp_server(&id)).await?;
+            exec.remove_server(&old.id).await;
+            Some(old)
+        }
+        None => None,
+    };
+    let saved = blocking(&state, move |s| {
+        s.save_mcp_server(&input, editing.as_deref())
+    })
+    .await;
+    let cfg = match (saved, before) {
+        (Ok(cfg), _) => cfg,
+        (Err(e), Some(old)) => {
+            let (st, exec) = (Arc::clone(&st), Arc::clone(&exec));
+            let epoch = st.mcp_epoch_now();
+            tauri::async_runtime::spawn(async move {
+                st.connect_mcp_server(&exec, old, epoch).await;
+            });
+            return Err(e);
+        }
+        (Err(e), None) => return Err(e),
+    };
     let epoch = st.mcp_epoch_now();
     tauri::async_runtime::spawn(async move {
         st.connect_mcp_server(&exec, cfg, epoch).await;
@@ -1026,6 +1294,32 @@ pub async fn connect_service(
     blocking(&state, |s| s.connect_view()).await
 }
 
+/// Adds a catalogue entry that signs in with the person's own app (#478): the pasted app,
+/// or `None` for the app already set up for its provider. Sign-in follows with
+/// [`sign_in_mcp_server`].
+#[tauri::command]
+pub async fn connect_own_app(
+    state: AppStateRef<'_>,
+    entry_id: String,
+    app: Option<crate::connect::OwnAppInput>,
+) -> IpcResult<crate::connect::ConnectView> {
+    let cat = crate::connect::load().map_err(|e| crate::connect::unavailable(&e))?;
+    let cfg = {
+        let st = Arc::clone(state.inner());
+        let cat = cat.clone();
+        tauri::async_runtime::spawn_blocking(move || st.connect_own_app(&cat, &entry_id, app))
+            .await
+            .map_err(|_| IpcError::new("internal", "Something went wrong. Try again."))??
+    };
+    let st = Arc::clone(state.inner());
+    let exec = tools_executor(&st)?;
+    let epoch = st.mcp_epoch_now();
+    tauri::async_runtime::spawn(async move {
+        st.connect_mcp_server(&exec, cfg, epoch).await;
+    });
+    blocking(&state, |s| s.connect_view()).await
+}
+
 #[tauri::command]
 pub async fn reconnect_mcp_server(state: AppStateRef<'_>, server_id: String) -> IpcResult<()> {
     let cfg = blocking(&state, move |s| s.mcp_server(&server_id)).await?;
@@ -1042,11 +1336,12 @@ pub async fn sign_out_mcp_server(
     state: AppStateRef<'_>,
     server_id: String,
 ) -> IpcResult<crate::mcp::ServersView> {
-    let id = server_id.clone();
-    let cfg = blocking(&state, move |s| s.sign_out_mcp_server(&id)).await?;
+    // Stopped first: a call still running would otherwise return after the purge.
     if let Some(exec) = &state.executor {
         exec.remove_server(&server_id).await;
     }
+    let id = server_id.clone();
+    let cfg = blocking(&state, move |s| s.sign_out_mcp_server(&id)).await?;
     state.set_mcp_status(crate::state::McpServerStatus {
         server_id: cfg.id.clone(),
         name: cfg.display_name.clone().unwrap_or_else(|| cfg.id.clone()),
@@ -1199,6 +1494,30 @@ pub async fn set_mcp_tool_choice(
 ) -> IpcResult<crate::tool_review::ServerToolsView> {
     blocking(&state, move |s| {
         s.set_mcp_tool_choice(&server_id, &tool, choice)
+    })
+    .await
+}
+
+/// Allows (or stops allowing) a service's content to go to cloud chat models (#478).
+#[tauri::command]
+pub async fn set_cloud_consent(
+    state: AppStateRef<'_>,
+    server_id: String,
+    allowed: bool,
+) -> IpcResult<crate::mcp::CloudConsentView> {
+    blocking(&state, move |s| s.set_cloud_consent(&server_id, allowed)).await
+}
+
+/// Marks a tool "always ask first", or takes the person's own mark off (#330).
+#[tauri::command]
+pub async fn set_mcp_tool_always_ask(
+    state: AppStateRef<'_>,
+    server_id: String,
+    tool: String,
+    on: bool,
+) -> IpcResult<crate::tool_review::ServerToolsView> {
+    blocking(&state, move |s| {
+        s.set_mcp_tool_always_ask(&server_id, &tool, on)
     })
     .await
 }
@@ -1410,6 +1729,20 @@ pub async fn hub_resolve_link(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_gemini_key_needs_a_region_first() {
+        use crate::settings::Settings;
+        use dn_providers::presets::Region;
+        let mut s = Settings::default();
+        assert_eq!(
+            super::region_given("gemini", &s).unwrap_err().message,
+            "Say where you are first."
+        );
+        assert!(super::region_given("openai", &s).is_ok());
+        s.gemini_region = Some(Region::Elsewhere);
+        assert!(super::region_given("gemini", &s).is_ok());
+    }
+
     use super::*;
     use dn_core::Id;
 
@@ -1540,6 +1873,40 @@ pub async fn node_sync_now(state: AppStateRef<'_>) -> IpcResult<crate::node::Nod
     crate::node::sync_now(state.inner()).await
 }
 
+/// Where the first-run tour stands (design: FirstRunGuide).
+#[tauri::command]
+pub fn get_tour(state: AppStateRef<'_>) -> IpcResult<crate::settings::TourState> {
+    let db = state.db()?;
+    crate::settings::load_tour(&db).map_err(IpcError::from)
+}
+
+/// Saves where the tour stands. A step it doesn't have is refused.
+#[tauri::command]
+pub fn set_tour(
+    state: AppStateRef<'_>,
+    tour: crate::settings::TourState,
+) -> IpcResult<crate::settings::TourState> {
+    let db = state.db()?;
+    crate::settings::save_tour(&db, &tour).map_err(IpcError::from)?;
+    Ok(tour)
+}
+
+/// Whether this computer holds the Node role, and its licence's state (ADR-0025 §1, §9).
+#[tauri::command]
+pub async fn node_role(state: AppStateRef<'_>) -> IpcResult<crate::node_role::RoleView> {
+    crate::node_role::status(state.inner()).await
+}
+
+/// Makes this computer the Node, if the licence file's text is a Pro or trial licence in
+/// force. Nothing is created otherwise.
+#[tauri::command]
+pub async fn node_role_activate(
+    state: AppStateRef<'_>,
+    licence: String,
+) -> IpcResult<crate::node_role::RoleView> {
+    crate::node_role::activate(state.inner(), licence).await
+}
+
 /// Forgets the Node on this computer only (a Node that is gone or removed this computer).
 #[tauri::command]
 pub async fn node_forget(state: AppStateRef<'_>) -> IpcResult<crate::node::NodeOverview> {
@@ -1592,6 +1959,39 @@ pub async fn model_context(state: AppStateRef<'_>, model_ref: String) -> IpcResu
     blocking(&state, move |s| model_context_of(s, &model)).await
 }
 
+/// Turns a provider model's own web search on or off (#369). Only a provider's model
+/// (`byok:`): a local model or a server has no search of its own.
+#[tauri::command]
+pub async fn set_native_web_search(
+    state: AppStateRef<'_>,
+    model_ref: String,
+    on: bool,
+) -> IpcResult<()> {
+    let model: dn_core::model::ModelRef = model_ref
+        .parse()
+        .map_err(|_| IpcError::invalid(format!("`{model_ref}` isn't a model.")))?;
+    let dn_core::model::ModelRef::Byok { provider_id, .. } = &model else {
+        return Err(IpcError::invalid(
+            "Only a provider's model can search the web by itself.",
+        ));
+    };
+    if crate::models::provider(provider_id).is_none() {
+        return Err(IpcError::invalid(
+            "Only a provider's model can search the web by itself.",
+        ));
+    }
+    blocking(&state, move |s| {
+        let mut settings = s.settings()?;
+        if on {
+            settings.native_web_search.insert(model.to_string());
+        } else {
+            settings.native_web_search.remove(&model.to_string());
+        }
+        s.save_settings(&settings)
+    })
+    .await
+}
+
 /// Sets (or with `None` clears) the context size of a model nobody else knows the size of.
 #[tauri::command]
 pub async fn set_model_context_size(
@@ -1619,6 +2019,43 @@ pub async fn set_model_context_size(
         };
         s.save_settings(&settings)?;
         model_context_of(s, &model)
+    })
+    .await
+}
+
+/// #484: searches the service a removed message came from again, from the person's own
+/// words around it and its time. Returns the matches; nothing is written.
+#[tauri::command]
+pub async fn search_removed(
+    state: AppStateRef<'_>,
+    message_id: dn_core::Id,
+) -> IpcResult<crate::removed::Candidates> {
+    let st = Arc::clone(state.inner());
+    let exec = tools_executor(&st)?;
+    crate::removed::search_one(&st, &*exec, message_id).await
+}
+
+/// #484: the same for every removed message in a chat or project, up to
+/// `removed::MAX_SEARCHES_PER_RUN` searches, grouped by message for review.
+#[tauri::command]
+pub async fn search_removed_in(
+    state: AppStateRef<'_>,
+    scope: crate::removed::Scope,
+) -> IpcResult<crate::removed::Batch> {
+    let st = Arc::clone(state.inner());
+    let exec = tools_executor(&st)?;
+    crate::removed::search_in(&st, &*exec, scope).await
+}
+
+/// #484: puts back the matches the person chose, after the removed message.
+#[tauri::command]
+pub async fn put_back_removed(
+    state: AppStateRef<'_>,
+    search_id: dn_core::Id,
+    chosen: Vec<usize>,
+) -> IpcResult<dn_store::chat::StoredMessage> {
+    blocking(&state, move |s| {
+        crate::removed::put_back(s, search_id, &chosen)
     })
     .await
 }

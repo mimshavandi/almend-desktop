@@ -253,10 +253,14 @@ describe("LocalModelsCard with Hub and cache models", () => {
       remove_blocked: null,
     };
     act(() => sink?.({ type: "changed", row }));
-    expect(await screen.findByText(/From your Hugging Face cache, used where it is/)).toBeTruthy();
-    expect(screen.getByText(row.location!)).toBeTruthy();
+    expect(await screen.findByText(/From org on Hugging Face, used where it is/)).toBeTruthy();
+    // Only the file name: the full path would show the person's folders (#1049).
+    expect(screen.getByText("M-Q8_0.gguf")).toBeTruthy();
+    expect(screen.queryByText(row.location!)).toBeNull();
+    expect(screen.queryByText(/\/Users\/me/)).toBeNull();
+    expect(screen.getByRole("heading", { name: "Found on this computer" })).toBeTruthy();
     act(() => sink?.({ type: "removed", id: row.id }));
-    await waitFor(() => expect(screen.queryByText(/From your Hugging Face cache/)).toBeNull());
+    await waitFor(() => expect(screen.queryByText(/From org on Hugging Face/)).toBeNull());
   });
 });
 
@@ -297,12 +301,12 @@ describe("Add a model dialog (#174)", () => {
     expect(row.textContent).toContain("Tiny-GGUF Q4_K_M");
     act(() => f.progress(250e6, 1e9));
     await waitFor(() => expect(within(row).getByRole("progressbar").getAttribute("aria-valuenow")).toBe("250000000"));
-    fireEvent.click(within(row).getByRole("button", { name: "Pause" }));
+    fireEvent.click(within(row).getByRole("button", { name: /^Pause download of / }));
     expect(f.calls).toContainEqual(["cancel", "org/Tiny-GGUF", "c".repeat(40), "Tiny-Q4_K_M"]);
     act(() => f.fail({ code: "cancelled", message: "Paused. Resume to continue where it stopped." }));
     expect(await within(row).findByText(/Paused at 250 MB of 1.0 GB/)).toBeTruthy();
     expect(within(row).queryByRole("alert")).toBeNull();
-    fireEvent.click(within(row).getByRole("button", { name: "Resume" }));
+    fireEvent.click(within(row).getByRole("button", { name: /^Resume download of / }));
     await waitFor(() => expect(f.calls.filter((c) => c[0] === "pull").length).toBe(2));
     act(() => f.finish("local:hf/org/Tiny-GGUF/Tiny-Q4_K_M"));
     await waitFor(() => expect(screen.queryByTestId("hub-download")).toBeNull());

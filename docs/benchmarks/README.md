@@ -1,6 +1,6 @@
 # Benchmarks
 
-How fast local models run in Demios on 8, 16 and 32 GB machines, how much memory they use, and
+How fast local models run in Almend on 8, 16 and 32 GB machines, how much memory they use, and
 whether they still answer correctly. The numbers decide whether
 [mistral.rs](https://github.com/EricLBuehler/mistral.rs) becomes a second in-process backend
 next to llama.cpp ([ADR-0003](../adr/0003-inference-layer.md) planned it as "adopt if the
@@ -69,7 +69,7 @@ on power.
    | Tier | Models |
    |---|---|
    | 8 GB | Qwen2.5 0.5B, Llama 3.2 3B, Qwen3 4B, Phi-4 mini, Gemma 4 E2B |
-   | 16 GB | the 8 GB set, Llama 3.1 8B, Qwen3 8B, and Qwen3-30B-A3B at Q2_K (a mixture-of-experts model that fits with its experts in RAM) |
+   | 16 GB | the 8 GB set, Qwen3 8B Q4_K_M (the default: `dn fit` rates it ready at 32k context, 13/14 on the quality set, 5.2 GiB peak, 103.7 tok/s on an M3 Ultra, so a 16 GB Mac will be slower) and Llama 3.1 8B beside it; gpt-oss 20B is in the 32 GB tier because `dn fit` rates it memory pressure at 16 GB, see [v1.0-report.md](v1.0-report.md) |
    | 32 GB | the 16 GB set, gpt-oss 20B, Mistral Small 24B, Gemma 4 26B-A4B, Qwen3-30B-A3B at Q4_K_M |
 
 4. The script writes its result folder under `bench-results/`. Copy the folder's `*.json` reports

@@ -51,7 +51,48 @@ pub const PROTOCOL_MAJOR: u16 = 1;
 /// Protocol minor version: newer minors only add optional fields and messages a peer sends
 /// only to a peer of that minor or later.
 /// - 1: `SyncStart.applied`, `SyncState.floor` and the snapshot messages (#294).
-pub const PROTOCOL_MINOR: u16 = 1;
+/// - 2: the add-on messages (`AddonsRequest`, `AddonConsent` and their answers, ADR-0014
+///   §6a), and a message a peer can't read is answered `Refused` with the protocol
+///   version, the channel kept open.
+/// - 3: the call mailbox (ADR-0016 Amendment C, #759).
+/// - 4: `SetPaused` and its answers, and `jobs_paused` on `Addons` (ADR-0014 §6a, pause-all).
+/// - 6: the Connect server messages (`ConnectServersRequest`, `ConnectServer`,
+///   `ConnectRemove` and their answers; design note "Connect on the Node").
+/// - 7: the Node's own sign-in for a Connect server (`ConnectSigninStart`,
+///   `ConnectCallback` and their answers).
+/// - 5: `HeldAnswer` and its answers (`dn-held-answer v1`, design note "Connect on the
+///   Node" §3a), and `HeldItem.origins`.
+/// - 8: a redaction of a message the peer already holds is applied by the Node and by
+///   devices (ADR-0022); an older peer skips it.
+/// - 9: the Node's activity rows (`ActivityRequest`, `Activity`, `ActivityDrop`,
+///   `ActivityDropped`; #940).
+pub const PROTOCOL_MINOR: u16 = 9;
+/// The first minor that applies a removal sent after the message: a device sends its earlier
+/// removals again once the Node it talks to is at this minor or later.
+pub const REMOVAL_MINOR: u16 = 8;
+/// The first minor with `SetPaused`: a desktop sends it only to a Node at this minor or later.
+pub const PAUSE_MINOR: u16 = 4;
+/// The first minor with the add-on messages: a device sends them only to a Node at this
+/// minor or later ([`request_addons`], [`send_addon_consent`]).
+pub const ADDONS_MINOR: u16 = 2;
+/// The first minor with `HeldAnswer`: a device sends it only to a Node at this minor or
+/// later ([`send_held_answer`]).
+pub const HELD_ANSWER_MINOR: u16 = 5;
+/// The first minor with the Connect server messages ([`request_connect_servers`],
+/// [`send_connect_server`], [`send_connect_remove`]).
+pub const CONNECT_MINOR: u16 = 6;
+/// The first minor with the Node's sign-in messages ([`send_connect_signin`],
+/// [`send_connect_callback`]).
+pub const CONNECT_SIGNIN_MINOR: u16 = 7;
+/// The first minor with the activity messages ([`request_activity`],
+/// [`send_activity_drop`]).
+pub const ACTIVITY_MINOR: u16 = 9;
+/// Most rows one `Activity` page carries, and the most bytes of them (a frame is
+/// [`MAX_FRAME`] until sync is allowed).
+pub const ACTIVITY_PAGE_ROWS: usize = 25;
+pub const ACTIVITY_PAGE_BYTES: usize = 48 * 1024;
+/// What [`Channel::recv`] reports for a frame that isn't a message this side knows.
+pub const UNREADABLE: &str = "unreadable message";
 /// Largest frame accepted, in bytes.
 pub const MAX_FRAME: usize = 64 * 1024;
 /// Largest frame once the other side is a checked member and the channel carries sync
@@ -320,6 +361,108 @@ pub enum Message {
     Held {
         items: Vec<HeldItem>,
     },
+    /// A current member asks for the Node's activity rows with an id above `after`, oldest
+    /// first (minor 9). Read-only.
+    ActivityRequest {
+        after: i64,
+        limit: u32,
+    },
+    /// A page of the Node's activity rows, as stored (already redacted: no secret, and a
+    /// Sensitive call's fingerprint only). `more` is true when rows past the page remain.
+    Activity {
+        rows: Vec<NodeActivityRow>,
+        more: bool,
+        /// The Node's clock, so a desktop can tell when it is far off (0: not sent).
+        #[serde(default)]
+        now_ms: i64,
+    },
+    /// A current member asks the Node to delete its activity rows up to the Delete, which
+    /// was `age_ms` ago by the desktop's clock (minor 9): Delete activity on a desktop. The
+    /// Node cuts at its own now minus that age, so the clocks needn't agree; rows it wrote
+    /// after stay.
+    ActivityDrop {
+        age_ms: i64,
+    },
+    /// The rows were deleted.
+    ActivityDropped {
+        removed: u64,
+        /// The highest id among the Node's own rows it dropped (0: none): the desktop
+        /// passes them by id.
+        up_to_id: i64,
+    },
+    /// A current member asks for the Node's Connect servers (minor 6). Read-only.
+    ConnectServersRequest,
+    /// The Node's Connect servers, by id.
+    ConnectServers {
+        servers: Vec<NodeConnectServer>,
+    },
+    /// A desktop's signed `dn-connect-server v1` (minor 6): `message` is the signed bytes and
+    /// `signature` its Ed25519 signature, both base64url.
+    ConnectServer {
+        message: String,
+        signature: String,
+    },
+    /// A desktop's signed `dn-connect-remove v1` (minor 6), in the same form.
+    ConnectRemove {
+        message: String,
+        signature: String,
+    },
+    /// A desktop's signed `dn-connect-signin v1` (minor 7): the Node starts its own sign-in
+    /// for a server and answers `ConnectSigninStarted` or `ConnectRefused`.
+    ConnectSigninStart {
+        message: String,
+        signature: String,
+    },
+    /// The Node started a sign-in: its id (32 hex digits) and the authorization address,
+    /// signed by the Node (`dn_connect::signin::AuthUrl`), both base64url.
+    ConnectSigninStarted {
+        signin_id: String,
+        url_message: String,
+        url_signature: String,
+    },
+    /// A desktop's signed `dn-connect-callback v1` with the callback address sealed to the
+    /// Node (minor 7): `enc` and `ciphertext` are base64url. Answered `ConnectApplied` once
+    /// the Node holds the tokens, or `ConnectRefused`.
+    ConnectCallback {
+        message: String,
+        signature: String,
+        enc: String,
+        ciphertext: String,
+    },
+    /// The message was applied: the server, and its new revision (none after a removal).
+    ConnectApplied {
+        server: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
+        /// Something the person should do themselves, in one sentence (a removal whose
+        /// service has no way to cancel the sign-in).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        warning: Option<String>,
+    },
+    /// The message was refused and nothing changed. `reason` is a code, or `unavailable`;
+    /// `detail` is one plain sentence, absent for `unavailable`.
+    ConnectRefused {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    /// A desktop's signed answer to one held call (minor 5, `dn-held-answer v1`): `message`
+    /// is the signed bytes and `signature` its Ed25519 signature, both base64url.
+    HeldAnswer {
+        message: String,
+        signature: String,
+    },
+    /// The answer was applied: the call is now `approved` or `denied`.
+    HeldAnswered {
+        state: String,
+    },
+    /// The answer was refused and nothing changed. `reason` is a code; `detail` is one plain
+    /// sentence, absent for `unavailable`.
+    HeldAnswerRefused {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
     /// The request was done.
     Done,
     /// A device starts a sync round: how much of the membership chain it has, and what it
@@ -378,6 +521,624 @@ pub enum Message {
     Refused {
         reason: String,
     },
+    /// A current member asks for the Node's add-ons (minor 2, ADR-0014 §6a). Read-only.
+    AddonsRequest,
+    /// The Node's add-ons, one per add-on in its build.
+    Addons {
+        /// The Node's name.
+        node: String,
+        protocol_minor: u16,
+        addons: Vec<NodeAddon>,
+        /// Whether background jobs are paused (minor 4), and who paused them and when (Unix ms).
+        #[serde(default)]
+        jobs_paused: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        paused_by: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        paused_at: Option<i64>,
+    },
+    /// A desktop's signed pause or resume of every background job (minor 4): `message` is the
+    /// signed bytes and `signature` its Ed25519 signature, both base64url.
+    SetPaused {
+        message: String,
+        signature: String,
+    },
+    /// The pause message was applied: the state now in force.
+    SetPausedApplied {
+        paused: bool,
+        /// Who set the state now in force (their name, if still a member) and when (Unix ms).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signer_name: Option<String>,
+        at: i64,
+    },
+    /// The pause message was refused and nothing changed (`reason` is a code, as for a consent).
+    SetPausedRefused {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    /// A desktop's signed consent for one add-on (minor 2): `message` is the signed bytes
+    /// and `signature` its Ed25519 signature, both base64url.
+    AddonConsent {
+        message: String,
+        signature: String,
+    },
+    /// The consent was applied: the add-on as now in force.
+    AddonConsentApplied {
+        addon: Box<NodeAddon>,
+    },
+    /// The consent was refused and nothing changed. `reason` is a code (ADR-0014 §6a, or
+    /// `unavailable`: the Node couldn't check it now, try again); `detail` is one plain
+    /// sentence naming what didn't match, and is absent for `unavailable`.
+    AddonConsentRefused {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+}
+
+/// The refusal code for a consent the Node couldn't check now; the same request may work
+/// later. The cause stays in the Node's log.
+pub const UNAVAILABLE: &str = "unavailable";
+
+/// One add-on of a Node's build, as a paired device lists it (ADR-0014 §6a). Never its
+/// settings, memory, secrets, runs, logs, or the consent's signed bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeAddon {
+    pub id: String,
+    /// Shown as plain text.
+    pub name: String,
+    pub version: String,
+    pub api_major: u32,
+    /// Lowercase hex.
+    pub manifest_sha256: String,
+    /// Each request as the manifest declares it.
+    pub permissions: Vec<NodeRequest>,
+    /// As the consent in force says; `false` when there's none.
+    pub enabled: bool,
+    /// The allowed permissions in force, each for a request the running manifest makes.
+    pub allowed: Vec<NodeAllowed>,
+    /// The services whose content it may read (`mcp:<server>`).
+    pub origins: Vec<String>,
+    /// The consent in force, if any.
+    pub consent: Option<NodeConsent>,
+    /// The nonce of the last consent applied (hex), for `replaces`; `None` if never.
+    pub last_nonce: Option<String>,
+    /// The `request_sha256` of each request the consent in force didn't decide.
+    pub needs_consent: Vec<String>,
+    /// Why it isn't running, in plain words; `None` while it runs.
+    pub not_running: Option<String>,
+}
+
+/// One permission request of an add-on's manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeRequest {
+    /// The permission, as the signed message names it (e.g. `chats_read`).
+    pub permission: String,
+    /// Lowercase hex.
+    pub request_sha256: String,
+    /// The request as the manifest serialises it, with the tools or hosts it names.
+    pub request: serde_json::Value,
+}
+
+/// An allowed permission and its scope, in the signed form.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeAllowed {
+    pub request_sha256: String,
+    pub scope: serde_json::Value,
+}
+
+/// Who gave the consent in force, and for what.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeConsent {
+    /// The signer's device id (hex).
+    pub signer: String,
+    /// Its name in the device list, if it's listed.
+    pub signer_name: Option<String>,
+    /// Unix milliseconds, on the signer's clock.
+    pub signed_at: i64,
+    pub version: String,
+    pub manifest_sha256: String,
+    pub nonce: String,
+    /// Whether it passes the Node's checks now (a current desktop signed it, for this
+    /// Node). One that doesn't grants nothing.
+    pub holds: bool,
+}
+
+/// What the Node answered a consent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConsentAnswer {
+    /// Applied: the add-on as now in force.
+    Applied(Box<NodeAddon>),
+    /// Refused, nothing changed: the code, and the sentence (none for [`UNAVAILABLE`]).
+    Refused {
+        reason: String,
+        detail: Option<String>,
+    },
+}
+
+impl ConsentAnswer {
+    /// Whether the same consent may work if sent again later (the Node was unavailable).
+    pub fn retryable(&self) -> bool {
+        matches!(self, Self::Refused { reason, .. } if reason == UNAVAILABLE)
+    }
+}
+
+fn addons_supported<S>(channel: &Channel<S>) -> Result<()> {
+    if channel.peer_minor < ADDONS_MINOR {
+        return Err(SyncError::NodeTooOld {
+            major: PROTOCOL_MAJOR,
+            minor: channel.peer_minor,
+        });
+    }
+    Ok(())
+}
+
+/// The Node's answer to an add-ons request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeAddonList {
+    pub node: String,
+    pub protocol_minor: u16,
+    pub addons: Vec<NodeAddon>,
+    /// Whether background jobs are paused (a Node below minor 4 reports `false`), and the
+    /// device (hex id) and time (Unix ms) of the pause message that set it, if any.
+    pub jobs_paused: bool,
+    pub paused_by: Option<String>,
+    pub paused_at: Option<i64>,
+}
+
+/// A device asks the Node on `channel` for its add-ons: its name, its protocol minor and
+/// the list. A Node below [`ADDONS_MINOR`] is never asked: [`SyncError::NodeTooOld`].
+pub async fn request_addons<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+) -> Result<(String, u16, Vec<NodeAddon>)> {
+    let l = request_addon_list(channel).await?;
+    Ok((l.node, l.protocol_minor, l.addons))
+}
+
+/// [`request_addons`], with the pause state too.
+pub async fn request_addon_list<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+) -> Result<NodeAddonList> {
+    addons_supported(channel)?;
+    channel.send(&Message::AddonsRequest).await?;
+    match channel.recv().await? {
+        Message::Addons {
+            node,
+            protocol_minor,
+            addons,
+            jobs_paused,
+            paused_by,
+            paused_at,
+        } => Ok(NodeAddonList {
+            node,
+            protocol_minor,
+            addons,
+            jobs_paused,
+            paused_by,
+            paused_at,
+        }),
+        Message::Refused { reason } => Err(SyncError::Refused(reason)),
+        _ => Err(SyncError::Protocol("expected the Node's add-ons")),
+    }
+}
+
+/// A desktop sends a signed consent to the Node on `channel` and returns its answer. Sent
+/// once: nothing is queued or sent again. A Node below [`ADDONS_MINOR`] is never sent it.
+pub async fn send_addon_consent<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<ConsentAnswer> {
+    addons_supported(channel)?;
+    channel
+        .send(&Message::AddonConsent {
+            message: b64::encode(message),
+            signature: b64::encode(signature),
+        })
+        .await?;
+    match channel.recv().await? {
+        Message::AddonConsentApplied { addon } => Ok(ConsentAnswer::Applied(addon)),
+        Message::AddonConsentRefused { reason, detail } => {
+            Ok(ConsentAnswer::Refused { reason, detail })
+        }
+        Message::Refused { reason } => Err(SyncError::Refused(reason)),
+        _ => Err(SyncError::Protocol(
+            "expected the Node's answer to a consent",
+        )),
+    }
+}
+
+/// What the Node answered a held call's answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeldAnswerOutcome {
+    /// Applied: the call's new state, `approved` or `denied`.
+    Applied(String),
+    /// Refused, nothing changed: the code, and the sentence (none for [`UNAVAILABLE`]).
+    Refused {
+        reason: String,
+        detail: Option<String>,
+    },
+}
+
+/// A desktop sends a signed answer to a held call to the Node on `channel` and returns its
+/// answer. Sent once: nothing is queued or sent again. A Node below [`HELD_ANSWER_MINOR`] is
+/// never sent it.
+pub async fn send_held_answer<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<HeldAnswerOutcome> {
+    if channel.peer_minor < HELD_ANSWER_MINOR {
+        return Err(SyncError::NodeTooOld {
+            major: PROTOCOL_MAJOR,
+            minor: channel.peer_minor,
+        });
+    }
+    channel
+        .send(&Message::HeldAnswer {
+            message: b64::encode(message),
+            signature: b64::encode(signature),
+        })
+        .await?;
+    match channel.recv().await? {
+        Message::HeldAnswered { state } => Ok(HeldAnswerOutcome::Applied(state)),
+        Message::HeldAnswerRefused { reason, detail } => {
+            Ok(HeldAnswerOutcome::Refused { reason, detail })
+        }
+        Message::Refused { reason } => Err(SyncError::Refused(reason)),
+        _ => Err(SyncError::Protocol(
+            "expected the Node's answer to a held call's answer",
+        )),
+    }
+}
+
+/// The state a pause message left in force, as the Node answers it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PauseApplied {
+    pub paused: bool,
+    pub signer_name: Option<String>,
+    pub at: i64,
+}
+
+/// A desktop sends a signed pause or resume to the Node on `channel`. Sent once, never
+/// queued. A Node below [`PAUSE_MINOR`] is never sent it: [`SyncError::NodeTooOld`].
+/// `Ok(Ok(applied))` is the state now in force and who set it; `Ok(Err((reason, detail)))` a refusal.
+pub async fn send_set_paused<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<std::result::Result<PauseApplied, (String, Option<String>)>> {
+    if channel.peer_minor < PAUSE_MINOR {
+        return Err(SyncError::NodeTooOld {
+            major: PROTOCOL_MAJOR,
+            minor: channel.peer_minor,
+        });
+    }
+    channel
+        .send(&Message::SetPaused {
+            message: b64::encode(message),
+            signature: b64::encode(signature),
+        })
+        .await?;
+    match channel.recv().await? {
+        Message::SetPausedApplied {
+            paused,
+            signer_name,
+            at,
+        } => Ok(Ok(PauseApplied {
+            paused,
+            signer_name,
+            at,
+        })),
+        Message::SetPausedRefused { reason, detail } => Ok(Err((reason, detail))),
+        Message::Refused { reason } => Err(SyncError::Refused(reason)),
+        _ => Err(SyncError::Protocol("expected the Node's answer to a pause")),
+    }
+}
+
+/// What a peer at minor 2 or later answers a message it can't read, naming its own version;
+/// the channel stays open.
+pub fn unreadable_refusal() -> Message {
+    Message::Refused {
+        reason: format!(
+            "this device speaks protocol {PROTOCOL_MAJOR}.{PROTOCOL_MINOR} and can't read that \
+             message; update it to use it"
+        ),
+    }
+}
+
+/// One of the Node's activity rows on the wire (#940). `id` is the Node's row id: the cursor
+/// a desktop asks the next page with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeActivityRow {
+    pub id: i64,
+    /// Unix milliseconds, the Node's clock.
+    pub at_ms: i64,
+    pub capability_id: String,
+    pub title: String,
+    pub server_id: String,
+    pub risk: String,
+    pub who_kind: String,
+    pub who_id: Option<String>,
+    pub who_name: Option<String>,
+    pub job_name: Option<String>,
+    pub approval: Option<String>,
+    /// The device that answered a held call (its name when it answered).
+    #[serde(default)]
+    pub via_device: Option<String>,
+    pub result: String,
+    pub reason: Option<String>,
+    pub arguments: Option<String>,
+    pub fingerprint: Option<String>,
+    /// The origins of a service with a data rule, as stored.
+    #[serde(default)]
+    pub origins: Option<String>,
+}
+
+/// A Connect server on the Node, as a device shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeConnectServer {
+    /// The catalogue entry's id.
+    pub server: String,
+    /// The serial of the catalogue it came from.
+    pub serial: u64,
+    pub client_id: Option<String>,
+    /// Tools the person turned off.
+    pub tools_off: Vec<String>,
+    /// The desktop that signed it (id, hex) and when (Unix ms, its clock).
+    pub signer: String,
+    pub signed_at: i64,
+    /// The revision a change must name in `replaces` (hex).
+    pub revision: String,
+    /// Unix milliseconds, the Node's clock.
+    pub applied_at: i64,
+    /// Whether the Node holds a sign-in to the service. A Node that doesn't say (an older
+    /// build) reads as not signed in.
+    #[serde(default)]
+    pub signed_in: bool,
+}
+
+/// What the Node answered a Connect server message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectOutcome {
+    /// Applied: the server, and its new revision (none after a removal).
+    Applied {
+        server: String,
+        revision: Option<String>,
+        warning: Option<String>,
+    },
+    /// Refused, nothing changed: the code, and the sentence (none for [`UNAVAILABLE`]).
+    Refused {
+        reason: String,
+        detail: Option<String>,
+    },
+}
+
+fn connect_supported<S>(channel: &Channel<S>) -> Result<()> {
+    if channel.peer_minor < CONNECT_MINOR {
+        return Err(SyncError::NodeTooOld {
+            major: PROTOCOL_MAJOR,
+            minor: channel.peer_minor,
+        });
+    }
+    Ok(())
+}
+
+/// What the Node answered a sign-in start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SigninStartOutcome {
+    Started {
+        signin_id: String,
+        url_message: Vec<u8>,
+        url_signature: Vec<u8>,
+    },
+    Refused {
+        reason: String,
+        detail: Option<String>,
+    },
+}
+
+fn signin_supported<S>(channel: &Channel<S>) -> Result<()> {
+    if channel.peer_minor < CONNECT_SIGNIN_MINOR {
+        return Err(SyncError::NodeTooOld {
+            major: PROTOCOL_MAJOR,
+            minor: channel.peer_minor,
+        });
+    }
+    Ok(())
+}
+
+/// A desktop sends a signed `dn-connect-signin v1`: the Node starts its own sign-in. A Node
+/// below [`CONNECT_SIGNIN_MINOR`] is never asked.
+pub async fn send_connect_signin<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<SigninStartOutcome> {
+    signin_supported(channel)?;
+    channel
+        .send(&Message::ConnectSigninStart {
+            message: b64::encode(message),
+            signature: b64::encode(signature),
+        })
+        .await?;
+    match channel.recv().await? {
+        Message::ConnectSigninStarted {
+            signin_id,
+            url_message,
+            url_signature,
+        } => Ok(SigninStartOutcome::Started {
+            signin_id,
+            url_message: b64::decode(&url_message)
+                .ok_or(SyncError::Protocol("the sign-in address isn't base64url"))?,
+            url_signature: b64::decode(&url_signature)
+                .ok_or(SyncError::Protocol("the sign-in address isn't base64url"))?,
+        }),
+        Message::ConnectRefused { reason, detail } => {
+            Ok(SigninStartOutcome::Refused { reason, detail })
+        }
+        Message::Refused { reason } => Err(SyncError::Refused(reason)),
+        _ => Err(SyncError::Protocol(
+            "expected the Node's answer to a sign-in start",
+        )),
+    }
+}
+
+/// A desktop sends the signed callback and the callback address sealed to the Node.
+pub async fn send_connect_callback<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+    message: &[u8],
+    signature: &[u8],
+    enc: &[u8],
+    ciphertext: &[u8],
+) -> Result<ConnectOutcome> {
+    signin_supported(channel)?;
+    channel
+        .send(&Message::ConnectCallback {
+            message: b64::encode(message),
+            signature: b64::encode(signature),
+            enc: b64::encode(enc),
+            ciphertext: b64::encode(ciphertext),
+        })
+        .await?;
+    match channel.recv().await? {
+        Message::ConnectApplied {
+            server,
+            revision,
+            warning,
+        } => Ok(ConnectOutcome::Applied {
+            server,
+            revision,
+            warning,
+        }),
+        Message::ConnectRefused { reason, detail } => {
+            Ok(ConnectOutcome::Refused { reason, detail })
+        }
+        Message::Refused { reason } => Err(SyncError::Refused(reason)),
+        _ => Err(SyncError::Protocol(
+            "expected the Node's answer to a callback",
+        )),
+    }
+}
+
+/// A device asks the Node on `channel` for its Connect servers. A Node below
+/// [`CONNECT_MINOR`] is never asked: [`SyncError::NodeTooOld`].
+pub async fn request_connect_servers<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+) -> Result<Vec<NodeConnectServer>> {
+    connect_supported(channel)?;
+    channel.send(&Message::ConnectServersRequest).await?;
+    match channel.recv().await? {
+        Message::ConnectServers { servers } => Ok(servers),
+        Message::Refused { reason } => Err(SyncError::Refused(reason)),
+        _ => Err(SyncError::Protocol("expected the Node's Connect servers")),
+    }
+}
+
+fn activity_supported<S>(channel: &Channel<S>) -> Result<()> {
+    if channel.peer_minor < ACTIVITY_MINOR {
+        return Err(SyncError::NodeTooOld {
+            major: PROTOCOL_MAJOR,
+            minor: channel.peer_minor,
+        });
+    }
+    Ok(())
+}
+
+/// A device asks the Node on `channel` for activity rows with an id above `after`. A Node
+/// below [`ACTIVITY_MINOR`] is never asked: [`SyncError::NodeTooOld`]. The rows, whether more
+/// remain, and the Node's clock (0: not sent).
+pub async fn request_activity<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+    after: i64,
+    limit: u32,
+) -> Result<(Vec<NodeActivityRow>, bool, i64)> {
+    activity_supported(channel)?;
+    channel
+        .send(&Message::ActivityRequest { after, limit })
+        .await?;
+    match channel.recv().await? {
+        Message::Activity { rows, more, now_ms } => Ok((rows, more, now_ms)),
+        Message::Refused { reason } => Err(SyncError::Refused(reason)),
+        _ => Err(SyncError::Protocol("expected the Node's activity rows")),
+    }
+}
+
+/// A device asks the Node to delete its activity rows up to a Delete made `age_ms` ago. How
+/// many it deleted, and the highest row id among them.
+pub async fn send_activity_drop<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+    age_ms: i64,
+) -> Result<(u64, i64)> {
+    activity_supported(channel)?;
+    channel.send(&Message::ActivityDrop { age_ms }).await?;
+    match channel.recv().await? {
+        Message::ActivityDropped { removed, up_to_id } => Ok((removed, up_to_id)),
+        Message::Refused { reason } => Err(SyncError::Refused(reason)),
+        _ => Err(SyncError::Protocol(
+            "expected the Node's answer to an activity drop",
+        )),
+    }
+}
+
+async fn send_connect<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+    request: Message,
+) -> Result<ConnectOutcome> {
+    connect_supported(channel)?;
+    channel.send(&request).await?;
+    match channel.recv().await? {
+        Message::ConnectApplied {
+            server,
+            revision,
+            warning,
+        } => Ok(ConnectOutcome::Applied {
+            server,
+            revision,
+            warning,
+        }),
+        Message::ConnectRefused { reason, detail } => {
+            Ok(ConnectOutcome::Refused { reason, detail })
+        }
+        Message::Refused { reason } => Err(SyncError::Refused(reason)),
+        _ => Err(SyncError::Protocol(
+            "expected the Node's answer to a Connect message",
+        )),
+    }
+}
+
+/// A desktop sends a signed `dn-connect-server v1` to the Node on `channel`. Sent once:
+/// nothing is queued or sent again.
+pub async fn send_connect_server<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<ConnectOutcome> {
+    send_connect(
+        channel,
+        Message::ConnectServer {
+            message: b64::encode(message),
+            signature: b64::encode(signature),
+        },
+    )
+    .await
+}
+
+/// A desktop sends a signed `dn-connect-remove v1`, in the same way.
+pub async fn send_connect_remove<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<ConnectOutcome> {
+    send_connect(
+        channel,
+        Message::ConnectRemove {
+            message: b64::encode(message),
+            signature: b64::encode(signature),
+        },
+    )
+    .await
 }
 
 /// A held call as a paired device shows it: everything the review needs.
@@ -395,9 +1156,22 @@ pub struct HeldItem {
     /// The exact arguments, as stored (JSON text).
     pub arguments: String,
     pub arguments_sha256: String,
+    /// Where the arguments' content came from (origin ids, sorted): part of what an answer
+    /// covers ([`crate::held_answer::call_sha256`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub origins: Vec<String>,
     /// Unix seconds, as the Node's job clock keeps them.
     pub created_at: i64,
     pub expires_at: Option<i64>,
+}
+
+impl HeldItem {
+    /// What a desktop signs to answer this call: the hash of the call exactly as it was
+    /// received, its `arguments` string untouched (not parsed and written again), so it is
+    /// the hash the Node computes from its own row ([`crate::held_answer::call_sha256`]).
+    pub fn call_sha256(&self) -> [u8; 32] {
+        crate::held_answer::call_sha256(&self.id, &self.tool, &self.arguments, &self.origins)
+    }
 }
 
 /// One membership chain entry on the wire (base64).
@@ -439,6 +1213,10 @@ pub struct NodeStatus {
     /// it: clients then don't show it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reachable_from_outside: Option<bool>,
+    /// The Node's licence (ADR-0014 §9a). `None` from older Nodes, which don't check one:
+    /// clients then don't show it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub licence: Option<dn_licence::Status>,
 }
 
 /// An open, authenticated channel whose versions match.
@@ -514,16 +1292,25 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
 
     pub async fn send(&mut self, message: &Message) -> Result<()> {
         let body = serde_json::to_vec(message).map_err(|_| SyncError::Protocol("encode"))?;
+        self.send_frame(&body).await
+    }
+
+    /// Sends `body` as one frame, as is. [`send`](Self::send) uses it; on its own it's for
+    /// tests of how a peer answers a message it can't read.
+    pub async fn send_frame(&mut self, body: &[u8]) -> Result<()> {
         if body.len() > self.max_frame {
             return Err(SyncError::Protocol("frame too large"));
         }
         let len = u32::try_from(body.len()).map_err(|_| SyncError::Protocol("frame too large"))?;
         self.tls.write_all(&len.to_be_bytes()).await?;
-        self.tls.write_all(&body).await?;
+        self.tls.write_all(body).await?;
         self.tls.flush().await?;
         Ok(())
     }
 
+    /// The next message. A whole frame that isn't a message this side knows is
+    /// `SyncError::Protocol(UNREADABLE)`, and the channel stays in step: the caller may
+    /// answer [`unreadable_refusal`] and go on.
     pub async fn recv(&mut self) -> Result<Message> {
         let mut len = [0u8; 4];
         self.tls.read_exact(&mut len).await?;
@@ -533,7 +1320,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
         }
         let mut body = vec![0u8; len];
         self.tls.read_exact(&mut body).await?;
-        serde_json::from_slice(&body).map_err(|_| SyncError::Protocol("unreadable message"))
+        serde_json::from_slice(&body).map_err(|_| SyncError::Protocol(UNREADABLE))
     }
 
     fn hello() -> Message {
@@ -1088,6 +1875,173 @@ mod tests {
             server.recv().await,
             Err(SyncError::Protocol("unreadable message"))
         ));
+    }
+
+    /// A Node at minor 1 can't read the add-on messages (it would close the channel), so a
+    /// device never sends them to it: it stops before sending, saying to update the Node.
+    #[tokio::test]
+    async fn a_minor_1_node_is_never_sent_the_add_on_messages() {
+        let node = DeviceKeys::generate().unwrap();
+        let node_key = node.public().ed25519;
+        let laptop = DeviceKeys::generate().unwrap();
+        let (a, b) = pipe();
+        let old_node = async {
+            let tls = TlsAcceptor::from(Arc::new(server_config(&node).unwrap()))
+                .accept(b)
+                .await
+                .unwrap();
+            let mut ch = Channel::open(TlsStream::Server(tls)).unwrap();
+            ch.recv().await.unwrap();
+            ch.send(&Message::Hello {
+                protocol: PROTOCOL.into(),
+                major: PROTOCOL_MAJOR,
+                minor: 1,
+            })
+            .await
+            .unwrap();
+            // What the device sends next, if anything: it closes without a message.
+            ch.recv().await
+        };
+        let device = async {
+            let mut ch = connect(a, &laptop, &node_key).await.unwrap();
+            assert_eq!(ch.peer_minor(), 1);
+            let listed = request_addons(&mut ch).await.unwrap_err();
+            let consent = send_addon_consent(&mut ch, b"m", &[0; 64])
+                .await
+                .unwrap_err();
+            ch.close().await.unwrap();
+            (listed, consent)
+        };
+        let (next, (listed, consent)) = tokio::join!(old_node, device);
+        for e in [listed, consent] {
+            assert!(
+                matches!(e, SyncError::NodeTooOld { major: 1, minor: 1 }),
+                "{e}"
+            );
+            assert_eq!(
+                e.to_string(),
+                "the Node runs an older version (protocol 1.1). Update it to manage its add-ons"
+            );
+        }
+        assert!(next.is_err(), "nothing was sent: {next:?}");
+    }
+
+    #[test]
+    fn the_activity_messages_keep_their_wire_shape() {
+        let req = Message::ActivityRequest {
+            after: 7,
+            limit: 25,
+        };
+        let text = serde_json::to_string(&req).unwrap();
+        assert_eq!(text, r#"{"type":"activity_request","after":7,"limit":25}"#);
+        assert_eq!(serde_json::from_str::<Message>(&text).unwrap(), req);
+        let dropped = Message::ActivityDropped {
+            removed: 3,
+            up_to_id: 8,
+        };
+        let text = serde_json::to_string(&dropped).unwrap();
+        assert_eq!(
+            text,
+            r#"{"type":"activity_dropped","removed":3,"up_to_id":8}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&Message::ActivityDrop { age_ms: 9 }).unwrap(),
+            r#"{"type":"activity_drop","age_ms":9}"#
+        );
+        // An older minor-9 Node's reply has no clock: it reads as 0, which the desktop skips.
+        let old: Message =
+            serde_json::from_str(r#"{"type":"activity","rows":[],"more":false}"#).unwrap();
+        assert_eq!(
+            old,
+            Message::Activity {
+                rows: Vec::new(),
+                more: false,
+                now_ms: 0
+            }
+        );
+        // A row from a Node that doesn't know `via_device` or `origins` still reads.
+        let row: NodeActivityRow = serde_json::from_str(
+            r#"{"id":1,"at_ms":2,"capability_id":"c","title":"t","server_id":"s","risk":"Read","who_kind":"chat","who_id":null,"who_name":null,"job_name":null,"approval":null,"result":"done","reason":null,"arguments":null,"fingerprint":null}"#,
+        )
+        .unwrap();
+        assert_eq!((row.via_device, row.origins), (None, None));
+    }
+
+    /// A Node below minor 9 is never asked for activity (nothing is sent).
+    #[tokio::test]
+    async fn a_node_without_the_activity_messages_is_not_asked() {
+        let node = DeviceKeys::generate().unwrap();
+        let node_key = node.public().ed25519;
+        let laptop = DeviceKeys::generate().unwrap();
+        let (a, b) = pipe();
+        let old_node = async {
+            let tls = TlsAcceptor::from(Arc::new(server_config(&node).unwrap()))
+                .accept(b)
+                .await
+                .unwrap();
+            let mut ch = Channel::open(TlsStream::Server(tls)).unwrap();
+            ch.recv().await.unwrap();
+            ch.send(&Message::Hello {
+                protocol: PROTOCOL.into(),
+                major: PROTOCOL_MAJOR,
+                minor: ACTIVITY_MINOR - 1,
+            })
+            .await
+            .unwrap();
+            ch.recv().await
+        };
+        let device = async {
+            let mut ch = connect(a, &laptop, &node_key).await.unwrap();
+            let asked = request_activity(&mut ch, 0, 10).await.unwrap_err();
+            let dropped = send_activity_drop(&mut ch, 1).await.unwrap_err();
+            ch.close().await.unwrap();
+            (asked, dropped)
+        };
+        let (next, (asked, dropped)) = tokio::join!(old_node, device);
+        for e in [asked, dropped] {
+            assert!(matches!(e, SyncError::NodeTooOld { .. }), "{e}");
+        }
+        assert!(next.is_err(), "nothing was sent: {next:?}");
+    }
+
+    #[test]
+    fn the_add_on_messages_keep_their_wire_shape() {
+        let refused = Message::AddonConsentRefused {
+            reason: UNAVAILABLE.into(),
+            detail: None,
+        };
+        let text = serde_json::to_string(&refused).unwrap();
+        assert_eq!(
+            text,
+            r#"{"type":"addon_consent_refused","reason":"unavailable"}"#
+        );
+        assert_eq!(serde_json::from_str::<Message>(&text).unwrap(), refused);
+        assert!(
+            ConsentAnswer::Refused {
+                reason: UNAVAILABLE.into(),
+                detail: None
+            }
+            .retryable()
+        );
+        assert!(
+            !ConsentAnswer::Refused {
+                reason: "clock".into(),
+                detail: Some("x".into())
+            }
+            .retryable()
+        );
+        assert_eq!(
+            serde_json::to_string(&Message::AddonConsent {
+                message: "bQ".into(),
+                signature: "cw".into()
+            })
+            .unwrap(),
+            r#"{"type":"addon_consent","message":"bQ","signature":"cw"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&Message::AddonsRequest).unwrap(),
+            r#"{"type":"addons_request"}"#
+        );
     }
 
     #[test]

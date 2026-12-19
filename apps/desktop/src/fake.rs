@@ -23,10 +23,10 @@ pub struct FakeChatModel {
 }
 
 impl Default for FakeChatModel {
-    /// 18 ms between chunks; `DEMIOS_FAKE_DELAY_MS` overrides it (the e2e suite slows the
+    /// 18 ms between chunks; `ALMEND_FAKE_DELAY_MS` overrides it (the e2e suite slows the
     /// stream down so it can press Stop mid-answer).
     fn default() -> Self {
-        let ms = std::env::var("DEMIOS_FAKE_DELAY_MS")
+        let ms = std::env::var("ALMEND_FAKE_DELAY_MS")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(18)
@@ -144,6 +144,43 @@ export default function Chart({ points }: { points: { y: number }[] }) {
     ])
 }
 
+/// "make a storage artifact" (ADR-0024 §4): asks for `storage` and tries `window.almend`,
+/// reporting the outcome as one console error line (`dn-bridge {json}`) through the pane's
+/// issue list. With no grant (no permissions pane yet), every call must be refused.
+pub const FAKE_STORAGE_ARTIFACT: &str = r##"<!doctype html>
+<html><head><title>Storage</title></head><body><h1>Storage</h1>
+<script>
+(async () => {
+  const code = async (f) => { try { await f(); return "ok"; } catch (e) { return e && e.code ? e.code : String(e); } };
+  const out = {
+    almend: typeof window.almend,
+    port: typeof window.__dnPort,
+    set: await code(() => window.almend.storage.set("k", "v")),
+    keys: await code(() => window.almend.storage.keys()),
+  };
+  console.error("dn-bridge " + JSON.stringify(out));
+})();
+</script></body></html>
+"##;
+
+/// "make a model artifact" (ADR-0024 §4, #863): asks the person's model one question through
+/// `window.almend.model.complete` and reports the outcome as one console error line
+/// (`dn-model {json}`), which the pane shows in its issue list, on every platform.
+pub const FAKE_MODEL_ARTIFACT: &str = r##"<!doctype html>
+<html><head><title>Model</title></head><body><h1>Model</h1>
+<script>
+(async () => {
+  let ask, ping = false;
+  try {
+    const r = await window.almend.model.complete([{ role: "user", content: "ping" }], { max_tokens: 50 });
+    ask = "ok";
+    ping = typeof r.text === "string" && r.text.includes("ping");
+  } catch (e) { ask = e && e.code ? e.code : String(e); }
+  console.error("dn-model " + JSON.stringify({ ask, ping }));
+})();
+</script></body></html>
+"##;
+
 fn text_of(m: &dn_core::chat::ChatMessage) -> String {
     m.content
         .iter()
@@ -220,6 +257,58 @@ impl FakeChatModel {
                         "type": "html",
                         "title": "Probe artifact",
                         "content": FAKE_PROBE_ARTIFACT,
+                    }),
+                }),
+            );
+        }
+        if user.contains("revise the model artifact") && offered("artifact_rewrite") {
+            // A model-written version 2 of the latest artifact: same code, same capabilities.
+            let id = req.messages.iter().rev().find_map(|m| {
+                (m.role == Role::Tool)
+                    .then(|| serde_json::from_str::<serde_json::Value>(unquote(&text_of(m))).ok())
+                    .flatten()
+                    .and_then(|v| v.get("id").and_then(|i| i.as_str()).map(String::from))
+            });
+            if let Some(id) = id {
+                return (
+                    "Revising the artifact.".into(),
+                    Some(ToolCall {
+                        id: "fake_revise".into(),
+                        name: "artifact_rewrite".into(),
+                        arguments: serde_json::json!({
+                            "id": id,
+                            "content": format!("{FAKE_MODEL_ARTIFACT}<!-- v2 -->\n"),
+                        }),
+                    }),
+                );
+            }
+        }
+        if user.contains("model artifact") && offered("artifact_create") {
+            return (
+                "Making a model artifact.".into(),
+                Some(ToolCall {
+                    id: "fake_model".into(),
+                    name: "artifact_create".into(),
+                    arguments: serde_json::json!({
+                        "type": "html",
+                        "title": "Model artifact",
+                        "content": FAKE_MODEL_ARTIFACT,
+                        "capabilities": ["model"],
+                    }),
+                }),
+            );
+        }
+        if user.contains("storage artifact") && offered("artifact_create") {
+            return (
+                "Making a storage artifact.".into(),
+                Some(ToolCall {
+                    id: "fake_storage".into(),
+                    name: "artifact_create".into(),
+                    arguments: serde_json::json!({
+                        "type": "html",
+                        "title": "Storage artifact",
+                        "content": FAKE_STORAGE_ARTIFACT,
+                        "capabilities": ["storage"],
                     }),
                 }),
             );
@@ -406,12 +495,87 @@ pub(crate) mod test_support {
             caller: "test".into(),
             cache_prefix: None,
             adapter: None,
+            native_web_search: None,
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    /// The e2e's storage artifact is stored with what it asks for (ADR-0024 §4).
+    #[test]
+    fn the_storage_artifact_asks_for_storage() {
+        let call = dn_core::chat::ToolCall {
+            id: "c".into(),
+            name: "artifact_create".into(),
+            arguments: serde_json::json!({
+                "type": "html",
+                "title": "Storage artifact",
+                "content": super::FAKE_STORAGE_ARTIFACT,
+                "capabilities": ["storage"],
+            }),
+        };
+        let op = dn_artifacts::op_from_tool_call(&call).unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        for m in dn_artifacts::migrations() {
+            conn.execute_batch(m).unwrap();
+        }
+        let applied = dn_artifacts::ArtifactStore::new(&conn)
+            .apply(
+                dn_core::Id::new(),
+                &op,
+                &dn_artifacts::OpContext::model(None),
+            )
+            .unwrap();
+        assert_eq!(
+            applied.version.capabilities,
+            [dn_core::artifact::ArtifactCapability::Storage]
+        );
+    }
+
+    /// The e2e's model artifact asks for the model, and its revision keeps that (#863).
+    #[test]
+    fn the_model_artifact_asks_for_the_model_and_its_revision_keeps_it() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        for m in dn_artifacts::migrations() {
+            conn.execute_batch(m).unwrap();
+        }
+        let store = dn_artifacts::ArtifactStore::new(&conn);
+        let ctx = dn_artifacts::OpContext::model(None);
+        let conv = dn_core::Id::new();
+        let call = |name: &str, arguments| dn_core::chat::ToolCall {
+            id: "c".into(),
+            name: name.into(),
+            arguments,
+        };
+        let made = dn_artifacts::execute_tool_call(
+            &store,
+            conv,
+            &call(
+                "artifact_create",
+                serde_json::json!({"type":"html","title":"Model artifact",
+                    "content": super::FAKE_MODEL_ARTIFACT, "capabilities":["model"]}),
+            ),
+            &ctx,
+        )
+        .unwrap();
+        let v2 = dn_artifacts::execute_tool_call(
+            &store,
+            conv,
+            &call(
+                "artifact_rewrite",
+                serde_json::json!({"id": made.artifact_id.to_string(),
+                    "content": format!("{}<!-- v2 -->\n", super::FAKE_MODEL_ARTIFACT)}),
+            ),
+            &ctx,
+        )
+        .unwrap();
+        assert_eq!(
+            v2.version.capabilities,
+            [dn_core::artifact::ArtifactCapability::Model]
+        );
+    }
+
     /// The e2e's multi-file artifact meets the store's rules (ADR-0024 §2).
     #[test]
     fn the_multi_file_artifact_is_valid() {

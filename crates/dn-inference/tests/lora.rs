@@ -79,6 +79,7 @@ fn ask(adapter: Option<f32>) -> ChatRequest {
             id: "sql".into(),
             scale,
         }),
+        native_web_search: None,
     }
 }
 
@@ -95,7 +96,9 @@ async fn run(
                 text.push_str(&t)
             }
             StreamEvent::Done { usage: u, .. } => usage = Some(u),
-            StreamEvent::ToolCall { .. } => {}
+            StreamEvent::ToolCall { .. }
+            | StreamEvent::WebCitations { .. }
+            | StreamEvent::SearchSuggestions { .. } => {}
         }
     }
     Ok((text, usage.expect("done")))

@@ -4,28 +4,33 @@ Tools let a model do things beyond writing an answer, like reading a file or cal
 
 ## Connect a service
 
-**Settings → Tools → Connect** lists services that run their own tool server, reviewed by Demios. Each row says who runs the server; **Details** shows its address, what it asks for, where your data goes, the service's terms and when it was last reviewed.
+**Settings → Tools → Connect** lists services that run their own tool server, reviewed by Almend. Each row says who runs the server; **Details** shows its address, what it asks for, where your data goes, the service's terms and when it was last reviewed.
 
-Select **Connect** to add the service as one of your tool servers, then finish signing in to the service in your browser. Its tools then work like any other tool server's: they ask before they act, as described below, and you can change each one. Your data goes between the service and this app; Demios's servers never see it. **Cancel** while you sign in removes the server again.
+Select **Connect** to add the service as one of your tool servers, then finish signing in to the service in your browser. Its tools then work like any other tool server's: they ask before they act, as described below, and you can change each one. Your data goes between the service and this app; Almend's servers never see it. **Cancel** while you sign in removes the server again.
 
-Demios checks the list's signature before showing it. If the check fails, the list isn't shown at all; servers you already added keep working. A service Demios no longer reviews is marked **No longer reviewed** and offered for removal; it's never removed for you.
+Almend checks the list's signature before showing it. If the check fails, the list isn't shown at all; servers you already added keep working. A service Almend no longer reviews is marked **No longer reviewed** and offered for removal; it's never removed for you.
 
 ## Add a tool server
 
 Go to **Settings → Tools** and select **Add tool server**. Give it a name; the ID is suggested from the name and can't change later. Then choose where it runs:
 
-- **On this computer (a program Demios starts):** enter the command, its arguments and any environment variables. The program runs with your permissions, so add only programs you trust.
+- **On this computer (a program Almend starts):** enter the command, its arguments and any environment variables, then choose how it runs (see below).
 - **Remote (an HTTPS address):** enter the server address and any headers. If the server needs you to sign in with an account, turn on **Sign in with the server's account (OAuth)**.
 
 Mark a variable or header as secret, such as an API token, and its value goes into your system keychain. It is never shown again; leave a saved one empty to keep it. Names that look like secrets are marked secret for you.
+
+**How it runs.** Under **How it runs**, **Sandboxed** is selected for a new server. A sandboxed server can read only the folders you list (and its own program's folder), write only in its own folder, and reach only the hosts you list; with none, it has no internet. The other choice, **Run without sandbox**, is labelled "Runs with your full access": the program can read and change your files and reach the internet, like any program you start yourself. Choose it only for a program you trust, and it's never chosen for you. A server added in an earlier version, before the sandbox existed, asks you to choose before it can start.
+
+- **macOS and Linux:** the sandbox works on macOS, and on Linux with kernel 6.2 or later (Landlock ABI 3) with Landlock switched on. On an older kernel, or one with Landlock off or not built in, it says so and doesn't start the server.
+- **Windows:** there is no sandbox yet, so a sandboxed server doesn't start there. Remote servers work as before.
 
 Select **Add tool server** to save. The server connects, and its row shows **Connected** with the number of tools, or why it failed.
 
 ### Starting a local server
 
-Before Demios starts a program for the first time, a system dialog, **Start a tool server?**, shows the exact command, every argument and the environment variables (secret values are hidden). Select **Allow and start** or **Don't start**. Your answer is remembered for that exact command; if the command changes, you're asked again.
+Before Almend starts a program for the first time, a system dialog, **Start a tool server?**, shows the exact command, every argument and the environment variables (secret values are hidden). Select **Allow and start** or **Don't start**. Your answer is remembered for that exact command; if the command changes, you're asked again.
 
-A Flatpak build of Demios can't start programs on your computer and offers remote servers only. There is no published Flatpak yet.
+A Flatpak build of Almend can't start programs on your computer and offers remote servers only. There is no published Flatpak yet.
 
 ### Signing in to a remote server
 
@@ -38,7 +43,7 @@ A tool server that runs in the sandbox and needs the internet gets a private net
 Almend's .deb package brings that rule for Almend's sandbox program (`/usr/bin/dn-sandbox-launch`), but switched off. Almend turns it on only after you agree:
 
 - A server that needs it shows **Needs permission** and doesn't start. Select **Review permission** on its row, or **Allow…** under **Settings → Tools → Sandbox on this computer**.
-- The dialog says what the rule changes and what to know about it. Select **Allow (needs your password)**, and your system asks for your password. **Not now** changes nothing.
+- The dialog says what the rule changes and what to know about it. Select **Allow**, and your system asks for your password. **Not now** changes nothing.
 - **Remove permission**, in the same place, takes the rule away again, after your password. Servers that need the internet then stop.
 
 **What the rule allows:** Almend's sandbox program may create a private network for each tool server. Each server in it can still reach only its allowed hosts. Your other programs stay as they are.
@@ -53,7 +58,7 @@ Each server's row has a **More actions** menu (the … button):
 
 - **Edit** changes a server's settings. If its address or program changes, type its secrets again.
 - **Reconnect** tries again after a server failed.
-- **Remove** stops the server and deletes its settings, the secrets and sign-in saved for it in your keychain, its tool choices, and the "Always allow in this chat" approvals for its tools. For 10 seconds, **Undo** on the message that appears puts it all back and connects the server again. Chats that used its tools keep their history.
+- **Remove** stops the server and deletes its settings, the secrets and sign-in saved for it in your keychain, its tool choices, and the "Allow for this chat" approvals for its tools. For 10 seconds, **Undo** on the message that appears puts it all back and connects the server again. Chats that used its tools keep their history.
 
 ## What asks first
 
@@ -86,14 +91,14 @@ The confirmation names the tool and what it could do. **Keep asking** leaves you
 
 ### New or changed tools
 
-Demios remembers each tool as it was when you marked it reviewed. When you add a server, all its tools are marked **New**. If a server later adds a tool, or changes one's description, inputs or risk hints, the tool is marked **New** or **Changed**, the row shows how many tools are **to review**, and those tools ask before every use, whatever your choice. Read what changed, including the text under **Inputs**, then select **Mark reviewed** (or **Mark all reviewed**). A reviewed tool's inputs are folded under **Inputs (n)**; select it to read them.
+Almend remembers each tool as it was when you marked it reviewed. When you add a server, all its tools are marked **New**. If a server later adds a tool, or changes one's description, inputs or risk hints, the tool is marked **New** or **Changed**, the row shows how many tools are **to review**, and those tools ask before every use, whatever your choice. Read what changed, including the text under **Inputs**, then select **Mark reviewed** (or **Mark all reviewed**). A reviewed tool's inputs are folded under **Inputs (n)**; select it to read them.
 
 ## The approval card
 
 When a tool needs your OK, a card appears in the chat. It shows what the tool will do, its risk badge, and the exact arguments it will receive. Then choose:
 
 - **Allow once** (⌘↵, Ctrl+Enter on Windows and Linux): run it this time.
-- **Always allow in this chat**: don't ask again for this tool in this chat. It's offered only for tools that change local data.
+- **Allow 8 hours**: don't ask again for this tool in this chat. It's offered only for tools that change local data. It ends after 8 hours (the time the computer sleeps counts), when you switch the chat to another model or provider (a notice says "Allowed tools were reset because the model changed"), when the tool's risk or approval setting changes, when you remove the server, and when Almend restarts.
 - **Deny** (Esc): don't run it.
 
 Nothing runs without an answer. If you don't answer within 10 minutes, the request expires and the tool doesn't run. If a different chat is waiting for your approval, a message at the top offers **Open chat**.
@@ -116,3 +121,12 @@ A tool server you add to run in the sandbox reads only the folders you list and 
 
 A folder that holds one of these places (say `~/.config`) is allowed, and the prompt that asks before the server starts says that it holds them. The list is a safety net for a mistaken choice, not a guarantee: it is fixed, and a secret kept anywhere else isn't covered. Choose the smallest folder the server needs. The list lives in one place in the app, `SENSITIVE` in `apps/desktop/src/sandbox.rs`.
 
+
+## Activity
+
+In Settings, the Activity card below Privacy lists what your tools did, newest first: when, which tool and service, who asked (a chat or an add-on), how it was allowed, and whether it worked. Reads are listed too. A refused or failed call says why in one line. Each row shows a shortened line of what the tool was given, and **Show** reveals the rest.
+
+- It is kept on this computer for 90 days, then dropped. A deleted chat takes its entries with it, and **Delete activity** removes all of them.
+- The text a tool returned is never kept. Secrets are removed from what it was given: the values its tool server knows, anything shaped like a known key or token (for example a GitHub or Stripe key), a password in a web address, an `Authorization` header or `Bearer` token, `name=value` pairs for names such as `api_key`, `token`, `secret` and `password` (a value of fewer than four characters is kept), and anything under an argument named like a password or token. A secret in a shape we don't recognise can still be kept, so don't paste one into a chat.
+- For a sensitive tool, only a fingerprint of what it was given is kept, unless you turn on **Keep full text for sensitive tools**. Turning it off again removes the text already kept.
+- If a call couldn't be added to the list, a message above it says how many since Almend started or the list was last deleted. The tool still ran.

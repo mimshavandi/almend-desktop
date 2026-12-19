@@ -42,6 +42,7 @@ impl InProcessTool for Sent {
                 content: json!([{"type": "text", "text": "sent"}]),
                 structured_content: None,
                 is_error: false,
+                origins: Default::default(),
             })
         })
     }
@@ -270,7 +271,7 @@ fn hold_and_allow_as(
         11,
     )
     .unwrap();
-    held::take_approved(conn, h.id).unwrap()
+    held::take_approved(conn, h.id, 12).unwrap()
 }
 
 #[tokio::test]

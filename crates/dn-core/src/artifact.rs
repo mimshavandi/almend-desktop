@@ -12,7 +12,12 @@ pub enum ArtifactType {
     Svg,
     Mermaid,
     Markdown,
-    Code { language: String },
+    Code {
+        language: String,
+    },
+    /// A typed document: closed-schema JSON the app draws itself (ADR-0024 Amendment A). Sheets,
+    /// Slides and Board join in their own rollout steps.
+    Doc,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,13 +30,25 @@ pub enum Author {
 
 /// Something an artifact may do beyond rendering, if the person allows it (ADR-0024 §4). The
 /// model declares it in the tool call; the app never reads it from the artifact's code. Later
-/// rollout steps add `model`, `files.open`, `files.save` and `network:<host>`.
+/// rollout steps add `network:<host>`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ArtifactCapability {
     /// A key-value store of its own on this computer (`artifact_storage_*`, 5 MB).
     Storage,
+    /// The person's own chat model, within a daily budget (`window.almend.model`, ADR-0024 §4.2).
+    Model,
+    /// The host's open dialog: the person picks a file and the artifact gets its name and
+    /// bytes (`window.almend.files.open`, ADR-0024 §4.3).
+    #[serde(rename = "files.open")]
+    #[cfg_attr(feature = "ts", ts(rename = "files.open"))]
+    FilesOpen,
+    /// The host's save dialog: the artifact suggests a name and gives bytes; the person picks
+    /// where (`window.almend.files.save`, ADR-0024 §4.3).
+    #[serde(rename = "files.save")]
+    #[cfg_attr(feature = "ts", ts(rename = "files.save"))]
+    FilesSave,
 }
 
 /// One file of a multi-file artifact (ADR-0024 §2): a relative path and its content.

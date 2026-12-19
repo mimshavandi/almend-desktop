@@ -5,12 +5,17 @@
 import type { Api } from "./commands";
 import { mockAddons } from "./mockAddons";
 import type {
+  ActivityRow,
+  FreePlanPreset,
+  VoiceSettings,
+  VoiceStatus,
   EntityAlias,
   EntityKind,
   EntityLink,
   EntityRow,
   MergeProposalView,
   MemoryItem,
+  NodeLicence,
   NodeOverview,
   ConnectEntryView,
   ConnectView,
@@ -19,6 +24,7 @@ import type {
   ApprovalDecision,
   ApprovalPrompt,
   ArtifactDetail,
+  ArtifactGrant,
   ChatEvent,
   AnswerSkill,
   Conversation,
@@ -26,6 +32,7 @@ import type {
   ModelCatalog,
   RemoteServerView,
   Settings,
+  TourState,
   StoredMessage,
   LocalModelEvent,
   LocalModelRow,
@@ -40,7 +47,9 @@ import type {
   HubRepoSummary,
   HubRepoView,
   HubSearchPage,
+  PinKind,
   Project,
+  ChatFile,
   ProjectFile,
   DefinitionInput,
   DefinitionTarget,
@@ -63,6 +72,18 @@ function noNode(): NodeOverview {
  * A link with "outside" in it pairs a Node reachable from outside its network; one with
  * "offline" pairs a Node that then stops answering.
  */
+/**
+ * The licence a mock Node reports: "trial" in the link gives a trial with 9 days left,
+ * "trialend" one with 2 days left, "ended" a licence that ended (#377); otherwise Pro.
+ */
+function mockLicence(link: string): NodeLicence {
+  const secs = Math.floor(Date.now() / 1000);
+  if (link.includes("trialend")) return { state: "valid", kind: "trial", licensee: "Jo Rivera", expires_at: secs + 2 * 86_400 };
+  if (link.includes("trial")) return { state: "valid", kind: "trial", licensee: "Jo Rivera", expires_at: secs + 9 * 86_400 };
+  if (link.includes("ended")) return { state: "ended", kind: "pro", licensee: "Jo Rivera", ended_at: secs - 3 * 86_400 };
+  return { state: "valid", kind: "pro", licensee: "Jo Rivera", expires_at: null };
+}
+
 function mockPairedNode(link = ""): NodeOverview {
   const now = Date.now();
   const outside = link.includes("outside");
@@ -77,6 +98,7 @@ function mockPairedNode(link = ""): NodeOverview {
       protected_at_rest: true,
       devices: 3,
       reachable_from_outside: outside,
+      licence: mockLicence(link),
     },
     devices: [
       { id: "a1", name: "Home server", kind: "node", last_synced_at: now - 120_000, this_device: false },
@@ -88,10 +110,25 @@ function mockPairedNode(link = ""): NodeOverview {
   };
 }
 
+let voiceSettings: VoiceSettings = { dictation: null, model: null, language: null, close_on_blur: true, max_seconds: 60 };
+function mockVoice(): VoiceStatus {
+  return {
+    settings: voiceSettings,
+    models: [],
+    active_model: null,
+    dictation_on: voiceSettings.dictation ?? false,
+    problem: null,
+    languages: ["de", "en", "fr"],
+    max_seconds_choices: [30, 60, 120, 300],
+  };
+}
+
 export function createMockApi(): Api {
   const convs: Conversation[] = [];
   const projects: (Project & { deleted_at: number | null })[] = [];
+  const pins: { kind: PinKind; id: Id }[] = [];
   const projectFiles: (ProjectFile & { deleted: boolean })[] = [];
+  const chatFiles: (ChatFile & { deleted: boolean })[] = [];
   // Data definitions per project, and the columns of a sample orders file.
   const definitions: (DefinitionView & { project_id: Id })[] = [];
   const heldDefinitions = new Map<Id, DefinitionView & { project_id: Id }>();
@@ -455,6 +492,7 @@ export function createMockApi(): Api {
     disabled: false,
     choice: "default",
     approval_required: false,
+    approval_required_by: null,
     flag,
     fingerprint: `fp-${name}`,
   });
@@ -505,16 +543,23 @@ export function createMockApi(): Api {
     review_date: "2026-11-26",
     review_source: `https://${id}.example/docs/mcp`,
     reviewed: true,
+    offered: true,
+    sign_in: "oauth" as const,
+    own_app_ready: false,
     server_id: null,
+    node_ok: true,
   }));
+  // The paired Node's services (server → signed in), for the Connect card's "On Home server" line.
+  const nodeConnect = new Map<string, boolean>();
   const connectView = (): ConnectView => ({
     entries: connectEntries.map((e) => ({
       ...e,
       server_id: mcpServers.find((s) => s.transport.type === "streamable_http" && s.transport.url === e.url)?.id ?? null,
     })),
   });
+  const consent = new Map<string, { allowed: boolean; asked: boolean }>();
   const mcpView = (): McpServersView => ({
-    servers: mcpServers.map((s) => ({ ...s, status: mcpStatus.get(s.id) ?? null })),
+    servers: mcpServers.map((s) => ({ ...s, status: mcpStatus.get(s.id) ?? null, cloud_consent: s.id === "gmail" ? (consent.get(s.id) ?? { allowed: false, asked: false }) : null })),
     local_servers_allowed: true,
     sandbox: { available: true, problem: null, state_root: "/Users/you/.local/share/almend/mcp" },
   });
@@ -549,6 +594,7 @@ export function createMockApi(): Api {
   const removedMcp = new Map<string, { server: McpServerView; at: number }>();
   const removals = new Map<string, { slots: [string, string][]; timer: number }>();
   let settings: Settings = { slots: {}, telemetry_enabled: false };
+  let tour: TourState = { status: "new", done: [], hidden: false, collapsed: false };
   // Context sizes the person set (design ContextSize).
   const contextSizes: Record<string, number> = {};
   let nodeView: NodeOverview = noNode();
@@ -564,7 +610,7 @@ export function createMockApi(): Api {
     content: text === "" ? [] : [{ type: "text", text }],
     tool_calls: [],
     tool_call_id: null,
-    model: role === "assistant" ? "local:dev-fake" : null,
+    model: role === "assistant" ? (convs.find((c) => c.id === cid)?.model ?? "local:dev-fake") : null,
     status,
     finish_reason: null,
     error: null,
@@ -575,6 +621,7 @@ export function createMockApi(): Api {
   const listed = (): ModelCatalog => ({
     slots: [
       { slot_id: "chat", label: "Chat", description: "Answers in conversations.", capability: "chat" },
+      { slot_id: "fast", label: "Background", description: "Background jobs, such as an add-on's morning brief. Choose a model on this computer to keep them private.", capability: "chat" },
       { slot_id: "embed", label: "Project search", description: "Finds passages in your project files by meaning. Without a model, it searches by keywords only.", capability: "embedding" },
     ],
     models: [
@@ -684,6 +731,8 @@ export function createMockApi(): Api {
   let approvalSink: ((e: ToolEvent) => void) | null = null;
   const waiting = new Map<string, { prompt: ApprovalPrompt; done: (d: ApprovalDecision) => void }>();
   const unknown: UnknownOutcome[] = [];
+  const activityRows: ActivityRow[] = [];
+  let activityFullText = false;
 
   /** "write …" messages simulate a tool call that needs approval. */
   const toolTurn = (cid: string, a: StoredMessage, q: string, onEvent: (e: ChatEvent) => void) => {
@@ -724,6 +773,8 @@ export function createMockApi(): Api {
   // (mirrors the Rust dev fake model in apps/desktop/src/fake.rs).
   const artifacts: ArtifactDetail[] = [];
   const iso = () => new Date().toISOString();
+  // The person's answers per artifact (ADR-0024 §4).
+  let artifactGrants: (ArtifactGrant & { id: Id })[] = [];
   const artifactTurn = (cid: string, a: StoredMessage, q: string, onEvent: (ev: ChatEvent) => void) => {
     const existing = artifacts.filter((x) => x.conversation_id === cid).at(-1);
     let text = "Done. The artifact is open next to the chat.";
@@ -734,6 +785,16 @@ export function createMockApi(): Api {
         existing.versions.push({ ...last, n: last.n + 1, parent_n: last.n, content: last.content.replace("Version one", "Version two"), message_id: a.id, author: "model", model: "local:dev-fake", created_at: iso() });
       }
       target = existing;
+    } else if (/storage artifact/i.test(q)) {
+      // Asks for storage (ADR-0024 §4): the pane asks the person.
+      target = {
+        id: id(),
+        conversation_id: cid,
+        artifact_type: { kind: "html" },
+        title: "Habit tracker",
+        versions: [{ n: 1, content: "<!doctype html><html><head><title>Habits</title></head><body><h1>Habits</h1><p>Asks to remember things.</p></body></html>", capabilities: ["storage"], author: "model", parent_n: null, message_id: a.id, created_at: iso(), model: "local:dev-fake" }],
+      };
+      artifacts.push(target);
     } else {
       target = {
         id: id(),
@@ -789,6 +850,7 @@ export function createMockApi(): Api {
       const model = { id: "nomic-embed-text-v2-moe-q5_k_m", name: "Nomic Embed Text v2 MoE", size: 370_828_256, license: "apache-2.0", state: k.state };
       return { offer: k.offer, model, embedding };
     },
+    titlebarDoubleClick: async () => null,
     knowledgeOffer: async (accept) => {
       knowledge.offer = accept ? "accepted" : "declined";
       if (accept && knowledge.started === null) knowledge.started = Date.now();
@@ -869,9 +931,9 @@ export function createMockApi(): Api {
     },
     listConversations: async () =>
       convs.filter((c) => !deleted.has(c.id)).sort((x, y) => y.updated_at - x.updated_at),
-    createConversation: async (projectId = null) => {
+    createConversation: async (projectId = null, model = null) => {
       if (projectId !== null) liveProject(projectId);
-      const c = { id: id(), title: "New chat", model: null, project_id: projectId, incognito: false, created_at: now(), updated_at: now() };
+      const c = { id: id(), title: "New chat", model, project_id: projectId, incognito: false, created_at: now(), updated_at: now() };
       convs.push(c);
       msgs.set(c.id, []);
       return c;
@@ -1230,6 +1292,19 @@ export function createMockApi(): Api {
       liveProject(pid);
       return projectFiles.filter((f) => f.project_id === pid && !f.deleted).map(({ deleted: _d, ...f }) => f);
     },
+    listPins: async () => ({
+      projects: pins.filter((x) => x.kind === "project" && projects.some((p) => p.id === x.id && p.deleted_at === null)).map((x) => x.id),
+      chats: pins.filter((x) => x.kind === "chat" && convs.some((c) => c.id === x.id) && !deleted.has(x.id)).map((x) => x.id),
+    }),
+    setPinned: async (kind, pid, pinned) => {
+      if (kind === "project") liveProject(pid);
+      else if (!convs.some((c) => c.id === pid && !deleted.has(pid)))
+        throw { code: "not_found", message: "This chat was deleted." };
+      const i = pins.findIndex((x) => x.kind === kind && x.id === pid);
+      if (pinned && i < 0) pins.unshift({ kind, id: pid });
+      if (!pinned && i >= 0) pins.splice(i, 1);
+      return null;
+    },
     addProjectFiles: async (pid) => {
       liveProject(pid);
       await new Promise((r) => setTimeout(r, 400));
@@ -1259,6 +1334,73 @@ export function createMockApi(): Api {
     removeProjectFile: async (pid, fid) => {
       const f = projectFiles.find((x) => x.id === fid && x.project_id === pid);
       if (f !== undefined) f.deleted = true;
+      return null;
+    },
+    voiceStatus: async () => mockVoice(),
+    voiceSetSettings: async (settings) => {
+      voiceSettings = settings;
+      return mockVoice();
+    },
+    voiceDownload: async () => null,
+    voiceCancel: async () => null,
+    voiceTranscribe: async () => ({ text: "" }),
+    listChatFiles: async (cid) =>
+      chatFiles.filter((f) => f.conversation_id === cid && !f.deleted).map(({ deleted: _d, ...f }) => f),
+    // The mock has no file picker: each call "picks" two tables and a PDF.
+    addChatFiles: async (cid, projectId, model, onProgress) => {
+      let conversationId = cid;
+      if (conversationId === null) {
+        if (projectId !== null) liveProject(projectId);
+        const c = { id: id(), title: "New chat", model, project_id: projectId, incognito: false, created_at: now(), updated_at: now() };
+        convs.push(c);
+        msgs.set(c.id, []);
+        conversationId = c.id;
+      }
+      const here = chatFiles.filter((f) => f.conversation_id === conversationId && !f.deleted);
+      const picked = [
+        { name: "orders.csv", size: 676 },
+        { name: "budget-2026.xlsx", size: 2_458 },
+        { name: "notes.pdf", size: 81_920 },
+      ];
+      const added: ChatFile[] = [];
+      const skipped: { name: string; reason: string }[] = [];
+      for (const x of picked) {
+        onProgress({ conversation_id: conversationId, name: x.name, state: "copying" });
+        await new Promise((r) => setTimeout(r, 400));
+        const refused = x.name.endsWith(".pdf") || here.some((f) => f.name === x.name);
+        onProgress({ conversation_id: conversationId, name: x.name, state: refused ? "skipped" : "attached" });
+        if (x.name.endsWith(".pdf")) {
+          skipped.push({ name: x.name, reason: "only tables (CSV, TSV, TXT) and spreadsheets can be attached for now." });
+        } else if (here.some((f) => f.name === x.name)) {
+          skipped.push({
+            name: x.name,
+            reason: "a file with this name is already attached. Remove it first, or rename the new one.",
+          });
+        } else {
+          const f = {
+            id: id(),
+            conversation_id: conversationId,
+            name: x.name,
+            media_type: x.name.endsWith(".csv") ? "text/csv" : "application/vnd.ms-excel",
+            size: x.size,
+            sha256: "0".repeat(64),
+            created_at: now(),
+            missing: false,
+          };
+          chatFiles.push({ ...f, deleted: false });
+          added.push(f);
+        }
+      }
+      return { cancelled: false, added, skipped, conversation_id: conversationId };
+    },
+    removeChatFile: async (cid, fid) => {
+      const f = chatFiles.find((x) => x.id === fid && x.conversation_id === cid);
+      if (f !== undefined) f.deleted = true;
+      return null;
+    },
+    restoreChatFile: async (cid, fid) => {
+      const f = chatFiles.find((x) => x.id === fid && x.conversation_id === cid);
+      if (f !== undefined) f.deleted = false;
       return null;
     },
     restoreProjectFile: async (pid, fid) => {
@@ -1293,6 +1435,12 @@ export function createMockApi(): Api {
       else throw { code: "invalid_input", message: `There is no skill called "${skill}".`, recovery: [] };
       return null;
     },
+    setChatModel: async (cid, model) => {
+      const c = convs.find((x) => x.id === cid);
+      if (c === undefined) throw { code: "not_found", message: "No such chat.", recovery: [] };
+      c.model = model;
+      return { grants_reset: false };
+    },
     sendMessage: async (cid, text, onEvent) => {
       const c = convs.find((x) => x.id === cid);
       const title = c !== undefined && c.title === "New chat" ? text.slice(0, 48) : null;
@@ -1304,12 +1452,12 @@ export function createMockApi(): Api {
       const a = message(cid, "assistant", "", "streaming");
       msgs.get(cid)?.push(u, a);
       if (/^write\b/i.test(text)) toolTurn(cid, a, text, onEvent);
-      else if (/html artifact|update the artifact/i.test(text)) artifactTurn(cid, a, text, onEvent);
+      else if (/html artifact|storage artifact|update the artifact/i.test(text)) artifactTurn(cid, a, text, onEvent);
       else stops.set(cid, stream(cid, a, text, onEvent));
       // IPC serialises; hand out copies so the UI never shares objects with the mock.
       const skill = skills.find((s) => s.name === chatSkills.get(cid)) ?? null;
       if (skill !== null) answerSkills.push({ message_id: a.id, name: skill.name, label: skill.label });
-      return structuredClone({ user_message: u, assistant_message: a, title, skill: skill?.label ?? null });
+      return structuredClone({ user_message: u, assistant_message: a, title, skill: skill?.label ?? null, grants_reset: false });
     },
     regenerate: async (cid, onEvent) => {
       const list = msgs.get(cid) ?? [];
@@ -1318,7 +1466,7 @@ export function createMockApi(): Api {
       const a = message(cid, "assistant", "", "streaming");
       list.push(a);
       stops.set(cid, stream(cid, a, list[lastUser] ? (list[lastUser].content[0] as { text: string }).text : "", onEvent));
-      return structuredClone({ user_message: null, assistant_message: a, title: null, skill: null });
+      return structuredClone({ user_message: null, assistant_message: a, title: null, skill: null, grants_reset: false });
     },
     stopGeneration: async (cid) => {
       const s = stops.get(cid);
@@ -1330,6 +1478,11 @@ export function createMockApi(): Api {
       return false;
     },
     getSettings: async () => settings,
+    getTour: async () => tour,
+    setTour: async (t) => {
+      tour = t;
+      return tour;
+    },
     modelContext: async (ref) => {
       const set = contextSizes[ref];
       if (set !== undefined) return { tokens: set, source: "user" };
@@ -1342,6 +1495,13 @@ export function createMockApi(): Api {
         throw { code: "invalid_input", message: "Enter a whole number of tokens, from 1,024 to 10,000,000.", recovery: [] };
       else contextSizes[ref] = tokens;
       return contextSizes[ref] !== undefined ? { tokens: contextSizes[ref], source: "user" } : { tokens: null, source: null };
+    },
+    setNativeWebSearch: async (ref, on) => {
+      const set = new Set(settings.native_web_search ?? []);
+      if (on) set.add(ref);
+      else set.delete(ref);
+      settings = { ...settings, native_web_search: [...set] };
+      return null;
     },
     updateSettings: async (s) => {
       settings = s;
@@ -1386,7 +1546,52 @@ export function createMockApi(): Api {
       keys.add(p);
       return catalog();
     },
-    addRemoteServer: async (name, baseUrl, apiKey) => {
+    serverAddress: async (baseUrl) => mockAddress(baseUrl),
+    freePlanPresets: async () => MOCK_PRESETS,
+    addFreePlanServer: async (presetId, apiKey) => {
+      const p = MOCK_PRESETS.find((x) => x.id === presetId);
+      if (p === undefined || p.target.kind !== "server") throw { code: "invalid", message: "No such free plan." };
+      if (apiKey.trim() === "") throw { code: "invalid", message: "Paste the key first." };
+      await new Promise((r) => setTimeout(r, 400));
+      const id = p.id;
+      const ref = (m: string) => `remote:${id}:${m}`;
+      const free = p.target.model_suffix !== null;
+      const model = (m: string, hosts: string[] | null) => ({
+        id: m, model_ref: ref(m), embedding: false, tool_support: "supported" as const,
+        tool_support_reported: true, ollama_cloud: false, ollama_unchecked: false, hosts,
+      });
+      remotes = [
+        ...remotes,
+        {
+          id,
+          name: p.name,
+          base_url: p.target.base_url,
+          key: "saved",
+          address: mockAddress(p.target.base_url),
+          forwards: null,
+          cloud: true,
+          preset: p.id,
+          models: free
+            ? [model("meta-llama/llama-3.3-70b-instruct:free", ["DeepInfra"]), model("google/gemma-3-27b-it:free", null)]
+            : [model("llama-3.3-70b-versatile", null)],
+        },
+      ];
+      return catalog();
+    },
+    setGeminiRegion: async (region) => {
+      settings = { ...settings, gemini_region: region };
+      return catalog();
+    },
+    checkProviderKey: async (p) => {
+      if (!keys.has(p)) throw { code: "invalid", message: "Save a key first." };
+      return 12;
+    },
+    setRemoteServerForwards: async (serverId, forwards) => {
+      await new Promise((r) => setTimeout(r, 300));
+      remotes = remotes.map((r) => (r.id === serverId ? { ...r, forwards } : r));
+      return catalog();
+    },
+    addRemoteServer: async (name, baseUrl, apiKey, forwards) => {
       await new Promise((r) => setTimeout(r, 400));
       const url = baseUrl.trim();
       if (!/^https?:\/\//.test(url)) throw { code: "invalid", message: "The address must start with http:// or https://." };
@@ -1401,10 +1606,13 @@ export function createMockApi(): Api {
           name: name.trim() || new URL(url).host,
           base_url: url.replace(/\/$/, "") + (new URL(url).pathname === "/" ? "/v1" : ""),
           key: apiKey !== null && apiKey.trim() !== "" ? "saved" : "none",
+          address: mockAddress(url),
+          forwards: mockAddress(url).place === "cloud" ? null : forwards,
           models: [
-            { id: "qwen3:8b", model_ref: ref("qwen3:8b"), embedding: false, tool_support: "supported", tool_support_reported: true },
-            { id: "mystery-7b", model_ref: ref("mystery-7b"), embedding: false, tool_support: "unknown", tool_support_reported: false },
-            { id: "nomic-embed-text", model_ref: ref("nomic-embed-text"), embedding: true, tool_support: "unsupported", tool_support_reported: true },
+            { id: "qwen3:8b", model_ref: ref("qwen3:8b"), embedding: false, tool_support: "supported", tool_support_reported: true, ollama_cloud: false, ollama_unchecked: false },
+            { id: "gpt-oss:120b-cloud", model_ref: ref("gpt-oss:120b-cloud"), embedding: false, tool_support: "supported", tool_support_reported: true, ollama_cloud: true, ollama_unchecked: false },
+            { id: "mystery-7b", model_ref: ref("mystery-7b"), embedding: false, tool_support: "unknown", tool_support_reported: false, ollama_cloud: false, ollama_unchecked: false },
+            { id: "nomic-embed-text", model_ref: ref("nomic-embed-text"), embedding: true, tool_support: "unsupported", tool_support_reported: true, ollama_cloud: false, ollama_unchecked: false },
           ],
         },
       ];
@@ -1526,6 +1734,24 @@ export function createMockApi(): Api {
     ],
     pickMcpFolder: async () => "/Users/you/Documents/notes",
     connectCatalogue: async () => connectView(),
+    nodeConnectServers: async () => ({ node: "Home server", servers: [...nodeConnect].map(([server, signed_in]) => ({ server, signed_in })) }),
+    nodeConnectAdd: async (entryId) => {
+      nodeConnect.set(entryId, false);
+      return { warning: null };
+    },
+    nodeConnectRemove: async (server) => {
+      nodeConnect.delete(server);
+      return { warning: null };
+    },
+    nodeConnectSignin: async (server) => {
+      await new Promise((r) => setTimeout(r, 800));
+      nodeConnect.set(server, true);
+      return null;
+    },
+    nodeConnectCancelSignin: async () => null,
+    connectOwnApp: async () => {
+      throw { code: "not_found", message: "That service isn't in the list any more." };
+    },
     connectService: async (entryId) => {
       const e = connectEntries.find((x) => x.id === entryId);
       if (e === undefined) throw { code: "not_found", message: "That service isn't in the list any more." };
@@ -1610,8 +1836,21 @@ export function createMockApi(): Api {
       return null;
     },
     listMcpTools: async (id) => mcpToolsView(id),
+    setCloudConsent: async (id, allowed) => {
+      const c = { allowed, asked: true };
+      consent.set(id, c);
+      return c;
+    },
     setMcpToolChoice: async (id, tool, choice) => {
       mcpTools = mcpTools.map((t) => (t.name === tool ? { ...t, choice } : t));
+      return mcpToolsView(id);
+    },
+    setMcpToolAlwaysAsk: async (id, tool, on) => {
+      const t = mcpTools.find((x) => x.name === tool);
+      if (t?.approval_required_by === "catalogue") throw new Error("The Connect list marks this tool, so it can't be turned off here.");
+      mcpTools = mcpTools.map((x) =>
+        x.name === tool ? { ...x, approval_required: on, approval_required_by: on ? ("you" as const) : null } : x,
+      );
       return mcpToolsView(id);
     },
     markMcpToolsReviewed: async (id, tools) => {
@@ -1645,12 +1884,72 @@ export function createMockApi(): Api {
         .filter((x) => x.conversation_id === cid)
         .map((x) => ({ id: x.id, conversation_id: cid, artifact_type: x.artifact_type, title: x.title, latest_n: x.versions.at(-1)?.n ?? 0, created_at: x.versions[0]?.created_at ?? iso(), updated_at: x.versions.at(-1)?.created_at ?? iso() })),
     getArtifact: async (cid, aid) => structuredClone(findArtifact(cid, aid)),
+    // The browser mock has no bridge: every request is refused, as with no grant.
+    artifactPermissions: async (_cid, aid) => ({
+      grants: artifactGrants.filter((g) => g.id === aid).map(({ id: _, ...g }) => g),
+      storage_used: 0,
+      storage_max: 5 * 1024 * 1024,
+      incognito: false,
+      model: "local:qwen3-8b",
+      model_calls: 0,
+      model_tokens: 0,
+      model_max_calls: 50,
+      model_max_tokens: 50_000,
+    }),
+    artifactSetGrant: async (_cid, aid, capability, allowed) => {
+      const g = { id: aid, capability, allowed, paused: false, decided_at: iso() };
+      artifactGrants = [...artifactGrants.filter((x) => !(x.id === aid && x.capability === capability)), g];
+      return { capability, allowed, paused: false, decided_at: g.decided_at };
+    },
+    artifactResolvePaused: async (_cid, aid, _seen, keep) => {
+      const paused = artifactGrants.filter((g) => g.id === aid && g.paused);
+      artifactGrants = artifactGrants.map((g) => (g.id === aid && g.paused ? { ...g, paused: false, allowed: keep } : g));
+      return paused.map((g) => g.capability);
+    },
+    artifactClearStorage: async () => 0,
+    artifactRenderOpen: async () => ({ render: "mock-render", token: "mock-token" }),
+    artifactRenderClose: async () => null,
+    artifactBridgeCall: async () => ({ Err: { code: "not_allowed", message: "Storage isn't allowed for this artifact" } }),
     rollbackArtifact: async (cid, aid, to) => {
       const x = findArtifact(cid, aid);
       const src = x.versions.find((v) => v.n === to);
       if (src === undefined) throw { code: "not_found", message: `No version ${to}.` };
       x.versions.push({ ...src, n: x.versions.length + 1, parent_n: to, author: "user", model: null, message_id: null, created_at: iso() });
       return structuredClone(x);
+    },
+    listActivity: async (f) => {
+      const rows = activityRows.filter(
+        (r) =>
+          (f.who_kind === null || r.who.kind === f.who_kind) &&
+          (f.outcome === null || r.outcome === f.outcome) &&
+          (f.text === null || r.title.toLowerCase().includes(f.text.toLowerCase())) &&
+          (f.before_id === null || r.id < f.before_id),
+      );
+      return { entries: rows.slice(0, 50), more: rows.length > 50, keep_full_text: activityFullText, unrecorded: 0 };
+    },
+    nodeActivityStatus: async () => ({
+      paired: false,
+      name: null,
+      last_copied_ms: null,
+      problem: null,
+      delete_pending: false,
+      failures: 0,
+    }),
+    retryNodeActivity: async () => ({
+      paired: false,
+      name: null,
+      last_copied_ms: null,
+      problem: null,
+      delete_pending: false,
+      failures: 0,
+    }),
+    deleteActivity: async () => {
+      activityRows.length = 0;
+      return null;
+    },
+    setActivityFullText: async (on) => {
+      activityFullText = on;
+      return null;
     },
     listUnknownOutcomes: async () => [...unknown],
     resolveUnknownOutcome: async (key) => {
@@ -1763,3 +2062,62 @@ export function createMockApi(): Api {
   };
   return api;
 }
+
+/** Where an address is, roughly as the backend says (`remote::address_of`). */
+function mockAddress(baseUrl: string): import("./types").ServerAddress {
+  let host: string;
+  try {
+    host = new URL(baseUrl.trim()).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  } catch {
+    throw { code: "invalid", message: "The address must start with http:// or https://." };
+  }
+  if (host === "localhost" || host.startsWith("127.") || host === "::1") return { place: "this_computer", named: false };
+  const ip = /^[\d.]+$/.test(host) || host.includes(":");
+  if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) return { place: "network", named: false };
+  if (!ip && (!host.includes(".") || /\.(local|lan|home\.arpa|internal)$/.test(host))) return { place: "network", named: true };
+  return { place: "cloud", named: false };
+}
+
+/** A copy of the app's free-plan list (`dn_providers::presets`), for the browser mock. */
+const MOCK_PRESETS: FreePlanPreset[] = [
+  {
+    id: "groq",
+    name: "Groq",
+    summary: "Fast open models.",
+    target: { kind: "server", base_url: "https://api.groq.com/openai/v1", model_suffix: null },
+    key_url: "https://console.groq.com/keys",
+    limits: "Set per account. Groq shows yours on its limits page.",
+    limits_source: "https://console.groq.com/docs/rate-limits",
+    data_use: { by: "fixed", data_use: { tone: "success", label: "Not used for training", detail: "Kept up to 30 days only to look into errors or abuse." } },
+    data_use_source: "https://console.groq.com/docs/your-data",
+    checked: "2026-12-14",
+  },
+  {
+    id: "openrouter-free",
+    name: "OpenRouter, free models",
+    summary: "Many models in one place; only the free ones are added.",
+    target: { kind: "server", base_url: "https://openrouter.ai/api/v1", model_suffix: ":free" },
+    key_url: "https://openrouter.ai/keys",
+    limits: "20 requests a minute, 50 a day (1,000 a day once 10 credits were bought).",
+    limits_source: "https://openrouter.ai/docs/api-reference/limits",
+    data_use: { by: "fixed", data_use: { tone: "neutral", label: "Depends on the model's host", detail: "OpenRouter doesn't train on it; the host of a free model may. Each model shows its host." } },
+    data_use_source: "https://openrouter.ai/docs/guides/privacy/logging",
+    checked: "2026-12-14",
+  },
+  {
+    id: "gemini-free",
+    name: "Google Gemini, free tier",
+    summary: "Gemini Flash models.",
+    target: { kind: "provider", provider_id: "gemini" },
+    key_url: "https://aistudio.google.com/apikey",
+    limits: "Per model. Google shows yours in AI Studio.",
+    limits_source: "https://aistudio.google.com/docs/rate-limits",
+    data_use: {
+      by: "region",
+      eea_ch_uk: { tone: "success", label: "Not used for training", detail: "In your region, Google applies its paid-service data terms to free use." },
+      elsewhere: { tone: "warning", label: "Used for training, people may read it", detail: "Google may use your chats to improve its products, and people may read them. Don't use it for anything private." },
+    },
+    data_use_source: "https://aistudio.google.com/docs/terms",
+    checked: "2026-12-14",
+  },
+];

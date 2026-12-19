@@ -105,6 +105,49 @@ pub struct TurnStarted {
     pub title: Option<String>,
     /// The label of the skill this answer is written with, if any (T-SKL-03).
     pub skill: Option<String>,
+    /// "Allow for this chat" answers were dropped because this turn uses another model or
+    /// provider than the chat's last one: the UI says so.
+    pub grants_reset: bool,
+}
+
+/// A chat's "allow for this chat" answers were given with the model it was using. When a turn
+/// or a switch uses another model or provider, they are dropped and the tools ask again.
+/// Compared with the model they were given under in this run, never with the chat's stored
+/// model, which another device can change by sync (#878). Returns whether any were dropped.
+fn reset_grants_on_model_change(state: &AppState, conversation_id: Id, model: &ModelRef) -> bool {
+    let previous = swap_grants_model(state, conversation_id, model);
+    let held = state.holds_grants_for(&format!("conv:{conversation_id}"));
+    state.executor.as_ref().is_some_and(|exec| {
+        reset_grants(
+            exec.gate(),
+            conversation_id,
+            previous.as_deref(),
+            model,
+            held,
+        )
+    })
+}
+
+/// Records `model` as the one this chat's grants are now given under, returning the previous one.
+fn swap_grants_model(state: &AppState, conversation_id: Id, model: &ModelRef) -> Option<String> {
+    crate::state::lock(&state.grants_model).insert(conversation_id, model.to_string())
+}
+
+/// `held`: some grants of this chat sit aside for an Undo; the reset voids them too, so the
+/// person is told even when the gate itself held none.
+fn reset_grants(
+    gate: &dn_tools::ApprovalGate,
+    conversation_id: Id,
+    previous: Option<&str>,
+    model: &ModelRef,
+    held: bool,
+) -> bool {
+    // No model recorded (a grant given outside a turn, such as "Search again") counts as
+    // another model: the grants end rather than outlive a change nobody saw (#878).
+    if previous == Some(model.to_string().as_str()) {
+        return false;
+    }
+    gate.clear_conversation(&format!("conv:{conversation_id}")) > 0 || held
 }
 
 pub trait EventSink: Send + Sync + 'static {
@@ -132,25 +175,117 @@ fn title_from(text: &str) -> String {
     }
 }
 
-/// The model for the next turn and its backend. Blocking (settings, keychain).
 /// The model for the next turn and its backend. Blocking (settings, keychain, and loading
 /// a local model's weights).
 ///
-/// Only the chosen Chat model answers (#219). An empty slot gets the first suitable model
-/// once ([`crate::commands::fill_empty_slots`]); otherwise the turn asks for a choice.
-fn model_for_turn(state: &AppState) -> IpcResult<(ModelRef, Arc<dyn ChatModel>)> {
+/// A chat answers with its own model (#878); a chat with none yet uses the Chat slot's. An
+/// empty slot gets the first suitable model once ([`crate::commands::fill_empty_slots`]);
+/// otherwise the turn asks for a choice. Never falls back past the chosen model.
+fn model_for_turn(
+    state: &AppState,
+    conversation_id: Id,
+) -> IpcResult<(ModelRef, Arc<dyn ChatModel>)> {
     // No chat without the assistant's instructions (#141): refuse before anything is written.
     state.agent.ready()?;
+    let own = chat_model(state, conversation_id)?;
     let keys = crate::models::provider_keys(&state.keys);
     let settings = crate::commands::fill_empty_slots(state, state.settings()?, &keys)?;
-    let chosen = settings.slot("chat");
-    let model = match state.agent.resolve_model(&settings, &state.models, &keys) {
+    let chosen = own.clone().or_else(|| settings.slot("chat"));
+    let model = match state
+        .agent
+        .resolve_for_chat(&settings, &state.models, &keys, own)
+    {
         Ok(m) => m,
         // The resolver only knows "disabled"; say why when it's a local model too big here.
         Err(e) => return Err(chosen.and_then(|m| wont_fit_error(state, &m)).unwrap_or(e)),
     };
     let backend = state.models.get(&model, &state.keys).map_err(model_error)?;
     Ok((model, backend))
+}
+
+/// The model this chat holds, if any. A stored ref that no longer parses is an error, never
+/// a silent switch to the slot's model.
+fn chat_model(state: &AppState, conversation_id: Id) -> IpcResult<Option<ModelRef>> {
+    let conv = store::get_conversation(&*state.db()?, conversation_id)?;
+    conv.model
+        .map(|m| {
+            m.parse::<ModelRef>().map_err(|_| {
+                IpcError::new(
+                    "model_unavailable",
+                    format!("This chat's model ({m}) isn't available. Choose another model."),
+                )
+            })
+        })
+        .transpose()
+}
+
+/// What changed when a chat got another model.
+#[derive(Clone, Debug, Serialize)]
+pub struct ModelSwitched {
+    /// "Allow for this chat" answers ended: the UI says so.
+    pub grants_reset: bool,
+}
+
+/// Gives this chat another model (#878). Refused while an answer streams, for a model that
+/// can't answer now, and for a cloud model the chat's connected content has no consent for
+/// (ADR-0022 §4): nothing changes then. The Chat slot is left as it is.
+pub fn set_model(
+    state: &Arc<AppState>,
+    conversation_id: Id,
+    model: &str,
+) -> IpcResult<ModelSwitched> {
+    let model: ModelRef = model
+        .parse()
+        .map_err(|_| IpcError::invalid(format!("Unknown model: {model}")))?;
+    // Held while switching, so an answer can't start with the old model meanwhile.
+    let _reservation = state.reserve(conversation_id)?;
+    let keys = crate::models::provider_keys(&state.keys);
+    let settings = state.settings()?;
+    let model = state
+        .agent
+        .resolve_for_chat(&settings, &state.models, &keys, Some(model))?;
+    let db = state.db()?;
+    store::get_conversation(&db, conversation_id)?;
+    check_consent(&db, conversation_id, &model)?;
+    let grants_reset = reset_grants_on_model_change(state, conversation_id, &model);
+    store::set_conversation_model(&db, conversation_id, &model.to_string())?;
+    Ok(ModelSwitched { grants_reset })
+}
+
+/// The model picked for a chat that doesn't exist yet, if it can answer: an error otherwise.
+pub fn check_new_chat_model(state: &AppState, model: &str) -> IpcResult<ModelRef> {
+    let model: ModelRef = model
+        .parse()
+        .map_err(|_| IpcError::invalid(format!("Unknown model: {model}")))?;
+    let keys = crate::models::provider_keys(&state.keys);
+    let settings = state.settings()?;
+    state
+        .agent
+        .resolve_for_chat(&settings, &state.models, &keys, Some(model))
+}
+
+/// A new chat, with `model` as its own when one was picked before the chat existed. The
+/// model is checked first, so a pick that can't answer creates nothing (#944).
+pub fn create_chat(
+    state: &Arc<AppState>,
+    project_id: Option<Id>,
+    incognito: bool,
+    model: Option<&str>,
+) -> IpcResult<store::Conversation> {
+    let Some(model) = model else {
+        return state.create_conversation_with(project_id, incognito);
+    };
+    let model = check_new_chat_model(state, model)?;
+    // A new chat has no content yet, so no consent is needed for the model (ADR-0022).
+    let mut conv = state.create_conversation_with(project_id, incognito)?;
+    let db = state.db()?;
+    if let Err(e) = store::set_conversation_model(&db, conv.id, &model.to_string()) {
+        store::delete_conversation(&db, conv.id)?;
+        return Err(e.into());
+    }
+    swap_grants_model(state, conv.id, &model);
+    conv.model = Some(model.to_string());
+    Ok(conv)
 }
 
 fn wont_fit_error(state: &AppState, model: &ModelRef) -> Option<IpcError> {
@@ -169,6 +304,7 @@ fn wont_fit_error(state: &AppState, model: &ModelRef) -> Option<IpcError> {
             agent_id: crate::agent::AGENT_ID.into(),
             slot_id: "primary".into(),
         }],
+        consent: None,
     })
 }
 
@@ -188,15 +324,18 @@ pub fn send(
     // Reserve first: loading a local model can take seconds, and a second send meanwhile
     // must get "busy", not load the weights again.
     let reservation = state.reserve(conversation_id)?;
-    let (model, backend) = model_for_turn(state)?;
+    let (model, backend) = model_for_turn(state, conversation_id)?;
     let mode = ArtifactMode::for_model(state, &model);
-    let (user, assistant, title, history, skill, read) = {
+    // The project search's embedding model runs here, before the database is taken (#1083).
+    let search = crate::knowledge::prepare_search(state, conversation_id, Some(&text))?;
+    let (user, assistant, title, history, skill, read, grants_reset) = {
         let db = state.db()?;
         let conv = store::get_conversation(&db, conversation_id)?;
         // Before any write: a chat whose skill is gone stops here with a clear message.
         let skill = turn_skill(state, &db, conversation_id)?;
         // Before any write: content that needs consent doesn't go to a cloud model without it.
         let read = check_consent(&db, conversation_id, &model)?;
+        let grants_reset = reset_grants_on_model_change(state, conversation_id, &model);
         let title = (conv.title == DEFAULT_TITLE).then(|| title_from(&text));
         if let Some(t) = &title {
             store::rename_conversation(&db, conversation_id, t)?;
@@ -211,8 +350,15 @@ pub fn send(
         if let Some(s) = &skill {
             crate::skills::record_answer_skill(&db, conversation_id, assistant.id, s)?;
         }
-        let history = turn_parts(state, &db, conversation_id, assistant.id, skill.as_deref())?;
-        (user, assistant, title, history, skill, read)
+        let history = turn_parts(
+            state,
+            &db,
+            conversation_id,
+            assistant.id,
+            skill.as_deref(),
+            &search,
+        )?;
+        (user, assistant, title, history, skill, read, grants_reset)
     };
     let label = skill.as_ref().map(|s| s.skill.label());
     start(
@@ -232,6 +378,7 @@ pub fn send(
         assistant_message: assistant,
         title,
         skill: label,
+        grants_reset,
     })
 }
 
@@ -247,10 +394,7 @@ fn check_consent(
     let origins = crate::origins::chat_origins(db, conversation_id)?;
     let locality = crate::origins::locality(&settings, model);
     match crate::origins::missing_consent(&settings, &origins, locality) {
-        Some(o) => Err(IpcError::new(
-            "consent_needed",
-            crate::origins::consent_message(&settings, &o),
-        )),
+        Some(o) => Err(crate::origins::consent_error(&settings, &o)),
         None => Ok(origins),
     }
 }
@@ -265,9 +409,10 @@ pub fn regenerate(
     // Reserve first: loading a local model can take seconds, and a second send meanwhile
     // must get "busy", not load the weights again.
     let reservation = state.reserve(conversation_id)?;
-    let (model, backend) = model_for_turn(state)?;
+    let (model, backend) = model_for_turn(state, conversation_id)?;
     let mode = ArtifactMode::for_model(state, &model);
-    let (assistant, history, skill, read) = {
+    let search = crate::knowledge::prepare_search(state, conversation_id, None)?;
+    let (assistant, history, skill, read, grants_reset) = {
         let db = state.db()?;
         let msgs = store::list_messages(&db, conversation_id)?;
         let last_user = msgs
@@ -276,6 +421,7 @@ pub fn regenerate(
             .ok_or_else(|| IpcError::invalid("Nothing to regenerate."))?;
         let skill = turn_skill(state, &db, conversation_id)?;
         let read = check_consent(&db, conversation_id, &model)?;
+        let grants_reset = reset_grants_on_model_change(state, conversation_id, &model);
         if let Some(after) = msgs.get(last_user + 1) {
             store::truncate_from(&db, conversation_id, after.id)?;
         }
@@ -288,8 +434,15 @@ pub fn regenerate(
         if let Some(s) = &skill {
             crate::skills::record_answer_skill(&db, conversation_id, assistant.id, s)?;
         }
-        let history = turn_parts(state, &db, conversation_id, assistant.id, skill.as_deref())?;
-        (assistant, history, skill, read)
+        let history = turn_parts(
+            state,
+            &db,
+            conversation_id,
+            assistant.id,
+            skill.as_deref(),
+            &search,
+        )?;
+        (assistant, history, skill, read, grants_reset)
     };
     let label = skill.as_ref().map(|s| s.skill.label());
     start(
@@ -309,6 +462,7 @@ pub fn regenerate(
         assistant_message: assistant,
         title: None,
         skill: label,
+        grants_reset,
     })
 }
 
@@ -399,6 +553,9 @@ pub(crate) struct TurnInput {
     pub summary: Option<(String, usize)>,
     /// The origins of the running summary, if any.
     pub summary_origins: dn_core::origin::Origins,
+    /// The frozen core profile's labels and origins (#346), if the chat has one.
+    pub profile_labels: Vec<(String, String)>,
+    pub profile_origins: dn_core::origin::Origins,
 }
 
 /// The turn's slots: the agent prompt, the shared answer rules, the chat's project
@@ -410,6 +567,7 @@ fn turn_parts(
     conversation_id: Id,
     exclude: Id,
     skill: Option<&Skill>,
+    search: &crate::knowledge::SearchPrep,
 ) -> IpcResult<TurnInput> {
     let project = crate::projects::instructions_for(db, conversation_id)?;
     let messages = store::list_messages(db, conversation_id)?;
@@ -419,8 +577,20 @@ fn turn_parts(
         .find(|m| m.role == Role::User)
         .map(|m| m.text())
         .unwrap_or_default();
-    let retrieved = crate::knowledge::context_for(state, db, conversation_id, exclude, &question)?;
+    let retrieved = crate::knowledge::context_for(db, conversation_id, exclude, &question, search)?;
     let attached = attached_files_note(db, conversation_id)?;
+    // The core profile (ADR-0020 §4.1): frozen per chat, in the stable prefix (#511).
+    let conversation = store::get_conversation(db, conversation_id)?;
+    let settings = crate::settings::load(db)?;
+    let locality = conversation
+        .model
+        .as_deref()
+        .and_then(|m| m.parse::<ModelRef>().ok())
+        .map_or(dn_core::origin::Locality::Cloud, |m| {
+            crate::origins::locality(&settings, &m)
+        });
+    let profile = crate::chat_profile::for_turn(db, &conversation, &settings, locality)
+        .map_err(|e| IpcError::new("memory", format!("Couldn't read your memory: {e}")))?;
     let system: Vec<String> = state
         .agent
         .system_prompt()
@@ -466,6 +636,7 @@ fn turn_parts(
         parts: dn_runtime::Parts {
             system,
             retrieved,
+            profile: profile.as_ref().map(|p| p.text.clone()),
             recap: Some(format!("Today is {}.", crate::agent::today())),
             ..Default::default()
         },
@@ -474,6 +645,11 @@ fn turn_parts(
         stored,
         summary,
         summary_origins,
+        profile_labels: profile
+            .as_ref()
+            .map(|p| p.labels.clone())
+            .unwrap_or_default(),
+        profile_origins: profile.map(|p| p.origins).unwrap_or_default(),
     })
 }
 
@@ -530,6 +706,10 @@ impl dn_runtime::Compactor for ChatCompactor {
         };
         let db = self.state.db().map_err(|e| not_saved(e.message))?;
         dn_store::summary::set(&db, &s).map_err(|e| not_saved(e.to_string()))?;
+        // The prefix changes with the summary anyway: the next turn rebuilds the profile.
+        if let Err(e) = crate::chat_profile::forget_chat(&db, self.conversation_id) {
+            tracing::warn!("couldn't reset the chat's core profile after a summary: {e}");
+        }
         drop(db);
         self.sink.send(ChatEvent::Summarised {
             message_id: self.message_id,
@@ -578,10 +758,16 @@ fn start(
 ) {
     let conversation_id = reservation.conversation_id;
     let (token, cancel) = reservation.into_parts();
+    // The core profile is read too (ADR-0022 §2): the answer is stored with its origins.
+    let base_origins = base_origins.union(&history.profile_origins);
+    let profile_labels = history.profile_labels.clone();
     let mut cfg = LoopConfig::from_manifest(&state.agent.manifest, model.clone());
     cfg.conversation_id = Some(conversation_id);
     // A chat request stops after this long, saying so (#513).
     cfg.time_limit = Some(CHAT_TIME_LIMIT);
+    // The model's own web search, if the person turned it on for this model (#369). The
+    // request still passes the consent guard below: nothing goes out that it would refuse.
+    cfg.native_web_search = native_web_search(state, &model);
     let state = Arc::clone(state);
     let message_id = assistant.id;
     let model_ref = model.to_string();
@@ -611,6 +797,14 @@ fn start(
             .unwrap_or(dn_core::origin::Locality::Cloud),
         run: Arc::new(std::sync::Mutex::new(base_origins.clone())),
     };
+    // Every request of the run, compaction included, passes the consent backstop.
+    let backend: Arc<dyn ChatModel> = Arc::new(crate::origins::ConsentGuard {
+        inner: backend,
+        state: Arc::clone(&state),
+        locality: gate.locality,
+        read: Arc::clone(&gate.run),
+        also: history.summary_origins.clone(),
+    });
     let tools: Arc<dyn ToolExecutor> = Arc::new(RunTools {
         base: Arc::clone(&state.tools),
         gate: Some(gate),
@@ -652,6 +846,14 @@ fn start(
     // model measured with `dn eval context` reads up to its measured context (#350); any
     // other model, Hub and cache copies included, keeps the 60% default.
     let measured = measured_context(&state, &model);
+    // The ids of the sources this run gives the model: the only citation markers an answer
+    // may show (#531).
+    let given: std::collections::HashSet<String> = history
+        .parts
+        .retrieved
+        .iter()
+        .map(|i| i.source.id.clone())
+        .collect();
     let compactor = Arc::new(ChatCompactor {
         state: Arc::clone(&state),
         conversation_id,
@@ -678,9 +880,11 @@ fn start(
     tauri::async_runtime::spawn(async move {
         let (result, mut calls, run_result) = run(
             &*backend, &*tools, &cfg, history, &builder, &cancel, &state, message_id, &*sink,
+            &given,
         )
         .await;
         calls.base = base_origins;
+        calls.profile_labels = profile_labels;
         let st = Arc::clone(&state);
         let live = state.live_text(message_id);
         // SQLite is blocking: keep it off the async workers.
@@ -694,6 +898,7 @@ fn start(
                 result,
                 live,
                 &calls,
+                &given,
             )
         })
         .await;
@@ -718,6 +923,22 @@ fn start(
     });
 }
 
+/// How many searches one answer may run, where the provider takes a limit (Anthropic).
+const NATIVE_SEARCH_MAX_USES: u8 = 5;
+
+/// The model's own web search, when the person turned it on for `model` (#369).
+fn native_web_search(state: &AppState, model: &ModelRef) -> Option<dn_core::chat::NativeWebSearch> {
+    // Settings that can't be read can't say search is on; the turn has already read them.
+    let on = state
+        .settings()
+        .ok()?
+        .native_web_search
+        .contains(&model.to_string());
+    on.then_some(dn_core::chat::NativeWebSearch {
+        max_uses: NATIVE_SEARCH_MAX_USES,
+    })
+}
+
 /// How long one chat request may run before it stops, saying so (#513).
 pub const CHAT_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
@@ -733,23 +954,40 @@ async fn run(
     state: &AppState,
     message_id: Id,
     sink: &dyn EventSink,
+    given: &std::collections::HashSet<String>,
 ) -> (Result<RunOutcome, CoreError>, CallLog, RunResult) {
     // Tool calls that came back as errors (their stored result rows say so), and the
     // origins of each call's result.
     let mut failed = CallLog::default();
     // A run that ends in Err returns no outcome: its result comes from the events.
     let mut meter = RunMeter::start(Id::new(), cfg.caller.clone(), cfg.model.clone());
+    // Citation markers with no source behind them are dropped as the text streams (#531).
+    let mut markers = crate::citations::MarkerFilter::new(given.clone());
     let mut on_event = |ev: AgentEvent| {
         dn_agent::observe_event(&mut meter, &ev);
-        on_agent_event(ev, state, message_id, sink, &mut failed)
+        on_agent_event(ev, state, message_id, sink, &mut failed, &mut markers)
     };
     let result =
         dn_agent::run_loop_with(model, tools, cfg, history, builder, cancel, &mut on_event).await;
+    emit_text(state, message_id, sink, markers.finish());
     let run = match &result {
         Ok(o) => o.result.clone(),
         Err(_) => meter.finish(StopReason::Failed),
     };
     (result, failed, run)
+}
+
+/// Adds `text` to the answer being streamed and tells the UI. Nothing for an empty chunk.
+fn emit_text(state: &AppState, message_id: Id, sink: &dyn EventSink, text: String) {
+    if text.is_empty() {
+        return;
+    }
+    let offset = state.append_live(message_id, &text);
+    sink.send(ChatEvent::TextDelta {
+        message_id,
+        offset,
+        text,
+    });
 }
 
 /// What a run's tool calls left for storing their results: which failed, and where each
@@ -762,6 +1000,8 @@ struct CallLog {
     origins: std::collections::HashMap<(u32, String), dn_core::origin::Origins>,
     /// What the run read before any tool: the chat's own content.
     base: dn_core::origin::Origins,
+    /// The core profile's labels (`M<n>` → memory item id), for its citations (#346).
+    profile_labels: Vec<(String, String)>,
 }
 
 /// While storing a run: its calls, and what it had read up to the message being stored.
@@ -779,25 +1019,17 @@ fn on_agent_event(
     message_id: Id,
     sink: &dyn EventSink,
     failed: &mut CallLog,
+    markers: &mut crate::citations::MarkerFilter,
 ) {
     match ev {
         AgentEvent::StepStarted { step } if step > 0 && state.live_len(message_id) > 0 => {
-            // Separate the text of successive steps (after tool results).
-            let text = "\n\n".to_string();
-            let offset = state.append_live(message_id, &text);
-            sink.send(ChatEvent::TextDelta {
-                message_id,
-                offset,
-                text,
-            });
+            // Separate the text of successive steps (after tool results); what the filter
+            // still holds from the step before comes first.
+            emit_text(state, message_id, sink, markers.finish());
+            emit_text(state, message_id, sink, "\n\n".to_string());
         }
         AgentEvent::TextDelta { text, .. } => {
-            let offset = state.append_live(message_id, &text);
-            sink.send(ChatEvent::TextDelta {
-                message_id,
-                offset,
-                text,
-            });
+            emit_text(state, message_id, sink, markers.push(&text));
         }
         AgentEvent::ReasoningDelta { text, .. } => {
             sink.send(ChatEvent::ReasoningDelta { message_id, text })
@@ -892,6 +1124,7 @@ fn record_run(state: &AppState, conversation_id: Id, message_id: Id, run: &RunRe
 /// Stores the run: the first assistant turn goes into the placeholder, later turns and
 /// tool results follow as their own rows (every tool call keeps its result). Returns the
 /// final event for the UI. Blocking.
+#[allow(clippy::too_many_arguments)]
 fn persist(
     state: &AppState,
     conversation_id: Id,
@@ -900,6 +1133,7 @@ fn persist(
     result: Result<RunOutcome, CoreError>,
     live_text: String,
     calls: &CallLog,
+    given: &std::collections::HashSet<String>,
 ) -> IpcResult<ChatEvent> {
     let db = state.db()?;
     // Every message the run writes inherits what it had read so far: the chat's content,
@@ -910,7 +1144,17 @@ fn persist(
         step: 0,
     };
     let outcome = match result {
-        Ok(o) => o,
+        Ok(mut o) => {
+            // The stored text follows the same rule as the streamed text (#531).
+            for m in o.messages.iter_mut().filter(|m| m.role == Role::Assistant) {
+                for part in &mut m.content {
+                    if let ContentPart::Text { text } = part {
+                        *text = crate::citations::strip_unmatched(text, given);
+                    }
+                }
+            }
+            o
+        }
         Err(e) => {
             let err = model_error(e);
             // What streamed may quote anything the run read.
@@ -927,6 +1171,8 @@ fn persist(
                     status: MessageStatus::Error,
                     finish_reason: Some(FinishReason::Error),
                     error: Some(err.message.clone()),
+                    web_citations: vec![],
+                    search_suggestions: None,
                 },
                 &all,
             )?;
@@ -937,6 +1183,8 @@ fn persist(
             });
         }
     };
+    let mut outcome = outcome;
+    let cited = strip_profile_citations(&mut outcome.messages, &calls.profile_labels);
     let (finish_reason, status, stop) = finish_of(outcome.result.stop);
     let note = outcome.stop_note.clone();
     // The run's end goes on its last assistant row (a run can end with tool results).
@@ -965,6 +1213,8 @@ fn persist(
                         FinishReason::ToolCalls
                     }),
                     error: if last_row { note.clone() } else { None },
+                    web_citations: first.web_citations,
+                    search_suggestions: first.search_suggestions,
                 },
                 &w.read,
             )?;
@@ -980,6 +1230,8 @@ fn persist(
                     status,
                     finish_reason: Some(finish_reason),
                     error: note.clone(),
+                    web_citations: vec![],
+                    search_suggestions: None,
                 },
                 &w.read,
             )?;
@@ -1016,6 +1268,14 @@ fn persist(
             &mut w,
         )?;
     }
+    // The profile items the answer cited (decision (b) on #346), on the answer's row.
+    if !cited.is_empty() {
+        let title = store::get_conversation(&db, conversation_id)?.title;
+        let used: Vec<(String, &str)> = cited.into_iter().map(|id| (id, "profile")).collect();
+        if let Err(e) = dn_memory::record_used(&db, &placeholder.to_string(), &title, &used) {
+            tracing::warn!("couldn't record which memories an answer used: {e}");
+        }
+    }
     if let Some(message) = note {
         // A stuck stop (#513): what was done is stored; the note says why it stopped.
         return Ok(ChatEvent::Error {
@@ -1030,6 +1290,35 @@ fn persist(
         usage: outcome.result.usage,
         stop,
     })
+}
+
+/// Takes the profile's memory labels (`[M2]`) out of the run's answers, and returns the
+/// items they cite, each once (#346). Labels the profile didn't give stay as written.
+fn strip_profile_citations(
+    messages: &mut [ChatMessage],
+    labels: &[(String, String)],
+) -> Vec<String> {
+    if labels.is_empty() {
+        return Vec::new();
+    }
+    let known: Vec<&str> = labels.iter().map(|(l, _)| l.as_str()).collect();
+    let mut items = Vec::new();
+    for m in messages.iter_mut().filter(|m| m.role == Role::Assistant) {
+        for p in &mut m.content {
+            if let ContentPart::Text { text } = p {
+                let (clean, found) = dn_memory::read::cited(text, &known);
+                *text = clean;
+                for l in found {
+                    if let Some((_, id)) = labels.iter().find(|(x, _)| *x == l)
+                        && !items.contains(id)
+                    {
+                        items.push(id.clone());
+                    }
+                }
+            }
+        }
+    }
+    items
 }
 
 /// How the run ended; applied to its last assistant row.
@@ -1138,6 +1427,8 @@ fn add_run_message(
                     FinishReason::ToolCalls
                 }),
                 error: if last { error } else { None },
+                web_citations: m.web_citations,
+                search_suggestions: m.search_suggestions,
             },
             &origins,
         )?;
@@ -1165,6 +1456,140 @@ mod tests {
     use crate::fake::FakeChatModel;
     use std::sync::Mutex;
     use std::time::Duration;
+
+    /// A chat's "allow for this chat" answer for `tool`, given through a real gate.
+    async fn granted_gate(conv: Id) -> dn_tools::ApprovalGate {
+        use dn_core::capability::{ApprovalPolicy, ApprovalRequester, RiskTier};
+        let (gate, mut rx) = dn_tools::ApprovalGate::new(1);
+        let prompt = dn_tools::ApprovalPrompt {
+            request_id: Id::new(),
+            scope: format!("conv:{conv}"),
+            capability_id: "mcp.fs.write_file".into(),
+            title: "write_file".into(),
+            description: String::new(),
+            risk: RiskTier::LowWrite,
+            policy: ApprovalPolicy::AskOncePerConversation,
+            arguments: serde_json::json!({}),
+            requester: ApprovalRequester::Model,
+            approval_required: false,
+        };
+        tokio::join!(gate.check(prompt), async {
+            let req = rx.recv().await.unwrap();
+            req.respond(dn_tools::ApprovalDecision::ApproveForConversation);
+        });
+        gate
+    }
+
+    fn asks_again(gate: &dn_tools::ApprovalGate, conv: Id) -> bool {
+        !gate.is_satisfied(
+            &format!("conv:{conv}"),
+            "mcp.fs.write_file",
+            dn_core::capability::ApprovalPolicy::AskOncePerConversation,
+            dn_core::capability::RiskTier::LowWrite,
+        )
+    }
+
+    #[tokio::test]
+    async fn another_model_resets_the_chats_grants_and_the_same_one_keeps_them() {
+        let conv = Id::new();
+        let gate = granted_gate(conv).await;
+        let model: ModelRef = "byok:openai:gpt-x".parse().unwrap();
+        assert!(!reset_grants(
+            &gate,
+            conv,
+            Some("byok:openai:gpt-x"),
+            &model,
+            false
+        ));
+        assert!(!asks_again(&gate, conv));
+        assert!(reset_grants(
+            &gate,
+            conv,
+            Some("byok:openai:gpt-y"),
+            &model,
+            false
+        ));
+        assert!(asks_again(&gate, conv));
+        assert!(
+            !reset_grants(&gate, conv, Some("byok:openai:gpt-y"), &model, false),
+            "nothing left to reset, so no notice"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_model_changed_by_sync_still_resets_the_grants_given_under_the_old_one() {
+        let st = two_models(0);
+        let conv = st.create_conversation().unwrap();
+        let a: ModelRef = "local:dev-fake".parse().unwrap();
+        let b: ModelRef = "local:other".parse().unwrap();
+        assert_eq!(swap_grants_model(&st, conv.id, &a), None);
+        // Another device moves the chat to B; sync writes it to the chat directly.
+        store::set_conversation_model(&st.db().unwrap(), conv.id, "local:other").unwrap();
+        // The next turn here answers with B: the grants were given under A, so they go.
+        let previous = swap_grants_model(&st, conv.id, &b);
+        assert_eq!(previous.as_deref(), Some("local:dev-fake"));
+        let gate = granted_gate(conv.id).await;
+        assert!(reset_grants(&gate, conv.id, previous.as_deref(), &b, false));
+        assert!(asks_again(&gate, conv.id));
+    }
+
+    #[tokio::test]
+    async fn a_grant_given_outside_a_turn_ends_at_the_next_turn() {
+        // "Search again" runs a tool under conv:<id> with no turn, so no model is recorded.
+        let st = two_models(0);
+        let conv = st.create_conversation().unwrap();
+        let gate = granted_gate(conv.id).await;
+        let model: ModelRef = "local:dev-fake".parse().unwrap();
+        let previous = swap_grants_model(&st, conv.id, &model);
+        assert_eq!(previous, None);
+        assert!(reset_grants(
+            &gate,
+            conv.id,
+            previous.as_deref(),
+            &model,
+            false
+        ));
+        assert!(asks_again(&gate, conv.id));
+        // A chat that's gone leaves no model behind.
+        st.forget_grants_model(conv.id);
+        assert!(crate::state::lock(&st.grants_model).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_reset_that_only_voids_grants_held_for_undo_is_still_reported() {
+        let conv = Id::new();
+        let (gate, _rx) = dn_tools::ApprovalGate::new(1);
+        let model: ModelRef = "byok:openai:gpt-x".parse().unwrap();
+        assert!(reset_grants(
+            &gate,
+            conv,
+            Some("byok:openai:gpt-y"),
+            &model,
+            true
+        ));
+        assert!(!reset_grants(
+            &gate,
+            conv,
+            Some("byok:openai:gpt-x"),
+            &model,
+            true
+        ));
+    }
+
+    #[tokio::test]
+    async fn another_provider_with_the_same_model_name_resets_the_grants() {
+        let conv = Id::new();
+        let gate = granted_gate(conv).await;
+        let model: ModelRef = "byok:openai:shared-name".parse().unwrap();
+        assert!(reset_grants(
+            &gate,
+            conv,
+            Some("byok:other:shared-name"),
+            &model,
+            false
+        ));
+        assert!(asks_again(&gate, conv));
+    }
 
     fn state(delay_ms: u64) -> Arc<AppState> {
         let mut models = crate::models::ModelRegistry::default();
@@ -1337,6 +1762,60 @@ mod tests {
             .expect("a run record for the failed answer");
         assert_eq!((run.stop, run.steps), (StopReason::Failed, 1));
         assert!(run.first_token_ms.is_some());
+    }
+
+    /// #531: a model with no sources copies the `[S1]` example from the answer rules. The
+    /// marker points at nothing, so it is neither streamed nor stored (even when it arrives
+    /// split across chunks).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_citation_marker_with_no_source_is_neither_streamed_nor_stored() {
+        struct Cites;
+        impl ChatModel for Cites {
+            fn limits<'a>(
+                &'a self,
+                _model: &'a dn_core::model::ModelRef,
+            ) -> dn_core::chat::BoxFuture<'a, dn_core::chat::ModelLimits> {
+                Box::pin(async {
+                    dn_core::chat::ModelLimits::known(32_768, dn_core::chat::LimitSource::Provider)
+                })
+            }
+            fn chat(&self, _: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
+                use dn_core::chat::StreamEvent;
+                let chunk = |t: &str| Ok(StreamEvent::TextDelta { text: t.into() });
+                Box::pin(Iter(
+                    vec![
+                        chunk("Fast lookups ["),
+                        chunk("S1"),
+                        chunk("]. Keys are hashed [tool:x] ["),
+                        chunk("S2]."),
+                        Ok(StreamEvent::Done {
+                            finish_reason: FinishReason::Stop,
+                            usage: Usage::default(),
+                        }),
+                    ]
+                    .into_iter(),
+                ))
+            }
+        }
+        let st = artifact_state("local:cites", Arc::new(Cites), true);
+        let conv = st.create_conversation().unwrap();
+        let (started, evs) = turn(&st, conv.id, "how does a hash map work?").await;
+        let streamed: String = evs
+            .iter()
+            .filter_map(|e| match e {
+                ChatEvent::TextDelta { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        let expected = "Fast lookups. Keys are hashed [tool:x].";
+        assert_eq!(streamed, expected);
+        let db = st.db().unwrap();
+        let msgs = store::list_messages(&db, conv.id).unwrap();
+        let stored = msgs
+            .iter()
+            .find(|m| m.id == started.assistant_message.id)
+            .unwrap();
+        assert_eq!(stored.text(), expected);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1600,6 +2079,136 @@ mod tests {
                     dn_agent::ToolOutput::text("42")
                 })
             })
+        }
+    }
+
+    /// ADR-0022 test 8 (§5): a run's logs, at every level, hold none of its content: not
+    /// the person's message, not a tool's result, not the answer.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_runs_logs_hold_none_of_its_content() {
+        use std::io::Write;
+        #[derive(Clone, Default)]
+        struct Buf(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl Write for Buf {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        // The run is on other threads: this binary's only global subscriber, at trace.
+        let buf = Buf::default();
+        let writer = buf.clone();
+        tracing::subscriber::set_global_default(
+            tracing_subscriber::fmt()
+                .with_env_filter("trace")
+                .with_writer(move || writer.clone())
+                .finish(),
+        )
+        .expect("no other test sets a global subscriber");
+
+        /// 0: a result; 1: an error result; 2: an error that ends the run. Each holds a
+        /// sentinel, as a server's text would.
+        struct Sentinel(std::sync::atomic::AtomicUsize);
+        impl dn_agent::ToolExecutor for Sentinel {
+            fn tools(&self) -> Vec<dn_core::chat::ToolSpec> {
+                Calc(false).tools()
+            }
+            fn execute<'a>(
+                &'a self,
+                _call: &'a dn_core::chat::ToolCall,
+                _ctx: &'a dn_agent::ToolContext,
+            ) -> dn_agent::BoxFuture<'a, Result<dn_agent::ToolOutput, CoreError>> {
+                let mode = self.0.load(std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async move {
+                    match mode {
+                        0 => Ok(dn_agent::ToolOutput::text("log8-tool-result-c4f1")),
+                        1 => Ok(dn_agent::ToolOutput::error("log8-tool-error-c4f1")),
+                        // As dn-tools ends a run: a server that's unavailable, with its text.
+                        _ => Err(CoreError::from(dn_tools::error::ToolError::new(
+                            "mcp.files.calc",
+                            dn_tools::error::ToolErrorKind::Unavailable,
+                            "server said: log8-tool-fatal-c4f1",
+                        ))),
+                    }
+                })
+            }
+        }
+        /// A provider that fails, its message to the person quoting the request.
+        struct Failing;
+        impl ChatModel for Failing {
+            fn limits<'a>(
+                &'a self,
+                _model: &'a dn_core::model::ModelRef,
+            ) -> dn_core::chat::BoxFuture<'a, dn_core::chat::ModelLimits> {
+                Box::pin(async {
+                    dn_core::chat::ModelLimits::known(32_768, dn_core::chat::LimitSource::Provider)
+                })
+            }
+            fn chat(&self, _req: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
+                Box::pin(Iter(
+                    // dn-providers' developer text has no body (its own test, #673);
+                    // what the person sees can quote the request and isn't logged.
+                    vec![Err(CoreError::ModelUnavailable {
+                        user_message: "The model refused: log8-provider-c4f1".into(),
+                        developer_message: "openai: HTTP 400: invalid_request_error".into(),
+                        recovery: Vec::new(),
+                    })]
+                    .into_iter(),
+                ))
+            }
+        }
+        let mut models = crate::models::ModelRegistry::default();
+        models.register("local:scripted".parse().unwrap(), Arc::new(ToolThenAnswer));
+        models.register("local:failing".parse().unwrap(), Arc::new(Failing));
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        let tool = Arc::new(Sentinel(std::sync::atomic::AtomicUsize::new(0)));
+        s.tools = Arc::clone(&tool) as Arc<dyn dn_agent::ToolExecutor>;
+        let st = Arc::new(s);
+        let mut settings = crate::settings::Settings::default();
+        settings
+            .slots
+            .insert("chat".into(), "local:scripted".into());
+        st.save_settings(&settings).unwrap();
+        let conv = st.create_conversation().unwrap();
+        let (_events, s1) = sink();
+        send(&st, conv.id, "log8-person-c4f1 asks".into(), s1).unwrap();
+        wait_idle(&st, conv.id).await;
+        let msgs = store::list_messages(&st.db().unwrap(), conv.id).unwrap();
+        assert_eq!(msgs.len(), 4, "the run went through its tool");
+        // A tool that fails, with its error in its result, and one whose error ends the run.
+        for mode in [1, 2] {
+            tool.0.store(mode, std::sync::atomic::Ordering::SeqCst);
+            let conv = st.create_conversation().unwrap();
+            let (_e, s) = sink();
+            send(&st, conv.id, "again".into(), s).unwrap();
+            wait_idle(&st, conv.id).await;
+        }
+        // A provider that fails, quoting the prompt back.
+        let mut settings = st.settings().unwrap();
+        settings.slots.insert("chat".into(), "local:failing".into());
+        st.save_settings(&settings).unwrap();
+        let conv = st.create_conversation().unwrap();
+        let (_e, s) = sink();
+        send(&st, conv.id, "and again".into(), s).unwrap();
+        wait_idle(&st, conv.id).await;
+        let logs = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        assert!(
+            logs.contains("run finished"),
+            "the runs were logged: {logs}"
+        );
+        for content in [
+            "log8-person-c4f1",
+            "log8-tool-result-c4f1",
+            "The answer is 42",
+            "log8-tool-error-c4f1",
+            "log8-tool-fatal-c4f1",
+            "log8-provider-c4f1",
+        ] {
+            assert!(!logs.contains(content), "{content} in the logs: {logs}");
         }
     }
 
@@ -1991,6 +2600,80 @@ mod tests {
         assert!(!system_text(&reqs[1]).contains("British"));
     }
 
+    /// #1083: a message in a project chat searched the project's files with the database
+    /// connection already held, and the search read the settings through `AppState::db`
+    /// again: the same thread waited for a lock it held, and every other use of the database
+    /// (the window's save on close, Settings, the activity list) waited behind it, so the
+    /// app froze. It only happens with local models on (the app always has them).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_message_in_a_project_chat_with_local_models_on_does_not_wait_on_itself() {
+        let rec = Arc::new(Recorder::default());
+        let dir = std::env::temp_dir().join(format!("dn-chat-1083-{}", Id::new()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut models = crate::models::ModelRegistry::default();
+        models.register("local:scripted".parse().unwrap(), rec.clone());
+        models.local = Some(crate::local::LocalModels::for_tests(&dir));
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        s.agent = crate::agent::Agent::load(crate::agent::skills_dir(None).as_deref());
+        let st = Arc::new(s);
+        let mut settings = crate::settings::Settings::default();
+        settings
+            .slots
+            .insert("chat".into(), "local:scripted".into());
+        st.save_settings(&settings).unwrap();
+        let conv = {
+            let db = st.db().unwrap();
+            let p = dn_store::project::create_project(&db, "Thesis").unwrap();
+            store::create_conversation_in(&db, "New chat", Some(p.id)).unwrap()
+        };
+        let (events, first) = sink();
+        // Plain threads, not `spawn_blocking`: a send that waits on itself must fail this test,
+        // not keep the runtime from shutting down.
+        let (done, result) = std::sync::mpsc::channel();
+        let sender = Arc::clone(&st);
+        std::thread::spawn(move || {
+            let _ = done.send(send(&sender, conv.id, "hi".into(), first).map(drop));
+        });
+        result
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the send waits on the database lock it already holds")
+            .unwrap();
+        // The database is free for everyone else while the answer runs, and the turn ends.
+        let (done, result) = std::sync::mpsc::channel();
+        let free = Arc::clone(&st);
+        std::thread::spawn(move || {
+            let _ = done.send(free.settings().map(drop));
+        });
+        result
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the database is held")
+            .unwrap();
+        wait_idle(&st, conv.id).await;
+        assert!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, ChatEvent::Done { .. })),
+            "{:?}",
+            events.lock().unwrap()
+        );
+        // Answering again takes the same path.
+        let (done, result) = std::sync::mpsc::channel();
+        let again = Arc::clone(&st);
+        let (_events, sink) = sink();
+        std::thread::spawn(move || {
+            let _ = done.send(regenerate(&again, conv.id, sink).map(drop));
+        });
+        result
+            .recv_timeout(Duration::from_secs(10))
+            .expect("regenerate waits on the database lock it already holds")
+            .unwrap();
+        wait_idle(&st, conv.id).await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A model whose size nobody knows: [`Recorder`]'s answers, no `limits`.
     struct NoSize(Arc<Recorder>);
     impl ChatModel for NoSize {
@@ -2165,6 +2848,39 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_ui_and_the_loop_agree_on_how_the_model_failed_note_starts() {
+        let tsx = include_str!("../ui/src/components/ChatView.tsx");
+        let line = format!(
+            "export const MODEL_FAILED_PREFIX = {:?};",
+            dn_agent::MODEL_FAILED_PREFIX
+        );
+        assert!(tsx.contains(&line), "{line}");
+    }
+
+    #[test]
+    fn only_the_tools_the_run_adds_are_the_apps_own() {
+        use dn_agent::ToolExecutor;
+        let run = |contrast| RunTools {
+            base: Arc::new(Calc(false)),
+            gate: None,
+            artifacts: None,
+            contrast,
+            data: None,
+            chats: None,
+        };
+        let on = run(true);
+        let connected: Vec<String> = Calc(false).tools().into_iter().map(|t| t.name).collect();
+        assert!(!connected.is_empty());
+        assert!(on.is_own_tool("contrast_check"));
+        for name in &connected {
+            assert!(!on.is_own_tool(name), "{name}");
+        }
+        // Not offered in this run: not its own.
+        assert!(!run(false).is_own_tool("contrast_check"));
+        assert!(!on.is_own_tool("no_such_tool"));
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn contrast_check_runs_in_code() {
         use dn_agent::ToolExecutor;
@@ -2185,6 +2901,7 @@ mod tests {
             cancel: Default::default(),
             allowed_tools: vec![],
             incognito: false,
+            origins: Default::default(),
         };
         let call = |args: serde_json::Value| dn_core::chat::ToolCall {
             id: "c1".into(),
@@ -2735,6 +3452,8 @@ mod tests {
             content: vec![ContentPart::Text { text: text.into() }],
             tool_calls: vec![],
             tool_call_id: Some(id.into()),
+            web_citations: Vec::new(),
+            search_suggestions: None,
         };
         let answer = ChatMessage {
             role: Role::Assistant,
@@ -2743,6 +3462,8 @@ mod tests {
             }],
             tool_calls: vec![],
             tool_call_id: None,
+            web_citations: Vec::new(),
+            search_suggestions: None,
         };
         let mut w = Writing {
             calls: &calls,
@@ -2813,9 +3534,10 @@ mod tests {
         .unwrap();
         let cloud: ModelRef = "byok:openai:gpt".parse().unwrap();
         let local: ModelRef = "local:qwen".parse().unwrap();
-        assert!(
-            check_consent(&db, conv.id, &cloud).is_ok(),
-            "no rule: nothing to ask"
+        // Tagged content without a saved rule keeps the strictest one (review of #650).
+        assert_eq!(
+            check_consent(&db, conv.id, &cloud).unwrap_err().code,
+            "consent_needed"
         );
         // Settings are in this database: read and write them on the connection held here.
         let mut s = crate::settings::load(&db).unwrap();
@@ -2828,5 +3550,361 @@ mod tests {
         s.cloud_consent.insert("mcp:gmail".into());
         crate::settings::save(&db, &s).unwrap();
         assert!(check_consent(&db, conv.id, &cloud).is_ok());
+    }
+
+    // ---- a model's own web search (#369)
+
+    /// Answers citing one page, and records what it was sent.
+    #[derive(Default)]
+    struct Searches {
+        requests: Mutex<Vec<dn_core::chat::ChatRequest>>,
+    }
+
+    impl ChatModel for Searches {
+        fn limits<'a>(
+            &'a self,
+            _model: &'a dn_core::model::ModelRef,
+        ) -> dn_core::chat::BoxFuture<'a, dn_core::chat::ModelLimits> {
+            Box::pin(async {
+                dn_core::chat::ModelLimits::known(32_768, dn_core::chat::LimitSource::Provider)
+            })
+        }
+        fn chat(&self, req: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
+            use dn_core::chat::StreamEvent;
+            self.requests.lock().unwrap().push(req);
+            Box::pin(Iter(
+                vec![
+                    Ok(StreamEvent::TextDelta {
+                        text: "Rust 1.99 is out.".into(),
+                    }),
+                    Ok(StreamEvent::WebCitations {
+                        citations: vec![dn_core::chat::WebCitation {
+                            url: "https://example.org/rust".into(),
+                            title: Some("Rust release".into()),
+                            cited_text: None,
+                        }],
+                    }),
+                    Ok(StreamEvent::Done {
+                        finish_reason: FinishReason::Stop,
+                        usage: Usage::default(),
+                    }),
+                ]
+                .into_iter(),
+            ))
+        }
+    }
+
+    /// Off by default; on for the model it was turned on for, and the pages cited are kept
+    /// with the answer.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_models_own_search_is_asked_for_when_on_and_its_pages_are_kept() {
+        let model = Arc::new(Searches::default());
+        let st = artifact_state("byok:anthropic:claude-test", model.clone(), false);
+        let conv = st.create_conversation().unwrap();
+        turn(&st, conv.id, "What's new in Rust?").await;
+        wait_idle(&st, conv.id).await;
+        assert_eq!(model.requests.lock().unwrap()[0].native_web_search, None);
+
+        let mut s = st.settings().unwrap();
+        s.native_web_search
+            .insert("byok:anthropic:claude-test".into());
+        st.save_settings(&s).unwrap();
+        turn(&st, conv.id, "And now?").await;
+        wait_idle(&st, conv.id).await;
+        let reqs = model.requests.lock().unwrap();
+        assert_eq!(
+            reqs.last().unwrap().native_web_search,
+            Some(dn_core::chat::NativeWebSearch {
+                max_uses: NATIVE_SEARCH_MAX_USES
+            })
+        );
+        let msgs = store::list_messages(&st.db().unwrap(), conv.id).unwrap();
+        let last = msgs.last().unwrap();
+        assert_eq!(last.web_citations.len(), 1);
+        assert_eq!(last.web_citations[0].url, "https://example.org/rust");
+    }
+
+    // ---- the core profile (#346, #511)
+
+    /// Answers citing the first profile item, and records what it was sent.
+    #[derive(Default)]
+    struct Cites {
+        requests: Mutex<Vec<dn_core::chat::ChatRequest>>,
+    }
+
+    impl ChatModel for Cites {
+        fn limits<'a>(
+            &'a self,
+            _model: &'a dn_core::model::ModelRef,
+        ) -> dn_core::chat::BoxFuture<'a, dn_core::chat::ModelLimits> {
+            Box::pin(async {
+                dn_core::chat::ModelLimits::known(32_768, dn_core::chat::LimitSource::Provider)
+            })
+        }
+        fn chat(&self, req: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
+            use dn_core::chat::StreamEvent;
+            self.requests.lock().unwrap().push(req);
+            Box::pin(Iter(
+                vec![
+                    Ok(StreamEvent::TextDelta {
+                        text: "Here it is, briefly [M1].".into(),
+                    }),
+                    Ok(StreamEvent::Done {
+                        finish_reason: FinishReason::Stop,
+                        usage: Usage::default(),
+                    }),
+                ]
+                .into_iter(),
+            ))
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_core_profile_is_in_the_stable_prefix_and_its_citations_are_recorded() {
+        let model = Arc::new(Cites::default());
+        let st = artifact_state("local:cites", model.clone(), false);
+        let conv = st.create_conversation().unwrap();
+        let item = dn_memory::add_user(
+            &st.db().unwrap(),
+            dn_memory::Scope::Account,
+            dn_memory::Kind::Preference,
+            "answers",
+            "Prefers short answers.",
+            None,
+        )
+        .unwrap();
+
+        let (started, _) = turn(&st, conv.id, "Explain DNS.").await;
+        // A new memory between turns doesn't change the prefix.
+        dn_memory::add_user(
+            &st.db().unwrap(),
+            dn_memory::Scope::Account,
+            dn_memory::Kind::Style,
+            "tone",
+            "Likes a friendly tone.",
+            None,
+        )
+        .unwrap();
+        turn(&st, conv.id, "And HTTP?").await;
+
+        let reqs = model.requests.lock().unwrap();
+        let one = &reqs[0];
+        let profile_at = one
+            .messages
+            .iter()
+            .position(|m| {
+                all_text_of(m).contains("[M1] (preference, answers) Prefers short answers.")
+            })
+            .expect("the profile is in the request");
+        assert!(
+            (profile_at as u32) < one.cache_prefix.unwrap_or(0),
+            "in the stable prefix"
+        );
+        let two = &reqs[1];
+        let n = one.cache_prefix.unwrap() as usize;
+        assert_eq!(
+            serde_json::to_string(&one.messages[..n]).unwrap(),
+            serde_json::to_string(&two.messages[..n]).unwrap(),
+            "the next turn starts with the same prefix, byte for byte"
+        );
+        assert!(
+            !all_text(two).contains("friendly tone"),
+            "frozen for the chat"
+        );
+
+        // The stored answer has no label; the cited item is recorded as used.
+        let db = st.db().unwrap();
+        let stored = store::list_messages(&db, conv.id)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.id == started.assistant_message.id)
+            .unwrap();
+        assert_eq!(stored.text(), "Here it is, briefly.");
+        let used = dn_memory::used_by(&db, &started.assistant_message.id.to_string()).unwrap();
+        assert_eq!(used.len(), 1);
+        assert_eq!(
+            (used[0].0.id.as_str(), used[0].1.as_str()),
+            (item.id.as_str(), "profile")
+        );
+    }
+
+    fn all_text_of(m: &ChatMessage) -> String {
+        m.content
+            .iter()
+            .filter_map(|p| match p {
+                ContentPart::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    // ---- a model per chat (#878)
+
+    /// Two fake models, "local:dev-fake" in the Chat slot and "local:other", plus a fake one
+    /// under a cloud ref.
+    fn two_models(delay_ms: u64) -> Arc<AppState> {
+        let mut models = crate::models::ModelRegistry::default();
+        for r in ["local:dev-fake", "local:other", "byok:openai:gpt"] {
+            models.register(
+                r.parse().unwrap(),
+                Arc::new(FakeChatModel {
+                    delay: Duration::from_millis(delay_ms),
+                }),
+            );
+        }
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        let st = Arc::new(s);
+        let mut settings = crate::settings::Settings::default();
+        settings
+            .slots
+            .insert("chat".into(), "local:dev-fake".into());
+        st.save_settings(&settings).unwrap();
+        st
+    }
+
+    fn model_of(st: &AppState, conv: Id) -> Option<String> {
+        store::get_conversation(&st.db().unwrap(), conv)
+            .unwrap()
+            .model
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_chat_keeps_its_own_model_when_the_chat_slot_changes() {
+        let st = two_models(0);
+        let conv = st.create_conversation().unwrap();
+        // A new chat starts on the Chat slot's model.
+        let (_e, s) = sink();
+        let t = send(&st, conv.id, "hi".into(), s).unwrap();
+        assert_eq!(t.assistant_message.model.as_deref(), Some("local:dev-fake"));
+        wait_idle(&st, conv.id).await;
+        let mut settings = st.settings().unwrap();
+        settings.slots.insert("chat".into(), "local:other".into());
+        st.save_settings(&settings).unwrap();
+        let (_e, s) = sink();
+        let t = send(&st, conv.id, "again".into(), s).unwrap();
+        assert_eq!(t.assistant_message.model.as_deref(), Some("local:dev-fake"));
+        wait_idle(&st, conv.id).await;
+        // A new chat follows the slot.
+        let other = st.create_conversation().unwrap();
+        let (_e, s) = sink();
+        let t = send(&st, other.id, "hi".into(), s).unwrap();
+        assert_eq!(t.assistant_message.model.as_deref(), Some("local:other"));
+        wait_idle(&st, other.id).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn switching_a_chats_model_answers_with_it_and_leaves_the_slot() {
+        let st = two_models(0);
+        let conv = st.create_conversation().unwrap();
+        let (_e, s) = sink();
+        send(&st, conv.id, "hi".into(), s).unwrap();
+        wait_idle(&st, conv.id).await;
+        set_model(&st, conv.id, "local:other").unwrap();
+        assert_eq!(model_of(&st, conv.id).as_deref(), Some("local:other"));
+        assert_eq!(
+            st.settings()
+                .unwrap()
+                .slot("chat")
+                .map(|m| m.to_string())
+                .as_deref(),
+            Some("local:dev-fake")
+        );
+        let (_e, s) = sink();
+        let t = send(&st, conv.id, "again".into(), s).unwrap();
+        assert_eq!(t.assistant_message.model.as_deref(), Some("local:other"));
+        wait_idle(&st, conv.id).await;
+        // Before its first message too.
+        let new = st.create_conversation().unwrap();
+        set_model(&st, new.id, "local:other").unwrap();
+        let (_e, s) = sink();
+        let t = send(&st, new.id, "hi".into(), s).unwrap();
+        assert_eq!(t.assistant_message.model.as_deref(), Some("local:other"));
+        wait_idle(&st, new.id).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn no_switch_while_an_answer_streams_or_to_a_model_that_cant_answer() {
+        let st = two_models(20);
+        let conv = st.create_conversation().unwrap();
+        let (_e, s) = sink();
+        send(&st, conv.id, "hi".into(), s).unwrap();
+        assert_eq!(
+            set_model(&st, conv.id, "local:other").unwrap_err().code,
+            "busy"
+        );
+        assert!(stop(&st, conv.id));
+        wait_idle(&st, conv.id).await;
+        assert_eq!(model_of(&st, conv.id).as_deref(), Some("local:dev-fake"));
+        let e = set_model(&st, conv.id, "byok:anthropic:claude").unwrap_err();
+        assert_eq!(e.code, "model_unavailable");
+        assert_eq!(
+            set_model(&st, conv.id, "nonsense").unwrap_err().code,
+            "invalid_input"
+        );
+        assert_eq!(model_of(&st, conv.id).as_deref(), Some("local:dev-fake"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_chat_whose_model_is_gone_says_so_and_writes_nothing() {
+        let st = two_models(0);
+        let conv = st.create_conversation().unwrap();
+        store::set_conversation_model(&st.db().unwrap(), conv.id, "local:removed").unwrap();
+        let (_e, s) = sink();
+        let e = send(&st, conv.id, "hi".into(), s).unwrap_err();
+        assert_eq!(e.code, "model_unavailable");
+        assert_eq!(count(&st, conv.id), 0);
+        // Another model can be chosen for it.
+        set_model(&st, conv.id, "local:other").unwrap();
+        let (_e, s) = sink();
+        send(&st, conv.id, "hi".into(), s).unwrap();
+        wait_idle(&st, conv.id).await;
+    }
+
+    #[test]
+    fn a_new_chat_with_a_model_that_cant_answer_is_not_created() {
+        let st = two_models(0);
+        let before = store::list_conversations(&st.db().unwrap()).unwrap().len();
+        let e = create_chat(&st, None, false, Some("local:removed")).unwrap_err();
+        assert_eq!(e.code, "model_unavailable");
+        let e = create_chat(&st, None, false, Some("nonsense")).unwrap_err();
+        assert_eq!(e.code, "invalid_input");
+        assert_eq!(
+            store::list_conversations(&st.db().unwrap()).unwrap().len(),
+            before
+        );
+        // A model that can answer is set on the new chat in the same step.
+        let c = create_chat(&st, None, false, Some("local:other")).unwrap();
+        assert_eq!(c.model.as_deref(), Some("local:other"));
+        assert_eq!(model_of(&st, c.id).as_deref(), Some("local:other"));
+        // Without a pick the chat has no model of its own yet.
+        assert_eq!(create_chat(&st, None, false, None).unwrap().model, None);
+    }
+
+    #[test]
+    fn a_cloud_model_needs_consent_for_the_chats_content_before_the_switch() {
+        use dn_core::origin::{OriginId, Origins};
+        let st = two_models(0);
+        let conv = st.create_conversation().unwrap();
+        {
+            let db = st.db().unwrap();
+            store::set_conversation_model(&db, conv.id, "local:dev-fake").unwrap();
+            let gmail = OriginId::new("mcp:gmail").unwrap();
+            store::add_message(
+                &db,
+                conv.id,
+                NewMessage::tool_result("c", "mail").with_origins(Origins::one(
+                    gmail.clone(),
+                    dn_store::retention::stamp(&db, &gmail).unwrap(),
+                )),
+            )
+            .unwrap();
+        }
+        let e = set_model(&st, conv.id, "byok:openai:gpt").unwrap_err();
+        assert_eq!(e.code, "consent_needed");
+        assert_eq!(model_of(&st, conv.id).as_deref(), Some("local:dev-fake"));
+        // A local model needs none.
+        set_model(&st, conv.id, "local:other").unwrap();
+        assert_eq!(model_of(&st, conv.id).as_deref(), Some("local:other"));
     }
 }

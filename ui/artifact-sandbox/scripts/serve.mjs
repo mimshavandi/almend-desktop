@@ -43,6 +43,8 @@ createServer(async (req, res) => {
     res.writeHead(200, {
       "content-type": TYPES[extname(file)] ?? "application/octet-stream",
       "content-security-policy": HOST_CSP,
+      // As the app's own pages (tauri.conf.json): the microphone for the app only.
+      "permissions-policy": "microphone=(self)",
       "set-cookie": "dn_session=app-secret; Path=/; SameSite=Strict",
       "cache-control": "no-store",
     });
@@ -108,6 +110,8 @@ const artifactHandler = async (req, res) => {
   res.writeHead(200, {
     "content-type": "text/html; charset=utf-8",
     "content-security-policy": url.searchParams.get("net") === "1" ? csp.network : csp.strict,
+    // As every page on the app's artifact scheme (lib.rs `NO_MICROPHONE`).
+    "permissions-policy": "microphone=()",
     "x-content-type-options": "nosniff",
     "cache-control": "no-store",
   });

@@ -14,6 +14,9 @@ export interface ToastSpec {
   action?: { label: string; onAction: () => void };
   /** Called when the toast goes away without its action being used. */
   onExpire?: () => void;
+  /** The language of the text and the way it reads, for a toast that isn't in the app's own. */
+  lang?: string;
+  dir?: "ltr" | "rtl";
 }
 
 interface Live extends ToastSpec {
@@ -72,6 +75,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           <RToast.Root
             key={t.id}
             className={`dn-toast dn-toast-${t.tone}`}
+            lang={t.lang}
+            dir={t.dir}
             type={t.tone === "error" ? "foreground" : "background"}
             duration={t.duration ?? (t.tone === "error" ? Infinity : 5000)}
             onOpenChange={(open) => {

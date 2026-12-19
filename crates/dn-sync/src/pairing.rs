@@ -36,19 +36,21 @@ const PROOF_LABEL: &[u8] = b"dn-pair v1 proof";
 const CHECK_LABEL: &[u8] = b"dn-pair v1 check";
 const MAX_ADDRESS_LEN: usize = 261; // a 253-character host, ':' and a 5-digit port, plus brackets
 const MAX_RELAY_URL_LEN: usize = 512;
-const MAILBOX_LABEL: &[u8] = b"dn-relay v1 mailbox";
+const MAILBOX_LABEL: &[u8] = b"dn-relay v2 mailbox";
 
-/// A Relay mailbox's id: a hash of the X25519 public key whose private key only the
-/// mailbox's owner holds (ADR-0016 §1).
+/// A Relay mailbox's id: a hash of both public keys of its owner, the X25519 key that
+/// messages are sealed to and the Ed25519 key that signs the owner's requests (ADR-0016 §1).
+/// Binding both means nobody can create someone else's mailbox under a key of their own.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct MailboxId(pub [u8; 32]);
 
 impl MailboxId {
-    /// The id of the mailbox owned by the holder of `x25519`'s private key.
-    pub fn of(x25519: &[u8; 32]) -> Self {
-        let mut input = Vec::with_capacity(MAILBOX_LABEL.len() + 32);
+    /// The id of the mailbox owned by the holder of these keys.
+    pub fn of(owner: &PublicIdentity) -> Self {
+        let mut input = Vec::with_capacity(MAILBOX_LABEL.len() + 64);
         input.extend_from_slice(MAILBOX_LABEL);
-        input.extend_from_slice(x25519);
+        input.extend_from_slice(&owner.x25519);
+        input.extend_from_slice(&owner.ed25519);
         let mut out = [0u8; 32];
         out.copy_from_slice(digest(&SHA256, &input).as_ref());
         Self(out)

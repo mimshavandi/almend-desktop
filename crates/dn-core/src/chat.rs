@@ -47,7 +47,21 @@ pub struct ChatMessage {
     /// Set when `role == Tool`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
+    /// The web pages the model's own search cited for this answer (#369), on an assistant
+    /// message. Untrusted: see [`WebCitation`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub web_citations: Vec<WebCitation>,
+    /// Google's Search Suggestions for an answer Gemini grounded with Google Search
+    /// (`searchEntryPoint.renderedContent`, HTML and CSS), kept unchanged because Google's
+    /// terms require showing them with the answer (ADR-0020 §7, #707). Third-party markup:
+    /// shown only in the sandboxed frame, never in the app's own page, and never sent to a
+    /// model. At most [`MAX_SEARCH_SUGGESTIONS`] bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_suggestions: Option<String>,
 }
+
+/// The largest [`ChatMessage::search_suggestions`] kept (64 KiB); a larger one is refused.
+pub const MAX_SEARCH_SUGGESTIONS: usize = 64 * 1024;
 
 impl ChatMessage {
     pub fn text(role: Role, text: impl Into<String>) -> Self {
@@ -56,8 +70,40 @@ impl ChatMessage {
             content: vec![ContentPart::Text { text: text.into() }],
             tool_calls: vec![],
             tool_call_id: None,
+            web_citations: vec![],
+            search_suggestions: None,
         }
     }
+}
+
+/// A web page a model's own search cited (ADR-0020 §6–7, #369): Anthropic's web search,
+/// OpenAI's search models, Gemini's grounding.
+///
+/// **Untrusted.** `title` and `cited_text` come from web pages, and the provider already
+/// put the search results into the model's context without passing Demios' untrusted-text
+/// format. When either is shown, or given to a model again, it goes through
+/// [`crate::untrusted::block`]; `url` is shown as text and opened only through the app's
+/// link confirmation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct WebCitation {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The passage the answer relied on, when the provider gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cited_text: Option<String>,
+}
+
+/// Lets the model run the provider's own web search during this call (ADR-0020 §6–7,
+/// #369). Only set when the person chose "Use <provider>'s search" in Settings; a model or
+/// provider that can't search refuses the request with a clear error rather than answering
+/// without searching.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct NativeWebSearch {
+    /// The most searches the model may run in this call.
+    pub max_uses: u8,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -67,6 +113,23 @@ pub struct ToolSpec {
     pub description: String,
     #[cfg_attr(feature = "ts", ts(type = "unknown"))]
     pub input_schema: serde_json::Value,
+}
+
+/// A tool's input schema as a hosted provider takes it, and as its size is counted. Anthropic
+/// and OpenAI's strict mode refuse a top-level `oneOf` or `anyOf`, so when the top level also
+/// lists its `properties` the alternatives are dropped; nothing else changes. The tools that
+/// use them (the artifact tools) list every property and their always-required ones at the top
+/// level and check the rest when the call arrives. The local grammar is built from the full
+/// schema, not from this.
+pub fn flat_schema(schema: &serde_json::Value) -> serde_json::Value {
+    let mut out = schema.clone();
+    if let Some(o) = out.as_object_mut()
+        && o.contains_key("properties")
+    {
+        o.remove("oneOf");
+        o.remove("anyOf");
+    }
+    out
 }
 
 /// Whether the model should think before answering (port of Demios's caller-tagged policy).
@@ -112,6 +175,9 @@ pub struct ChatRequest {
     /// `None`: the model as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adapter: Option<AdapterRef>,
+    /// The provider's own web search, when the person chose it (#369). `None`: off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_web_search: Option<NativeWebSearch>,
 }
 
 /// An adapter on a [`ChatRequest`] (#589).
@@ -191,6 +257,16 @@ pub enum StreamEvent {
     ToolCall {
         call: ToolCall,
     },
+    /// Pages the provider's own search cited (#369); an adapter sends them when it has them
+    /// (with the text, or at the end). Collected onto the assistant message.
+    WebCitations {
+        citations: Vec<WebCitation>,
+    },
+    /// Google's Search Suggestions for a grounded Gemini answer (#707): see
+    /// [`ChatMessage::search_suggestions`].
+    SearchSuggestions {
+        html: String,
+    },
     Done {
         finish_reason: FinishReason,
         usage: Usage,
@@ -262,6 +338,18 @@ pub trait ChatModel: Send + Sync {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn flat_schema_drops_the_alternatives_and_keeps_the_rest() {
+        let s = serde_json::json!({"type":"object","properties":{"a":{"type":"string"}},
+            "required":["a"],"oneOf":[{"required":["a"]}]});
+        let f = super::flat_schema(&s);
+        assert!(f.get("oneOf").is_none());
+        assert_eq!(f["required"], serde_json::json!(["a"]));
+        assert_eq!(f["properties"], s["properties"]);
+        let plain = serde_json::json!({"type":"object","properties":{"a":{"type":"string"}}});
+        assert_eq!(super::flat_schema(&plain), plain);
+    }
+
     use super::*;
 
     #[test]
@@ -284,5 +372,40 @@ mod tests {
         for bad in [-0.1, 1.51, f32::NAN, f32::INFINITY] {
             assert!(!a(bad).scale_ok(), "{bad}");
         }
+    }
+
+    /// Messages and requests stored or sent before #369 have no citations and no native
+    /// search: they read as none and off, and those fields aren't written when empty.
+    #[test]
+    fn web_search_fields_default_to_none_and_stay_out_of_old_shapes() {
+        let m: ChatMessage =
+            serde_json::from_value(serde_json::json!({"role": "assistant", "content": []}))
+                .unwrap();
+        assert!(m.web_citations.is_empty());
+        let v = serde_json::to_value(ChatMessage::text(Role::User, "hi")).unwrap();
+        assert!(v.get("web_citations").is_none());
+
+        let r: ChatRequest = serde_json::from_value(serde_json::json!({
+            "model": "local:x", "messages": [], "caller": "chat.reply"
+        }))
+        .unwrap();
+        assert_eq!(r.native_web_search, None);
+        assert!(
+            serde_json::to_value(&r)
+                .unwrap()
+                .get("native_web_search")
+                .is_none()
+        );
+
+        let e = StreamEvent::WebCitations {
+            citations: vec![WebCitation {
+                url: "https://example.org/".into(),
+                title: Some("Example".into()),
+                cited_text: None,
+            }],
+        };
+        let v = serde_json::to_value(&e).unwrap();
+        assert_eq!(v["type"], "web_citations");
+        assert_eq!(serde_json::from_value::<StreamEvent>(v).unwrap(), e);
     }
 }

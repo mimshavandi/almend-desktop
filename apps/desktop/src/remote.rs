@@ -15,7 +15,7 @@ use crate::secrets::{Keys, Secret, SecretError};
 use crate::settings::{RemoteModel, RemoteServer, remote_key_id};
 use crate::state::AppState;
 use dn_core::CoreError;
-use dn_providers::{ProviderConfig, ProviderKind, ServerFamily};
+use dn_providers::{ProviderConfig, ProviderKind, ServerFamily, presets};
 use std::sync::Arc;
 
 const MAX_NAME: usize = 60;
@@ -26,11 +26,48 @@ pub async fn add_remote_server(
     name: String,
     base_url: String,
     api_key: Option<String>,
+    forwards: Option<bool>,
+) -> IpcResult<ModelCatalog> {
+    add_server(&state, name, base_url, api_key, forwards, None).await
+}
+
+/// Adds the server of a free-plan preset with the person's key (#854): its address, and
+/// only its free models where the preset says so. A key is required.
+#[tauri::command]
+pub async fn add_free_plan_server(
+    state: AppStateRef<'_>,
+    preset_id: String,
+    api_key: String,
+) -> IpcResult<ModelCatalog> {
+    let (p, base_url) = server_preset(&preset_id)?;
+    if api_key.trim().is_empty() {
+        return Err(IpcError::invalid("Paste the key first."));
+    }
+    add_server(
+        &state,
+        p.name.into(),
+        base_url.into(),
+        Some(api_key),
+        None,
+        Some(p),
+    )
+    .await
+}
+
+async fn add_server(
+    state: &AppStateRef<'_>,
+    name: String,
+    base_url: String,
+    api_key: Option<String>,
+    forwards: Option<bool>,
+    preset: Option<&'static presets::Preset>,
 ) -> IpcResult<ModelCatalog> {
     let url = dn_providers::check_server_url(&base_url).map_err(|e| IpcError::invalid(e.0))?;
+    // Asked only for a local address (ADR-0022 §4a); any other server is cloud anyway.
+    let forwards = forwards.filter(|_| address_of(url.as_str()).place != ServerPlace::Cloud);
     let key = clean_key(api_key)?;
     let name = clean_name(&name, url.host_str().unwrap_or("Server"))?;
-    let existing = blocking(&state, |s| Ok(s.settings()?.remote_servers)).await?;
+    let existing = blocking(state, |s| Ok(s.settings()?.remote_servers)).await?;
     if let Some(r) = existing.iter().find(|r| r.base_url == url.as_str()) {
         return Err(IpcError::invalid(format!(
             "This server is already added as “{}”.",
@@ -43,15 +80,19 @@ pub async fn add_remote_server(
     if let Some(k) = &key {
         cfg = cfg.with_key(k.clone());
     }
-    let (family, models) = probe(cfg).await?;
+    let (family, models) = probe(cfg, preset).await?;
     let server = RemoteServer {
         id,
         name,
         base_url: url.to_string(),
         family,
         models,
+        // `None` (not answered) counts as cloud (ADR-0022 §4a). The answer is about this
+        // address: a future "edit address" must reset it to None.
+        forwards,
+        preset: preset.map(|p| p.id.to_string()),
     };
-    blocking(&state, move |s| save_new_server(s, server, key)).await
+    blocking(state, move |s| save_new_server(s, server, key)).await
 }
 
 /// Stores a newly listed server and its key (if any) and returns the catalog.
@@ -122,7 +163,8 @@ pub async fn refresh_remote_server(
         Ok((server, cfg))
     })
     .await?;
-    let (family, mut models) = probe(cfg).await?;
+    let preset = server.preset.as_deref().and_then(presets::preset);
+    let (family, mut models) = probe(cfg, preset).await?;
     for m in &mut models {
         m.tool_calls_user = server.model(&m.id).and_then(|o| o.tool_calls_user);
     }
@@ -149,6 +191,9 @@ pub async fn remove_remote_server(
     blocking(&state, move |s| {
         let mut settings = s.settings()?;
         let server = find(&settings.remote_servers, &server_id)?.clone();
+        // First, before anything is changed: if a later step fails, the grants are gone,
+        // never kept.
+        forget_grants_of_chats_using(s, &format!("remote:{server_id}:"));
         let key = stored_key(&s.keys, &server.key_id())?;
         clear_key(&s.keys, &server.key_id())?;
         settings.remote_servers.retain(|r| r.id != server_id);
@@ -166,6 +211,37 @@ pub async fn remove_remote_server(
         catalog(s)
     })
     .await
+}
+
+/// "Allow for this chat" answers were given with the server behind a chat's model. Removing
+/// the server ends them for every chat that used it, so a server added again under the same
+/// name (and so the same id) at another address starts without them. `prefix` is
+/// `remote:<id>:`.
+pub(crate) fn forget_grants_of_chats_using(s: &AppState, prefix: &str) {
+    let Some(exec) = &s.executor else {
+        return;
+    };
+    // Fail safe: if the chats can't be listed, every chat's grants go. Losing grants is
+    // fine; keeping them for a server added again at another address is not.
+    let chats = s
+        .db()
+        .map_err(|_| ())
+        .and_then(|db| dn_store::chat::list_conversations(&db).map_err(|_| ()));
+    match chats {
+        Ok(chats) => {
+            for c in chats
+                .iter()
+                .filter(|c| c.model.as_deref().is_some_and(|m| m.starts_with(prefix)))
+            {
+                exec.gate().clear_conversation(&format!("conv:{}", c.id));
+                s.forget_grants_model(c.id);
+            }
+        }
+        Err(()) => {
+            tracing::warn!("could not list chats to end a removed server's grants; ended all");
+            exec.gate().clear_all();
+        }
+    }
 }
 
 /// Undo for [`remove_remote_server`]: the server, its key and its tasks come back.
@@ -256,6 +332,17 @@ fn status_for(e: &CoreError) -> ServerStatus {
     }
 }
 
+/// A preset that adds a server, and its address; a provider-key preset (Gemini) is refused.
+fn server_preset(id: &str) -> IpcResult<(&'static presets::Preset, &'static str)> {
+    let p = presets::preset(id).ok_or_else(|| IpcError::invalid("No such free plan."))?;
+    match p.target {
+        presets::PresetTarget::Server { base_url, .. } => Ok((p, base_url)),
+        presets::PresetTarget::Provider { .. } => Err(IpcError::invalid(
+            "This free plan uses a provider key, not a server.",
+        )),
+    }
+}
+
 /// The user's answer for a model whose server doesn't say whether it makes tool calls.
 /// Refused when the server does say: its answer wins.
 #[tauri::command]
@@ -289,7 +376,17 @@ pub async fn set_remote_model_tools(
 
 /// The server family and its models, or a clear error if it can't be reached or answers
 /// with something other than an OpenAI-compatible model list.
-async fn probe(mut cfg: ProviderConfig) -> IpcResult<(ServerFamily, Vec<RemoteModel>)> {
+async fn probe(
+    mut cfg: ProviderConfig,
+    preset: Option<&presets::Preset>,
+) -> IpcResult<(ServerFamily, Vec<RemoteModel>)> {
+    let (base, suffix) = match preset.map(|p| p.target) {
+        Some(presets::PresetTarget::Server {
+            base_url,
+            model_suffix,
+        }) => (Some(base_url), model_suffix),
+        _ => (None, None),
+    };
     let family = dn_providers::detect_server_family(&cfg).await;
     cfg.server_family = family;
     let adapter = dn_providers::build(cfg).map_err(core_error)?;
@@ -299,8 +396,9 @@ async fn probe(mut cfg: ProviderConfig) -> IpcResult<(ServerFamily, Vec<RemoteMo
             format!("Couldn't list the server's models. {}", core_message(&e)),
         )
     })?;
-    let models = list
+    let mut models: Vec<RemoteModel> = list
         .into_iter()
+        .filter(|m| suffix.is_none_or(|x| m.id.ends_with(x)))
         .map(|m| {
             let embedding = m
                 .embedding
@@ -311,9 +409,34 @@ async fn probe(mut cfg: ProviderConfig) -> IpcResult<(ServerFamily, Vec<RemoteMo
                 tool_calls: if embedding { Some(false) } else { m.tool_calls },
                 tool_calls_user: None,
                 embedding,
+                runs_remotely: m.runs_remotely,
+                hosts: None,
             }
         })
         .collect();
+    if suffix.is_some() && models.is_empty() {
+        return Err(IpcError::new(
+            "server_unreachable",
+            "The key works, but the server lists no free models right now.",
+        ));
+    }
+    // OpenRouter names each model's hosts; a failed lookup leaves `None` ("Unclear").
+    if let Some(base) = base.filter(|_| preset.is_some_and(|p| p.id == "openrouter-free")) {
+        // At most 8 lookups at a time, however many free models the list has.
+        let slots = Arc::new(tokio::sync::Semaphore::new(8));
+        let mut lookups = tokio::task::JoinSet::new();
+        for (i, m) in models.iter().enumerate() {
+            let id = m.id.clone();
+            let slots = Arc::clone(&slots);
+            lookups.spawn(async move {
+                let _slot = slots.acquire_owned().await;
+                (i, presets::openrouter_hosts(base, &id).await.ok())
+            });
+        }
+        while let Some(Ok((i, hosts))) = lookups.join_next().await {
+            models[i].hosts = hosts;
+        }
+    }
     Ok((family, models))
 }
 
@@ -322,6 +445,97 @@ fn find<'a>(servers: &'a [RemoteServer], id: &str) -> IpcResult<&'a RemoteServer
         .iter()
         .find(|r| r.id == id)
         .ok_or_else(|| IpcError::invalid("This server was already removed."))
+}
+
+/// Where a server's address is, for the forwarding question (ADR-0022 §4a).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerPlace {
+    ThisComputer,
+    Network,
+    /// Not a local address: the server counts as cloud and nothing is asked.
+    Cloud,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct ServerAddress {
+    pub place: ServerPlace,
+    /// A local address given by a name (`nas`, `studio.local`), which could later point to
+    /// another machine; `localhost` and IP addresses aren't.
+    pub named: bool,
+}
+
+/// Where `base_url` is, by the same test as `origins::locality`
+/// ([`dn_providers::is_local_host`]).
+pub fn address_of(base_url: &str) -> ServerAddress {
+    let cloud = ServerAddress {
+        place: ServerPlace::Cloud,
+        named: false,
+    };
+    let Some(host) = url::Url::parse(base_url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_owned))
+    else {
+        return cloud;
+    };
+    if !dn_providers::is_local_host(&host) {
+        return cloud;
+    }
+    let h = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let ip = h.parse::<std::net::IpAddr>().ok();
+    let this = h == "localhost"
+        || h.ends_with(".localhost")
+        || ip.is_some_and(|ip| match ip {
+            std::net::IpAddr::V4(v4) => v4.is_loopback(),
+            std::net::IpAddr::V6(v6) => {
+                v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+            }
+        });
+    ServerAddress {
+        place: if this {
+            ServerPlace::ThisComputer
+        } else {
+            ServerPlace::Network
+        },
+        named: ip.is_none() && !this,
+    }
+}
+
+/// Where an address typed in the add form is, so the form asks the forwarding question
+/// only for a local one. Refused for an address the server can't be added at.
+#[tauri::command]
+pub fn server_address(base_url: String) -> IpcResult<ServerAddress> {
+    let url = dn_providers::check_server_url(&base_url).map_err(|e| IpcError::invalid(e.0))?;
+    Ok(address_of(url.as_str()))
+}
+
+/// The person's answer: whether a server at a local address sends requests on to another
+/// service (ADR-0022 §4a). Applies from the next message. Refused for a server that isn't at
+/// a local address: it counts as cloud whatever the answer.
+#[tauri::command]
+pub async fn set_remote_server_forwards(
+    state: AppStateRef<'_>,
+    server_id: String,
+    forwards: bool,
+) -> IpcResult<ModelCatalog> {
+    blocking(&state, move |s| set_forwards(s, &server_id, forwards)).await
+}
+
+fn set_forwards(s: &AppState, server_id: &str, forwards: bool) -> IpcResult<ModelCatalog> {
+    let mut settings = s.settings()?;
+    let r = find_mut(&mut settings.remote_servers, server_id)?;
+    if address_of(&r.base_url).place == ServerPlace::Cloud {
+        return Err(IpcError::invalid(
+            "This server isn't on this computer or your network, so it counts as cloud.",
+        ));
+    }
+    r.forwards = Some(forwards);
+    s.save_settings(&settings)?;
+    catalog(s)
 }
 
 fn find_mut<'a>(servers: &'a mut [RemoteServer], id: &str) -> IpcResult<&'a mut RemoteServer> {
@@ -414,6 +628,8 @@ mod tests {
             base_url: "http://localhost:11434/v1".into(),
             family: ServerFamily::Unknown,
             models: vec![],
+            forwards: None,
+            preset: None,
         }
     }
 
@@ -443,6 +659,139 @@ mod tests {
 
     fn no_keychain() -> SecretError {
         SecretError::Unavailable("no Secret Service".into())
+    }
+
+    #[test]
+    fn an_address_is_on_this_computer_the_network_or_the_cloud() {
+        let at = |u: &str| {
+            let a = address_of(u);
+            (a.place, a.named)
+        };
+        use ServerPlace::*;
+        assert_eq!(at("http://localhost:11434/v1"), (ThisComputer, false));
+        assert_eq!(at("http://127.0.0.1:1234/v1"), (ThisComputer, false));
+        assert_eq!(at("http://[::1]:8080/v1"), (ThisComputer, false));
+        assert_eq!(at("http://192.168.1.20:11434/v1"), (Network, false));
+        assert_eq!(at("http://studio.local:11434/v1"), (Network, true));
+        assert_eq!(at("http://nas:11434/v1"), (Network, true));
+        assert_eq!(at("https://api.example.com/v1"), (Cloud, false));
+    }
+
+    #[test]
+    fn the_answer_decides_whether_a_local_server_counts_as_local() {
+        use dn_core::origin::Locality;
+        let (st, _) = state_with(no_keychain);
+        let mut lan = server("lan");
+        lan.base_url = "http://192.168.1.20:11434/v1".into();
+        lan.models = vec![
+            RemoteModel {
+                id: "llama3".into(),
+                ..Default::default()
+            },
+            RemoteModel {
+                id: "gpt-oss:120b-cloud".into(),
+                ..Default::default()
+            },
+        ];
+        save_new_server(&st, lan, None).unwrap();
+        let mut far = server("far");
+        far.base_url = "https://api.example.com/v1".into();
+        save_new_server(&st, far, None).unwrap();
+        let where_ = |model: &str| {
+            crate::origins::locality(
+                &st.settings().unwrap(),
+                &dn_core::model::ModelRef::Remote {
+                    endpoint_id: "lan".into(),
+                    model_id: model.into(),
+                },
+            )
+        };
+
+        assert_eq!(
+            where_("llama3"),
+            Locality::Cloud,
+            "not answered counts as cloud"
+        );
+        let c = set_forwards(&st, "lan", false).unwrap();
+        assert_eq!(
+            where_("gpt-oss:120b-cloud"),
+            Locality::Cloud,
+            "Ollama's cloud"
+        );
+        // A server listing a cloud model counts as cloud as a whole (`server_is_cloud`).
+        assert_eq!(where_("llama3"), Locality::Cloud);
+        let mut settings = st.settings().unwrap();
+        settings.remote_servers[0]
+            .models
+            .retain(|m| m.id == "llama3");
+        st.save_settings(&settings).unwrap();
+        assert_eq!(where_("llama3"), Locality::LocalNetwork);
+        let view = c.remote_servers.iter().find(|r| r.id == "lan").unwrap();
+        assert_eq!(view.forwards, Some(false));
+        assert_eq!(view.address.place, ServerPlace::Network);
+        assert!(view.models.iter().any(|m| m.ollama_cloud));
+
+        set_forwards(&st, "lan", true).unwrap();
+        assert_eq!(where_("llama3"), Locality::Cloud, "passes requests on");
+        assert!(
+            set_forwards(&st, "far", false).is_err(),
+            "nothing to ask a cloud server"
+        );
+    }
+
+    #[test]
+    fn an_ollama_model_counts_as_local_only_once_ollama_said_it_runs_it_there() {
+        use dn_core::origin::Locality;
+        let (st, _) = state_with(no_keychain);
+        let mut ol = server("ol");
+        ol.family = ServerFamily::Ollama;
+        let model = |id: &str, runs_remotely| RemoteModel {
+            id: id.into(),
+            runs_remotely,
+            ..Default::default()
+        };
+        // `mine` was made with `ollama create` FROM a cloud model: no `-cloud` in its name.
+        ol.models = vec![
+            model("mine", Some(true)),
+            model("qwen3:8b", Some(false)),
+            model("unchecked", None),
+        ];
+        save_new_server(&st, ol, None).unwrap();
+        let c = set_forwards(&st, "ol", false).unwrap();
+        let where_ = |m: &str| {
+            crate::origins::locality(
+                &st.settings().unwrap(),
+                &dn_core::model::ModelRef::Remote {
+                    endpoint_id: "ol".into(),
+                    model_id: m.into(),
+                },
+            )
+        };
+        // A server listing a cloud model counts as cloud as a whole (`server_is_cloud`).
+        assert_eq!(where_("qwen3:8b"), Locality::Cloud);
+        assert!(c.remote_servers[0].cloud);
+        assert_eq!(
+            where_("mine"),
+            Locality::Cloud,
+            "Ollama runs it on its cloud"
+        );
+        assert_eq!(where_("unchecked"), Locality::Cloud, "never guessed local");
+        let view = &c.remote_servers[0].models;
+        let flags = |id: &str| {
+            let m = view.iter().find(|m| m.id == id).unwrap();
+            (m.ollama_cloud, m.ollama_unchecked)
+        };
+        assert_eq!(flags("mine"), (true, false));
+        assert_eq!(flags("unchecked"), (false, true));
+        assert_eq!(flags("qwen3:8b"), (false, false));
+
+        // Once Ollama said every model runs on it, the server is local.
+        let mut settings = st.settings().unwrap();
+        settings.remote_servers[0]
+            .models
+            .retain(|m| m.runs_remotely == Some(false));
+        st.save_settings(&settings).unwrap();
+        assert_eq!(where_("qwen3:8b"), Locality::LocalNetwork);
     }
 
     #[test]
@@ -541,5 +890,76 @@ mod tests {
         );
         assert_eq!(clean_name("", "localhost").unwrap(), "localhost");
         assert!(clean_name(&"x".repeat(61), "h").is_err());
+    }
+
+    /// A local server that answers every request: `/models` with `models`, others 404.
+    async fn models_server(models: &'static str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", l.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = l.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req.split_whitespace().nth(1).unwrap_or("");
+                    let (status, body) = if path.ends_with("/models") {
+                        ("200 OK", models)
+                    } else {
+                        ("404 Not Found", "{}")
+                    };
+                    let head = format!(
+                        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = sock.write_all(head.as_bytes()).await;
+                    let _ = sock.write_all(body.as_bytes()).await;
+                });
+            }
+        });
+        base
+    }
+
+    fn free_only(base: String) -> &'static presets::Preset {
+        let mut p = *presets::preset("openrouter-free").unwrap();
+        p.id = "test-free";
+        p.target = presets::PresetTarget::Server {
+            base_url: Box::leak(base.into_boxed_str()),
+            model_suffix: Some(":free"),
+        };
+        Box::leak(Box::new(p))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_free_plan_keeps_only_its_free_models() {
+        let base =
+            models_server(r#"{"data":[{"id":"a/one:free"},{"id":"a/two"},{"id":"b/three:free"}]}"#)
+                .await;
+        let p = free_only(base.clone());
+        let cfg = ProviderConfig::new("t", ProviderKind::OpenAiCompatible).with_base_url(&base);
+        let (_, models) = probe(cfg, Some(p)).await.unwrap();
+        let ids: Vec<_> = models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["a/one:free", "b/three:free"]);
+        assert!(
+            models.iter().all(|m| m.hosts.is_none()),
+            "only OpenRouter is asked"
+        );
+    }
+
+    #[test]
+    fn only_server_presets_add_a_server() {
+        assert!(server_preset("groq").is_ok());
+        assert!(server_preset("gemini-free").is_err());
+        assert!(server_preset("nope").is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_free_plan_with_no_free_models_says_so() {
+        let base = models_server(r#"{"data":[{"id":"a/two"}]}"#).await;
+        let p = free_only(base.clone());
+        let cfg = ProviderConfig::new("t", ProviderKind::OpenAiCompatible).with_base_url(&base);
+        let e = probe(cfg, Some(p)).await.unwrap_err();
+        assert!(e.message.contains("no free models"), "{}", e.message);
     }
 }

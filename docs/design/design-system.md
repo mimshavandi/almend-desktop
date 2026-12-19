@@ -55,8 +55,11 @@ The Almend mark is **Alm**: two soft summits with a meadow line across their foo
 ```
 
 - **Stable frame:** titlebar and sidebar never change between screens; settings open as a full page in the main area, not a modal.
+- **Titlebar follows the chat column:** the conversation title is centred over the chat column and the model badge ends at its right edge, at every window width (maximized and full screen included) and as the artifact pane opens, closes or resizes. The bar's buttons stay at the window's edges: the sidebar button at the left after the traffic lights, the artifacts button at the right. The title stays centred while it fits beside the badge; a longer one is cut with an ellipsis and moves left, never pushing the badge. Where the sidebar button shares the column (sidebar hidden) the column's left edge gives way to it.
 - Sidebar collapsible (`⌘\`). Artifact pane opens when an artifact is created or selected, closes with `Esc` when focus is inside it, and remembers its width.
 - **Responsive:** ≥1280 all three panes; 1024–1279 sidebar collapses to icons when the artifact pane is open; <1024 artifact pane becomes a full-width overlay with a back button. Never horizontal scroll. Strings can grow 30 % (translation).
+
+**Languages and right to left.** The app's languages are the seven of the website: English, German, French, Spanish, Italian, Arabic and Persian (`ui/src/i18n.ts`). Text lives in one typed object per language next to the part that shows it, so a missing string is a type error; the first-run tour's is in `ui/src/tour/text/`. The language is the computer's, and a language without text shows English. Arabic and Persian set `dir="rtl"` on the surface that shows their text (the start card, the checklist, a coachmark, a toast), not on the page, so the rest of the app is not mirrored; styles for these surfaces use start and end, not left and right, and an arrow that points at what opens points the way the language reads. Numbers are written in the language's own digits (Arabic-Indic for Arabic, Persian for Persian). A sentence names a control as the app labels it today (`Controls`, in English everywhere): the day a control is translated, its name changes in one place.
 
 ## 4. Components
 
@@ -65,11 +68,11 @@ Headless primitives + our tokens; **no styled component library** (no MUI/Chakra
 | Component | Variants / sizes | Required states | Notes |
 |---|---|---|---|
 | Button | primary, secondary, ghost, danger; sm 28 / md 32 | default, hover, active, focus-visible, disabled, loading | Verb + noun labels ("Download model"). One primary per view. Never disable a submit to signal errors — validate and explain instead. |
-| IconButton | ghost; sm/md | + tooltip on hover/focus | Always an `aria-label`; tooltip shows label + shortcut. |
+| IconButton | ghost; sm/md | + tooltip on hover/focus | Always an `aria-label`; tooltip shows label + shortcut. Use for secondary actions that repeat on every row (Pause, Resume, Cancel download); a row keeps one text button, its primary action. |
 | TextField / TextArea | md | default, focus, invalid (+message), disabled, read-only | Label above, help below; error text replaces help, linked by `aria-describedby`. |
 | Composer | — | empty, typing, sending, streaming (Stop), disabled (no model → shows "Connect a model") | `Enter` send, `Shift+Enter` newline, `⌘↑` edit last, attachments chip row, model + skill chips. |
 | Select / Combobox | md | + empty results, loading options | Model picker is a Combobox grouped *On this device* / provider. |
-| Switch | — | on, off, disabled | Only for settings that apply **immediately**; never inside a form with a Save button (use Checkbox). |
+| Switch | — | on, off, disabled | Off is hollow (a 2 px outline, 5:1 on the card); on is filled with a check, so the two differ by more than colour. `compact` is the label and switch alone, for a switch that belongs to another row. Only for settings that apply **immediately**; never inside a form with a Save button (use Checkbox). |
 | Checkbox, Radio | — | checked, unchecked, indeterminate (checkbox), disabled, invalid | |
 | Tabs | — | selected, focus, disabled | Arrow-key navigation; state in URL/route for settings tabs. |
 | Menu / ContextMenu | — | item hover, disabled item, destructive item | Shortcut hints right-aligned. |
@@ -80,7 +83,7 @@ Headless primitives + our tokens; **no styled component library** (no MUI/Chakra
 | Skeleton | line, block | — | For known layouts (history list, model list). Spinners only inside buttons or for < 1 s indeterminate. |
 | EmptyState | — | — | Title, one sentence, one primary action. |
 | InlineMessage | info, warning, error, success | — | In-place feedback next to what caused it. |
-| **Tool server row (local)** | Sandboxed, Full access, Needs a choice | A local (stdio) server's row says how it runs: a badge (**Sandboxed**, shield-check; **Full access**, warning, shield-off; **Needs a choice**, warning), a line for what it may use ("Reaches api.example.com and 1 more · Reads 1 folder", "No internet · Reads no folders", "Runs with your full access."), a **N blocked** badge when its proxy refused connections (accessible name "N connections blocked") and **Details** (Runs, Reaches, Reads, Writes, Blocked recently with counts). A server with no choice never starts: error InlineMessage "Choose how ‹name› runs before it can start: in the sandbox, or with your full access." with **Choose how it runs** (opens Edit on the group). Remote rows have none of this. |
+| **Tool server row (local)** | Sandboxed, Full access, Needs a choice | A local (stdio) server's row says how it runs: a badge (**Sandboxed**, shield-check; **Full access**, warning, shield-off; **Needs a choice**, warning), a line for what it may use ("Reaches api.example.com and 1 more · Reads 1 folder", "No internet · Reads no folders", "Runs with your full access."), a **N blocked** badge when its proxy refused connections (accessible name "N connections blocked") and **Details** (Runs, Reaches, Reads, Writes, Blocked recently with counts). A server with no choice never starts: error InlineMessage "Choose how ‹name› runs before it can start: in the sandbox, or with your full access." with **Edit server** (opens Edit on the group). Remote rows have none of this. The button was shortened to **Edit server** by the owner, 2026-12-17. |
 | **Tool server form: How it runs** | Sandboxed (preselected for a new server), Run without sandbox | Radio group before Command. Sandboxed: Allowed hosts (host:port, one per line), Folders it may read (read-only; **Add folder…** opens the system picker; each has a Remove IconButton naming it), Other programs it starts (disclosure, closed), **Blocked recently** chips with **Add** (fills Allowed hosts, doesn't save), its own folder line. Run without sandbox is never preselected, carries "Runs with your full access", has no second confirmation and shows a warning InlineMessage. A server with no choice has neither radio selected, a "Choose how it runs" field error, and Save is disabled. Validation on Save: sandboxed command must be a full path; hosts are host:port names, not IP addresses. Catalogue servers never offer Run without sandbox. |
 
 ### Chat-specific
@@ -91,11 +94,11 @@ Headless primitives + our tokens; **no styled component library** (no MUI/Chakra
 | **Message (user)** | sent, editing (inline, `Esc` cancels), failed to send (Retry, text preserved). |
 | **Thinking block** | collapsed by default with duration ("Thought for 12 s"); expandable; never mixed into the answer text. |
 | **Tool call card** | queued, running (live elapsed), succeeded (collapsed result, expandable), failed (`CapabilityError.user_message` + Retry if retryable / Reconnect if `reconnect_required`). Shows server + tool name + risk badge. |
-| **Approval card** (inline, not a modal) | Title says the action in plain words ("Write to `notes/todo.md`"), shows arguments (diff for file writes), risk badge, buttons **Allow once** (primary), **Always allow for this chat** (secondary, hidden for destructive/sensitive), **Deny** (ghost). Keyboard: `⌘↵` allow, `Esc` deny. Never auto-expire into "allow". |
+| **Approval card** (inline, not a modal) | Title says the action in plain words ("Write to `notes/todo.md`"), shows arguments (diff for file writes), risk badge, buttons **Allow once** (primary), **Allow 8 hours** (secondary, hidden for destructive/sensitive), **Deny** (ghost). Keyboard: `⌘↵` allow, `Esc` deny. Never auto-expire into "allow". A chat grant ends after 8 hours, when the tool's risk or approval changes, and when the chat's model or provider changes; on a model or provider change a toast says **Allowed tools were reset because the model changed**. Wording approved by the lead under the owner's delegation, 2026-12-15; the second button was shortened to **Allow 8 hours** by the owner, 2026-12-17. |
 | **Artifact card** (in message) | title, type icon, version, "Open" — clicking focuses the artifact pane. |
 | **Artifact pane chrome** | loading (render skeleton), ready, runtime error (error bar with first error + "Ask to fix"), blocked network (inline notice + per-artifact toggle). Version switcher: `v3 ▾` list with author (model/you) and time; restoring creates a new version (shown as "v4 — restored from v2"). |
 | **Model badge** | `On this device · Qwen3 8B` (local tint) or `Anthropic · Claude Sonnet` (neutral). Fit status on model rows: Ready / Caution / Memory pressure / Won't fit, each with a one-line reason. |
-| **Download row** | queued, downloading (progress bar with size + ETA, Pause), paused, verifying, ready, failed (reason + Retry; also a file that doesn't match its checksum). Ready: **Set as default** (sm secondary, one per task the model suits; toast "Now used for Chat"), or an accent Badge **Default for Chat** once it is. Model server and provider model rows use the same control. Ready rows also have **Remove** (sm secondary, trash icon; accessible name names the model and its size): it acts at once with Undo for 10 s (toast "Qwen3 8B removed (5.0 GB)" and an **Undo** on the row, which says "Removed. The file is deleted in a few seconds."), and is disabled with the reason as help text for files Demios may not delete. Downloading, queued and paused rows have **Cancel download** (sm secondary), no confirmation. A catalogue model we recommend carries a neutral Badge **Recommended** (thumbs-up icon) after its name, also in Add a model results; it comes from the catalogue's `recommended` flag. A chat pick is per memory size, so a list shows at most one chat model with the chip (the one for this computer), plus the search model. |
+| **Download row** | queued, downloading (one in-progress line: progress bar, size + ETA, then **Pause** and **Cancel download** as IconButtons), paused (**Resume** in place of Pause), verifying, ready, failed (reason + Retry; also a file that doesn't match its checksum). Ready: an **On this device** Badge beside the fit Badge, and in the action column, on one line, the default control and **Remove**. The default control names the task: a model that suits several tasks has one **Set as default** menu (sm secondary, chevron) listing the tasks still to set, a model with one task left has a button **Use for Chat** (accessible name "Use for Chat (Qwen3 8B)"); toast "Now used for Chat". A task already set shows an accent Badge **Default for Chat** instead. Model server rows use the same control; provider model rows use it as a menu named **Default for…** (see ProviderModels in the Design System). Ready rows also have **Remove**, an sm IconButton with a trash icon (tooltip "Remove model"; accessible name names the model and its size): it acts at once with Undo for 10 s (toast "Qwen3 8B removed (5.0 GB)" and an **Undo** on the row, which says "Removed. The file is deleted in a few seconds."), and is disabled with the reason as help text for files Demios may not delete. Downloading, queued and paused rows have **Cancel download**, no confirmation. **In-progress controls are icon-only** (pattern for secondary actions that repeat on every row): Pause, Resume and Cancel are sm IconButtons (28 px, above WCAG 2.2's 24 px) on the same line as the bar and the size, right-aligned so their right edge is the right edge of the row's action column; the tooltip (hover and keyboard focus) says "Pause download", "Resume download" or "Cancel download", and the accessible name adds the model ("Pause download of Qwen3 8B"). The row's one text button is its primary action (**Download model**, **Retry**), top right, aligned across rows. Below about 450 px (200 % zoom) the size and time drop under the bar; the controls stay at the bar's end. The model-card line stays on one line: the address is cut with an ellipsis (full address as its tooltip) and the copy IconButton stays after it. Downloads started from Add a model use the same line. A catalogue model we recommend carries a neutral Badge **Recommended** (thumbs-up icon) after its name, also in Add a model results; it comes from the catalogue's `recommended` flag. A chat pick is per memory size, so a list shows at most one chat model with the chip (the one for this computer), plus the search model. |
 
 ## 5. Behaves (states every container must cover)
 
@@ -104,7 +107,10 @@ Keys follow `context.state` from ui-ux-behaves; each maps to a component above.
 | Container | loading | empty | ready | error | warning |
 |---|---|---|---|---|---|
 | Chat list (sidebar) | Skeleton rows | EmptyState "No chats yet" + New chat | list | InlineMessage + Retry | – |
-| Conversation | Skeleton messages | Welcome: model status + 3 example prompts | messages | per-message error, prompt kept | "No model connected" banner → Connect |
+| Pinned projects (sidebar) | Skeleton rows | Hint "Nothing pinned. Pin a project on the Projects page to keep it here." | pinned projects, A–Z; the open one marked "not pinned" | InlineMessage + Retry | – |
+| Projects page | Skeleton rows | EmptyState "No projects yet" + New project | Pinned, then Other projects; search, sort | InlineMessage + Retry | "No projects match" + Clear search |
+| Project home | – | "No chats yet" line under the message box | message box, chats (Pinned, Recent), summary card | per-field "Couldn't load" in the summary | "Connect a model" in place of Send |
+| Conversation | Skeleton messages | Welcome: model status + 3 example prompts (one fills the message box, focus there; Enter sends) | messages | per-message error, prompt kept | "No model connected" banner → Connect |
 | Model list | Skeleton | EmptyState "Download a model or add a key" | rows with fit status | InlineMessage per row | Fit = Caution / Memory pressure |
 | Artifact pane | render skeleton | – (pane closed) | render | error bar + Ask to fix | network blocked notice |
 | MCP servers | Skeleton | EmptyState + Add server | rows with status | Reconnect | risky permissions notice |
@@ -116,6 +122,29 @@ Destructive actions (delete chat, delete model, remove server): act immediately,
 ## 6. Writing
 
 Sentence case; no full stop on labels/buttons/titles; verb + noun buttons ("Add key", never "OK"/"Submit"); user words not system words ("Model", not "inference backend"; "On this device", not "local runtime"); errors say what happened, why if known, and what to do ("Couldn't reach Anthropic. Check your connection, then retry."). Never blame the user. Numbers with units ("4.7 GB", "38 tokens/s").
+
+### Node pairing and activation wording (approved by the project owner on 2026-12-14)
+
+Settings › Node. Button and menu names are written as the screens have them (ADR-0025 §10 "Move the Node here", "Move the Node"; "Unpair this device" and "Forget this Node" as in Settings › Node today). Forget this Node clears this computer only: the Node it was paired with still lists it, so a Node that still runs is left with Unpair this device.
+
+Activating the Node role on a computer that is already paired with a Node (the error under the activation button):
+
+- Paired: "This computer is paired with your Node, ‹name›, so it can't become a second one. Nothing was changed. To make this computer your Node, choose Move the Node here. To start a new Node instead, choose Unpair this device first, or Forget this Node if ‹name› is gone."
+- Its pairing record can't be read (stale or damaged; the reason goes to the log, not the screen): "This computer's record of the Node it is paired with can't be read, so it can't tell whether it already belongs to a group. Nothing was changed. Choose Forget this Node to clear the record, then try again. If that Node still runs, remove this computer from its devices first."
+
+The Node screen with such a record shows the Node as "Your Node" with this note: "This computer's record of its Node can't be read. Choose Forget this Node to clear it."
+
+Pairing with a Node on a computer that holds the Node role: "This computer is your Node, so it can't also pair with another Node. Nothing was changed. To make another computer your Node, choose Move the Node."
+
+### Forget and Unpair: keys that may remain (approved by the lead under the owner's delegation on 2026-12-15)
+
+Settings › Node, after Forget this Node or Unpair this device, when the keys this computer kept for the Node's group may still be in the system's password store because the record naming them was damaged (a warning under the "No Node paired" title; it shows once, in the answer to the action):
+
+- "This computer forgot the Node, but some of the keys it kept for it may remain in your system's password store, because their record was damaged. Nothing uses them any more. To remove them, delete the Almend items whose names start with “device/group.” (Keychain Access on a Mac, Credential Manager on Windows)."
+
+On Linux the parenthesis is left out: the Secret Service app differs by desktop and the app can't tell which one is installed.
+
+Delete all my data uses its existing note for keys that could not be removed; it has no new text.
 
 ## 7. Accessibility and keyboard
 

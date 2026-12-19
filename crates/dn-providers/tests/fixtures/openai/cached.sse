@@ -1,14 +1,12 @@
-data: {"id":"chatcmpl-REDACTED","object":"chat.completion.chunk","created":1764000000,"model":"gpt-4o-mini-2024-07-18","choices":[{"index":0,"delta":{"role":"assistant","content":"","refusal":null},"logprobs":null,"finish_reason":null}],"usage":null}
+event: response.created
+data: {"type":"response.created","response":{"id":"resp_REDACTED","object":"response","status":"in_progress","output":[]},"sequence_number":0}
 
-data: {"id":"chatcmpl-REDACTED","object":"chat.completion.chunk","created":1764000000,"model":"gpt-4o-mini-2024-07-18","choices":[{"index":0,"delta":{"content":"Hello"},"logprobs":null,"finish_reason":null}],"usage":null}
+event: response.output_item.added
+data: {"type":"response.output_item.added","output_index":0,"item":{"id":"msg_1","type":"message","status":"in_progress","role":"assistant","content":[]}}
 
-data: {"id":"chatcmpl-REDACTED","object":"chat.completion.chunk","created":1764000000,"model":"gpt-4o-mini-2024-07-18","choices":[{"index":0,"delta":{"content":" from"},"logprobs":null,"finish_reason":null}],"usage":null}
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"content_index":0,"delta":"Hello"}
 
-data: {"id":"chatcmpl-REDACTED","object":"chat.completion.chunk","created":1764000000,"model":"gpt-4o-mini-2024-07-18","choices":[{"index":0,"delta":{"content":" OpenAI."},"logprobs":null,"finish_reason":null}],"usage":null}
-
-data: {"id":"chatcmpl-REDACTED","object":"chat.completion.chunk","created":1764000000,"model":"gpt-4o-mini-2024-07-18","choices":[{"index":0,"delta":{},"logprobs":null,"finish_reason":"stop"}],"usage":null}
-
-data: {"id":"chatcmpl-REDACTED","object":"chat.completion.chunk","created":1764000000,"model":"gpt-4o-mini-2024-07-18","choices":[],"usage":{"prompt_tokens":2048,"completion_tokens":4,"total_tokens":2052,"prompt_tokens_details":{"cached_tokens":1920,"audio_tokens":0},"completion_tokens_details":{"reasoning_tokens":0,"audio_tokens":0,"accepted_prediction_tokens":0,"rejected_prediction_tokens":0}}}
-
-data: [DONE]
+event: response.completed
+data: {"type":"response.completed","response":{"id":"resp_REDACTED","object":"response","status":"completed","usage":{"input_tokens":2048,"input_tokens_details":{"cached_tokens":1920},"output_tokens":4,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":2052}}}
 

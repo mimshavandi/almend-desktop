@@ -1,0 +1,1038 @@
+//! The Node's local control channel and pairing from the Node (`dn node pair`, ADR-0014 §2).
+//!
+//! **The channel:** `dn node run` listens on `<data folder>/control.sock`, a Unix socket
+//! made owner-only inside the owner-only data folder. It also refuses a client whose user
+//! isn't the folder's owner. Windows has no channel yet (#261).
+//!
+//! **Pairing:**
+//! 1. `dn node pair` asks for an offer. The Node makes a one-time code (10 minutes) and
+//!    returns the link to show.
+//! 2. When a device connects with that code, the Node checks its proof and sends the check
+//!    numbers to `dn node pair`. The person compares them with the device's screen and
+//!    answers.
+//! 3. Only "yes" adds the device. Closing `dn node pair`, Ctrl-C, or the code expiring
+//!    ends the pairing, and nothing is added.
+//!
+//! **Devices** (#309): `dn node devices` lists the paired devices, and
+//! `dn node remove-device <id>` removes one, with the same rules as a removal from a paired
+//! device: its key is refused for good, and the group key rotates.
+//!
+//! **Rotating the records key** (`dn node rotate-records-key`, #335): the Node makes a new
+//! key for its synced records, re-seals them in batches, reporting how many are left, then
+//! deletes the old key and vacuums its database ([`dn_sync::at_rest`]).
+//!
+//! One pairing at a time. Messages are JSON, one per line, at most [`MAX_LINE`] bytes.
+
+use dn_sync::devices::DeviceKind;
+use dn_sync::pairing::{CheckNumbers, PairingOffer};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use tokio::sync::{Mutex, mpsc, oneshot};
+
+pub const SOCKET_FILE: &str = "control.sock";
+pub const MAX_LINE: usize = 64 * 1024;
+
+/// From `dn node pair` to the Node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Request {
+    /// Start pairing; devices will connect to `address` (`host:port`).
+    Pair { address: String },
+    /// Start pairing through the Relay at `relay` (https), for a device that can't reach
+    /// this Node directly; `address` is the optional direct address as well.
+    PairRelay {
+        relay: String,
+        address: Option<String>,
+    },
+    /// The person's answer to the check numbers.
+    Confirm { accepted: bool },
+    /// List the paired devices (`dn node devices`).
+    Devices,
+    /// Remove a paired device (`dn node remove-device`).
+    RemoveDevice { id: String },
+    /// Rotate the key the synced records are sealed with.
+    RotateRecordsKey,
+    /// Check and keep a licence file (`dn node licence add`, #377).
+    AddLicence { text: String },
+}
+
+/// One paired device, as `dn node devices` shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceRow {
+    pub id: String,
+    pub name: String,
+    /// `desktop`, `node` or `phone`.
+    pub kind: String,
+    /// Unix milliseconds.
+    pub last_synced_at: Option<i64>,
+}
+
+/// What the control channel needs from the running Node besides pairing.
+pub trait NodeOps: Send + Sync {
+    fn devices(&self) -> Result<Vec<DeviceRow>, String>;
+    /// Removes the device with this id (hex); returns its name.
+    fn remove(&self, id: &str) -> Result<String, String>;
+    /// What pairing through a Relay needs: this Node's keys and database.
+    fn node_keys(&self) -> std::sync::Arc<dn_sync::identity::DeviceKeys>;
+    fn node_db(&self) -> std::sync::Arc<std::sync::Mutex<dn_store::Connection>>;
+    /// Adds a device that was just paired to the group (it gets every epoch's key), or
+    /// takes it off the device list again and says why.
+    fn add_to_group(&self, device: &dn_sync::devices::Device) -> Result<(), String>;
+    /// Checks and keeps a licence file; returns what to tell the person.
+    fn add_licence(&self, text: &str) -> Result<String, String>;
+    /// Why pairing is refused right now (the licence), if it is.
+    fn pairing_refused(&self) -> Option<String>;
+    /// Takes a device whose pairing failed after it was listed off the list again, and drops
+    /// any consent it signed, as a removal does.
+    fn undo_pairing(&self, id: dn_sync::DeviceId);
+}
+
+/// From the Node to `dn node pair`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Reply {
+    /// The code to show: the link (also the QR payload) and when it expires (Unix seconds).
+    Offer {
+        link: String,
+        expires_at: u64,
+    },
+    /// A device proved it has the code; compare the numbers.
+    Joining {
+        name: String,
+        kind: String,
+        numbers: String,
+    },
+    Paired {
+        name: String,
+    },
+    Declined,
+    Devices {
+        devices: Vec<DeviceRow>,
+    },
+    Removed {
+        name: String,
+    },
+    /// A rotation's progress: records and conflicts still under the old key.
+    Resealing {
+        key: u32,
+        left: u64,
+    },
+    /// The rotation is done: everything is sealed with `key`, and the old keys are gone.
+    Rotated {
+        key: u32,
+    },
+    /// A licence was checked and kept.
+    LicenceAdded {
+        message: String,
+    },
+    Error {
+        message: String,
+    },
+}
+
+/// What a rotation needs from the running Node.
+#[derive(Clone)]
+pub struct Records {
+    pub db: Arc<std::sync::Mutex<dn_store::Connection>>,
+    pub records: Arc<dn_sync::at_rest::NodeRecords>,
+    pub secrets: Arc<dyn dn_secrets::SecretStore>,
+}
+
+/// Records and conflicts re-sealed per transaction, so devices aren't kept waiting long.
+pub const RESEAL_BATCH: usize = 500;
+
+/// A device that proved it has the code, waiting for the person's answer.
+pub struct Joining {
+    pub name: String,
+    pub kind: DeviceKind,
+    pub numbers: CheckNumbers,
+    /// The person's answer.
+    pub answer: oneshot::Sender<bool>,
+    /// How it ended: the device's name, or why it failed.
+    pub result: oneshot::Receiver<Result<String, String>>,
+}
+
+/// The pairing that is open, shared between the control session and device connections.
+pub struct OpenPairing {
+    /// Tells this pairing from a later one, so an offer is only ever put back into the
+    /// pairing it was taken from.
+    pub id: u64,
+    /// Taken by the device connection that is checking a proof; put back on a wrong proof.
+    pub offer: Option<PairingOffer>,
+    pub joining: mpsc::Sender<Joining>,
+}
+
+pub type PairingState = Arc<Mutex<Option<OpenPairing>>>;
+
+static NEXT_PAIRING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_pairing_id() -> u64 {
+    NEXT_PAIRING.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn kind_name(kind: DeviceKind) -> &'static str {
+    match kind {
+        DeviceKind::Desktop => "desktop",
+        DeviceKind::Node => "node",
+        DeviceKind::Phone => "phone",
+    }
+}
+
+#[cfg(unix)]
+pub use unix::{bind, client_pair, client_pair_relay, client_request, client_rotate, serve};
+
+#[cfg(unix)]
+mod unix {
+    use super::*;
+    use crate::now_secs;
+    use dn_sync::identity::PublicIdentity;
+    use dn_sync::relay_pair::PairingRelay;
+    use std::path::Path;
+    use std::time::Duration;
+
+    /// How often `dn node pair --relay` looks in the pairing mailbox.
+    const RELAY_POLL: Duration = if cfg!(test) {
+        Duration::from_millis(100)
+    } else {
+        Duration::from_secs(2)
+    };
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::{UnixListener, UnixStream};
+
+    async fn read_line<T: for<'de> Deserialize<'de>>(
+        reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>,
+    ) -> Result<Option<T>, String> {
+        let mut line = String::new();
+        let n = (&mut *reader)
+            .take(MAX_LINE as u64 + 1)
+            .read_line(&mut line)
+            .await
+            .map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Ok(None);
+        }
+        if n > MAX_LINE {
+            return Err("control message too large".into());
+        }
+        serde_json::from_str(line.trim_end())
+            .map(Some)
+            .map_err(|_| "unreadable control message".into())
+    }
+
+    async fn write_line<T: Serialize>(
+        writer: &mut tokio::net::unix::OwnedWriteHalf,
+        message: &T,
+    ) -> Result<(), String> {
+        let mut text = serde_json::to_string(message).map_err(|e| e.to_string())?;
+        text.push('\n');
+        writer
+            .write_all(text.as_bytes())
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// Binds the control socket, replacing a stale one left by a crash.
+    pub fn bind(data_dir: &Path) -> Result<UnixListener, String> {
+        use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+        let path = data_dir.join(SOCKET_FILE);
+        if let Ok(meta) = std::fs::symlink_metadata(&path) {
+            if !meta.file_type().is_socket() {
+                return Err(format!(
+                    "{} exists and isn't a socket; remove it",
+                    path.display()
+                ));
+            }
+            std::fs::remove_file(&path)
+                .map_err(|e| format!("couldn't remove the old {}: {e}", path.display()))?;
+        }
+        let listener = UnixListener::bind(&path)
+            .map_err(|e| format!("couldn't open the control socket {}: {e}", path.display()))?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("couldn't protect {}: {e}", path.display()))?;
+        Ok(listener)
+    }
+
+    fn owner_uid(data_dir: &Path) -> Result<u32, String> {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(data_dir)
+            .map(|m| m.uid())
+            .map_err(|e| format!("couldn't read {}: {e}", data_dir.display()))
+    }
+
+    /// Accepts control clients until the listener is dropped.
+    pub async fn serve(
+        listener: UnixListener,
+        data_dir: std::path::PathBuf,
+        node: PublicIdentity,
+        pairing: PairingState,
+        ops: std::sync::Arc<dyn NodeOps>,
+        records: Records,
+    ) {
+        let Ok(owner) = owner_uid(&data_dir) else {
+            eprintln!("dn node: control channel off: can't read the data folder's owner");
+            return;
+        };
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                continue;
+            };
+            match stream.peer_cred() {
+                Ok(cred) if cred.uid() == owner => {}
+                _ => {
+                    eprintln!("dn node: refused a control client that isn't the Node's user");
+                    continue;
+                }
+            }
+            let (node, pairing, ops, records) =
+                (node, pairing.clone(), ops.clone(), records.clone());
+            tokio::spawn(async move {
+                if let Err(e) = session(stream, node, pairing, &*ops, records).await {
+                    eprintln!("dn node: control: {e}");
+                }
+            });
+        }
+    }
+
+    fn licence_refusal(why: &str) -> Reply {
+        Reply::Error {
+            message: format!(
+                "This Node can't pair devices: {why}. Add a licence with \
+                 `dn node licence add --data-dir <dir> <file>`. {}.",
+                crate::licence::GET_ONE
+            ),
+        }
+    }
+
+    async fn session(
+        stream: UnixStream,
+        node: PublicIdentity,
+        pairing: PairingState,
+        ops: &dyn NodeOps,
+        records: Records,
+    ) -> Result<(), String> {
+        let (read, mut write) = stream.into_split();
+        let mut reader = BufReader::new(read);
+        let address = match read_line::<Request>(&mut reader).await? {
+            Some(Request::Pair { address }) => {
+                if let Some(why) = ops.pairing_refused() {
+                    return write_line(&mut write, &licence_refusal(&why)).await;
+                }
+                address
+            }
+            Some(Request::PairRelay { relay, address }) => {
+                if let Some(why) = ops.pairing_refused() {
+                    return write_line(&mut write, &licence_refusal(&why)).await;
+                }
+                return relay_session(&mut reader, &mut write, pairing, ops, relay, address).await;
+            }
+            Some(Request::AddLicence { text }) => {
+                let reply = match ops.add_licence(&text) {
+                    Ok(message) => Reply::LicenceAdded { message },
+                    Err(message) => Reply::Error { message },
+                };
+                return write_line(&mut write, &reply).await;
+            }
+            Some(Request::Devices) => {
+                let reply = match ops.devices() {
+                    Ok(devices) => Reply::Devices { devices },
+                    Err(message) => Reply::Error { message },
+                };
+                return write_line(&mut write, &reply).await;
+            }
+            Some(Request::RemoveDevice { id }) => {
+                let reply = match ops.remove(&id) {
+                    Ok(name) => Reply::Removed { name },
+                    Err(message) => Reply::Error { message },
+                };
+                return write_line(&mut write, &reply).await;
+            }
+            Some(Request::RotateRecordsKey) => {
+                let reply = match rotate(&records, &mut write).await {
+                    Ok(key) => Reply::Rotated { key },
+                    Err(message) => Reply::Error { message },
+                };
+                return write_line(&mut write, &reply).await;
+            }
+            _ => {
+                return write_line(
+                    &mut write,
+                    &Reply::Error {
+                        message: "expected a request".into(),
+                    },
+                )
+                .await;
+            }
+        };
+        let (tx, mut rx) = mpsc::channel(1);
+        let expires_at = {
+            let mut slot = pairing.lock().await;
+            if slot.is_some() {
+                return write_line(
+                    &mut write,
+                    &Reply::Error {
+                        message: "a pairing is already open; finish or close it first".into(),
+                    },
+                )
+                .await;
+            }
+            let offer = match PairingOffer::new(&address, node, now_secs() as u64) {
+                Ok(o) => o,
+                Err(e) => {
+                    return write_line(
+                        &mut write,
+                        &Reply::Error {
+                            message: e.to_string(),
+                        },
+                    )
+                    .await;
+                }
+            };
+            let link = offer.link().to_url().to_string();
+            let expires_at = offer.link().expires_at;
+            *slot = Some(OpenPairing {
+                id: next_pairing_id(),
+                offer: Some(offer),
+                joining: tx,
+            });
+            if let Err(e) = write_line(&mut write, &Reply::Offer { link, expires_at }).await {
+                // `dn node pair` went away before seeing the code: close it again.
+                *slot = None;
+                return Err(e);
+            }
+            expires_at
+        };
+        let result = pair_once(&mut reader, &mut write, &mut rx, expires_at).await;
+        // However it ended, the code is gone.
+        *pairing.lock().await = None;
+        result
+    }
+
+    /// `dn node pair --relay`: the pairing mailbox lives on the Relay, so no device needs to
+    /// reach this Node's address. Same shape as [`pair_once`]: a link, the check numbers,
+    /// the person's yes or no.
+    async fn relay_session(
+        reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>,
+        write: &mut tokio::net::unix::OwnedWriteHalf,
+        pairing: PairingState,
+        ops: &dyn NodeOps,
+        relay_url: String,
+        address: Option<String>,
+    ) -> Result<(), String> {
+        let error = |message: String| Reply::Error { message };
+        // The link carries this address to the device, so it must be one a link may carry.
+        if !dn_sync::pairing::valid_relay_url(&relay_url) {
+            return write_line(
+                write,
+                &error(
+                    "The Relay must be an https address, such as https://relay.example.org".into(),
+                ),
+            )
+            .await;
+        }
+        let relay = match dn_relay::client::HttpRelay::new(&relay_url) {
+            Ok(r) => r,
+            Err(e) => return write_line(write, &error(e.to_string())).await,
+        };
+        {
+            let mut slot = pairing.lock().await;
+            if slot.is_some() {
+                return write_line(
+                    write,
+                    &error("a pairing is already open; finish or close it first".into()),
+                )
+                .await;
+            }
+            // Holds the place only: a device on the direct port finds no offer to answer.
+            let (joining, _unused) = mpsc::channel(1);
+            *slot = Some(OpenPairing {
+                id: next_pairing_id(),
+                offer: None,
+                joining,
+            });
+        }
+        let result = relay_pair_once(reader, write, ops, &relay, &relay_url, address).await;
+        *pairing.lock().await = None;
+        result
+    }
+
+    async fn relay_pair_once(
+        reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>,
+        write: &mut tokio::net::unix::OwnedWriteHalf,
+        ops: &dyn NodeOps,
+        relay: &impl PairingRelay,
+        relay_url: &str,
+        address: Option<String>,
+    ) -> Result<(), String> {
+        use dn_sync::SyncError;
+        use dn_sync::devices::DeviceList;
+        use dn_sync::relay_pair::{PersonAnswer, RelayOffer};
+        let (keys, db) = (ops.node_keys(), ops.node_db());
+        let now = || now_secs() as u64;
+        let mut offer = match RelayOffer::open(
+            relay,
+            relay_url,
+            address.as_deref(),
+            keys.public(),
+            now(),
+        )
+        .await
+        {
+            Ok(o) => o,
+            Err(e) => {
+                return write_line(
+                    write,
+                    &Reply::Error {
+                        message: e.to_string(),
+                    },
+                )
+                .await;
+            }
+        };
+        write_line(
+            write,
+            &Reply::Offer {
+                link: offer.link().to_url().to_string(),
+                expires_at: offer.link().expires_at,
+            },
+        )
+        .await?;
+        let join = loop {
+            tokio::select! {
+                _ = tokio::time::sleep(RELAY_POLL) => {}
+                _ = read_line::<Request>(reader) => {
+                    // The person closed `dn node pair`. The mailbox ends with the code.
+                    return Ok(());
+                }
+            }
+            match offer.read_join(relay, &db, &keys, now).await {
+                Ok(None) => {}
+                Ok(Some(join)) => break join,
+                Err(SyncError::OfferClosed) => {
+                    return write_line(
+                        write,
+                        &Reply::Error {
+                            message: "the code expired; run dn node pair again for a new one"
+                                .into(),
+                        },
+                    )
+                    .await;
+                }
+                Err(e) => {
+                    return write_line(
+                        write,
+                        &Reply::Error {
+                            message: e.to_string(),
+                        },
+                    )
+                    .await;
+                }
+            }
+        };
+        write_line(
+            write,
+            &Reply::Joining {
+                name: join.request.name.clone(),
+                kind: kind_name(join.request.kind).into(),
+                numbers: join.request.numbers.to_string(),
+            },
+        )
+        .await?;
+        // No time limit: the person is comparing the numbers.
+        let accepted = matches!(
+            read_line::<Request>(reader).await,
+            Ok(Some(Request::Confirm { accepted: true }))
+        );
+        let answer = if accepted {
+            PersonAnswer::Confirmed { by: None }
+        } else {
+            PersonAnswer::Declined
+        };
+        let reply = match offer
+            .finish_join(relay, &db, &keys, &join, answer, dn_store::now_ms())
+            .await
+        {
+            Ok(Some(device)) => match ops.add_to_group(&device) {
+                Ok(()) => Reply::Paired { name: device.name },
+                Err(message) => Reply::Error { message },
+            },
+            Ok(None) => Reply::Declined,
+            Err(e) => {
+                // The device is added to the list before the answer is delivered. If the
+                // Relay failed meanwhile, the person was told the pairing failed, so the
+                // list must say so too: the same rollback as a failed group add.
+                let identity = &join.request.identity;
+                let lock = || db.lock().unwrap_or_else(|p| p.into_inner());
+                let added = DeviceList::by_signing_key(&lock(), &identity.ed25519);
+                if let Ok(Some(d)) = added
+                    && d.is_member()
+                {
+                    ops.undo_pairing(d.id);
+                }
+                Reply::Error {
+                    message: e.to_string(),
+                }
+            }
+        };
+        write_line(write, &reply).await
+    }
+
+    /// Rotates the records key, a batch at a time, reporting progress. The database is let
+    /// go between batches, so devices keep syncing.
+    async fn rotate(
+        r: &Records,
+        write: &mut tokio::net::unix::OwnedWriteHalf,
+    ) -> Result<u32, String> {
+        let lock = || r.db.lock().unwrap_or_else(|p| p.into_inner());
+        let keys = r.records.keys();
+        let started = keys
+            .rotate(&lock(), &*r.secrets)
+            .map_err(|e| format!("couldn't start the rotation: {e}"))?;
+        let mut left = started.left;
+        loop {
+            write_line(
+                write,
+                &Reply::Resealing {
+                    key: started.current,
+                    left,
+                },
+            )
+            .await?;
+            if left == 0 {
+                break;
+            }
+            left = keys
+                .reseal_batch(&lock(), RESEAL_BATCH)
+                .map_err(|e| format!("re-sealing stopped: {e}. Run it again to go on"))?;
+            tokio::task::yield_now().await;
+        }
+        // Another rotation may have left something under the old key in between.
+        if !keys
+            .finish(&lock(), &*r.secrets)
+            .map_err(|e| format!("couldn't remove the old key: {e}. Run it again to go on"))?
+        {
+            return Err("something is still sealed with the old key; run it again".into());
+        }
+        Ok(keys.current())
+    }
+
+    async fn pair_once(
+        reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>,
+        write: &mut tokio::net::unix::OwnedWriteHalf,
+        rx: &mut mpsc::Receiver<Joining>,
+        expires_at: u64,
+    ) -> Result<(), String> {
+        let left = expires_at.saturating_sub(now_secs() as u64);
+        let joining = tokio::select! {
+            j = rx.recv() => j.ok_or("the pairing closed")?,
+            _ = tokio::time::sleep(Duration::from_secs(left)) => {
+                return write_line(write, &Reply::Error {
+                    message: "the code expired; run dn node pair again for a new one".into(),
+                }).await;
+            }
+            closed = read_line::<Request>(reader) => {
+                // The person closed `dn node pair` (or sent something unexpected).
+                let _ = closed;
+                return Ok(());
+            }
+        };
+        write_line(
+            write,
+            &Reply::Joining {
+                name: joining.name.clone(),
+                kind: kind_name(joining.kind).into(),
+                numbers: joining.numbers.to_string(),
+            },
+        )
+        .await?;
+        // No time limit: the person is comparing the numbers.
+        let accepted = matches!(
+            read_line::<Request>(reader).await,
+            Ok(Some(Request::Confirm { accepted: true }))
+        );
+        let _ = joining.answer.send(accepted);
+        let reply = match joining.result.await {
+            Ok(Ok(name)) => Reply::Paired { name },
+            Ok(Err(e)) if accepted => Reply::Error { message: e },
+            _ => Reply::Declined,
+        };
+        write_line(write, &reply).await
+    }
+
+    /// One request and its reply, for `dn node devices` and `dn node remove-device`.
+    pub async fn client_request(data_dir: &Path, request: &Request) -> Result<Reply, String> {
+        let path = data_dir.join(SOCKET_FILE);
+        let stream = UnixStream::connect(&path).await.map_err(|e| {
+            format!(
+                "couldn't reach the running Node at {}: {e}. Is `dn node run` running?",
+                path.display()
+            )
+        })?;
+        let (read, mut write) = stream.into_split();
+        let mut reader = BufReader::new(read);
+        write_line(&mut write, request).await?;
+        match read_line::<Reply>(&mut reader).await? {
+            Some(Reply::Error { message }) => Err(message),
+            Some(reply) => Ok(reply),
+            None => Err("the Node closed the connection".into()),
+        }
+    }
+
+    /// `dn node rotate-records-key`: asks the running Node to rotate, showing progress.
+    /// Returns the new key's number.
+    pub async fn client_rotate(data_dir: &Path, mut show: impl FnMut(&str)) -> Result<u32, String> {
+        let path = data_dir.join(SOCKET_FILE);
+        let stream = UnixStream::connect(&path).await.map_err(|e| {
+            format!(
+                "couldn't reach the running Node at {}: {e}. Is `dn node run` running?",
+                path.display()
+            )
+        })?;
+        let (read, mut write) = stream.into_split();
+        let mut reader = BufReader::new(read);
+        write_line(&mut write, &Request::RotateRecordsKey).await?;
+        loop {
+            match read_line::<Reply>(&mut reader)
+                .await?
+                .ok_or("the Node closed the connection before the rotation finished; run it again to go on")?
+            {
+                Reply::Resealing { key, left } => {
+                    show(&format!("Re-sealing with key {key}: {left} left"));
+                }
+                Reply::Rotated { key } => return Ok(key),
+                Reply::Error { message } => return Err(message),
+                _ => return Err("the Node sent an unexpected reply".into()),
+            }
+        }
+    }
+
+    /// `dn node pair`: asks the running Node for a code, shows it, and asks the person to
+    /// compare the numbers.
+    pub async fn client_pair(
+        data_dir: &Path,
+        address: String,
+        ask: impl FnMut(&str, &str, &str) -> bool,
+        show: impl FnMut(&str),
+    ) -> Result<String, String> {
+        client_pair_request(data_dir, Request::Pair { address }, ask, show).await
+    }
+
+    /// `dn node pair --relay <url>`: the same, through a Relay.
+    pub async fn client_pair_relay(
+        data_dir: &Path,
+        relay: String,
+        address: Option<String>,
+        ask: impl FnMut(&str, &str, &str) -> bool,
+        show: impl FnMut(&str),
+    ) -> Result<String, String> {
+        client_pair_request(data_dir, Request::PairRelay { relay, address }, ask, show).await
+    }
+
+    async fn client_pair_request(
+        data_dir: &Path,
+        request: Request,
+        mut ask: impl FnMut(&str, &str, &str) -> bool,
+        mut show: impl FnMut(&str),
+    ) -> Result<String, String> {
+        let path = data_dir.join(SOCKET_FILE);
+        let stream = UnixStream::connect(&path).await.map_err(|e| {
+            format!(
+                "couldn't reach the running Node at {}: {e}. Is `dn node run` running?",
+                path.display()
+            )
+        })?;
+        let (read, mut write) = stream.into_split();
+        let mut reader = BufReader::new(read);
+        write_line(&mut write, &request).await?;
+        loop {
+            let reply = read_line::<Reply>(&mut reader)
+                .await?
+                .ok_or("the Node closed the pairing")?;
+            match reply {
+                Reply::Offer { link, expires_at } => {
+                    let minutes = expires_at.saturating_sub(now_secs() as u64).div_ceil(60);
+                    show(&format!(
+                        "Open this link on the device you're pairing, or paste it there. \
+                         It works once, for {minutes} minutes:\n\n  {link}\n\nWaiting for the device…"
+                    ));
+                }
+                Reply::Joining {
+                    name,
+                    kind,
+                    numbers,
+                } => {
+                    let accepted = ask(&name, &kind, &numbers);
+                    write_line(&mut write, &Request::Confirm { accepted }).await?;
+                }
+                Reply::Paired { name } => return Ok(name),
+                Reply::Declined => {
+                    return Err("Pairing stopped. Nothing was added.".into());
+                }
+                Reply::Error { message } => return Err(message),
+                Reply::Devices { .. }
+                | Reply::Removed { .. }
+                | Reply::Resealing { .. }
+                | Reply::Rotated { .. }
+                | Reply::LicenceAdded { .. } => {
+                    return Err("the Node sent an unexpected reply".into());
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use dn_relay::client::HttpRelay;
+        use dn_relay::limits::Limits;
+        use dn_relay::server::{AppState, serve as serve_relay};
+        use dn_store::MigrationSet;
+        use dn_sync::devices::{Device, DeviceList};
+        use dn_sync::identity::DeviceKeys;
+        use dn_sync::pairing::PairingLink;
+        use dn_sync::relay_pair::join_through_relay;
+        use std::sync::Mutex as StdMutex;
+
+        /// Only what pairing through a Relay uses.
+        struct Fake {
+            keys: Arc<DeviceKeys>,
+            db: Arc<StdMutex<dn_store::Connection>>,
+            added: StdMutex<Vec<String>>,
+            /// Devices the pairing flow took off the list again, through `undo_pairing` (the
+            /// Node's own drops the consents they signed too).
+            undone: StdMutex<Vec<dn_sync::DeviceId>>,
+        }
+
+        impl NodeOps for Fake {
+            fn devices(&self) -> Result<Vec<DeviceRow>, String> {
+                Ok(vec![])
+            }
+            fn remove(&self, _: &str) -> Result<String, String> {
+                Err("not in this test".into())
+            }
+            fn node_keys(&self) -> Arc<DeviceKeys> {
+                self.keys.clone()
+            }
+            fn node_db(&self) -> Arc<StdMutex<dn_store::Connection>> {
+                self.db.clone()
+            }
+            fn add_to_group(&self, device: &Device) -> Result<(), String> {
+                self.added.lock().unwrap().push(device.name.clone());
+                Ok(())
+            }
+            fn add_licence(&self, _: &str) -> Result<String, String> {
+                Err("not in this test".into())
+            }
+            fn pairing_refused(&self) -> Option<String> {
+                None
+            }
+            fn undo_pairing(&self, id: dn_sync::DeviceId) {
+                self.undone.lock().unwrap().push(id);
+                let _ = DeviceList::remove(&self.db.lock().unwrap(), id, dn_store::now_ms());
+            }
+        }
+
+        async fn relay() -> HttpRelay {
+            let mut conn = dn_store::Connection::open_in_memory().unwrap();
+            dn_store::run_migrations(&mut conn, &[dn_relay::migration_set()]).unwrap();
+            let clock = || now_secs() as u64;
+            let state = AppState::new(conn, Limits::default(), false, Box::new(clock)).unwrap();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(serve_relay(listener, state, std::future::pending()));
+            HttpRelay::new(&url).unwrap()
+        }
+
+        /// Runs the Node's side of `dn node pair --relay` against a real Relay server, with
+        /// the person answering `answer`, and a phone joining through the link it shows.
+        async fn run(
+            answer: bool,
+        ) -> (
+            Reply,
+            Option<Result<Option<()>, String>>,
+            Vec<String>,
+            usize,
+        ) {
+            let relay = relay().await;
+            let node = Arc::new(DeviceKeys::generate().unwrap());
+            let phone = DeviceKeys::generate().unwrap();
+            let db = Arc::new(StdMutex::new(
+                dn_store::open_in_memory(&[MigrationSet::new("sync", dn_sync::migrations())])
+                    .unwrap(),
+            ));
+            let ops = Fake {
+                keys: node,
+                db: db.clone(),
+                added: StdMutex::new(vec![]),
+                undone: StdMutex::new(vec![]),
+            };
+            let (cli, server) = UnixStream::pair().unwrap();
+            let (sr, mut sw) = server.into_split();
+            let mut sreader = BufReader::new(sr);
+            let (cr, mut cw) = cli.into_split();
+            let mut creader = BufReader::new(cr);
+
+            let node_side = relay_pair_once(
+                &mut sreader,
+                &mut sw,
+                &ops,
+                &relay,
+                "https://relay.example.net",
+                None,
+            );
+            let cli_side = async {
+                let Some(Reply::Offer { link, .. }) = read_line(&mut creader).await.unwrap() else {
+                    panic!("an offer first");
+                };
+                // The Node has no address: the link has none either.
+                let link = PairingLink::parse(&link, now_secs() as u64).unwrap();
+                assert_eq!(link.address, None);
+                let pending = join_through_relay(
+                    &relay,
+                    &phone,
+                    &link,
+                    "iPhone",
+                    DeviceKind::Phone,
+                    now_secs() as u64,
+                )
+                .await
+                .unwrap();
+                let Some(Reply::Joining {
+                    name,
+                    kind,
+                    numbers,
+                }) = read_line(&mut creader).await.unwrap()
+                else {
+                    panic!("the check numbers");
+                };
+                assert_eq!((name.as_str(), kind.as_str()), ("iPhone", "phone"));
+                assert_eq!(numbers, pending.numbers.to_string());
+                write_line(&mut cw, &Request::Confirm { accepted: answer })
+                    .await
+                    .unwrap();
+                let last = read_line::<Reply>(&mut creader).await.unwrap().unwrap();
+                let device_saw = pending
+                    .answer(&relay, &phone)
+                    .await
+                    .map_err(|e| e.to_string());
+                (last, device_saw)
+            };
+            let (done, (last, device_saw)) = tokio::join!(node_side, cli_side);
+            done.unwrap();
+            let members = DeviceList::members(&db.lock().unwrap()).unwrap().len();
+            let added = ops.added.lock().unwrap().clone();
+            (last, Some(device_saw), added, members)
+        }
+
+        #[tokio::test]
+        async fn dn_node_pair_relay_adds_the_device_after_a_yes() {
+            let (last, device, added, members) = run(true).await;
+            assert_eq!(
+                last,
+                Reply::Paired {
+                    name: "iPhone".into()
+                }
+            );
+            assert_eq!(device, Some(Ok(Some(()))));
+            assert_eq!(added, vec!["iPhone".to_owned()]);
+            // The Node itself isn't in this test's list; the phone is.
+            assert_eq!(members, 1);
+        }
+
+        /// The Node's side of the Relay, but the answer can't be delivered.
+        struct NoAnswer<'a>(&'a HttpRelay);
+
+        impl PairingRelay for NoAnswer<'_> {
+            async fn create(&self, owner: &DeviceKeys, expires_at: u64) -> dn_sync::Result<()> {
+                self.0.create(owner, expires_at).await
+            }
+            async fn deliver(
+                &self,
+                _: dn_sync::pairing::MailboxId,
+                _: &[u8],
+            ) -> dn_sync::Result<()> {
+                Err(dn_sync::SyncError::Relay("The Relay is gone.".into()))
+            }
+            async fn fetch(&self, owner: &DeviceKeys) -> dn_sync::Result<Option<Vec<u8>>> {
+                self.0.fetch(owner).await
+            }
+            async fn close(&self, owner: &DeviceKeys) -> dn_sync::Result<()> {
+                self.0.close(owner).await
+            }
+        }
+
+        /// The person said yes, but the Relay failed before the device was told: the list
+        /// must not keep a device the person was told wasn't paired.
+        #[tokio::test]
+        async fn dn_node_pair_relay_removes_the_device_when_the_answer_cannot_be_delivered() {
+            let relay = relay().await;
+            let node = Arc::new(DeviceKeys::generate().unwrap());
+            let phone = DeviceKeys::generate().unwrap();
+            let db = Arc::new(StdMutex::new(
+                dn_store::open_in_memory(&[MigrationSet::new("sync", dn_sync::migrations())])
+                    .unwrap(),
+            ));
+            let ops = Fake {
+                keys: node,
+                db: db.clone(),
+                added: StdMutex::new(vec![]),
+                undone: StdMutex::new(vec![]),
+            };
+            let (cli, server) = UnixStream::pair().unwrap();
+            let (sr, mut sw) = server.into_split();
+            let mut sreader = BufReader::new(sr);
+            let (cr, mut cw) = cli.into_split();
+            let mut creader = BufReader::new(cr);
+            let node_relay = NoAnswer(&relay);
+            let node_side = relay_pair_once(
+                &mut sreader,
+                &mut sw,
+                &ops,
+                &node_relay,
+                "https://relay.example.net",
+                None,
+            );
+            let cli_side = async {
+                let Some(Reply::Offer { link, .. }) = read_line(&mut creader).await.unwrap() else {
+                    panic!("an offer first");
+                };
+                let link = PairingLink::parse(&link, now_secs() as u64).unwrap();
+                join_through_relay(
+                    &relay,
+                    &phone,
+                    &link,
+                    "iPhone",
+                    DeviceKind::Phone,
+                    now_secs() as u64,
+                )
+                .await
+                .unwrap();
+                let Some(Reply::Joining { .. }) = read_line(&mut creader).await.unwrap() else {
+                    panic!("the check numbers");
+                };
+                write_line(&mut cw, &Request::Confirm { accepted: true })
+                    .await
+                    .unwrap();
+                read_line::<Reply>(&mut creader).await.unwrap().unwrap()
+            };
+            let (done, last) = tokio::join!(node_side, cli_side);
+            done.unwrap();
+            assert!(matches!(last, Reply::Error { .. }), "{last:?}");
+            assert!(ops.added.lock().unwrap().is_empty());
+            assert_eq!(DeviceList::members(&db.lock().unwrap()).unwrap().len(), 0);
+            // Through the Node's cleanup, so a consent the device signed goes with it.
+            assert_eq!(*ops.undone.lock().unwrap(), vec![phone.id()]);
+        }
+
+        #[tokio::test]
+        async fn dn_node_pair_relay_adds_nothing_after_a_no() {
+            let (last, device, added, members) = run(false).await;
+            assert_eq!(last, Reply::Declined);
+            assert!(
+                matches!(device, Some(Ok(None)) | Some(Err(_))),
+                "{device:?}"
+            );
+            assert!(added.is_empty());
+            assert_eq!(members, 0);
+        }
+    }
+}

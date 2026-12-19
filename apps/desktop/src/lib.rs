@@ -7,11 +7,16 @@ compile_error!("the dev fake model must never be in a release build");
 
 pub mod addons;
 pub mod agent;
+pub mod artifact_bridge;
 pub mod artifact_child;
+pub mod artifact_files;
+pub mod artifact_model;
 pub mod artifacts;
 pub mod chat;
 pub mod chat_files;
+pub mod chat_profile;
 pub mod chat_search;
+pub mod citations;
 pub mod commands;
 pub mod connect;
 pub mod data_tools;
@@ -30,37 +35,75 @@ pub mod memory;
 pub mod memory_map;
 pub mod models;
 pub mod node;
+pub mod node_activity;
+pub mod node_activity_run;
+pub mod node_connect;
+pub mod node_role;
 pub mod node_sync;
 pub mod origins;
 pub mod projects;
 pub mod remote;
+pub mod removed;
 pub mod runs;
 pub mod sandbox;
 pub mod sandbox_permission;
+pub mod search_suggestions;
 pub mod secrets;
 pub mod settings;
 pub mod skills;
 pub mod state;
 pub mod support;
+pub mod titlebar;
 pub mod tool_probe;
 pub mod tool_review;
 pub mod updates;
+pub mod voice;
 pub mod window_fit;
 pub mod window_state;
 
 use std::path::PathBuf;
 
-/// Where the app keeps its database. `DEMIOS_DATA_DIR` overrides the per-OS default
+/// Where the app keeps its database. `ALMEND_DATA_DIR` overrides the per-OS default
 /// (useful for a throwaway profile while developing). In tests there is no default: the
 /// person's real data folder is never used (#448).
 pub fn data_dir() -> Option<PathBuf> {
-    let set = std::env::var_os("DEMIOS_DATA_DIR")
+    let set = std::env::var_os("ALMEND_DATA_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
     if cfg!(test) {
         return set;
     }
     set.or_else(|| dn_store::paths::app_data_dir(dn_store::paths::APP_ID))
+}
+
+/// `DEMIOS_DATA_DIR` was renamed to `ALMEND_DATA_DIR` with no fallback. Someone who still sets
+/// only the old name would otherwise open the default folder and see none of their data, so the
+/// app refuses to start and says what to rename (#859).
+pub fn refuse_old_data_dir_name(
+    old: Option<std::ffi::OsString>,
+    new: Option<std::ffi::OsString>,
+) -> Result<(), String> {
+    let old = old.filter(|v| !v.is_empty());
+    let new = new.filter(|v| !v.is_empty());
+    match (old, new) {
+        (Some(path), None) => Err(format!(
+            "DEMIOS_DATA_DIR is no longer read. Rename it to ALMEND_DATA_DIR to keep using {}.",
+            PathBuf::from(path).display()
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// [`refuse_old_data_dir_name`] on this process's environment. Tests skip it: they set no
+/// variables of their own and never touch the person's real folder.
+pub fn check_data_dir_variable() -> Result<(), String> {
+    if cfg!(test) {
+        return Ok(());
+    }
+    refuse_old_data_dir_name(
+        std::env::var_os("DEMIOS_DATA_DIR"),
+        std::env::var_os("ALMEND_DATA_DIR"),
+    )
 }
 
 /// Whether the app window may load `url`: only the app's own origin (and the Vite dev
@@ -93,7 +136,9 @@ fn navigation_guard<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
                 allowed_navigation(url)
             };
             if !ok {
-                tracing::warn!("blocked navigation to {url}");
+                // Not the address: any part of it, the host too, can carry what an artifact
+                // read (ADR-0022 §5).
+                tracing::warn!("blocked an external address ({})", url.scheme());
             }
             ok
         })
@@ -190,6 +235,10 @@ fn init_tracing() {
 /// [`run`] with add-ons (ADR-0013 §1): an add-on build's `main` passes its registry list.
 /// The regular build passes none, and Settings › Add-ons doesn't appear.
 pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
+    if let Err(e) = check_data_dir_variable() {
+        eprintln!("{e}");
+        std::process::exit(1);
+    }
     init_tracing();
     let builder = tauri::Builder::default()
         // First: a second launch (e.g. from an almend:// link) hands over to this one. With
@@ -207,11 +256,37 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
         .plugin(navigation_guard())
         // The artifact frame origin (T-ART-06): serves only the sandbox frame shell.
         // On Windows also the artifact webview's host page (artifact_child.rs, ADR-0012).
-        .register_uri_scheme_protocol(artifacts::SCHEME, |ctx, request| {
+        .register_asynchronous_uri_scheme_protocol(artifacts::SCHEME, |ctx, request, responder| {
             let label = ctx.webview_label();
-            artifact_child::host_response(ctx.app_handle(), label, &request).unwrap_or_else(|| {
-                artifacts::frame_response(&request, label == artifact_child::LABEL)
-            })
+            // `model.complete` from the artifact webview waits for the model, so it is answered
+            // later, off this thread (#863).
+            if let Some(r) = artifact_child::model_request(ctx.app_handle(), label, &request) {
+                let app = ctx.app_handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    responder.respond(no_microphone(
+                        artifact_child::answered(artifact_child::model_reply(app, r)).await,
+                    ));
+                });
+                return;
+            }
+            // Google's Search Suggestions (#707): main window only; never in the artifact
+            // webview.
+            if label != artifact_child::LABEL
+                && artifacts::is_frame_origin(request.uri())
+                && search_suggestions::is_path(request.uri().path())
+            {
+                use tauri::Manager;
+                let state = ctx.app_handle().state::<state::AppState>();
+                responder.respond(no_microphone(search_suggestions::response(
+                    &state, &request,
+                )));
+                return;
+            }
+            responder.respond(no_microphone(
+                artifact_child::host_response(ctx.app_handle(), label, &request).unwrap_or_else(
+                    || artifacts::frame_response(&request, label == artifact_child::LABEL),
+                ),
+            ));
         })
         // Used from Rust only (`commands::report_problem`): no link-click handler is injected
         // into the webview, and none of its JS commands are granted (see capabilities).
@@ -229,6 +304,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
     let builder = builder.plugin(updates::plugin());
     builder
         .manage(updates::Updates::default())
+        .manage(std::sync::Arc::new(artifact_bridge::Renders::default()))
         .manage(window_state::Tracker::default())
         .on_window_event(window_state::on_event)
         .setup(move |app| {
@@ -252,10 +328,25 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             install_add_links(app.handle(), &state);
             knowledge::start(&state);
             node_sync::start(&state);
+            node_activity_run::start(&state);
             addons::Addons::install(&state, addons);
             // The page's first commands need these, so they come before the window.
             app.manage(state.clone());
             app.manage(artifact_child::ChildState::default());
+            // Dictation (ADR-0026 stage 1): speech models next to the chat models.
+            let models_dir = state
+                .models
+                .local
+                .as_ref()
+                .map(|l| l.dir().to_path_buf())
+                .unwrap_or_else(dn_models::download::default_models_dir);
+            let voice = std::sync::Arc::new(voice::Voice::new(models_dir, voice::helper_path()));
+            // Only an optimisation: a settings error is logged and the app opens anyway.
+            match state.settings() {
+                Ok(s) => std::sync::Arc::clone(&voice).prewarm(&s.voice),
+                Err(err) => tracing::warn!("speech prewarm skipped: {}", err.message),
+            }
+            app.manage(voice);
             // Create the window hidden, fit it to the screen's work area (or put it back
             // where it was), then show it (#172, #195).
             window_state::open(app.handle(), &state)?;
@@ -264,10 +355,19 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
         .invoke_handler(tauri::generate_handler![
             addons::commands::addons_list,
             addons::commands::addons_watch,
+            artifact_bridge::commands::artifact_render_open,
+            artifact_bridge::commands::artifact_render_close,
+            artifact_bridge::commands::artifact_bridge_call,
+            addons::commands::addon_views,
+            addons::commands::addon_view_render,
+            addons::commands::addon_view_press,
+            addons::commands::addon_views_watch,
             addons::commands::addon_detail,
             addons::commands::addons_pending_consent,
             addons::commands::addon_consent,
             addons::commands::addon_set_permission,
+            addons::commands::addon_set_tool_always_ask,
+            addons::commands::addon_set_origin_grant,
             addons::commands::addon_set_enabled,
             addons::commands::addon_set_models_local_only,
             addons::commands::addon_cloud_consent_begin,
@@ -275,6 +375,16 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             addons::commands::addons_paused,
             addons::commands::addons_set_paused,
             addons::commands::addon_set_job_enabled,
+            addons::commands::node_addons,
+            addons::commands::node_addon_consent,
+            node_connect::node_connect_servers,
+            node_connect::node_connect_add,
+            node_connect::node_connect_remove,
+            node_connect::node_connect_signin,
+            node_connect::node_connect_cancel_signin,
+            addons::commands::node_addons_set_paused,
+            addons::commands::addons_budget,
+            addons::commands::addons_set_budget,
             addons::commands::addon_set_missed_rule,
             addons::commands::addon_answer_question,
             addons::commands::addon_answer_held,
@@ -294,11 +404,14 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::remove_mcp_server,
             commands::connect_catalogue,
             commands::connect_service,
+            commands::connect_own_app,
             commands::restore_mcp_server,
             commands::reconnect_mcp_server,
             commands::sign_in_mcp_server,
             commands::list_mcp_tools,
             commands::set_mcp_tool_choice,
+            commands::set_cloud_consent,
+            commands::set_mcp_tool_always_ask,
             commands::mark_mcp_tools_reviewed,
             commands::sign_out_mcp_server,
             commands::hub_search,
@@ -323,6 +436,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::open_skills_folder,
             commands::get_chat_skill,
             commands::set_chat_skill,
+            commands::set_chat_model,
             commands::restore_conversation,
             projects::list_projects,
             projects::create_project,
@@ -331,6 +445,8 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             projects::restore_project,
             projects::move_conversation,
             projects::list_project_files,
+            projects::list_pins,
+            projects::set_pinned,
             definitions::list_definitions,
             definitions::save_definition,
             definitions::set_definition_status,
@@ -379,6 +495,10 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::update_settings,
             commands::model_context,
             commands::set_model_context_size,
+            commands::set_native_web_search,
+            commands::search_removed,
+            commands::search_removed_in,
+            commands::put_back_removed,
             commands::list_models,
             commands::check_keys,
             commands::node_overview,
@@ -389,22 +509,41 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::node_unpair,
             commands::node_forget,
             commands::node_sync_now,
+            commands::get_tour,
+            commands::set_tour,
+            commands::node_role,
+            commands::node_role_activate,
             commands::set_provider_key,
             remote::add_remote_server,
+            remote::add_free_plan_server,
+            commands::free_plan_presets,
+            commands::set_gemini_region,
+            commands::check_provider_key,
             remote::refresh_remote_server,
             remote::remove_remote_server,
             remote::restore_remote_server,
             remote::check_remote_server,
             remote::set_remote_model_tools,
+            remote::server_address,
+            remote::set_remote_server_forwards,
             commands::delete_provider_key,
             commands::restore_provider_key,
             commands::watch_tools,
             commands::respond_approval,
             commands::list_unknown_outcomes,
+            commands::list_activity,
+            commands::delete_activity,
+            commands::node_activity_status,
+            commands::retry_node_activity,
+            commands::set_activity_full_text,
             commands::resolve_unknown_outcome,
             commands::list_artifacts,
             commands::get_artifact,
             commands::rollback_artifact,
+            commands::artifact_permissions,
+            commands::artifact_set_grant,
+            commands::artifact_resolve_paused,
+            commands::artifact_clear_storage,
             commands::watch_local_models,
             commands::download_model,
             knowledge::message_sources,
@@ -412,6 +551,11 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             chat_files::add_chat_files,
             chat_files::remove_chat_file,
             chat_files::restore_chat_file,
+            voice::voice_status,
+            voice::voice_set_settings,
+            voice::voice_download,
+            voice::voice_cancel,
+            voice::voice_transcribe,
             knowledge::knowledge_status,
             knowledge::knowledge_offer,
             artifact_child::artifact_child_open,
@@ -422,6 +566,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             artifact_child::artifact_child_probe,
             artifact_child::artifact_child_probe_report,
             artifact_child::artifact_child_state,
+            titlebar::titlebar_double_click,
             commands::pause_download,
             commands::remove_local_model,
             commands::undo_remove_local_model,
@@ -442,7 +587,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             }
             if let tauri::RunEvent::Exit = event {
                 use tauri::Manager;
-                window_state::persist(app);
+                window_state::persist_at_exit(app);
                 // Downloads stop; their partial files resume next time.
                 if let Some(local) = app
                     .try_state::<std::sync::Arc<state::AppState>>()
@@ -450,10 +595,15 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
                 {
                     local.pause_all();
                 }
+                free_models_at_exit(app);
                 let executor = app
                     .try_state::<std::sync::Arc<state::AppState>>()
                     .and_then(|s| s.executor.clone());
                 if let Some(executor) = executor {
+                    // Activity rows still being written get one retry budget, then quit goes on.
+                    if !executor.flush_activity_on_quit() {
+                        tracing::warn!("some activity rows were still being written at quit");
+                    }
                     // Concurrent, each server bounded on its own (one stuck server can't
                     // keep the others alive or hang quit).
                     let stuck = tauri::async_runtime::block_on(
@@ -467,9 +617,113 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
         });
 }
 
+/// Frees every loaded local model before the process exits (#1082): llama.cpp's Metal teardown
+/// runs from C++ static destructors inside `exit`, and aborts if a model or context is still
+/// alive then, which macOS reports as "quit unexpectedly". Replies still running are cancelled
+/// first. Bounded, so a model that won't let go can't hang quit: it is logged and quit goes on.
+fn free_models_at_exit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    use tauri::Manager;
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+    let Some(state) = app.try_state::<std::sync::Arc<state::AppState>>() else {
+        return;
+    };
+    let Some(local) = state.models.local.clone() else {
+        return;
+    };
+    let freed = tauri::async_runtime::block_on(async {
+        tokio::time::timeout(WAIT, async {
+            state
+                .stop_all_and_wait(std::time::Duration::from_secs(2))
+                .await;
+            local.close().await;
+            // A model a reply held unloads on its own thread once the reply lets go.
+            while dn_inference::llamacpp::live_workers() > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+    });
+    if freed.is_err() {
+        tracing::warn!("a local model was still loaded at quit");
+    }
+}
+
+/// Every page on the artifact scheme (artifact frames, the Windows artifact webview's page,
+/// Google's Search Suggestions) is refused the microphone explicitly (ADR-0026 §2.3). The
+/// app's own pages allow it only for themselves (`Permissions-Policy` in tauri.conf.json).
+/// What enforces it differs by engine. WebView2 (Windows) honours the header. WebKit (macOS,
+/// Linux) ignores `Permissions-Policy`; there the protection is that artifacts and search
+/// suggestions run in sandboxed iframes with an empty `allow` (`frame.ts`,
+/// `SearchSuggestions.tsx`), and wry grants mic requests without checking the origin. So
+/// no artifact may get a top-level webview on macOS or Linux before #827 lands.
+pub const NO_MICROPHONE: &str = "microphone=()";
+
+fn no_microphone<T>(mut r: tauri::http::Response<T>) -> tauri::http::Response<T> {
+    r.headers_mut().insert(
+        "Permissions-Policy",
+        tauri::http::HeaderValue::from_static(NO_MICROPHONE),
+    );
+    r
+}
+
+#[cfg(test)]
+mod microphone_tests {
+    /// Dictation (ADR-0026 §2.3): the app's pages may use the microphone, artifact pages never.
+    #[test]
+    fn only_the_app_pages_may_use_the_microphone() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(
+            conf["app"]["security"]["headers"]["Permissions-Policy"],
+            "microphone=(self)"
+        );
+        let r = super::no_microphone(tauri::http::Response::new(()));
+        assert_eq!(r.headers()["Permissions-Policy"], super::NO_MICROPHONE);
+        assert_eq!(super::NO_MICROPHONE, "microphone=()");
+    }
+
+    #[test]
+    fn the_mac_permission_text_is_the_approved_one() {
+        let plist = include_str!("../Info.plist");
+        assert!(plist.contains("<key>NSMicrophoneUsageDescription</key>"));
+        assert!(plist.contains(
+            "<string>Almend uses the microphone only when you press the mic button.</string>"
+        ));
+        assert!(
+            include_str!("../Entitlements.plist").contains("com.apple.security.device.audio-input")
+        );
+        let mac: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.macos.conf.json")).unwrap();
+        assert_eq!(mac["bundle"]["macOS"]["entitlements"], "Entitlements.plist");
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::allowed_navigation;
+    use super::{allowed_navigation, refuse_old_data_dir_name};
+    use std::ffi::OsString;
+
+    #[test]
+    fn the_old_data_dir_name_alone_refuses_and_says_what_to_rename() {
+        let os = |s: &str| Some(OsString::from(s));
+        let e = refuse_old_data_dir_name(os("/data/almend"), None).unwrap_err();
+        assert_eq!(
+            e,
+            "DEMIOS_DATA_DIR is no longer read. Rename it to ALMEND_DATA_DIR to keep using /data/almend."
+        );
+        // An empty new name counts as not set.
+        assert!(refuse_old_data_dir_name(os("/data/almend"), os("")).is_err());
+        // Nothing to refuse: neither set, only the new one, both (the new one wins), or an empty old one.
+        assert!(refuse_old_data_dir_name(None, None).is_ok());
+        assert!(refuse_old_data_dir_name(None, os("/new")).is_ok());
+        assert!(refuse_old_data_dir_name(os("/old"), os("/new")).is_ok());
+        assert!(refuse_old_data_dir_name(os(""), None).is_ok());
+    }
+
+    #[test]
+    fn the_check_is_skipped_under_test() {
+        assert!(super::check_data_dir_variable().is_ok());
+    }
 
     #[test]
     fn navigation_is_limited_to_the_app() {

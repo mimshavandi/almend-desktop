@@ -1,6 +1,6 @@
 # ADR-0014: Demios Node: the engine run headless on the user's own machine or server, with paired clients
 
-**Status:** Accepted (owner, 2026-11-26), amended (§4a, owner 2026-11-26; §9a, owner 2026-11-27) · **Date:** 2026-11-25 (amended 2026-11-26: offline notice; amended 2026-11-26: §4a remote access; amended 2026-11-27: §9a licence) · **Deciders:** project owner, lead · **Extends:** [ADR-0001](0001-repo-and-crate-layout.md), [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md), [ADR-0016](0016-demios-relay.md) · **Issue:** #203
+**Status:** Accepted (owner, 2026-11-26), amended (§4a, owner 2026-11-26; §9a, owner 2026-11-27); §6a accepted (lead, by the owner's delegation, 2026-12-10) · **Date:** 2026-11-25 (amended 2026-11-26: offline notice; amended 2026-11-26: §4a remote access; amended 2026-11-27: §9a licence; proposed 2026-12-02, revised 2026-12-10: §6a add-on consent on a Node) · **Deciders:** project owner, lead · **Amended by:** [ADR-0025](0025-node-is-a-role.md) (accepted 2026-12-11: the Node is a role that every desktop can hold and that can move; touches §1, §2, §4a, §6a, §9, §9a) · **Extends:** [ADR-0001](0001-repo-and-crate-layout.md), [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md), [ADR-0016](0016-demios-relay.md) · **Issue:** #203
 
 ## Context
 Everything in Demios runs inside the desktop app today. When the app is closed or the computer sleeps, nothing runs:
@@ -24,6 +24,7 @@ This ADR decides the Node's shape: pairing, sync, models, approvals, secrets, op
   - It has no UI. Clients configure it.
   - It's open source, like the rest of `dn`. An add-on build of the Node (ADR-0013 §1) is a separate build target, as it is for the app.
 - **The desktop app keeps working with no Node.** Pairing a Node is optional, and nothing in the app needs one, except work that must run while the app is closed.
+  - **Amendment (accepted, owner 2026-12-11; [ADR-0025](0025-node-is-a-role.md) §1):** the Node is a role, and every desktop install includes the runtime. The first desktop holds the role, the standalone `dn` install is the same role on a headless machine, and the role can move (ADR-0025 §4). Where this section differs, ADR-0025 governs.
 - **One data set, several runtimes.** The desktop app, the Node and later a phone app each keep a full local copy of the user's data and sync it (§3). The Node isn't a server that the others query; it's a peer that never sleeps.
 
 ### 2. Pairing and authentication between devices
@@ -35,7 +36,8 @@ This ADR decides the Node's shape: pairing, sync, models, approvals, secrets, op
   3. Both sides then show the same **short check phrase** (a hash of both public keys), and the user confirms on the Node side, or on the device that started the pairing.
   4. The Node adds the device's public key to the group, and the one-time secret is used up.
 - **Authentication after pairing:** every connection is mutually authenticated with the two long-term keys. There are no passwords or bearer tokens, and no account.
-- **Removing a device** is possible from any paired device, after a confirmation. The Node drops the key at once, and the removed device can't connect again. Its local copy isn't wiped, because a removed device may be stolen and offline. The confirmation says so, and offers "Delete all" (§8) on that device if it's in reach.
+- **The Node's own key is the root of the group** (it signs the membership chain and is the `node` of every signed message). Moving it to another computer is not removal: it is a handover or a takeover with its own signed entries, a term number and a group-key rotation when the old Node is gone (in [ADR-0025](0025-node-is-a-role.md) §3 and §4).
+- **Removing a device** is possible from any paired device, after a confirmation. The Node drops the key at once, and the removed device can't connect again. Through the Relay it can't deliver either: the Node deletes its call-mailbox grant and rotates its own call mailbox (ADR-0016 Amendment C3, C5). Its local copy isn't wiped, because a removed device may be stolen and offline. The confirmation says so, and offers "Delete all" (§8) on that device if it's in reach.
 - **Transport:** TLS 1.3 with `rustls`, already in the dependency tree. Both sides present self-signed certificates whose keys are the paired keys, and each side pins the other's key, so no certificate authority is involved. The Noise protocol is the alternative (options table).
 
 ### 3. End-to-end encrypted sync of chats, memory and settings
@@ -116,11 +118,12 @@ This ADR decides the Node's shape: pairing, sync, models, approvals, secrets, op
 - **Pairing through the Relay,** for a Node that shares no network with the device (a VPS):
   - The pairing code (§2) also carries an **open, one-message pairing mailbox** on the Node's Relay, like an invitation (ADR-0016 §4.4).
   - The new device seals its join request (its public keys and the proof of the one-time secret) to the Node's key and delivers it there.
-  - Both sides show the check phrase, and the user confirms as in §2.
+  - Both sides show the check phrase, and the user confirms as in §2. Each side's **call mailbox** travels in the signed, sealed pairing messages (ADR-0016 Amendment C2), so a Relay can't swap or strip it.
   - There's no TLS channel to bind the proof to, so the proof is bound to the Node's key, the mailbox id and the one-time secret. The mailbox takes one message and closes, so a proof can't be replayed.
   - The pairing code expires after 10 minutes as before.
 
 #### Where the Node runs
+- **Amendment (accepted, owner 2026-12-11; [ADR-0025](0025-node-is-a-role.md)):** the Node can be a desktop app (the role moves, §4). The Relay region follows the Node and the first pairing, and a move keeps the group's Relay (ADR-0025 §8). The defaults in this section are unchanged.
 - **Home server, NAS, Mac mini or PC:** devices at home connect directly, and the Relay covers everything else. No port is opened.
 - **VPS:** it shares no network with the user's devices, so everything goes through the Relay unless the user opens a path (default 3). Pairing uses the Relay (above).
 - **Docker or Podman** (§9): the image and the example compose file publish **no port**. Direct access on the home network needs either host networking or publishing the port on a local address only, and the install docs show both.
@@ -134,16 +137,18 @@ This ADR decides the Node's shape: pairing, sync, models, approvals, secrets, op
 - **ADR-0016 needs no change.** Restricted mailboxes with delivery grants, the size limits, long-poll and WebSocket, and the open one-message mailbox are all there already. Pairing through the Relay is a new use of the invitation pattern (§4.4), and is listed here rather than there.
 - **Push (§4) is unchanged:** content-free and opt-in per device.
 
-##### 9a. Amendment (accepted, owner 2026-11-27): the Node is a Pro feature
+##### 9a. Amendment (accepted, owner 2026-11-27): the Node needs a licence
 > **Status of this section: accepted (owner, 2026-11-27).**
 
-Multi-device use is part of Pro. Free is the desktop app on one computer; the Node, sync between devices, the phone app, add-ons such as the Twin and the SearXNG search add-on, and the hosted Relay are Pro.
+Multi-device use needs a licence. The desktop app on one computer is free; the Node, sync between devices, the phone app, licensed add-ons such as the SearXNG search add-on, and the hosted Relay need a licence.
 
-- **Check.** The official Node build (`dn node run`, `dn node pair`) verifies the same signed, offline licence file as add-ons (ADR-0013 §6): a Pro licence or a trial. It never phones home; an online refresh happens only when the user asks.
+- **Check.** The official Node build (`dn node run`, `dn node pair`) verifies the same signed, offline licence file as add-ons (ADR-0013 §6): a licence or a trial. It never phones home; an online refresh happens only when the user asks.
 - **Without a valid licence** the Node doesn't start, and pairing refuses, each with a clear message naming what's missing and how to get it. A licence that expires while the Node runs stops sync and jobs at the next check, keeps all data on every device readable and exportable, and never deletes anything (ADR-0013: data is never locked behind the licence).
-- **Trial.** The 14-day trial, extended once to 30 days when a Node is set up, works through the same signed trial licence.
+- **Trial.** The trial is **14 days in every case**, with no extension. It is a signed trial licence that the licence service issues on request; the app can't sign one itself. It works through the same offline check as any licence.
 - **What this is not.** The Relay stays ungated in code (ADR-0016), and the desktop app needs no licence. The Node's source stays public under PolyForm Shield 1.0.0 (ADR-0017): a person may remove the check for their own non-competing use; offering a modified Node to others is a competing use and stays forbidden. This is the first licence check in the public engine, made deliberately.
 - **Existing Nodes** started before this change get the trial when they first update.
+- **Amendment (accepted, owner 2026-12-11; [ADR-0025](0025-node-is-a-role.md) §9, decided by the owner):** with the Node runtime in every desktop, the Node is a **Pro feature**. The desktop app without Pro (or a trial) has no Node and needs no licence. A lapsed licence pauses the Node's work and deletes nothing. The check above is unchanged. Where this section differs, ADR-0025 governs.
+- **Amendment (decided by the owner, 2026-12-17; [ADR-0030](0030-open-model-link-host.md) §3, O1):** pairing another app with Almend through Open Model Link on the same network needs no licence. This exception covers same-network app pairing only; the rest of this section is unchanged.
 
 ## Options considered
 | Option | Away from home | Exposure | Setup | Notes |
@@ -183,6 +188,242 @@ The Node adds where the approval happens:
 - **An answer is signed** by the device that gave it. The Node checks the signature against the device group before it runs anything. A forged or replayed answer is refused.
 - **An answer applies once**, to that call with those arguments. If the job's next run needs the same action again, it asks again, unless the user chose "run without asking" for that tool, as in the app.
 - **Expiry is a refusal, never a run.** The user can set a time after which a held approval is dropped. It's shown as "expired, not run".
+
+### 6a. Amendment: an add-on's consent on a Node comes from a paired desktop
+> **Status of this section: accepted** (lead, by the owner's delegation, 2026-12-10). The owner chose the direction on 2026-12-02: consent is given on the paired desktop, not at the Node's terminal. This section is the detail. Everything else in §6 stays.
+
+**Why:** ADR-0013 §3 has the person consent per permission, in plain words, when an add-on first starts and again when a new version asks for more. A Node has no window. Consent and settings don't sync yet (dn-sync §3.2), so the desktop's own consent can't simply reach the Node. Consent typed at the Node's terminal was considered and not chosen: it splits one decision across two places, and on a VPS the terminal is the hardest place for the person to reach.
+
+**This slice is consent only:** Use ‹add-on› (on or off), each permission, and each permission's scope. Each job on or off, its missed-run choice and the daily token budget come in a later slice, in the same signed envelope with no new trust rule. They aren't designed here. **Pause-all is designed below** ("Pause all background jobs on a Node").
+
+#### What the person sees
+- **Settings › Add-ons on a paired desktop lists the Node's add-ons** in their own group, "On ‹Node›", next to this computer's.
+  - The page appears when this build has add-ons, or when the paired Node reports any.
+  - The regular build still links no add-on code (ADR-0013 §1). It shows what the Node reports, with the host's own consent words for each permission.
+- **Consent uses the same AddonConsent words,** with the Node named: "Allow on ‹Node›". Each permission is its own choice, as on the desktop, with no "Allow all".
+- **An add-on on the Node starts with nothing allowed.** Its jobs stay off, and each host call it makes fails with a clear message naming the missing permission (ADR-0013 §3). The Node's status says "‹add-on› needs your OK. Open Settings › Add-ons on a paired desktop."
+- **Every allowed permission shows where it was given:** "Allowed from ‹Work laptop› on 2 Dec". After that device is removed: "Allowed from ‹Old laptop›, which was removed. This no longer counts."
+- **There's no other way to change consent on a Node.**
+- **Not reachable:**
+  - If the request can't be sent (no route, or the Relay refused it), the desktop says "Couldn't reach ‹Node›. Nothing changed."
+  - If it was sent and no answer came, the desktop says "‹Node› hasn't confirmed. It applies the change only if it arrives by ‹time›" (the signed time plus 10 minutes). It reads the list again when the Node is next reachable, and shows what's in force.
+  - Changes aren't queued or sent again. A consent applied later than the person expects would surprise them.
+
+#### The manifest hash
+- **`dn_plugin_api::manifest_sha256(manifest: &PluginManifest) -> [u8; 32]`** is SHA-256 over the RFC 8785 (JCS) form of the manifest as serde serialises it: every field (id, version, API major, name, and each permission request with the tools or hosts it names), nothing else. No build id, file or signature goes in.
+- **`dn_plugin_api::permission_request_sha256(api_major: u32, request: &PermissionRequest) -> [u8; 32]`** is SHA-256 over `canonical_json` of `{"api_major": N, "request": R}`, where N is the manifest's plugin API major and R the request as serde serialises it. The API major is in it because the same request can mean more under a later API. Loading uses it (below).
+- **Both use `dn_plugin_api::canonical_json(value: &serde_json::Value) -> Result<Vec<u8>, PluginError>`**, written in the crate:
+  - object keys sorted by UTF-16 code units, no whitespace;
+  - strings escaped as RFC 8785 §3.2.2.2;
+  - integers only, each at most 2^53−1 (9007199254740991) either side of zero, so every JSON reader agrees on them. Any other number is refused; no manifest field can be one.
+
+  The consent message (below) uses it too.
+- **Tests with fixed vectors** in `crates/dn-plugin-api/tests/manifest_hash.rs`: the canonical bytes and the hex digest of a manifest with no permissions, and of one with every permission, a non-ASCII name and a control character; the request hash of one request under two API majors; 2^53−1 accepted and 2^53 refused; and the RFC 8785 examples that hold no fractional numbers. A field added to the manifest later must be left out of the JSON at its default, so existing hashes hold. The vectors fail otherwise.
+- **`dn-plugin-api` gains `sha2`**, already approved for other crates (`docs/dependencies.md`). It's the one addition to ADR-0013 §7's list, because the desktop, the Node and an add-on's own tests must compute the same bytes.
+
+#### Messages on the paired channel
+`PROTOCOL_MINOR` goes from 1 to 2. Minor 2 adds these to the channel's messages (dn-sync `transport::Message`):
+
+| Message | Sent by | Fields | Answered with |
+|---|---|---|---|
+| `AddonsRequest` | a current member | `addon` (an id, optional) | `Addons` |
+| `Addons` | the Node | `node` (its name), `protocol_minor`, and `addons`: a summary each (`id`, `name`, `version`, `manifest_sha256`, `enabled`, and a `needs_consent` count), or, when the request named an `addon`, that add-on's full `NodeAddon` | |
+| `AddonConsent` | a current desktop member | `message` (the signed bytes) and `signature` (Ed25519), both base64 | `AddonConsentApplied` or `AddonConsentRefused` |
+| `AddonConsentApplied` | the Node | `addon`: its `NodeAddon` as now in force | |
+| `AddonConsentRefused` | the Node | `reason` (a code below) and `detail` (one plain sentence naming what didn't match) | |
+
+- **They're requests with an answer, not synced records.** Nothing about them goes into the sync log.
+- **An older peer:**
+  - Both sides learn the other's minor from `hello`. A desktop never sends these to a Node below minor 2. It says "‹Node› runs an older version (protocol 1.1). Update it to manage its add-ons."
+  - A minor-1 Node can't refuse them itself: it closes the channel on a message it can't read.
+  - From minor 2, a peer that gets a message it can't read answers `Refused`, naming its own protocol version, and keeps the channel open.
+- **Through the Relay** (§4a), the same messages travel in a wrapper made the way Relay pairing messages are (dn-sync §10.4):
+  - signed by the sender's device key under `dn-node-call v1 request` (or `dn-node-call v1 answer`);
+  - sealed with HPKE to the receiver's X25519 key, padded to one 64 KiB bucket, and delivered to the receiver's **call mailbox**, a restricted mailbox for calls only, made and rotated like its sync mailbox (ADR-0016 Amendments B and C, which also say how the two sides learn each other's);
+  - the wrapper carries a random request id, the sender's device id, its protocol minor and the time. An answer names the request's id and hash;
+  - the receiver checks the signature against the device list before it reads anything else, and drops a call more than 10 minutes old.
+
+  A Node below minor 2 doesn't read calls from its mailbox. So the desktop sends `AddonConsent` through the Relay only after an `Addons` answer from that Node gave minor 2 or later.
+- **Nothing is queued.** The desktop keeps no request to send again, and the Node refuses a consent more than 10 minutes old.
+
+#### The list of a Node's add-ons
+`Addons` names the Node and lists its add-ons as a summary. An `AddonsRequest` that names one add-on gets that add-on's full `NodeAddon`, which is paged by add-on so each answer fits a call through the Relay (ADR-0016 Amendment B); one over 16 KiB gets "too large to manage remotely" and is managed at a desktop connected directly. A full `NodeAddon` holds:
+- `id`, `name`, `version`, `api_major` and `manifest_sha256` (hex);
+- `permissions`: each request as the manifest declares it, with the tools or hosts it names, and its `request_sha256`;
+- `enabled`, as the consent in force says (`false` when there's none);
+- `allowed`: each allowed permission with its scope, and the services whose content the add-on may read (ADR-0022), each with the request that declares it. The scopes are the chats (all, or the chats of chosen projects), the projects for `knowledge.search`, and for `models`, local only or cloud allowed;
+- `consent`: the consent in force, if any. That's the signer's device id and name, whether that device was removed, the signed time, the version and manifest hash it was given for, and its nonce;
+- `last_nonce`: the nonce of the last consent the Node applied for this add-on, kept after "Delete all", or `null` if it never applied one. The desktop names it in `replaces`;
+- `needs_consent`: the permissions the running manifest asks for that the consent in force didn't decide, or decided for a different request (another host, another tool);
+- `not_running`: the reason in `NotRunning::message`'s words, if it isn't running.
+
+**It's read-only.** Any current member may ask: every member already holds the person's data and choices.
+
+**It never includes:**
+- the add-on's settings values, memory or database;
+- secret names or values;
+- job runs, receipts or outputs;
+- held calls (`HeldRequest` has those);
+- logs or raw error text;
+- the consent's signed bytes or signature;
+- anything about an add-on that isn't in the Node's build.
+
+#### What's signed
+`AddonConsent.message` is the bytes `dn-addon-consent v1` and a newline, followed by `canonical_json` of:
+- `node`: the Node's device id;
+- `signer`: the desktop's device id;
+- `addon`, `version` and `manifest_sha256`: the manifest the person was shown;
+- `enabled`;
+- `permissions`: every permission the person decided, each `{"permission", "request_sha256", "allowed", "scope"}` with the scope as below;
+- `origins`: the services whose content the add-on may read (ADR-0022), each `{"origin", "request_sha256", "cloud"}`: the `request_sha256` of the request that declares it, and `cloud`, whether the person allowed that service's content to go to a cloud model (ADR-0022 Amendment A). `cloud` is always written, as `false` when not allowed, and is covered by the signature. An origin's content goes to a cloud model only if its `cloud` is true and the add-on's `models` scope also has `cloud: true`; a missing origin entry, or `cloud: false`, is no consent;
+- `signed_at`: Unix milliseconds on the desktop's clock;
+- `nonce`: 128 random bits, hex;
+- `replaces`: the `last_nonce` the list showed, or `null` when it showed none.
+
+Every hex string in it (device ids, hashes, the nonce) is lowercase, and no permission or origin appears twice.
+
+A scope is a tagged object, one form for each permission, and any other pairing is `malformed`:
+- `{"kind":"none"}` for `memory`, `notify`, `network`, `jobs` and `tools_call`, whose reach is in the request itself;
+- `{"kind":"chats","scope":"all"}` or `{"kind":"chats","scope":"projects","projects":[ids]}` for `chats_read`;
+- `{"kind":"knowledge","projects":[ids]}` for `knowledge_search`;
+- `{"kind":"models","cloud":true}` or `{"kind":"models","cloud":false}` for `models`.
+
+Project ids are the strings the records use, sorted and without repeats.
+
+The desktop signs it with its Ed25519 device key (§2). It signs only what its own consent dialog showed, built from the manifest in the list and in its own words for each permission. Nothing asks a desktop to sign bytes it's handed.
+
+The desktop computes `manifest_sha256` and each `request_sha256` itself, from the manifest and requests its dialog shows. If one differs from the hash in the add-on's full `Addons` answer, it sends nothing and says "‹Node› reported an add-on that doesn't match itself. Nothing changed."
+
+#### What the Node checks
+In this order, each with its refusal code. A refusal changes nothing.
+1. The message is at most 16 KiB, the most an inner call over the Relay may be (ADR-0016), so a consent is accepted or refused the same on the direct route and the Relay; a longer one is `malformed`, before anything is parsed and before the database is locked. The bytes are `dn-addon-consent v1`, a newline and one JSON object, with nothing after it. That object, parsed and written again with `canonical_json`, gives the same bytes; this also refuses duplicate keys, whitespace and any integer beyond 2^53−1. Every hex string is lowercase, and no permission (by `request_sha256`) or origin appears twice (`malformed`).
+2. `node` is this Node (`wrong_node`).
+3. `signer` is a current member (`not_a_member`) of kind desktop (`not_a_desktop`), and the signature checks against its key under strict Ed25519 verification, the rules of ed25519-dalek's `verify_strict` (`bad_signature`). `signed_at` isn't before the signer joined the group, its `added_at` in the Node's device list (`before_pairing`). Nothing else is read before this passes.
+   - A signature that isn't 64 bytes is `bad_signature`. An unknown or removed signer is `not_a_member`. If the Node can't read its device list, the reply is the generic `unavailable` (retryable, no detail on the wire; the cause goes in the Node's log only).
+4. `signed_at` is within 10 minutes of the Node's clock, either way (`clock`). The detail gives both times.
+   - The window's lower edge is enforced as well: `signed_at` more than 10 minutes before the Node's clock is `clock`, as is one more than 10 minutes after it. `signed_at` is also never before the signer's `added_at` (`before_pairing`, step 3).
+   - A permission whose name differs from its request's kind is `malformed`, and so is a stored row whose add-on differs from its message's.
+5. The add-on is in the Node's build (`unknown_addon`), and `version` and `manifest_sha256` are those it runs now (`manifest_changed`).
+6. Every permission is one the manifest asks for, with the same `request_sha256`, and every origin is declared by the request whose hash it names (`not_asked`).
+   - **A request declares an origin** when it is a `tools_call` request that names tools of that service: `mcp.<server>.…` declares `mcp:<server>` (ADR-0022 Amendment A: the desktop's data rules are the service's, and the add-on reaches the service only through its tools). An origin no request declares is refused.
+   - **On a Node, origin grants are inert until Connect on the Node** (#479): the Node refuses tool calls until then (#701), so no content of a connected service reaches an add-on. When Connect lands, the Node must also check the service's data rules before it honours a grant; #701 tracks that.
+7. `replaces` is the add-on's last applied nonce, from its tombstone (below). `null` passes only if the Node never applied a consent for this add-on (`superseded`: another desktop changed it meanwhile, and the desktop reads the list again).
+8. The pair (`signer`, `nonce`) isn't in the nonce table (`replayed`), and the signer has room there (`too_many`).
+
+Steps 7 and 8 run in one transaction. It first checks step 3's membership and `added_at` again, so a removal that committed after step 3 refuses the consent (`not_a_member`). Then it records the nonce, replaces the consent and writes the tombstone. The new grants take effect when it commits, before `AddonConsentApplied` is sent.
+
+Strict verification means S below the group order, and neither the key nor R of small order, so one consent has one valid signature per key. Whatever dn-sync's Ed25519 check (aws-lc-rs) doesn't refuse itself is checked before it, with no new crate: S against the order, and the key and R against the known small-order encodings.
+
+#### The signed envelope, shared by every message kind
+
+**Amendment (accepted, owner 2026-12-11; [ADR-0025](0025-node-is-a-role.md) §7):** some kinds are checked by every device, not only the Node, with their own clock rule (first-seen, longer life) and nonce keep. `node` is the Node id the message concerns, checked against the id the checker pins. The text below describes the Node-checked kinds.
+
+The add-on consent is the first of several signed messages a paired device sends the Node, and the generic part is shared. Every kind is `<label> v1`, a newline and one JSON object in `canonical_json` form, signed with the device's Ed25519 key. The object always holds the envelope's fields: `node`, `signer`, `signed_at`, `nonce` (128 bits, lowercase hex) and `replaces` (always written, `null` or a nonce). The kind's own fields sit beside them. The Node checks every kind the same way, in steps 1 to 4 above: the size cap, the label, the canonical round trip, the Node's id, the signer (a current member of a kind the message allows, strict Ed25519, `signed_at` not before its `added_at`), and the 10-minute window either way. The kind's own checks follow. Applying a message is one `BEGIN IMMEDIATE` transaction. It checks membership and `added_at` again inside the transaction. `replaces` must equal the kind's own record of its last applied nonce (`superseded`); a kind with no chain keeps no record, so its `replaces` must be `null`. It then records the nonce, runs the kind's writes and commits, all or nothing. There is one nonce table, `sync_signed_nonces` in dn-sync's migrations, keyed by (`signer`, `nonce`) whatever the label. A nonce used under one label is therefore `replayed` under any other. The 20-minute keep and the caps (128 live nonces per signer, 4,096 in all, refused at a cap and never evicted) count every kind together. A new message kind plugs in by:
+- naming its label, its size cap and the device kinds that may sign it;
+- supplying a parser for its own fields that refuses any field it doesn't know;
+- adding its own checks after step 4, and its writes and its last-nonce record (if it has one) to the shared apply.
+
+It adds no table for nonces and no new trust rule.
+
+#### The nonce table
+`sync_signed_nonces`, in dn-sync's migrations and shared by every signed message kind (below): `signer` (device id), `nonce` (16 bytes), `recorded_at` and `expires_at` (Unix milliseconds), with the pair (`signer`, `nonce`) as the key. A nonce counts as used when that pair is in the table: two signers may draw the same bytes.
+- **A nonce is recorded only for a consent that passed every other check,** as the Relay takes a slot only for a request that can work.
+- **It's kept for 20 minutes after it's recorded:** two windows, as the Relay keeps its nonces for twice its skew. After that, `signed_at` is outside the window, so a replay fails step 4. Step 7 refuses it too, once any later consent was applied, and so does the tombstone after "Delete all".
+- **Rows past `expires_at` are deleted** at start and before each insert.
+- **Caps, like the Relay's** (at most 512 live nonces per signer in its 4-minute window, refused, never evicted): at most 128 live nonces per signer, and 4,096 in all. A consent is a person's choice, so that's far more than anyone makes. At a cap, the consent is refused with `too_many`, saying when room frees up. A live nonce is never evicted to make room.
+
+#### What the Node stores, and how it loads
+- **`app_addon_signed_consent` holds the consent in force,** one row per add-on: `plugin_id` (the key), `signer`, `signed_at`, `version`, `manifest_sha256`, `nonce`, the `message` and `signature` as received, and `applied_at`.
+  - Only `message` and `signature` grant anything. The other columns are a copy of what the message says, for display and lists. Nothing grants from them.
+- **`app_addon_consent_tombstone` keeps the last applied nonce** per add-on: `plugin_id` (the key) and `nonce` (16 bytes). The transaction that applies a consent writes it. Step 7 checks `replaces` against it, and the list reports it as `last_nonce`.
+- **The Node never grants from `app_addon_permissions` or the answers in `app_addon_state`.** Those are the app's.
+- **`Consent::Signed` is dn-addons' third load mode,** next to `Stored` and `NotYet`:
+  - At every load, the Node reads its rows through dn-addons' `store` and checks each again: the signature over `message` under strict verification, with the signer's key from dn-sync's device list; the signer a current desktop member; `signed_at` not before its `added_at`; `node` this Node. It passes the rows that hold to `load`.
+  - `load` parses the grants from `message` alone. It grants a permission only if the consent allows it and the running manifest asks for it with the same `request_sha256`, which covers the API major. It grants an origin only while the request that declares it has the hash the consent names and that request's permission is itself granted. With `enabled: false` it grants nothing.
+  - A row that fails a check grants nothing, and neither does an add-on with no row.
+  - `NotYet` then has no user, and is removed.
+- **This slice runs no add-on jobs on a Node,** whatever `app_addon_state` says. A consent can allow the `jobs` permission, but the Node schedules jobs only from the next slice, which adds each job's on or off to the signed envelope.
+- **A new version keeps the permissions whose requests didn't change,** as the app does, and the origins those requests declare. A new or changed request (another host, another tool) is in `needs_consent`, and the desktop asks only about those. A new API major changes every request's hash, so the desktop asks about all of them. The answer is a new signed consent for the whole set, against the new manifest.
+- **Revoking** is a signed consent with a smaller set, or with `enabled: false`. It takes effect when it commits, and the revoked permissions' calls fail with a clear error (ADR-0013 §3).
+- **A removed device's consents stop counting:**
+  - When the Node removes a device, it sets the grants of every add-on whose consent that device signed to none, in the same step and before the removal is confirmed. The next host call is refused.
+  - At every later load, its rows fail the member check.
+  - A consent it signed before the removal that arrives after it is refused (`not_a_member`), even mid-apply: step 7's transaction checks membership again.
+  - The person allows them again from a current desktop.
+- **Pairing again always means a new device id.** dn-sync derives the id from the device's keys, and today refuses to add again any id or signing key the group ever listed, removed ones included (`DeviceList::add`, the membership chain's `Add`). So a removed desktop pairs again only with new keys. This ADR relies on that within a group. Where it can't hold, as after "Delete all" clears the Node's device list, `before_pairing` and the tombstone still refuse a consent signed before the device joined.
+- **The Node's terminal is read-only for add-ons:** `dn node addons` lists them, what each may do, their jobs and today's usage. It changes nothing.
+- **"Delete all" for add-ons** (one add-on's data, or all add-ons' data, §8) clears `app_addon_signed_consent` with the rest. It never clears `sync_signed_nonces` or `app_addon_consent_tombstone`: they hold only nonces, and keep a replay of an earlier consent, even the add-on's first, refused.
+- **A move of the Node** gives it a new Node id, so every consent signed for the old one is refused (`wrong_node`) and each add-on asks for one fresh confirmation on the new Node (in [ADR-0025](0025-node-is-a-role.md) §4.5).
+- **A wipe of the Node** (`dn node delete-all`) deletes the whole database, these tables with it, and the Node's device keys. It relies on something else: the Node comes back with new device keys, so a consent signed before names a Node id that no longer exists and is refused (`wrong_node`).
+
+#### Pause all background jobs on a Node
+> **Status: proposed** (2026-12-11, #753). It adds one message kind to the envelope above and changes no trust rule.
+
+**What the person sees.** The "On ‹Node›" card has the switch "Pause all background jobs", shown when any add-on there has jobs. It shows what the Node reports, never what the person last clicked: it moves only when the Node answers that it applied the change, and the card reads the Node's state each time it opens. A pause the Node hasn't confirmed says what §6a says for consent ("‹Node› hasn't confirmed. It applies the change only if it arrives within 10 minutes."). The Node's status shows "Background jobs are paused (from ‹Work laptop› on 2 Dec)".
+
+**The message.** A kind of the shared envelope, `dn-node-pause v1`: the envelope's fields (`node`, `signer`, `signed_at`, `nonce`, `replaces`) and one more, `paused` (a boolean). It is signed by a **desktop** member, bound to this Node like every kind, at most 1 KiB. `replaces` is always `null`: pause has no chain of consents to order, so the ordering rule is its own (below).
+
+**What the Node checks and does.**
+- The generic steps 1 to 4 (size, envelope, member and signature, clock window) as for a consent, then `paused` must be present and a boolean, and nothing else may be.
+- **Clock bounds** (checked before ordering): a `signed_at` more than **5 minutes ahead** of the Node's own clock is refused `clock`, and one older than the usual freshness window (10 minutes) is refused `stale`. Without the first, one desktop with a fast clock could pin the state and block every other device's later message.
+- **Latest signature wins.** It keeps the `signed_at` and signer of the last pause message it applied. An unpause (`paused: false`) whose `signed_at` is not later than that is refused `superseded`, so a late or replayed older "resume" can't undo a newer "pause". Two messages with the same `signed_at` from different devices: the one that arrives second is refused.
+- **Pausing always takes effect.** A `paused: true` that loses only on ordering still pauses if the current state is unpaused, since pausing twice is harmless. Only an unpause can be `superseded`.
+- **Membership at apply time.** The signer must be a current member in the same transaction that applies it: a removed device's pending message is refused (`not_a_member`) even if it was signed before the removal.
+- **Idempotent.** Applying the state it already has still succeeds and records the message (so the answer shows who and when). It goes through `dn_sync::signed::apply` with the nonce table, so a nonce is used once and the per-signer and total caps hold, as for a consent.
+- **In one transaction:** the nonce, `paused`, who and when are stored together with the membership check, and the jobs scheduler's pause flag is set in force once committed, with the connection still held (as for a consent).
+- **Nothing is queued** on the Node or the desktop. It is a request with an answer.
+
+**Wire.** Protocol minor **4** (3 is Amendment C's `CallMailbox` in ADR-0016): `SetPaused {message, signature}`, answered with `SetPausedApplied {paused, signer_name, at}` or `SetPausedRefused {reason, detail}` (the same codes as the consent's). The Node's `Addons` answer gains `jobs_paused`, and `paused_by` and `paused_at` when set. A desktop doesn't send it to a Node below minor 4 ("‹Node› runs an older version. Update it to pause its jobs.") Through the Relay it is a call (ADR-0016 Amendment B), with the same wrapper and rules as `AddonConsent`.
+
+**What is not changed.** Pause stops jobs from starting and holds approved calls (as on a desktop); it doesn't stop a run in progress, and doesn't revoke any consent. It is the same flag the Node's own `dn` command and the wipe already set; the new thing is only that a paired desktop may set it, and only by this message.
+
+#### Security review
+- **Replay:** three checks refuse it. The nonce table remembers a nonce for 20 minutes, the time window refuses anything older, and `replaces` refuses any consent but the one that follows the last one applied. The last holds even if the Node's clock is set back. `replaces: null` passes only for an add-on that never had a consent, and "Delete all" keeps the tombstone and the nonce table, so even the first consent can't be replayed after it.
+- **Wrong version:** the manifest hash and version signed must be those running. The request hash per permission keeps a consent given for one request (its hosts, its tools) from covering another.
+- **Widening:** the request hash covers the plugin API major, so a consent given under one API doesn't carry over to a later one where the same request may reach more. Each origin is bound to its declaring request's hash, and carries over only while that hash is unchanged and the permission that declares it is granted.
+- **Wrong host:** the message names the Node. Any other Node refuses it (`wrong_node`).
+- **Removed device:** its consents are refused from the moment it's removed, and stop granting at once and at every load. The transaction that applies a consent checks membership again, so a removal can't slip in between the check and the apply.
+- **Pairing again:** a consent signed before its device joined the group is refused at apply and at every load (`before_pairing`). Pairing again means a new device id, and even where an id comes back, its earlier consents don't.
+- **Ambiguous bytes:** the Node accepts only the one canonical encoding: it re-encodes the message and refuses any difference, uppercase hex, and a permission or origin listed twice. Integers beyond 2^53−1 are refused, so no reader can see a different number. The desktop, the Node and any later reader agree on what was signed.
+- **Signature malleability:** strict Ed25519 verification gives one consent one valid signature per key, and refuses small-order keys.
+- **Hashes the Node reports:** the desktop computes each hash itself from what it shows the person, and sends nothing on a mismatch. A Node can't get a consent for a request the person didn't see.
+- **What grants:** only the signed message, verified again at every load. The other columns of the consent row, and `app_addon_state`, grant nothing. A changed side column can mislead a list, never a grant.
+- **Downgrade:**
+  - The label carries the format's version, and the Node refuses any other.
+  - A desktop never sends these messages to a Node below minor 2, and there's no older path for consent to fall back to.
+  - Replacing the add-on with an older version keeps only the permissions whose requests are unchanged. Whoever can replace the Node's binaries controls the Node anyway (§7).
+- **Nonce exhaustion:** only a current desktop with a valid signature can add a nonce, up to the caps. A full table refuses new consents for at most 20 minutes, never lets a replay in, and never drops a live nonce. A desktop that does this is a member the person can remove.
+- **Clock skew between devices:**
+  - The 10-minute window assumes the desktop's and the Node's clocks agree to within a few minutes, as network time keeps them.
+  - Skew shortens the time left for delivery: with 8 minutes of skew, 2 remain.
+  - A desktop more than 10 minutes off is refused with both times shown, so the person can set the clock right.
+  - Skew doesn't weaken replay protection. The nonce is kept for two windows of the Node's own clock, and `replaces` doesn't depend on time.
+  - A desktop whose clock is behind can be refused `before_pairing` in the first minutes after it pairs. The detail gives both times.
+- **Confused deputy:**
+  - The desktop signs only its own dialog's choices, in its own words, for the add-on and the Node they name. Nothing asks it to sign given bytes.
+  - The text the Node reports, such as an add-on's name, is shown as plain text.
+  - An add-on can't ask for consent through a host call.
+  - Only a desktop can sign. The Node and a phone can't.
+- **The Node's terminal can't grant:** no command changes consent, and the Node's own key isn't a desktop's. This guards against a mistake at the terminal, not against root. Root on the Node can change its database or binaries (§7).
+- **Not covered:** a compromised Node can show a desktop a false list and run anything it likes. That's §7's first row.
+
+#### Consequences
+- **dn-sync:**
+  - protocol minor 2, with `AddonsRequest`, `Addons`, `AddonConsent`, `AddonConsentApplied` and `AddonConsentRefused`;
+  - the signed and sealed wrapper for calls through the Relay;
+  - from minor 2, `Refused` with the protocol version for a message the peer can't read;
+  - a short section in its design note on these messages. They aren't synced records, and nothing about them goes into the sync log;
+  - the refusal codes `malformed`, `wrong_node`, `not_a_member`, `not_a_desktop`, `bad_signature`, `before_pairing`, `clock`, `unknown_addon`, `manifest_changed`, `not_asked`, `superseded`, `replayed` and `too_many`;
+  - strict Ed25519 verification for consents.
+- **dn-plugin-api:** `canonical_json` (integers within ±(2^53−1)), `manifest_sha256` and `permission_request_sha256(api_major, request)`, with `sha2`.
+- **dn-addons:** `app_addon_signed_consent`, `app_addon_consent_tombstone` and `Consent::Signed` (the nonce table is dn-sync's `sync_signed_nonces`), which grants only from the signed message. `NotYet` goes. No add-on jobs run on a Node in this slice.
+- **The desktop:** computes the manifest and request hashes itself and refuses to send on a mismatch.
+- **A Design System addition for AddonsSettings and AddonConsent:**
+  - the "On ‹Node›" group;
+  - "Allow on ‹Node›";
+  - "Allowed from ‹device›", and its removed-device form;
+  - the not-reachable and not-confirmed messages.
+- **The phone app** (its own ADR) can use the same signed message later. For now only desktops may sign consent.
 
 ### 7. Secrets on a machine without a desktop keychain
 A Node needs provider keys, tool tokens, its device key and the key for its database. On a headless server, there's often no unlocked keychain.
@@ -243,6 +484,7 @@ Each path runs the Node as a **dedicated, unprivileged user**, with its data in 
 
 - **GPU access** for a local model is documented per path. That covers the NVIDIA container runtime on Docker; on macOS, a Metal-capable LaunchAgent session.
 - The desktop app never installs a Node behind the user's back. Installing one is a separate, explicit step, so ADR-0013's "the app installs no daemon" stays true for the app itself.
+  - **Amendment (accepted, owner 2026-12-11; [ADR-0025](0025-node-is-a-role.md) §5):** the app runs the Node as part of itself while it is open. The background service is installed only by an explicit switch, "Keep running when Almend is closed", after a confirmation and the operating system's own prompt. The sentence above stays true.
 
 ## Options considered
 

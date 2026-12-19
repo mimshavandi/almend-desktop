@@ -3,7 +3,7 @@
 // an add-on build adds them.
 
 import type { Api } from "./commands";
-import type { AddonJob, AddonPermissionView, AddonSummary, HeldCall } from "./types";
+import type { AddonJob, AddonPermissionView, AddonSummary, HeldCall, RenderedView } from "./types";
 
 type AddonApi = Pick<
   Api,
@@ -13,22 +13,36 @@ type AddonApi = Pick<
   | "addonsPendingConsent"
   | "addonConsent"
   | "addonSetPermission"
+  | "addonSetOriginGrant"
+  | "addonSetToolAlwaysAsk"
   | "addonSetEnabled"
   | "addonCloudConsentBegin"
   | "addonSetModelsLocalOnly"
   | "addonsStartJobs"
   | "addonsPaused"
   | "addonsSetPaused"
+  | "nodeAddons"
+  | "nodeAddonConsent"
+  | "nodeAddonsSetPaused"
+  | "addonsBudget"
+  | "addonsSetBudget"
   | "addonSetJobEnabled"
   | "addonSetMissedRule"
   | "addonAnswerQuestion"
   | "addonAnswerHeld"
+  | "addonViews"
+  | "addonViewRender"
+  | "addonViewPress"
+  | "addonViewsWatch"
 >;
 
 export function mockAddons(): AddonApi {
   const now = Math.floor(Date.now() / 1000);
   let watch: (() => void) | null = null;
   let paused = false;
+  let nodeAllowed = false;
+  let nodePaused = false;
+  let budget: number | null = null;
   let enabled = true;
   let localOnly = true;
   const perms: AddonPermissionView[] = [
@@ -62,6 +76,15 @@ export function mockAddons(): AddonApi {
     ],
     question: null,
     running: false,
+    usage: [
+      { day: 20_800, runs: 1, tokens: 3_100 },
+      { day: 20_799, runs: 1, tokens: 5_200 },
+      { day: 20_798, runs: 0, tokens: 0 },
+      { day: 20_797, runs: 2, tokens: 10_100 },
+      { day: 20_796, runs: 0, tokens: 0 },
+      { day: 20_795, runs: 0, tokens: 0 },
+      { day: 20_794, runs: 0, tokens: 0 },
+    ],
   };
   let held: HeldCall[] = [
     {
@@ -84,6 +107,8 @@ export function mockAddons(): AddonApi {
     waiting: held.length,
     has_jobs: true,
     cloud_refused: null,
+    cloud_review: false,
+    budget_reached: null,
   });
   return {
     addonsList: async () => [summary()],
@@ -97,9 +122,11 @@ export function mockAddons(): AddonApi {
       chats_all: true,
       chats_projects: [],
       knowledge_projects: [],
+      tools: [],
       jobs: [{ ...job }],
       held,
       models_local_only: localOnly,
+      cloud_covers_background: false,
     }),
     addonsPendingConsent: async () =>
       perms.some((p) => !p.asked)
@@ -122,16 +149,22 @@ export function mockAddons(): AddonApi {
       }
       return null;
     },
+    addonSetOriginGrant: async () => null,
     addonSetPermission: async (_id, permission, on) => {
       const p = perms.find((x) => x.permission === permission);
       if (p !== undefined) p.allowed = on;
       return null;
     },
+    addonSetToolAlwaysAsk: async () => null,
     addonSetEnabled: async (_id, on) => {
       enabled = on;
       return null;
     },
-    addonCloudConsentBegin: async () => "mock-consent",
+    addonCloudConsentBegin: async () => ({
+      token: "mock-consent",
+      chat_provider: "OpenAI",
+      background_provider: "Google Gemini",
+    }),
     addonSetModelsLocalOnly: async (_id, on) => {
       localOnly = on;
       return null;
@@ -142,7 +175,61 @@ export function mockAddons(): AddonApi {
       paused = p;
       return null;
     },
+    nodeAddons: async () => ({
+      node: "Home server",
+      jobs_paused: nodePaused,
+      addons: [
+        {
+          id: "triage",
+          name: "Inbox triage",
+          version: "1.0.0",
+          state: "running",
+          reason: null,
+          needs_consent: !nodeAllowed,
+          has_jobs: true,
+          allowed_from: nodeAllowed ? { device: "Work laptop", removed: false, at: now } : null,
+          consent: {
+            id: "triage",
+            name: "Inbox triage",
+            version: "1.0.0",
+            first: true,
+            permissions: [
+              { permission: "memory", asked: false, allowed: false, tools: [], hosts: [] },
+              { permission: "jobs", asked: false, allowed: false, tools: [], hosts: [] },
+            ],
+          },
+          kept: [],
+          shown: {
+            manifest_sha256: "a".repeat(64),
+            version: "1.0.0",
+            requests: [
+              { permission: "memory", request_sha256: "b".repeat(64) },
+              { permission: "jobs", request_sha256: "c".repeat(64) },
+            ],
+          },
+        },
+      ],
+    }),
+    nodeAddonsSetPaused: async (p) => {
+      nodePaused = p;
+      return p;
+    },
+    nodeAddonConsent: async () => {
+      nodeAllowed = true;
+      return null;
+    },
+    addonsBudget: async () => ({ tokens: budget, used_today: 0, suggested: 12_400, reached_at: null }),
+    addonsSetBudget: async (tokens) => {
+      budget = tokens;
+      return null;
+    },
     addonSetJobEnabled: async (_id, _job, on) => {
+      if (on && budget === null) {
+        throw {
+          code: "budget_required",
+          message: "Set a daily token budget before turning on a job, so background jobs can't use more than you planned.",
+        };
+      }
       job.enabled = on;
       return null;
     },
@@ -157,5 +244,67 @@ export function mockAddons(): AddonApi {
       watch?.();
       return null;
     },
+    addonViews: async () => [
+      { addon: "brief", addon_name: "Brief", view: "today", title: "Morning brief", placement: "sidebar" },
+    ],
+    addonViewRender: async () => meetingBrief,
+    addonViewPress: async (_addon, _view, verb) =>
+      verb.verb === "choose_model"
+        ? { open: "model_choice", slot: verb.slot }
+        : verb.verb === "open_mail_thread"
+          ? { open: "link", url: `https://mail.example/t/${verb.thread}` }
+          : { open: "addon_setting", addon: "brief", key: verb.verb === "open_addon_setting" ? verb.key : "" },
+    addonViewsWatch: async () => null,
   };
 }
+
+/** The morning brief as the app draws it: one meeting, as AddonView's blocks (made-up names). */
+const meetingBrief: RenderedView = {
+  title: "Morning brief",
+  blocks: [
+    {
+      kind: "section",
+      title: "H2 roadmap workshop",
+      subtitle: "Wed 19 May \u00b7 10:00\u201313:00 \u00b7 Harbourline office",
+      blocks: [
+        {
+          kind: "items",
+          items: [
+            {
+              title: "Ruben Osei",
+              subtitle: "Last mail: Driver app staging access \u00b7 12 May",
+              reason: null,
+              badges: ["Organiser"],
+              actions: [
+                {
+                  kind: "verb",
+                  verb: { verb: "open_mail_thread", server: "gmail", thread: "18c2f" },
+                  label: "Open",
+                  available: true,
+                },
+              ],
+            },
+            {
+              title: "Anja Kowalski",
+              subtitle: "No mail with them in the last 7 days",
+              reason: null,
+              badges: ["Not answered"],
+              actions: [],
+            },
+          ],
+        },
+        {
+          kind: "model_text",
+          model: "local:qwen3-8b",
+          local: true,
+          source: "your mail",
+          complete: false,
+          lines: [
+            ["Ruben Osei, you're waiting for", "access to the driver-app staging environment, needed by Thursday"],
+            ["Anja Kowalski, waiting for you", "whether the legal changes fit into v2 before Monday"],
+          ],
+        },
+      ],
+    },
+  ],
+};

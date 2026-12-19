@@ -39,6 +39,7 @@ impl InProcessTool for Recorder {
                 content: serde_json::json!([{"type": "text", "text": "done"}]),
                 structured_content: None,
                 is_error: false,
+                origins: Default::default(),
             })
         })
     }
@@ -336,6 +337,7 @@ async fn narrowing_is_inherited_by_an_add_ons_handler_and_enforced_by_the_execut
         cancel: CancelToken::new(),
         allowed_tools: Vec::new(),
         incognito: false,
+        origins: Default::default(),
     };
     let out = narrowed
         .execute(
@@ -445,7 +447,8 @@ async fn removing_an_add_on_removes_its_tools_and_grants() {
     assert!(!ex.gate().is_satisfied(
         "conv:conv",
         "plugin.notes.save",
-        ApprovalPolicy::AskOncePerConversation
+        ApprovalPolicy::AskOncePerConversation,
+        RiskTier::LowWrite
     ));
 }
 

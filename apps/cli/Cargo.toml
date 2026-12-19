@@ -7,6 +7,14 @@ publish.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[lib]
+name = "dn_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "dn"
+path = "src/main.rs"
+
 [features]
 cuda = ["dn-inference/cuda"]
 vulkan = ["dn-inference/vulkan"]
@@ -14,6 +22,7 @@ vulkan = ["dn-inference/vulkan"]
 [dependencies]
 dn-core.workspace = true
 dn-agent.workspace = true
+dn-artifacts = { path = "../../crates/dn-artifacts", version = "0.1.0" }
 dn-runtime.workspace = true
 dn-data.workspace = true
 dn-tools = { path = "../../crates/dn-tools", version = "0.1.0" }
@@ -22,12 +31,12 @@ dn-knowledge = { path = "../../crates/dn-knowledge", version = "0.1.0" }
 dn-memory = { path = "../../crates/dn-memory", version = "0.1.0" }
 dn-inference = { workspace = true, features = ["llamacpp"] }
 dn-models.workspace = true
+dn-setup-eval = { path = "../../crates/dn-setup-eval", version = "0.1.0" }
 dn-secrets.workspace = true
 dn-providers.workspace = true
 dn-store.workspace = true
-dn-sync.workspace = true
-dn-jobs.workspace = true
 dn-plugin-api.workspace = true
+dn-node.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true

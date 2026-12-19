@@ -4,7 +4,8 @@
 
 use crate::state::AppState;
 use crate::window_fit::{self, Decorations, Rect, Saved, Screen};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tauri::{
     Manager, PhysicalPosition, PhysicalSize, Runtime, WebviewWindow, WebviewWindowBuilder, Window,
     WindowEvent,
@@ -189,23 +190,137 @@ pub fn on_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
     }
 }
 
-/// Writes what the tracker holds. Called when the window closes and when the app quits.
-pub fn persist<R: Runtime>(app: &tauri::AppHandle<R>) {
-    let (Some(t), Some(state)) = (
-        app.try_state::<Tracker>(),
-        app.try_state::<std::sync::Arc<AppState>>(),
-    ) else {
-        return;
-    };
-    let Some(saved) = t.get() else {
-        return;
-    };
-    match state.db() {
-        Ok(db) => {
-            if let Err(e) = crate::settings::save_window(&db, &saved) {
+/// How long a save waits for the database. Past it the save is given up with a warning: the
+/// window's place is not worth a hung app (#1083).
+const SAVE_WAIT: Duration = Duration::from_secs(2);
+
+/// What the save at quit may wait: it holds up the exit, so it is shorter.
+const QUIT_WAIT: Duration = Duration::from_secs(1);
+
+/// Writes `saved`, waiting at most `wait` for the database. Whether it was written.
+fn write(state: &AppState, saved: &Saved, wait: Duration) -> bool {
+    match state.db_within(wait) {
+        Ok(Some(db)) => match crate::settings::save_window(&db, saved) {
+            Ok(()) => true,
+            Err(e) => {
                 tracing::warn!("could not save the window position: {e}");
+                false
             }
+        },
+        Ok(None) => {
+            tracing::warn!("could not save the window position: the database stayed busy");
+            false
         }
-        Err(e) => tracing::warn!("could not save the window position: {}", e.message),
+        Err(e) => {
+            tracing::warn!("could not save the window position: {}", e.message);
+            false
+        }
+    }
+}
+
+/// Saves on a thread of its own, and returns at once. The window's event loop calls this, and
+/// it must never wait for the database, which a long query or a stuck task can hold.
+fn write_in_background(state: Arc<AppState>, saved: Saved) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("window-save".into())
+        .spawn(move || {
+            write(&state, &saved, SAVE_WAIT);
+        })
+        .map(drop)
+}
+
+fn pending<R: Runtime>(app: &tauri::AppHandle<R>) -> Option<(Arc<AppState>, Saved)> {
+    let t = app.try_state::<Tracker>()?;
+    let state = app.try_state::<Arc<AppState>>()?;
+    Some((Arc::clone(&*state), t.get()?))
+}
+
+/// Saves what the tracker holds, without waiting: for when the window closes or the app is
+/// asked to quit, on the thread that runs the UI.
+pub fn persist<R: Runtime>(app: &tauri::AppHandle<R>) {
+    let Some((state, saved)) = pending(app) else {
+        return;
+    };
+    if let Err(e) = write_in_background(state, saved) {
+        tracing::warn!("could not save the window position: {e}");
+    }
+}
+
+/// The last save, as the app exits: nothing runs after it, so it waits (at most
+/// [`QUIT_WAIT`]) for the database instead of leaving a thread behind.
+pub fn persist_at_exit<R: Runtime>(app: &tauri::AppHandle<R>) {
+    if let Some((state, saved)) = pending(app) {
+        write(&state, &saved, QUIT_WAIT);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn saved() -> Saved {
+        Saved {
+            monitor: Some("Built-in".into()),
+            x: 10.0,
+            y: 20.0,
+            w: 900.0,
+            h: 700.0,
+            maximized: false,
+            origin: Some((0, 0)),
+        }
+    }
+
+    /// #1083: the main thread was stuck in the window's save, waiting for the database that
+    /// other threads held. The save now runs on its own thread and gives up after a bound.
+    #[test]
+    fn saving_does_not_wait_for_a_busy_database_and_lands_when_it_frees() {
+        let state = Arc::new(AppState::in_memory().unwrap());
+        let busy = state.db().unwrap();
+        let started = Instant::now();
+        write_in_background(Arc::clone(&state), saved()).unwrap();
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "the caller waited {:?}",
+            started.elapsed()
+        );
+        drop(busy);
+        for _ in 0..200 {
+            if crate::settings::load_window(&state.db().unwrap())
+                .unwrap()
+                .is_some()
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            crate::settings::load_window(&state.db().unwrap()).unwrap(),
+            Some(saved())
+        );
+    }
+
+    #[test]
+    fn a_save_that_cannot_get_the_database_gives_up_in_time() {
+        let state = Arc::new(AppState::in_memory().unwrap());
+        let (held, release) = std::sync::mpsc::channel::<()>();
+        let (taken, wait_taken) = std::sync::mpsc::channel::<()>();
+        let holder = Arc::clone(&state);
+        let t = std::thread::spawn(move || {
+            let _db = holder.db().unwrap();
+            taken.send(()).unwrap();
+            let _ = release.recv();
+        });
+        wait_taken.recv().unwrap();
+        let started = Instant::now();
+        assert!(!write(&state, &saved(), Duration::from_millis(100)));
+        let took = started.elapsed();
+        assert!(
+            took >= Duration::from_millis(100) && took < Duration::from_secs(2),
+            "{took:?}"
+        );
+        held.send(()).unwrap();
+        t.join().unwrap();
+        assert!(write(&state, &saved(), Duration::from_millis(100)));
     }
 }

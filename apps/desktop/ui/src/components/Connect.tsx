@@ -1,7 +1,10 @@
-import { Check, ChevronDown, ChevronRight, ExternalLink, LogIn, Plug, RotateCcw, TriangleAlert } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, ExternalLink, KeyRound, LogIn, Plug, RotateCcw, TriangleAlert } from "lucide-react";
+import { CloudConsentDialog } from "./CloudConsentDialog";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import type { Api } from "../ipc/commands";
-import { errorMessage, type ConnectEntryView, type ConnectView, type McpServerStatus } from "../ipc/types";
+import { errorMessage, type ConnectEntryView, type ConnectView, type McpServerStatus, type OwnAppInput } from "../ipc/types";
+import { ConnectOnNode, type NodeState } from "./ConnectOnNode";
+import { OwnAppSetup } from "./OwnAppSetup";
 import { Badge, Button, ICON, InlineMessage, Skeleton } from "./primitives";
 
 /**
@@ -27,10 +30,27 @@ export function ConnectCard({
   const [busy, setBusy] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
+  // The entry whose own-app setup (#478) is open.
+  const [setup, setSetup] = useState<string | null>(null);
   // Connects the person cancelled: their sign-in ends later with an error nobody needs to see.
   const cancelled = useRef(new Set<string>());
 
+  // The paired Node, asked each time the card loads: nothing is remembered about it.
+  const [node, setNode] = useState<NodeState>({ kind: "none" });
+  const loadNode = useCallback(async () => {
+    try {
+      const n = await api.nodeConnectServers();
+      setNode({ kind: "ok", node: n.node, servers: n.servers });
+    } catch (e) {
+      const code = (e as { code?: string } | null)?.code;
+      // No Node paired, or one too old to take services: nothing about Nodes is shown.
+      if (code === undefined || code === "node_not_paired" || code === "node_version") setNode({ kind: "none" });
+      else setNode({ kind: "offline", node: "your Node" });
+    }
+  }, [api]);
+
   const load = useCallback(async () => {
+    void loadNode();
     try {
       setView(await api.connectCatalogue());
       setLoadError(null);
@@ -38,7 +58,7 @@ export function ConnectCard({
       setView(null);
       setLoadError(errorMessage(e));
     }
-  }, [api]);
+  }, [api, loadNode]);
 
   useEffect(() => {
     void load();
@@ -73,10 +93,22 @@ export function ConnectCard({
       return next;
     });
 
+  // Once sign-in works, a service with Google's data rules asks once about cloud models.
+  const [consentFor, setConsentFor] = useState<{ serverId: string; service: string } | null>(null);
+  const askConsent = async (serverId: string, service: string) => {
+    try {
+      const s = (await api.listMcpServers()).servers.find((x) => x.id === serverId);
+      if (s?.cloud_consent != null && !s.cloud_consent.asked) setConsentFor({ serverId, service });
+    } catch {
+      // Not asking now is safe: nothing goes to a cloud model without an answer.
+    }
+  };
+
   const signIn = async (e: ConnectEntryView, serverId: string) => {
     cancelled.current.delete(serverId);
     try {
       await api.signInMcpServer(serverId);
+      void askConsent(serverId, e.service);
     } catch (err) {
       if (!cancelled.current.has(serverId)) setError(e.id, `Couldn't add ${e.service}: ${errorMessage(err)}`);
     }
@@ -98,6 +130,23 @@ export function ConnectCard({
       setError(e.id, `Couldn't add ${e.service}: ${errorMessage(err)}`);
     } finally {
       setBusy(null);
+    }
+  };
+
+  /** Adds a service with the person's own app and signs in; errors go to the setup dialog. */
+  const connectOwnApp = async (e: ConnectEntryView, app: OwnAppInput | null) => {
+    setError(e.id, null);
+    let serverId = e.server_id;
+    if (serverId === null) {
+      const v = await api.connectOwnApp(e.id, app);
+      setView(v);
+      onChanged();
+      serverId = v.entries.find((x) => x.id === e.id)?.server_id ?? null;
+    }
+    if (serverId !== null) {
+      cancelled.current.delete(serverId);
+      await api.signInMcpServer(serverId);
+      void askConsent(serverId, e.service);
     }
   };
 
@@ -214,10 +263,12 @@ export function ConnectCard({
         );
         const show = (
           <Button variant="ghost" size="sm" aria-label={`Show ${e.service} in tool servers`} onClick={() => showInToolServers(st, e)}>
-            Show in tool servers
+            Show in Tools
           </Button>
         );
-        const meta = `Run by ${e.vendor} · Sign in with ${e.vendor} · Reviewed ${formatDate(e.review_date)}`;
+        const ownApp = e.sign_in === "oauth" ? null : e.sign_in === "google" ? "Google" : "Microsoft";
+        const meta = `Run by ${e.vendor} · ${ownApp === null ? `Sign in with ${e.vendor}` : `Uses your own ${ownApp} app`} · Reviewed ${formatDate(e.review_date)}`;
+        const startSetup = () => setSetup(e.id);
 
         let body: React.ReactNode;
         let actions: React.ReactNode;
@@ -250,7 +301,7 @@ export function ConnectCard({
               <Button
                 icon={<RotateCcw {...ICON} aria-hidden="true" />}
                 aria-label={`Try connecting ${e.service} again`}
-                onClick={() => void connect(e)}
+                onClick={() => (ownApp === null ? void connect(e) : startSetup())}
               >
                 Try again
               </Button>
@@ -320,9 +371,19 @@ export function ConnectCard({
             actions = (
               <>
                 {details}
-                <Button icon={<Plug {...ICON} aria-hidden="true" />} aria-label={`Connect ${e.service}`} onClick={() => void connect(e)}>
-                  Connect
-                </Button>
+                {ownApp === null ? (
+                  <Button icon={<Plug {...ICON} aria-hidden="true" />} aria-label={`Connect ${e.service}`} onClick={() => void connect(e)}>
+                    Connect
+                  </Button>
+                ) : (
+                  <Button
+                    icon={<KeyRound {...ICON} aria-hidden="true" />}
+                    aria-label={`Set up ${ownApp} app for ${e.service}`}
+                    onClick={startSetup}
+                  >
+                    Set up {ownApp} app
+                  </Button>
+                )}
               </>
             );
           }
@@ -340,6 +401,7 @@ export function ConnectCard({
               <div className="row-main">{body}</div>
               <div className="row-actions mcp-actions">{actions}</div>
             </div>
+            {node.kind !== "none" && <ConnectOnNode api={api} entry={e} node={node} reload={loadNode} />}
             {open.has(e.id) && (
               <dl className="connect-details" id={detailsId}>
                 <dt>Server</dt>
@@ -367,7 +429,7 @@ export function ConnectCard({
                 <dd>
                   {formatDate(e.review_date)}, from{" "}
                   <Button variant="ghost" size="sm" icon={<ExternalLink {...ICON} aria-hidden="true" />} onClick={() => void openPage(e, e.review_source)}>
-                    {e.vendor}'s tool server page
+                    {e.vendor}'s page
                   </Button>
                 </dd>
               </dl>
@@ -375,11 +437,69 @@ export function ConnectCard({
           </Fragment>
         );
       })}
+      {view.entries
+        .filter((e) => e.id === setup)
+        .map((e) => (
+          <OwnAppSetup
+            key={e.id}
+            entry={e}
+            open
+            onOpenChange={(o) => !o && setSetup(null)}
+            onOpenLink={(url) => void openPage(e, url)}
+            onConnect={(app) => connectOwnApp(e, app)}
+          />
+        ))}
+      {consentFor !== null && (
+        <CloudConsentDialog
+          api={api}
+          serverId={consentFor.serverId}
+          service={consentFor.service}
+          open
+          onOpenChange={(o) => !o && setConsentFor(null)}
+        />
+      )}
+      {/* On the Node but no longer in the list: still removable. */}
+      {node.kind === "ok" &&
+        node.servers
+          .filter((n) => !view.entries.some((e) => e.id === n.server))
+          .map((n) => (
+            <Fragment key={`node-only-${n.server}`}>
+              <div className="row" data-testid="connect-row" data-entry={n.server}>
+                <div className="row-main">
+                  <span className="row-title">{n.server}</span>
+                  <span className="dn-help">Not in Almend's list of services any more.</span>
+                </div>
+              </div>
+              <ConnectOnNode api={api} entry={goneEntry(n.server)} node={node} reload={loadNode} />
+            </Fragment>
+          ))}
       <div className="dn-visually-hidden" role="status" aria-live="polite">
         {announce}
       </div>
     </section>
   );
+}
+
+/** A service the Node has that this app's list no longer offers: only removal is left. */
+function goneEntry(id: string): ConnectEntryView {
+  return {
+    id,
+    service: id,
+    vendor: id,
+    summary: "",
+    url: "",
+    scopes: [],
+    terms_url: "",
+    data: "",
+    review_date: "",
+    review_source: "",
+    reviewed: false,
+    offered: false,
+    sign_in: "oauth",
+    own_app_ready: false,
+    server_id: null,
+    node_ok: false,
+  };
 }
 
 function stateWords(s: string): string {

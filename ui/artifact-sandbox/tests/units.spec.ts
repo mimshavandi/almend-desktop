@@ -1,9 +1,10 @@
 // Pure-function checks (no browser needed).
 import { expect, test } from "@playwright/test";
+import { drawDoc } from "../src/doc-html";
 import { FIX_PROMPT_MAX_CHARS, buildFixPrompt } from "../src/fix";
 import { isSeparateOrigin } from "../src/origin";
 import { parseFrameMessage } from "../src/protocol";
-import { base64DecodedLength, joinRelative, pathProblem, resolveImport } from "../src/runtime/files";
+import { base64DecodedLength, joinRelative, pathProblem, resolveImport, rewriteCssUrls } from "../src/runtime/files";
 
 test.describe("isSeparateOrigin (custom schemes have URL.origin === 'null')", () => {
   const cases: [string, string, boolean][] = [
@@ -84,5 +85,151 @@ test.describe("multi-file paths and imports (runtime/files.ts, the same rules as
       expect(() => r("index.tsx", bad), bad).toThrow();
     }
     expect(joinRelative("a/b.ts", "../../x")).toBeNull();
+  });
+
+  test("CSS url() is rewritten only for exact binary assets of the table, joined to the stylesheet's folder", () => {
+    const paths = new Set(["index.tsx", "styles.css", "css/theme.css", "img/dot.png", "fonts/a.woff2", "data/rows.json", "notes.txt"]);
+    const asset = (p: string) => `blob:x/${p}`;
+    const rw = (css: string, from = "styles.css") => rewriteCssUrls(css, from, paths, asset);
+    // Quoted either way, bare, spaces inside, upper case: all the same file.
+    expect(rw('a { background: url("img/dot.png") } b { background: URL( \'./img/dot.png\' ) } c { background: url(img/dot.png) }')).toBe(
+      'a { background: url("blob:x/img/dot.png") } b { background: url("blob:x/img/dot.png") } c { background: url("blob:x/img/dot.png") }',
+    );
+    // Relative to the stylesheet, not to the entry.
+    expect(rw("a { background: url(../img/dot.png) }", "css/theme.css")).toBe('a { background: url("blob:x/img/dot.png") }');
+    expect(rw("@font-face { src: url(fonts/a.woff2) format('woff2') }")).toBe("@font-face { src: url(\"blob:x/fonts/a.woff2\") format('woff2') }");
+    // Everything else is left exactly as written: the frame's CSP still decides.
+    for (const same of [
+      "url(https://evil.example/a.png)",
+      "url(//evil.example/a.png)",
+      "url(/img/dot.png)",
+      "url(data:image/png;base64,AAAA)",
+      "url(blob:abc)",
+      "url(javascript:alert(1))",
+      "url(#frag)",
+      "url(img/dot.png?x=1)",
+      "url(img/dot.png#a)",
+      "url(img/missing.png)",
+      "url(img/DOT.png)",
+      "url(../img/dot.png)", // climbs out of the root from styles.css
+      "url(data/rows.json)", // not an asset
+      "url(notes.txt)",
+      "url(styles.css)",
+      "url(index.tsx)",
+      "url(img/dot\\.png)", // an escape: not decoded
+      'url("img/dot.png" )x',
+      "url()",
+      'url("")',
+    ]) {
+      const out = rw(`a { background: ${same} }`);
+      if (same === 'url("img/dot.png" )x') expect(out, same).toBe('a { background: url("blob:x/img/dot.png")x }');
+      else expect(out, same).toBe(`a { background: ${same} }`);
+    }
+    // No asset URL is made for what isn't rewritten.
+    const made: string[] = [];
+    rewriteCssUrls("a { b: url(https://e.example/x.png) url(missing.png) url(img/dot.png) }", "styles.css", paths, (p) => (made.push(p), "u"));
+    expect(made).toEqual(["img/dot.png"]);
+  });
+
+  test("the URLs a stylesheet gets are capped, so a big font can't be inlined without bound", () => {
+    const paths = new Set(["index.tsx", "fonts/a.woff2"]);
+    const font = "x".repeat(1024 * 1024); // 1 MiB, as one data: URL
+    const refs = 10;
+    const css = Array.from({ length: refs }, () => "a { src: url(fonts/a.woff2) }").join("\n");
+    const out = rewriteCssUrls(css, "styles.css", paths, () => font);
+    // Five of the ten fit in 5 MiB; the rest stay as written (the CSP refuses them).
+    expect(out.split(font).length - 1).toBe(5);
+    expect(out.split("url(fonts/a.woff2)").length - 1).toBe(refs - 5);
+    expect(out.length).toBeLessThan(5 * 1024 * 1024 + css.length);
+    // A single URL bigger than the whole budget is never inlined.
+    expect(rewriteCssUrls("a { src: url(fonts/a.woff2) }", "styles.css", paths, () => "y".repeat(5 * 1024 * 1024 + 1))).toBe("a { src: url(fonts/a.woff2) }");
+  });
+});
+
+const text = (t: string, marks: unknown[] = []) => ({ type: "text", text: t, marks });
+const DOC = (blocks: unknown[], extra: Record<string, unknown> = {}) =>
+  JSON.stringify({ schema: "almend.doc/1", lang: "de", title: "T <b>", blocks, ...extra });
+
+test.describe("a typed document is drawn as escaped text", () => {
+  const EVIL = `<script>alert(1)</script><img src=x onerror=alert(1)>"'&`;
+  test("hostile text in every place stays text", () => {
+    const d = DOC(
+      [
+        { type: "heading", level: 1, content: [text(EVIL)] },
+        { type: "paragraph", content: [text(EVIL, [{ type: "bold" }, { type: "link", href: `https://a.example/"><script>` }])] },
+        { type: "list", ordered: true, items: [[{ type: "paragraph", content: [text(EVIL)] }]] },
+        { type: "table", header_rows: 1, columns: 1, rows: [[[text(EVIL)]], [[text(EVIL)]]] },
+        { type: "image", asset: "a".repeat(64), alt: EVIL, caption: [text(EVIL)] },
+        { type: "quote", content: [{ type: "paragraph", content: [text(EVIL)] }] },
+        { type: "code", language: EVIL, text: EVIL },
+        { type: "callout", kind: "warning", content: [{ type: "paragraph", content: [text(EVIL)] }] },
+        { type: "divider" },
+        { type: "page_break" },
+      ],
+      { sources: [{ id: "s1", title: EVIL, url: EVIL }] },
+    );
+    const { html, lang, title } = drawDoc(d);
+    // No script, handler attribute, link target or image tag from the document.
+    // Only our own tags and attributes exist; the document's text is all inside them as text.
+    const tags = [...html.matchAll(/<\/?([a-z0-9]+)((?:\s[^<>]*)?)>/g)];
+    const allowed = new Set(["h1","h2","p","span","strong","ol","ul","li","table","thead","tbody","tr","th","td","figure","div","figcaption","blockquote","pre","code","aside","hr","section"]);
+    for (const [, name, attrs] of tags) {
+      expect(allowed.has(name!), name).toBe(true);
+      for (const [, attr] of (attrs ?? "").replace(/"[^"]*"/g, "\"\"").matchAll(/\s([a-z-]+)=/g)) {
+        expect(["class","title","role","aria-label","aria-hidden","aria-labelledby","scope","data-language","id"]).toContain(attr);
+      }
+    }
+    expect(html.includes("<")).toBe(true);
+    expect(html.replace(/<[^<>]*>/g, "")).not.toMatch(/[<>"']/);
+    expect(html).toContain("&#60;script&#62;alert(1)&#60;/script&#62;");
+    expect(lang).toBe("de");
+    expect(title).toBe("T <b>");
+  });
+
+  test("structure: headings, header cells, citations, sources, alt text", () => {
+    const { html } = drawDoc(
+      DOC(
+        [
+          { type: "heading", level: 2, content: [text("A")] },
+          { type: "table", header_rows: 1, columns: 2, rows: [[[text("H1")], [text("H2")]], [[text("x")], [text("y")]]] },
+          { type: "paragraph", content: [text("see "), { type: "citation", source: "s1" }, { type: "citation", source: "nope" }] },
+          { type: "image", asset: "b".repeat(64), alt: "A chart" },
+          { type: "image", asset: "b".repeat(64), decorative: true },
+        ],
+        { sources: [{ id: "s1", title: "Book" }] },
+      ),
+    );
+    expect(html).toContain("<h2>A</h2>");
+    expect(html).toContain('<thead><tr><th scope="col">H1</th><th scope="col">H2</th></tr></thead>');
+    expect(html).toContain('<sup class="cite">[1]</sup><sup>[?]</sup>');
+    expect(html).toContain('role="img" aria-label="A chart"');
+    expect(html).toContain('aria-hidden="true">Picture');
+    expect(html).toContain('<li id="src-1">Book</li>');
+  });
+
+  test("anything not the stored shape is refused, with no document text in the error", () => {
+    const bad = [
+      "not json",
+      "[]",
+      JSON.stringify({ schema: "almend.doc/2", lang: "en", title: "x", blocks: [] }),
+      DOC([{ type: "script", text: "SECRET" }]),
+      DOC([{ type: "heading", level: 9, content: [] }]),
+      DOC([{ type: "paragraph", content: [{ type: "html", html: "SECRET" }] }]),
+      DOC([{ type: "paragraph", content: [text("SECRET", [{ type: "style" }])] }]),
+      DOC([{ type: "callout", kind: "SECRET", content: [] }]),
+    ];
+    for (const d of bad) {
+      let msg = "";
+      try {
+        drawDoc(d);
+      } catch (e) {
+        msg = (e as Error).message;
+      }
+      expect(msg, d).not.toBe("");
+      expect(msg).not.toContain("SECRET");
+    }
+    let nest: unknown = { type: "paragraph", content: [] };
+    for (let i = 0; i < 20; i++) nest = { type: "quote", content: [nest] };
+    expect(() => drawDoc(DOC([nest]))).toThrow();
   });
 });

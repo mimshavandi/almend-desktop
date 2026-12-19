@@ -1,0 +1,29 @@
+dn-oml
+======
+
+This crate is part of Almend Desktop and is licensed under the PolyForm Shield
+License 1.0.0 (see the repository's LICENSE), except for the part listed below.
+
+Part copied from the Open Model Link specification
+--------------------------------------------------
+
+`src/manifest.schema.json` is the app manifest's JSON Schema from the Open Model
+Link specification, https://github.com/mimshavandi/open-model-link, file
+`schemas/manifest.schema.json` at commit
+8be5ceee39017029657f440c6c0547d9d0b64e77, copied unchanged.
+
+    Licensed under the Apache License, Version 2.0 (the "License");
+    you may not use this file except in compliance with the License.
+    You may obtain a copy of the License at
+
+        http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+
+It remains under the Apache License 2.0, whose full text is in
+LICENSE-APACHE-2.0 next to this file (copied from the specification's LICENSE at
+that commit).

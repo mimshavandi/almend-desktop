@@ -22,6 +22,13 @@ export function describeModel(ref: string | null, catalog: ModelCatalog | null):
   return { local: false, text: `${a} · ${rest.join(":")}` };
 }
 
+/** The provider's name for a model that doesn't run on this device, or `null` for one that does. */
+export function providerName(ref: string | null, catalog: ModelCatalog | null): string | null {
+  const info = describeModel(ref, catalog);
+  if (info === null || info.local) return null;
+  return info.text.split(" · ")[0] ?? null;
+}
+
 /** The model chat will use: the Chat slot's model, and only that (#219: an empty slot is
  * never filled by an automatic pick; the first suitable model fills it once). */
 export function chatModel(catalog: ModelCatalog | null, _devFake: boolean): string | null {
@@ -55,4 +62,22 @@ export function modelName(ref: string, catalog: ModelCatalog | null): string {
     return `${rest.join(":")} (${provider})`;
   }
   return ref;
+}
+
+/** A Hugging Face repository id's name without "-GGUF": "Qwen/Qwen3-30B-A3B-GGUF" is "Qwen3-30B-A3B".
+ * Nothing else is rewritten, so the name still searches on the Hub (#1049). */
+export function cachedName(repo: string): string {
+  return (repo.split("/").pop() ?? repo).replace(/-gguf$/i, "");
+}
+
+/** Whose upload a Hugging Face repository is: "Qwen/Qwen3-30B-A3B-GGUF" is "Qwen". */
+export function cachedOwner(repo: string): string | null {
+  const [owner, name] = repo.split("/");
+  return name !== undefined && owner !== "" ? (owner ?? null) : null;
+}
+
+/** "From Qwen on Hugging Face"; "From a file on this computer" when the owner is unknown. */
+export function uploadLine(repo: string): string {
+  const owner = cachedOwner(repo);
+  return owner === null ? "From a file on this computer" : `From ${owner} on Hugging Face`;
 }

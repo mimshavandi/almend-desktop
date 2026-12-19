@@ -1,9 +1,9 @@
 // Tool call, approval and outcome-unknown cards (design-system §4, chat-specific).
 // Approval rules: the title says the action, the exact arguments are always shown, risk has
-// a badge, "Always allow in this chat" is hidden for destructive/sensitive tools, ⌘↵ allows,
+// a badge, "Allow 8 hours" is hidden for destructive/sensitive tools, ⌘↵ allows,
 // Esc denies, and nothing ever auto-allows (an unanswered request is denied by the backend).
 
-import { Check, ChevronRight, CircleAlert, LoaderCircle, ShieldAlert, Wrench } from "lucide-react";
+import { Check, ChevronRight, CircleAlert, Lock, LoaderCircle, ShieldAlert, Wrench } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { ApprovalDecision, ApprovalPrompt, RiskTier, UnknownOutcome } from "../ipc/types";
 import { isMac, mod } from "../platform";
@@ -15,6 +15,22 @@ const SMALL = { size: 12, strokeWidth: 1.5 } as const;
 export function toolLabel(name: string): { server: string | null; tool: string } {
   const m = /^mcp__(.+?)__(.+)$/.exec(name);
   return m ? { server: m[1] ?? null, tool: m[2] ?? name } : { server: null, tool: name };
+}
+
+/** The plain labels of the app's own tools (design ToolCallCard, approved 2026-12-17). */
+const OWN_TOOL_LABELS: Record<string, string> = {
+  artifact_create: "Create artifact",
+  artifact_rewrite: "Rewrite artifact",
+  artifact_update: "Edit artifact",
+  artifact_guide: "Read the artifact guide",
+};
+
+/** What a card's head says: a plain label for the app's own tools, else the tool as it is. */
+export function toolHead(name: string): { label: string; raw: string | null; server: string | null } {
+  const own = OWN_TOOL_LABELS[name];
+  if (own !== undefined) return { label: own, raw: name, server: null };
+  const { server, tool } = toolLabel(name);
+  return { label: tool, raw: null, server };
 }
 
 const RISK: Record<RiskTier, { label: string; tone: "neutral" | "accent" | "warning" | "danger" }> = {
@@ -69,7 +85,7 @@ export function ToolCallCard({
     const t = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(t);
   }, [status]);
-  const { server, tool } = toolLabel(name);
+  const { server, label, raw } = toolHead(name);
   const secs = Math.max(0, Math.round((now - started) / 1000));
   return (
     <div className={`tool-card tool-${status}`} data-testid="tool-call-card">
@@ -83,7 +99,7 @@ export function ToolCallCard({
         <Wrench {...ICON} aria-hidden="true" />
         <span className="tool-name">
           {server !== null && <span className="tool-server">{server} · </span>}
-          {tool}
+          {label}
         </span>
         {status === "running" && (
           <span className="tool-status">
@@ -103,6 +119,12 @@ export function ToolCallCard({
       </button>
       {open && (
         <div className="tool-body">
+          {raw !== null && (
+            <>
+              <div className="tool-label">Tool</div>
+              <pre className="tool-args">{raw}</pre>
+            </>
+          )}
           <div className="tool-label">Arguments</div>
           <Args value={args} />
           {result !== "" && (
@@ -131,11 +153,15 @@ export function ApprovalCard({
   // Input in the first moments after the card appears was meant for whatever the user was
   // doing (⌘↵ in the composer, a double-click on the previous card); it never decides.
   const mountedAt = useRef(Date.now());
+  // A tool that sends, answers or pays always asks: no "Always allow", whatever its policy.
+  const mustAsk = prompt.approval_required === true;
   const canRemember =
+    !mustAsk &&
     prompt.policy === "ask_once_per_conversation" &&
     prompt.risk !== "destructive" &&
     prompt.risk !== "sensitive";
   const titleId = `approval-${prompt.request_id}`;
+  const whyId = `approval-why-${prompt.request_id}`;
 
   // Take focus only when the user isn't typing: never pull focus out of the composer (or
   // any field) mid-message. The live region announces the card either way.
@@ -182,6 +208,7 @@ export function ApprovalCard({
       className="approval-card"
       role="group"
       aria-labelledby={titleId}
+      {...(mustAsk ? { "aria-describedby": whyId } : {})}
       tabIndex={-1}
       onKeyDown={onKeyDown}
       data-testid="approval-card"
@@ -195,6 +222,11 @@ export function ApprovalCard({
         {server !== null ? `${server} · ${tool}` : prompt.capability_id} will receive
       </div>
       <Args value={prompt.arguments} />
+      {mustAsk && (
+        <p id={whyId} className="dn-help approval-why" data-testid="approval-why">
+          <Lock {...SMALL} aria-hidden="true" /> This tool always asks, and each use is recorded.
+        </p>
+      )}
       <div className="approval-actions">
         <Button
           variant="primary"
@@ -209,7 +241,7 @@ export function ApprovalCard({
             loading={busy === "approve_for_conversation"}
             onClick={() => void decide("approve_for_conversation")}
           >
-            Always allow in this chat
+            Allow 8 hours
           </Button>
         )}
         <Button

@@ -203,7 +203,12 @@ The membership is a **hash-chained list of signed events**. Each event names the
 | `Remove` | the device, who asked for the removal, and the **last change from it that is accepted** (its `seq` in the Node's vector at that moment) |
 | `Rotate` | the new epoch, and the new group key wrapped to each remaining device (§8.3) |
 | `Rename` | a device's display name |
+| `Handover` | the old Node gives the role to a desktop that agreed: the new Node's keys, the holder, both signatures, the group's keys wrapped to the new Node (ADR-0025 §3). The next entry is the new Node's `Rotate` |
+| `Takeover` | a desktop takes the role when the old Node is gone, or recovers it from a phone: exactly two removals (the old Node and its holder), a rotation, the signed claim, approval, stops or recovery messages (ADR-0025 §3, §4.2, §4.7). Signed by the new Node |
+| `SetRecovery` | replaces or revokes the recovery code's public key, with the old code's signature or the confirmed 72-hour wait (ADR-0025 §3) |
 
+- **Every entry carries the Node's term** (chain version 2; `Create` is term 0). A `Handover` or `Takeover` raises it by one and names the new Node, which signs every later entry. A device checks an entry against the Node of its term, never a lower one, and a Node identity serves one term only. `Create` also names the `holder` (the computer that holds the role, or `null`) and the `recovery_key` (the public key of the recovery code, or `null`). Version 1 entries are read as term 0.
+- **A `Takeover` is accepted only on the head it names** (`based_on` is the entry before it). Entries are never discarded to resolve a fork, so a stale claim can't bring back a removed device. Whether a takeover has waited long enough is each device's own first-seen check, made before it appends the entry (`dn_sync::node_kinds`).
 - **Every device keeps the whole chain** and checks each event's signature and its link to the event before. A fork in the chain, meaning two events naming the same previous event, can only come from a compromised Node key. The device stops syncing and says so.
 - **A removal can be asked for from any paired device** (ADR-0014 §2). The request is signed and goes to the Node, directly or through the Node's mailbox. Once the Node has written `Remove`, **every device refuses that device's changes after its last accepted `seq`, and the Node refuses its connections.** The device that asked **holds** the removed device's new changes in its inbox at once, without waiting for the Node. Once `Remove` arrives, it applies those up to the last accepted `seq` and drops the rest. It never refuses on its own, because another device might accept the same changes, and the two devices would then differ for good.
 - Changes from the removed device up to its last accepted `seq` stay, so nothing already synced is undone.
@@ -271,12 +276,14 @@ When two devices are connected over the paired channel:
 
 While they stay connected, new changes go straight away. The desktop app keeps its connection to the Node open while it runs (ADR-0014 §4).
 
+**Requests that aren't sync (protocol minor 2).** The same channel carries a Node's add-on list (`AddonsRequest` → `Addons`) and a desktop's signed consent for one add-on (`AddonConsent` → `AddonConsentApplied` or `AddonConsentRefused`, ADR-0014 §6a). They're requests with an answer, not synced records: nothing about them goes into the sync log. A device sends them only to a Node at minor 2 or later; to an older one it sends nothing and says to update it. From minor 2, a peer that gets a message it can't read answers `Refused` with its own protocol version and keeps the channel open.
+
 ### 10.2 Relay mailboxes (ADR-0016 §4.3)
 - **Each device has one restricted sync mailbox** on the Relay the user chose, or none. Its id and the Relay's address are part of the device's `Add` event, so every member knows where to deliver.
 - **Each device grants delivery** to every other member's signing key (ADR-0016 §1). Grants are short-lived (30 days) and renewed as devices sync.
 - **When to deliver:** after a change, a device delivers its envelope to the mailbox of **every member it isn't connected to directly**. A group has a handful of devices, so the cost is small. Duplicates are expected and ignored (§9.3).
 - **Fetching:** a device fetches its mailbox when it starts, when it reconnects to the network, and over a long-poll while it runs. It acknowledges each message once it's in the inbox (§9.1), and the Relay deletes it then.
-- **On removal,** every remaining device **rotates its mailbox:** it closes the old one, makes a new one and issues new grants to the remaining members. The removed device's grants die with the old mailbox, so it can't fill the new ones. The new mailbox ids go to members in a signed record.
+- **On removal,** every remaining device **rotates its mailbox:** it closes the old one, makes a new one and issues new grants to the remaining members. The removed device's grants die with the old mailbox, so it can't fill the new ones. The new mailbox ids go to members in a signed record. The same record carries the sender's call-mailbox descriptor and a fresh grant for each member (ADR-0016 Amendment C2.3).
 - **Size:**
   - Envelopes are padded to the buckets 1, 4, 16, 64 and 256 KiB, and 1 MiB (ADR-0016 §3).
   - A change bigger than 1 MiB, after padding, is split into chunks (§10.3).

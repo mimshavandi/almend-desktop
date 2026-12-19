@@ -20,6 +20,8 @@ dn-core.workspace = true
 futures-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# The one warning when the tool grammar's call rules are not in the shape this crate expects.
+tracing.workspace = true
 # Re-hashes a held LoRA adapter right before llama.cpp loads it (#589).
 sha2.workspace = true
 thiserror.workspace = true
@@ -33,6 +35,8 @@ minijinja-contrib = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["net", "io-util"] }
+# The artifact tool schemas, to check the grammar built from them (tests only).
+dn-artifacts = { path = "../dn-artifacts", version = "0.1.0" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 llama-cpp-2 = { workspace = true, optional = true, features = ["metal"] }

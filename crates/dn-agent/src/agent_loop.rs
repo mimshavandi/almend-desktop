@@ -8,6 +8,7 @@
 //! - the run took longer than [`LoopConfig::time_limit`]. It's checked between steps, while
 //!   the model streams, and between tool calls: a tool that has started is never cut off.
 
+use crate::gen_ai;
 use crate::{CancelToken, ToolContext, ToolExecutor, ToolOutput};
 use dn_core::chat::{
     ChatMessage, ChatModel, ChatRequest, ContentPart, EventStream, FinishReason, Reasoning, Role,
@@ -39,10 +40,17 @@ pub struct LoopConfig {
     pub time_limit: Option<std::time::Duration>,
     /// The run belongs to an incognito chat (passed to tools, #510).
     pub incognito: bool,
+    /// The provider's own web search, when the person chose it in Settings (#369).
+    pub native_web_search: Option<dn_core::chat::NativeWebSearch>,
 }
 
 /// The default for [`LoopConfig::max_identical_calls`].
 pub const MAX_IDENTICAL_CALLS: u32 = 3;
+/// How the stop note starts when the model's own calls to the app's tools kept failing. The UI
+/// shows its Choose model and Try again buttons for a note that starts with it (design
+/// ToolCallCard, approved 2026-12-17).
+pub const MODEL_FAILED_PREFIX: &str = "This model couldn't finish after ";
+
 /// The default for [`LoopConfig::max_tool_error_streak`].
 pub const MAX_TOOL_ERROR_STREAK: u32 = 3;
 
@@ -61,6 +69,7 @@ impl LoopConfig {
             max_tool_error_streak: MAX_TOOL_ERROR_STREAK,
             time_limit: None,
             incognito: false,
+            native_web_search: None,
         }
     }
 
@@ -78,6 +87,7 @@ impl LoopConfig {
             max_tool_error_streak: MAX_TOOL_ERROR_STREAK,
             time_limit: None,
             incognito: false,
+            native_web_search: None,
         }
     }
 }
@@ -283,12 +293,14 @@ async fn run(
         tracing::info!(
             run_id = %result.run_id,
             caller = %result.caller,
-            model = %result.model,
+            gen_ai.provider.name = %gen_ai::provider_name(&result.model),
+            gen_ai.request.model = gen_ai::request_model(&result.model),
             stop = ?result.stop,
             steps = result.steps,
-            input_tokens = result.usage.input_tokens,
-            output_tokens = result.usage.output_tokens,
-            cached_input_tokens = result.usage.cached_input_tokens,
+            gen_ai.usage.input_tokens = result.usage.input_tokens,
+            gen_ai.usage.output_tokens = result.usage.output_tokens,
+            gen_ai.usage.cache_read.input_tokens = result.usage.cached_input_tokens,
+            gen_ai.usage.cache_write.input_tokens = result.usage.cache_write_tokens,
             wall_ms = result.wall_ms,
             first_token_ms = ?result.first_token_ms,
             "run finished"
@@ -313,6 +325,8 @@ async fn run(
     let mut call_counts: std::collections::HashMap<(String, String), u32> =
         std::collections::HashMap::new();
     let mut error_streak = 0u32;
+    // Every failed call of the current streak was one of the app's own tools.
+    let mut streak_own = true;
 
     for step in 0..cfg.max_steps {
         if cancel.is_cancelled() {
@@ -344,23 +358,32 @@ async fn run(
             caller: cfg.caller.clone(),
             cache_prefix: None,
             adapter: None,
+            native_web_search: cfg.native_web_search,
         };
         let built = builder.build(&messages, base).await?;
         last = (built.context, built.dropped);
         let req = built.request;
         // Names, counts and timings only: never message or tool content (traces stay local,
         // but they're still not the place for what the user wrote).
+        // Field names follow the OpenTelemetry GenAI conventions (`gen_ai`).
         let call_span = tracing::info_span!(
-            "model_call",
+            "chat",
+            gen_ai.operation.name = gen_ai::OP_CHAT,
+            gen_ai.provider.name = %gen_ai::provider_name(&cfg.model),
+            gen_ai.request.model = gen_ai::request_model(&cfg.model),
             caller = %cfg.caller,
-            model = %cfg.model,
             step,
-            finish = tracing::field::Empty,
-            input_tokens = tracing::field::Empty,
-            output_tokens = tracing::field::Empty,
+            gen_ai.response.finish_reasons = tracing::field::Empty,
+            gen_ai.usage.input_tokens = tracing::field::Empty,
+            gen_ai.usage.output_tokens = tracing::field::Empty,
+            gen_ai.usage.cache_read.input_tokens = tracing::field::Empty,
+            gen_ai.usage.cache_write.input_tokens = tracing::field::Empty,
+            "error.type" = tracing::field::Empty,
         );
         let mut stream = model.chat(req);
         let mut text = String::new();
+        let mut web_citations = Vec::new();
+        let mut search_suggestions = None;
         let mut calls: Vec<ToolCall> = Vec::new();
         let mut finish = FinishReason::Stop;
         let mut got_done = false;
@@ -394,7 +417,10 @@ async fn run(
             match ev {
                 None => break,
                 Some(Err(e)) => {
-                    tracing::warn!(parent: &call_span, error = %e, "model call failed");
+                    call_span.record(gen_ai::ERROR_TYPE, error_kind(&e));
+                    // The kind only: a provider's error can echo the request, and the
+                    // request can hold mail. The full text goes only to the person.
+                    tracing::warn!(parent: &call_span, error = error_kind(&e), "model call failed");
                     return Err(e);
                 }
                 Some(Ok(StreamEvent::TextDelta { text: t })) => {
@@ -405,16 +431,28 @@ async fn run(
                     on_event(AgentEvent::ReasoningDelta { step, text: t });
                 }
                 Some(Ok(StreamEvent::ToolCall { call })) => calls.push(call),
+                Some(Ok(StreamEvent::WebCitations { citations })) => {
+                    web_citations.extend(citations);
+                }
+                Some(Ok(StreamEvent::SearchSuggestions { html })) => {
+                    search_suggestions = Some(accept_suggestions(cfg, html)?);
+                }
                 Some(Ok(StreamEvent::Done {
                     finish_reason,
                     usage: u,
                 })) => {
                     finish = finish_reason;
                     got_done = true;
-                    call_span.record("finish", tracing::field::debug(finish_reason));
-                    call_span.record("input_tokens", u.input_tokens);
+                    call_span.record(
+                        gen_ai::RESPONSE_FINISH_REASONS,
+                        gen_ai::finish_reason(finish_reason),
+                    );
+                    for (name, value) in gen_ai::usage_fields(&u) {
+                        if let gen_ai::Value::Int(n) = value {
+                            call_span.record(name, n);
+                        }
+                    }
                     builder.reported(u.input_tokens);
-                    call_span.record("output_tokens", u.output_tokens);
                     on_event(AgentEvent::StepFinished {
                         step,
                         finish_reason,
@@ -481,6 +519,8 @@ async fn run(
             },
             tool_calls: calls.clone(),
             tool_call_id: None,
+            web_citations,
+            search_suggestions,
         });
         if calls.is_empty() {
             let stop = if finish == FinishReason::Length {
@@ -499,6 +539,7 @@ async fn run(
             cancel: cancel.clone(),
             allowed_tools: Vec::new(),
             incognito: cfg.incognito,
+            origins: Default::default(),
         };
         for (i, call) in calls.iter().enumerate() {
             if time_up() {
@@ -535,12 +576,14 @@ async fn run(
                 call: call.clone(),
             });
             let tool_span = tracing::info_span!(
-                "tool_call",
+                "execute_tool",
+                gen_ai.operation.name = gen_ai::OP_EXECUTE_TOOL,
+                gen_ai.tool.name = %call.name,
+                gen_ai.tool.call.id = %call.id,
                 caller = %cfg.caller,
                 step,
-                tool = %call.name,
-                call_id = %call.id,
                 is_error = tracing::field::Empty,
+                "error.type" = tracing::field::Empty,
             );
             let result = async {
                 tokio::select! {
@@ -555,7 +598,16 @@ async fn run(
                 Ok(o) => {
                     tool_span.record("is_error", o.is_error);
                 }
-                Err(e) => tracing::warn!(parent: &tool_span, error = %e, "tool call ended the run"),
+                // Not the error's text: a tool's detail (a server's stderr, its error text)
+                // can quote what it read (ADR-0022 §5).
+                Err(e) => {
+                    tool_span.record(gen_ai::ERROR_TYPE, error_kind(e));
+                    tracing::warn!(
+                    parent: &tool_span,
+                    error = error_kind(e),
+                    "tool call ended the run"
+                    );
+                }
             }
             let output = match result {
                 Ok(o) => o,
@@ -584,7 +636,15 @@ async fn run(
                 call_id: call.id.clone(),
                 output,
             });
-            error_streak = if failed { error_streak + 1 } else { 0 };
+            if failed {
+                if error_streak == 0 {
+                    streak_own = true;
+                }
+                streak_own &= tools.is_own_tool(&call.name);
+                error_streak += 1;
+            } else {
+                error_streak = 0;
+            }
             if error_streak >= cfg.max_tool_error_streak {
                 not_run(
                     &mut messages,
@@ -592,11 +652,18 @@ async fn run(
                     "Not run: the request stopped.",
                 );
                 let mut o = outcome(messages, meter, StopReason::ToolErrors, final_text, &last);
-                o.stop_note = Some(format!(
-                    "Stopped: {error_streak} tool calls in a row failed, the last one {}. \
-                     Check the tool, then try again.",
-                    shown_name(&call.name)
-                ));
+                o.stop_note = Some(if streak_own {
+                    format!(
+                        "{MODEL_FAILED_PREFIX}{error_streak} tries in a row. A larger model may \
+                         do better: choose another model and try again."
+                    )
+                } else {
+                    format!(
+                        "Stopped: {error_streak} tool calls in a row failed, the last one {}. \
+                         Check the tool, then try again.",
+                        shown_name(&call.name)
+                    )
+                });
                 return Ok(o);
             }
         }
@@ -685,9 +752,47 @@ fn tool_message(call: &ToolCall, out: &ToolOutput) -> ChatMessage {
         content,
         tool_calls: vec![],
         tool_call_id: Some(call.id.clone()),
+        web_citations: vec![],
+        search_suggestions: None,
     }
 }
 
 async fn next(s: &mut EventStream) -> Option<Result<StreamEvent, CoreError>> {
     std::future::poll_fn(|cx| s.as_mut().poll_next(cx)).await
+}
+
+/// What a log line may say about an error: its kind and the capability, never its text.
+fn error_kind(e: &CoreError) -> String {
+    match e {
+        CoreError::ModelSourceRequired { capability, .. } => {
+            format!("no model configured for {capability:?}")
+        }
+        CoreError::ModelUnavailable { .. } => "model unavailable".to_owned(),
+        CoreError::Capability { capability_id, .. } => {
+            format!("capability `{capability_id}` failed")
+        }
+        CoreError::Cancelled => "cancelled".to_owned(),
+    }
+}
+
+/// Google's Search Suggestions are kept only for a Gemini model whose own search the
+/// person turned on, and only up to [`dn_core::chat::MAX_SEARCH_SUGGESTIONS`] (#707). Any
+/// other is refused: this markup is shown in a frame, and nothing else may put it there.
+fn accept_suggestions(cfg: &LoopConfig, html: String) -> Result<String, CoreError> {
+    let gemini =
+        matches!(&cfg.model, ModelRef::Byok { provider_id, .. } if provider_id == "gemini");
+    let why = if !gemini || cfg.native_web_search.is_none() {
+        "search suggestions from a model that isn't Gemini with its own search on"
+    } else if html.len() > dn_core::chat::MAX_SEARCH_SUGGESTIONS {
+        "search suggestions larger than 64 KiB"
+    } else {
+        return Ok(html);
+    };
+    Err(CoreError::ModelUnavailable {
+        user_message:
+            "The model's answer came with search suggestions Almend can't show, so it was stopped."
+                .into(),
+        developer_message: why.into(),
+        recovery: vec![],
+    })
 }

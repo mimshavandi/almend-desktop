@@ -67,6 +67,14 @@ function fake(initial: McpServersView, activity: McpSandboxActivity[] = []) {
     reconnectMcpServer: async (id: string) => (calls.push(["reconnect", id]), null),
     signInMcpServer: async (id: string) => (calls.push(["signin", id]), null),
     signOutMcpServer: async (id: string) => (calls.push(["signout", id]), view),
+    setCloudConsent: async (id: string, allowed: boolean) => {
+      calls.push(["consent", { id, allowed }]);
+      view = {
+        ...view,
+        servers: view.servers.map((s) => (s.id === id ? { ...s, cloud_consent: { allowed, asked: true } } : s)),
+      };
+      return { allowed, asked: true };
+    },
   } as unknown as Api;
   return { api, calls };
 }
@@ -342,14 +350,14 @@ describe("McpServersCard", () => {
     expect(await screen.findByRole("dialog")).toBeTruthy();
   });
 
-  it("a server with no choice says so, offers Choose how it runs, and can't be saved until chosen", async () => {
+  it("a server with no choice says so, offers Edit server, and can't be saved until chosen", async () => {
     const notes = sandboxed("notes", "Notes folder", { mode: "missing" });
     notes.status = { server_id: "notes", name: "Notes folder", state: "failed", message: "x", tools: 0, review: 0, revision: 0 };
     const { api, calls } = fake({ servers: [notes], local_servers_allowed: true, sandbox: sbx });
     ui(api);
     expect(await screen.findByText(/Choose how Notes folder runs before it can start/)).toBeTruthy();
     expect(screen.getByText("Needs a choice")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Choose how it runs" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit server" }));
     const sandboxedRadio = (await screen.findByRole("radio", { name: "Sandboxed" })) as HTMLInputElement;
     expect(sandboxedRadio.checked).toBe(false);
     expect((screen.getByRole("radio", { name: /Run without sandbox/ }) as HTMLInputElement).checked).toBe(false);
@@ -398,5 +406,25 @@ describe("McpServersCard", () => {
     expect(calls.some(([k]) => k === "save")).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Remove /Users/you/notes from folders it may read" }));
     expect(screen.queryByText("/Users/you/notes")).toBeNull();
+  });
+
+  it("a service with Google's rules has a switch for cloud models, and none for another", async () => {
+    const gmail: McpServersView["servers"][number] = {
+      id: "gmail",
+      name: "Gmail",
+      status: null,
+      cloud_consent: { allowed: false, asked: true },
+      transport: { type: "stdio", command: "x", args: [], env: [], sandbox: { mode: "unsandboxed" } },
+    };
+    const plain: McpServersView["servers"][number] = { ...gmail, id: "plain", name: "Plain", cloud_consent: null };
+    const { api, calls } = fake({ servers: [gmail, plain], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } });
+    ui(api);
+    const sw = await screen.findByRole("switch", { name: /Send Gmail's content to cloud models/ });
+    expect(screen.getAllByTestId("cloud-consent-row").length).toBe(1);
+    expect(screen.getByText(/Off: Gmail's content stays out of chats with cloud models/)).toBeTruthy();
+    expect(screen.getByText(/already sent stays with the provider/)).toBeTruthy();
+    fireEvent.click(sw);
+    await waitFor(() => expect(calls).toContainEqual(["consent", { id: "gmail", allowed: true }]));
+    await waitFor(() => expect(screen.getByText(/On: what Gmail's tools read goes to your cloud chat model/)).toBeTruthy());
   });
 });

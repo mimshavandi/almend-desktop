@@ -19,11 +19,14 @@ const COMMANDS: &[&str] = &[
     // Connect (ADR-0018): the reviewed services, and adding one as a tool server.
     "connect_catalogue",
     "connect_service",
+    "connect_own_app",
     "restore_mcp_server",
     "reconnect_mcp_server",
     "sign_in_mcp_server",
     "list_mcp_tools",
     "set_mcp_tool_choice",
+    "set_cloud_consent",
+    "set_mcp_tool_always_ask",
     "mark_mcp_tools_reviewed",
     "sign_out_mcp_server",
     "hub_search",
@@ -49,6 +52,7 @@ const COMMANDS: &[&str] = &[
     "open_skills_folder",
     "get_chat_skill",
     "set_chat_skill",
+    "set_chat_model",
     "restore_conversation",
     "list_projects",
     "create_project",
@@ -57,6 +61,9 @@ const COMMANDS: &[&str] = &[
     "restore_project",
     "move_conversation",
     "list_project_files",
+    // Pinned projects and chats (#1141).
+    "list_pins",
+    "set_pinned",
     // A project's data definitions (the Definitions card).
     "list_definitions",
     "save_definition",
@@ -107,6 +114,10 @@ const COMMANDS: &[&str] = &[
     "update_settings",
     "model_context",
     "set_model_context_size",
+    "set_native_web_search",
+    "search_removed",
+    "search_removed_in",
+    "put_back_removed",
     "list_models",
     "check_keys",
     "node_overview",
@@ -117,22 +128,47 @@ const COMMANDS: &[&str] = &[
     "node_unpair",
     "node_forget",
     "node_sync_now",
+    "get_tour",
+    "set_tour",
+    "node_role",
+    "node_role_activate",
     "set_provider_key",
     "add_remote_server",
+    // Free-plan presets (#854).
+    "free_plan_presets",
+    "add_free_plan_server",
+    "set_gemini_region",
+    "check_provider_key",
     "refresh_remote_server",
     "remove_remote_server",
     "restore_remote_server",
     "check_remote_server",
     "set_remote_model_tools",
+    "server_address",
+    "set_remote_server_forwards",
     "delete_provider_key",
     "restore_provider_key",
     "watch_tools",
     "respond_approval",
     "list_unknown_outcomes",
+    "list_activity",
+    "delete_activity",
+    "node_activity_status",
+    "retry_node_activity",
+    "set_activity_full_text",
     "resolve_unknown_outcome",
     "list_artifacts",
     "get_artifact",
     "rollback_artifact",
+    // The artifact pane's permissions (ADR-0024 §4).
+    "artifact_permissions",
+    "artifact_set_grant",
+    "artifact_resolve_paused",
+    "artifact_clear_storage",
+    // The artifact bridge (ADR-0024 §4): main webview only.
+    "artifact_render_open",
+    "artifact_render_close",
+    "artifact_bridge_call",
     "watch_local_models",
     "download_model",
     "pause_download",
@@ -143,10 +179,17 @@ const COMMANDS: &[&str] = &[
     // Settings › Add-ons and the consent dialog (addons/commands.rs, ADR-0013).
     "addons_list",
     "addons_watch",
+    // Add-on views (ADR-0013 §9.3, #534).
+    "addon_views",
+    "addon_view_render",
+    "addon_view_press",
+    "addon_views_watch",
     "addon_detail",
     "addons_pending_consent",
     "addon_consent",
     "addon_set_permission",
+    "addon_set_tool_always_ask",
+    "addon_set_origin_grant",
     "addon_set_enabled",
     "addon_set_models_local_only",
     "addon_cloud_consent_begin",
@@ -154,6 +197,17 @@ const COMMANDS: &[&str] = &[
     "addons_paused",
     "addons_set_paused",
     "addon_set_job_enabled",
+    // A paired Node's add-ons, allowed from this computer (ADR-0014 §6a).
+    "node_addons",
+    "node_addon_consent",
+    "node_connect_servers",
+    "node_connect_add",
+    "node_connect_remove",
+    "node_connect_signin",
+    "node_connect_cancel_signin",
+    "node_addons_set_paused",
+    "addons_budget",
+    "addons_set_budget",
     "addon_set_missed_rule",
     "addon_answer_question",
     "addon_answer_held",
@@ -167,6 +221,12 @@ const COMMANDS: &[&str] = &[
     "add_chat_files",
     "remove_chat_file",
     "restore_chat_file",
+    // Dictation (voice.rs, ADR-0026 stage 1).
+    "voice_status",
+    "voice_set_settings",
+    "voice_download",
+    "voice_cancel",
+    "voice_transcribe",
     // The embedding-model offer (#171).
     "knowledge_status",
     "knowledge_offer",
@@ -180,6 +240,8 @@ const COMMANDS: &[&str] = &[
     "artifact_child_probe",
     "artifact_child_probe_report",
     "artifact_child_state",
+    // The macOS overlay title bar's double-click (titlebar.rs, #1046).
+    "titlebar_double_click",
 ];
 
 /// Copies the artifact frame shell (`ui/artifact-sandbox/dist/frame/`) into OUT_DIR for
@@ -349,9 +411,9 @@ include!("src/distribution.rs");
 fn main() {
     artifact_frame();
     // Store (MSIX) and Flathub builds must not contain the self-updater.
-    println!("cargo::rerun-if-env-changed=DEMIOS_DISTRIBUTION");
-    println!("cargo::rerun-if-env-changed=DEMIOS_UPDATER_PUBKEY");
-    let distribution = std::env::var("DEMIOS_DISTRIBUTION").ok();
+    println!("cargo::rerun-if-env-changed=ALMEND_DISTRIBUTION");
+    println!("cargo::rerun-if-env-changed=ALMEND_UPDATER_PUBKEY");
+    let distribution = std::env::var("ALMEND_DISTRIBUTION").ok();
     if let Err(why) = check_build(
         std::env::var_os("CARGO_FEATURE_UPDATER").is_some(),
         distribution.as_deref(),
@@ -359,8 +421,8 @@ fn main() {
         panic!("{why}");
     }
     // Shown on the About screen (`app_info`); set by the preview workflow.
-    println!("cargo::rerun-if-env-changed=DEMIOS_BUILD_COMMIT");
-    println!("cargo::rerun-if-env-changed=DEMIOS_BUILD_CHANNEL");
+    println!("cargo::rerun-if-env-changed=ALMEND_BUILD_COMMIT");
+    println!("cargo::rerun-if-env-changed=ALMEND_BUILD_CHANNEL");
     // The dev fake model (T-SHELL-03) exists only with the feature *and* in debug builds.
     // Connect (ADR-0018): the owner's catalogue key, compiled in. Empty (no key yet) or 64 hex
     // digits; anything else would make every catalogue fail, so refuse to build.

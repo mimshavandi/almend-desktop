@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, describe, expect, it } from "vitest";
 import type { Api } from "../ipc/commands";
 import type { DownloadState, LocalModelEvent, LocalModelRow } from "../ipc/types";
-import { LocalModelsCard } from "./LocalModels";
+import { LocalModelsCard, bestFitFirst } from "./LocalModels";
 import { TooltipProvider } from "./primitives";
 import { ToastProvider } from "./toast";
 
@@ -52,6 +52,14 @@ function fake(initial: LocalModelRow) {
     undoRemoveLocalModel: async (id: string) => {
       calls.push(`undo ${id}`);
       send({ ...current, removing: false });
+      return null;
+    },
+    pauseDownload: async (id: string) => {
+      calls.push(`pause ${id}`);
+      return null;
+    },
+    downloadModel: async (id: string) => {
+      calls.push(`download ${id}`);
       return null;
     },
     cancelDownload: async (id: string) => {
@@ -136,5 +144,203 @@ describe("On this device: Remove and Cancel download (#176)", () => {
     await screen.findByText("Download of Qwen3 8B cancelled");
     expect(calls).toEqual(["cancel qwen3-8b"]);
     await waitFor(() => expect(screen.getByRole("button", { name: "Download model" })).toBeTruthy());
+  });
+});
+
+describe("On this device: the download controls are icon buttons on the progress line", () => {
+  const downloading = { state: "downloading", done: 1e9, total: 5e9, bytes_per_sec: 1e7 } as const;
+  const paused = { state: "paused", done: 1e9, total: 5e9 } as const;
+
+  it("Pause and Cancel are icon-only, named, and on one line with the bar and the size", async () => {
+    const r = row(downloading as DownloadState);
+    const { api, calls } = fake(r);
+    ui(api, r);
+    const pause = await screen.findByRole("button", { name: "Pause download of Qwen3 8B" });
+    const cancel = screen.getByRole("button", { name: "Cancel download of Qwen3 8B" });
+    // No text on either button; no stacked text buttons left in the action column.
+    expect(pause.textContent).toBe("");
+    expect(cancel.textContent).toBe("");
+    expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
+    // Same line: the bar, the size and time, then Pause, then Cancel, in this order.
+    const strip = pause.closest("[data-testid=dl-strip]") as HTMLElement;
+    expect(strip).toBe(cancel.closest("[data-testid=dl-strip]"));
+    expect(strip.contains(screen.getByRole("progressbar"))).toBe(true);
+    expect(strip.textContent).toContain("1.0 GB of 5.0 GB");
+    const order = [...strip.querySelectorAll("[role=progressbar], .dl-text, button")].map((e) => e.getAttribute("role") ?? e.tagName);
+    expect(order).toEqual(["progressbar", "SPAN", "BUTTON", "BUTTON"]);
+    // The target is the 28 px small icon button, above WCAG 2.2's 24 px minimum.
+    expect(pause.className).toContain("dn-iconbtn-sm");
+    fireEvent.click(pause);
+    await waitFor(() => expect(calls).toEqual(["pause qwen3-8b"]));
+  });
+
+  it("a paused row shows Resume in place of Pause, and Resume continues the download", async () => {
+    const r = row(paused as DownloadState);
+    const { api, calls } = fake(r);
+    ui(api, r);
+    const resume = await screen.findByRole("button", { name: "Resume download of Qwen3 8B" });
+    expect(resume.textContent).toBe("");
+    expect(screen.queryByRole("button", { name: /^Pause download/ })).toBeNull();
+    expect(resume.closest("[data-testid=dl-strip]")?.textContent).toContain("Paused at 1.0 GB of 5.0 GB");
+    fireEvent.click(resume);
+    await waitFor(() => expect(calls).toEqual(["download qwen3-8b"]));
+  });
+
+  it("a queued row has Pause and Cancel on its line too", async () => {
+    const r = row({ state: "queued", resuming: false });
+    const { api } = fake(r);
+    ui(api, r);
+    const pause = await screen.findByRole("button", { name: "Pause download of Qwen3 8B" });
+    expect(pause.closest("[data-testid=dl-strip]")?.textContent).toContain("Starting…");
+    expect(screen.getByRole("button", { name: "Cancel download of Qwen3 8B" })).toBeTruthy();
+  });
+
+  it.each([
+    ["Pause download of Qwen3 8B", "Pause download", downloading],
+    ["Cancel download of Qwen3 8B", "Cancel download", downloading],
+    ["Resume download of Qwen3 8B", "Resume download", paused],
+  ] as const)("%s shows its tooltip on keyboard focus and Esc closes it", async (name, tip, state) => {
+    const r = row(state as DownloadState);
+    const { api } = fake(r);
+    ui(api, r);
+    const btn = await screen.findByRole("button", { name });
+    expect(btn.tagName).toBe("BUTTON");
+    expect(btn.getAttribute("tabindex")).not.toBe("-1");
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    act(() => btn.focus());
+    expect(document.activeElement).toBe(btn);
+    const t = await screen.findByRole("tooltip");
+    expect(t.textContent).toContain(tip);
+    fireEvent.keyDown(btn, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+  });
+
+  it("the tooltip also opens on hover", async () => {
+    const r = row(downloading as DownloadState);
+    const { api } = fake(r);
+    ui(api, r);
+    const btn = await screen.findByRole("button", { name: "Pause download of Qwen3 8B" });
+    fireEvent.pointerMove(btn, { pointerType: "mouse" });
+    expect((await screen.findByRole("tooltip")).textContent).toContain("Pause download");
+  });
+
+  it("Download model stays the one text button of an idle row", async () => {
+    const r = row({ state: "not_downloaded" });
+    const { api } = fake(r);
+    ui(api, r);
+    const dl = await screen.findByRole("button", { name: "Download model" });
+    expect(dl.textContent).toContain("Download model");
+    expect(screen.queryByTestId("dl-strip")).toBeNull();
+  });
+
+  it("the model card address keeps the copy button after it, with the full address as its tooltip", async () => {
+    const r = row({ state: "not_downloaded" });
+    const { api } = fake(r);
+    ui(api, r);
+    const copy = await screen.findByRole("button", { name: "Copy model card link" });
+    const line = copy.closest(".local-license") as HTMLElement;
+    const code = line.querySelector("code") as HTMLElement;
+    expect(code.getAttribute("title")).toBe("https://huggingface.co/Qwen/Qwen3-8B-GGUF");
+    expect(code.nextElementSibling).toBe(copy);
+  });
+
+  it("an installed row: Remove is an icon button with a tooltip, and the actions share one line", async () => {
+    const r = row({ state: "ready" });
+    const { api, calls } = fake(r);
+    ui(api, r);
+    const rm = await screen.findByRole("button", { name: "Remove Qwen3 8B (5.0 GB)" });
+    expect(rm.textContent).toBe("");
+    expect(rm.className).toContain("dn-iconbtn-sm");
+    act(() => rm.focus());
+    expect((await screen.findByRole("tooltip")).textContent).toContain("Remove model");
+    fireEvent.keyDown(rm, { key: "Escape" });
+    // Its place is the action column, on one line with the default control (a row, not a stack).
+    expect(rm.closest(".local-actions")).toBeTruthy();
+    expect(screen.getByText("On this device", { selector: ".dn-badge" }).closest(".local-meta")).toBeTruthy();
+    fireEvent.click(rm);
+    await waitFor(() => expect(calls).toEqual(["remove qwen3-8b"]));
+  });
+});
+
+
+describe("On this device: files found on this computer (#1049)", () => {
+  it("falls back to the row's name when the repository id has no name part", async () => {
+    const r = row({ state: "ready" }, { id: "hfcache/owner/x", origin: "hf_cache", repo: "owner/", name: "owner", location: "/Users/me/.cache/x.gguf" });
+    const { api } = fake(r);
+    ui(api, r);
+    expect(await screen.findByRole("heading", { name: "Found on this computer" })).toBeTruthy();
+    expect(screen.getByText("owner")).toBeTruthy();
+    expect(screen.getByText("x.gguf")).toBeTruthy();
+    expect(screen.queryByText("/Users/me/.cache/x.gguf")).toBeNull();
+  });
+});
+
+describe("On this device: best fit first (#1049)", () => {
+  const m = (id: string, size: number, status: "ready" | "caution" | "memory_pressure" | "memory_blocked", over: Partial<LocalModelRow> = {}) =>
+    row({ state: "ready" }, { id, size, fit: { status, estimated: false, reason: "", suggested_quant: null }, ...over });
+  const ids = (rows: LocalModelRow[]) => bestFitFirst(rows).map((r) => r.id);
+
+  it("puts the small model after the larger ones that fit, and what won't fit last", () => {
+    const list = [m("tiny", 491, "ready"), m("huge", 90_000, "memory_blocked"), m("big", 20_000, "ready"), m("mid", 5_000, "ready")];
+    expect(ids(list)).toEqual(["big", "mid", "tiny", "huge"]);
+  });
+
+  it("ranks recommended first, then fits, then limits, then won't fit; largest first in each step", () => {
+    const list = [
+      m("blocked", 40_000, "memory_blocked"),
+      m("tight", 30_000, "caution"),
+      m("pressure", 35_000, "memory_pressure"),
+      m("fits-small", 2_000, "ready"),
+      m("fits-big", 10_000, "ready"),
+      m("rec-small", 4_000, "ready", { recommended: true }),
+      m("rec-big", 8_000, "ready", { recommended: true }),
+    ];
+    expect(ids(list)).toEqual(["rec-big", "rec-small", "fits-big", "fits-small", "pressure", "tight", "blocked"]);
+  });
+
+  it("never puts a recommended model that won't fit first", () => {
+    const list = [m("rec-blocked", 40_000, "memory_blocked", { recommended: true }), m("fits", 2_000, "ready"), m("other-blocked", 50_000, "memory_blocked")];
+    expect(ids(list)).toEqual(["fits", "other-blocked", "rec-blocked"]);
+  });
+
+  it("keeps the order of equal sizes", () => {
+    const list = [m("b", 4_000, "ready"), m("a", 4_000, "ready"), m("c", 4_000, "ready")];
+    expect(ids(list)).toEqual(["b", "a", "c"]);
+  });
+
+  it("ranks an estimated fit like a measured one", () => {
+    const est = (id: string, size: number) => m(id, size, "ready", { fit: { status: "ready", estimated: true, reason: "", suggested_quant: null } });
+    expect(ids([m("measured-small", 1_000, "ready"), est("estimated-big", 9_000)])).toEqual(["estimated-big", "measured-small"]);
+  });
+
+  it("leaves Hugging Face cache files last and in their own order", () => {
+    const list = [
+      m("c2", 9_000, "ready", { origin: "hf_cache" }),
+      m("c1", 1_000, "ready", { origin: "hf_cache" }),
+      m("cat", 500, "ready"),
+    ];
+    expect(ids(list)).toEqual(["cat", "c2", "c1"]);
+  });
+});
+
+describe("On this device: the fit sentence (#1049)", () => {
+  const sentence = "Fits this computer with room to spare.";
+  const fit = (status: "ready" | "caution", reason: string) => ({ status, estimated: false, reason, suggested_quant: null });
+
+  it("shows a Fits badge and keeps the sentence for screen readers only", async () => {
+    const r = row({ state: "ready", path: "/m" } as DownloadState, { fit: fit("ready", sentence) });
+    const { api } = fake(r);
+    ui(api, r);
+    expect(await screen.findByText("Fits")).toBeTruthy();
+    expect(screen.getByText(sentence).className).toBe("dn-visually-hidden");
+  });
+
+  it("shows the sentence as visible help when the status is not Fits", async () => {
+    const reason = "Tight: it leaves little memory for other apps.";
+    const r = row({ state: "ready", path: "/m" } as DownloadState, { fit: fit("caution", reason) });
+    const { api } = fake(r);
+    ui(api, r);
+    expect(await screen.findByText("Tight fit")).toBeTruthy();
+    expect(screen.getByText(reason).className).toBe("dn-help");
   });
 });

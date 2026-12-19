@@ -378,6 +378,8 @@ fn unavailable(user_message: String, recovery: Vec<RecoveryAction>) -> CoreError
 pub struct ProviderDef {
     pub id: &'static str,
     pub name: &'static str,
+    /// The provider's own terms, linked from the consent question (#484).
+    pub terms_url: &'static str,
     pub kind: ProviderKind,
     /// Model ids offered once a key is set (`list_models` can extend this later).
     pub suggested_models: &'static [&'static str],
@@ -387,18 +389,21 @@ pub const PROVIDERS: &[ProviderDef] = &[
     ProviderDef {
         id: "anthropic",
         name: "Anthropic",
+        terms_url: "https://www.anthropic.com/legal/commercial-terms",
         kind: ProviderKind::Anthropic,
         suggested_models: &["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
     },
     ProviderDef {
         id: "openai",
         name: "OpenAI",
+        terms_url: "https://openai.com/policies/business-terms/",
         kind: ProviderKind::OpenAi,
         suggested_models: &["gpt-5", "gpt-5-mini"],
     },
     ProviderDef {
         id: "gemini",
         name: "Google Gemini",
+        terms_url: "https://ai.google.dev/gemini-api/terms",
         kind: ProviderKind::Gemini,
         suggested_models: &["gemini-2.5-pro", "gemini-2.5-flash"],
     },
@@ -434,6 +439,7 @@ pub struct ProviderInfo {
     pub id: String,
     pub name: String,
     pub key: KeyState,
+    pub terms_url: String,
 }
 
 /// An OpenAI-compatible server as the settings screen shows it.
@@ -443,6 +449,15 @@ pub struct RemoteServerView {
     pub name: String,
     pub base_url: String,
     pub key: KeyState,
+    /// Where its address is, and whether it's a name (ADR-0022 §4a).
+    pub address: crate::remote::ServerAddress,
+    /// The person's answer: `Some(true)` it passes requests on, `Some(false)` it answers by
+    /// itself, `None` not answered.
+    pub forwards: Option<bool>,
+    /// Chats on it can send content to a cloud (ADR-0022 §4a), by the same rule as `origins::locality`.
+    pub cloud: bool,
+    /// The free-plan preset it was added from (#854).
+    pub preset: Option<String>,
     pub models: Vec<RemoteModelView>,
 }
 
@@ -454,6 +469,12 @@ pub struct RemoteModelView {
     pub tool_support: ToolSupport,
     /// Whether the server reported tool support itself (else the user's answer counts).
     pub tool_support_reported: bool,
+    /// A model Ollama runs on its own cloud: cloud whatever the server's answer.
+    pub ollama_cloud: bool,
+    /// An Ollama model whose `/api/show` couldn't be read: counted as cloud.
+    pub ollama_unchecked: bool,
+    /// The hosts OpenRouter names for it (free-plan preset, #854); `None`: not known.
+    pub hosts: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -539,6 +560,7 @@ pub fn catalog(
             id: p.id.into(),
             name: p.name.into(),
             key: keys.state(p.id),
+            terms_url: p.terms_url.into(),
         })
         .collect();
     for (p, info) in PROVIDERS.iter().zip(&providers) {
@@ -578,6 +600,11 @@ pub fn catalog(
                 embedding: m.embedding,
                 tool_support: registry.tool_support(&model),
                 tool_support_reported: m.tool_calls.is_some(),
+                ollama_cloud: crate::origins::runs_on_ollama_cloud(r, &m.id)
+                    == crate::origins::OllamaCloud::Yes,
+                ollama_unchecked: crate::origins::runs_on_ollama_cloud(r, &m.id)
+                    == crate::origins::OllamaCloud::Unchecked,
+                hosts: m.hosts.clone(),
             });
         }
         remote_servers.push(RemoteServerView {
@@ -585,6 +612,10 @@ pub fn catalog(
             name: r.name.clone(),
             base_url: r.base_url.clone(),
             key: keys.state(&r.key_id()),
+            address: crate::remote::address_of(&r.base_url),
+            forwards: r.forwards,
+            cloud: crate::origins::server_is_cloud(r),
+            preset: r.preset.clone(),
             models: views,
         });
     }
@@ -636,9 +667,9 @@ mod tests {
         );
         assert!(c.models.iter().all(|m| m.source != ModelSource::Byok));
         assert!(c.providers.iter().all(|p| p.key == KeyState::None));
-        // "fast" is valid but hidden until something reads it.
+        // Chat, Background (saved as "fast") and Project search, in that order.
         let ids: Vec<_> = c.slots.iter().map(|s| s.slot_id).collect();
-        assert_eq!(ids, ["chat", "embed"]);
+        assert_eq!(ids, ["chat", "fast", "embed"]);
 
         keys.set("anthropic", &Secret::new("x")).unwrap();
         let c = catalog(
@@ -712,6 +743,8 @@ mod tests {
             base_url: base_url.into(),
             family: dn_providers::ServerFamily::Unknown,
             models,
+            forwards: None,
+            preset: None,
         }
     }
 
@@ -721,6 +754,8 @@ mod tests {
             tool_calls: reported,
             tool_calls_user: user,
             embedding: false,
+            runs_remotely: None,
+            hosts: None,
         }
     }
 
@@ -894,6 +929,7 @@ mod tests {
             caller: "chat.reply".into(),
             cache_prefix: None,
             adapter: None,
+            native_web_search: None,
         });
         let mut text = String::new();
         let mut calls = vec![];

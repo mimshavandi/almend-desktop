@@ -1,0 +1,24 @@
+{
+ "schema": "dn.eval-roles-judge.v1",
+ "judge": {
+  "id": "gemma-4-12b-it-qat-q4_0",
+  "family": "Gemma (Google)",
+  "repo": "google/gemma-4-12B-it-qat-q4_0-gguf",
+  "revision": "f6e7774e6148da3b7f201e42ba37cf084c1db35f",
+  "file": "gemma-4-12b-it-qat-q4_0.gguf",
+  "sha256": "faff1a63667fac17ac5e777f47114688fcefea96e220e211aaa8d62c2c4561f1",
+  "chat_template_sha256": "36e3a42e5cf14cd0020e72d92e1fdd9970f59b82170e421f0cbe1bb42bead3f0",
+  "chat_template_source": "The template embedded in this GGUF (revision f6e7774e, June 2026) has this SHA-256 (17466 bytes). It is byte for byte chat_template.jinja of google/gemma-4-12B-it at its commits 5926caa4 and 66bc78a7 (June 2026). The GGUF repo's later revision 29d09777 (July 2026) embeds a newer template (ae53464b), which equals google/gemma-4-12B-it's chat_template.jinja on 2026-12-18. Compared 2026-12-18.",
+  "revision_note": "The earlier pin named revision 29d09777, which this file is not; the file is the June snapshot f6e7774e of the same Google repo. The app's model catalogue (crates/dn-models/catalog.json) still lists 29d09777; this eval does not use it."
+ },
+ "families_under_test": [
+  "Llama (Meta): llama-3.2-3b-instruct-q4_k_m",
+  "Qwen (Alibaba): qwen3-8b-q4_k_m, qwen3-30b-a3b-iq4_xs",
+  "Claude (Anthropic): claude-sonnet-5-5"
+ ],
+ "temperature": 0,
+ "prompt": "judge.prompt.md",
+ "human_sample": "random 10% of tasks; if people disagree with the judge on more than 10% of it, people judge all tasks",
+ "status": "Gemma 4 12B is the proposed judge (kept by the owner's decision of 2026-12-18); its agreement with people is checked on the 10% sample.",
+ "different_family": "The judge is Gemma (Google); none of the four models under test is. models.json lists the four."
+}

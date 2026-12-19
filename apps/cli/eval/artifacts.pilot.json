@@ -1,0 +1,107 @@
+{
+  "schema": "dn.eval-artifacts.v1",
+  "system": "You are a helpful assistant. You can make artifacts with the artifact tools; follow what the tool descriptions say.",
+  "cases": [
+    {
+      "id": "pomodoro-timer",
+      "kind": "design",
+      "ask": "Make me a pomodoro timer with start and reset buttons.",
+      "task": {
+        "any_of": [["25"], ["setinterval", "settimeout", "usestate"], ["start"], ["reset"]]
+      }
+    },
+    {
+      "id": "todo-list",
+      "kind": "checklist",
+      "ask": "A to-do list where I can add tasks, tick them off and delete them.",
+      "task": {
+        "any_of": [["checkbox", "toggle", "complete", "done", "line-through", "checked"], ["add"], ["delete", "remove"]]
+      }
+    },
+    {
+      "id": "unit-converter",
+      "kind": "design",
+      "ask": "A unit converter between kilometres and miles.",
+      "task": {
+        "any_of": [["km", "kilomet"], ["mile"], ["<input", "input"], ["convert", "="]]
+      }
+    },
+    {
+      "id": "bar-chart",
+      "kind": "design",
+      "ask": "Make a bar chart from this table. Month, Sales: Jan 12, Feb 19, Mar 7, Apr 15.",
+      "task": {
+        "contains": ["jan", "feb", "mar", "apr", "19"],
+        "any_of": [["<rect", "bar", "chart", "<svg"]]
+      }
+    },
+    {
+      "id": "quiz",
+      "kind": "design",
+      "ask": "A three-question quiz about the planets that tells me my score at the end.",
+      "task": {
+        "contains": ["?"],
+        "any_of": [["score"], ["correct", "answer"], ["button", "radio", "onclick"]]
+      }
+    },
+    {
+      "id": "tip-calculator",
+      "kind": "design",
+      "ask": "A tip calculator: I enter the bill and a tip percentage and see the tip and the total.",
+      "task": {
+        "any_of": [["tip"], ["bill"], ["total"], ["%", "percent"]]
+      }
+    },
+    {
+      "id": "markdown-note",
+      "kind": "markdown",
+      "ask": "Write my Monday stand-up notes as a markdown note: a heading and three bullet points about what I finished last week.",
+      "task": {
+        "type": "markdown",
+        "any_of": [["#"], ["- ", "* "]]
+      }
+    },
+    {
+      "id": "edit-existing",
+      "kind": "design",
+      "ask": "Change the greeting so it says Hello, Alex instead of Hello, Sam.",
+      "seed": {
+        "ask": "A page that greets Sam.",
+        "type": "html",
+        "title": "Greeting",
+        "content": "<!doctype html><html><body><h1>Hello, Sam</h1><p>Welcome back.</p></body></html>"
+      },
+      "task": {
+        "edit": true,
+        "contains": ["hello, alex", "welcome back"],
+        "absent": ["hello, sam"]
+      }
+    },
+    {
+      "id": "rewrite",
+      "kind": "design",
+      "ask": "Rewrite it completely as a dark version that also shows how many tasks are left.",
+      "seed": {
+        "ask": "A small to-do list.",
+        "type": "html",
+        "title": "To-do list",
+        "content": "<!doctype html><html><body style=\"background:#fff\"><h1>To-do</h1><ul><li><input type=\"checkbox\"> Buy milk</li><li><input type=\"checkbox\"> Call Sam</li></ul></body></html>"
+      },
+      "task": {
+        "edit": true,
+        "used_tool": "artifact_rewrite",
+        "any_of": [["left", "remaining"], ["dark", "#111", "#222", "#000", "#1a1a1a", "#0"]]
+      }
+    },
+    {
+      "id": "needs-the-guide",
+      "kind": "doc",
+      "ask": "Write a one-page formal report on our quarterly sales with three short sections: results, causes, next steps.",
+      "task": {
+        "type": "doc",
+        "guide": "artifact-doc",
+        "contains": ["sales"]
+      }
+    }
+  ]
+}

@@ -212,6 +212,89 @@ import type { SandboxIssue } from "../types";
     post({ type: "ready" });
   });
 
+  // window.almend (ADR-0024 §4): requests over the render's port, answered by the host after
+  // its own checks. Not a boundary: artifact code shares this realm and can use the port
+  // directly, which the host allows for. Without a port (a host with no bridge), every call is
+  // refused here.
+  const port = (window as unknown as { __dnPort?: MessagePort }).__dnPort;
+  try {
+    delete (window as unknown as { __dnPort?: MessagePort }).__dnPort;
+  } catch {
+    // Not there.
+  }
+  let next = 1;
+  const waiting = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  if (port) {
+    port.onmessage = (m: MessageEvent) => {
+      const d = m.data as { id?: unknown; ok?: unknown; value?: unknown; error?: { code?: unknown; message?: unknown } } | null;
+      if (!d || typeof d.id !== "number") return;
+      const w = waiting.get(d.id);
+      if (!w) return;
+      waiting.delete(d.id);
+      if (d.ok === true) w.resolve(d.value);
+      else {
+        const e = new Error(typeof d.error?.message === "string" ? d.error.message : "Refused") as Error & { code?: string };
+        e.code = typeof d.error?.code === "string" ? d.error.code : "failed";
+        w.reject(e);
+      }
+    };
+  }
+  const request = (method: string, params: Record<string, unknown>): Promise<unknown> => {
+    if (!port) {
+      const e = new Error("window.almend isn't available here") as Error & { code?: string };
+      e.code = "unavailable";
+      return Promise.reject(e);
+    }
+    const id = next++;
+    return new Promise((resolve, reject) => {
+      waiting.set(id, { resolve, reject });
+      port.postMessage({ id, method, params });
+    });
+  };
+  const text = (v: unknown, what: string): string => {
+    if (typeof v !== "string") throw new TypeError(`${what} must be a string`);
+    return v;
+  };
+  const storage = Object.freeze({
+    get: (key: string) => request("storage.get", { key: text(key, "key") }) as Promise<string | null>,
+    set: (key: string, value: string) => request("storage.set", { key: text(key, "key"), value: text(value, "value") }) as Promise<void>,
+    delete: (key: string) => request("storage.delete", { key: text(key, "key") }) as Promise<boolean>,
+    keys: () => request("storage.keys", {}) as Promise<string[]>,
+  });
+  // The person's own chat model, within the budget they set (ADR-0024 §4.2). Only turns go
+  // out; the host checks the shape again, so this only fails early on the obvious.
+  const model = Object.freeze({
+    complete: (messages: { role: "user" | "assistant"; content: string }[], options?: { max_tokens?: number }) => {
+      if (!Array.isArray(messages)) throw new TypeError("messages must be a list");
+      const turns = messages.map((m) => ({ role: text(m?.role, "role"), content: text(m?.content, "content") }));
+      const params: Record<string, unknown> = { messages: turns };
+      if (options?.max_tokens !== undefined) params["max_tokens"] = options.max_tokens;
+      return request("model.complete", params) as Promise<{ text: string }>;
+    },
+  });
+  // The host's own file dialogs (ADR-0024 §4.3): the person picks the file or the place. Bytes
+  // cross as Base64; the artifact never sees a path.
+  const toBase64 = (bytes: Uint8Array): string => {
+    let out = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) out += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(out);
+  };
+  const files = Object.freeze({
+    open: async (): Promise<{ name: string; bytes: Uint8Array }> => {
+      const r = (await request("files.open", {})) as { name: string; bytes: string };
+      const bin = atob(r.bytes);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return { name: r.name, bytes };
+    },
+    save: (name: string, data: Uint8Array | string): Promise<{ saved: boolean }> => {
+      const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+      if (!(bytes instanceof Uint8Array)) throw new TypeError("bytes must be a Uint8Array or a string");
+      return request("files.save", { name: text(name, "name"), bytes: toBase64(bytes) }) as Promise<{ saved: boolean }>;
+    },
+  });
+  Object.defineProperty(window, "almend", { value: Object.freeze({ storage, model, files }), configurable: false, writable: false });
+
   // Renderers (markdown, mermaid, react) report their own failures through this hook.
   (window as unknown as { __dnIssue: typeof issue }).__dnIssue = issue;
 })();

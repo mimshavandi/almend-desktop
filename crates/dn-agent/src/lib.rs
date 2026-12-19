@@ -16,6 +16,7 @@
 mod agent_loop;
 pub mod cancel;
 pub mod chat_skill;
+pub mod gen_ai;
 pub mod manifest;
 pub mod prompt;
 pub mod schema;
@@ -23,8 +24,8 @@ pub mod tool;
 pub mod tool_search;
 
 pub use agent_loop::{
-    AgentEvent, Built, LoopConfig, PassThrough, RequestBuilder, RunOutcome, observe_event,
-    run_loop, run_loop_with,
+    AgentEvent, Built, LoopConfig, MODEL_FAILED_PREFIX, PassThrough, RequestBuilder, RunOutcome,
+    observe_event, run_loop, run_loop_with,
 };
 pub use cancel::CancelToken;
 pub use chat_skill::ChatSkill;

@@ -547,12 +547,16 @@ async fn ids_already_in_history_are_never_reused() {
                 arguments: json!({}),
             }],
             tool_call_id: None,
+            web_citations: vec![],
+            search_suggestions: None,
         });
         h.push(ChatMessage {
             role: Role::Tool,
             content: vec![ContentPart::Text { text: "x".into() }],
             tool_calls: vec![],
             tool_call_id: Some(id.into()),
+            web_citations: vec![],
+            search_suggestions: None,
         });
     }
     let model = ScriptedModel::new(vec![
@@ -963,4 +967,128 @@ async fn an_incognito_run_says_so_to_its_tools() {
     .await
     .unwrap();
     assert_eq!(*seen.0.lock().unwrap(), [true]);
+}
+
+/// #707: Google's Search Suggestions are kept on the answer only from a Gemini model with
+/// its own search on, and only up to 64 KiB; anything else stops the run.
+#[tokio::test]
+async fn search_suggestions_only_from_gemini_with_search_on_and_within_the_cap() {
+    let suggestions = |html: String| {
+        vec![
+            text("Rust 1.99 is out."),
+            StreamEvent::SearchSuggestions { html },
+            done(FinishReason::Stop, 1, 1),
+        ]
+    };
+    let gemini = |search: bool| {
+        let mut c = LoopConfig::new(
+            "assistant.default",
+            "byok:gemini:gemini-2.5-flash".parse().unwrap(),
+        );
+        c.native_web_search = search.then_some(dn_core::chat::NativeWebSearch { max_uses: 3 });
+        c
+    };
+    let run = |c: LoopConfig, html: String| async move {
+        let model = ScriptedModel::new(vec![suggestions(html)]);
+        run_loop(
+            &model,
+            &NotesTools::default(),
+            &c,
+            history(),
+            &CancelToken::new(),
+            &mut |_| {},
+        )
+        .await
+    };
+
+    let ok = run(gemini(true), "<div>chips</div>".into()).await.unwrap();
+    let last = ok.messages.last().unwrap();
+    assert_eq!(last.search_suggestions.as_deref(), Some("<div>chips</div>"));
+
+    let mut openai = cfg();
+    openai.native_web_search = Some(dn_core::chat::NativeWebSearch { max_uses: 3 });
+    for (c, html) in [
+        (gemini(false), "<div/>".to_string()),
+        (openai, "<div/>".to_string()),
+        (
+            gemini(true),
+            "x".repeat(dn_core::chat::MAX_SEARCH_SUGGESTIONS + 1),
+        ),
+    ] {
+        let err = run(c, html).await.unwrap_err();
+        assert!(matches!(err, CoreError::ModelUnavailable { .. }), "{err:?}");
+    }
+}
+
+/// `NotesTools` with some of its tools counted as the app's own.
+struct SomeOwn(NotesTools, &'static [&'static str]);
+
+impl ToolExecutor for SomeOwn {
+    fn tools(&self) -> Vec<ToolSpec> {
+        self.0.tools()
+    }
+
+    fn execute<'a>(
+        &'a self,
+        call: &'a ToolCall,
+        ctx: &'a ToolContext,
+    ) -> BoxFuture<'a, Result<ToolOutput, CoreError>> {
+        self.0.execute(call, ctx)
+    }
+
+    fn is_own_tool(&self, name: &str) -> bool {
+        self.1.contains(&name)
+    }
+}
+
+async fn stop_note_after_three_failures(own: &'static [&'static str], names: [&str; 3]) -> String {
+    let n = std::cell::Cell::new(0);
+    let fail = |name: &str| {
+        n.set(n.get() + 1);
+        vec![
+            call("c", name, json!({"path": format!("/x{}", n.get())})),
+            done(FinishReason::ToolCalls, 5, 5),
+        ]
+    };
+    let model = ScriptedModel::new(names.iter().map(|n| fail(n)).collect());
+    let tools = SomeOwn(NotesTools::default(), own);
+    let out = run_loop(
+        &model,
+        &tools,
+        &cfg(),
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.result.stop, StopReason::ToolErrors);
+    out.stop_note.unwrap()
+}
+
+#[tokio::test]
+async fn three_failed_calls_to_the_apps_own_tools_say_the_model_failed() {
+    let note = stop_note_after_three_failures(&["read"], ["read", "read", "read"]).await;
+    assert_eq!(
+        note,
+        "This model couldn't finish after 3 tries in a row. A larger model may do better: \
+         choose another model and try again."
+    );
+    assert!(note.starts_with(dn_agent::MODEL_FAILED_PREFIX));
+}
+
+#[tokio::test]
+async fn a_connected_tool_in_the_streak_keeps_the_check_the_tool_wording() {
+    // Not one of ours at all.
+    let note = stop_note_after_three_failures(&[], ["read", "read", "read"]).await;
+    assert_eq!(
+        note,
+        "Stopped: 3 tool calls in a row failed, the last one “read”. Check the tool, then try again."
+    );
+    // Two of ours, then a connected one.
+    let note = stop_note_after_three_failures(&["read"], ["read", "read", "other"]).await;
+    assert!(
+        note.starts_with("Stopped: 3 tool calls in a row failed"),
+        "{note}"
+    );
 }

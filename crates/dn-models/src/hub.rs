@@ -2149,6 +2149,8 @@ mod tests {
         let base = ModelFootprint {
             weight_bytes: 4_000,
             expert_bytes: 2_000,
+            expert_count: 0,
+            expert_used: 0,
             n_params: 8,
             n_layer: 2,
             n_ctx_train: 4096,

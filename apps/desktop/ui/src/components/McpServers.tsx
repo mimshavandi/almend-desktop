@@ -12,6 +12,7 @@ import {
   type McpServersView,
   type McpValueView,
 } from "../ipc/types";
+import { CloudConsentRow } from "./CloudConsentRow";
 import { DropdownMenu } from "./DropdownMenu";
 import { McpToolsPanel } from "./McpTools";
 import { SandboxPermissionDialog, needsSandboxPermission } from "./SandboxPermission";
@@ -297,7 +298,7 @@ export function McpServersCard({
                             setEditing({ server: s, focusHow: true });
                           }}
                         >
-                          Choose how it runs
+                          Edit server
                         </Button>
                       }
                     >
@@ -445,6 +446,16 @@ export function McpServersCard({
                   />
                 </div>
               </div>
+              {s.cloud_consent != null && (
+                <CloudConsentRow
+                  api={api}
+                  serverId={s.id}
+                  service={s.name}
+                  allowed={s.cloud_consent.allowed}
+                  asked={s.cloud_consent.asked}
+                  onChanged={() => void load()}
+                />
+              )}
               {detailsOpen && how !== null && (
                 <div id={detailsId}>
                   <SandboxDetails id={s.id} how={how} stateRoot={view.sandbox.state_root} blocked={act?.blocked ?? []} />
@@ -700,7 +711,7 @@ function ServerForm({
 }: {
   api: Api;
   server: McpServerView | null;
-  /** Opened by "Choose how it runs": focus goes to the group. */
+  /** Opened by "Edit server" on a server with no choice: focus goes to the group. */
   focusHow: boolean;
   /** What its proxy refused (Edit only). */
   blocked: { target: string; count: number }[];

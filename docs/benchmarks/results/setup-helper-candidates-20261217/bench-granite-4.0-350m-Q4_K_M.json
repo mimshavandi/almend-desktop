@@ -1,0 +1,137 @@
+{
+  "schema": "dn.bench.v2",
+  "dn_version": "0.1.0",
+  "unix_time": 1797487480,
+  "backend": "llamacpp",
+  "model": {
+    "arch": "granite",
+    "file": "granite-4.0-350m-Q4_K_M.gguf",
+    "file_size": 236985760,
+    "moe": false,
+    "n_ctx": 4096,
+    "n_layer": 28,
+    "n_params": 352379904,
+    "quant": "Q4_K_M"
+  },
+  "machine": {
+    "arch": "aarch64",
+    "cpu": "Apple M3 Ultra",
+    "cpu_threads": 32,
+    "devices": [
+      {
+        "backend": "MTL",
+        "description": "Apple M3 Ultra",
+        "kind": "gpu",
+        "memory_free": 239143305216,
+        "memory_total": 239143780352,
+        "name": "MTL0"
+      },
+      {
+        "backend": "CPU",
+        "description": "Apple M3 Ultra",
+        "kind": "cpu",
+        "memory_free": 274877906944,
+        "memory_total": 274877906944,
+        "name": "CPU"
+      }
+    ],
+    "gpu_offload": true,
+    "memory": {
+      "memory": {
+        "gpu_budget": 239143780352,
+        "kind": "unified"
+      },
+      "total_ram": 274877906944
+    },
+    "os": "macos"
+  },
+  "options": {
+    "n_ctx": 4096,
+    "gpu_layers": 0,
+    "moe_offload": {
+      "mode": "none"
+    },
+    "kv_cache": "f16",
+    "threads": 4,
+    "n_batch": 512,
+    "mmap": true,
+    "prompt_cache": {
+      "enabled": true,
+      "ram_bytes": 2147483648
+    },
+    "draft": null,
+    "checked_template": {
+      "sha256": "9524df67b77a7b25a2dfee898f75b316a157eb9d855b51e32aeac79d7c8a83ce"
+    }
+  },
+  "gpu_offload": true,
+  "load_ms": 316.184834,
+  "n_prompt": 370,
+  "n_gen": 64,
+  "runs": [
+    {
+      "n_prompt": 370,
+      "n_gen": 64,
+      "prompt_ms": 299.793875,
+      "gen_ms": 232.11404199999998,
+      "prompt_tokens_per_s": 1234.1813187477562,
+      "gen_tokens_per_s": 275.7265327360074
+    },
+    {
+      "n_prompt": 370,
+      "n_gen": 64,
+      "prompt_ms": 299.290542,
+      "gen_ms": 232.129042,
+      "prompt_tokens_per_s": 1236.2569078444183,
+      "gen_tokens_per_s": 275.7087154997176
+    },
+    {
+      "n_prompt": 370,
+      "n_gen": 64,
+      "prompt_ms": 299.439625,
+      "gen_ms": 231.462166,
+      "prompt_tokens_per_s": 1235.6414085143208,
+      "gen_tokens_per_s": 276.5030722126743
+    }
+  ],
+  "prompt_tokens_per_s": {
+    "mean": 1235.359878368832,
+    "stddev": 0.8704259270264944
+  },
+  "gen_tokens_per_s": {
+    "mean": 275.9794401494664,
+    "stddev": 0.3703352235400957
+  },
+  "chat": {
+    "runs": [
+      {
+        "prompt_tokens": 447,
+        "gen_tokens": 64,
+        "ttft_ms": 353.799084,
+        "gen_tokens_per_s": 274.3840200697887
+      },
+      {
+        "prompt_tokens": 447,
+        "gen_tokens": 64,
+        "ttft_ms": 354.355375,
+        "gen_tokens_per_s": 274.927535647497
+      },
+      {
+        "prompt_tokens": 447,
+        "gen_tokens": 64,
+        "ttft_ms": 354.275291,
+        "gen_tokens_per_s": 275.19073611883874
+      }
+    ],
+    "ttft_ms": {
+      "mean": 354.14325,
+      "stddev": 0.24554841807811315
+    },
+    "gen_tokens_per_s": {
+      "mean": 274.83409727870816,
+      "stddev": 0.33590250819762113
+    }
+  },
+  "quality": null,
+  "peak_rss_bytes": 759349248
+}

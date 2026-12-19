@@ -38,6 +38,9 @@ pub struct ToolContext {
     /// The run belongs to an incognito chat: a tool keeps nothing of it beyond the run
     /// (#510: full tool results stay in memory and go with [`ToolExecutor::run_finished`]).
     pub incognito: bool,
+    /// What the run has read from connected services (ADR-0022 Amendment A), as the host
+    /// tracks it. A tool that keeps what it's given (an add-on's) starts from it.
+    pub origins: dn_core::origin::Origins,
 }
 
 /// Result of a tool call, fed back to the model as a `Role::Tool` message.
@@ -96,6 +99,15 @@ pub trait ToolExecutor: Send + Sync {
     /// The run `run_id` ended, however it ended: drop anything kept only for it. The loop
     /// calls it once per run; a wrapping executor passes it on to what it wraps.
     fn run_finished(&self, _run_id: dn_core::Id) {}
+
+    /// Whether `name` is one of the app's own tools (artifacts, data, chat search), not a tool
+    /// of a connected server. The loop uses it to tell a model that could not use our tools from
+    /// a connected tool that failed. The default is `false`, the safe answer: an executor that
+    /// wraps another must pass this on, and one that forgets only loses the wording for the
+    /// first case.
+    fn is_own_tool(&self, _name: &str) -> bool {
+        false
+    }
 }
 
 /// No tools: the loop degenerates to a single streamed model reply.
@@ -132,6 +144,7 @@ mod tests {
             cancel: CancelToken::new(),
             allowed_tools: Vec::new(),
             incognito: false,
+            origins: Default::default(),
         };
         let call = ToolCall {
             id: "c1".into(),

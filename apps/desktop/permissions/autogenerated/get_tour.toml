@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-tour"
+description = "Enables the get_tour command without any pre-configured scope."
+commands.allow = ["get_tour"]
+
+[[permission]]
+identifier = "deny-get-tour"
+description = "Denies the get_tour command without any pre-configured scope."
+commands.deny = ["get_tour"]

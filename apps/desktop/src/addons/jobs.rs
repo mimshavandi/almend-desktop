@@ -146,6 +146,26 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// What a job needs before it can be turned on and the words the UI shows for it.
+pub const BUDGET_REQUIRED: &str = "Set a daily token budget before turning on a job, so background jobs can't use more than you planned.";
+
+/// The least a daily token budget can be; the window's field uses the same number.
+pub const MIN_BUDGET: u64 = 1_000;
+
+/// The daily token budget as Settings › Add-ons shows it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct BudgetView {
+    /// The limit, or `None` when none is set.
+    pub tokens: Option<u64>,
+    /// Tokens all jobs used today (the person's local day).
+    pub used_today: u64,
+    /// The most the jobs used on one day in the last 7 days, shown as a hint; `None` when
+    /// they used nothing.
+    pub suggested: Option<u64>,
+    /// Unix seconds when today's use reached the limit, once it has.
+    pub reached_at: Option<i64>,
+}
+
 fn jobs_db(state: &AppState) -> Result<Arc<Mutex<Connection>>, String> {
     state
         .jobs_db
@@ -309,9 +329,68 @@ impl Jobs {
         store::paused(&lock(&db)).map_err(err)
     }
 
+    /// The daily token budget (ADR-0013, #314) and today's use of it.
+    pub fn budget(&self, state: &AppState) -> Result<BudgetView, String> {
+        let db = jobs_db(state)?;
+        let conn = lock(&db);
+        let tokens = dn_jobs::budget::daily_budget(&conn).map_err(err)?;
+        // Days are the person's local days; before the job clock runs there is no usage.
+        let Some(today) = self.local_day_now() else {
+            return Ok(BudgetView {
+                tokens,
+                used_today: 0,
+                suggested: None,
+                reached_at: None,
+            });
+        };
+        let used_today = dn_jobs::budget::used(&conn, today).map_err(err)?;
+        let mut most = 0;
+        for day in today - 6..=today {
+            most = most.max(dn_jobs::budget::used(&conn, day).map_err(err)?);
+        }
+        let reached_at = match tokens {
+            Some(t) if used_today >= t => {
+                let day_start = self
+                    .clock
+                    .get()
+                    .map_or(0, |c| LocalTime::to_utc(c.as_ref(), today * 86_400));
+                dn_jobs::budget::reached_at(&conn, today, day_start, t).map_err(err)?
+            }
+            _ => None,
+        };
+        Ok(BudgetView {
+            tokens,
+            used_today,
+            suggested: (most > 0).then_some(most),
+            reached_at,
+        })
+    }
+
+    /// Sets the daily token budget, or removes it with `None` (jobs already on keep running
+    /// without a limit; turning one on again needs a budget).
+    pub fn set_budget(&self, state: &AppState, tokens: Option<u64>) -> Result<(), String> {
+        if tokens.is_some_and(|t| t < MIN_BUDGET) {
+            return Err(format!(
+                "The daily token budget must be at least {MIN_BUDGET} tokens."
+            ));
+        }
+        let db = jobs_db(state)?;
+        dn_jobs::budget::set_daily_budget(&lock(&db), tokens).map_err(err)?;
+        if let Some(s) = self.scheduler() {
+            s.wake();
+        }
+        self.changed();
+        Ok(())
+    }
+
     /// Turn one job on or off.
     pub fn set_enabled(&self, state: &AppState, key: &JobKey, on: bool) -> Result<(), String> {
         owned_job(state, key)?;
+        // One rule for every add-on: no job runs without a daily token budget, so background
+        // jobs can't use more than the person planned. Turning one off needs none.
+        if on && self.budget(state)?.tokens.is_none() {
+            return Err(BUDGET_REQUIRED.to_owned());
+        }
         match self.scheduler() {
             Some(s) => s.set_enabled(key, on).map_err(err)?,
             None => {
@@ -388,7 +467,7 @@ impl Jobs {
         if !approve {
             return Ok(());
         }
-        let call = held::take_approved(&lock(&db), id).map_err(err)?;
+        let call = held::take_approved(&lock(&db), id, now).map_err(err)?;
         let result = run_approved(state, call).await;
         held::finish(&lock(&db), id, result.clone()).map_err(err)?;
         self.changed();
@@ -447,13 +526,27 @@ async fn run_approved(state: &Arc<AppState>, approved: held::Approved) -> Result
         .executor
         .clone()
         .ok_or_else(|| "Tools aren't available.".to_owned())?;
-    // Held before the service had a data rule: it still doesn't run for an add-on (ADR-0022).
-    if exec.origin_for(&call.tool).is_some() {
-        return Err(format!(
-            "{} can't use {}: add-ons can't read content from connected services yet, so the \
-             call wasn't run.",
-            manifest.name, call.tool
-        ));
+    // A connected service's tool runs for an add-on only while it has the grant (ADR-0022
+    // Amendment A): taken away since the call was held, it doesn't run.
+    {
+        let settings = state.settings().map_err(|e| e.message)?;
+        let db = state.db().map_err(|e| e.message)?;
+        if let Some(origin) = exec.origin_for(&call.tool)
+            && !super::store::has_origin_grant(&db, plugin, &origin).map_err(|e| e.to_string())?
+        {
+            return Err(format!(
+                "{} may no longer read {}, so the call wasn't run.",
+                manifest.name, call.tool
+            ));
+        }
+        // Its arguments hold what the run that queued it read: that needs the grant still.
+        if let Some(o) = backend::missing_grant(&db, &settings, plugin, &call.origins) {
+            return Err(format!(
+                "{} may no longer read {}, so the call wasn't run.",
+                manifest.name,
+                crate::origins::service_name(&settings, &o)
+            ));
+        }
     }
     let name = state
         .addons
@@ -490,7 +583,9 @@ async fn run_approved(state: &Arc<AppState>, approved: held::Approved) -> Result
         },
         Vec::new(),
     )
-    .with_approval(token);
+    .with_approval(token)
+    // An add-on tool it calls starts with what the run that queued it read.
+    .with_origins(call.origins.clone());
     let result = exec
         .execute(&ctx, &tc)
         .await
@@ -501,6 +596,35 @@ async fn run_approved(state: &Arc<AppState>, approved: held::Approved) -> Result
     result
 }
 
+/// Refuses to hold a call whose arguments hold content of a ruled service the add-on has
+/// no grant for (any more), or of a revoked generation. Run it in the write's transaction,
+/// so a grant taken away meanwhile can't slip between the check and the write.
+fn holdable(
+    conn: &rusqlite::Connection,
+    caller: &Caller,
+    taint: &dn_core::origin::Origins,
+) -> Result<(), PluginError> {
+    if taint.is_empty() {
+        return Ok(());
+    }
+    let settings = crate::settings::load(conn).map_err(|e| PluginError::failed(e.to_string()))?;
+    if let Some(o) = backend::missing_grant(conn, &settings, &caller.plugin_id, taint) {
+        return Err(PluginError::not_allowed(format!(
+            "{} may no longer read {}, so this wasn't held",
+            caller.plugin_name,
+            crate::origins::service_name(&settings, &o)
+        )));
+    }
+    dn_store::retention::check_writable(conn, taint).map_err(|_| {
+        PluginError::not_allowed("Access to a service this run read from ended, so it wasn't held")
+    })
+}
+
+fn immediate(conn: &rusqlite::Connection) -> Result<rusqlite::Transaction<'_>, PluginError> {
+    rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| PluginError::failed(e.to_string()))
+}
+
 /// Holds a job's tool call for the person (the app's part of `HostBackend::call_tool`).
 pub(crate) fn hold_tool(
     state: &AppState,
@@ -508,6 +632,7 @@ pub(crate) fn hold_tool(
     job_id: &str,
     tool: &str,
     arguments: &serde_json::Value,
+    taint: &dn_core::origin::Origins,
 ) -> Result<(), PluginError> {
     let db = jobs_db(state).map_err(PluginError::unavailable)?;
     let summary = state
@@ -516,8 +641,12 @@ pub(crate) fn hold_tool(
         .and_then(|e| e.resolve(tool))
         .map(|c| c.title.unwrap_or(c.tool_name))
         .unwrap_or_else(|| tool.to_owned());
-    held::hold(
-        &lock(&db),
+    // The call keeps what its run read (ADR-0022 §2), checked in the same transaction.
+    let conn = lock(&db);
+    let tx = immediate(&conn)?;
+    holdable(&tx, caller, taint)?;
+    held::hold_tagged(
+        &tx,
         &HoldRequest {
             job: JobKey::new(caller.plugin_id.clone(), job_id),
             run: caller.run,
@@ -525,10 +654,14 @@ pub(crate) fn hold_tool(
             arguments: arguments.clone(),
             summary,
         },
+        taint,
         None,
         now(),
     )
     .map_err(|e| PluginError::failed(e.to_string()))?;
+    tx.commit()
+        .map_err(|e| PluginError::failed(e.to_string()))?;
+    drop(conn);
     state.addons.jobs.changed();
     Ok(())
 }
@@ -559,17 +692,21 @@ fn held_error(e: dn_jobs::JobsError) -> PluginError {
     }
 }
 
-/// The add-on's own calls waiting for the person's answer.
+/// The add-on's own calls waiting for the person's answer, each with the origins of what
+/// its arguments hold.
 pub(crate) fn held_of_addon(
     state: &AppState,
     plugin: &PluginId,
-) -> Result<Vec<dn_plugin_api::HeldCall>, PluginError> {
+) -> Result<Vec<(dn_plugin_api::HeldCall, dn_core::origin::Origins)>, PluginError> {
     let db = jobs_db(state).map_err(PluginError::unavailable)?;
     let now = now();
     held::waiting_for(&lock(&db), plugin, now)
         .map_err(held_error)?
         .into_iter()
-        .map(held_call)
+        .map(|h| {
+            let origins = h.origins.clone();
+            held_call(h).map(|c| (c, origins))
+        })
         .collect()
 }
 
@@ -593,6 +730,7 @@ pub(crate) fn replace_held(
     caller: &Caller,
     id: dn_core::Id,
     arguments: serde_json::Value,
+    taint: &dn_core::origin::Origins,
 ) -> Result<dn_plugin_api::HeldCall, PluginError> {
     let db = jobs_db(state).map_err(PluginError::unavailable)?;
     let now = now();
@@ -615,7 +753,12 @@ pub(crate) fn replace_held(
             ),
         ));
     }
-    let new = held::replace(&conn, &caller.plugin_id, id, &arguments, now).map_err(held_error)?;
+    let tx = immediate(&conn)?;
+    holdable(&tx, caller, taint)?;
+    let new = held::replace_tagged(&tx, &caller.plugin_id, id, &arguments, taint, now)
+        .map_err(held_error)?;
+    tx.commit()
+        .map_err(|e| PluginError::failed(e.to_string()))?;
     drop(conn);
     state.addons.jobs.changed();
     held_call(new)
@@ -638,6 +781,19 @@ pub fn waiting_counts(state: &AppState) -> HashMap<String, usize> {
     out
 }
 
+/// What a job's runs used on one local day, for the add-on's page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DayUsageView {
+    /// The local calendar day, as days since 1970-01-01.
+    pub day: i64,
+    /// Runs that started that day (a skip isn't a run).
+    pub runs: u64,
+    pub tokens: u64,
+}
+
+/// How many days of use an add-on's page shows.
+pub const USAGE_DAYS: u32 = 7;
+
 /// One job on the add-on's page.
 #[derive(Clone, Debug, Serialize)]
 pub struct JobView {
@@ -655,6 +811,9 @@ pub struct JobView {
     /// "Run it now?", if one is waiting.
     pub question: Option<QuestionView>,
     pub running: bool,
+    /// The last [`USAGE_DAYS`] local days, newest first, today included; a day with no use
+    /// is there with zeros. Empty before the job clock runs.
+    pub usage: Vec<DayUsageView>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -687,9 +846,30 @@ pub fn views(
     let db = jobs_db(state)?;
     let conn = lock(&db);
     let questions = store::questions(&conn).map_err(err)?;
+    let today = state.addons.jobs.local_day_now();
+    let used = state
+        .addons
+        .jobs
+        .usage_of(&conn, plugin, USAGE_DAYS)
+        .transpose()
+        .map_err(err)?
+        .unwrap_or_default();
     regs.jobs
         .iter()
         .map(|j| {
+            let usage = today.map_or_else(Vec::new, |today| {
+                (0..i64::from(USAGE_DAYS))
+                    .map(|back| {
+                        let day = today - back;
+                        let u = used.iter().find(|u| u.job_id == j.decl.id && u.day == day);
+                        DayUsageView {
+                            day,
+                            runs: u.map_or(0, |u| u.runs),
+                            tokens: u.map_or(0, |u| u.tokens),
+                        }
+                    })
+                    .collect()
+            });
             let key = JobKey::new(plugin.clone(), j.decl.id.clone());
             let st = store::job_state(&conn, &key).map_err(err)?;
             let history = store::history(&conn, &key, 20).map_err(err)?;
@@ -713,9 +893,22 @@ pub fn views(
                         scheduled_for: q.scheduled_for,
                         missed: q.missed,
                     }),
+                usage,
             })
         })
         .collect()
+}
+
+/// Whether any of `plugin`'s jobs is turned on.
+pub fn any_on(state: &AppState, plugin: &PluginId, regs: &Registrations) -> bool {
+    let Ok(db) = jobs_db(state) else {
+        return false;
+    };
+    let conn = lock(&db);
+    regs.jobs.iter().any(|j| {
+        store::job_state(&conn, &JobKey::new(plugin.clone(), j.decl.id.clone()))
+            .is_ok_and(|s| s.enabled)
+    })
 }
 
 pub fn held_for(state: &AppState, plugin: &PluginId) -> Result<Vec<HeldView>, String> {
@@ -769,8 +962,12 @@ impl JobHost for AppJobHost {
             let Some((manifest, grants, tier, handler)) = found else {
                 return Err(PluginError::unavailable("The add-on isn't running"));
             };
-            let host = Addons::job_host(&state, &manifest, grants, &job.job, tier, ctx.run);
+            let (host, backend) =
+                Addons::job_host(&state, &manifest, grants, &job.job, tier, ctx.run);
             match backend::guarded(handler.run(&host, ctx)).await {
+                // The run's error is kept with the run (`jobs_runs`), which holds no origins:
+                // a run that read a ruled service keeps no text of it there.
+                Some(Err(e)) => Err(backend.masked(host.caller(), e)),
                 Some(r) => r,
                 None => {
                     state.addons.stop_after_panic(&manifest.id);

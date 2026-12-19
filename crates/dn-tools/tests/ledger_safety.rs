@@ -134,6 +134,25 @@ async fn field_keys_are_scoped_to_the_conversation() {
     assert!(text(&fresh).contains("write #3"));
 }
 
+/// Waits (bounded) until the row of `key` has `want`; a wrong end shows as the failing
+/// assertion after it, not as a hang.
+async fn until_status(
+    db: &Arc<std::sync::Mutex<rusqlite::Connection>>,
+    key: &str,
+    want: RunStatus,
+) {
+    for _ in 0..1000 {
+        let now = ledger::get(&db.lock().unwrap(), key)
+            .unwrap()
+            .map(|e| e.status);
+        if now == Some(want) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the row never became {want:?}");
+}
+
 #[tokio::test]
 async fn dropped_execute_marks_unknown_and_blocks_until_resolved() {
     let (ex, rx, db) = executor_with_ledger();
@@ -144,15 +163,18 @@ async fn dropped_execute_marks_unknown_and_blocks_until_resolved() {
     let ex2 = ex.clone();
     let (ctx2, w2) = (ctx.clone(), w.clone());
     let task = tokio::spawn(async move { ex2.execute(&ctx2, &w2).await });
-    // Let it get approved and claimed, then drop the future mid-call.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    task.abort();
-    let _ = task.await;
     let key = dn_tools::Executor::idempotency_key(
         &ex.resolve("mcp.fixture.slow_write").unwrap(),
         &ctx,
         &w,
+        "",
     );
+    // Let it get approved and claimed (the row is `running`), then drop the future mid-call.
+    until_status(&db, &key, RunStatus::Running).await;
+    task.abort();
+    let _ = task.await;
+    // The drop marks the row on the blocking pool: wait for that, not for a guessed time.
+    until_status(&db, &key, RunStatus::Unknown).await;
     let entry = ledger::get(&db.lock().unwrap(), &key).unwrap().unwrap();
     assert_eq!(entry.status, RunStatus::Unknown, "{entry:?}");
     assert_eq!(ex.unknown_outcomes().unwrap().len(), 1);
@@ -196,7 +218,7 @@ async fn cancel_or_timeout_mid_write_is_unknown_not_failed() {
     let w = call("t1", "mcp.fixture.slow_write", serde_json::json!({}));
     let e = ex.execute(&ctx, &w).await.unwrap_err();
     assert!(matches!(e, CoreError::Capability { .. }));
-    let key = dn_tools::Executor::idempotency_key(&cap, &ctx, &w);
+    let key = dn_tools::Executor::idempotency_key(&cap, &ctx, &w, "");
     let entry = ledger::get(&db.lock().unwrap(), &key).unwrap().unwrap();
     assert_eq!(entry.status, RunStatus::Unknown);
 
@@ -216,7 +238,7 @@ async fn cancel_or_timeout_mid_write_is_unknown_not_failed() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     stop_tx.send(()).unwrap();
     assert_eq!(task.await.unwrap().unwrap_err(), CoreError::Cancelled);
-    let key = dn_tools::Executor::idempotency_key(&cap, &ctx, &w);
+    let key = dn_tools::Executor::idempotency_key(&cap, &ctx, &w, "");
     let entry = ledger::get(&db.lock().unwrap(), &key).unwrap().unwrap();
     assert_eq!(entry.status, RunStatus::Unknown);
 }
@@ -345,11 +367,19 @@ async fn unknown_outcome_blocks_ask_once_grant_and_fresh_call_ids() {
         .respond(ApprovalDecision::ApproveForConversation);
     assert!(first.await.unwrap().is_err());
     assert_eq!(ex.unknown_outcomes().unwrap().len(), 1);
-    assert!(ex.gate().is_satisfied(
-        &ctx.scope(),
-        "mcp.fixture.slow_write",
-        dn_core::capability::ApprovalPolicy::AskOncePerConversation
-    ));
+    assert!(
+        ex.gate().is_satisfied(
+            &ctx.scope(),
+            "mcp.fixture.slow_write",
+            dn_core::capability::ApprovalPolicy::AskOncePerConversation,
+            ex.capabilities()
+                .iter()
+                .find(|c| c.spec.id == "mcp.fixture.slow_write")
+                .unwrap()
+                .spec
+                .risk
+        )
+    );
 
     // (A) Same call again: refused despite the grant, no prompt.
     let e = ex
@@ -375,6 +405,7 @@ async fn unknown_outcome_blocks_ask_once_grant_and_fresh_call_ids() {
         cancel: CancelToken::new(),
         allowed_tools: Vec::new(),
         incognito: false,
+        origins: Default::default(),
     };
     let out = ToolExecutor::execute(
         ex.as_ref(),

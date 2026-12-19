@@ -1,10 +1,14 @@
 // "Set as default" on a model row (#219): sets the task's slot to this model. A model shows it
 // for each task it suits (Chat for chat models; Project search for embedding models on this
-// device, the only ones search can use). Once set, the row says "Default for <task>" instead.
+// device, the only ones search can use). Once set, the row says "Default for <task>" instead ("Default for new chats" for Chat, #1049).
+// One task left to set: a button that names it ("Use for Chat"). Several: a single
+// "Set as default" menu that lists them, so the row keeps one text button on one line.
 
+import * as RMenu from "@radix-ui/react-dropdown-menu";
+import { ChevronDown } from "lucide-react";
 import { createContext, useContext } from "react";
 import type { ModelCatalog, SlotInfo } from "../ipc/types";
-import { Badge, Button } from "./primitives";
+import { Badge, Button, ICON } from "./primitives";
 
 export interface Defaults {
   catalog: ModelCatalog;
@@ -23,26 +27,60 @@ export function tasksFor(catalog: ModelCatalog, modelRef: string): SlotInfo[] {
   );
 }
 
-export function SetDefault({ modelRef, name }: { modelRef: string; name: string }) {
+export function SetDefault({
+  modelRef,
+  name,
+  menuLabel = "Set as default",
+}: {
+  modelRef: string;
+  name: string;
+  /** The text of the menu button; the provider rows say "Default for…" (#1138). */
+  menuLabel?: string;
+}) {
   const d = useContext(DefaultsContext);
   if (d === null) return null;
+  const tasks = tasksFor(d.catalog, modelRef);
+  const isDefault = (slot: SlotInfo) => d.catalog.settings.slots[slot.slot_id] === modelRef;
+  const open = tasks.filter((slot) => !isDefault(slot));
+  // The first-run tour points at the control that sets the Chat task, whichever form it has, and
+  // says which form that is so its text can name the control (tour/steps.ts `coachText`).
+  const forChat = open.some((slot) => slot.slot_id === "chat");
+  const tourMark = (form: "button" | "menu") => (forChat ? { "data-tour": "choose-model", "data-tour-control": form } : {});
   return (
     <>
-      {tasksFor(d.catalog, modelRef).map((slot) =>
-        d.catalog.settings.slots[slot.slot_id] === modelRef ? (
-          <Badge key={slot.slot_id} tone="accent">
-            Default for {slot.label}
-          </Badge>
-        ) : (
-          <Button
-            key={slot.slot_id}
-            size="sm"
-            aria-label={`Set ${name} as default for ${slot.label}`}
-            onClick={() => d.setDefault(slot, modelRef)}
-          >
-            Set as default
-          </Button>
-        ),
+      {tasks.filter(isDefault).map((slot) => (
+        <Badge key={slot.slot_id} tone="accent">
+          Default for {slot.slot_id === "chat" ? "new chats" : slot.label}
+        </Badge>
+      ))}
+      {open.length === 1 && (
+        <Button
+          size="sm"
+          aria-label={`Use for ${open[0]!.label} (${name})`}
+          onClick={() => d.setDefault(open[0]!, modelRef)}
+          {...tourMark("button")}
+        >
+          Use for {open[0]!.label}
+        </Button>
+      )}
+      {open.length > 1 && (
+        <RMenu.Root modal={false}>
+          <RMenu.Trigger asChild>
+            <Button size="sm" aria-label={`${menuLabel} (${name})`} {...tourMark("menu")}>
+              {menuLabel}
+              <ChevronDown {...ICON} aria-hidden="true" />
+            </Button>
+          </RMenu.Trigger>
+          <RMenu.Portal>
+            <RMenu.Content className="dn-menu" align="end" sideOffset={4} aria-label={`Set ${name} as default for`}>
+              {open.map((slot) => (
+                <RMenu.Item key={slot.slot_id} className="dn-menu-item" onSelect={() => d.setDefault(slot, modelRef)}>
+                  <span>{slot.label}</span>
+                </RMenu.Item>
+              ))}
+            </RMenu.Content>
+          </RMenu.Portal>
+        </RMenu.Root>
       )}
     </>
   );

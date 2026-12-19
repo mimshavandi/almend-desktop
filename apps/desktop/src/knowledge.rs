@@ -302,7 +302,7 @@ pub struct LocalEmbedder {
     model_id: String,
     sha256: Option<String>,
     dimension: usize,
-    model: Arc<dn_inference::LoadedModel<dn_inference::LlamaCppBackend>>,
+    model: Arc<crate::local::ResidentEmbedding<dn_inference::LlamaCppBackend>>,
 }
 
 impl LocalEmbedder {
@@ -437,37 +437,82 @@ fn vector_for(emb: Option<&LocalEmbedder>, text: &str) -> Result<Option<QueryVec
     }
 }
 
+fn search_failed(e: String) -> IpcError {
+    tracing::warn!("knowledge search: {e}");
+    IpcError::new(
+        "knowledge",
+        "Searching this project's files failed. Try again, or check the embedding model in Settings › Models.",
+    )
+}
+
+/// What a project chat's search takes from the embedding model: made by [`prepare_search`]
+/// before the turn takes the database, so loading and running the model never happens with it
+/// held (#1083). The default (no vector, keyword search) is for chats outside a project.
+#[derive(Default)]
+pub struct SearchPrep {
+    /// An embedding model took part: the search is "hybrid", not "keyword".
+    hybrid: bool,
+    vector: Option<QueryVector>,
+}
+
+/// Loads the embedding model (when the chat is in a project and one is downloaded) and embeds
+/// `question`, which is the chat's last user message when `None`. Takes the database only to
+/// read the chat, and lets go of it before the model runs. Blocking.
+pub fn prepare_search(
+    state: &AppState,
+    conversation_id: Id,
+    question: Option<&str>,
+) -> IpcResult<SearchPrep> {
+    let (in_project, last_user) = {
+        let db = state.db()?;
+        let in_project = dn_store::chat::get_conversation(&db, conversation_id)?
+            .project_id
+            .is_some();
+        let last_user = match question {
+            Some(_) => None,
+            None if in_project => dn_store::chat::list_messages(&db, conversation_id)?
+                .iter()
+                .rev()
+                .find(|m| m.role == dn_core::chat::Role::User)
+                .map(|m| m.text()),
+            None => None,
+        };
+        (in_project, last_user)
+    };
+    if !in_project {
+        return Ok(SearchPrep::default());
+    }
+    let question = question
+        .map(str::to_owned)
+        .or(last_user)
+        .unwrap_or_default();
+    let emb = embedder(state).map_err(search_failed)?;
+    let vector = vector_for(emb.as_ref(), &question).map_err(search_failed)?;
+    Ok(SearchPrep {
+        hybrid: emb.is_some(),
+        vector,
+    })
+}
+
 /// For a chat in a project: the question's excerpts, as untrusted items for the turn's
 /// retrieved slot (ADR-0020 §2), best first, with ids `S1`, `S2`, … that the answer cites.
 /// Records what the answer `message_id` was given. Empty for chats outside a project.
-/// Blocking.
+/// `prep` comes from [`prepare_search`] and is made before `db` is taken: this never runs a
+/// model and never asks the state for the database again. Blocking.
 pub fn context_for(
-    state: &AppState,
     db: &Connection,
     conversation_id: Id,
     message_id: Id,
     question: &str,
+    prep: &SearchPrep,
 ) -> IpcResult<Vec<dn_runtime::Item>> {
     let Some(project_id) = dn_store::chat::get_conversation(db, conversation_id)?.project_id else {
         return Ok(Vec::new());
     };
-    let fail = |e: String| {
-        tracing::warn!("knowledge search: {e}");
-        IpcError::new(
-            "knowledge",
-            "Searching this project's files failed. Try again, or check the embedding model in Settings › Models.",
-        )
-    };
-    let emb = embedder(state).map_err(fail)?;
-    let query_vector = vector_for(emb.as_ref(), question).map_err(fail)?;
+    let query_vector = prep.vector.as_ref();
     let hits = Index::new(db)
-        .search_with(
-            &[&project_id.to_string()],
-            question,
-            TOP_K,
-            query_vector.as_ref(),
-        )
-        .map_err(|e| fail(e.to_string()))?;
+        .search_with(&[&project_id.to_string()], question, TOP_K, query_vector)
+        .map_err(|e| search_failed(e.to_string()))?;
     // The citations, labelled as the items are; the assembler fits the items to the model.
     let (_, citations) = dn_knowledge::context_block(&hits);
     let items = hits
@@ -480,7 +525,7 @@ pub fn context_for(
             text: h.text.clone(),
         })
         .collect();
-    let mode = if emb.is_some() {
+    let mode = if prep.hybrid {
         SearchMode::Hybrid
     } else {
         SearchMode::Keyword
@@ -491,7 +536,7 @@ pub fn context_for(
         &conversation_id.to_string(),
         &Sources { mode, citations },
     )
-    .map_err(|e| fail(e.to_string()))?;
+    .map_err(|e| search_failed(e.to_string()))?;
     Ok(items)
 }
 
@@ -1022,7 +1067,14 @@ mod tests {
             )
             .unwrap();
         let msg = Id::new();
-        let items = context_for(&st, &db, conv.id, msg, "when is the launch?").unwrap();
+        let items = context_for(
+            &db,
+            conv.id,
+            msg,
+            "when is the launch?",
+            &SearchPrep::default(),
+        )
+        .unwrap();
         assert_eq!(items.len(), 1, "a project chat gets excerpts");
         assert_eq!(items[0].source.id, "S1");
         assert!(
@@ -1041,9 +1093,15 @@ mod tests {
         let other = dn_store::chat::create_conversation(&db, "New chat").unwrap();
         let m2 = Id::new();
         assert!(
-            context_for(&st, &db, other.id, m2, "when is the launch?")
-                .unwrap()
-                .is_empty()
+            context_for(
+                &db,
+                other.id,
+                m2,
+                "when is the launch?",
+                &SearchPrep::default()
+            )
+            .unwrap()
+            .is_empty()
         );
         assert!(
             dn_knowledge::sources_for(&db, &m2.to_string())

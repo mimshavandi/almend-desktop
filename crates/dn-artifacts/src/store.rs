@@ -170,6 +170,47 @@ CREATE TABLE artifact_storage (
 ) WITHOUT ROWID;
 CREATE INDEX artifact_storage_tagged ON artifact_storage (artifact_id) WHERE origins IS NOT NULL;
 "#,
+        // ADR-0024 §4 with ADR-0022: an artifact's storage as a whole. `origins` is every origin
+        // its storage has held, kept when the values that carried it are deleted or rewritten,
+        // so code that reads tagged data, deletes it and writes it back can't drop the tag; only
+        // a removal of that origin or Clear storage takes it out. `epoch` goes up on both, and
+        // a render opened before can't read or write any more.
+        r#"
+CREATE TABLE artifact_storage_state (
+    artifact_id TEXT PRIMARY KEY NOT NULL REFERENCES artifact_artifacts (id) ON DELETE CASCADE,
+    origins     TEXT,
+    epoch       INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+-- What storage already holds: each origin at its oldest stamp.
+INSERT INTO artifact_storage_state (artifact_id, origins)
+SELECT artifact_id, json_group_object(origin, json_object('generation', g, 'first_at_ms', f))
+FROM (
+    SELECT s.artifact_id, j.key AS origin,
+           MIN(json_extract(j.value, '$.generation')) AS g,
+           MIN(json_extract(j.value, '$.first_at_ms')) AS f
+    FROM artifact_storage s, json_each(s.origins) j
+    WHERE s.origins IS NOT NULL
+    GROUP BY s.artifact_id, j.key
+)
+GROUP BY artifact_id;
+"#,
+        // ADR-0024 §4.2: what an artifact's model calls used on a local day, for its daily budget.
+        r#"
+CREATE TABLE artifact_model_use (
+    artifact_id TEXT NOT NULL REFERENCES artifact_artifacts (id) ON DELETE CASCADE,
+    day         INTEGER NOT NULL,
+    calls       INTEGER NOT NULL,
+    tokens      INTEGER NOT NULL,
+    PRIMARY KEY (artifact_id, day)
+) WITHOUT ROWID;
+"#,
+        // ADR-0024 §4: a version the model wrote pauses the model grant (it is kept, not
+        // deleted) until the person answers "Keep its permissions?".
+        r#"
+ALTER TABLE artifact_grants ADD COLUMN paused INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0, 1));
+"#,
+        // ADR-0024 Amendment A: the checked, re-encoded images of typed documents.
+        crate::assets::MIGRATION,
     ]
 }
 
@@ -182,6 +223,7 @@ pub fn type_name(t: &ArtifactType) -> &'static str {
         ArtifactType::Mermaid => "Diagram",
         ArtifactType::Markdown => "Document",
         ArtifactType::Code { .. } => "Code",
+        ArtifactType::Doc => "Document",
     }
 }
 
@@ -201,6 +243,46 @@ pub(crate) fn check_content(what: &'static str, s: &str) -> Result<()> {
             max: MAX_CONTENT_BYTES,
             actual: s.len(),
         });
+    }
+    Ok(())
+}
+
+/// The browser storage APIs an artifact's sandbox does not give it (it has no
+/// `allow-same-origin`): a page that uses one fails on its first call.
+const BROWSER_STORAGE: [&str; 4] = [
+    "localStorage",
+    "sessionStorage",
+    "indexedDB",
+    "document.cookie",
+];
+
+/// Refuse model-written page code that names a browser storage API. This is a text search, not a
+/// parse: the name inside a string or a comment is refused too. That is on purpose. A page that
+/// names one of these almost always uses it, a parser would add a dependency to catch the rare
+/// page that only mentions it, and a refused call costs one retry with a message that says what
+/// to write instead. The name must stand alone (`mylocalStorage` is not `localStorage`). This is
+/// guidance, not the boundary: the sandbox still blocks a page that hides the name.
+/// An update checks the text it adds (`new_str`), not the joined result, and the check follows the
+/// artifact's type, so a note file in a multi-file page that names one is refused too.
+pub(crate) fn check_no_browser_storage(ty: &ArtifactType, text: &str) -> Result<()> {
+    if !matches!(
+        ty,
+        ArtifactType::Html | ArtifactType::React | ArtifactType::Svg
+    ) {
+        return Ok(());
+    }
+    let ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    for api in BROWSER_STORAGE {
+        let mut from = 0;
+        while let Some(i) = text[from..].find(api) {
+            let at = from + i;
+            let before = text[..at].chars().next_back();
+            let after = text[at + api.len()..].chars().next();
+            if !before.is_some_and(ident) && !after.is_some_and(ident) {
+                return Err(ArtifactError::BrowserStorage { api });
+            }
+            from = at + api.len();
+        }
     }
     Ok(())
 }
@@ -315,6 +397,9 @@ pub struct Applied {
     pub artifact_id: Id,
     pub title: String,
     pub version: ArtifactVersion,
+    /// What the host did with the call that the model should know (an argument it left out).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// One row of [`ArtifactStore::list`] (no contents).
@@ -398,6 +483,24 @@ impl<'c> ArtifactStore<'c> {
         check_content("content", content)?;
         let content = normalise_newlines(content);
         let files = normalise_files(files);
+        // A Document is checked by the host, as written by whoever the write path says wrote it.
+        let content = if *artifact_type == ArtifactType::Doc {
+            if !files.is_empty() {
+                return Err(ArtifactError::InvalidDoc(
+                    "a document is one `doc`, not `files`".into(),
+                ));
+            }
+            // A document has no code, so nothing it could ask the person for would do anything.
+            if !capabilities.is_empty() {
+                return Err(ArtifactError::InvalidDoc(
+                    "a document takes no `capabilities`".into(),
+                ));
+            }
+            // No picture is stored yet for a new artifact, so none can be named.
+            std::borrow::Cow::Owned(checked_doc(self.conn, None, &content, ctx.author)?)
+        } else {
+            content
+        };
         if !files.is_empty() {
             if !content.is_empty() {
                 return Err(ArtifactError::InvalidFiles(
@@ -405,6 +508,14 @@ impl<'c> ArtifactStore<'c> {
                 ));
             }
             check_files(artifact_type, &files)?;
+        }
+        if ctx.author == Author::Model {
+            check_no_browser_storage(artifact_type, &content)?;
+            for f in &files {
+                if let FileBody::Text(t) = &f.body {
+                    check_no_browser_storage(artifact_type, t)?;
+                }
+            }
         }
         let id = Id::new();
         let type_json = serde_json::to_string(artifact_type)
@@ -456,6 +567,7 @@ impl<'c> ArtifactStore<'c> {
             artifact_id: id,
             title: title.to_owned(),
             version,
+            notes: Vec::new(),
         })
     }
 
@@ -475,12 +587,22 @@ impl<'c> ArtifactStore<'c> {
             return Err(ArtifactError::EmptyOldStr);
         }
         check_content("new_str", new_str)?;
+        if artifact_type_of(self.conn, id)? == ArtifactType::Doc {
+            return Err(ArtifactError::InvalidDoc(
+                "a document can't be patched by text: give the whole `doc` to artifact_rewrite"
+                    .into(),
+            ));
+        }
         let old_str = normalise_newlines(old_str);
         let new_str = normalise_newlines(new_str);
         let tx = WriteTx::begin(self.conn)?;
-        ensure_in(tx.conn, id, conversation_id)?;
+        ensure_in_for_model(tx.conn, id, conversation_id)?;
         let latest = latest_version(tx.conn, id)?;
-        let target = Target::of(&latest, path)?;
+        let (target, notes) =
+            Target::of(&latest, path, entry_name(&artifact_type_of(tx.conn, id)?))?;
+        if ctx.author == Author::Model {
+            check_no_browser_storage(&artifact_type_of(tx.conn, id)?, &new_str)?;
+        }
         let text = target.text(&latest)?;
         let at = match find_unique(text, &old_str) {
             Matches::None => return Err(ArtifactError::NoMatch { id, n: latest.n }),
@@ -518,6 +640,7 @@ impl<'c> ArtifactStore<'c> {
             artifact_id: id,
             title,
             version,
+            notes,
         })
     }
 
@@ -535,10 +658,25 @@ impl<'c> ArtifactStore<'c> {
         check_content("content", content)?;
         let content = normalise_newlines(content);
         let tx = WriteTx::begin(self.conn)?;
-        ensure_in(tx.conn, id, conversation_id)?;
+        ensure_in_for_model(tx.conn, id, conversation_id)?;
+        let content = if artifact_type_of(tx.conn, id)? == ArtifactType::Doc {
+            if capabilities.is_some_and(|c| !c.is_empty()) {
+                return Err(ArtifactError::InvalidDoc(
+                    "a document takes no `capabilities`".into(),
+                ));
+            }
+            std::borrow::Cow::Owned(checked_doc(tx.conn, Some(id), &content, ctx.author)?)
+        } else {
+            content
+        };
+        if ctx.author == Author::Model {
+            check_no_browser_storage(&artifact_type_of(tx.conn, id)?, &content)?;
+        }
         let latest = latest_version(tx.conn, id)?;
         let latest_n = latest.n;
-        let (content, files) = Target::of(&latest, path)?.replace(&latest, content.into_owned())?;
+        let (target, notes) =
+            Target::of(&latest, path, entry_name(&artifact_type_of(tx.conn, id)?))?;
+        let (content, files) = target.replace(&latest, content.into_owned())?;
         // A rewrite is usually made from the version before it, so it keeps its origins.
         let from = origins_of(tx.conn, id, latest_n)?;
         let capabilities =
@@ -562,6 +700,7 @@ impl<'c> ArtifactStore<'c> {
             artifact_id: id,
             title,
             version,
+            notes,
         })
     }
 
@@ -597,6 +736,7 @@ impl<'c> ArtifactStore<'c> {
             artifact_id: id,
             title,
             version,
+            notes: Vec::new(),
         })
     }
 
@@ -702,7 +842,12 @@ impl<'c> ArtifactStore<'c> {
         };
         // ON DELETE CASCADE removes the versions; this also covers a connection opened
         // without foreign keys (orphaned versions are allowed to go, see the trigger).
-        for table in ["artifact_versions", "artifact_grants", "artifact_storage"] {
+        for table in [
+            "artifact_versions",
+            "artifact_grants",
+            "artifact_storage",
+            "artifact_storage_state",
+        ] {
             self.conn.execute(
                 &format!(
                     "DELETE FROM {table} WHERE artifact_id NOT IN (SELECT id FROM artifact_artifacts)"
@@ -737,6 +882,57 @@ impl<'c> ArtifactStore<'c> {
     }
 }
 
+/// The stored canonical JSON of a checked document.
+/// Every image it names must already be stored for this artifact (`id`; none for a new one).
+fn checked_doc(conn: &Connection, id: Option<Id>, content: &str, author: Author) -> Result<String> {
+    let checked = crate::doc::check(content.as_bytes(), author)
+        .map_err(|r| ArtifactError::InvalidDoc(r.to_string()))?;
+    for hash in checked.assets() {
+        let stored = match id {
+            Some(id) => conn
+                .query_row(
+                    "SELECT 1 FROM artifact_assets WHERE artifact_id = ?1 AND hash = ?2",
+                    params![id.to_string(), hash],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some(),
+            None => false,
+        };
+        if !stored {
+            return Err(ArtifactError::InvalidDoc(
+                "an image names a picture that isn't stored for this document".into(),
+            ));
+        }
+    }
+    Ok(checked.to_json())
+}
+
+/// The file name an artifact of one file would have, from its type; `None` when the type has no
+/// natural one (code in any language, documents).
+fn entry_name(ty: &ArtifactType) -> Option<&'static str> {
+    match ty {
+        ArtifactType::Html => Some("index.html"),
+        ArtifactType::React => Some(crate::files::ENTRY),
+        ArtifactType::Svg => Some("index.svg"),
+        ArtifactType::Mermaid => Some("index.mmd"),
+        ArtifactType::Markdown => Some("index.md"),
+        ArtifactType::Code { .. } | ArtifactType::Doc => None,
+    }
+}
+
+fn artifact_type_of(conn: &Connection, id: Id) -> Result<ArtifactType> {
+    let ty: String = conn
+        .query_row(
+            "SELECT artifact_type FROM artifact_artifacts WHERE id = ?1",
+            [id.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or(ArtifactError::NotFound { id })?;
+    parse_type(&ty)
+}
+
 fn ensure_in(conn: &Connection, id: Id, conversation_id: Id) -> Result<()> {
     conn.query_row(
         "SELECT 1 FROM artifact_artifacts WHERE id = ?1 AND conversation_id = ?2",
@@ -745,6 +941,29 @@ fn ensure_in(conn: &Connection, id: Id, conversation_id: Id) -> Result<()> {
     )
     .optional()?
     .ok_or(ArtifactError::NotFound { id })
+}
+
+/// [`ensure_in`] for a call the model made: an id this chat does not have comes back naming the
+/// ids it does have (a small model that invents an id can correct itself from the answer).
+fn ensure_in_for_model(conn: &Connection, id: Id, conversation_id: Id) -> Result<()> {
+    match ensure_in(conn, id, conversation_id) {
+        Err(ArtifactError::NotFound { id }) => {
+            let mut stmt = conn.prepare(
+                "SELECT id, title FROM artifact_artifacts WHERE conversation_id = ?1
+                 ORDER BY created_at, id LIMIT 5",
+            )?;
+            let known = stmt
+                .query_map([conversation_id.to_string()], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+                .into_iter()
+                .map(|(i, t)| parse_id(&i).map(|i| (i, t)))
+                .collect::<Result<Vec<_>>>()?;
+            Err(ArtifactError::NotInChat { id, known })
+        }
+        other => other,
+    }
 }
 
 enum Matches {
@@ -815,13 +1034,32 @@ enum Target<'p> {
 }
 
 impl<'p> Target<'p> {
-    fn of(latest: &ArtifactVersion, path: Option<&'p str>) -> Result<Self> {
+    /// A `path` that is empty or only whitespace names no file: it is the same as none.
+    /// The target. An artifact of one file stores no file name, so `entry` is the name its type
+    /// implies (`index.html`, `index.tsx`, ...). A `path` that names it is allowed, with a note
+    /// that it was not needed (matched exactly, no case folding or trimming); any other `path` is
+    /// refused, never taken for the one file.
+    fn of(
+        latest: &ArtifactVersion,
+        path: Option<&'p str>,
+        entry: Option<&str>,
+    ) -> Result<(Self, Vec<String>)> {
+        // An empty `path` names no file: it is the same as leaving `path` out.
+        let path = path.filter(|p| !p.trim().is_empty());
         match (latest.files.is_empty(), path) {
-            (true, None) => Ok(Self::Content),
-            (true, Some(_)) => Err(ArtifactError::InvalidFiles(
-                "this artifact is one file: leave out `path`".into(),
+            (true, None) => Ok((Self::Content, Vec::new())),
+            (true, Some(p)) if entry == Some(p) => Ok((
+                Self::Content,
+                vec![format!(
+                    "`path` `{p}` was not needed: this artifact is one file, so its whole \
+                     content was changed. Leave out `path` next time."
+                )],
             )),
-            (false, Some(p)) => Ok(Self::File(p)),
+            (true, Some(p)) => Err(ArtifactError::InvalidFiles(format!(
+                "this artifact is one file{}; `{p}` is not in it. To change it, leave out `path`.",
+                entry.map_or_else(String::new, |e| format!(" (`{e}`)"))
+            ))),
+            (false, Some(p)) => Ok((Self::File(p), Vec::new())),
             (false, None) => Err(ArtifactError::InvalidFiles(format!(
                 "this artifact has several files ({}): give the `path` of the one to change",
                 latest
@@ -928,6 +1166,17 @@ fn insert_version(
         ],
         |r| r.get(0),
     )?;
+    // A version the model wrote pauses the model and files.save grants (ADR-0024 §4) until the
+    // person confirms: its code may send other text to the model, or write other bytes to a file,
+    // than the version the person allowed. Storage and files.open stay (they only read what the
+    // person chose). A version the person edited or restored keeps them.
+    if ctx.author == Author::Model && n > 1 {
+        conn.execute(
+            "UPDATE artifact_grants SET paused = 1
+             WHERE artifact_id = ?1 AND capability IN ('model', 'files.save') AND allowed = 1",
+            [id.to_string()],
+        )?;
+    }
     Ok(ArtifactVersion {
         n,
         content: body.content.to_owned(),
@@ -1085,10 +1334,12 @@ impl ArtifactStore<'_> {
 /// run becomes the type's name. Idempotent, inside the caller's transaction (a savepoint).
 /// Returns how many versions and titles changed.
 pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Result<usize> {
-    conn.execute_batch("SAVEPOINT artifact_origin")?;
+    let sp = dn_store::savepoint(conn, "artifact_origin")?;
     let r = (|| {
         let key = removal.origin().as_str();
         let mut changed = 0;
+        // Artifacts whose versions or storage the removal touched: their live renders end.
+        let mut touched = std::collections::BTreeSet::new();
         let versions: Vec<(String, u32, Option<String>)> = conn
             .prepare(
                 "SELECT artifact_id, n, origins FROM artifact_versions \
@@ -1107,6 +1358,7 @@ pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Resul
                     ),
                     params![id, n, removal.marker()],
                 )?;
+                touched.insert(id);
             }
         }
         // An artifact's stored values carry the origins of the version that wrote them: a
@@ -1128,7 +1380,50 @@ pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Resul
                     "DELETE FROM artifact_storage WHERE artifact_id = ?1 AND key = ?2",
                     params![id, k],
                 )?;
+                touched.insert(id);
             }
+        }
+        // The storage's sticky origins lose the removed one only when nothing left in that
+        // artifact (its values, or versions not redacted) carries it; otherwise it stays, at the
+        // oldest stamp that survives, so data written back later is still caught by the next
+        // removal that catches what it came from.
+        let sticky: Vec<(String, Option<String>)> = conn
+            .prepare(
+                "SELECT artifact_id, origins FROM artifact_storage_state \
+                 WHERE origins IS NOT NULL AND EXISTS \
+                 (SELECT 1 FROM json_each(artifact_storage_state.origins) WHERE json_each.key = ?1)",
+            )?
+            .query_map([key], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (id, o) in sticky {
+            let o = Origins::from_json(o.as_deref()).map_err(corrupt_sql)?;
+            if o.matches(removal) {
+                let mut kept = Origins::new();
+                for (origin, stamp) in o.iter().filter(|(origin, _)| *origin != removal.origin()) {
+                    kept.add(origin.clone(), *stamp);
+                }
+                for sql in [
+                    "SELECT origins FROM artifact_storage WHERE artifact_id = ?1 AND origins IS NOT NULL",
+                    "SELECT origins FROM artifact_versions \
+                     WHERE artifact_id = ?1 AND origins IS NOT NULL AND redacted_at IS NULL",
+                ] {
+                    let mut st = conn.prepare(sql)?;
+                    for left in st.query_map([&id], |r| r.get::<_, String>(0))? {
+                        let left = Origins::from_json(Some(&left?)).map_err(corrupt_sql)?;
+                        if let Some(stamp) = left.get(removal.origin()) {
+                            kept.add(removal.origin().clone(), stamp);
+                        }
+                    }
+                }
+                conn.execute(
+                    "UPDATE artifact_storage_state SET origins = ?2 WHERE artifact_id = ?1",
+                    params![id, kept.to_json()],
+                )?;
+                touched.insert(id);
+            }
+        }
+        for id in touched {
+            crate::storage::end_renders(conn, &id)?;
         }
         let titles: Vec<(String, String, Option<String>)> = conn
             .prepare(
@@ -1152,11 +1447,11 @@ pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Resul
     })();
     match r {
         Ok(n) => {
-            conn.execute_batch("RELEASE artifact_origin")?;
+            sp.release()?;
             Ok(n)
         }
         Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK TO artifact_origin; RELEASE artifact_origin");
+            let _ = sp.rollback();
             Err(e)
         }
     }
@@ -1170,6 +1465,7 @@ pub fn origins_present(conn: &Connection) -> rusqlite::Result<Vec<(OriginId, Sta
         "SELECT origins FROM artifact_versions WHERE origins IS NOT NULL",
         "SELECT title_origins FROM artifact_artifacts WHERE title_origins IS NOT NULL",
         "SELECT origins FROM artifact_storage WHERE origins IS NOT NULL",
+        "SELECT origins FROM artifact_storage_state WHERE origins IS NOT NULL",
     ] {
         let mut st = conn.prepare(sql)?;
         for stored in st.query_map([], |r| r.get::<_, String>(0))? {
@@ -1462,7 +1758,9 @@ pub(crate) mod tests {
         let (conv_a, conv_b) = (Id::new(), Id::new());
         let id = create(&store, conv_a, "secret");
         let err = update(&store, conv_b, id, "secret", "x").unwrap_err();
-        assert!(matches!(err, ArtifactError::NotFound { .. }));
+        // Another chat's id is no id here, and the answer names none of that chat's ids.
+        assert!(matches!(&err, ArtifactError::NotInChat { known, .. } if known.is_empty()));
+        assert!(err.to_string().contains("make one with artifact_create"));
         let err = store
             .apply(
                 conv_a,
@@ -1475,7 +1773,9 @@ pub(crate) mod tests {
                 &OpContext::model(None),
             )
             .unwrap_err();
-        assert!(matches!(err, ArtifactError::NotFound { .. }));
+        // An invented id: the answer names the id this chat really has.
+        assert!(matches!(&err, ArtifactError::NotInChat { known, .. } if known.len() == 1));
+        assert!(err.to_string().contains(&id.to_string()), "{err}");
         assert!(matches!(
             store.get(Id::new()).unwrap_err(),
             ArtifactError::NotFound { .. }
@@ -1510,6 +1810,118 @@ pub(crate) mod tests {
             .unwrap_err();
         assert!(matches!(err, ArtifactError::NotFound { .. }));
         assert_eq!(store.get(id).unwrap().versions.len(), 2);
+    }
+
+    fn make(
+        s: &ArtifactStore<'_>,
+        conv: Id,
+        ty: &ArtifactType,
+        content: &str,
+        ctx: &OpContext,
+    ) -> Result<Applied> {
+        s.create(conv, ty, "T", content, &[], &[], ctx)
+    }
+
+    #[test]
+    fn a_page_that_uses_browser_storage_is_refused_and_told_what_to_use() {
+        let c = db();
+        let s = ArtifactStore::new(&c);
+        let conv = Id::new();
+        let m = OpContext::model(None);
+        for (ty, code) in [
+            (
+                ArtifactType::React,
+                "const t = JSON.parse(window.localStorage.getItem('t'))",
+            ),
+            (
+                ArtifactType::Html,
+                "<script>sessionStorage.setItem('a','b')</script>",
+            ),
+            (ArtifactType::Html, "<script>indexedDB.open('x')</script>"),
+            (
+                ArtifactType::Svg,
+                "<script>document.cookie = 'a=b'</script>",
+            ),
+        ] {
+            let e = make(&s, conv, &ty, code, &m).unwrap_err().to_string();
+            assert!(
+                e.contains("almend.storage") && e.contains("does not work"),
+                "{e}"
+            );
+        }
+        assert!(
+            s.list(conv).unwrap().is_empty(),
+            "a refused create stores nothing"
+        );
+
+        // A name that only contains one of them is not one; the real API is fine.
+        for code in [
+            "const mylocalStorage = 1; const localStorageKey = 2; document.cookies",
+            "window.almend.storage.get('k')",
+        ] {
+            make(&s, conv, &ArtifactType::React, code, &m).unwrap();
+        }
+        // Prose and code in other types may name it; a person's own edit is not checked.
+        make(&s, conv, &ArtifactType::Markdown, "use localStorage", &m).unwrap();
+        make(
+            &s,
+            conv,
+            &ArtifactType::Code {
+                language: "js".into(),
+            },
+            "localStorage.x",
+            &m,
+        )
+        .unwrap();
+        make(
+            &s,
+            conv,
+            &ArtifactType::Html,
+            "<script>localStorage.x</script>",
+            &OpContext::user(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn rewrite_update_and_files_are_checked_too() {
+        let c = db();
+        let s = ArtifactStore::new(&c);
+        let conv = Id::new();
+        let m = OpContext::model(None);
+        let a = make(&s, conv, &ArtifactType::Html, "<p>hi</p>", &m).unwrap();
+        let id = a.artifact_id;
+        assert!(matches!(
+            s.rewrite(conv, id, None, "<script>localStorage.a</script>", None, &m),
+            Err(ArtifactError::BrowserStorage {
+                api: "localStorage"
+            })
+        ));
+        assert!(matches!(
+            s.update(
+                conv,
+                id,
+                None,
+                "hi",
+                "<script>sessionStorage.a</script>",
+                &m
+            ),
+            Err(ArtifactError::BrowserStorage {
+                api: "sessionStorage"
+            })
+        ));
+        assert_eq!(s.get(id).unwrap().versions.len(), 1, "nothing was written");
+        s.update(conv, id, None, "hi", "window.almend.storage", &m)
+            .unwrap();
+
+        let file = ArtifactFile {
+            path: "index.tsx".into(),
+            body: FileBody::Text("localStorage.setItem('a','b')".into()),
+        };
+        let e = s
+            .create(conv, &ArtifactType::React, "T", "", &[file], &[], &m)
+            .unwrap_err();
+        assert!(matches!(e, ArtifactError::BrowserStorage { .. }), "{e}");
     }
 
     #[test]
@@ -2110,6 +2522,14 @@ mod multi_file_tests {
             "binary"
         );
 
+        // A blank `path` is no path: on several files it is refused like a missing one.
+        for blank in ["", "  "] {
+            assert!(matches!(
+                s.update(conv, id, Some(blank), "a", "b", &ctx),
+                Err(ArtifactError::InvalidFiles(_))
+            ));
+        }
+
         // A rewrite with a new path adds a file; the rules still hold.
         let v3 = s
             .rewrite(conv, id, Some("data/rows.csv"), "a,b\n1,2", None, &ctx)
@@ -2147,13 +2567,89 @@ mod multi_file_tests {
             .create(conv, &ArtifactType::Html, "P", "<p>a</p>", &[], &[], &ctx)
             .unwrap();
         assert!(a.version.files.is_empty());
+        // The artifact's own entry name is allowed, with a note; another path is refused.
+        let u = s
+            .update(conv, a.artifact_id, Some("index.html"), "a", "b", &ctx)
+            .unwrap();
+        assert_eq!(u.version.content, "<p>b</p>");
         assert!(
-            s.update(conv, a.artifact_id, Some("index.tsx"), "a", "b", &ctx)
+            u.notes[0].contains("`index.html` was not needed"),
+            "{:?}",
+            u.notes
+        );
+        let r = s
+            .rewrite(
+                conv,
+                a.artifact_id,
+                Some("index.html"),
+                "<p>c</p>",
+                None,
+                &ctx,
+            )
+            .unwrap();
+        assert_eq!(r.notes.len(), 1);
+        // An empty or blank `path` names no file, so it is the same as none; the entry name is
+        // matched exactly, not loosely.
+        for blank in ["", "  "] {
+            let u = s
+                .update(conv, a.artifact_id, Some(blank), "c", "d", &ctx)
+                .unwrap();
+            assert!(u.notes.is_empty(), "{:?}", u.notes);
+            s.update(conv, a.artifact_id, None, "d", "c", &ctx).unwrap();
+        }
+        assert!(
+            s.update(conv, a.artifact_id, Some("index.html.bak"), "c", "d", &ctx)
                 .is_err()
         );
+        for loose in ["INDEX.HTML", " index.html "] {
+            assert!(
+                matches!(
+                    s.update(conv, a.artifact_id, Some(loose), "c", "d", &ctx),
+                    Err(ArtifactError::InvalidFiles(_))
+                ),
+                "{loose}"
+            );
+        }
+        // Code has no implied file name: any path is refused.
+        let code = s
+            .create(
+                conv,
+                &ArtifactType::Code {
+                    language: "rust".into(),
+                },
+                "C",
+                "fn a() {}",
+                &[],
+                &[],
+                &ctx,
+            )
+            .unwrap();
         assert!(
-            s.rewrite(conv, a.artifact_id, Some("index.tsx"), "b", None, &ctx)
+            s.update(conv, code.artifact_id, Some("main.rs"), "a", "b", &ctx)
                 .is_err()
+        );
+        for other in ["logo.svg", "index.tsx"] {
+            let e = s
+                .rewrite(conv, a.artifact_id, Some(other), "<svg/>", None, &ctx)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                e.contains("one file (`index.html`)") && e.contains(other),
+                "{e}"
+            );
+            assert!(
+                s.update(conv, a.artifact_id, Some(other), "c", "d", &ctx)
+                    .is_err()
+            );
+        }
+        // Nothing was changed by the refused calls.
+        assert_eq!(s.get(a.artifact_id).unwrap().versions.len(), 7);
+        assert!(
+            s.update(conv, a.artifact_id, None, "c", "d", &ctx)
+                .unwrap()
+                .notes
+                .is_empty(),
+            "no path, no note"
         );
         // Not both, and only React can have files.
         assert!(
@@ -2268,6 +2764,87 @@ mod multi_file_tests {
 mod capability_tests {
     use super::tests::db;
     use super::*;
+
+    /// A version the model writes asks again for the model; storage and the person's own
+    /// edits keep their grants.
+    #[test]
+    fn a_new_model_version_asks_again_for_the_model() {
+        let c = db();
+        let s = ArtifactStore::new(&c);
+        let conv = Id::new();
+        let (storage, model) = (ArtifactCapability::Storage, ArtifactCapability::Model);
+        let ctx = OpContext::model(None);
+        let id = s
+            .create(
+                conv,
+                &ArtifactType::React,
+                "A",
+                "x",
+                &[],
+                &[storage, model],
+                &ctx,
+            )
+            .unwrap()
+            .artifact_id;
+        let d = crate::ArtifactData::new(&c);
+        d.set_grant(id, storage, true).unwrap();
+        d.set_grant(id, model, true).unwrap();
+        let (save, open) = (ArtifactCapability::FilesSave, ArtifactCapability::FilesOpen);
+        d.set_grant(id, save, true).unwrap();
+        d.set_grant(id, open, true).unwrap();
+        // The person's edit keeps all of them.
+        s.update(conv, id, None, "x", "y", &OpContext::user())
+            .unwrap();
+        assert!(d.is_allowed(id, model).unwrap() && d.is_allowed(id, storage).unwrap());
+        assert!(d.is_allowed(id, save).unwrap());
+        // The model's new version pauses the model and files.save grants only.
+        s.update(conv, id, None, "y", "z", &ctx).unwrap();
+        assert!(!d.is_allowed(id, model).unwrap(), "paused");
+        assert!(!d.is_allowed(id, save).unwrap(), "files.save paused");
+        assert!(d.is_allowed(id, storage).unwrap(), "storage stays");
+        assert!(d.is_allowed(id, open).unwrap(), "files.open stays");
+        let g = d.grants(id).unwrap();
+        assert!(g.iter().any(|g| g.capability == model && g.paused));
+        assert!(g.iter().all(|g| g.capability != storage || !g.paused));
+        // Keep restores exactly what was paused.
+        let kept = d.keep_paused(id).unwrap();
+        assert_eq!(kept.len(), 2);
+        assert!(kept.contains(&save) && kept.contains(&model));
+        assert!(d.is_allowed(id, model).unwrap() && d.is_allowed(id, save).unwrap());
+    }
+
+    /// Whether a model-written version pauses a capability's grant. Exhaustive on purpose: a new
+    /// capability does not compile here until someone decides, and the test below holds the
+    /// store's pause statement to the same answers.
+    fn paused_by_a_model_version(c: ArtifactCapability) -> bool {
+        match c {
+            ArtifactCapability::Model | ArtifactCapability::FilesSave => true,
+            ArtifactCapability::Storage | ArtifactCapability::FilesOpen => false,
+        }
+    }
+
+    #[test]
+    fn every_capability_has_a_pause_decision_and_the_store_follows_it() {
+        let c = db();
+        let s = ArtifactStore::new(&c);
+        let d = crate::ArtifactData::new(&c);
+        let ctx = OpContext::model(None);
+        for name in crate::protocol::CAPABILITY_NAMES {
+            let cap: ArtifactCapability = serde_json::from_value(serde_json::json!(name)).unwrap();
+            let id = s
+                .create(Id::new(), &ArtifactType::React, "A", "x", &[], &[cap], &ctx)
+                .unwrap()
+                .artifact_id;
+            d.set_grant(id, cap, true).unwrap();
+            s.update(s.get(id).unwrap().conversation_id, id, None, "x", "y", &ctx)
+                .unwrap();
+            assert_eq!(
+                !d.is_allowed(id, cap).unwrap(),
+                paused_by_a_model_version(cap),
+                "{name}"
+            );
+        }
+    }
 
     #[test]
     fn a_version_keeps_what_it_asks_for() {

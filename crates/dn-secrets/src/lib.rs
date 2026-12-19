@@ -94,12 +94,19 @@ impl SecretId {
     }
 
     fn validate(&self) -> Result<(), SecretError> {
-        let ok = !self.id.is_empty()
-            && self.id.len() <= 128
-            && self
-                .id
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'));
+        let part_ok = |s: &str| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+        };
+        // An add-on's secret is `<plugin_id>/<name>`: two such parts, nothing else.
+        let ok = self.id.len() <= 128
+            && match self.kind {
+                SecretKind::AddonSecret => {
+                    matches!(self.id.split_once('/'), Some((p, n)) if part_ok(p) && part_ok(n))
+                }
+                _ => part_ok(&self.id),
+            };
         if ok {
             Ok(())
         } else {
@@ -207,7 +214,7 @@ pub(crate) fn check(id: &SecretId, value: Option<&Secret>) -> Result<(), SecretE
 /// keychain may then only be opened under a test service name, one ending in `.test`, so
 /// no test can read, overwrite or delete the app's real keys. `cargo test` of this crate
 /// checks the same without it. Tests use [`MemoryStore`].
-pub const TEST_KEYCHAIN_ONLY_ENV: &str = "DEMIOS_TEST_KEYCHAIN_ONLY";
+pub const TEST_KEYCHAIN_ONLY_ENV: &str = "ALMEND_TEST_KEYCHAIN_ONLY";
 
 /// Panics when a test opens the real keychain (see [`TEST_KEYCHAIN_ONLY_ENV`]). A panic,
 /// not an error: callers may treat a keychain error as "no key", which would hide it.
@@ -256,30 +263,44 @@ fn map_err(id: &SecretId, e: keyring::Error) -> SecretError {
     }
 }
 
+/// Runs `f` where it may block on the keyring: on this thread, or, when this thread is one
+/// of a Tokio runtime's, on a short-lived thread of its own. The Linux Secret Service
+/// backend blocks with `zbus`'s `block_on`, which panics ("Cannot start a runtime from
+/// within a runtime") on a runtime's worker thread, and callers such as the MCP sign-in
+/// reach the store from `async` code (#947). A panic in `f` goes on as the same panic.
+fn off_runtime<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    if tokio::runtime::Handle::try_current().is_err() {
+        return f();
+    }
+    std::thread::scope(|s| s.spawn(f).join()).unwrap_or_else(|p| std::panic::resume_unwind(p))
+}
+
 impl SecretStore for KeyringStore {
     fn get(&self, id: &SecretId) -> Result<Option<Secret>, SecretError> {
         check(id, None)?;
-        match self.entry(id)?.get_password() {
+        off_runtime(|| match self.entry(id)?.get_password() {
             Ok(v) => Ok(Some(Secret::new(v))),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(e) => Err(map_err(id, e)),
-        }
+        })
     }
 
     fn set(&self, id: &SecretId, value: &Secret) -> Result<(), SecretError> {
         check(id, Some(value))?;
-        self.entry(id)?
-            .set_password(value.expose())
-            .map_err(|e| map_err(id, e))
+        off_runtime(|| {
+            self.entry(id)?
+                .set_password(value.expose())
+                .map_err(|e| map_err(id, e))
+        })
     }
 
     fn delete(&self, id: &SecretId) -> Result<bool, SecretError> {
         check(id, None)?;
-        match self.entry(id)?.delete_credential() {
+        off_runtime(|| match self.entry(id)?.delete_credential() {
             Ok(()) => Ok(true),
             Err(keyring::Error::NoEntry) => Ok(false),
             Err(e) => Err(map_err(id, e)),
-        }
+        })
     }
 }
 
@@ -362,6 +383,67 @@ impl SecretStore for MemoryStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Secret Service backend's `block_on` panics on a runtime's worker thread; the
+    /// helper keeps keyring calls off it (#947). Starting a runtime inside a task is the same
+    /// thing `zbus` does.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_keyring_call_from_a_runtime_worker_runs_off_the_runtime() {
+        let block = || {
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(async { 7 })
+        };
+        // The trap itself: on a worker thread, blocking on a new runtime panics.
+        assert!(std::panic::catch_unwind(block).is_err());
+        assert_eq!(off_runtime(block), 7);
+    }
+
+    #[test]
+    fn outside_a_runtime_the_call_stays_on_this_thread() {
+        let here = std::thread::current().id();
+        assert_eq!(off_runtime(|| std::thread::current().id()), here);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_panic_in_the_call_is_not_swallowed() {
+        let r = std::panic::catch_unwind(|| off_runtime(|| -> u8 { panic!("keyring exploded") }));
+        let msg = *r.unwrap_err().downcast::<&str>().unwrap();
+        assert_eq!(msg, "keyring exploded");
+    }
+
+    /// The store itself, called from a worker thread: with no Secret Service on the runner it
+    /// answers with an error, and it must not panic. (A test service name: never the real
+    /// keychain.)
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_keyring_store_does_not_panic_on_a_worker_thread() {
+        let store = KeyringStore::new("ai.almend.app.test");
+        let id = SecretId::device("runtime-check");
+        let _ = store.get(&id);
+        let _ = store.set(&id, &Secret::new("x"));
+        let _ = store.delete(&id);
+    }
+
+    /// An add-on's secret is `<plugin_id>/<name>`; the slash is allowed there and nowhere
+    /// else, and each part keeps the usual characters.
+    #[test]
+    fn an_add_on_secret_has_two_parts() {
+        let store = MemoryStore::default();
+        let id = SecretId::addon("twin.more", "token");
+        store.set(&id, &"s".into()).unwrap();
+        assert_eq!(store.get(&id).unwrap().unwrap().expose(), "s");
+        for bad in [
+            SecretId::addon("twin", "a/b"),
+            SecretId::addon("", "token"),
+            SecretId::addon("twin", ""),
+            SecretId::addon("twin", ".. /x"),
+        ] {
+            assert!(store.get(&bad).is_err(), "{bad}");
+        }
+        assert!(store.get(&SecretId::provider("a/b")).is_err());
+    }
 
     fn roundtrip(store: &dyn SecretStore) {
         let id = SecretId::provider("openai");

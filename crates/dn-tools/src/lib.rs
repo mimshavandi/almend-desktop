@@ -14,9 +14,12 @@
 //! Errors leave the crate as [`dn_core::CoreError::Capability`]. Threat model:
 //! `docs/security/mcp-tools.md`.
 
+pub mod activity;
+mod activity_writer;
 pub mod agent;
 pub mod approval;
 pub mod capability;
+pub mod catalogue;
 pub mod client;
 pub mod config;
 pub mod contrast;
@@ -28,12 +31,13 @@ pub mod injection;
 pub mod ledger;
 pub mod narrow;
 pub mod oauth;
+pub mod redact;
 pub mod results;
 pub mod secrets;
 pub mod server_text;
 pub mod token;
 
-pub use approval::{ApprovalDecision, ApprovalGate, ApprovalPrompt, ApprovalRequest};
+pub use approval::{ApprovalDecision, ApprovalGate, ApprovalPrompt, ApprovalRequest, HeldGrant};
 pub use capability::{CapabilityOverride, McpCapability};
 pub use client::{ConnectionStatus, McpCallOutput, McpClient, McpTool};
 pub use config::{
@@ -45,6 +49,9 @@ pub use executor::{
 pub use in_process::{InProcessTool, PluginTool};
 pub use ledger::migrations;
 pub use narrow::{CapabilityResolver, Narrowed, ToolAllowlist};
-pub use oauth::{FixedAuthServer, LoopbackRedirect, OAuthManager, PendingAuthorization};
+pub use oauth::{
+    FixedAuthServer, LoopbackRedirect, OAuthManager, PendingAuthorization, TokenCheck,
+    sign_in_lock, sign_in_lock_blocking,
+};
 pub use secrets::{DnSecrets, MemorySecretStore, SecretStore};
 pub use token::ApprovalToken;
