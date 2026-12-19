@@ -938,9 +938,11 @@ function Shell({ api }: { api: Api }) {
             void api
               .restoreProject(p.id)
               .then(() => Promise.all([refreshProjects(), refreshConversations()]))
-              .catch((e: unknown) =>
-                toast({ tone: "error", title: `Couldn't restore the project. ${errorMessage(e)}` }),
-              );
+              .catch((e: unknown) => {
+                // Nothing came back, so the kept edits have no project to return to.
+                setProjectDrafts(({ [p.id]: _gone, ...rest }) => rest);
+                toast({ tone: "error", title: `Couldn't restore the project. ${errorMessage(e)}` });
+              });
           },
         },
       });

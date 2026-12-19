@@ -187,7 +187,7 @@ export function ProjectSettings({
       onKeyDown={(e) => {
         // Escape goes back, through the same guard as the Back button. A menu or dialog that
         // takes the key has already handled it (and said so with preventDefault).
-        if (e.key === "Escape" && !e.defaultPrevented && !leaving) goBack();
+        if (e.key === "Escape" && !e.defaultPrevented && !e.nativeEvent.isComposing && !leaving) goBack();
       }}
     >
       <div className="settings-column project-page" data-testid="project-settings">

@@ -2353,6 +2353,52 @@ describe("Projects", () => {
     expect(screen.getByRole("heading", { level: 1, name: "Project settings" })).toBeTruthy();
   });
 
+  it("Esc in the definitions search clears it and stays on the settings; Esc again goes back", async () => {
+    const { api, projects } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    api.listDefinitions = async () => ({ definitions: [def("d1", "term", "confirmed", { kind: "term" })], files: [] });
+    render(<App api={api} />);
+    await openProject("Thesis");
+    await openProjectSettings();
+    const search = (await screen.findByLabelText("Search definitions")) as HTMLInputElement;
+    fireEvent.change(search, { target: { value: "client" } });
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(search.value).toBe("");
+    expect(screen.getByRole("heading", { level: 1, name: "Project settings" })).toBeTruthy();
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(await screen.findByRole("heading", { level: 1, name: "Thesis" })).toBeTruthy();
+  });
+
+  it("ignores Esc while an input method is composing", async () => {
+    const { api, projects } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    render(<App api={api} />);
+    await openProject("Thesis");
+    await openProjectSettings();
+    const box = await screen.findByLabelText("Instructions");
+    fireEvent.keyDown(box, { key: "Escape", isComposing: true });
+    expect(screen.getByRole("heading", { level: 1, name: "Project settings" })).toBeTruthy();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("says so when Undo can't bring the project back", async () => {
+    const { api, projects } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    api.restoreProject = async () => {
+      throw { code: "storage", message: "Could not read or write local data." };
+    };
+    render(<App api={api} />);
+    await openProject("Thesis");
+    await openProjectSettings();
+    fireEvent.change(await screen.findByLabelText("Instructions"), { target: { value: "Cite sources." } });
+    fireEvent.click(screen.getByRole("button", { name: "Delete project" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+    expect(await screen.findByText(/Couldn't restore the project/)).toBeTruthy();
+    // The project is still deleted and the page stays up. (The kept edits are in state no screen shows once
+    // the project is gone, so the clearing itself is not visible here.)
+    expect(await screen.findByRole("button", { name: "Undo" }).catch(() => null)).toBeNull();
+  });
+
   it("keeps unsaved edits through a project's deletion, and Undo brings them back", async () => {
     const { api, projects } = fakeApi();
     projects.push(proj("p1", "Thesis"));
