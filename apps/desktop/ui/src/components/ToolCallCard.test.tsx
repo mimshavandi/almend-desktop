@@ -38,3 +38,62 @@ describe("ToolCallCard labels (design ToolCallCard)", () => {
     expect(screen.queryByText("Tool")).toBeNull();
   });
 });
+
+describe("ToolCallAttempts (design, approved 2026-12-19)", () => {
+  const tries = [
+    { args: { id: "a" }, result: "The model left out a required field, “content”." },
+    { args: { id: "a", content: "" }, result: "content is empty\nmore detail" },
+  ];
+
+  it("shows the try number while it retries, and nothing red", () => {
+    render(<ToolCallCard name="artifact_rewrite" args={{}} status="running" result="" tries={tries} />);
+    expect(document.querySelector(".tool-status")?.textContent).toMatch(/Running \d+ s · try 3/);
+    expect(document.querySelector(".tool-status-error")).toBeNull();
+    expect(screen.getByRole("button").getAttribute("aria-label")).toBe("Rewrite artifact, running, try 3");
+  });
+
+  it("says done after N tries in the head, and lists every try when opened", () => {
+    render(<ToolCallCard name="artifact_rewrite" args={{ id: "a", content: "x" }} status="done" result="ok" tries={tries} />);
+    const head = screen.getByRole("button", { name: "Rewrite artifact, done after 3 tries" });
+    expect(head.textContent).toContain("Doneafter 3 tries");
+    expect(head.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(head);
+    const list = screen.getByRole("list", { name: "Attempts" });
+    const rows = [...list.querySelectorAll("summary")].map((r) => r.textContent);
+    expect(rows).toEqual([
+      "Try 1The model left out a required field, “content”.Failed",
+      "Try 2content is emptyFailed",
+      "Try 3RanDone",
+    ]);
+  });
+
+  it("opens by itself with the cause when every try failed", () => {
+    render(<ToolCallCard name="mcp__files__write_file" args={{}} status="error" result="Permission denied" tries={tries} />);
+    const head = screen.getByRole("button", { name: "files · write_file, failed after 3 tries" });
+    expect(head.getAttribute("aria-expanded")).toBe("true");
+    expect(document.querySelector(".tool-status-error")?.textContent).toBe(" Failed after 3 tries");
+    expect(screen.getAllByText("Permission denied").length).toBeGreaterThan(0);
+    expect(screen.getByRole("list", { name: "Attempts" })).toBeTruthy();
+  });
+
+  it("keeps a single failure closed and unchanged", () => {
+    render(<ToolCallCard name="web_search" args={{}} status="error" result="Timed out" />);
+    const head = screen.getByRole("button");
+    expect(head.getAttribute("aria-expanded")).toBe("false");
+    expect(head.getAttribute("aria-label")).toBeNull();
+    expect(document.querySelector(".tool-status-error")?.textContent).toBe(" Failed");
+  });
+
+  it("announces only the final outcome, when it changes while shown", () => {
+    const { rerender } = render(<ToolCallCard name="web_search" args={{}} status="running" result="" tries={tries} />);
+    expect(screen.queryByTestId("tool-outcome")).toBeNull();
+    rerender(<ToolCallCard name="web_search" args={{}} status="done" result="ok" tries={tries} />);
+    const said = screen.getByTestId("tool-outcome");
+    expect(said.getAttribute("role")).toBe("status");
+    expect(said.textContent).toBe("web_search, done after 3 tries");
+    cleanup();
+    const failed = render(<ToolCallCard name="web_search" args={{}} status="running" result="" tries={tries} />);
+    failed.rerender(<ToolCallCard name="web_search" args={{}} status="error" result="Timed out" tries={tries} />);
+    expect(screen.getByTestId("tool-outcome").getAttribute("role")).toBe("alert");
+  });
+});

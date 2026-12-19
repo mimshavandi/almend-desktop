@@ -146,13 +146,34 @@ export const MODEL_FAILED_PREFIX = "This model couldn't finish after ";
  * changed an artifact becomes that artifact's card (once), every other call a tool card. Cards
  * the calls don't point to (an artifact from the stored versions only) come last.
  */
+/**
+ * Tries of one call (design ToolCallAttempts, approved 2026-12-19): calls to the same tool, one
+ * after another, where every call but the last failed, are one call with earlier tries. A call to
+ * another tool ends the group. Approvals are separate cards, so a try is never approved or hidden.
+ */
+export function groupTries<C extends { name: string; status: string }>(calls: C[]): Array<{ call: C; tries: C[] }> {
+  const out: Array<{ call: C; tries: C[] }> = [];
+  for (const c of calls) {
+    const prev = out.at(-1);
+    if (prev !== undefined && prev.call.name === c.name && prev.call.status === "error") {
+      prev.tries.push(prev.call);
+      prev.call = c;
+    } else {
+      out.push({ call: c, tries: [] });
+    }
+  }
+  return out;
+}
+
+export type MessageCard<C> = { kind: "call"; call: C; tries: C[] } | { kind: "artifact"; artifact: ArtifactCardInfo };
+
 export function orderCards<C extends { name: string; status: string; summary: string }>(
   calls: C[],
   artifacts: ArtifactCardInfo[],
-): Array<{ kind: "call"; call: C } | { kind: "artifact"; artifact: ArtifactCardInfo }> {
-  const out: Array<{ kind: "call"; call: C } | { kind: "artifact"; artifact: ArtifactCardInfo }> = [];
+): Array<MessageCard<C>> {
+  const out: Array<MessageCard<C>> = [];
   const placed = new Set<Id>();
-  for (const c of calls) {
+  for (const { call: c, tries } of groupTries(calls)) {
     if (c.name.startsWith("artifact_") && c.status === "done") {
       let id: unknown;
       try {
@@ -164,13 +185,17 @@ export function orderCards<C extends { name: string; status: string; summary: st
       if (a === undefined) {
         // The artifact hasn't arrived yet (streaming): keep this call's place with its tool card;
         // the artifact's card takes the same place when it arrives.
-        out.push({ kind: "call", call: c });
-      } else if (!placed.has(a.id)) {
-        placed.add(a.id);
-        out.push({ kind: "artifact", artifact: a });
+        out.push({ kind: "call", call: c, tries });
+      } else {
+        // Earlier tries stay visible, in one card above the artifact's ("done after N tries").
+        if (tries.length > 0) out.push({ kind: "call", call: c, tries });
+        if (!placed.has(a.id)) {
+          placed.add(a.id);
+          out.push({ kind: "artifact", artifact: a });
+        }
       }
     } else {
-      out.push({ kind: "call", call: c });
+      out.push({ kind: "call", call: c, tries });
     }
   }
   for (const a of artifacts) if (!placed.has(a.id)) out.push({ kind: "artifact", artifact: a });
@@ -756,6 +781,7 @@ export function Message({
             args={c.call.arguments}
             status={c.call.status}
             result={c.call.summary}
+            tries={c.tries.map((t) => ({ args: t.arguments, result: t.summary }))}
           />
         ),
       )}
