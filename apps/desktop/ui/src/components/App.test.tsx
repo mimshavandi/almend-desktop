@@ -2840,7 +2840,8 @@ describe("Move a chat into or out of a project (#136)", () => {
     const { api, project } = setup();
     render(<App api={api} />);
     await openMoveSub();
-    fireEvent.click(screen.getByRole("menuitem", { name: "New project…" }));
+    // The submenu opens on the next tick: wait for it rather than racing it.
+    fireEvent.click(await screen.findByRole("menuitem", { name: "New project…" }));
     fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Taxes" } });
     fireEvent.click(screen.getByRole("button", { name: "Create project" }));
     expect(await screen.findByText("Moved to “Taxes”")).toBeTruthy();
