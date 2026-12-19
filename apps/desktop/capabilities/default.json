@@ -52,6 +52,8 @@
     "allow-skills-overview",
     "allow-reload-skills",
     "allow-open-skills-folder",
+    "allow-pick-skill-folder",
+    "allow-import-picked-skill",
     "allow-get-chat-skill",
     "allow-set-chat-skill",
     "allow-set-chat-model",

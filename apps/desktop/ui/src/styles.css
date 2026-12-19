@@ -610,6 +610,9 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 /* The search takes two columns where the bar is wide enough for more than two. */
 @container (min-width: 520px) { .filter-bar > .filter-wide { grid-column: span 2; } }
 /* The magnifier sits inside the input, at its start, centred on the input's height. */
+.skills-how { margin-top: var(--dn-space-1); }
+.skills-how summary { cursor: pointer; width: fit-content; color: var(--dn-color-text-muted); font-size: var(--dn-text-sm); }
+.skills-how p { margin-top: var(--dn-space-1); }
 .filter-search { position: relative; display: grid; }
 .filter-search > svg { position: absolute; left: var(--dn-space-3); bottom: var(--dn-space-2); color: var(--dn-color-text-subtle); pointer-events: none; }
 .filter-search input { padding-left: calc(var(--dn-space-3) + var(--dn-space-4) + var(--dn-space-2)); }

@@ -29,7 +29,10 @@ pub struct PickedSkill {
 /// A folder name a skill can have: what the skill format allows for `name`, which the folder
 /// name must match.
 fn valid_folder_name(n: &str) -> bool {
-    !n.is_empty()
+    // Names Windows keeps for devices can't be folders there.
+    const RESERVED: [&str; 6] = ["con", "prn", "aux", "nul", "com1", "lpt1"];
+    !RESERVED.contains(&n)
+        && !n.is_empty()
         && n.len() <= 64
         && !n.starts_with('-')
         && !n.ends_with('-')
@@ -45,10 +48,14 @@ fn within(a: &Path, b: &Path) -> bool {
 /// Checks a picked folder without writing anything: it is a folder with a `SKILL.md`, a name
 /// a skill can have, no links or special files, and within the scanner's limits. Returns its
 /// name and the files to copy.
-fn inspect(
-    src: &Path,
-    user_dir: &Path,
-) -> Result<(String, Vec<(PathBuf, PathBuf)>, Vec<PathBuf>), String> {
+struct Inspected {
+    name: String,
+    /// (where it is, where it goes relative to the skill's folder, its size when checked)
+    files: Vec<(PathBuf, PathBuf, u64)>,
+    dirs: Vec<PathBuf>,
+}
+
+fn inspect(src: &Path, user_dir: &Path) -> Result<Inspected, String> {
     let meta = fs::symlink_metadata(src).map_err(|_| "Couldn't read that folder.".to_string())?;
     if !meta.is_dir() {
         return Err("Choose a folder, not a file or a link.".into());
@@ -62,13 +69,13 @@ fn inspect(
             "A skill's folder name uses lowercase letters, numbers and single hyphens, for example \"meeting-notes\". Rename the folder and try again.".to_string()
         })?
         .to_owned();
-    if let Ok(dest_dir) = fs::canonicalize(user_dir) {
-        if within(&dest_dir, &src) || within(&src, &dest_dir) {
-            return Err(
-                "That folder is, or contains, your skills folder. Choose the skill's own folder."
-                    .into(),
-            );
-        }
+    if let Ok(dest_dir) = fs::canonicalize(user_dir)
+        && (within(&dest_dir, &src) || within(&src, &dest_dir))
+    {
+        return Err(
+            "That folder is, or contains, your skills folder. Choose the skill's own folder."
+                .into(),
+        );
     }
     match fs::symlink_metadata(src.join("SKILL.md")) {
         Ok(m) if m.is_file() => {}
@@ -109,7 +116,7 @@ fn inspect(
                         limits.max_total_bytes / (1024 * 1024)
                     ));
                 }
-                files.push((abs_e, rel_e));
+                files.push((abs_e, rel_e, m.len()));
             } else {
                 return Err(format!(
                     "\"{shown}\" is a link or a special file. A skill folder can only hold plain files and folders."
@@ -119,12 +126,12 @@ fn inspect(
     }
     dirs.sort();
     files.sort();
-    Ok((name, files, dirs))
+    Ok(Inspected { name, files, dirs })
 }
 
 /// The name the person picked and whether a skill of that name is already in the skills folder.
 pub fn pick(src: &Path, user_dir: &Path) -> Result<PickedSkill, String> {
-    let (name, _, _) = inspect(src, user_dir)?;
+    let name = inspect(src, user_dir)?.name;
     let exists = fs::symlink_metadata(user_dir.join(&name)).is_ok();
     Ok(PickedSkill { name, exists })
 }
@@ -156,7 +163,7 @@ fn io_msg(what: &str, e: io::Error) -> Refused {
 
 /// Copies the folder into `user_dir/<name>`. The caller reloads the library afterwards.
 pub fn import(src: &Path, user_dir: &Path, replace: bool) -> Result<String, Refused> {
-    let (name, files, dirs) = inspect(src, user_dir).map_err(Refused::Other)?;
+    let Inspected { name, files, dirs } = inspect(src, user_dir).map_err(Refused::Other)?;
     let dest = user_dir.join(&name);
     let exists = fs::symlink_metadata(&dest).is_ok();
     if exists && !replace {
@@ -169,17 +176,44 @@ pub fn import(src: &Path, user_dir: &Path, replace: bool) -> Result<String, Refu
         for d in &dirs {
             fs::create_dir(stage.join(d)).map_err(|e| io_msg("copy the folder", e))?;
         }
-        for (from, rel) in &files {
+        for (from, rel, len) in &files {
             // `create_new` and a plain copy: no permissions come across, so a skill's files
             // are never executable because the source's were.
+            let changed = || {
+                Refused::Other(
+                    "A file in the folder changed while it was being copied. Try again.".into(),
+                )
+            };
+            // The folder was checked a moment ago; a file swapped for a link or a bigger file
+            // since then is caught here: same file as checked (not a link), still a plain
+            // file, and no more bytes than it had.
+            let before =
+                fs::symlink_metadata(from).map_err(|e| io_msg("read a file in the folder", e))?;
             let mut input =
                 fs::File::open(from).map_err(|e| io_msg("read a file in the folder", e))?;
+            let opened = input
+                .metadata()
+                .map_err(|e| io_msg("read a file in the folder", e))?;
+            if !before.is_file() || !opened.is_file() || opened.len() != *len {
+                return Err(changed());
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if (before.dev(), before.ino()) != (opened.dev(), opened.ino()) {
+                    return Err(changed());
+                }
+            }
             let mut out = fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(stage.join(rel))
                 .map_err(|e| io_msg("copy the folder", e))?;
-            io::copy(&mut input, &mut out).map_err(|e| io_msg("copy the folder", e))?;
+            let copied = io::copy(&mut io::Read::take(&mut input, *len + 1), &mut out)
+                .map_err(|e| io_msg("copy the folder", e))?;
+            if copied != *len {
+                return Err(changed());
+            }
         }
         Ok(())
     })();

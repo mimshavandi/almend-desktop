@@ -54,6 +54,7 @@ export function DropdownMenu({
   triggerClassName,
   testId,
   text,
+  triggerRef,
 }: {
   /** The trigger's accessible name, e.g. "More actions for “Report”". */
   label: string;
@@ -63,6 +64,8 @@ export function DropdownMenu({
   testId?: string;
   /** A trigger with a visible name (`trigger` is its icon) instead of an icon button. */
   text?: string;
+  /** The trigger, for returning focus to it from a dialog the menu opened. */
+  triggerRef?: React.RefObject<HTMLElement | null>;
 }) {
   const toast = useToast();
   const focusNext = useRef<(() => HTMLElement | null) | null>(null);
@@ -82,7 +85,7 @@ export function DropdownMenu({
     <RMenu.Root modal={false}>
       <RMenu.Trigger asChild>
         {text !== undefined ? (
-          <Button variant="secondary" icon={trigger} aria-label={label} className={triggerClassName} data-testid={testId}>
+          <Button ref={triggerRef as React.Ref<HTMLButtonElement>} variant="secondary" icon={trigger} aria-label={label} className={triggerClassName} data-testid={testId}>
             {text}
           </Button>
         ) : (
