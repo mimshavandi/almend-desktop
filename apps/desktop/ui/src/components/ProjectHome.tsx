@@ -55,7 +55,7 @@ export function ProjectHome({
   onStart: (text: string) => Promise<boolean>;
   onOpenChat: (id: Id) => void;
   onTogglePinProject: () => void;
-  onTogglePinChat: (c: Conversation) => void;
+  onTogglePinChat: (c: Conversation) => Promise<boolean>;
   onSettings: (target?: SettingsTarget) => void;
   onRename: (c: Conversation, title: string) => Promise<void>;
   onRemoveFromProject: (c: Conversation) => void;
@@ -123,7 +123,10 @@ export function ProjectHome({
           onOpen={onOpenChat}
           onTogglePin={(x) => {
             refocus.current = x.id;
-            onTogglePinChat(x);
+            void onTogglePinChat(x).then((ok) => {
+              // A failed pin changes nothing, so no later change may pull focus here.
+              if (!ok && refocus.current === x.id) refocus.current = null;
+            });
           }}
           onRename={onRename}
           onRemove={onRemoveFromProject}
