@@ -796,3 +796,123 @@ fn a_bomb_with_a_broken_checksum_still_counts() {
     // 8 MiB passes the raw check (16 MiB) and fails the page-content limit (4 MiB).
     assert_eq!(extract("bomb.pdf", &file), Err(DocError::TooMuchData));
 }
+
+/// A file with `object` as object 3 (an object stream's dictionary and data, as written),
+/// after a catalog and an empty page tree.
+fn with_object_three(object: &[u8]) -> Vec<u8> {
+    assemble(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec(),
+        object.to_vec(),
+    ])
+}
+
+fn objstm_object(gap_before_dict: usize, gap_before_stream: usize) -> Vec<u8> {
+    let data = blanks_zlib();
+    let mut o = " ".repeat(gap_before_dict).into_bytes();
+    o.extend_from_slice(
+        format!(
+            "<< /Type /ObjStm /N 1 /First 4 /Length {} /Filter /FlateDecode >>{}\nstream\n",
+            data.len(),
+            " ".repeat(gap_before_stream)
+        )
+        .as_bytes(),
+    );
+    o.extend(data);
+    o.extend_from_slice(b"\nendstream");
+    o
+}
+
+#[test]
+fn white_space_does_not_hide_a_stream_from_the_scan() {
+    // The loader allows any amount of white space between the parts; so does the scan.
+    for (before, between) in [(70_000, 0), (0, 70_000), (200_000, 200_000)] {
+        let file = with_object_three(&objstm_object(before, between));
+        assert_eq!(
+            extract("bomb.pdf", &file),
+            Err(DocError::TooMuchData),
+            "{before} {between}"
+        );
+    }
+}
+
+#[test]
+fn a_picture_that_unpacks_far_beyond_its_size_is_refused_but_a_modest_one_is_read() {
+    // Any stream a cross-reference entry names as a container is unpacked by the loader,
+    // pictures included.
+    let picture = |megabytes: usize| {
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        let blanks = vec![0u8; 1 << 20];
+        for _ in 0..megabytes {
+            z.write_all(&blanks).unwrap();
+        }
+        let data = z.finish().unwrap();
+        let mut o = format!(
+            "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /Length {} /Filter /FlateDecode >>\nstream\n",
+            data.len()
+        )
+        .into_bytes();
+        o.extend(data);
+        o.extend_from_slice(b"\nendstream");
+        o
+    };
+    assert_eq!(
+        extract("bomb.pdf", &with_object_three(&picture(100))),
+        Err(DocError::TooMuchData)
+    );
+    // A readable page next to a 20 MiB picture (over the 16 MiB of other streams): fine.
+    let mut file_objs = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>".to_vec(),
+    ];
+    let content = "BT /F1 12 Tf 72 720 Td (The quarterly report shows revenue) Tj ET";
+    file_objs.push(
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        )
+        .into_bytes(),
+    );
+    file_objs.push(picture(20));
+    let got = extract("fig.pdf", &assemble(&file_objs)).unwrap();
+    assert!(got.text.contains("quarterly report"), "{}", got.text);
+}
+
+#[test]
+fn an_indirect_length_with_two_definitions_is_not_trusted() {
+    let content = "BT /F1 12 Tf 72 720 Td (The quarterly report shows revenue) Tj ET";
+    let build = |extra: Vec<u8>| {
+        let mut objs = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>".to_vec(),
+            format!("<< /Length 6 0 R >>\nstream\n{content}\nendstream").into_bytes(),
+            content.len().to_string().into_bytes(),
+        ];
+        objs.push(extra);
+        assemble(&objs)
+    };
+    // Another object 6, however it is written (an update's, or one inside stream data).
+    let mut again = b"<< /Length 5 >>\nstream\n".to_vec();
+    again.extend_from_slice(b"6 0 obj\n+100000\nendobj\nendstream");
+    let file = build(again);
+    assert!(matches!(
+        extract("a.pdf", &file),
+        Err(DocError::Unreadable(_))
+    ));
+    // One definition is followed.
+    assert!(extract("a.pdf", &build(b"<< >>".to_vec())).is_ok());
+}
+
+#[test]
+fn a_predictor_row_as_wide_as_memory_is_refused() {
+    // 5 bytes of data: the loader would still allocate two rows of 2 GB for the predictor.
+    let o = b"<< /Type /ObjStm /N 1 /First 4 /Length 5 /Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 2000000000 >> >>\nstream\nabcde\nendstream";
+    assert_eq!(
+        extract("wide.pdf", &with_object_three(o)),
+        Err(DocError::TooMuchData)
+    );
+}
