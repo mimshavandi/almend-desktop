@@ -20,8 +20,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
 /// Most the page content (and forms, which draw like pages) may unpack to, in all: real text
-/// pages are a few kilobytes.
-const MAX_CONTENT_BYTES: u64 = 4 * 1024 * 1024;
+/// pages are a few kilobytes. The extractor's memory for it was measured: about 4 bytes for
+/// each byte of prose, and up to about 100 for a page of one-letter text operators, so this
+/// is below what the helper's memory limit (1 GiB) lets through even for those.
+const MAX_CONTENT_BYTES: u64 = 8 * 1024 * 1024;
 /// Most any other stream data that isn't a picture (fonts, character maps) may unpack to.
 const MAX_OTHER_BYTES: u64 = 8 * 1024 * 1024;
 /// ... and any one stream, or all of them together: 16 MiB.

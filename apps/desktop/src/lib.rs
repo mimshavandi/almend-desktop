@@ -23,6 +23,7 @@ pub mod data_tools;
 pub mod deeplink;
 pub mod definitions;
 pub mod distribution;
+pub mod docs_reader;
 pub mod error;
 #[cfg(any(fake_model, test))]
 pub mod fake;

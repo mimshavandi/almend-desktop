@@ -1668,9 +1668,14 @@ dependencies = [
 name = "dn-docs"
 version = "0.1.0"
 dependencies = [
+ "dn-sandbox",
  "flate2",
  "pdf-extract",
  "quick-xml",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sysinfo",
  "thiserror 2.0.21",
  "unicode-normalization",
  "zip",
