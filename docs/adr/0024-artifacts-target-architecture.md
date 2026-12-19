@@ -956,7 +956,7 @@ Order of authority, lowest to highest: the browser's defaults, then the base lay
 
 ### D.3 How a page overrides it: a cascade layer, not specificity
 
-The sheet is one named layer, `@layer dn-base { … }`, and inside it every selector is wrapped in `:where()`, so it adds no specificity either. A layer is the stronger guarantee: **any CSS a page writes outside a layer beats everything in a layer, whatever its specificity or order**, so `button { background: red }` wins even though `button:hover` inside the layer is more specific than a bare element selector. `:where()` alone would not give that (a page rule `button {…}` would tie with the layer's `:where(button:hover)` only by order). Both are used; the layer is the contract and `:where()` keeps the sheet cheap to reason about.
+The sheet is one named layer, `@layer dn-base { … }`, and inside it every selector is wrapped in `:where()`, so it adds no specificity either. The layer is the guarantee: **any CSS a page writes outside a layer beats everything in a layer, whatever its specificity or order**, so `button { background: red }` wins even over the layer's `button:hover`. `:where()` is belt and braces: it keeps the sheet's own rules from out-ranking each other in surprising ways inside the layer.
 
 Browser floor: cascade layers are in WKWebView (Safari 15.4+), WebView2 (Chromium 99+) and WebKitGTK 2.36+. Tailwind 4, which React artifacts already load, requires layers too, so this adds no new floor. If a webview lacks them the sheet is dropped whole (an unknown at-rule), which is a plain page, not a broken one; the render check (C.5) would show it.
 
@@ -1013,7 +1013,7 @@ Budget: the minified sheet at most **5 KB** (now about 3.8 KB), so a document ca
 ### D.11 Questions for the owner, with recommended answers
 
 1. **Do React artifacts get the layer as well as HTML?** Recommended: yes, at the lowest priority under Tailwind's own layers (D.4). A React page that draws a bare `<button>` is the same problem.
-2. **Should a plain `<button>` look like the primary button (accent fill), or like a quiet one (outlined)?** Recommended: primary. A model rarely marks one button as the main one; one filled button per row can be a problem when a page has ten buttons, so the page restyles the rest, which it can.
+2. **Should a plain `<button>` look like the primary button (accent fill), or like a quiet one (outlined)?** Recommended: primary. A model rarely marks one button as the main one, and an unstyled grey button is what looks broken; a page with many buttons restyles the secondary ones, which it can.
 3. **Should the page get 16 px of padding on `body`?** Recommended: yes. Without it text touches the pane's edge. A page removes it with one line.
 4. **Opt-out: is "write `* { all: revert }`" enough, or do you want a switch?** Recommended: no switch (D.5).
 5. **The size budget of 5 KB: fine?** Recommended: yes.
