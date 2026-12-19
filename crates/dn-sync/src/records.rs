@@ -374,10 +374,18 @@ impl Collection for Messages {
         conn: &Connection,
         id: &str,
         fields: &Map<String, Value>,
-        _written: &[Written<'_>],
+        written: &[Written<'_>],
     ) -> Result<()> {
         let row: MessageRow = merged(None, id, fields)?;
-        sync_rows::insert_message(conn, &row)
+        // The change that first carried it (`""`) bounds its time, the same on every device.
+        let hlc_ms = written
+            .iter()
+            .find(|w| w.field.is_empty())
+            .or(written.first())
+            .map_or(i64::MAX, |w| {
+                i64::try_from(w.hlc.millis()).unwrap_or(i64::MAX)
+            });
+        sync_rows::insert_message(conn, &row, hlc_ms)
             .map_err(store)
             .map(|_| ())
     }
@@ -1069,6 +1077,10 @@ pub fn apply(
             }
         }
     }
+    // A new message here is never dated more than ten minutes past this change's time
+    // (ADR-0007 Amendment A), so a reply always sorts after what it answers.
+    dn_store::chat::raise_clock_floor(&tx, i64::try_from(change.hlc.millis()).unwrap_or(i64::MAX))
+        .map_err(store)?;
     inbox::applied_in(&tx, change, now_ms)?;
     tx.commit()?;
     Ok(purged)
