@@ -18,14 +18,17 @@ Single-user, zero-setup. The team product syncs selected tables (ADR-0008), so s
 **Decision.**
 1. **Each message written from now on names the message before it on its path.** `store_messages` gets a `parent_id` column.
    - A message written at protocol minor 10 or later stores its parent: the end of the shown path (point 4), or `''` for a chat's first message.
-   - **A child sorts after its parent, within limits.** Every new message gets `created_at = min(max(now, parent.created_at + 1), now + 10 minutes)`.
+   - **A child sorts after its parent, within limits.** Every new message gets `created_at = min(max(now, parent.created_at + 1), bound)`.
+     - `bound` is the same everywhere: this device's local HLC time (its physical part) + 10 minutes + 1 ms. It's used both here and for re-dating (`dn-sync.md` §6.3.1).
+     - The local HLC is at least the HLC of every change this device has applied, and a received message's `created_at` is clamped to its change's HLC + 10 minutes. So any parent here is at most `bound − 1`, and its reply is never capped below it. That holds even when the parent came from a clock up to 10 minutes ahead.
      - A slow clock can't put a message before the one it follows.
-     - A parent dated far ahead can't push its replies further than 10 minutes past this device's clock.
-     - If the cap applies, the child may not sort after its parent. The reader rule (point 2) then derives its parent instead, which is safe.
+     - A parent dated far ahead can't push its replies past the bound.
+     - If the cap ever applies anyway (a parent this device wrote before a clock correction), the child may not sort after its parent. The reader rule (point 2) then derives its parent instead, which is safe.
      - A receiver also clamps a message's `created_at` to the carrying change's HLC + 10 minutes when it first stores it, so a time from a record that broke this cap stays bounded on every device the same way (`dn-sync.md` §6.3.1).
    - **`parent_id` is set when a row is first written, and apply never changes it after that.** A later record for the same message keeps the stored `parent_id`, whatever it carries. That includes a redaction or an update from a device below minor 10, whose record has no `parent_id` at all. The one exception is the `add_message_after` fix-up below.
    - `add_message_after(after, m)` (content put back after a marker, #484) gives `m` the parent `after`. Children of `after` get `m` as their stored parent in the same transaction, so the put-back sits in the middle of the path as it does today and no fork appears.
    - **How ids compare.** Ids are compared as canonical lowercase hyphenated text, byte by byte, which is the same as the order of the 128-bit UUID values. A record whose id isn't canonical is refused.
+   - `m` is exempt from the writer cap and from re-dating: its time is defined by `after`.
    - **Where `m` sorts.** Every child of `after` must sort strictly after `m`, or the reader rule (point 2) would ignore its new parent. And no other row may sort between `after` and `m`, or it could take `after` as its derived parent instead of following `m`. So `m` takes `after`'s own `created_at`, `A`, and the id `after.id + 1`, adding one to the 128-bit value.
      - **Why this holds:** the two ids are adjacent, so nothing can sort between `after` and `m`.
        - A child of `after` at `A` has an id above `after.id`, so it's above `m.id` too unless it *is* `after.id + 1`. That case is refused below.
