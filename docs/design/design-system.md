@@ -107,6 +107,9 @@ Keys follow `context.state` from ui-ux-behaves; each maps to a component above.
 | Container | loading | empty | ready | error | warning |
 |---|---|---|---|---|---|
 | Chat list (sidebar) | Skeleton rows | EmptyState "No chats yet" + New chat | list | InlineMessage + Retry | – |
+| Pinned projects (sidebar) | Skeleton rows | Hint "Nothing pinned. Pin a project on the Projects page to keep it here." | pinned projects, A–Z; the open one marked "not pinned" | InlineMessage + Retry | – |
+| Projects page | Skeleton rows | EmptyState "No projects yet" + New project | Pinned, then Other projects; search, sort | InlineMessage + Retry | "No projects match" + Clear search |
+| Project home | – | "No chats yet" line under the message box | message box, chats (Pinned, Recent), summary card | per-field "Couldn't load" in the summary | "Connect a model" in place of Send |
 | Conversation | Skeleton messages | Welcome: model status + 3 example prompts (one fills the message box, focus there; Enter sends) | messages | per-message error, prompt kept | "No model connected" banner → Connect |
 | Model list | Skeleton | EmptyState "Download a model or add a key" | rows with fit status | InlineMessage per row | Fit = Caution / Memory pressure |
 | Artifact pane | render skeleton | – (pane closed) | render | error bar + Ask to fix | network blocked notice |

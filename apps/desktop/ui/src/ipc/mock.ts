@@ -47,6 +47,7 @@ import type {
   HubRepoSummary,
   HubRepoView,
   HubSearchPage,
+  PinKind,
   Project,
   ChatFile,
   ProjectFile,
@@ -125,6 +126,7 @@ function mockVoice(): VoiceStatus {
 export function createMockApi(): Api {
   const convs: Conversation[] = [];
   const projects: (Project & { deleted_at: number | null })[] = [];
+  const pins: { kind: PinKind; id: Id }[] = [];
   const projectFiles: (ProjectFile & { deleted: boolean })[] = [];
   const chatFiles: (ChatFile & { deleted: boolean })[] = [];
   // Data definitions per project, and the columns of a sample orders file.
@@ -1289,6 +1291,19 @@ export function createMockApi(): Api {
     listProjectFiles: async (pid) => {
       liveProject(pid);
       return projectFiles.filter((f) => f.project_id === pid && !f.deleted).map(({ deleted: _d, ...f }) => f);
+    },
+    listPins: async () => ({
+      projects: pins.filter((x) => x.kind === "project" && projects.some((p) => p.id === x.id && p.deleted_at === null)).map((x) => x.id),
+      chats: pins.filter((x) => x.kind === "chat" && convs.some((c) => c.id === x.id) && !deleted.has(x.id)).map((x) => x.id),
+    }),
+    setPinned: async (kind, pid, pinned) => {
+      if (kind === "project") liveProject(pid);
+      else if (!convs.some((c) => c.id === pid && !deleted.has(pid)))
+        throw { code: "not_found", message: "This chat was deleted." };
+      const i = pins.findIndex((x) => x.kind === kind && x.id === pid);
+      if (pinned && i < 0) pins.unshift({ kind, id: pid });
+      if (!pinned && i >= 0) pins.splice(i, 1);
+      return null;
     },
     addProjectFiles: async (pid) => {
       liveProject(pid);

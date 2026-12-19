@@ -66,6 +66,8 @@ DELETE FROM store_conversations WHERE purged_at IS NOT NULL;
     crate::retention::HINT_MIGRATION,
     // #707: Google's Search Suggestions for a grounded Gemini answer, kept unchanged.
     "ALTER TABLE store_messages ADD COLUMN search_suggestions TEXT;",
+    // #1141: pinned projects and chats, kept on this computer.
+    crate::pin::MIGRATION,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
