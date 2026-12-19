@@ -110,7 +110,7 @@ They are added through `dn_sync::migrations()`.
 - **The device group's adapters skip listed items.** A space item is never also a device-group change, so another member's content is never re-authored as this device's change.
 - **Incoming space changes don't echo:** applying one records its write in the space's own `sync_space_fields`, so the next scan sees no local edit.
 - **Consequence:** a shared project reaches only devices that are members of the space. If phones aren't member devices (Open question 12), the person's phone stops showing that project once it is shared. Screen 1 says so.
-- **Leaving or being removed:** the space's items are not returned to the device group. They stay on the device only if the person keeps them (Open question 13: the ADR's default is that an honest client offers to delete), as a private copy that no longer syncs, listed as "Left ‹space›". Keeping it is a new private project on that device only, not synced to the person's other devices.
+- **Leaving or being removed:** the space's items are not returned to the device group. They stay on the device only if the person keeps them (Open question 13: the ADR's default is that an honest client offers to delete), as a private copy that no longer syncs, listed as "Left ‹space›". It still holds other members' content, so it stays tainted (ADR-0033 §3.5). Keeping it is a new private project on that device only, not synced to the person's other devices.
 - **Stopping sharing** a project for everyone isn't designed here.
 
 ### 2.6 Other crates
@@ -272,7 +272,7 @@ Every sealed or signed kind has its own label, and each label binds the space id
 | `Handover` acceptance | Ed25519 by the target's space identity | `dn-space-accept v1` | Space id, `pos`, the target's keys |
 | Check phrase | Hash | `dn-space v1 check` | One-time key, joiner's keys |
 | Request | Ed25519 signature | `dn-space-request v1` | `space` in the body |
-| Refusal, `superseded`, chain-fetch answer | Ed25519 by the steward's space identity, then HPKE to the device | Signature `dn-space-answer v1` ‖ space ‖ request hash; seal `dn-space v1 answer` ‖ space | Request hash. HPKE base mode doesn't authenticate the sender, so the steward's signature inside is what a device trusts (ADR-0035 §3, "signed refusal") |
+| Refusal, `superseded`, chain-fetch answer | Ed25519 by the steward's space identity, then HPKE to the device | Signature `dn-space-answer v1` ‖ space ‖ request hash; seal `dn-space v1 answer` ‖ space | Request hash. HPKE base mode doesn't authenticate the sender, so the steward's signature inside is what a device trusts (ADR-0035 §3, "signed refusal"). An answer from a former steward counts only if the request it answers was handled before that steward's `Handover` |
 | Rotation record (new mailbox descriptors and grants) | Ed25519, then sealed with the space key | `dn-space-record v1` ‖ space ‖ epoch | — |
 | Mailbox descriptor | Ed25519 by the space identity | `dn-space-mailbox v1` | Space id, device id, `mailbox_epoch`, `relay` |
 | First copy (records at a checkpoint) | Sealed with the space key | `dn-space v1 copy` ‖ space ‖ epoch | Checkpoint `pos` |
