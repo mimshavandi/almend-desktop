@@ -611,15 +611,22 @@ impl<'c> ArtifactStore<'c> {
             // whitespace at the start and end of each line is taken when it is the only one,
             // and the result says so.
             Matches::None => match find_ignoring_indent(text, &old_str, &new_str) {
-                Some(m) => {
+                Loose::One(m) => {
                     notes.push(format!(
-                        "`old_str` was found ignoring indentation (line {}), and `new_str` was \
-                         re-indented to match. Copy the exact text next time.",
+                        "`old_str` was found ignoring indentation and trailing spaces (line {}), \
+                         and `new_str` was re-indented to match. Copy the exact text next time.",
                         m.line
                     ));
                     format!("{}{}{}", &text[..m.start], m.replacement, &text[m.end..])
                 }
-                None => return Err(ArtifactError::NoMatch { id, n: latest.n }),
+                Loose::Many(count) => {
+                    return Err(ArtifactError::AmbiguousMatch {
+                        id,
+                        n: latest.n,
+                        count,
+                    });
+                }
+                Loose::None => return Err(ArtifactError::NoMatch { id, n: latest.n }),
             },
             Matches::Many(count) => {
                 return Err(ArtifactError::AmbiguousMatch {
@@ -1022,14 +1029,19 @@ struct IndentMatch {
 /// if it is found once. The replacement is `new` with the indentation of the lines it replaces:
 /// each of its lines that starts with `old`'s first-line indentation has it swapped for the
 /// file's.
-fn find_ignoring_indent(text: &str, old: &str, new: &str) -> Option<IndentMatch> {
+fn find_ignoring_indent(text: &str, old: &str, new: &str) -> Loose {
+    // Text with `\r` (multi-file files are not normalised) is not touched loosely: the line
+    // ends would come out mixed.
+    if text.contains('\r') {
+        return Loose::None;
+    }
     let (old, new) = match old.strip_suffix('\n') {
         Some(o) => (o, new.strip_suffix('\n').unwrap_or(new)),
         None => (old, new),
     };
     let old_lines: Vec<&str> = old.split('\n').map(str::trim).collect();
     if old_lines.iter().all(|l| l.is_empty()) {
-        return None;
+        return Loose::None;
     }
     let mut starts = vec![];
     let mut at = 0;
@@ -1039,15 +1051,18 @@ fn find_ignoring_indent(text: &str, old: &str, new: &str) -> Option<IndentMatch>
     }
     let n = old_lines.len();
     let mut found = None;
+    let mut count = 0;
     for i in 0..starts.len().saturating_sub(n - 1) {
         if (0..n).all(|k| starts[i + k].1.trim() == old_lines[k]) {
-            if found.is_some() {
-                return None;
-            }
-            found = Some(i);
+            count += 1;
+            found.get_or_insert(i);
         }
     }
-    let i = found?;
+    let i = match (count, found) {
+        (1, Some(i)) => i,
+        (0, _) => return Loose::None,
+        _ => return Loose::Many(count),
+    };
     let indent = |l: &str| l[..l.len() - l.trim_start().len()].to_owned();
     let file_indent = indent(starts[i].1);
     let old_indent = indent(old.split('\n').next().unwrap_or(""));
@@ -1060,12 +1075,18 @@ fn find_ignoring_indent(text: &str, old: &str, new: &str) -> Option<IndentMatch>
         .collect::<Vec<_>>()
         .join("\n");
     let last = starts[i + n - 1];
-    Some(IndentMatch {
+    Loose::One(IndentMatch {
         start: starts[i].0,
         end: last.0 + last.1.len(),
         line: i + 1,
         replacement,
     })
+}
+
+enum Loose {
+    None,
+    One(IndentMatch),
+    Many(usize),
 }
 
 /// Text files with `\n` line endings, like single-file content.
@@ -2020,7 +2041,7 @@ pub(crate) mod tests {
             )
             .unwrap();
         assert!(
-            r.notes[0].contains("ignoring indentation (line 2)"),
+            r.notes[0].contains("ignoring indentation and trailing spaces (line 2)"),
             "{:?}",
             r.notes
         );
@@ -2033,11 +2054,25 @@ pub(crate) mod tests {
             s.update(conv, id, None, "const [zz] = 1;", "x", &m),
             Err(ArtifactError::NoMatch { .. })
         ));
-        make(&s, conv, &ArtifactType::React, "  x();\n    x();\n", &m).unwrap();
-        let two = s.list(conv).unwrap()[1].id;
+        // Found loosely twice (and not at all exactly): ambiguous, and nothing is written.
+        let two = make(
+            &s,
+            conv,
+            &ArtifactType::React,
+            "  a(1);\nb();\n  a(1);\n",
+            &m,
+        )
+        .unwrap()
+        .artifact_id;
         assert!(matches!(
-            s.update(conv, two, None, "x();", "y();", &m),
-            Err(ArtifactError::AmbiguousMatch { .. } | ArtifactError::NoMatch { .. })
+            s.update(conv, two, None, "    a(1);", "    a(2);", &m),
+            Err(ArtifactError::AmbiguousMatch { count: 2, .. })
+        ));
+        assert_eq!(s.get(two).unwrap().versions.len(), 1);
+        // Text with `\r` is never matched loosely.
+        assert!(matches!(
+            find_ignoring_indent("  a(1);\r\n", "    a(1);", "x"),
+            Loose::None
         ));
     }
 

@@ -137,6 +137,9 @@ export function askedCapabilities(caps: readonly string[], webview: boolean): Ar
  * host says `awaiting_answer`; the call then waits for the answer and asks again, so it does not
  * fail under an open prompt. A "no" comes back as the host's own refusal.
  */
+/** Calls one artifact may hold at a time; more are refused at once. */
+export const MAX_HELD_CALLS = 16;
+
 export async function callUntilAnswered<R extends { Ok: unknown } | { Err: { code: string; message: string } }>(
   once: () => Promise<R>,
   nextAnswer: () => Promise<void>,
@@ -165,13 +168,13 @@ export function ArtifactPane(p: ArtifactPaneProps) {
   // notice was folded with "Not now" (this session only).
   const [shown, setShown] = useState<{ id: Id; n: number; asks: ArtifactCapability[] } | null>(null);
   const [notNow, setNotNow] = useState<ReadonlySet<Id>>(new Set());
-  // A prompt is open to answer: something is asked for and "Not now" was not pressed.
-  // The view keeps the callbacks it was built with; route them through a ref.
+  const hasDetail = p.detail !== null;
   const latest = useRef(p);
   latest.current = p;
   // Calls held for the person's answer to a permission prompt, woken when one is given.
   const answered = useRef(new Set<() => void>());
   const answerCount = useRef(0);
+  // An answerable notice is on screen.
   const canPrompt = useRef(false);
   const wake = useCallback(() => {
     answerCount.current += 1;
@@ -179,8 +182,6 @@ export function ArtifactPane(p: ArtifactPaneProps) {
     answered.current.clear();
     for (const resolve of held) resolve();
   }, []);
-  canPrompt.current = shown !== null && shown.asks.length > 0 && !notNow.has(shown.id);
-  const hasDetail = p.detail !== null;
 
   useEffect(() => {
     if (!hasDetail) return;
@@ -235,7 +236,7 @@ export function ArtifactPane(p: ArtifactPaneProps) {
                   () => latest.current.api.artifactBridgeCall(ticket.render, ticket.token, method, params),
                   () => new Promise<void>((resolve) => answered.current.add(resolve)),
                   () => answerCount.current,
-                  () => canPrompt.current,
+                  () => canPrompt.current && answered.current.size < MAX_HELD_CALLS,
                 );
                 return "Ok" in r ? { ok: true, value: r.Ok } : { ok: false, error: r.Err };
               },
@@ -359,6 +360,12 @@ export function ArtifactPane(p: ArtifactPaneProps) {
                 if (id !== undefined) setNotNow((s) => new Set(s).add(id));
               }}
               onAnswered={wake}
+              onAnswerable={(open) => {
+                // An answerable notice is on screen. When it goes (Not now, a newer version),
+                // held calls are let go: they ask again and are refused.
+                canPrompt.current = open;
+                if (!open) wake();
+              }}
               onReload={() => void viewRef.current?.reload()}
             />
           )}

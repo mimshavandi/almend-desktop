@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Api } from "../ipc/commands";
-import { ArtifactPane, NO_ARTIFACT_TOOLS, askedCapabilities, callUntilAnswered, sha256Hex } from "./ArtifactPane";
+import { ArtifactPane, NO_ARTIFACT_TOOLS, MAX_HELD_CALLS, askedCapabilities, callUntilAnswered, sha256Hex } from "./ArtifactPane";
 
 afterEach(cleanup);
 
@@ -52,6 +52,13 @@ describe("callUntilAnswered", () => {
     };
     expect(await callUntilAnswered(once, nextAnswer, () => count, () => true)).toEqual({ Ok: "x" });
     expect(nextAnswer).not.toHaveBeenCalled();
+  });
+
+  it("refuses at once once too many calls are held", async () => {
+    const nextAnswer = vi.fn(async () => {});
+    const r = await callUntilAnswered(async () => wait, nextAnswer, () => 0, () => MAX_HELD_CALLS < MAX_HELD_CALLS);
+    expect(r).toMatchObject({ Err: { code: "not_allowed" } });
+    expect(MAX_HELD_CALLS).toBe(16);
   });
 
   it("returns the host's refusal as it is, without waiting", async () => {
