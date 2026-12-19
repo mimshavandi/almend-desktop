@@ -59,11 +59,12 @@ We also want one mechanism, not one per provider: Outlook follows the same rules
 - **Edits keep origins.** Editing a tagged memory or making a new artifact version from a tagged one keeps the earlier origins; only deleting the item clears them. An Undo never restores content whose origin was removed or expired during its window.
 - **Mixed content isn't split.** A row with several origins follows all of their rules: it expires at the earliest `first_at + max_age` among them and is purged when any one of them is revoked. A memory built from a chat message and a mail is treated as mail.
 
-### 2a. Amendment (owner's decision in [ADR-0034](0034-inline-blocks-a2ui.md) §9.6, 2026-12-19): a message sent from an inline block inherits the origins of the message that held the block
+### 2a. Amendment (owner's decision in [ADR-0034](0034-inline-blocks-a2ui.md) §9.6, accepted 2026-12-18; written 2026-12-19): a message sent from an inline block inherits the origins of the message that held the block
 
 A button or form in an inline block is written by the model, yet pressing it sends a message that enters the chat as the person's own. If that message carried no origin, a block written after a mail result could put the mail's content in its label, and one click would turn it into an untagged message that escapes expiry and revocation. So:
 
 - A message sent from a block takes the origin set of the message that held the block, as if the run that wrote the block had written it. This covers typed form values too, because the form's labels are model-written and sit next to them.
+- The labels the model wrote (a button's text, a form's title and field labels) reach the model as quoted, untrusted text through the untrusted renderer ([ADR-0020](0020-agent-runtime.md) §1); only the typed values count as the person's.
 - It is stored with a `from_block` marker (ADR-0034 §5 rule 4). The marker does not change the origins; it tells the history and the model that the model-written parts of the message are quoted, untrusted text. It never reaches a top-trust path (memory writes, approvals, settings).
 - Cloud consent (§4) applies to the message like any other tagged content.
 - Every other message of the person's still never inherits.
