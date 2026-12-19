@@ -8,7 +8,7 @@ because their licences ask for credit, and as a courtesy where they do not.
 
 1. google/adk-samples (https://github.com/google/adk-samples)
    Licence: Apache License 2.0 (LICENSE at the repository root).
-   Copyright (c) Google LLC. Used as a reference for: deep-search, llm-auditor,
+   Licensed by Google LLC under Apache-2.0. Used as a reference for: deep-search, llm-auditor,
    ambient-expense-agent, brand-aligned-presentations, brand-search-optimization,
    high-volume-document-analyzer, code-security-fixer.
    Changes: our roles are new text with a different structure, tools and
@@ -16,7 +16,7 @@ because their licences ask for credit, and as a courtesy where they do not.
 
 2. anthropics/knowledge-work-plugins (https://github.com/anthropics/knowledge-work-plugins)
    Licence: Apache License 2.0 (LICENSE at the repository root).
-   Copyright (c) Anthropic, PBC. Used as a reference for the customer-support,
+   Licensed by Anthropic, PBC under Apache-2.0. Used as a reference for the customer-support,
    sales, marketing, finance, legal, human-resources, operations, data and
    productivity skills named in PROVENANCE.json.
    Changes: our roles are new text, not derived copies. They are not endorsed

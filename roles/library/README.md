@@ -1,33 +1,33 @@
-# Role library (draft for review)
+# Role library
 
 Eighteen starter Roles (twenty were approved; two are held back, below) for small teams and individuals, in the Role format of
 [ADR-0033](../../docs/adr/0033-roles.md) §1: one `ROLE.md` per folder, front matter
 (`name`, `description`, `license`, `skills`, `allowed-tools`, `checks`, `output`, `run`) and the job
 description as the body. No new keys, no new schema.
 
-**Status: approved by the owner on 2026-12-19; the PR stays a draft until reviewed.** The Role
+**Status: approved by the owner on 2026-12-19.** The Role
 loader is not built yet (ADR-0033 action items), and nothing here is loaded by the app.
 
-| Area | Role | Checks others' work | Run | Writes without asking? |
-|---|---|---|---|---|
-| Research | `researcher` | no | isolated | no (reads only) |
-| Reviewer | `fact-checker` | yes | isolated | no |
-| Writing and editing | `editor` | no | inline | saves a file |
-| Writing and editing | `content-writer` | no | inline | saves a draft |
-| Support | `support-triage` | no | isolated | saves a draft; sending asks |
-| Sales | `sales-follow-up` | no | inline | saves a draft; sending asks |
-| Marketing | `campaign-planner` | no | inline | no |
-| Finance | `bookkeeper` | no | isolated | proposes entries; posting asks |
-| Finance | `expense-reviewer` | yes | isolated | adds notes only |
-| Operations | `scheduler` | no | inline | creating events and invitations asks |
-| Operations | `process-documenter` | no | inline | saves a document |
-| Project management | `project-manager` | no | inline | changing shared tasks asks |
-| HR | `onboarding-planner` | no | inline | saves a document and drafts |
-| Data | `data-analyst` | no | isolated | saves to a new file |
-| Documents | `document-analyst` | no | isolated | saves a report |
-| Documents | `presentation-drafter` | no | inline | saves a draft |
-| Code | `code-reviewer` | yes | isolated | no |
-| Security | `security-reviewer` | yes | isolated | no |
+| Area | Role | Checks others' work | Run | Writes without asking? | First set |
+|---|---|---|---|---|---|
+| Research | `researcher` | no | isolated | no (reads only) | **yes** |
+| Reviewer | `fact-checker` | yes | isolated | no | **yes** |
+| Writing and editing | `editor` | no | inline | saves a file | **yes** |
+| Writing and editing | `content-writer` | no | inline | saves a draft | |
+| Support | `support-triage` | no | isolated | saves a draft; sending asks | **yes** |
+| Sales | `sales-follow-up` | no | inline | saves a draft; sending asks | |
+| Marketing | `campaign-planner` | no | inline | no | |
+| Finance | `bookkeeper` | no | isolated | proposes entries; posting asks | |
+| Finance | `expense-reviewer` | yes | isolated | adds notes only | |
+| Operations | `scheduler` | no | inline | creating events and invitations asks | **yes** |
+| Operations | `process-documenter` | no | inline | saves a document | |
+| Project management | `project-manager` | no | inline | changing shared tasks asks | |
+| HR | `onboarding-planner` | no | inline | saves a document and drafts | |
+| Data | `data-analyst` | no | isolated | saves to a new file | |
+| Documents | `document-analyst` | no | isolated | saves a report | |
+| Documents | `presentation-drafter` | no | inline | saves a draft | |
+| Code | `code-reviewer` | yes | isolated | no | |
+| Security | `security-reviewer` | yes | isolated | no | |
 
 ## How the tools are named
 

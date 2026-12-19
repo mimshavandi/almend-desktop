@@ -311,7 +311,7 @@ Answered by the owner on 2026-12-18; all as recommended.
 3. Build setup A (ADR-0020 §7's skills index) for the evaluation.
 4. Run the evaluation on the pilot's harness once it is merged; write the results into this ADR as an amendment.
 5. The taint rule of §3.5 for every chat, with injection tests (this ships whatever the result, if A fails the gate).
-6. Only after the owner accepts the result: the `ROLE.md` format and loader, with tests for unknown keys, `allowed-tools` and forbidden combinations.
+6. Only after the owner accepts the result: the `ROLE.md` format and loader, with tests for unknown keys, `allowed-tools` and forbidden combinations. The loader reads only `roles/library/`, never `roles/held/`.
 7. Runtime policy per Role, classification at every call, and isolated runs with briefs.
 8. Model precedence, the assignment check, the "Choose model" stop and the per-chat cloud consent.
 9. Design System review of the library, chip and cards; then the screens; then the three starter templates.
