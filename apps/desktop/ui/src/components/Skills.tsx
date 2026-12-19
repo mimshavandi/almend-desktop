@@ -1,7 +1,7 @@
 import { FolderInput, FolderOpen, Plus, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Api } from "../ipc/commands";
-import { errorCode, errorMessage, type PickedSkill, type SkillInfo, type SkillsOverview } from "../ipc/types";
+import { errorMessage, type PickedSkill, type SkillInfo, type SkillsOverview } from "../ipc/types";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { DropdownMenu } from "./DropdownMenu";
 import { Badge, Button, EmptyState, ICON, InlineMessage, SearchField, Skeleton } from "./primitives";
@@ -19,8 +19,10 @@ export function SkillsCard({ api, onChanged }: { api: Api; onChanged?: () => voi
   const [reloading, setReloading] = useState(false);
   const [query, setQuery] = useState("");
   const [replacing, setReplacing] = useState<PickedSkill | null>(null);
+  const [replaceName, setReplaceName] = useState("");
+  const [importing, setImporting] = useState(false);
+  const addRef = useRef<HTMLElement | null>(null);
   const [replaceBusy, setReplaceBusy] = useState(false);
-  const [replaceError, setReplaceError] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -75,27 +77,33 @@ export function SkillsCard({ api, onChanged }: { api: Api; onChanged?: () => voi
 
   // The app holds the pick; the page never names a path.
   const importFolder = async () => {
-    const picked = await api.pickSkillFolder();
-    if (picked === null) return;
-    if (picked.exists) {
-      setReplaceError(null);
-      setReplacing(picked);
-      return;
+    if (importing) return;
+    setImporting(true);
+    try {
+      const picked = await api.pickSkillFolder();
+      if (picked === null) return;
+      if (picked.exists) {
+        setReplaceName(picked.name);
+        setReplacing(picked);
+        return;
+      }
+      const r = await api.importPickedSkill(false);
+      imported(r.name, r.overview);
+    } finally {
+      setImporting(false);
     }
-    const r = await api.importPickedSkill(false);
-    imported(r.name, r.overview);
   };
 
   const confirmReplace = async () => {
     setReplaceBusy(true);
-    setReplaceError(null);
     try {
       const r = await api.importPickedSkill(true);
       setReplacing(null);
       imported(r.name, r.overview);
     } catch (e) {
-      // A refused folder is gone from the app's hands; so is the question.
-      setReplaceError(errorCode(e) === "exists" ? "Try choosing the folder again." : errorMessage(e));
+      // The app has used up the pick; the question is over, so say why and close it.
+      setReplacing(null);
+      toast({ tone: "error", title: `Couldn't replace the skill. ${errorMessage(e)}` });
     } finally {
       setReplaceBusy(false);
     }
@@ -128,9 +136,10 @@ export function SkillsCard({ api, onChanged }: { api: Api; onChanged?: () => voi
         <DropdownMenu
           label="Add skill"
           text="Add skill"
+          triggerRef={addRef}
           trigger={<Plus {...ICON} aria-hidden="true" />}
           entries={[
-            { kind: "item", label: "Import a skill folder…", icon: <FolderInput {...ICON} aria-hidden="true" />, failure: "Couldn't import the skill", run: importFolder },
+            { kind: "item", label: "Import a skill folder…", icon: <FolderInput {...ICON} aria-hidden="true" />, failure: "Couldn't import the skill", ...(importing ? { disabled: "Importing…" } : {}), run: importFolder },
             { kind: "item", label: "Open skills folder", icon: <FolderOpen {...ICON} aria-hidden="true" />, failure: "Couldn't open the folder", run: openFolder },
             {
               kind: "item",
@@ -212,12 +221,12 @@ export function SkillsCard({ api, onChanged }: { api: Api; onChanged?: () => voi
       <ConfirmDialog
         open={replacing !== null}
         onOpenChange={(o) => {
-          if (!o) setReplacing(null);
+          if (!o && !replaceBusy) setReplacing(null);
         }}
-        title={`Replace “${replacing?.name ?? ""}”?`}
+        title={`Replace “${replaceName}”?`}
         confirmLabel="Replace"
         busy={replaceBusy}
-        error={replaceError}
+        returnFocusTo={addRef}
         onConfirm={() => void confirmReplace()}
       >
         <p>

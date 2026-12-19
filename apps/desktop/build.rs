@@ -50,6 +50,8 @@ const COMMANDS: &[&str] = &[
     "skills_overview",
     "reload_skills",
     "open_skills_folder",
+    "pick_skill_folder",
+    "import_picked_skill",
     "get_chat_skill",
     "set_chat_skill",
     "set_chat_model",
