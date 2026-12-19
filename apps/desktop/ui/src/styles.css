@@ -928,7 +928,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .dn-menu-hint { margin-left: auto; font-size: var(--dn-text-xs); color: var(--dn-color-text-subtle); }
 /* A choice with a line under its label (a skill and what it does). */
 .dn-menu-item-hinted { align-items: flex-start; max-width: calc(var(--dn-space-16) * 5); padding-block: var(--dn-space-1); }
-.dn-menu-text { display: grid; gap: 2px; min-width: 0; }
+.dn-menu-text { display: grid; gap: var(--dn-space-1); min-width: 0; }
 .dn-menu-sub { font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); color: var(--dn-color-text-subtle); white-space: normal; }
 .dn-menu-value { margin-left: auto; padding-left: var(--dn-space-4); max-width: 12em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--dn-text-xs); color: var(--dn-color-text-subtle); }
 .dn-menu-value + .dn-menu-chevron { margin-left: var(--dn-space-2); }
