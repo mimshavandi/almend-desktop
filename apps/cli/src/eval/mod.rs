@@ -23,6 +23,7 @@
 //! sends nothing anywhere: the model is a local GGUF or the endpoint you name.
 
 mod artifacts;
+mod blocks;
 mod cache;
 mod calibrate;
 mod compaction;
@@ -83,6 +84,9 @@ enum Suite {
     /// Tool choice with every tool schema against tool search (#512), over a catalogue of
     /// tools from many services; tools answer "done", so nothing runs.
     Tools(tools::ToolsArgs),
+    /// Whether a model shows an inline block (ADR-0034) when one helps and leaves it out when
+    /// plain text is better; reports false positives and how often a call is refused.
+    Blocks(blocks::BlocksArgs),
     /// Whether a long chat keeps working once its earlier messages are summarised: facts
     /// kept in the summary and recalled, against the whole chat (#510).
     Compaction(compaction::CompactionArgs),
@@ -109,6 +113,7 @@ pub async fn run(a: EvalArgs) -> Result<(), String> {
         Suite::Context(a) => context::run(a).await,
         Suite::Cache(a) => cache::run(a).await,
         Suite::Tools(a) => tools::run(a).await,
+        Suite::Blocks(a) => blocks::run(a).await,
         Suite::Compaction(a) => compaction::run(a).await,
         Suite::Artifacts(a) => artifacts::run(a).await,
         Suite::Roles(a) => roles::run(a).await,

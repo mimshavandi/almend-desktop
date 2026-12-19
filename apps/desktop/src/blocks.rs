@@ -17,7 +17,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// The model-facing tool name.
-pub const TOOL_NAME: &str = "show_block";
+pub const TOOL_NAME: &str = dn_blocks::TOOL_NAME;
 /// Its capability id in the agent manifest.
 pub const CAPABILITY_ID: &str = "blocks.show";
 
@@ -28,12 +28,7 @@ const MAX_ANSWER: usize = 500;
 pub fn tool_spec() -> ToolSpec {
     ToolSpec {
         name: TOOL_NAME.into(),
-        description: "Shows one block in your answer: a chart, KPI, table, status, list, \
-            progress bar, a button that sends its label as the person's next message, or a short \
-            form. Use it for a number, a list, a small chart or a question with a few answers; \
-            write everything else as text. A pie has at most 6 slices. All text is plain text. \
-            If the call is refused, the reply lists what to fix."
-            .into(),
+        description: dn_blocks::TOOL_DESCRIPTION.into(),
         input_schema: dn_blocks::tool_schema().clone(),
     }
 }
@@ -41,17 +36,7 @@ pub fn tool_spec() -> ToolSpec {
 /// Runs one call: checks the block. The block itself is drawn from the call's stored
 /// arguments, so the result only says whether it was accepted.
 pub fn call(arguments: &Value) -> Result<String, String> {
-    match dn_blocks::check_value(arguments) {
-        Ok(_) => Ok("The block is shown.".into()),
-        Err(problems) => Err(format!(
-            "The block was not shown. Fix these and call {TOOL_NAME} again:\n{}",
-            problems
-                .iter()
-                .map(|p| format!("- {p}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        )),
-    }
+    dn_blocks::reply(arguments)
 }
 
 /// Whether a run offers `show_block`: the model calls tools, the agent manifest allows
@@ -262,6 +247,27 @@ mod tests {
             arguments: serde_json::json!({"version":"1.0","createSurface":{"surfaceId":"s","catalogId":dn_blocks::CATALOG_ID,"components":[{"id":"root","component":"ActionButton","label":"Go","action":{"event":{"name":"send_message"}}}]}}),
         }];
         m
+    }
+
+    /// What each hosted adapter sends for the tool is `flat_schema(input_schema)`: it drops a
+    /// top-level `oneOf`/`anyOf` that sits beside `properties` (Anthropic and OpenAI's strict
+    /// mode refuse one). The block schema must lose nothing there, and stay a size a tool list
+    /// can carry.
+    #[test]
+    fn the_tool_schema_goes_to_every_provider_unchanged_and_small() {
+        let spec = tool_spec();
+        assert_eq!(
+            dn_core::chat::flat_schema(&spec.input_schema),
+            spec.input_schema
+        );
+        let o = spec.input_schema.as_object().expect("an object schema");
+        assert_eq!(o.get("type"), Some(&serde_json::json!("object")));
+        for k in ["oneOf", "anyOf", "allOf", "$ref", "$defs", "$schema"] {
+            assert!(!o.contains_key(k), "top level has {k}");
+        }
+        let bytes = serde_json::to_string(&spec).unwrap().len();
+        eprintln!("show_block tool spec: {bytes} bytes");
+        assert!(bytes < 16_000, "{bytes} bytes");
     }
 
     #[test]
