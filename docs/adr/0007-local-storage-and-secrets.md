@@ -18,14 +18,20 @@ Single-user, zero-setup. The team product syncs selected tables (ADR-0008), so s
 **Decision.**
 1. **Each message written from now on names the message before it on its path.** `store_messages` gets a `parent_id` column.
    - A message written at protocol minor 10 or later stores its parent: the end of the shown path (point 4), or `''` for a chat's first message.
+   - **A child always sorts after its parent.** Every new message gets `created_at = max(now, parent.created_at + 1)`, so a slow clock can't put a message before the one it follows.
+   - **`parent_id` is set when a row is first written, and apply never changes it after that.** A later record for the same message keeps the stored `parent_id`, whatever it carries. That includes a redaction or an update from a device below minor 10, whose record has no `parent_id` at all. The one exception is the `add_message_after` fix-up below.
    - `add_message_after(after, m)` (content put back after a marker, #484) gives `m` the parent `after`. Children of `after` get `m` as their stored parent in the same transaction, so the put-back sits in the middle of the path as it does today and no fork appears.
    - This is the only change to `parent_id`, and #484 is its only use today. It syncs as a fixed-up field that peers apply (`dn-sync.md` §6.3.1); any other change to `parent_id` is refused.
 2. **Older messages get their parent at read time, never stored.** A message with `parent_id` NULL is one written before this change, here or by a device below minor 10.
    - Its parent is derived each time the chat is read: its predecessor by `(created_at, id)` among all the chat's rows, hidden versions included. It's never written back.
    - That's a pure function of the rows, so two devices with the same rows agree, whatever order the rows arrived in. A row that arrives late can shift the derived parent of later NULL rows; it never changes a stored one.
+   - **A stored parent that doesn't sort before its child is ignored.** If the stored parent's `(created_at, id)` isn't strictly before the child's (a skewed clock, or a record from a device that didn't follow the rule above), the reader treats `parent_id` as NULL and derives it. Every row's effective parent then sorts strictly before it, so no cycle can form.
+   - The path walk also keeps a visited set as a backstop: it stops at a row it has seen and logs it.
    - So there is no backfill. The migration only adds the column (and `store_message_choice`). It changes no row, `updated_at` or sync log, and an upgrade re-sends nothing.
    - Existing chats read exactly as before: every row is NULL, so each follows its predecessor, which is today's order.
    - A test covers convergence: two devices get the same rows (old and new, a late old row among them) in different orders, and end with the same shown path and the same sibling counts.
+   - A test covers skew: a minor-10 message written with a slow clock, plus a NULL row that arrives late, gives no cycle and the same path on every device.
+   - **Index:** `store_messages (conversation_id, parent_id)`, for children and for `truncate_from`'s descendants.
 3. **Versions are siblings.** Messages with the same effective parent (stored, or derived as in point 2) are versions of one turn, ordered by `(created_at, id)`. "2 of 3" is a message's place among them.
    - Today only **Edit** adds a sibling. It's refused while an answer is streaming, and for a message that isn't on the shown path.
    - **Versions are on only once every device in the sync group is at protocol minor 10** (owner, 2026-12-19). Until then Edit replaces the message and what came after it, as today, and the Edit menu names the device that is out of date. A device in no sync group has versions on from the start. Details are in `dn-sync.md` §6.3.1.
