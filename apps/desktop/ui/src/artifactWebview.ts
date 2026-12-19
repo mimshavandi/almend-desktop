@@ -98,7 +98,7 @@ export class ArtifactWebviewFrame implements FrameLike {
     const seq = ++this.seq;
     this.bridge?.close();
     this.bridge = opts.bridge;
-    const { html, nonce } = await this.m.prepareDocument(type, content, { allowNetwork: opts.allowNetwork === true, files: opts.files });
+    const { html, nonce } = await this.m.prepareDocument(type, content, { allowNetwork: opts.allowNetwork === true, files: opts.files, theme: opts.theme });
     await this.opened;
     if (seq !== this.seq || this.dead) return; // superseded while loading
     this.nonce = nonce;
