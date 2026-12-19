@@ -65,6 +65,11 @@ fn assemble(objs: &[Vec<u8>]) -> Vec<u8> {
 /// A one-page PDF whose content stream is `megabytes` MiB of drawing operators, deflated to a
 /// few tens of kilobytes.
 fn bomb(megabytes: usize) -> Vec<u8> {
+    bomb_marked(megabytes, "")
+}
+
+/// [`bomb`] with `extra` in the content stream's dictionary.
+fn bomb_marked(megabytes: usize, extra: &str) -> Vec<u8> {
     let chunk = b"BT /F1 12 Tf 10 10 Td (a) Tj ET\n".repeat(32768);
     let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
     for _ in 0..megabytes {
@@ -72,7 +77,7 @@ fn bomb(megabytes: usize) -> Vec<u8> {
     }
     let data = z.finish().unwrap();
     let mut stream = format!(
-        "<< /Length {} /Filter /FlateDecode >>\nstream\n",
+        "<< {extra}/Length {} /Filter /FlateDecode >>\nstream\n",
         data.len()
     )
     .into_bytes();
@@ -218,6 +223,41 @@ fn an_object_stream_that_unpacks_huge_is_refused_before_the_file_is_loaded() {
         stream,
     ]);
     assert!(file.len() < 300 * 1024, "{}", file.len());
+    assert_eq!(extract("bomb.pdf", &file), Err(DocError::TooMuchData));
+}
+
+#[test]
+fn an_object_stream_with_an_odd_zlib_header_is_counted_too() {
+    // The loader unpacks data with a wrong header as raw deflate after two bytes, so the
+    // first byte can't decide whether a stream is looked at.
+    let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+    z.write_all(b"5 0 <<>>").unwrap();
+    let blanks = vec![b' '; 1 << 20];
+    for _ in 0..100 {
+        z.write_all(&blanks).unwrap();
+    }
+    let mut data = vec![0x58, 0x00];
+    data.extend(z.finish().unwrap());
+    let mut stream = format!(
+        "<< /Type /ObjStm /N 1 /First 4 /Length {} /Filter /FlateDecode >>\nstream\n",
+        data.len()
+    )
+    .into_bytes();
+    stream.extend_from_slice(&data);
+    stream.extend_from_slice(b"\nendstream");
+    let file = assemble(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec(),
+        stream,
+    ]);
+    assert_eq!(extract("bomb.pdf", &file), Err(DocError::TooMuchData));
+}
+
+#[test]
+fn page_content_that_calls_itself_an_image_still_counts_as_content() {
+    // The picture exemption is for pictures: a page's own stream marked /Subtype /Image
+    // must meet the page-content limit (8 MiB), well under the 64 MiB the raw check allows.
+    let file = bomb_marked(20, "/Subtype /Image ");
     assert_eq!(extract("bomb.pdf", &file), Err(DocError::TooMuchData));
 }
 
@@ -383,5 +423,92 @@ fn right_to_left_text_gets_a_note() {
     assert_eq!(
         Note::PagesSkipped(3).to_string(),
         "3 pages couldn't be read and are left out."
+    );
+}
+
+#[test]
+fn a_read_that_takes_too_long_is_given_up_on() {
+    use std::time::Duration;
+    let slow = within(Duration::from_millis(50), || {
+        std::thread::sleep(Duration::from_secs(2));
+        Ok(())
+    });
+    assert_eq!(slow, Err(DocError::TooSlow));
+    assert_eq!(within(Duration::from_secs(5), || Ok(7)), Ok(7));
+    // A read that panics outside the guards is damaged, not a hang or a crash.
+    let boom: Result<(), DocError> = within(Duration::from_secs(5), || panic!("boom"));
+    assert!(matches!(boom, Err(DocError::Unreadable(_))));
+}
+
+/// ASCII85 of `data` (the reverse of the reader's decoder, for building test files).
+fn ascii85_encode(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for chunk in data.chunks(4) {
+        let mut b = [0u8; 4];
+        b[..chunk.len()].copy_from_slice(chunk);
+        let mut v = u32::from_be_bytes(b);
+        let mut digits = [0u8; 5];
+        for d in digits.iter_mut().rev() {
+            *d = (v % 85) as u8 + b'!';
+            v /= 85;
+        }
+        out.extend_from_slice(&digits[..chunk.len() + 1]);
+    }
+    out.extend_from_slice(b"~>");
+    out
+}
+
+#[test]
+fn a_page_packed_with_ascii85_and_flate_is_read_not_refused() {
+    // Writers such as ReportLab pack content as [/ASCII85Decode /FlateDecode]; a second
+    // filter must not be charged at the best possible zlib ratio.
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    // Enough varied text that the packed form is over 8 KB: charged at 1032 times its size,
+    // that would pass the 8 MiB page-content limit.
+    let mut seed = 12345u32;
+    let mut page = String::from(
+        "BT /F1 12 Tf 72 720 Td (The quarterly report shows revenue of 4.2 million) Tj ET\n",
+    );
+    while page.len() < 60_000 {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        page.push_str(&format!(
+            "BT 10 10 Td ({:08x}{:08x}) Tj ET\n",
+            seed,
+            seed.rotate_left(7)
+        ));
+    }
+    z.write_all(page.as_bytes()).unwrap();
+    let data = ascii85_encode(&z.finish().unwrap());
+    assert!(data.len() as u64 * 1032 > 8 * 1024 * 1024, "{}", data.len());
+    let mut stream = format!(
+        "<< /Length {} /Filter [/ASCII85Decode /FlateDecode] >>\nstream\n",
+        data.len()
+    )
+    .into_bytes();
+    stream.extend_from_slice(&data);
+    stream.extend_from_slice(b"\nendstream");
+    let file = assemble(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>".to_vec(),
+        stream,
+    ]);
+    let got = extract("report.pdf", &file).unwrap();
+    assert!(got.text.contains("quarterly report"), "{}", got.text);
+}
+
+#[test]
+fn ascii85_and_hex_decode_as_the_pdf_spec_says() {
+    assert_eq!(
+        pdf::ascii85(b"87cURD]i,\"Ebo80~>"),
+        b"Hello World!".to_vec()
+    );
+    assert_eq!(pdf::ascii85(b"z~>"), vec![0; 4]);
+    assert_eq!(pdf::ascii_hex(b"48 65 6C6c 6F>"), b"Hello".to_vec());
+    assert_eq!(pdf::ascii_hex(b"7>"), vec![0x70]);
+    assert_eq!(
+        ascii85_encode(b"Hello World!"),
+        b"87cURD]i,\"Ebo80~>".to_vec()
     );
 }

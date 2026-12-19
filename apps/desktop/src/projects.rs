@@ -114,7 +114,7 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
     }
 }
 
-fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
+pub(crate) fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create_new(true);
     #[cfg(unix)]

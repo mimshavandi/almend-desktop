@@ -8,7 +8,7 @@
 //! a PDF's pages ([`MAX_PAGES`]), the text that comes out ([`MAX_TEXT_BYTES`]), how much a
 //! file's compressed streams may grow when read ([`pdf`] checks them *before* extracting, since
 //! a small file can unpack to gigabytes and the extractor needs about 100 bytes of memory for
-//! each), and the time ([`MAX_SECONDS`], checked between pages).
+//! each), and the time ([`MAX_SECONDS`]: between pages, and for the whole read).
 //!
 //! **What is not read**: images, so a scanned page gives no text and the file is refused
 //! ([`DocError::NoText`]); password-protected files ([`DocError::Encrypted`]); the old binary
@@ -124,8 +124,36 @@ pub enum DocError {
     Unreadable(String),
 }
 
-/// The text of a PDF or DOCX file, by its name. Blocking: a large PDF takes seconds.
+/// The text of a PDF or DOCX file, by its name. Blocking: a large PDF takes seconds, and at
+/// most [`MAX_SECONDS`]: the reading runs on its own thread, and a file that takes longer is
+/// given up on ([`DocError::TooSlow`]), the thread left to finish alone.
 pub fn extract(name: &str, bytes: &[u8]) -> Result<Extracted, DocError> {
+    let (name, bytes) = (name.to_owned(), bytes.to_vec());
+    within(DEADLINE, move || read(&name, &bytes))
+}
+
+/// Runs `work` on its own thread (with room for deep PDF structures) and waits `limit` for it.
+fn within<T: Send + 'static>(
+    limit: Duration,
+    work: impl FnOnce() -> Result<T, DocError> + Send + 'static,
+) -> Result<T, DocError> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("dn-docs".into())
+        .stack_size(32 * 1024 * 1024)
+        .spawn(move || {
+            let _ = tx.send(work());
+        })
+        .map_err(|e| DocError::Unreadable(format!("no thread to read it: {e}")))?;
+    rx.recv_timeout(limit).map_err(|e| match e {
+        std::sync::mpsc::RecvTimeoutError::Timeout => DocError::TooSlow,
+        std::sync::mpsc::RecvTimeoutError::Disconnected => {
+            DocError::Unreadable("it's damaged or isn't a document".into())
+        }
+    })?
+}
+
+fn read(name: &str, bytes: &[u8]) -> Result<Extracted, DocError> {
     if is_old_word(name) {
         return Err(DocError::OldWord);
     }
