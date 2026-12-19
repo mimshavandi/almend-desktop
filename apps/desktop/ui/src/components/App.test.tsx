@@ -2847,6 +2847,77 @@ describe("Move a chat into or out of a project (#136)", () => {
     expect(await screen.findByText("Moved to “Taxes”")).toBeTruthy();
     expect(project.moves.at(-1)?.[0]).toBe("c1");
   });
+
+  it("an abandoned New project… moves nothing when a project is created later from elsewhere", async () => {
+    const { api, project } = setup();
+    render(<App api={api} />);
+    await openMoveSub();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "New project…" }));
+    await screen.findByLabelText("Name");
+    // Leave the form without creating, then start a project from the Projects page.
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Chats" })).getByRole("button", { name: /^Projects$/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "New project" }));
+    fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Taxes" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Taxes" })).toBeTruthy();
+    expect(project.moves).toEqual([]);
+    expect(screen.queryByText("Moved to “Taxes”")).toBeNull();
+  });
+
+  it("New project… from a new chat: the first message creates the chat in that project", async () => {
+    const { api, convs, created } = setup();
+    convs.length = 0;
+    render(<App api={api} />);
+    await openMoveSub();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "New project…" }));
+    fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Taxes" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+    // Back in the new chat, already in the project.
+    expect(await inProject("Taxes")).toBeTruthy();
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "First question" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(created).toHaveLength(1));
+    const taxes = (await api.listProjects()).find((x) => x.name === "Taxes");
+    expect(created[0]).toBe(taxes?.id);
+  });
+
+  it("a new chat moved to an existing project is created there by its first message", async () => {
+    const { api, convs, created } = setup();
+    convs.length = 0;
+    render(<App api={api} />);
+    await pick("Thesis");
+    expect(await inProject("Thesis")).toBeTruthy();
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "First question" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(created).toEqual(["p1"]));
+  });
+
+  it("F2 in the composer doesn't start renaming the chat", async () => {
+    const { api, project } = setup();
+    render(<App api={api} />);
+    await screen.findByTestId("titlebar-chat-menu");
+    const box = await screen.findByLabelText("Message");
+    box.focus();
+    fireEvent.keyDown(box, { key: "F2" });
+    expect(screen.queryByLabelText("Chat name")).toBeNull();
+    expect(document.activeElement).toBe(box);
+    expect(project.renames).toEqual([]);
+  });
+
+  it("Esc in the title's rename cancels without saving and returns focus to the title", async () => {
+    const { api, project } = setup();
+    render(<App api={api} />);
+    fireEvent.keyDown(await screen.findByTestId("titlebar-chat-menu"), { key: "F2" });
+    const input = (await screen.findByLabelText("Chat name")) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "Something else" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByLabelText("Chat name")).toBeNull());
+    expect(project.renames).toEqual([]);
+    expect(screen.getByTestId("titlebar-chat-menu").textContent).toBe("Loose chat");
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("titlebar-chat-menu")));
+  });
 });
 
 describe("Sidebar chat menu (#166)", () => {

@@ -61,7 +61,17 @@ type View =
   | { kind: "chat" }
   | { kind: "settings"; route: SettingsRoute }
   | { kind: "projects" }
-  | { kind: "project"; id: Id | "new"; settings?: { focus?: SettingsTarget } }
+  | {
+      kind: "project";
+      id: Id | "new";
+      settings?: { focus?: SettingsTarget };
+      /**
+       * "New project…" from a chat menu: the chat that moves into the project once it is
+       * created (`null`: the new chat, before its first message). Part of the view, so leaving
+       * the form drops it and a project created later from elsewhere moves nothing.
+       */
+      into?: Id | null;
+    }
   | { kind: "addon"; addon: string; view: string };
 
 /** Errors that mean the chat's model can't answer now; they offer "Choose another model". */
@@ -884,17 +894,13 @@ function Shell({ api }: { api: Api }) {
   );
 
   // "New project…" in the chat menu: the chat (or a new chat, `null`) moves into the project
-  // once it is created (ChatMenu). `undefined`: the project was started from elsewhere.
-  const moveIntoNew = useRef<Id | null | undefined>(undefined);
+  // once it is created (ChatMenu). The target travels with the view (see `View`).
   const newProjectFor = useCallback((conversationId: Id | null) => {
-    moveIntoNew.current = conversationId;
-    setView({ kind: "project", id: "new" });
+    setView({ kind: "project", id: "new", into: conversationId });
   }, []);
 
   const projectCreated = useCallback(
-    async (p: Project) => {
-      const into = moveIntoNew.current;
-      moveIntoNew.current = undefined;
+    async (p: Project, into: Id | null | undefined) => {
       await refreshProjects();
       if (into === null) {
         // A chat with nothing sent yet starts in the new project.
@@ -905,7 +911,7 @@ function Shell({ api }: { api: Api }) {
       if (into !== undefined) {
         try {
           const before = await api.moveConversation(into, p.id);
-          await refreshConversations();
+          await Promise.all([refreshConversations(), refreshProjects()]);
           toast({
             tone: "info",
             title: `Moved to “${p.name}”`,
@@ -1418,7 +1424,7 @@ function Shell({ api }: { api: Api }) {
           />
         ) : view.kind === "project" ? (
           view.id === "new" ? (
-            <NewProjectView api={api} onCreated={projectCreated} />
+            <NewProjectView api={api} onCreated={(p) => void projectCreated(p, view.into)} />
           ) : openProject === undefined ? (
             <section className="settings" aria-label="Project">
               <div className="settings-column">
