@@ -134,15 +134,15 @@ Fields marked as text are chat titles, project names and instructions, add-on me
 Messages are append records, so two devices that add to one chat at the same time both keep their messages.
 
 **From protocol minor 10** (ADR-0007 Amendment A), a message names its parent, the message before it on its path, and the record carries `parent_id`. Messages with the same parent are versions of one turn.
-- **Versions are on for a sync group only once every device in it is at minor 10** (§6.3.1, decided by the owner on 2026-12-19). Until then, every device shows a chat in (HLC, id) order as today, and Edit replaces a message and what came after it, as today.
-- **Two devices that add to one chat at the same time** each name the same parent. Once versions are on, their messages are two versions of that turn, not one interleaved list. Each device shows the newest by HLC until the person picks the other with the arrows, and the arrows say "Continued on two devices" (approved by the owner, 2026-12-19). Nothing is merged or dropped.
+- **Versions are on for a sync group only once every device in it is at minor 10** (§6.3.1, decided by the owner on 2026-12-19). Until then, every device shows a chat in `(created_at, id)` order as today (`created_at` is the author's time, carried in the record), and Edit replaces a message and what came after it, as today.
+- **Two devices that add to one chat at the same time** each name the same parent. Once versions are on, their messages are two versions of that turn, not one interleaved list. Each device shows the newest by `(created_at, id)` until the person picks the other with the arrows, and the arrows say "Continued on two devices" (approved by the owner, 2026-12-19). Nothing is merged or dropped.
 - **Which version a device shows** (`store_message_choice`) is local and never syncs.
 - **A parent always arrives first.** A record's deps name every change its author had seen, the parent included, so a device applies the parent before the child.
 - **The notice.** Once versions are on, the arrows replace the "two devices" notice. Until then the notice stays as it is.
 - **A device in no sync group** has versions on from the start.
 
 #### 6.3.1 Switching versions on
-A device below minor 10 orders messages by (HLC, id). It would show a new version inline after the old one's answer and give both to its model. So versions stay off until every device in the group is at minor 10, and once they're on, no device below 10 may sync again. Nothing is held back or kept on one device only.
+A device below minor 10 orders messages by `(created_at, id)`. It would show a new version inline after the old one's answer and give both to its model. So versions stay off until every device in the group is at minor 10, and once they're on, no device below 10 may sync again. Nothing is held back or kept on one device only.
 
 **The group floor**
 A device knows the Node's minor from the handshake, but not the other devices'. So from minor 10:
@@ -156,8 +156,10 @@ A device knows the Node's minor from the handshake, but not the other devices'. 
 
 **The switch-on, recorded at the Node**
 - The Node switches versions on by itself when every current `sync_member_minor` row is 10 or above. It records the time in `sync_versions_on` (one row) and from then on sends `versions_on: true` in `SyncState`.
-- The check and the insert run under the same lock or transaction as pairing and handshake admission, so no device below 10 can be admitted in between. The insert is `INSERT OR IGNORE`, so doing it again changes nothing.
-- A device turns versions on when it first sees `versions_on: true`, and remembers that locally. Until then it treats Edit as today, even if it's at minor 10. A device that's offline at the switch-on catches up at its next sync.
+- **When the Node checks:** at every handshake, at pairing and at removal. Each check runs under the same lock or transaction as pairing and handshake admission, so no device below 10 can be admitted in between. Removing the last member below 10 runs the check in the same transaction as the removal. The insert is `INSERT OR IGNORE`, so doing it again changes nothing.
+- A device turns versions on when it first sees `versions_on: true`, and remembers that locally. Until then it treats Edit as today, even if it's at minor 10. A device that's offline at the switch-on catches up at its next sync. A device that sees the flag while an Edit is open finishes that Edit as today, and uses versions from the next Edit.
+- **A device reads before it sends.** At every sync it reads `versions_on` and `minors` from the Node's `SyncState` before it sends any change.
+- **A device that already holds versions doesn't join a group where they're off** (owner, 2026-12-19). A device holds versions when it has a message with siblings, or a `store_message_choice` row. It refuses to pair with, or create, a group whose `versions_on` is false and whose floor is below 10. It names the device that is out of date: "Update *Work laptop*, or remove it, first." This is shown before anything is sent, so no version ever reaches a device below 10.
 - **A device that never updates** keeps versions off for the whole group. The Edit menu says why and names the device: "Versions turn on once *Work laptop* is updated." It offers **Remove** there; that is the existing Remove device, with its confirmation. Removing it deletes its row, and versions switch on at the next check if every remaining member is at 10.
 
 **After the switch-on, the group stays at 10 or later**
@@ -171,12 +173,13 @@ A device knows the Node's minor from the handshake, but not the other devices'. 
 - **A false flag** only locks out devices below 10. Any member can already do that by removing them.
 
 **When versions switch on**
-- A fork that two devices made at the same time before the switch-on becomes two versions. Each device shows the newer one by HLC, and the arrows say "Continued on two devices". Before, both were shown inline with the notice.
-- Nothing else changes in a chat: a chat with no fork reads the same before and after.
+- **Where a fork can exist at the switch-on.** Before the switch-on no Edit adds a version, and rows from devices below 10 carry no `parent_id`. Each device threads such a row after the message before it by `(created_at, id)`, so it continues the line and never starts a fork itself. A fork exists only where a device at minor 10 named a parent that already had another child: two devices added to the same chat at the same time, and at least one of them was at minor 10. (If both were below 10, both rows are threaded and no fork forms.)
+- **Such a fork becomes two versions.** Each device shows the newer one by `(created_at, id)`, and the arrows say "Continued on two devices". Before, both were shown inline with the notice.
+- **Every other chat reads the same before and after.** A chat where no two devices added at the same time has no fork, so the switch-on changes nothing in it.
 
 **Rows from older devices**
 Before the switch-on, a message from a peer below minor 10 has no `parent_id`.
-- Each device that applies it attaches it at the end of that chat by (HLC, id), which is today's order.
+- Each device that applies it threads it after the message before it by `(created_at, id)`, which is today's order.
 - That parent is local to each device. It isn't synced, and stays local after the switch-on, so devices can place such a row differently once versions are on.
 - After the switch-on, no peer below 10 can sync, so no new such rows arrive.
 - **A delete from an older peer** never promotes a hidden version (ADR-0007 Amendment A, point 4).
@@ -189,6 +192,10 @@ Before the switch-on, a message from a peer below minor 10 has no `parent_id`.
 **Protocol**
 - `PROTOCOL_MINOR` goes from 9 to 10 in `transport.rs`, with `VERSIONS_MINOR = 10` and a line in the minor list.
 - `MessageRow` gains `parent_id` (`#[serde(default)]`), so a minor-9 record reads as no parent.
+- **An older device tolerates the new field.** A minor-10 device sends `parent_id` before the switch-on too, and a minor-9 device ignores it:
+  - `change.rs` denies unknown fields only on the op itself (`collection`, `id`, `value` or `fields`), not inside the record;
+  - `MessageRow` doesn't deny unknown fields.
+  - A test decodes a minor-10 message record (with `parent_id`, and with the `add_message_after` fix-up) as a minor-9 device would.
 
 **Later: artifact sync.** Artifacts follow the versions: an artifact made by a hidden answer syncs like any other (§6.4). Nothing extra is needed, since nothing is held.
 
@@ -200,7 +207,7 @@ Before the switch-on, a message from a peer below minor 10 has no `parent_id`.
 - **Keep versions only on the device that made them, never synced.** Other devices see an edit as today, as a replacement, so there's no protocol change. A version can't be seen on any other device, and is lost with its device.
 - **The decision (owner, 2026-12-19):** versions switch on once every device is at 10. It's simpler, nothing is kept on one device only, and no device ever shows versions inline. The cost: nobody gets versions until the last device updates or is removed.
 
-Before minor 10, and until versions are on, messages are shown in order of (HLC, id). All devices then show the same order, even if it interleaves two conversations, and the chat shows a one-line notice where that happens: "Messages from two devices at the same time."
+Before minor 10, and until versions are on, messages are shown in order of `(created_at, id)`, as the store orders them today. All devices then show the same order, even if it interleaves two conversations, and the chat shows a one-line notice where that happens: "Messages from two devices at the same time."
 
 ### 6.4 Artifact versions
 Today a version is numbered `n` inside its artifact, so two devices that each add a version would both create the same `n`. Before artifacts sync, `dn-artifacts` needs a migration:
@@ -427,7 +434,7 @@ This extends ADR-0014 action 10. A full Node threat model is its own document, `
 1. **A group with no Node** (a desktop and a phone only). This note requires a Node, because it orders removals. Is that fine for now?
 2. **The 90-day line** for a device that's been away (§9.2), and the **10-minute clock limit** (§4.3). Are these the right numbers?
 3. **The 64 MiB limit** for blobs through a Relay (§10.3), against the 256 MiB restricted mailbox cap.
-4. **Message order across devices** (§6.3): shown by HLC with a notice. The alternative is showing them as two branches.
+4. **Message order across devices** (§6.3): decided. Until versions are on, messages are shown by `(created_at, id)` with a notice; after, concurrent adds are two versions (owner, 2026-12-19).
 
 ## 14. Implementation order for `dn-sync`
 Each step is its own PR with tests, after pairing and the paired transport land:
