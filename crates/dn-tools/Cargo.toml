@@ -17,6 +17,7 @@ test-support = []
 test-seams = []
 
 [dependencies]
+zeroize.workspace = true
 dn-core.workspace = true
 dn-agent.workspace = true
 # Stored full tool results refuse revoked origins (`retention::check_writable`, ADR-0022).
