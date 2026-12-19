@@ -926,9 +926,9 @@ Moving A.6's typed-document guides into skills (C.3.1) goes in with A1's guide w
 7. **May we adapt Apache-2.0 and MIT skill text from other projects with credit** (a `NOTICE.md` per skill, as `design-review` has), and read each licence again at the moment we copy? Recommended: yes; nothing without a licence is copied.
 8. **Which models should the first scores run on?** Recommended: the two local models we already test and the cloud models you name, with a free-tier cloud model so the table shows what people without a paid key will get.
 
-## Amendment D (proposed, 2026-12-19): a base stylesheet in the app's look for every HTML artifact
+## Amendment D (accepted, 2026-12-19): a base stylesheet in the app's look for every HTML artifact
 
-**Status:** Proposed. This amendment changes no code. The owner decided on 2026-12-19 that every HTML artifact gets a base stylesheet in the app's look by default, and that a page can override it. The look goes to the Design System first (card: `docs/design/artifact-base.html`, light and dark), then the code follows in one PR. **Builds on:** [ADR-0010](0010-design-system.md) Amendment A, which already gives `html` and `react` documents the app's tokens as CSS variables and nothing else.
+**Status:** Accepted (owner, 2026-12-19: all seven questions in D.11 as recommended). This amendment changes no code. The owner decided on 2026-12-19 that every HTML artifact gets a base stylesheet in the app's look by default, and that a page can override it. The look goes to the Design System first (card: `docs/design/artifact-base.html`, light and dark), then the code follows in one PR. **Builds on:** [ADR-0010](0010-design-system.md) Amendment A, which already gives `html` and `react` documents the app's tokens as CSS variables and nothing else.
 
 ### D.1 Why
 
@@ -1015,7 +1015,7 @@ Budget: the minified sheet at most **5 KB** (now about 3.8 KB, minified as in D.
 - **Harder:** one more sheet to keep in step with the tokens (the build check does it); pages that relied on the browser's default look change (blue links, grey buttons), and the Lisbon and tip-calculator fixtures' goldens change once.
 - **Revisit:** a `form-row` or layout helper (not now: layout stays the page's); a class-based kit with `@almend/ui` (ADR-0024 §3) which sits on top of these tokens.
 
-### D.11 Questions for the owner, with recommended answers
+### D.11 Questions for the owner, with recommended answers (all accepted as recommended, 2026-12-19)
 
 1. **Do React artifacts get the layer as well as HTML?** Recommended: yes, at the lowest priority under Tailwind's own layers (D.4). On a Tailwind page it helps little (preflight resets bare elements); on a React page without Tailwind it is the same win as HTML.
 2. **Should a plain `<button>` look like the primary button (accent fill), or like a quiet one (outlined)?** Recommended: primary. A model rarely marks one button as the main one, and an unstyled grey button is what looks broken. A page that resets margins and padding (`* { margin: 0; padding: 0 }`) keeps the accent fill but loses the button padding, which looks cramped, not broken; a page with many buttons restyles the secondary ones.
