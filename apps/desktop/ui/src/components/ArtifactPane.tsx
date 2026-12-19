@@ -4,7 +4,7 @@
 // The sandbox package is loaded only when an artifact is shown (its renderers are large).
 
 import { ArrowLeft, Code2, FileText, Image, LayoutTemplate, Network, Sparkles } from "lucide-react";
-import { useEffect, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 import type { ArtifactView as SandboxView, Artifact as SandboxArtifact, KeyPress } from "@dn-artifacts";
 import { ArtifactWebviewFrame } from "../artifactWebview";
 import type { Api } from "../ipc/commands";
@@ -132,6 +132,22 @@ export function askedCapabilities(caps: readonly string[], webview: boolean): Ar
   );
 }
 
+/**
+ * One request from the artifact. While the person has not answered the permission prompt the
+ * host says `awaiting_answer`; the call then waits for the answer and asks again, so it does not
+ * fail under an open prompt. A "no" comes back as the host's own refusal.
+ */
+export async function callUntilAnswered<R extends { Ok: unknown } | { Err: { code: string } }>(
+  once: () => Promise<R>,
+  nextAnswer: () => Promise<void>,
+): Promise<R> {
+  for (;;) {
+    const r = await once();
+    if (!("Err" in r) || r.Err.code !== "awaiting_answer") return r;
+    await nextAnswer();
+  }
+}
+
 export function ArtifactPane(p: ArtifactPaneProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<SandboxView | null>(null);
@@ -146,6 +162,13 @@ export function ArtifactPane(p: ArtifactPaneProps) {
   // The view keeps the callbacks it was built with; route them through a ref.
   const latest = useRef(p);
   latest.current = p;
+  // Calls held for the person's answer to a permission prompt, woken when one is given.
+  const answered = useRef(new Set<() => void>());
+  const wake = useCallback(() => {
+    const held = [...answered.current];
+    answered.current.clear();
+    for (const resolve of held) resolve();
+  }, []);
   const hasDetail = p.detail !== null;
 
   useEffect(() => {
@@ -197,7 +220,10 @@ export function ArtifactPane(p: ArtifactPaneProps) {
             return {
               ticket,
               call: async (method, params) => {
-                const r = await latest.current.api.artifactBridgeCall(ticket.render, ticket.token, method, params);
+                const r = await callUntilAnswered(
+                  () => latest.current.api.artifactBridgeCall(ticket.render, ticket.token, method, params),
+                  () => new Promise<void>((resolve) => answered.current.add(resolve)),
+                );
                 return "Ok" in r ? { ok: true, value: r.Ok } : { ok: false, error: r.Err };
               },
               close: () => void latest.current.api.artifactRenderClose(ticket.render, ticket.token, usesArtifactWebview).catch(() => {}),
@@ -316,6 +342,7 @@ export function ArtifactPane(p: ArtifactPaneProps) {
                 const id = p.detail?.id;
                 if (id !== undefined) setNotNow((s) => new Set(s).add(id));
               }}
+              onAnswered={wake}
               onReload={() => void viewRef.current?.reload()}
             />
           )}
