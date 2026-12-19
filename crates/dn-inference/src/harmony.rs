@@ -252,6 +252,12 @@ impl HarmonyParser {
         }
     }
 
+    /// Whether the message being read is reasoning (the `analysis` channel). A call's
+    /// arguments, the `final` channel and the markers between messages are not.
+    pub fn reasoning(&self) -> bool {
+        matches!(self.state, State::Body(Kind::Reasoning))
+    }
+
     /// What the header just read says the message is.
     fn kind(&self) -> Kind {
         let mut words = self.header.split_whitespace();
@@ -1065,5 +1071,42 @@ mod tests {
         orphan.role = Role::Tool;
         orphan.tool_call_id = Some("nope".into());
         assert!(render(&request(vec![user("a"), orphan], vec![]), Effort::Medium).is_err());
+    }
+
+    #[test]
+    fn only_the_analysis_channel_is_counted_as_reasoning() {
+        // One entry per "token": the parser state after it is what the worker counts.
+        let steps: [(Piece, bool); 14] = [
+            (Piece::Special("<|channel|>"), false),
+            (Piece::Text("analysis"), false),
+            (Piece::Special("<|message|>"), true),
+            (Piece::Text("Think"), true),
+            (Piece::Text(" hard"), true),
+            (Piece::Special("<|end|>"), false),
+            (Piece::Special("<|start|>"), false),
+            (Piece::Text("assistant"), false),
+            (Piece::Special("<|channel|>"), false),
+            (
+                Piece::Text("commentary to=functions.make_file <|constrain|>json"),
+                false,
+            ),
+            (Piece::Special("<|message|>"), false),
+            (Piece::Text("{\"html\":\"<big file>\"}"), false),
+            (Piece::Special("<|call|>"), false),
+            (Piece::Special("<|channel|>"), false),
+        ];
+        let mut p = HarmonyParser::new().with_tools(true);
+        let mut counted = 0;
+        for (piece, reasoning) in steps {
+            let _ = p.feed(piece);
+            assert_eq!(p.reasoning(), reasoning);
+            counted += usize::from(p.reasoning());
+        }
+        // The call's arguments are not reasoning, and neither is the final answer.
+        assert_eq!(counted, 3);
+        let _ = p.feed(Piece::Text("final"));
+        let _ = p.feed(Piece::Special("<|message|>"));
+        let _ = p.feed(Piece::Text("Done."));
+        assert!(!p.reasoning());
     }
 }

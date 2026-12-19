@@ -353,7 +353,6 @@ impl<'m> Worker<'m> {
             utf8: Utf8Buf::default(),
             generated: 0,
             reasoning: 0,
-            in_reasoning: false,
             max_new,
         };
         let mut usage = Usage {
@@ -525,6 +524,14 @@ enum Reader {
 impl Reader {
     /// Ordinary text. (Tags are read from it for the tag format; harmony never reads structure
     /// from text.)
+    /// Whether the reader is inside the model's reasoning, by its own state.
+    fn reasoning(&self) -> bool {
+        match self {
+            Self::Tags(t) => t.reasoning(),
+            Self::Harmony(h) => h.reasoning(),
+        }
+    }
+
     fn text(&mut self, s: &str) -> Vec<StreamEvent> {
         match self {
             Self::Tags(t) => t.push(s),
@@ -558,8 +565,6 @@ struct Emitter<'a, 'v> {
     generated: usize,
     /// Of `generated`, the tokens written while the model was reasoning.
     reasoning: usize,
-    /// Whether the last thing the model sent was reasoning.
-    in_reasoning: bool,
     max_new: usize,
 }
 
@@ -596,8 +601,6 @@ impl Emitter<'_, '_> {
             let other =
                 String::from_utf8(self.vocab.token_to_piece(token, true, None)).unwrap_or_default();
             for ev in h.feed(Piece::Special(marker.unwrap_or(&other))) {
-                self.in_reasoning = matches!(ev, StreamEvent::ReasoningDelta { .. })
-                    || (self.in_reasoning && !is_output(&ev));
                 if !send(self.tx, ev) {
                     return Flow::Closed;
                 }
@@ -606,7 +609,7 @@ impl Emitter<'_, '_> {
                 return Flow::Stop(FinishReason::Stop);
             }
             self.generated += 1;
-            self.reasoning += usize::from(self.in_reasoning);
+            self.reasoning += usize::from(self.parser.reasoning());
             return if self.generated >= self.max_new {
                 Flow::Stop(FinishReason::Length)
             } else {
@@ -619,8 +622,6 @@ impl Emitter<'_, '_> {
         self.generated += 1;
         if let Some(s) = self.utf8.push(&piece(self.vocab, token)) {
             for ev in self.parser.text(&s) {
-                self.in_reasoning = matches!(ev, StreamEvent::ReasoningDelta { .. })
-                    || (self.in_reasoning && !is_output(&ev));
                 if !send(self.tx, ev) {
                     return Flow::Closed;
                 }
@@ -630,7 +631,7 @@ impl Emitter<'_, '_> {
                 return Flow::Stop(FinishReason::Stop);
             }
         }
-        self.reasoning += usize::from(self.in_reasoning);
+        self.reasoning += usize::from(self.parser.reasoning());
         if self.generated >= self.max_new {
             Flow::Stop(FinishReason::Length)
         } else {
@@ -645,14 +646,6 @@ impl Emitter<'_, '_> {
         evs.extend(self.parser.finish());
         evs.into_iter().all(|ev| send(self.tx, ev))
     }
-}
-
-/// Whether an event is the answer or a call (it ends a stretch of reasoning).
-fn is_output(ev: &StreamEvent) -> bool {
-    matches!(
-        ev,
-        StreamEvent::TextDelta { .. } | StreamEvent::ToolCall { .. }
-    )
 }
 
 /// `Some(finish)` to stop, `None` when the stream was dropped; `Go` goes on.

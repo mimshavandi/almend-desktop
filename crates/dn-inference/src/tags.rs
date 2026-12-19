@@ -40,6 +40,11 @@ impl Default for TagParser {
 }
 
 impl TagParser {
+    /// Whether the text being read is inside `<think>`.
+    pub fn reasoning(&self) -> bool {
+        self.state == State::Think
+    }
+
     /// Parser that starts in text and recognises `<think>` and `<tool_call>`.
     pub fn new() -> Self {
         Self {
@@ -334,5 +339,16 @@ mod tests {
                 text: "héllo <ü".into()
             }]
         );
+    }
+
+    #[test]
+    fn the_think_block_is_counted_as_reasoning_and_nothing_after_it() {
+        let mut p = TagParser::new();
+        let mut seen = vec![];
+        for piece in ["<think>", "hmm", "</think>", "The answer."] {
+            let _ = p.push(piece);
+            seen.push(p.reasoning());
+        }
+        assert_eq!(seen, [true, true, false, false]);
     }
 }
