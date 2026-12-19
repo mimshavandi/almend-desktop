@@ -1088,6 +1088,8 @@ export interface Citation {
   display_path: string;
   start_line: number;
   end_line: number;
+  /** From a document attached to the chat, not from the project's files. */
+  document?: boolean;
 }
 
 /** A search model in the offer (knowledge.rs `OfferedModel`). */

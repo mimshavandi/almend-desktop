@@ -35,7 +35,12 @@ export function Sources({ messageId }: { messageId: Id }) {
   const [state, setState] = useState<State>({ kind: "loading" });
   // Keyword-only answers: whether the search model is on its way (download or embedding).
   const [progress, setProgress] = useState<string | null>(null);
-  const keyword = state.kind === "ready" && state.sources.mode === "keyword";
+  // The advice to add the search model is about the project's files: an answer given
+  // documents alone (always searched by keyword) doesn't get it.
+  const keyword =
+    state.kind === "ready" &&
+    state.sources.mode === "keyword" &&
+    !(state.sources.citations.length > 0 && state.sources.citations.every((c) => c.document === true));
   useEffect(() => {
     if (!keyword || statusLoader === null) return;
     let live = true;
@@ -94,7 +99,7 @@ export function Sources({ messageId }: { messageId: Id }) {
         </div>
       );
     case "ready": {
-      const { citations, mode } = state.sources;
+      const { citations } = state.sources;
       return (
         <section className="sources" aria-label="Sources from the files" data-testid="sources">
           {citations.length === 0 ? (
@@ -113,7 +118,7 @@ export function Sources({ messageId }: { messageId: Id }) {
               ))}
             </ol>
           )}
-          {mode === "keyword" && (
+          {keyword && (
             <p className="sources-mode" data-testid="sources-keyword-only">
               {progress ?? KEYWORD_ONLY}
             </p>

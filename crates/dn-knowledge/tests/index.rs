@@ -484,6 +484,7 @@ fn an_answers_sources_are_recorded_and_go_with_its_conversation_and_delete_all()
         display_path: "plan.md".into(),
         start_line: 3,
         end_line: 9,
+        document: false,
     };
     let s = Sources {
         mode: SearchMode::Keyword,

@@ -742,6 +742,7 @@ fn an_add_on_tools_result_carries_what_its_run_read() {
             allowed_tools: Vec::new(),
             incognito: false,
             origins: Default::default(),
+            tainted: false,
         };
         let call = dn_core::chat::ToolCall {
             id: "c1".into(),
@@ -786,6 +787,7 @@ fn chat_ctx() -> dn_agent::ToolContext {
         allowed_tools: Vec::new(),
         incognito: false,
         origins: Default::default(),
+        tainted: false,
     }
 }
 

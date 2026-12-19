@@ -565,6 +565,9 @@ pub struct RunTools {
     /// `search_chats` (#346): `None` for a model without tool calls. Offered per call only when
     /// the manifest allows it and the chat may search (see [`crate::chat_search`]).
     pub chats: Option<crate::chat_search::ChatSearch>,
+    /// The chat has attached documents: third-party text (ADR-0033 §3.5), so a call that
+    /// acts outside the computer needs a fresh approval each time.
+    pub tainted: bool,
 }
 
 /// What a run has read, and whether a tool result may reach its model (ADR-0022 §2, §4).
@@ -756,6 +759,7 @@ impl ToolExecutor for RunTools {
             // A tool that keeps what it's given (an add-on's) starts from what the run read:
             // the chat's stored content and this run's results (ADR-0022 Amendment A).
             let mut ctx = ctx.clone();
+            ctx.tainted = ctx.tainted || self.tainted;
             if let Some(g) = &self.gate {
                 ctx.origins = ctx.origins.union(&g.read());
             }

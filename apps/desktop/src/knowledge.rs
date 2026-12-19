@@ -599,6 +599,22 @@ fn document_hits(
     Ok(hits)
 }
 
+/// Keeps the first `budget` characters of the hits' text, in order: later hits are cut short
+/// or dropped.
+fn cap_chars(hits: &mut Vec<dn_knowledge::Hit>, budget: usize) {
+    let mut left = budget;
+    hits.retain_mut(|h| {
+        if left == 0 {
+            return false;
+        }
+        if h.text.chars().count() > left {
+            h.text = h.text.chars().take(left).collect();
+        }
+        left -= h.text.chars().count();
+        true
+    });
+}
+
 /// For a chat in a project, or with attached documents: the question's excerpts, as untrusted
 /// items for the turn's retrieved slot (ADR-0020 §2), best first, with ids `S1`, `S2`, … that
 /// the answer cites. The documents' passages come before the project's. Records what the
@@ -618,17 +634,26 @@ pub fn context_for(
         return Ok(Vec::new());
     }
     let mut hits = document_hits(documents, question)?;
-    let from_documents = !hits.is_empty();
-    if let Some(project_id) = project_id {
+    let documents_kept = if let Some(project_id) = project_id {
         let query_vector = prep.vector.as_ref();
-        hits.extend(
-            Index::new(db)
-                .search_with(&[&project_id.to_string()], question, TOP_K, query_vector)
-                .map_err(|e| search_failed(e.to_string()))?,
-        );
-    }
+        let project_hits = Index::new(db)
+            .search_with(&[&project_id.to_string()], question, TOP_K, query_vector)
+            .map_err(|e| search_failed(e.to_string()))?;
+        // The documents come first but leave the project's excerpts half the room.
+        if !project_hits.is_empty() {
+            cap_chars(&mut hits, WHOLE_DOCUMENTS_CHARS / 2);
+        }
+        let documents_kept = hits.len();
+        hits.extend(project_hits);
+        documents_kept
+    } else {
+        hits.len()
+    };
     // The citations, labelled as the items are; the assembler fits the items to the model.
-    let (_, citations) = dn_knowledge::context_block(&hits);
+    let (_, mut citations) = dn_knowledge::context_block(&hits);
+    for c in citations.iter_mut().take(documents_kept) {
+        c.document = true;
+    }
     let items = hits
         .iter()
         .zip(&citations)
@@ -639,8 +664,9 @@ pub fn context_for(
             text: h.text.clone(),
         })
         .collect();
-    // The documents are searched by keyword only, so a mixed search is labelled that way.
-    let mode = if prep.hybrid && !from_documents {
+    // What the project's files were searched with; the documents' passages are marked in the
+    // citations, so an answer from documents alone doesn't advise a search model.
+    let mode = if prep.hybrid {
         SearchMode::Hybrid
     } else {
         SearchMode::Keyword
@@ -1304,6 +1330,59 @@ mod tests {
         .unwrap();
         assert_eq!(items.len(), 1);
         assert!(items[0].text.contains("l1600"), "the last line is there");
+    }
+
+    #[test]
+    fn documents_leave_the_projects_excerpts_half_the_room_and_are_marked_in_the_sources() {
+        let st = AppState::in_memory().unwrap();
+        let db = st.db().unwrap();
+        let p = dn_store::project::create_project(&db, "Thesis").unwrap();
+        let conv = dn_store::chat::create_conversation_in(&db, "New chat", Some(p.id)).unwrap();
+        Index::new(&db)
+            .sync_source(
+                &p.id.to_string(),
+                &[SourceFile {
+                    file_id: "f".into(),
+                    display_path: "plan.md".into(),
+                    content: b"The launch is on the 14th of May.".to_vec(),
+                }],
+                None,
+            )
+            .unwrap();
+        // A document that would fill the whole budget by itself.
+        let text: String = (1..=400)
+            .map(|i| format!("line {i} of the launch memo\n"))
+            .collect();
+        assert!(text.chars().count() <= WHOLE_DOCUMENTS_CHARS);
+        let msg = Id::new();
+        let items = context_for(
+            &db,
+            conv.id,
+            msg,
+            "when is the launch?",
+            &SearchPrep::default(),
+            &[doc("memo.pdf", text)],
+        )
+        .unwrap();
+        let from_doc: usize = items
+            .iter()
+            .filter(|i| i.source.attrs.contains(&("file".into(), "memo.pdf".into())))
+            .map(|i| i.text.chars().count())
+            .sum();
+        assert!(from_doc <= WHOLE_DOCUMENTS_CHARS / 2, "{from_doc}");
+        assert!(
+            items.iter().any(|i| i.text.contains("14th of May")),
+            "the project's excerpt is still there"
+        );
+        let s = dn_knowledge::sources_for(&db, &msg.to_string())
+            .unwrap()
+            .unwrap();
+        let marks: Vec<(&str, bool)> = s
+            .citations
+            .iter()
+            .map(|c| (c.display_path.as_str(), c.document))
+            .collect();
+        assert_eq!(marks, vec![("memo.pdf", true), ("plan.md", false)]);
     }
 
     #[test]

@@ -41,6 +41,10 @@ pub struct ToolContext {
     /// What the run has read from connected services (ADR-0022 Amendment A), as the host
     /// tracks it. A tool that keeps what it's given (an add-on's) starts from it.
     pub origins: dn_core::origin::Origins,
+    /// The chat holds third-party text a person attached (a document, ADR-0033 §3.5): a
+    /// call that changes something outside the computer needs a fresh approval, whatever
+    /// "allow for this chat" says.
+    pub tainted: bool,
 }
 
 /// Result of a tool call, fed back to the model as a `Role::Tool` message.
@@ -145,6 +149,7 @@ mod tests {
             allowed_tools: Vec::new(),
             incognito: false,
             origins: Default::default(),
+            tainted: false,
         };
         let call = ToolCall {
             id: "c1".into(),

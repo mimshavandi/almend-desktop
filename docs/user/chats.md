@@ -38,7 +38,7 @@ Select the paperclip (**Attach files**) to attach files to the chat. They belong
 
 A document can be up to 25 MB and 500 pages. Almend tells you when it can't attach a file and why: a scanned PDF has no text to read, a password-protected file can't be opened, and an old Word file (.doc) needs saving as .docx first. Pictures inside a document are not read, and right-to-left text in a PDF can come out in the wrong order; Almend says so when it attaches the file.
 
-With a model from a provider, the matching passages of your documents are sent to the provider with your question.
+With a model from a provider, the matching passages of your documents are sent to the provider with your question. A document is text written by someone else: while a chat has one attached, a tool that acts outside Almend (sends, changes or deletes something) asks for your approval every time, even if you chose **Allow for this chat** earlier.
 
 Remove a file with the × on its chip; you can undo it for 10 seconds.
 
