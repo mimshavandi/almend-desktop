@@ -1,6 +1,6 @@
 # ADR-0036: App language: a Language setting, the whole app translated in phases, right to left throughout
 
-**Status:** Proposed · **Date:** 2026-12-19 · **Deciders:** project owner, lead · **Extends:** [ADR-0029](0029-setup-helper.md) (§6, §11 and action item 6: the seven languages, and how translated text is stored and chosen), [ADR-0010](0010-design-system.md) · **Relates to:** [#1033](https://github.com/mimshavandi/almend-desktop/issues/1033) (native-speaker review), [#1069](https://github.com/mimshavandi/almend-desktop/issues/1069) (the first-run tour in seven languages, closed) · **Updates:** the paragraph on languages and right to left in `docs/design/design-system.md` (§3), which says the page is not mirrored
+**Status:** Accepted (2026-12-19, owner; questions 1 to 9 answered as recommended) · **Date:** 2026-12-19 · **Deciders:** project owner, lead · **Extends:** [ADR-0029](0029-setup-helper.md) (§6, §11 and action item 6: the seven languages, and how translated text is stored and chosen), [ADR-0010](0010-design-system.md) · **Relates to:** [#1033](https://github.com/mimshavandi/almend-desktop/issues/1033) (native-speaker review), [#1069](https://github.com/mimshavandi/almend-desktop/issues/1069) (the first-run tour in seven languages, closed) · **Updates:** the paragraph on languages and right to left in `docs/design/design-system.md` (§3), which says the page is not mirrored
 
 This is a plan. No product code changes with it. It answers a question from the owner: "where do I change the app's language to the website's languages?" Today nowhere: there is no language setting, and only the first-run tour is translated. The setup screens of ADR-0029 are planned in seven languages but not built. The screens in §1 go to the Design System for the owner's review before anything is built.
 
@@ -20,12 +20,12 @@ This is a plan. No product code changes with it. It answers a question from the 
 ## Decision
 
 1. **A Language setting in Settings › General.** The seven languages and "Same as this computer", which is the default. It switches live, with no restart, and is stored in `Settings` as `language: Option<String>`, checked against the seven on read (a value this version doesn't know is a typed error that shows English and says so, not a failed start; an enum would fail the whole settings file on a hand-edited or newer value). `None` means the computer's language, resolved as today. Delete all local data clears it. (§1)
-2. **One catalogue, typed, no library.** The tour's approach, generalised: each area of the app has a typed text object per language, English is the source, and a string missing in any language is a type error. A small helper handles `{name}` filling and plurals. No i18n library, unless the owner agrees (§2, Q1). One small dependency is needed for right to left, and goes to the lead (§3, Q9).
-3. **Phases by screen.** Foundation first, then sidebar and shell, chat and composer, approvals and tool cards, Settings, errors and Rust-built text, and the rest. A phase is done when its screens have no hard-coded literal, tracked by a count that may only go down (§2).
+2. ([#1227](https://github.com/mimshavandi/almend-desktop/issues/1227)) **One catalogue, typed, no library.** The tour's approach, generalised: each area of the app has a typed text object per language, English is the source, and a string missing in any language is a type error. A small helper handles `{name}` filling and plurals. No i18n library, unless the owner agrees (§2, Q1). One small dependency is needed for right to left, and goes to the lead (§3, Q9).
+3. ([#1228](https://github.com/mimshavandi/almend-desktop/issues/1228)) **Phases by screen.** Foundation first, then sidebar and shell, chat and composer, approvals and tool cards, Settings, errors and Rust-built text, and the rest. A phase is done when its screens have no hard-coded literal, tracked by a count that may only go down (§2).
 4. **Right to left across the whole app.** Logical CSS properties, mirrored direction icons, `lang` and `dir` on the page, bidirectional isolation for model names, paths, numbers and code, and a script that stops new physical left and right CSS. The audit is in §3.
-5. **Translation by model draft and native review.** Drafts come from a model with a glossary and per-string context; a native speaker reviews each language by area, highest-risk text first. A ledger tracks what is reviewed. A new string must exist in all seven languages in the PR that adds it, and CI checks it (§4).
-6. **What stays as it is:** model output, logs, tool and server names, model names and file paths. Dates and numbers follow the chosen language, screen by screen as each phase converts it (§5). The native menus are the OS's.
-7. **While the app is only partly translated, it says so** in the Language card, with the screens still in English named. No silent mix (§1, Q2). The setting is released to people with phase 1, not before.
+5. ([#1235](https://github.com/mimshavandi/almend-desktop/issues/1235)) **Translation by model draft and native review.** Drafts come from a model with a glossary and per-string context; a native speaker reviews each language by area, highest-risk text first. A ledger tracks what is reviewed. A new string must exist in all seven languages in the PR that adds it, and CI checks it (§4).
+6. ([#1236](https://github.com/mimshavandi/almend-desktop/issues/1236)) **What stays as it is:** model output, logs, tool and server names, model names and file paths. Dates and numbers follow the chosen language, screen by screen as each phase converts it (§5). The native menus are the OS's.
+7. ([#1237](https://github.com/mimshavandi/almend-desktop/issues/1237)) **While the app is only partly translated, it says so** in the Language card, with the screens still in English named. No silent mix (§1, Q2). The setting is released to people with phase 1, not before.
 
 ## 1. The Language setting
 
@@ -139,7 +139,7 @@ ADR-0029 §11 set the rules for the setup screens: start and end instead of left
 - Five back buttons use a left-pointing icon: `ArrowLeft` in `Licences`, `AddFromHub`, `ProjectView` and `ArtifactPane`, and `ChevronLeft` in `Addons.tsx:497`. They become a `DirIcon` that mirrors under `[dir="rtl"]`; icons that point up or down do not flip. Disclosure and submenu chevrons mirror too (`ChevronRight` in `DropdownMenu`, `McpServers`, `Connect`, `McpTools`, `ToolCards`, `Addons`). The sidebar toggles `PanelLeft` and `PanelRight` (`App.tsx`) swap. In all there are about 26 direction icons and 48 lines with arrow glyphs; the phase that touches a screen decides each one.
 - `primitives.tsx` handles `ArrowLeft` and `ArrowRight` in a roving tab list: next and previous swap in right to left.
 - `toast.tsx` sets Radix `swipeDirection="right"`: it follows `dir` (swipe towards the edge the toast came from).
-- Radix primitives (dialog, alert dialog, select, dropdown menu, toast, tooltip, switch) take their direction from a single `DirectionProvider` at the root, which also fixes menu and submenu opening sides. `DirectionProvider` is in `@radix-ui/react-direction` 1.2.0 (MIT), today only a transitive dependency in `package-lock.json`. Using it directly is a new dependency: it needs the lead's approval and a row in `docs/dependencies.md`. Without it, each Radix root takes a `dir` prop and the same result costs about seven props (Q9).
+- Radix primitives (dialog, alert dialog, select, dropdown menu, toast, tooltip, switch) take their direction from a single `DirectionProvider` at the root, which also fixes menu and submenu opening sides. `DirectionProvider` is in `@radix-ui/react-direction` 1.2.0 (MIT), today only a transitive dependency in `package-lock.json`. Using it directly is a new dependency; the owner approved it (Q9) and it has its row in `docs/dependencies.md`. The alternative, a `dir` prop on each Radix root, would cost about seven props.
 - The two-pane layout (sidebar, chat, artifact pane) mirrors: the sidebar sits at the inline start, the artifact pane at the inline end. Grid areas use logical order, so one rule serves both directions.
 - **The title bar needs design time.** It is a grid with `max()` paddings (`styles.css:53-62`). The macOS traffic lights stay at the physical left, so in right to left the sidebar toggle and the lights end up on opposite sides; the Design System decides the layout.
 - **Also:** the 7 `localeCompare` calls (`Sidebar.tsx`, `ProjectsPage.tsx`, `McpServers.tsx`) pass no language, so sorting follows the computer; Arabic and Persian need a font that has the script (`--dn-font-sans` in `tokens.css` lists none) and a check of `letter-spacing` and `text-transform`; the page `<title>` and the Tauri window title (`tauri.conf.json`) follow the language.
@@ -197,7 +197,7 @@ ADR-0029 §11 set the rules for the setup screens: start and end instead of left
 - A visible count of what is left, and a ratchet that stops it growing.
 - The Design System gets the Language card (§1), its Select gains a per-option `lang` and `dir`, and its paragraph on languages and right to left (§3 of `design-system.md`) is rewritten: the page is mirrored, and `Controls` stop being English everywhere.
 - `IpcError` and the `dn-core` error type gain a key and arguments in phase 5; the lead is told before that PR.
-- One new dependency, `@radix-ui/react-direction`, unless each Radix root takes a `dir` prop (Q9).
+- One new dependency, `@radix-ui/react-direction` (approved, Q9).
 - Documentation: `docs/user/getting-started.md` says "the rest of the app is in English for now" and is updated as phases ship; a user page "Language" is added with phase 0.
 - The iPhone app and the CLI are not translated by this ADR. The catalogue's shape makes an export possible later.
 
@@ -227,6 +227,8 @@ Translation drafting and native review run beside the phases; native review is t
 
 ## Questions for the owner, with recommendations
 
+**Answered 2026-12-19: the owner accepted every recommendation below ("yes all agreed as recommended"), including the new dependency in question 9.**
+
 1. **A translation library?** Recommend no: the typed catalogue is what the tour already uses and it fails at build time. Revisit only if plurals or an outside translator's workflow become the bottleneck.
 2. **Ship the setting before everything is translated?** Recommend yes, from phase 1, with the Language card saying which screens are still English (§1) until phase 6 removes that sentence. The alternative is to wait about two months with the owner unable to switch the language.
 3. **Digits in Arabic and Persian.** The tour writes Arabic-Indic digits for Arabic and Persian digits for Persian (`i18n.ts::num`). Recommend keeping that app-wide for consistency with the tour, because that is what the owner has already seen and approved. The alternative is Western digits (0 to 9) in Arabic, which some regions prefer.
@@ -237,13 +239,13 @@ Translation drafting and native review run beside the phases; native review is t
 8. **When the computer's language is not one of the seven.** Recommend English (today's rule), shown in the row (§1), not a guess at the nearest language.
 9. **One small dependency for right to left?** `@radix-ui/react-direction` (MIT, already in the lockfile through the other Radix packages) gives every Radix control the right direction from one place. Recommend yes; the alternative is a `dir` prop on about seven Radix roots.
 
-## Action items (to be filed as issues once the lead has reviewed this list)
+## Action items (filed as issues)
 
-1. Phase 0: the `language` setting, the language read before first render, the provider, `<html lang dir>`, the Language card (Design System first), the catalogue pattern with the sidebar as the first area, `useFormat`, `DirectionProvider`.
-2. The `hardcoded-text` and `physical-css` rules in `lint-ui.mjs` with their baselines and allowlist, the pseudo-language, and the ledger report.
-3. The glossary and the review ledger, and the first drafts of the glossary in the seven languages for review.
-4. Phases 1 to 6, one issue each, with the Rust-side contract change (code and arguments on user-facing errors) filed under phase 5 and told to the lead before its PR.
-5. `DirIcon` and `Isolate` components, and the switch thumb's right-to-left behaviour with a test.
-6. A native-speaker review plan per language and area (extends #1033).
-7. Update `docs/user/getting-started.md` and add a user page, "Language", with phase 1; update both as phases ship. Rewrite the languages paragraph of `docs/design/design-system.md` (§3).
-8. Record `@radix-ui/react-direction` in `docs/dependencies.md` if Q9 is yes.
+1. ([#1226](https://github.com/mimshavandi/almend-desktop/issues/1226)) Phase 0: the `language` setting, the language read before first render, the provider, `<html lang dir>`, the Language card (Design System first), the catalogue pattern with the sidebar as the first area, `useFormat`, `DirectionProvider`.
+2. ([#1227](https://github.com/mimshavandi/almend-desktop/issues/1227)) The `hardcoded-text` and `physical-css` rules in `lint-ui.mjs` with their baselines and allowlist, the pseudo-language, and the ledger report.
+3. ([#1228](https://github.com/mimshavandi/almend-desktop/issues/1228)) The glossary and the review ledger, and the first drafts of the glossary in the seven languages for review.
+4. ([#1229](https://github.com/mimshavandi/almend-desktop/issues/1229) to [#1234](https://github.com/mimshavandi/almend-desktop/issues/1234)) Phases 1 to 6, one issue each, with the Rust-side contract change (code and arguments on user-facing errors) filed under phase 5 and told to the lead before its PR.
+5. ([#1235](https://github.com/mimshavandi/almend-desktop/issues/1235)) `DirIcon` and `Isolate` components, and the switch thumb's right-to-left behaviour with a test.
+6. ([#1236](https://github.com/mimshavandi/almend-desktop/issues/1236)) A native-speaker review plan per language and area (extends #1033).
+7. ([#1237](https://github.com/mimshavandi/almend-desktop/issues/1237)) Update `docs/user/getting-started.md` and add a user page, "Language", with phase 1; update both as phases ship. Rewrite the languages paragraph of `docs/design/design-system.md` (§3).
+8. Record `@radix-ui/react-direction` in `docs/dependencies.md` (done with the acceptance of this ADR; the dependency is added to `package.json` in phase 0).
