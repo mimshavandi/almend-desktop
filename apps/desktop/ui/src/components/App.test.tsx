@@ -162,6 +162,8 @@ function fakeApi() {
   };
   const project = {
     failList: false,
+    /** Pinning fails while set. */
+    failPin: false,
     pick: [] as { name: string; size: number }[],
     skipped: [] as { name: string; reason: string }[],
     updates: [] as [string, string, string][],
@@ -405,6 +407,7 @@ function fakeApi() {
     listProjectFiles: async (pid) => files.filter((f) => f.project_id === pid),
     listPins: async () => ({ projects: [...project.pins.projects], chats: [...project.pins.chats] }),
     setPinned: async (kind, pid, pinned) => {
+      if (project.failPin) throw { code: "storage", message: "Could not read or write local data." };
       const list = kind === "project" ? project.pins.projects : project.pins.chats;
       const i = list.indexOf(pid);
       if (pinned && i < 0) list.unshift(pid);
@@ -977,6 +980,23 @@ describe("App", () => {
     expect(answer.getAttribute("data-ai-generated")).toBe("true");
     expect(answer.getAttribute("data-generator")).toBe("local:dev-fake");
     expect(answer.getAttribute("aria-label")).toMatch(/^AI answer from /);
+  });
+
+  it("shows the reasoning the model has done before its answer starts, and drops the line when it does", async () => {
+    const { api, emit } = fakeApi();
+    render(<App api={api} />);
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "Edit the report" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await screen.findByRole("button", { name: "Stop answer" });
+    expect(await screen.findByText("Thinking…")).toBeTruthy();
+    act(() => {
+      emit({ type: "reasoning_delta", message_id: "id-3", text: "x".repeat(1500) });
+      emit({ type: "reasoning_delta", message_id: "id-3", text: "y".repeat(340) });
+    });
+    expect(await screen.findByText("Reasoned 1,840 characters so far")).toBeTruthy();
+    act(() => emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "Done." }));
+    await waitFor(() => expect(screen.queryByTestId("run-progress")).toBeNull());
   });
 
   it("reports a problem or an answer without sending chat content", async () => {
@@ -2333,6 +2353,87 @@ describe("Projects", () => {
     expect(((await screen.findByLabelText("Instructions")) as HTMLTextAreaElement).value).toBe("");
   });
 
+  it("goes back with Escape, through the same guard as the Back button", async () => {
+    const { api, projects } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    render(<App api={api} />);
+    await openProject("Thesis");
+    await openProjectSettings();
+    // Nothing changed: Escape goes straight back to the home.
+    fireEvent.keyDown(screen.getByRole("heading", { level: 1, name: "Project settings" }), { key: "Escape" });
+    expect(await screen.findByRole("heading", { level: 1, name: "Thesis" })).toBeTruthy();
+    await openProjectSettings();
+    const box = await screen.findByLabelText("Instructions");
+    fireEvent.change(box, { target: { value: "Cite sources." } });
+    fireEvent.keyDown(box, { key: "Escape" });
+    const dialog = await screen.findByRole("alertdialog", { name: "Leave without saving?" });
+    // Escape in the dialog closes the dialog and stays on the settings.
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(screen.getByRole("heading", { level: 1, name: "Project settings" })).toBeTruthy();
+  });
+
+  it("Esc in the definitions search clears it and stays on the settings; Esc again goes back", async () => {
+    const { api, projects } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    api.listDefinitions = async () => ({ definitions: [def("d1", "term", "confirmed", { kind: "term" })], files: [] });
+    render(<App api={api} />);
+    await openProject("Thesis");
+    await openProjectSettings();
+    const search = (await screen.findByLabelText("Search definitions")) as HTMLInputElement;
+    fireEvent.change(search, { target: { value: "client" } });
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(search.value).toBe("");
+    expect(screen.getByRole("heading", { level: 1, name: "Project settings" })).toBeTruthy();
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(await screen.findByRole("heading", { level: 1, name: "Thesis" })).toBeTruthy();
+  });
+
+  it("ignores Esc while an input method is composing", async () => {
+    const { api, projects } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    render(<App api={api} />);
+    await openProject("Thesis");
+    await openProjectSettings();
+    const box = await screen.findByLabelText("Instructions");
+    fireEvent.keyDown(box, { key: "Escape", isComposing: true });
+    expect(screen.getByRole("heading", { level: 1, name: "Project settings" })).toBeTruthy();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("says so when Undo can't bring the project back", async () => {
+    const { api, projects } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    api.restoreProject = async () => {
+      throw { code: "storage", message: "Could not read or write local data." };
+    };
+    render(<App api={api} />);
+    await openProject("Thesis");
+    await openProjectSettings();
+    fireEvent.change(await screen.findByLabelText("Instructions"), { target: { value: "Cite sources." } });
+    fireEvent.click(screen.getByRole("button", { name: "Delete project" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+    expect(await screen.findByText(/Couldn't restore the project/)).toBeTruthy();
+    // The project is still deleted and the page stays up. (The kept edits are in state no screen shows once
+    // the project is gone, so the clearing itself is not visible here.)
+    expect(await screen.findByRole("button", { name: "Undo" }).catch(() => null)).toBeNull();
+  });
+
+  it("keeps unsaved edits through a project's deletion, and Undo brings them back", async () => {
+    const { api, projects } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    render(<App api={api} />);
+    await openProject("Thesis");
+    await openProjectSettings();
+    fireEvent.change(await screen.findByLabelText("Instructions"), { target: { value: "Cite sources." } });
+    fireEvent.click(screen.getByRole("button", { name: "Delete project" }));
+    expect(await screen.findByText("Deleted “Thesis”")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await openProject("Thesis");
+    await openProjectSettings();
+    expect(((await screen.findByLabelText("Instructions")) as HTMLTextAreaElement).value).toBe("Cite sources.");
+  });
+
   it("refuses instructions over the limit without calling the backend", async () => {
     const { api, project, projects } = fakeApi();
     projects.push(proj("p1", "Thesis"));
@@ -2543,6 +2644,23 @@ describe("Pinned projects and chats (#1141)", () => {
     await homeChatMenuItem("Oldest", "Pin chat");
     await waitFor(() => expect(document.activeElement?.getAttribute("data-chat-id")).toBe("c2"));
     expect(within(screen.getByTestId("project-chats")).getByRole("status").textContent).toBe("Pinned Oldest");
+  });
+
+  it("after a failed pin, a later pin change doesn't pull focus back to the failed row", async () => {
+    const { api, projects, convs, project } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    convs.push(conv("c1", "Newest", "p1", 30), conv("c2", "Oldest", "p1", 10));
+    render(<App api={api} />);
+    await openProject("Thesis");
+    project.failPin = true;
+    await homeChatMenuItem("Oldest", "Pin chat");
+    expect(await screen.findByText(/Couldn't pin “Oldest”/)).toBeTruthy();
+    project.failPin = false;
+    const pin = screen.getByRole("button", { name: "Pin to sidebar" });
+    pin.focus();
+    fireEvent.click(pin);
+    await waitFor(() => expect(pin.getAttribute("aria-pressed")).toBe("true"));
+    expect(document.activeElement).toBe(pin);
   });
 
   it("keeps focus on the project's pin button and says so when pinning moves it to the other group", async () => {
