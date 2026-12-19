@@ -408,6 +408,38 @@ pub async fn regenerate(
     blocking(&state, move |s| chat::regenerate(s, conversation_id, sink)).await
 }
 
+/// Edits a sent message and answers it again (ADR-0007 Amendment A).
+#[tauri::command]
+pub async fn edit_message(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    message_id: Id,
+    text: String,
+    on_event: Channel<ChatEvent>,
+) -> IpcResult<TurnStarted> {
+    if text.len() > 200_000 {
+        return Err(IpcError::invalid("Message is too long."));
+    }
+    let sink = channel_sink(on_event);
+    blocking(&state, move |s| {
+        chat::edit(s, conversation_id, message_id, text, sink)
+    })
+    .await
+}
+
+/// Shows another version of a message, with its answers.
+#[tauri::command]
+pub async fn choose_version(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    message_id: Id,
+) -> IpcResult<()> {
+    blocking(&state, move |s| {
+        chat::choose_version(s, conversation_id, message_id)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn stop_generation(state: AppStateRef<'_>, conversation_id: Id) -> IpcResult<bool> {
     Ok(chat::stop(&state, conversation_id))
