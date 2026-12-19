@@ -604,11 +604,11 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .card h2 + .row, .card .dn-help + .row { border-top: 0; }
 /* Filter bar (Activity, Memory, Skills): every filter is a label above its control, in one even grid
    that wraps whole label-plus-control units and never overflows its card. */
-.filter-bar { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(var(--dn-space-16) * 2.5)), 1fr)); gap: var(--dn-space-3) var(--dn-space-4); padding: var(--dn-space-3) 0; }
+.filter-bar { container-type: inline-size; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(var(--dn-space-16) * 2.5)), 1fr)); gap: var(--dn-space-3) var(--dn-space-4); padding: var(--dn-space-3) 0; }
 .filter-bar > * { min-width: 0; }
 .filter-bar .dn-select { width: 100%; }
-/* The search takes two columns where the card is wide enough for more than two. */
-@media (min-width: 1100px) { .filter-bar > .filter-wide { grid-column: span 2; } }
+/* The search takes two columns where the bar is wide enough for more than two. */
+@container (min-width: 520px) { .filter-bar > .filter-wide { grid-column: span 2; } }
 /* The magnifier sits inside the input, at its start, centred on the input's height. */
 .filter-search { position: relative; display: grid; }
 .filter-search > svg { position: absolute; left: var(--dn-space-3); bottom: var(--dn-space-2); color: var(--dn-color-text-subtle); pointer-events: none; }
