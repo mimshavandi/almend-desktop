@@ -156,6 +156,56 @@ fn texts(m: &ChatMessage) -> String {
 }
 
 #[tokio::test]
+async fn a_calls_progress_goes_to_the_ui_and_changes_nothing_else() {
+    let model = ScriptedModel::new(vec![
+        vec![
+            StreamEvent::ToolCallProgress {
+                name: "search".into(),
+                bytes: 256,
+            },
+            StreamEvent::ToolCallProgress {
+                name: "search".into(),
+                bytes: 768,
+            },
+            call("c1", "search", json!({"q": "grocery"})),
+            done(FinishReason::ToolCalls, 100, 10),
+        ],
+        vec![text("Done."), done(FinishReason::Stop, 130, 2)],
+    ]);
+    let tools = NotesTools::default();
+    let mut events = Vec::new();
+    let out = run_loop(
+        &model,
+        &tools,
+        &cfg(),
+        history(),
+        &CancelToken::new(),
+        &mut |e| events.push(e),
+    )
+    .await
+    .unwrap();
+    let progress: Vec<(String, u32)> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::ToolCallProgress { name, bytes, .. } => Some((name.clone(), *bytes)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        progress,
+        vec![("search".to_string(), 256), ("search".to_string(), 768)]
+    );
+    // The call still ran once and the answer came.
+    assert_eq!(out.result.stop, StopReason::Completed);
+    assert_eq!(out.final_text, "Done.");
+    let started = events
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::ToolCallStarted { .. }))
+        .count();
+    assert_eq!(started, 1);
+}
+
+#[tokio::test]
 async fn runs_a_two_step_tool_chain() {
     let model = ScriptedModel::new(vec![
         vec![
@@ -531,6 +581,29 @@ async fn length_finish_never_runs_tool_calls() {
     assert_eq!(out.messages.len(), 1);
     assert!(out.messages[0].tool_calls.is_empty());
     assert_eq!(out.result.usage.output_tokens, 64);
+    // The person is told why, and that the call didn't run.
+    let note = out.stop_note.expect("a note");
+    assert!(note.contains("still writing a tool call") && note.contains("that call didn't run"));
+}
+
+#[tokio::test]
+async fn length_finish_in_plain_text_says_the_answer_was_cut_off() {
+    let model = ScriptedModel::new(vec![vec![text("Half"), done(FinishReason::Length, 5, 64)]]);
+    let out = run_loop(
+        &model,
+        &NotesTools::default(),
+        &cfg(),
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    let note = out.stop_note.expect("a note");
+    assert!(
+        note.starts_with("The model ran out of room before it finished"),
+        "{note}"
+    );
 }
 
 #[tokio::test]
