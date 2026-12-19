@@ -106,6 +106,7 @@ const COMMANDS: &[&str] = &[
     "add_project_files",
     "remove_project_file",
     "restore_project_file",
+    "list_block_sends",
     "list_messages",
     "get_chat_summary",
     "send_message",

@@ -185,7 +185,7 @@ describe("inline blocks in an answer (ADR-0034)", () => {
   const showBlock = (id: string) =>
     ({ id, name: "show_block", arguments: { version: "1.0", createSurface: { components: [button] } } }) as StoredMessage["tool_calls"][number];
 
-  function draw(m: StoredMessage, results: [string, { text: string; isError: boolean }][], onBlockAction?: (messageId: string, callId: string, action: BlockAction) => Promise<boolean>) {
+  function draw(m: StoredMessage, results: [string, { text: string; isError: boolean }][], onBlockAction?: (messageId: string, callId: string, action: BlockAction) => Promise<boolean>, sentBlocks?: { holder_id: string; call_id: string; values: Record<string, string> }[]) {
     configureBlocks(async () => ({ component: button, problems: [] }));
     return render(
       <ToastProvider>
@@ -205,6 +205,7 @@ describe("inline blocks in an answer (ADR-0034)", () => {
             onOpenArtifact={() => {}}
             newChat={undefined}
             {...(onBlockAction !== undefined ? { onBlockAction } : {})}
+            {...(sentBlocks !== undefined ? { sentBlocks } : {})}
           />
         </TooltipProvider>
       </ToastProvider>,
@@ -217,6 +218,14 @@ describe("inline blocks in an answer (ADR-0034)", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Summarise" }));
     expect(onBlockAction).toHaveBeenCalledWith("m1", "b1", { kind: "click" });
     expect(container.textContent).not.toContain("show_block");
+  });
+
+  it("a block the engine recorded as used shows Sent after a reload and cannot be clicked", async () => {
+    const onBlockAction = vi.fn(async () => true);
+    draw(msg({}, [showBlock("b1")]), [["b1", { text: "The block is shown.", isError: false }]], onBlockAction, [{ holder_id: "m1", call_id: "b1", values: {} }]);
+    await screen.findByText("Sent");
+    fireEvent.click(screen.getByRole("button", { name: "Summarise" }));
+    expect(onBlockAction).not.toHaveBeenCalled();
   });
 
   it("a refused show_block call stays a tool card with its error, and draws no block", async () => {
