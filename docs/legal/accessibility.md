@@ -45,6 +45,6 @@ We want Almend Desktop to be usable by everyone, including people who use a keyb
 
 ## Report a problem
 
-If something in the app is hard or impossible to use, please tell us at hello@almend.ai, or use **Report a problem** in **Settings → General → About**. Tell us your operating system, any assistive technology you use, and what you were trying to do. We aim to reply within 72 hours.
+If something in the app is hard or impossible to use, please tell us at hello@almend.ai, or use **Report a problem** in **Settings → General → Help and legal**. Tell us your operating system, any assistive technology you use, and what you were trying to do. We aim to reply within 72 hours.
 
 This statement is voluntary and is not a legal declaration of conformity.

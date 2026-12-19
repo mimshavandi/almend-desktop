@@ -1,4 +1,4 @@
-// Builds ui/src/generated/licenses.json for Settings › About › Open-source licences
+// Builds ui/src/generated/licenses.json for Settings › General › Help and legal › Open-source licences
 // (T-STORE-07). The UI bundles it as a lazily loaded module, so no fetch and no CSP change.
 //
 // Sources:

@@ -13,7 +13,7 @@ Almend collects no usage data. There is no Almend account and no Almend server.
 - **Tool servers (MCP).** A tool server receives what its tools are asked to do, which can include text from your chat. See [Tools and approvals](tools-and-approvals.md).
 - **GitHub, for updates.** If you downloaded Almend from GitHub, **Settings → About → Check for updates** asks GitHub for the newest version when you select it. If you turn on **Check for updates when Almend starts** (it's off unless you do), Almend also asks once each time it starts. **Install and restart** downloads the update from GitHub after you confirm. Nothing else is sent. Almend isn't in any app store yet.
 
-**Settings → About** shows the folder for your chats, and **Settings → Models** the folder for downloaded models. The confirmation for **Delete all local data** shows them too.
+**Settings → About** shows the folder for your chats, and **Settings → Models → On this device** the folder for downloaded models. The confirmation for **Delete all local data** shows them too.
 
 The full privacy policy is at [almend.ai/privacy](https://almend.ai/privacy), and the accessibility statement at [almend.ai/accessibility](https://almend.ai/accessibility). **Settings → General → Help and legal** links to both. Almend asks before it opens your browser.
 
