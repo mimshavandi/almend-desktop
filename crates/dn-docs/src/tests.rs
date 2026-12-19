@@ -1011,6 +1011,98 @@ fn a_cross_reference_stream_is_checked_the_same_way() {
     );
 }
 
+/// An object stream that unpacks to `mb` MiB, with `dict_extra` in its dictionary.
+fn objstm_bomb(dict_extra: &str, mb: usize) -> Vec<u8> {
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    z.write_all(b"5 0 <<>>").unwrap();
+    let blanks = vec![b' '; 1 << 20];
+    for _ in 0..mb {
+        z.write_all(&blanks).unwrap();
+    }
+    let data = z.finish().unwrap();
+    let mut s = format!(
+        "<< /Type /ObjStm /N 1 /First 4 {dict_extra} /Length {} /Filter /FlateDecode >>\nstream\n",
+        data.len()
+    )
+    .into_bytes();
+    s.extend(&data);
+    s.extend(b"\nendstream");
+    assemble(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec(),
+        s,
+    ])
+}
+
+#[test]
+fn a_dictionary_the_scan_cannot_read_refuses_the_file_whatever_follows() {
+    // `[1-2]` is two numbers to the loader and nothing to the scan, and `(endobj)` in a string
+    // must not end the object early. Refused before loading (an unpacked bomb would end in
+    // "it has no pages").
+    for extra in ["", "/A [1-2]", "/A [1-2] /B (endobj)"] {
+        let got = extract("a.pdf", &objstm_bomb(extra, 40));
+        assert!(
+            matches!(&got, Err(DocError::TooMuchData | DocError::Unreadable(_))),
+            "{extra}: {got:?}"
+        );
+        assert_ne!(
+            got,
+            Err(DocError::Unreadable("it has no pages".into())),
+            "{extra}"
+        );
+    }
+}
+
+#[test]
+fn an_object_header_hidden_by_a_digit_suffix_is_refused_before_loading() {
+    // Object 7 is placed at the `7` inside `17 0 obj`, whose length says something else than
+    // the `7 0 obj` the loader reads there, and object 3 takes its `/Length` from it.
+    let data = blanks_zlib();
+    let mut objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec(),
+    ];
+    let mut o3 =
+        b"<< /Type /ObjStm /N 1 /First 4 /Length 7 0 R /Filter /FlateDecode >>\nstream\n".to_vec();
+    o3.extend(&data);
+    o3.extend_from_slice(b"\nendstream");
+    objs.push(o3);
+    for _ in 4..=6 {
+        objs.push(b"<< >>".to_vec());
+    }
+    objs.push(b"15".to_vec());
+    for _ in 8..=16 {
+        objs.push(b"<< >>".to_vec());
+    }
+    objs.push(data.len().to_string().into_bytes());
+    let file = assemble_with_offset(&objs, 7, |_, file| {
+        file.windows(8).position(|w| w == b"17 0 obj").unwrap() + 1
+    });
+    let got = extract("a.pdf", &file);
+    assert!(
+        matches!(&got, Err(DocError::Unreadable(m)) if m != "it has no pages"),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn the_last_startxref_is_the_one_checked_and_offsets_count_from_the_header() {
+    let objs = a_page_and_filler(6);
+    let good = assemble_with_offset(&objs, 4, |o, _| o);
+    // Junk before `%PDF-`: the loader counts offsets from the header, and so must the check.
+    let mut junk = b"junk before the header\n".to_vec();
+    junk.extend(&good);
+    assert!(extract("a.pdf", &junk).is_ok());
+    // A later `startxref` at a place that isn't a cross-reference section is the one the
+    // loader would use, so it is the one that decides.
+    let mut later = good.clone();
+    later.extend_from_slice(b"startxref\n5\n%%EOF\n");
+    assert_eq!(
+        extract("a.pdf", &later),
+        Err(DocError::Unreadable("it's damaged or isn't a PDF".into()))
+    );
+}
+
 #[test]
 fn a_predictor_row_as_wide_as_memory_is_refused() {
     // 5 bytes of data: the loader would still allocate two rows of 2 GB for the predictor.
