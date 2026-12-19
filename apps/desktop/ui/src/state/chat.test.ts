@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import type { ChatEvent, StoredMessage } from "../ipc/types";
+import { toolFailureOf, type ChatEvent, type StoredMessage } from "../ipc/types";
 import { canRegenerate, chatReducer, initialChat, type ChatState } from "./chat";
 
 function msg(id: string, role: StoredMessage["role"], text: string, status: StoredMessage["status"] = "complete"): StoredMessage {
@@ -138,5 +138,27 @@ describe("chatReducer", () => {
     s = chatReducer(s, { kind: "event", event: delta("wor", "a1", 6) });
     s = chatReducer(s, { kind: "event", event: delta("ld", "a1", 9) });
     expect(s.messages[1]?.content).toEqual([{ type: "text", text: "Hello world" }]);
+  });
+});
+
+describe("why a tool call failed", () => {
+  it("keeps the reason a finished call sends, and reads one an older app leaves out as failed", () => {
+    const start = (call_id: string): ChatEvent => ({ type: "tool_call_started", message_id: "m1", call_id, name: "t", arguments: {} });
+    let s: ChatState = chatReducer(initialChat, { kind: "open", conversationId: "c1", messages: [msg("m1", "assistant", "", "streaming")] });
+    for (const id of ["a", "b", "c"]) s = chatReducer(s, { kind: "event", event: start(id) });
+    s = chatReducer(s, { kind: "event", event: { type: "tool_call_finished", message_id: "m1", call_id: "a", is_error: true, failure: "declined", summary: "" } });
+    s = chatReducer(s, { kind: "event", event: { type: "tool_call_finished", message_id: "m1", call_id: "b", is_error: true, summary: "" } });
+    s = chatReducer(s, { kind: "event", event: { type: "tool_call_finished", message_id: "m1", call_id: "c", is_error: false, summary: "" } });
+    expect(s.tools.m1?.map((c) => c.failure)).toEqual(["declined", "failed", undefined]);
+  });
+
+  it("reads only the prefixed codes from a stored row; free text or nothing is failed", () => {
+    expect(toolFailureOf("tool_failure:declined")).toBe("declined");
+    expect(toolFailureOf("tool_failure:refused")).toBe("refused");
+    expect(toolFailureOf("tool_failure:unreachable")).toBe("unreachable");
+    expect(toolFailureOf("tool_failure:failed")).toBe("failed");
+    expect(toolFailureOf("declined")).toBe("failed");
+    expect(toolFailureOf("tool_failure:something_new")).toBe("failed");
+    expect(toolFailureOf(null)).toBe("failed");
   });
 });

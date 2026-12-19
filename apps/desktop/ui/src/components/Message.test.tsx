@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import type { StoredMessage } from "../ipc/types";
+import type { StoredMessage, ToolFailure } from "../ipc/types";
 import { type ArtifactCardInfo, Message } from "./ChatView";
 import { TooltipProvider } from "./primitives";
 import { ToastProvider } from "./toast";
@@ -40,7 +40,7 @@ const call = (id: string, name = "artifact_create") =>
 
 function show(
   m: StoredMessage,
-  results: [string, { text: string; isError: boolean }][] = [],
+  results: [string, { text: string; isError: boolean; failure?: ToolFailure }][] = [],
   artifacts: ArtifactCardInfo[] = [],
 ) {
   return render(
@@ -196,6 +196,19 @@ describe("tries of one call (ToolCallAttempts)", () => {
     expect(order()).toEqual(["tool-call-card", "tool-call-card", "tool-call-card", "tool-call-card"]);
   });
 
+  it("never folds a declined or refused call into tries: it keeps its card and ends the group", () => {
+    const m = msg({}, [call("c1", "web_search"), call("c2", "web_search"), call("c3", "web_search"), call("c4", "web_search")]);
+    show(m, [
+      ["c1", { text: "You declined it.", isError: true, failure: "declined" }],
+      ["c2", { text: "bad query", isError: true, failure: "failed" }],
+      ["c3", { text: "It's turned off.", isError: true, failure: "refused" }],
+      ["c4", { text: "results", isError: false }],
+    ]);
+    expect(order()).toEqual(["tool-call-card", "tool-call-card", "tool-call-card", "tool-call-card"]);
+    expect([...document.querySelectorAll(".tool-status-error")].map((e) => e.textContent?.trim())).toEqual(["Not approved", "Failed", "Didn't run"]);
+    expect(screen.queryByRole("button", { name: /after \d+ tries/ })).toBeNull();
+  });
+
   it("keeps the earlier tries of an artifact call in one card above the artifact's", () => {
     const m = msg({}, [call("c1"), call("c2"), call("c3")]);
     show(
@@ -245,5 +258,36 @@ describe("tries of one call (ToolCallAttempts)", () => {
     rerender(view(live([{ id: "c1", status: "error", summary: "bad query" }, { id: "c2", status: "done", summary: "results" }])));
     expect(screen.getByTestId("tool-call-card")).toBe(card);
     expect(screen.getByTestId("tool-outcome").textContent).toBe("web_search, done after 2 tries");
+  });
+
+  it("while streaming, a call after a declined one gets its own card", () => {
+    const calls = [
+      { call_id: "c1", name: "web_search", arguments: {}, status: "error" as const, summary: "You declined it.", failure: "declined" as const },
+      { call_id: "c2", name: "web_search", arguments: {}, status: "running" as const, summary: "" },
+    ];
+    render(
+      <ToastProvider>
+        <TooltipProvider>
+          <Message
+            m={msg({ status: "streaming", finish_reason: null })}
+            catalog={null as never}
+            streaming
+            isLast
+            canRetry={false}
+            onRetry={() => {}}
+            summarising={false}
+            sizeSaved={[]}
+            live={calls}
+            results={new Map()}
+            artifacts={[]}
+            onOpenArtifact={() => {}}
+            newChat={undefined}
+          />
+        </TooltipProvider>
+      </ToastProvider>,
+    );
+    expect(screen.getAllByTestId("tool-call-card")).toHaveLength(2);
+    expect([...document.querySelectorAll(".tool-status-error")].map((e) => e.textContent?.trim())).toEqual(["Not approved"]);
+    expect(screen.queryByRole("button", { name: /try 2/ })).toBeNull();
   });
 });

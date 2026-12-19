@@ -3,9 +3,9 @@
 // a badge, "Allow 8 hours" is hidden for destructive/sensitive tools, ⌘↵ allows,
 // Esc denies, and nothing ever auto-allows (an unanswered request is denied by the backend).
 
-import { Check, ChevronRight, CircleAlert, Lock, LoaderCircle, RotateCcw, ShieldAlert, Wrench } from "lucide-react";
+import { Check, ChevronRight, CircleAlert, Lock, LoaderCircle, Plug, RotateCcw, ShieldAlert, Wrench } from "lucide-react";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
-import type { ApprovalDecision, ApprovalPrompt, RiskTier, UnknownOutcome } from "../ipc/types";
+import type { ApprovalDecision, ApprovalPrompt, RiskTier, ToolFailure, UnknownOutcome } from "../ipc/types";
 import { isMac, mod } from "../platform";
 import { Badge, Button, ICON, InlineMessage } from "./primitives";
 
@@ -84,7 +84,9 @@ export function ToolCallCard({
   status,
   result,
   tries = [],
+  failure,
   onRetry,
+  onReconnect,
 }: {
   name: string;
   args: unknown;
@@ -92,8 +94,12 @@ export function ToolCallCard({
   result: string;
   /** Earlier failed tries of this call, oldest first; the card is their last try. */
   tries?: ToolAttempt[];
+  /** Why it failed, when `status` is "error". */
+  failure?: ToolFailure | undefined;
   /** Answers again (the answer's own Retry), offered on a failed call when the answer can be retried. */
   onRetry?: (() => void) | undefined;
+  /** Opens where a connected server is reconnected, offered when its server couldn't be reached. */
+  onReconnect?: (() => void) | undefined;
 }) {
   const retried = tries.length > 0;
   const count = tries.length + 1;
@@ -119,7 +125,12 @@ export function ToolCallCard({
   const { server, label, raw } = toolHead(name);
   const attemptsId = useId();
   const secs = Math.max(0, Math.round((now - started) / 1000));
-  const outcome = status === "running" ? "running" : status === "done" ? "done" : "failed";
+  // Declined and refused calls didn't run: they say so instead of "Failed", and offer no Retry.
+  const didntRun = status === "error" && (failure === "declined" || failure === "refused");
+  const failedWord = failure === "declined" ? "Not approved" : failure === "refused" ? "Didn't run" : "Failed";
+  const reconnect = status === "error" && failure === "unreachable" && server !== null ? onReconnect : undefined;
+  const retryHere = didntRun ? undefined : onRetry;
+  const outcome = status === "running" ? "running" : status === "done" ? "done" : failedWord.toLowerCase();
   return (
     <div className={`tool-card tool-${status}`} data-testid="tool-call-card">
       <button
@@ -155,7 +166,7 @@ export function ToolCallCard({
         )}
         {status === "error" && (
           <span className="tool-status tool-status-error">
-            <CircleAlert {...SMALL} aria-hidden="true" /> Failed
+            <CircleAlert {...SMALL} aria-hidden="true" /> {failedWord}
             {retried && ` after ${count} tries`}
           </span>
         )}
@@ -169,15 +180,24 @@ export function ToolCallCard({
       </span>
       {open && (
         <div className="tool-body">
-          {status === "error" && (retried || onRetry !== undefined) && (
+          {status === "error" && (retried || retryHere !== undefined || reconnect !== undefined) && (
             <InlineMessage
               tone="error"
-              {...(onRetry !== undefined
+              {...(reconnect !== undefined || retryHere !== undefined
                 ? {
                     action: (
-                      <Button size="sm" icon={<RotateCcw {...ICON} aria-hidden="true" />} onClick={onRetry}>
-                        Retry
-                      </Button>
+                      <>
+                        {reconnect !== undefined && (
+                          <Button size="sm" icon={<Plug {...ICON} aria-hidden="true" />} onClick={reconnect}>
+                            Reconnect
+                          </Button>
+                        )}
+                        {retryHere !== undefined && (
+                          <Button size="sm" icon={<RotateCcw {...ICON} aria-hidden="true" />} onClick={retryHere}>
+                            Retry
+                          </Button>
+                        )}
+                      </>
                     ),
                   }
                 : {})}

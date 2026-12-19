@@ -2,6 +2,8 @@ import { ArrowUp, Copy, Flag, FoldVertical, RotateCcw, Square } from "lucide-rea
 import { Fragment, useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import {
   messageText,
+  toolFailureOf,
+  type ToolFailure,
   type ApprovalDecision,
   type ApprovalPrompt,
   type ArtifactType,
@@ -83,6 +85,8 @@ interface Props {
   /** Artifacts each assistant message made (by message id), for the artifact cards. */
   artifactCards: Record<Id, ArtifactCardInfo[]>;
   onOpenArtifact: (id: Id) => void;
+  /** Opens Settings → Tools (a tool card's Reconnect). */
+  onOpenToolSettings?: () => void;
   /** Show the first-run AI notice (T-STORE-09). */
   aiNotice?: boolean;
   onDismissAiNotice?: () => void;
@@ -149,13 +153,17 @@ export const MODEL_FAILED_PREFIX = "This model couldn't finish after ";
 /**
  * Tries of one call (design ToolCallAttempts, approved 2026-12-19): calls to the same tool, one
  * after another, where every call but the last failed, are one call with earlier tries. A call to
- * another tool ends the group. Approvals are separate cards, so a try is never approved or hidden.
+ * another tool ends the group. A call the person declined, or that was refused before it ran,
+ * is never a try: it keeps its own card and ends the group, so no try is approved or hidden.
  */
-export function groupTries<C extends { name: string; status: string }>(calls: C[]): Array<{ call: C; tries: C[] }> {
+export function groupTries<C extends { name: string; status: string; failure?: ToolFailure | undefined }>(
+  calls: C[],
+): Array<{ call: C; tries: C[] }> {
+  const gated = (c: C) => c.failure === "declined" || c.failure === "refused";
   const out: Array<{ call: C; tries: C[] }> = [];
   for (const c of calls) {
     const prev = out.at(-1);
-    if (prev !== undefined && prev.call.name === c.name && prev.call.status === "error") {
+    if (prev !== undefined && prev.call.name === c.name && prev.call.status === "error" && !gated(prev.call) && !gated(c)) {
       prev.tries.push(prev.call);
       prev.call = c;
     } else {
@@ -167,7 +175,7 @@ export function groupTries<C extends { name: string; status: string }>(calls: C[
 
 export type MessageCard<C> = { kind: "call"; call: C; tries: C[] } | { kind: "artifact"; artifact: ArtifactCardInfo };
 
-export function orderCards<C extends { name: string; status: string; summary: string }>(
+export function orderCards<C extends { name: string; status: string; summary: string; failure?: ToolFailure | undefined }>(
   calls: C[],
   artifacts: ArtifactCardInfo[],
 ): Array<MessageCard<C>> {
@@ -205,6 +213,8 @@ export function orderCards<C extends { name: string; status: string; summary: st
 interface ToolResult {
   text: string;
   isError: boolean;
+  /** Why it failed, read from the stored row (see `toolFailureOf`). */
+  failure?: ToolFailure | undefined;
 }
 
 const EXAMPLES = [
@@ -279,7 +289,8 @@ export function ChatView(p: Props) {
   const results = new Map<string, ToolResult>();
   for (const m of p.state.messages) {
     if (m.role === "tool" && m.tool_call_id !== null) {
-      results.set(m.tool_call_id, { text: messageText(m), isError: m.status === "error" });
+      const isError = m.status === "error";
+      results.set(m.tool_call_id, { text: messageText(m), isError, failure: isError ? toolFailureOf(m.error) : undefined });
     }
   }
 
@@ -422,6 +433,7 @@ export function ChatView(p: Props) {
                   artifacts={p.artifactCards[m.id] ?? []}
                   skill={p.answerSkills?.[m.id]}
                   onOpenArtifact={p.onOpenArtifact}
+                  onOpenToolSettings={p.onOpenToolSettings}
                   summarising={p.state.summarising === m.id}
                   newChat={p.newChatFor?.includes(m.id) ? p.onNewChat : undefined}
                   rateLimited={p.rateLimited?.[m.id]}
@@ -680,6 +692,7 @@ export function Message({
   results,
   artifacts,
   onOpenArtifact,
+  onOpenToolSettings,
   skill,
   rateLimited,
   onChooseModel,
@@ -711,6 +724,8 @@ export function Message({
   results: Map<string, ToolResult>;
   artifacts: ArtifactCardInfo[];
   onOpenArtifact: (id: Id) => void;
+  /** Opens Settings → Tools, where a connected server can be reconnected. */
+  onOpenToolSettings?: (() => void) | undefined;
 }) {
   const toast = useToast();
   const raw = messageText(m);
@@ -725,6 +740,7 @@ export function Message({
           status:
             results.get(c.id)?.isError === false ? ("done" as const) : ("error" as const),
           summary: results.get(c.id)?.text ?? "",
+          failure: results.get(c.id)?.failure,
         }))
       : live;
   // Artifact tool calls that worked are shown as artifact cards instead of tool cards.
@@ -783,7 +799,9 @@ export function Message({
             status={c.call.status}
             result={c.call.summary}
             tries={c.tries.map((t) => ({ args: t.arguments, result: t.summary }))}
+            failure={c.call.status === "error" ? (c.call.failure ?? "failed") : undefined}
             onRetry={retry && !streaming ? onRetry : undefined}
+            onReconnect={onOpenToolSettings}
           />
         ),
       )}

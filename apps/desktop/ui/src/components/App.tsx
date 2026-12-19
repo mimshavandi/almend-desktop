@@ -1335,6 +1335,7 @@ function Shell({ api }: { api: Api }) {
             onResolveUnknown={resolveUnknown}
             artifactCards={artifactCards}
             onOpenArtifact={openArtifactById}
+            onOpenToolSettings={() => setView({ kind: "settings", route: { section: "tools" } })}
             onReportAnswer={(m) => void report("answer", m)}
             draft={draft}
             onDraft={setDraft}

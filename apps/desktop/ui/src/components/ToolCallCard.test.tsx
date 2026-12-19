@@ -120,3 +120,46 @@ describe("ToolCallAttempts (design, approved 2026-12-19)", () => {
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 });
+
+describe("Why a call failed (declined, refused, unreachable)", () => {
+  it("says Not approved for a declined call, and offers no Retry", () => {
+    render(<ToolCallCard name="web_search" args={{}} status="error" result="You declined it." failure="declined" onRetry={() => {}} />);
+    expect(document.querySelector(".tool-status-error")?.textContent).toBe(" Not approved");
+    fireEvent.click(screen.getByRole("button"));
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("says Didn't run for a refused call", () => {
+    render(<ToolCallCard name="web_search" args={{}} status="error" result="It's off." failure="refused" />);
+    expect(document.querySelector(".tool-status-error")?.textContent).toBe(" Didn't run");
+  });
+
+  it("offers Reconnect when a connected server couldn't be reached, next to Retry", () => {
+    let reconnected = 0;
+    render(
+      <ToolCallCard
+        name="mcp__files__read_file"
+        args={{}}
+        status="error"
+        result="Couldn't reach files."
+        failure="unreachable"
+        onRetry={() => {}}
+        onReconnect={() => reconnected++}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button"));
+    fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+    expect(reconnected).toBe(1);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  });
+
+  it("offers no Reconnect for the app's own tools, or for a call that ran and failed", () => {
+    render(<ToolCallCard name="web_search" args={{}} status="error" result="x" failure="unreachable" onReconnect={() => {}} />);
+    fireEvent.click(screen.getByRole("button"));
+    expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
+    cleanup();
+    render(<ToolCallCard name="mcp__files__read_file" args={{}} status="error" result="x" failure="failed" onReconnect={() => {}} />);
+    fireEvent.click(screen.getByRole("button"));
+    expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
+  });
+});
