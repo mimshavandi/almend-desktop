@@ -36,7 +36,7 @@ This ADR adds one concept between the chat and its skills: the **Role**.
 | **Output format** | What the Role returns: free text, a list, a document, or a JSON Schema for structured output. |
 | **Run mode** | `inline` or `isolated` (§3). The runtime decides when isolation is required, whatever the file says (§3.2). |
 
-- **Format.** A Role is a `ROLE.md` file in `roles/library/<name>/`, with front matter in the same style as `SKILL.md` (`name`, `description`, `skills`, `allowed-tools`, `checks`, `model`, `output`, `run`) and the job description as the body. Unknown keys are refused, so a file can't add a field that looks like it grants more (as for chat skills). The skill scanner (ADR-0023) checks Role files like skill files, and flags a Role whose description reads like reviewing but lacks `checks: true`.
+- **Format.** A Role is a `ROLE.md` file in `roles/library/<name>/`, with front matter in the same style as `SKILL.md` (`name`, `description`, `license`, `skills`, `allowed-tools`, `checks`, `model`, `output`, `run`) and the job description as the body. Unknown keys are refused, so a file can't add a field that looks like it grants more (as for chat skills). The skill scanner (ADR-0023) checks Role files like skill files, and flags a Role whose description reads like reviewing but lacks `checks: true`.
 - **Effective tools.** A call may use only the tools in **the chat's tools ∩ the Role's `allowed-tools` ∩ the active skill's `allowed-tools`**, and skill scripts (ADR-0021) count as tools in each set.
 - **With the composer's skill picker.** While a Role is active, the picker offers only that Role's skills. A skill picked for the chat that is not in the Role is set aside for the Role's turns and shown as such.
 - **Starter templates:** Researcher, Writer and Reviewer.
@@ -311,8 +311,12 @@ Answered by the owner on 2026-12-18; all as recommended.
 3. Build setup A (ADR-0020 §7's skills index) for the evaluation.
 4. Run the evaluation on the pilot's harness once it is merged; write the results into this ADR as an amendment.
 5. The taint rule of §3.5 for every chat, with injection tests (this ships whatever the result, if A fails the gate).
-6. Only after the owner accepts the result: the `ROLE.md` format and loader, with tests for unknown keys, `allowed-tools` and forbidden combinations.
+6. Only after the owner accepts the result: the `ROLE.md` format and loader, with tests for unknown keys, `allowed-tools` and forbidden combinations. The loader reads only `roles/library/`, never `roles/held/`.
 7. Runtime policy per Role, classification at every call, and isolated runs with briefs.
 8. Model precedence, the assignment check, the "Choose model" stop and the per-chat cloud consent.
 9. Design System review of the library, chip and cards; then the screens; then the three starter templates.
 10. Editorial note in ADR-0020 §6: call its model choices "model slots", not "roles"; record the scoped amendment of §4.1 there.
+
+## Amendment A (2026-12-19): the `license` key
+
+A Role file may carry an optional `license` key, an SPDX id for the Role's text, as `SKILL.md` has. It changes nothing else in §1, and unknown keys are still refused. The owner decided this on 2026-12-19 for the starter library, which sets it in every Role. Source credits stay in the library's `NOTICE` and `PROVENANCE.json`. No loader exists yet, so there is no code or test to change; the loader (action item 6) must accept `license`.
