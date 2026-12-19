@@ -29,7 +29,7 @@ describe("callUntilAnswered", () => {
     const once = vi.fn(async () => replies.shift() as { Ok: string } | typeof wait);
     let answer = () => {};
     const nextAnswer = vi.fn(() => new Promise<void>((resolve) => (answer = resolve)));
-    const done = callUntilAnswered(once, nextAnswer);
+    const done = callUntilAnswered(once, nextAnswer, () => 0, () => true);
     await Promise.resolve();
     await Promise.resolve();
     expect(once).toHaveBeenCalledTimes(1);
@@ -39,10 +39,25 @@ describe("callUntilAnswered", () => {
     expect(once).toHaveBeenCalledTimes(2);
   });
 
+  it("refuses instead of holding when no prompt is open, and does not miss an answer given in flight", async () => {
+    const nextAnswer = vi.fn(async () => {});
+    const r = await callUntilAnswered(async () => wait, nextAnswer, () => 0, () => false);
+    expect(r).toMatchObject({ Err: { code: "not_allowed" } });
+    expect(nextAnswer).not.toHaveBeenCalled();
+    let count = 0;
+    const replies = [wait, { Ok: "x" }];
+    const once = async () => {
+      count += 1; // an answer lands while the first reply is on its way
+      return replies.shift() as { Ok: string } | typeof wait;
+    };
+    expect(await callUntilAnswered(once, nextAnswer, () => count, () => true)).toEqual({ Ok: "x" });
+    expect(nextAnswer).not.toHaveBeenCalled();
+  });
+
   it("returns the host's refusal as it is, without waiting", async () => {
     const no = { Err: { code: "not_allowed", message: "Storage isn't allowed for this artifact" } };
     const nextAnswer = vi.fn(async () => {});
-    expect(await callUntilAnswered(async () => no, nextAnswer)).toEqual(no);
+    expect(await callUntilAnswered(async () => no, nextAnswer, () => 0, () => true)).toEqual(no);
     expect(nextAnswer).not.toHaveBeenCalled();
   });
 });
