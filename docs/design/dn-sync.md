@@ -134,7 +134,7 @@ Fields marked as text are chat titles, project names and instructions, add-on me
 Messages are append records, so two devices that add to one chat at the same time both keep their messages.
 
 **From protocol minor 10** (ADR-0007 Amendment A), a message names its parent, the message before it on its path, and the record carries `parent_id`. Messages with the same parent are versions of one turn: an edit adds one.
-- **Two devices that add to one chat at the same time** each name the same parent, so their messages become two versions of that turn, not one interleaved list. Each device shows the newest by HLC until the person picks the other with the arrows, and the arrows say "Continued on two devices" (wording: owner question). Nothing is merged or dropped.
+- **Two devices that add to one chat at the same time** each name the same parent, so their messages become two versions of that turn, not one interleaved list. Each device shows the newest by HLC until the person picks the other with the arrows, and the arrows say "Continued on two devices" (approved by the owner, 2026-12-19). Nothing is merged or dropped.
 - **Which version a device shows** (`store_message_choice`) is local and never syncs.
 - **A parent always arrives first.** A record's deps name every change its author had seen, the parent included, so a device applies the parent before the child.
 - **The notice.** Where both messages carry `parent_id`, the arrows replace the "two devices" notice. Messages from a peer below minor 10 can still interleave (see below), and keep it.
@@ -199,7 +199,7 @@ A device knows the Node's minor from the handshake, but not the other devices'. 
 
 **Later: artifact sync.** When artifacts sync (§6.4), an artifact made by a held answer is held with it, by the same rule.
 
-**Open question for the owner.** When one device is lost or never updates, may the person release held edits to the devices that are up to date anyway, accepting that the old device would show versions inline if it ever syncs again? Until the owner decides, the only way out is Remove. The wording "Continued on two devices" is also still open.
+**Open question for the owner.** When one device is lost or never updates, may the person release held edits to the devices that are up to date anyway, accepting that the old device would show versions inline if it ever syncs again? Until the owner decides, the only way out is Remove.
 
 Before minor 10, messages are shown in order of (HLC, id). Both devices then show the same order, even if it interleaves two conversations, and the chat shows a one-line notice where that happens: "Messages from two devices at the same time."
 
