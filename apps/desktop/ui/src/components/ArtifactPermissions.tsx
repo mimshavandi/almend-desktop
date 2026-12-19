@@ -116,6 +116,8 @@ export interface ArtifactPermissionsProps {
   onNotNow: () => void;
   /** Show the artifact again, so it starts with what was allowed or turned off. */
   onReload: () => void;
+  /** An answer was saved: a call the artifact made while the prompt was open can go on. */
+  onAnswered: () => void;
 }
 
 export function ArtifactPermissions(p: ArtifactPermissionsProps) {
@@ -127,16 +129,17 @@ export function ArtifactPermissions(p: ArtifactPermissionsProps) {
   const [confirmClear, setConfirmClear] = useState(false);
   const [announce, setAnnounce] = useState("");
   const opener = useRef<HTMLButtonElement>(null);
-  const { api, conversationId, artifactId } = p;
+  const { api, conversationId, artifactId, onAnswered } = p;
 
   const refresh = useCallback(async () => {
     try {
       setPerms(await api.artifactPermissions(conversationId, artifactId));
+      onAnswered();
     } catch (e) {
       setPerms(null);
       toast({ tone: "error", title: errorMessage(e) });
     }
-  }, [api, conversationId, artifactId, toast]);
+  }, [api, conversationId, artifactId, toast, onAnswered]);
 
   const asksAnything = p.asks.length > 0;
   // Read again when the shown version changes: a model's new version pauses grants, and the

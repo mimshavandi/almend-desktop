@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Api } from "../ipc/commands";
-import { ArtifactPane, NO_ARTIFACT_TOOLS, askedCapabilities, sha256Hex } from "./ArtifactPane";
+import { ArtifactPane, NO_ARTIFACT_TOOLS, askedCapabilities, callUntilAnswered, sha256Hex } from "./ArtifactPane";
 
 afterEach(cleanup);
 
@@ -20,6 +20,32 @@ const props = {
   onClose: () => {},
   onStale: () => {},
 };
+
+describe("callUntilAnswered", () => {
+  const wait = { Err: { code: "awaiting_answer", message: "Waiting" } };
+
+  it("holds a call while the prompt is open and asks again after the answer", async () => {
+    const replies = [wait, { Ok: "stored" }];
+    const once = vi.fn(async () => replies.shift() as { Ok: string } | typeof wait);
+    let answer = () => {};
+    const nextAnswer = vi.fn(() => new Promise<void>((resolve) => (answer = resolve)));
+    const done = callUntilAnswered(once, nextAnswer);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(once).toHaveBeenCalledTimes(1);
+    expect(nextAnswer).toHaveBeenCalledTimes(1);
+    answer();
+    expect(await done).toEqual({ Ok: "stored" });
+    expect(once).toHaveBeenCalledTimes(2);
+  });
+
+  it("returns the host's refusal as it is, without waiting", async () => {
+    const no = { Err: { code: "not_allowed", message: "Storage isn't allowed for this artifact" } };
+    const nextAnswer = vi.fn(async () => {});
+    expect(await callUntilAnswered(async () => no, nextAnswer)).toEqual(no);
+    expect(nextAnswer).not.toHaveBeenCalled();
+  });
+});
 
 describe("sha256Hex", () => {
   // The same as the bridge's `content_hash` in Rust, which refuses a copy from before a removal.

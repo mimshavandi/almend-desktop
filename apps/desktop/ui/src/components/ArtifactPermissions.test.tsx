@@ -67,6 +67,7 @@ function setup(api: ArtifactPermissionsProps["api"], over: Partial<ArtifactPermi
     onNotNow: () => events.push("not now"),
     modelLine: (ref) => (ref === null ? null : { name: "Acme · big", provider: "Acme" }),
     onReload: () => events.push("reload"),
+    onAnswered: () => {},
     ...over,
   };
   const r = render(
@@ -126,6 +127,7 @@ describe("ArtifactPermissions", () => {
             onNotNow={() => {}}
             modelLine={() => null}
             onReload={() => {}}
+            onAnswered={() => {}}
           />
         </ToastProvider>
       </TooltipProvider>,
