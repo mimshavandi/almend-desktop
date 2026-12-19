@@ -4,7 +4,7 @@
 // A button or a form does one thing: it asks the engine to send a message as the person's. The
 // engine builds that message from the stored block, so what the person reads is what is sent.
 
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { BlockAction, BlockCheck, InlineBlockComponent } from "../ipc/types";
 import { Button, Select } from "./primitives";
 
@@ -22,14 +22,19 @@ export function configureBlocks(c: Check): void {
 export function InlineBlock({
   args,
   onAction,
+  used,
 }: {
   /** The `show_block` call's arguments, as stored. */
   args: unknown;
+  /** What the engine has stored for this block if it was already used: it stays locked. */
+  used?: Record<string, string> | undefined;
   /** Sends the person's click; resolves false if it did not start. Absent: nothing is clickable. */
   onAction?: ((a: BlockAction) => Promise<boolean>) | undefined;
 }) {
   const [res, setRes] = useState<BlockCheck | null>(null);
-  const [sent, setSent] = useState<Record<string, string> | "click" | null>(null);
+  const [now, setNow] = useState<Record<string, string> | "click" | null>(null);
+  const stored = used === undefined ? null : Object.keys(used).length === 0 ? "click" : used;
+  const sent = now ?? stored;
   const key = JSON.stringify(args);
   useEffect(() => {
     let live = true;
@@ -51,15 +56,16 @@ export function InlineBlock({
   }, [key]);
   if (res === null) return <div className="ib ib-loading" aria-busy="true" />;
   if (res.component === null) return <BlockError problems={res.problems} />;
-  // One click sends once, and the block says so until the chat is reloaded.
+  // One click sends once; the engine refuses a second, and the stored record keeps it locked
+  // across reloads.
   const act =
     sent !== null || onAction === undefined
       ? undefined
       : async (a: BlockAction) => {
-          setSent(a.kind === "click" ? "click" : a.values);
-          if (!(await onAction(a))) setSent(null);
+          setNow(a.kind === "click" ? "click" : a.values);
+          if (!(await onAction(a))) setNow(null);
         };
-  return <Block c={res.component} onAction={act} sent={sent} />;
+  return <Block c={res.component} onAction={act} sent={sent} justSent={now !== null} />;
 }
 
 function BlockError({ problems }: { problems: string[] }) {
@@ -83,10 +89,13 @@ function Block({
   c,
   onAction,
   sent,
+  justSent,
 }: {
   c: InlineBlockComponent;
   onAction: ((a: BlockAction) => Promise<void>) | undefined;
   sent: Record<string, string> | "click" | null;
+  /** Sent in this window just now (not a reloaded record): focus moves to "Sent". */
+  justSent: boolean;
 }) {
   switch (c.component) {
     case "Chart":
@@ -193,11 +202,11 @@ function Block({
           >
             {c.label}
           </Button>
-          {sent === "click" && <span className="ib-sent">Sent</span>}
+          {sent === "click" && <SentMark focus={justSent} />}
         </div>
       );
     case "Form":
-      return <FormBlock c={c} onAction={onAction} sent={sent === "click" ? null : sent} />;
+      return <FormBlock c={c} onAction={onAction} sent={sent === "click" ? null : sent} justSent={justSent} />;
   }
 }
 
@@ -342,15 +351,31 @@ function Pie({
   );
 }
 
+/** "Sent". After a send in this window it takes focus: the button it replaces is disabled now. */
+function SentMark({ focus }: { focus: boolean }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (focus) ref.current?.focus();
+  }, [focus]);
+  return (
+    <span className="ib-sent" ref={ref} tabIndex={-1}>
+      Sent
+    </span>
+  );
+}
+
 function FormBlock({
   c,
   onAction,
   sent,
+  justSent,
 }: {
   c: Extract<InlineBlockComponent, { component: "Form" }>;
   onAction: ((a: BlockAction) => Promise<void>) | undefined;
   sent: Record<string, string> | null;
+  justSent: boolean;
 }) {
+  const uid = useId();
   const [v, setV] = useState<Record<string, string>>({});
   const shown = sent ?? v;
   const missing = c.fields.some(
@@ -365,7 +390,7 @@ function FormBlock({
     >
       {c.title !== undefined && <div className="ib-title">{c.title}</div>}
       {c.fields.map((f) => {
-        const id = `ibf-${f.name}`;
+        const id = `${uid}-${f.name}`;
         return (
           <div key={f.name} className="ib-field">
             <label htmlFor={id}>
@@ -381,7 +406,8 @@ function FormBlock({
               <Select
                 id={id}
                 value={v[f.name] ?? ""}
-                groups={[{ label: f.label, options: (f.options ?? []).map((o) => ({ value: o, label: o })) }]}
+                aria-required={f.required === true}
+                groups={[{ label: "", options: (f.options ?? []).map((o) => ({ value: o, label: o })) }]}
                 placeholder="Choose"
                 emptyText="No choices"
                 onValueChange={(x) => setV({ ...v, [f.name]: x })}
@@ -390,6 +416,7 @@ function FormBlock({
               <input
                 id={id}
                 type={f.kind}
+                required={f.required === true}
                 value={v[f.name] ?? ""}
                 onChange={(e) => setV({ ...v, [f.name]: e.target.value })}
               />
@@ -406,7 +433,7 @@ function FormBlock({
         >
           {c.submitLabel}
         </Button>
-        {sent !== null && <span className="ib-sent">Sent</span>}
+        {sent !== null && <SentMark focus={justSent} />}
       </div>
     </div>
   );

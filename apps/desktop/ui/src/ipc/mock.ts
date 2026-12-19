@@ -55,6 +55,7 @@ import type {
   DefinitionTarget,
   DefinitionView,
   Id,
+  SentBlock,
 } from "./types";
 
 const REPLY = (q: string, turn: number) =>
@@ -727,6 +728,7 @@ export function createMockApi(): Api {
       onEvent({ type: "done", message_id: a.id, finish_reason: "cancelled", usage: { input_tokens: 0, output_tokens: 0, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0 } });
     };
   };
+  const sentBlocks: (SentBlock & { cid: string })[] = [];
   const stops = new Map<string, () => void>();
   let approvalSink: ((e: ToolEvent) => void) | null = null;
   const waiting = new Map<string, { prompt: ApprovalPrompt; done: (d: ApprovalDecision) => void }>();
@@ -1509,6 +1511,7 @@ export function createMockApi(): Api {
       if (skill !== null) answerSkills.push({ message_id: a.id, name: skill.name, label: skill.label });
       return structuredClone({ user_message: u, assistant_message: a, title, skill: skill?.label ?? null, grants_reset: false });
     },
+    listBlockSends: async (cid) => structuredClone(sentBlocks.filter((s) => s.cid === cid).map(({ cid: _c, ...s }) => s)),
     sendBlockAction: async (cid, messageId, callId, action, onEvent) => {
       const call = msgs.get(cid)?.find((m) => m.id === messageId)?.tool_calls.find((c) => c.id === callId);
       const comp = (call?.arguments as { createSurface?: { components?: Record<string, unknown>[] } } | undefined)?.createSurface?.components?.[0];
@@ -1520,6 +1523,10 @@ export function createMockApi(): Api {
               .filter((f) => (action.values[f.name] ?? "").trim() !== "")
               .map((f) => `${f.label}: ${action.values[f.name]}`)
               .join("\n");
+      if (sentBlocks.some((s) => s.holder_id === messageId && s.call_id === callId)) {
+        throw { code: "invalid_input", message: "That block was already used." };
+      }
+      sentBlocks.push({ cid, holder_id: messageId, call_id: callId, values: action.kind === "click" ? {} : { ...action.values } });
       const u = message(cid, "user", text, "complete");
       const a = message(cid, "assistant", "", "streaming");
       msgs.get(cid)?.push(u, a);

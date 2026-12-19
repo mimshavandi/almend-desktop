@@ -18,10 +18,14 @@ pub(crate) const MIGRATION: &str = "
 CREATE TABLE store_block_sends (
     message_id       TEXT PRIMARY KEY NOT NULL REFERENCES store_messages (id) ON DELETE CASCADE,
     holder_id        TEXT NOT NULL,
+    call_id          TEXT NOT NULL,
     handler          TEXT NOT NULL CHECK (handler IN ('send_message', 'submit_form')),
     written_by_model TEXT NOT NULL,
-    typed            TEXT NOT NULL
+    typed            TEXT NOT NULL,
+    names            TEXT NOT NULL
 );
+-- A block is used once: a second send for the same call is refused here, whatever the window does.
+CREATE UNIQUE INDEX store_block_sends_once ON store_block_sends (holder_id, call_id);
 ";
 
 /// What a message sent from a block is made of.
@@ -29,6 +33,8 @@ CREATE TABLE store_block_sends (
 pub struct BlockSend {
     /// The assistant message that held the block.
     pub holder_id: Id,
+    /// The `show_block` call in that message.
+    pub call_id: String,
     /// `send_message` or `submit_form`.
     pub handler: String,
     /// The block's own words that the message repeats (button label, form title and field
@@ -36,6 +42,18 @@ pub struct BlockSend {
     pub written_by_model: Vec<String>,
     /// What the person typed (form values), in field order. Empty for a button.
     pub typed: Vec<String>,
+    /// The form field each `typed` value answers, in the same order (empty for a button), so a
+    /// reloaded chat can show what was sent.
+    pub names: Vec<String>,
+}
+
+/// Whether the block of `call_id` in `holder_id` was already used.
+pub fn already_sent(conn: &Connection, holder_id: Id, call_id: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM store_block_sends WHERE holder_id = ?1 AND call_id = ?2)",
+        params![holder_id.to_string(), call_id],
+        |r| r.get(0),
+    )?)
 }
 
 /// Adds `message` (the person's, with the origins of the holder) and its marker together: if
@@ -46,18 +64,25 @@ pub fn add_message(
     message: NewMessage,
     send: &BlockSend,
 ) -> Result<StoredMessage> {
+    if already_sent(conn, send.holder_id, &send.call_id)? {
+        return Err(StoreError::Invalid("that block was already used".into()));
+    }
     let m = chat::add_message(conn, conversation_id, message)?;
     let written = serde_json::to_string(&send.written_by_model)?;
     let typed = serde_json::to_string(&send.typed)?;
+    let names = serde_json::to_string(&send.names)?;
     let r = conn.execute(
-        "INSERT INTO store_block_sends (message_id, holder_id, handler, written_by_model, typed)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO store_block_sends
+             (message_id, holder_id, call_id, handler, written_by_model, typed, names)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             m.id.to_string(),
             send.holder_id.to_string(),
+            send.call_id,
             send.handler,
             written,
-            typed
+            typed,
+            names
         ],
     );
     if let Err(e) = r {
@@ -89,7 +114,7 @@ pub fn for_conversation(conn: &Connection, conversation_id: Id) -> Result<HashMa
 
 fn for_messages(conn: &Connection, filter: &str, arg: &str) -> Result<Vec<(Id, BlockSend)>> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT b.message_id, b.holder_id, b.handler, b.written_by_model, b.typed
+        "SELECT b.message_id, b.holder_id, b.handler, b.written_by_model, b.typed, b.call_id, b.names
            FROM store_block_sends b JOIN store_messages m ON m.id = b.message_id
           WHERE {filter}"
     ))?;
@@ -100,18 +125,22 @@ fn for_messages(conn: &Connection, filter: &str, arg: &str) -> Result<Vec<(Id, B
             r.get::<_, String>(2)?,
             r.get::<_, String>(3)?,
             r.get::<_, String>(4)?,
+            r.get::<_, String>(5)?,
+            r.get::<_, String>(6)?,
         ))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (id, holder, handler, written, typed) = row?;
+        let (id, holder, handler, written, typed, call_id, names) = row?;
         out.push((
             parse_id(&id)?,
             BlockSend {
                 holder_id: parse_id(&holder)?,
+                call_id,
                 handler,
                 written_by_model: serde_json::from_str(&written)?,
                 typed: serde_json::from_str(&typed)?,
+                names: serde_json::from_str(&names)?,
             },
         ));
     }
@@ -133,9 +162,11 @@ mod tests {
     fn mark(holder: Id) -> BlockSend {
         BlockSend {
             holder_id: holder,
+            call_id: "call-1".into(),
             handler: "submit_form".into(),
             written_by_model: vec!["Name".into()],
             typed: vec!["Ana".into()],
+            names: vec!["name".into()],
         }
     }
 
@@ -157,6 +188,26 @@ mod tests {
         let all = for_conversation(&c, conv.id).unwrap();
         assert_eq!(all.len(), 1);
         assert_eq!(all[&m.id].typed, ["Ana"]);
+    }
+
+    #[test]
+    fn a_block_is_used_once_and_a_second_send_stores_nothing() {
+        let c = db();
+        let conv = chat::create_conversation(&c, "t").unwrap();
+        let holder = Id::new();
+        add_message(&c, conv.id, NewMessage::user_text("a"), &mark(holder)).unwrap();
+        assert!(already_sent(&c, holder, "call-1").unwrap());
+        assert!(!already_sent(&c, holder, "call-2").unwrap());
+        assert!(!already_sent(&c, Id::new(), "call-1").unwrap());
+        assert!(add_message(&c, conv.id, NewMessage::user_text("b"), &mark(holder)).is_err());
+        assert_eq!(chat::list_messages(&c, conv.id).unwrap().len(), 1);
+        // The index is the backstop when a caller skips the check.
+        let m = chat::add_message(&c, conv.id, NewMessage::user_text("c")).unwrap();
+        let dup = c.execute(
+            "INSERT INTO store_block_sends VALUES (?1, ?2, 'call-1', 'send_message', '[]', '[]', '[]')",
+            params![m.id.to_string(), holder.to_string()],
+        );
+        assert!(dup.is_err());
     }
 
     #[test]
