@@ -296,11 +296,13 @@ pub async fn run(a: BlocksArgs) -> Result<(), String> {
         t.refused_calls
     );
     // Only the built-in set's counts mean what the thresholds say.
+    let n = |x: usize| u32::try_from(x).unwrap_or(u32::MAX);
     let qualifies = a.cases.is_none()
-        && a.repeats == 1
         && dn_blocks::qualifies(
-            u32::try_from(t.wanted_right).unwrap_or(0),
-            u32::try_from(t.false_positives).unwrap_or(u32::MAX),
+            n(t.wanted_right),
+            n(t.wanted_runs),
+            n(t.false_positives),
+            n(t.plain_runs),
         );
     println!(
         "gets the block tool in the app (right >= {}/{}, false positives <= {}/{}): {}",

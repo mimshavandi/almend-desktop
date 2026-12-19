@@ -58,7 +58,7 @@ pub const TOOL_DESCRIPTION: &str = "Shows one block in your answer. This is the 
     checklist or steps, a progress bar, a button, or a form to fill in. For anything else \
     (explanations, advice, writing, code, chat) do not call it: answer in text. All text is \
     plain text; a pie has at most 6 slices. If the call is refused, the reply lists what to \
-    fix. Always send {\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"b1\",\"catalogId\":\
+    fix. \"version\" is the text \"1.0\" in quotes, never the number 1.0. Always send {\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"b1\",\"catalogId\":\
     \"almend.app:inline-blocks/v1\",\"components\":[ONE]}} where ONE has id \"root\" and is one of: \
     {\"component\":\"Chart\",\"kind\":\"bar\",\"title\":\"Tickets\",\"points\":[{\"label\":\"Mon\",\"value\":41}]} (kind bar, line or pie); \
     {\"component\":\"KPI\",\"label\":\"Revenue\",\"value\":\"12,400\",\"delta\":\"+4%\",\"trend\":\"up\"}; \
@@ -79,9 +79,14 @@ pub const MIN_RIGHT: u32 = 8;
 /// …and calls it for a request that wants text at most this often (of [`EVAL_PLAIN`]).
 pub const MAX_FALSE_POSITIVES: u32 = 2;
 
-/// Whether a measured run is good enough for the tool to be offered to that model.
-pub fn qualifies(right: u32, false_positives: u32) -> bool {
-    right >= MIN_RIGHT && false_positives <= MAX_FALSE_POSITIVES
+/// Whether a measured run is good enough for the tool to be offered to that model: `right` of
+/// `wanted` runs got the right block and `false_positives` of `plain` runs called the tool when
+/// text was better. The thresholds are rates, so a run of several repeats counts the same as one
+/// pass (`wanted` = 14 × repeats, `plain` = 12 × repeats).
+pub fn qualifies(right: u32, wanted: u32, false_positives: u32, plain: u32) -> bool {
+    wanted > 0
+        && right * EVAL_WANTED >= MIN_RIGHT * wanted
+        && false_positives * EVAL_PLAIN <= MAX_FALSE_POSITIVES * plain
 }
 
 /// The result of a `show_block` call: a short text when the block passed, or the refusal the

@@ -17,12 +17,17 @@ match the request.
 |---|---|---|---|---|---|
 | Llama 3.2 3B Q4_K_M, shipped wording | 10 / 14 | 12 / 14 | 12 / 12 | 6 | no |
 | gpt-oss 20B Q4_K_M, shipped wording | 5 / 14 | 5 / 14 | 0 / 12 | 1 | no |
+| Claude Haiku 5.5, hosted, 3 repeats | 37 / 42 | 1 / 42 | 0 / 36 | 64 | yes |
+| Claude Sonnet 5.5, hosted, 3 repeats | 42 / 42 | 0 / 42 | 0 / 36 | 64 | yes |
 | gpt-oss 20B, before: one example call | 4 / 14 | 4 / 14 | 0 / 12 | 0 | |
 | gpt-oss 20B, before: no example call | 0 / 14 | 0 / 14 | 0 / 12 | 35 | |
 
+The hosted rows were run through Anthropic's OpenAI-compatible endpoint (`https://api.anthropic.com/v1`), not the app's own Anthropic provider path, so they show the model and this schema, not the adapter.
+
 The tool is offered only to a model that was measured here and passed: the right component at
 least 8 of 14 times and at most 2 of 12 calls when text was better. `MEASURED` in
-`apps/desktop/src/blocks.rs` is the list; today it is empty, because neither model passes. A model
+`apps/desktop/src/blocks.rs` is the list (by exact model ref); the two Claude models are on it
+and neither local model is. A model
 that was not measured does not get the tool. `dn eval blocks` prints whether the model would
 qualify.
 
@@ -42,7 +47,17 @@ What the numbers say:
 
 ## Hosted models
 
-Not run (needs an API key). `dn eval blocks` takes any OpenAI-compatible endpoint:
+Anthropic: run (owner-approved key, three repeats each). **The first call was refused for almost
+every request, for the same reason:** the model wrote `"version": 1.0` (a number) where the catalog
+wants the text `"1.0"` (Haiku 29 of 64 first refusals, Sonnet 42 of 42; Haiku's other refusals left
+`version` out). The refusal names the problem and the model fixed it on the second call, which is
+why the right-component counts are high and first-call acceptance near zero. Adding "never the
+number 1.0" to the tool description moved Haiku from 5 of 14 to 12 of 14 right on one pass but did
+not stop the first-call mistake; Sonnet with the older wording was 41 of 42. In the app that
+mistake costs one extra model step per block. Whether the app's native Anthropic request has the
+same problem is not known; this run did not go through it. Not run: OpenAI and Gemini.
+
+`dn eval blocks` takes any OpenAI-compatible endpoint:
 
 ```
 OPENAI_API_KEY=... dn eval blocks <model-name> --endpoint https://api.openai.com/v1 \
@@ -54,7 +69,9 @@ calls; the same flags apply. That route was not tried here, and the provider-nat
 (structured-output mode) is a different code path from this one, so a run through it measures the
 model, not the adapter.
 
-Cost: the tool spec is about 6 KB (about 1.8k tokens), sent on every step. One pass of 26 prompts is
+Cost of the Anthropic runs: about 14 passes of 26 prompts across both models (including two
+exploratory passes and a rerun after changing the wording); I did not log token usage, and by my
+estimate the total was under $5. Cost estimate for a new run: the tool spec is about 6 KB (about 1.8k tokens), sent on every step. One pass of 26 prompts is
 about 26 × 2 steps × 2.2k ≈ 115k input tokens and about 7k output tokens; 3 repeats about 350k input
 and 20k output. At typical mid-tier prices of $1 to $3 per million input and $5 to $15 per million
 output tokens that is roughly $0.5 to $2 per model for 3 repeats. These prices are my assumption,
