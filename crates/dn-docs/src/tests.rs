@@ -823,8 +823,19 @@ fn a_picture_that_unpacks_far_beyond_its_size_is_refused_but_a_modest_one_is_rea
         .into_bytes(),
     );
     file_objs.push(picture(20));
-    let got = extract("fig.pdf", &assemble(&file_objs)).unwrap();
+    let file = assemble(&file_objs);
+    let got = extract("fig.pdf", &file).unwrap();
     assert!(got.text.contains("quarterly report"), "{}", got.text);
+    // The loader of an encrypted file unpacks every container the cross-reference names,
+    // whatever its type, so there the same picture counts towards the 16 MiB in all.
+    let mut marked = file.clone();
+    let at = marked
+        .windows(14)
+        .rposition(|w| w == b"/Root 1 0 R >>")
+        .unwrap();
+    marked.splice(at + 12..at + 12, b" /Encrypt 99 0 R".iter().copied());
+    assert_ne!(marked, file);
+    assert_eq!(extract("fig.pdf", &marked), Err(DocError::TooMuchData));
 }
 
 /// [`assemble`] with the cross-reference offset of object `number` (from 1) replaced by
