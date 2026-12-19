@@ -164,7 +164,7 @@ A device below minor 10 orders messages by (HLC, id). It would show a new versio
 - A test covers it: an edit made while one device is at minor 9 reaches every device after that device updates, and nothing else is sent again.
 - **After the first release, the group stays at 10 or later.** Once any version has been released in a group, the Node refuses sync and pairing for a device below minor 10, with "Update this device", as it does for a major mismatch.
   - This covers a device that joins late, one that comes back after a long time, a restored backup and a downgrade.
-  - The Node records the first release in `sync_versions_released` (one row, the time) when it first receives a record that carries `parent_id` with a fork.
+  - Before its first release, a device tells the Node with a minor-10 message, `VersionsReleased`. The Node records it in `sync_versions_released` (one row, the time) and answers, and only then does the device seal. The Node needn't read any record to enforce this.
 
 **The group floor**
 A device knows the Node's minor from the handshake, but not the other devices'. So from minor 10:
