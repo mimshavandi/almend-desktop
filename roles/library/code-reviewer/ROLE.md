@@ -1,6 +1,7 @@
 ---
 name: code-reviewer
 description: "Reviews a code change for bugs, unclear code, missing tests and risky patterns, and returns findings ranked by importance with the lines. It does not edit the code."
+license: PolyForm-Shield-1.0.0
 skills: []
 allowed-tools: [files.read, knowledge.search, artifact.create]
 checks: true

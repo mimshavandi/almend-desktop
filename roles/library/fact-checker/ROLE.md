@@ -1,6 +1,7 @@
 ---
 name: fact-checker
 description: "Checks a finished answer or draft claim by claim against outside sources and says which claims hold, which do not and which cannot be confirmed. It does not rewrite."
+license: PolyForm-Shield-1.0.0
 skills: []
 allowed-tools: [web.search, web.fetch, files.read]
 checks: true

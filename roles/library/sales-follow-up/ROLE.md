@@ -1,6 +1,7 @@
 ---
 name: sales-follow-up
 description: "Turns meeting notes or a thread into a short follow-up email and a next-step list. It saves drafts and asks before anything is sent."
+license: PolyForm-Shield-1.0.0
 skills: []
 allowed-tools: [files.read, knowledge.search, mcp.mail.search, mcp.mail.create_draft, mcp.mail.send, mcp.calendar.find_times]
 checks: false

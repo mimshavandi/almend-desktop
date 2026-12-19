@@ -1,6 +1,7 @@
 ---
 name: recruiting-screener
 description: "Reads applications against the criteria you set, ranks them with reasons, and drafts interview questions and replies. It never rejects or contacts anyone by itself."
+license: PolyForm-Shield-1.0.0
 skills: []
 allowed-tools: [files.read, knowledge.search, artifact.create, mcp.mail.create_draft]
 checks: false

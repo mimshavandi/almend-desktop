@@ -1,6 +1,7 @@
 ---
 name: process-documenter
 description: "Turns what you do by hand, in notes or by describing it, into a clear step-by-step procedure with owners, exceptions and a checklist."
+license: PolyForm-Shield-1.0.0
 skills: []
 allowed-tools: [files.read, knowledge.search, artifact.create, files.save]
 checks: false

@@ -1,6 +1,7 @@
 ---
 name: contract-first-pass
 description: "Reads a contract, NDA or terms page and lists the clauses to look at, in plain words, with a suggested ask for each. A first pass before a lawyer, not legal advice."
+license: PolyForm-Shield-1.0.0
 skills: []
 allowed-tools: [files.read, knowledge.search, artifact.create]
 checks: true

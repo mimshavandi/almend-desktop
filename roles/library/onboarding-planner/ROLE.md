@@ -1,6 +1,7 @@
 ---
 name: onboarding-planner
 description: "Builds a first-day, first-week and first-90-days plan for a new hire or a new freelancer, with a checklist for the person who welcomes them."
+license: PolyForm-Shield-1.0.0
 skills: []
 allowed-tools: [files.read, knowledge.search, artifact.create, files.save, mcp.mail.create_draft]
 checks: false

@@ -1,6 +1,7 @@
 ---
 name: expense-reviewer
 description: "Reviews expense claims against your policy, approves small routine ones as a suggestion, and flags the unusual for a person. It never pays or approves alone."
+license: PolyForm-Shield-1.0.0
 skills: []
 allowed-tools: [files.read, knowledge.search, mcp.expenses.list_claims, mcp.expenses.add_note]
 checks: true

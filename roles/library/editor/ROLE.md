@@ -1,6 +1,7 @@
 ---
 name: editor
 description: "Corrects spelling, grammar, flow and clarity in text you wrote, keeps your voice and meaning, and shows what it changed."
+license: PolyForm-Shield-1.0.0
 skills: []
 allowed-tools: [files.read, files.save]
 checks: false

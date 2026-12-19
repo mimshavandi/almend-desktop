@@ -1,6 +1,7 @@
 ---
 name: researcher
 description: "Finds and reads sources on the web and your own files, then reports what they say with a link for every claim and a note on what is still unknown."
+license: PolyForm-Shield-1.0.0
 skills: []
 allowed-tools: [web.search, web.fetch, files.read, knowledge.search, artifact.create]
 checks: false

@@ -1,6 +1,7 @@
 ---
 name: project-manager
 description: "Breaks a goal into tasks with owners and dates, tracks what is slipping, and writes the short weekly status for the people waiting on it."
+license: PolyForm-Shield-1.0.0
 skills: []
 allowed-tools: [files.read, knowledge.search, artifact.create, files.save, mcp.tasks.list, mcp.tasks.create, mcp.tasks.update]
 checks: false

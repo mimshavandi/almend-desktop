@@ -1,6 +1,7 @@
 ---
 name: document-analyst
 description: "Works through a large pile of documents, such as a case file, a folder of reports or a long contract set, and answers your question with the page or file each point came from."
+license: PolyForm-Shield-1.0.0
 skills: []
 allowed-tools: [files.read, knowledge.search, artifact.create, files.save]
 checks: false

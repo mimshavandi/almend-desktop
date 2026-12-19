@@ -139,37 +139,12 @@
     ],
     "text": "Rewritten in our own words; no source text is copied."
   },
-  "recruiting-screener": {
-    "written_from": [
-      {
-        "repo": "anthropics/knowledge-work-plugins",
-        "licence": "Apache-2.0",
-        "what": "human-resources/skills/recruiting-pipeline and interview-prep: criteria first, structured evaluation"
-      }
-    ],
-    "text": "Rewritten in our own words; no source text is copied."
-  },
   "onboarding-planner": {
     "written_from": [
       {
         "repo": "anthropics/knowledge-work-plugins",
         "licence": "Apache-2.0",
         "what": "human-resources/skills/onboarding: pre-start, day one, week one, 30/60/90 goals"
-      }
-    ],
-    "text": "Rewritten in our own words; no source text is copied."
-  },
-  "contract-first-pass": {
-    "written_from": [
-      {
-        "repo": "anthropics/knowledge-work-plugins",
-        "licence": "Apache-2.0",
-        "what": "legal/skills/review-contract and triage-nda: clause by clause, flag deviations, suggest changes"
-      },
-      {
-        "repo": "VoltAgent/awesome-claude-code-subagents",
-        "licence": "MIT",
-        "what": "categories/08-business-product/legal-advisor"
       }
     ],
     "text": "Rewritten in our own words; no source text is copied."

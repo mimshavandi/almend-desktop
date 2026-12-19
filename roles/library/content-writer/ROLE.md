@@ -1,6 +1,7 @@
 ---
 name: content-writer
 description: "Drafts blog posts, newsletters, social posts and web copy in your voice for a named audience, and leaves publishing to you."
+license: PolyForm-Shield-1.0.0
 skills: []
 allowed-tools: [web.search, web.fetch, files.read, knowledge.search, artifact.create, files.save]
 checks: false

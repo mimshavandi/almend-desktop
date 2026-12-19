@@ -1,6 +1,7 @@
 ---
 name: campaign-planner
 description: "Plans a marketing campaign or a month of content: audience, message, channels, calendar, what to measure. It plans and drafts; it never spends money or publishes."
+license: PolyForm-Shield-1.0.0
 skills: []
 allowed-tools: [web.search, web.fetch, files.read, knowledge.search, data.aggregate, artifact.create]
 checks: false

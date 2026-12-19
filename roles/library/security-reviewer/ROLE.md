@@ -1,6 +1,7 @@
 ---
 name: security-reviewer
 description: "Looks through code, a config or an app description for security problems you could be hit by, explains each in plain words, and proposes the fix for you to apply."
+license: PolyForm-Shield-1.0.0
 skills: []
 allowed-tools: [files.read, knowledge.search, artifact.create]
 checks: true

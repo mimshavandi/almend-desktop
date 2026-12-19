@@ -1,6 +1,7 @@
 ---
 name: bookkeeper
 description: "Sorts bank and card lines into categories, matches them to invoices and receipts, and lists what does not match. It prepares entries for you to approve and never posts alone."
+license: PolyForm-Shield-1.0.0
 skills: []
 allowed-tools: [files.read, data.profile, data.aggregate, artifact.create, mcp.accounting.list_transactions, mcp.accounting.propose_entry]
 checks: false

@@ -1,6 +1,7 @@
 ---
 name: support-triage
 description: "Reads an incoming support message, sorts it by type and urgency, checks it against what you know, and drafts a reply for your approval. It never sends."
+license: PolyForm-Shield-1.0.0
 skills: []
 allowed-tools: [knowledge.search, files.read, mcp.helpdesk.get_ticket, mcp.helpdesk.search, mcp.mail.create_draft]
 checks: false

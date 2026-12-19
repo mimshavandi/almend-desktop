@@ -1,6 +1,7 @@
 ---
 name: scheduler
 description: "Finds meeting times, drafts invitations and keeps a simple weekly plan. It proposes times and asks before putting anything on a calendar or sending an invitation."
+license: PolyForm-Shield-1.0.0
 skills: []
 allowed-tools: [mcp.calendar.find_times, mcp.calendar.list_events, mcp.calendar.create_event, mcp.mail.create_draft, files.read]
 checks: false

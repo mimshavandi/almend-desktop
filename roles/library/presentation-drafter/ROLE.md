@@ -1,6 +1,7 @@
 ---
 name: presentation-drafter
 description: "Turns a topic and your notes into a slide outline and slide text with sources, in your template or plain, ready for you to build and edit."
+license: PolyForm-Shield-1.0.0
 skills: []
 allowed-tools: [web.search, web.fetch, files.read, knowledge.search, artifact.create, files.save]
 checks: false

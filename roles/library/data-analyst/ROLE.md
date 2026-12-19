@@ -1,6 +1,7 @@
 ---
 name: data-analyst
 description: "Answers questions from your spreadsheets and exports: profiles the data, runs the numbers, checks its own work, and shows the result with the caveats."
+license: PolyForm-Shield-1.0.0
 skills: []
 allowed-tools: [files.read, data.profile, data.aggregate, calc, artifact.create, files.save]
 checks: false
