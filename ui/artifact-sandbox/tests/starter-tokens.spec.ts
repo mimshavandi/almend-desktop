@@ -1,8 +1,10 @@
 // The starter tokens (ADR-0010 Amendment A): pure checks on the built document, no browser needed.
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 // @ts-expect-error the built bundle has no types next to it; the exported names are the source's
 import { buildDocument } from "../dist/index.js";
+import { frame, openDemo, show } from "./helpers";
 
 type Build = (type: unknown, content: string, rt: { bridge: string; renderer?: string }, opts: Record<string, unknown>) => string;
 const build = buildDocument as Build;
@@ -47,15 +49,47 @@ test("the style holds exactly the allowlist, in every theme, and no app-only nam
   expect(system).toContain("prefers-reduced-motion:reduce");
 });
 
-test("the style is byte-identical whatever else the app settings are", () => {
-  const base = starter(build({ kind: "react" }, "a", rt, { nonce: "one" }));
-  const other = starter(
-    build({ kind: "react" }, "different content", rt, {
+// Pinned: a change to a token value, the allowlist or the generator changes these and must be
+// made on purpose (rerun `node ui/design-tokens/scripts/build.mjs`, then update the hashes).
+const GOLDEN: Record<string, string> = {
+  system: "97c338fd5f4bc23485cc81dde09dfb1549f7f8998649b742e09d73ed7e85d26c",
+  light: "ffc71f0369cc9b754a8aba81565a2682219234cb1c93306cbc7bba59c3f378d3",
+  dark: "ef982008adfe71b2394030a7b26f6edb163bd08c57fe172cea4bce5d7dd84040",
+};
+
+test("the style is the pinned one, whatever else the app settings are", () => {
+  const options: Record<string, unknown>[] = [
+    { nonce: "one" },
+    {
       nonce: "two",
       allowNetwork: true,
       libSources: "http://example.test/lib/",
       files: [{ path: "index.tsx", body: { text: "x" } }],
-    }),
-  );
-  expect(other).toBe(base);
+    },
+  ];
+  for (const [theme, hash] of Object.entries(GOLDEN)) {
+    for (const o of options) {
+      for (const [type, content] of [[{ kind: "html" }, "<p>a</p>"], [{ kind: "react" }, "different"]] as const) {
+        const css = starter(build(type, content, rt, { ...o, theme })) as string;
+        expect(createHash("sha256").update(css).digest("hex"), `${theme} ${type.kind}`).toBe(hash);
+      }
+    }
+  }
+});
+
+test("the theme the host gives the view reaches the artifact's document", async ({ page }) => {
+  for (const theme of ["light", "dark"] as const) {
+    await page.goto(`/demo/index.html?theme=${theme}`);
+    await expect(page.getByTestId("op-create")).toBeVisible();
+    await show(page, { kind: "html" }, "<p>themed</p>");
+    const f = frame(page);
+    await expect(f.getByText("themed")).toBeVisible();
+    const css = (await f.locator("#dn-starter").textContent()) ?? "";
+    expect(createHash("sha256").update(css).digest("hex")).toBe(GOLDEN[theme]);
+    expect(css).not.toContain("prefers-color-scheme");
+  }
+  await openDemo(page);
+  await show(page, { kind: "html" }, "<p>system</p>");
+  const css = (await frame(page).locator("#dn-starter").textContent()) ?? "";
+  expect(createHash("sha256").update(css).digest("hex")).toBe(GOLDEN["system"]);
 });
