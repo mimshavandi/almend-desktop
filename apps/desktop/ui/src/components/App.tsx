@@ -42,6 +42,7 @@ import { AddonView } from "./AddonView";
 import { resetAt, type RateLimit } from "./RateLimited";
 import { ChatView, type ArtifactCardInfo } from "./ChatView";
 import { ChatModelPicker } from "./ChatModelPicker";
+import { ChatTitle } from "./ChatTitle";
 import { usePresets } from "./FreePlans";
 import { ProjectHome, type SettingsTarget } from "./ProjectHome";
 import { ProjectsPage } from "./ProjectsPage";
@@ -885,12 +886,50 @@ function Shell({ api }: { api: Api }) {
     [api, refreshConversations],
   );
 
+  // "New project…" in the chat menu: the chat (or a new chat, `null`) moves into the project
+  // once it is created (ChatMenu). `undefined`: the project was started from elsewhere.
+  const moveIntoNew = useRef<Id | null | undefined>(undefined);
+  const newProjectFor = useCallback((conversationId: Id | null) => {
+    moveIntoNew.current = conversationId;
+    setView({ kind: "project", id: "new" });
+  }, []);
+
   const projectCreated = useCallback(
-    (p: Project) => {
-      void refreshProjects();
+    async (p: Project) => {
+      const into = moveIntoNew.current;
+      moveIntoNew.current = undefined;
+      await refreshProjects();
+      if (into === null) {
+        // A chat with nothing sent yet starts in the new project.
+        setNewChatProject(p.id);
+        setView({ kind: "chat" });
+        return;
+      }
+      if (into !== undefined) {
+        try {
+          const before = await api.moveConversation(into, p.id);
+          await refreshConversations();
+          toast({
+            tone: "info",
+            title: `Moved to “${p.name}”`,
+            duration: 10_000,
+            action: {
+              label: "Undo",
+              onAction: () => {
+                void api
+                  .moveConversation(into, before)
+                  .then(() => Promise.all([refreshConversations(), refreshProjects()]))
+                  .catch((e: unknown) => toast({ tone: "error", title: `Couldn't move the chat back. ${errorMessage(e)}` }));
+              },
+            },
+          });
+        } catch (e) {
+          toast({ tone: "error", title: `Couldn't move the chat. ${errorMessage(e)}` });
+        }
+      }
       setView({ kind: "project", id: p.id });
     },
-    [refreshProjects],
+    [api, refreshConversations, refreshProjects, toast],
   );
 
   const projectSaved = useCallback((p: Project) => {
@@ -1151,9 +1190,25 @@ function Shell({ api }: { api: Api }) {
           </IconButton>
         </div>
         <div className="titlebar-main" data-tauri-drag-region>
-          <div className="titlebar-title" data-tauri-drag-region>
-            {title}
-          </div>
+          {view.kind === "chat" ? (
+            <ChatTitle
+              title={chatTitle}
+              project={chatProject}
+              projects={projects}
+              saved={activeConversation !== undefined}
+              onOpenProject={(id) => setView({ kind: "project", id })}
+              onRename={(t) => (activeConversation === undefined ? Promise.resolve() : renameChat(activeConversation, t))}
+              onMove={(pid) => moveChat(pid)}
+              onNewProject={() => newProjectFor(chat.conversationId)}
+              onDelete={() => {
+                if (activeConversation !== undefined) void remove(activeConversation);
+              }}
+            />
+          ) : (
+            <div className="titlebar-title" data-tauri-drag-region>
+              {title}
+            </div>
+          )}
           <div className="titlebar-chip">
             {view.kind === "chat" && (
               <ChatModelPicker
@@ -1206,6 +1261,7 @@ function Shell({ api }: { api: Api }) {
           onDelete={(c) => void remove(c)}
           onMove={(c, pid) => moveChat(pid, c.id)}
           onRename={renameChat}
+          onNewProject={(c) => newProjectFor(c.id)}
           onRetry={() => void refreshConversations()}
           onSettings={goSettings}
         />
@@ -1352,9 +1408,6 @@ function Shell({ api }: { api: Api }) {
             skill={skill}
             answerSkills={answerSkills}
             onSkill={(n) => void chooseSkill(n)}
-            projects={projects}
-            projectId={chatProjectId}
-            onProject={(pid) => void moveChat(pid)}
             attachments={attachments}
           />
         ) : view.kind === "projects" ? (
