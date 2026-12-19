@@ -66,9 +66,19 @@ fn read_frame(r: &mut impl Read, cap: usize) -> io::Result<Vec<u8>> {
             format!("a frame of {len} bytes is over the {cap}-byte limit"),
         ));
     }
-    let mut out = vec![0u8; len];
-    r.read_exact(&mut out)?;
-    Ok(out)
+    read_exactly(r, len)
+}
+
+/// `len` bytes, allocated as they arrive: a sender that promises more than it sends costs
+/// what it sent, not what it promised.
+fn read_exactly(r: &mut impl Read, len: usize) -> io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    r.take(len as u64).read_to_end(&mut out)?;
+    if out.len() == len {
+        Ok(out)
+    } else {
+        Err(io::ErrorKind::UnexpectedEof.into())
+    }
 }
 
 /// What the helper does: reads one request from `input`, reads the document, writes one reply
@@ -82,8 +92,7 @@ pub fn serve(input: &mut impl Read, output: &mut impl Write) -> io::Result<()> {
             error: DocError::TooLarge,
         }
     } else {
-        let mut bytes = vec![0u8; request.len as usize];
-        input.read_exact(&mut bytes)?;
+        let bytes = read_exactly(input, request.len as usize)?;
         let name = request.name;
         // A thread with room for deep PDF structures; the app kills the process if it runs on.
         let worker = std::thread::Builder::new()
@@ -258,8 +267,13 @@ impl Client {
         let path = self.path.as_deref().ok_or(DocError::NoReader)?;
         let _place = self.places.take().ok_or(DocError::Busy)?;
         let mut cmd = (self.launch)(path);
-        cmd.env_clear()
-            .stdin(Stdio::piped())
+        cmd.env_clear();
+        // Windows programs start without it only by luck.
+        #[cfg(windows)]
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            cmd.env("SystemRoot", root);
+        }
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         #[cfg(windows)]
@@ -312,12 +326,24 @@ impl Client {
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             }
+            if child.try_wait().ok().flatten().is_some() {
+                // It has ended: its answer, or the end of its output, is next.
+                continue;
+            }
             sys.refresh_processes_specifics(
                 ProcessesToUpdate::Some(&[pid]),
                 true,
                 ProcessRefreshKind::nothing().with_memory(),
             );
-            let memory = sys.process(pid).map_or(0, sysinfo::Process::memory);
+            let Some(process) = sys.process(pid) else {
+                // Memory that can't be watched can't be limited: not 0 bytes.
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(DocError::Unreadable(
+                    "it couldn't be watched while it was read".into(),
+                ));
+            };
+            let memory = process.memory();
             let over = if start.elapsed() > self.limits.wall {
                 Some(DocError::TooSlow)
             } else if memory > self.limits.memory {
@@ -339,13 +365,35 @@ fn stopped() -> DocError {
     DocError::Unreadable("reading it stopped without an answer".into())
 }
 
+/// A refusal from the helper, which has just read a hostile file: what it can't say for itself
+/// (the app's own states) is not believed, and a message that isn't plain words is replaced.
+fn trusted(error: DocError) -> DocError {
+    match error {
+        DocError::Busy | DocError::NoReader => {
+            DocError::Unreadable("the reader's answer wasn't understood".into())
+        }
+        DocError::Unreadable(m) if !plain(&m) => {
+            DocError::Unreadable("it's damaged or isn't a document".into())
+        }
+        other => other,
+    }
+}
+
+/// A short sentence of letters, digits, spaces and a little punctuation.
+pub(crate) fn plain(message: &str) -> bool {
+    message.chars().count() <= 120
+        && message
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || " '-,.()/".contains(c))
+}
+
 /// A helper's answer, checked: it comes from a process that has just read a hostile file.
 fn parse(frame: io::Result<Vec<u8>>) -> Result<Extracted, DocError> {
     let bytes = frame.map_err(|_| stopped())?;
     let reply: Reply = serde_json::from_slice(&bytes)
         .map_err(|_| DocError::Unreadable("the reader's answer wasn't understood".into()))?;
     match reply {
-        Reply::Failed { error } => Err(error),
+        Reply::Failed { error } => Err(trusted(error)),
         Reply::Read { text } => {
             let sane = text.text.len() <= MAX_TEXT_BYTES
                 && text.pages.is_none_or(|p| p <= MAX_PAGES)

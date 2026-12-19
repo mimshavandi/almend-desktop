@@ -1066,3 +1066,29 @@ fn a_predictor_row_as_wide_as_memory_is_refused() {
         Err(DocError::TooMuchData)
     );
 }
+
+#[test]
+fn every_refusal_the_readers_give_is_plain_words_the_app_will_believe() {
+    use crate::helper::plain;
+    let mut seen = 0;
+    let mut check = |got: Result<Extracted, DocError>| {
+        if let Err(DocError::Unreadable(m)) = got {
+            assert!(plain(&m), "{m}");
+            seen += 1;
+        }
+    };
+    check(extract("a.pdf", b"not a pdf"));
+    check(extract("a.docx", b"not a zip"));
+    check(extract("a.pdf", &objstm_bomb("/A [1-2]", 1)));
+    let objs = a_page_and_filler(17);
+    check(extract(
+        "a.pdf",
+        &assemble_with_offset(&objs, 7, |o, _| o + 3),
+    ));
+    check(extract("a.pdf", &with_xref_stream(true)));
+    check(extract(
+        "a.pdf",
+        &assemble(&[b"<< /Length 99999 >>\nstream\nabc\nendstream".to_vec()]),
+    ));
+    assert!(seen >= 5, "{seen}");
+}
