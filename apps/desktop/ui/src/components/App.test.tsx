@@ -1010,6 +1010,23 @@ describe("App", () => {
     expect(answer.getAttribute("aria-label")).toMatch(/^AI answer from /);
   });
 
+  it("shows the reasoning the model has done before its answer starts, and drops the line when it does", async () => {
+    const { api, emit } = fakeApi();
+    render(<App api={api} />);
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "Edit the report" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await screen.findByRole("button", { name: "Stop answer" });
+    expect(await screen.findByText("Thinking…")).toBeTruthy();
+    act(() => {
+      emit({ type: "reasoning_delta", message_id: "id-3", text: "x".repeat(1500) });
+      emit({ type: "reasoning_delta", message_id: "id-3", text: "y".repeat(340) });
+    });
+    expect(await screen.findByText("Reasoned 1,840 characters so far")).toBeTruthy();
+    act(() => emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "Done." }));
+    await waitFor(() => expect(screen.queryByTestId("run-progress")).toBeNull());
+  });
+
   it("reports a problem or an answer without sending chat content", async () => {
     const { api, emit, reports, msgs } = fakeApi();
     render(<App api={api} />);

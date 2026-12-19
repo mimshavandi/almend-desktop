@@ -607,7 +607,7 @@ function Shell({ api }: { api: Api }) {
         }
         return;
       }
-      dispatch({ kind: "event", event });
+      dispatch({ kind: "event", event, at: Date.now() });
       if (event.type === "error") {
         if (event.recovery.some((r) => r.action === "new_chat")) {
           setNewChatFor((ids) => [...ids, event.message_id]);
@@ -709,7 +709,7 @@ function Shell({ api }: { api: Api }) {
           dispatch({ kind: "sending" });
         }
         const turn = await api.sendMessage(id, text, onEvent);
-        dispatch({ kind: "turn_started", conversationId: id, turn });
+        dispatch({ kind: "turn_started", conversationId: id, turn, at: Date.now() });
         noteAnswerSkill(turn);
         void refreshConversations();
         return true;
@@ -738,7 +738,7 @@ function Shell({ api }: { api: Api }) {
       dispatch({ kind: "sending" });
       try {
         const turn = await api.sendMessage(id, text, onEvent);
-        dispatch({ kind: "turn_started", conversationId: id, turn });
+        dispatch({ kind: "turn_started", conversationId: id, turn, at: Date.now() });
         noteAnswerSkill(turn);
         void refreshConversations();
         void refreshProjects();
@@ -794,7 +794,7 @@ function Shell({ api }: { api: Api }) {
     dispatch({ kind: "sending" });
     try {
       const turn = await api.regenerate(id, onEvent);
-      dispatch({ kind: "turn_started", conversationId: id, turn });
+      dispatch({ kind: "turn_started", conversationId: id, turn, at: Date.now() });
       noteAnswerSkill(turn);
     } catch (e) {
       dispatch({ kind: "turn_failed" });
