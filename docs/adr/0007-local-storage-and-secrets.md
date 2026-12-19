@@ -17,21 +17,31 @@ Single-user, zero-setup. The team product syncs selected tables (ADR-0008), so s
 
 **Decision.**
 1. **Each message names the message before it on its path.** `store_messages` gets a `parent_id` column, NULL for a chat's first message.
-   - A migration fills it for existing chats: each message's parent is the one before it by `(created_at, id)`. Existing chats stay linear, and nothing is deleted.
    - New messages get the end of the shown path (point 3) as their parent.
-2. **Versions are siblings.** Messages with the same parent are versions of one turn, ordered by `(created_at, id)`. "2 of 3" is a message's place among them.
-   - Today only **Edit** adds a sibling. It's refused while an answer is streaming, and for a message that isn't on the shown path. At most 20 versions per turn, with a clear error.
-   - **Regenerate** is unchanged: it still deletes the old answer. Keeping regenerated answers as versions is a later question for the owner, and needs no further schema change.
-3. **The shown path.** A chat shows one path from its first message: at each fork, the version chosen on this device, or else the newest.
+   - `add_message_after(after, m)` (content put back after a marker, #484) gives `m` the parent `after`. Children of `after` move under `m` in the same transaction, so the put-back sits in the middle of the path as it does today and no fork appears.
+   - `parent_id` never changes otherwise.
+2. **Backfill.** A migration fills `parent_id` for existing chats: each message's parent is the one before it by `(created_at, id)`, where equal times are ordered by id. Existing chats stay linear, and nothing is deleted.
+   - The backfill changes neither `updated_at` nor the sync log. It runs with `store_sync_state.enabled = 0` and restores the old value after, so the message triggers log nothing. An upgrade therefore re-sends no message, unlike the minor-8 removal catch-up.
+3. **Versions are siblings.** Messages with the same parent are versions of one turn, ordered by `(created_at, id)`. "2 of 3" is a message's place among them.
+   - Today only **Edit** adds a sibling. It's refused while an answer is streaming, and for a message that isn't on the shown path.
+   - At most 20 versions per turn: Edit is refused past that, with a clear error. The cap applies only when this device adds a version. Sync never refuses a record because its fork is over the cap (two devices can each add the 20th), and the arrows show the real count.
+   - **Regenerate** still replaces the old answer. Keeping regenerated answers as versions is a later question for the owner, and needs no further schema change.
+4. **The shown path.** A chat shows one path from its first message: at each fork, the version chosen on this device, or else the newest.
    - The choice lives in a new table `store_message_choice (conversation_id, parent_key, chosen_id)`, where `parent_key` is the fork's parent id or `''` for the first message. Rows go with the chat (`ON DELETE CASCADE`).
    - **The choice stays on each device and doesn't sync.** It's a view choice: each device shows the newest version until the person picks another there.
    - Switching versions writes only the choice row. No message changes, so nothing is re-logged for sync.
-4. **The model sees only the shown path.** `list_messages`, and so the model's context, a chat's origins (ADR-0022), its running summary, export and the UI, return the shown path only. Hidden versions never reach a model.
-   - A running summary whose first verbatim message leaves the shown path is dropped, as `truncate_from` already does (#510).
-   - Code that must see every row, such as sync, retention, purge and removals, uses a separate `list_all_messages`.
-5. **Deletes reach every version.** Purge, retention, expiry and redaction (ADR-0022, ADR-0027) apply to all rows of a chat, hidden versions included.
+   - **A delete never promotes a hidden version.** When a message on this device's shown path is deleted (here, or by a record from another device, an older one included), the fork it was on gets a choice row naming the deleted id, unless it has one already. The path then ends at that fork's parent, as it does today when the last messages are deleted. The arrows still offer the versions that remain, but none is shown until the person picks it.
+5. **What reads what.**
+   - **The shown path.** `list_messages` returns the shown path only. Its callers keep it: the model's context, a chat's origins (ADR-0022), its running summary, export, the UI (`AppState::list_messages`), chat search (`dn-memory` `transcript`, which feeds the index), the project knowledge read, the artifact and add-on reads of a chat, and the "search again" words around a removed message. Hidden versions never reach a model, the search index, memory or an export.
+   - **Every row.** A new `list_all_messages` returns every row of a chat, hidden versions included. Sync, retention, purge, expiry and redaction (ADR-0022, ADR-0027) use it or query by id directly.
+   - **By-id reads see every row.** `get_message` is built on `list_messages` today, so it would say NotFound for a hidden version. It becomes a direct query by id, so redaction, the sync `message()` read, retention and the report command find any row.
+6. **Regenerate deletes only its own branch.** `truncate_from(conversation, from)` deletes by `(created_at, id) >= from` today. That would also delete other versions made later. It becomes: delete `from` and its descendants (a recursive query on `parent_id`), and nothing else. Regenerate never touches another version.
+7. **Leaving the shown path drops the summary.** A running summary whose first verbatim message leaves the shown path is dropped. This happens on an Edit, on a version switch, and on a delete, as `truncate_from` already does (#510).
+8. **The search index follows the path.** A version switch or an Edit re-indexes that chat on that device (`index_chat`), so search finds the shown path only.
+9. **Deletes reach every version.** Purge, retention, expiry and redaction apply to every row of a chat, hidden versions included. A test covers a hidden version whose origin is revoked: it's redacted on this device and on a peer.
 
 **Consequences.**
-- Every caller of `list_messages` gets the shown path without a change. The few that need every row are named in the PR that builds this.
-- Sync carries `parent_id` and needs protocol minor 10, with a hold-back for older peers (ADR-0014 §3, Amendment of 2026-12-19; `docs/design/dn-sync.md` §6.3).
+- Every caller of `list_messages` gets the shown path without a change. The ones that need every row move to `list_all_messages` or a query by id (point 5).
+- Sync carries `parent_id` from protocol minor 10. An edit stays on its device until every device in the group is at minor 10 (ADR-0014 §3, Amendment of 2026-12-19; `docs/design/dn-sync.md` §6.3.1).
 - Artifacts stay chat-wide and append-only. An artifact made by a hidden answer stays in the pane's list, but its card shows only with its answer.
+- Shared spaces don't share chats (ADR-0035), so versions don't interact with them.
