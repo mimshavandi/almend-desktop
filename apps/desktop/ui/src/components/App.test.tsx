@@ -2613,6 +2613,13 @@ describe("Pinned projects and chats (#1141)", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     fireEvent.submit(input.closest("form")!);
     await waitFor(() => expect(project.renames).toEqual([["c1", "Final notes"]]));
+    // Renaming hands focus back to the chat's row on the next frame; a menu opened before that
+    // loses focus and closes.
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(screen.getByTestId("project-chats")).getByRole("button", { name: /^Final notes/ }),
+      ),
+    );
     await homeChatMenuItem("Final notes", "Delete");
     expect(await screen.findByText("Deleted “Final notes”")).toBeTruthy();
     // The project's home stays open.
