@@ -596,7 +596,7 @@ function Shell({ api }: { api: Api }) {
         }
         return;
       }
-      dispatch({ kind: "event", event });
+      dispatch({ kind: "event", event, at: Date.now() });
       if (event.type === "error") {
         if (event.recovery.some((r) => r.action === "new_chat")) {
           setNewChatFor((ids) => [...ids, event.message_id]);
@@ -698,7 +698,7 @@ function Shell({ api }: { api: Api }) {
           dispatch({ kind: "sending" });
         }
         const turn = await api.sendMessage(id, text, onEvent);
-        dispatch({ kind: "turn_started", conversationId: id, turn });
+        dispatch({ kind: "turn_started", conversationId: id, turn, at: Date.now() });
         noteAnswerSkill(turn);
         void refreshConversations();
         return true;
@@ -727,7 +727,7 @@ function Shell({ api }: { api: Api }) {
       dispatch({ kind: "sending" });
       try {
         const turn = await api.sendMessage(id, text, onEvent);
-        dispatch({ kind: "turn_started", conversationId: id, turn });
+        dispatch({ kind: "turn_started", conversationId: id, turn, at: Date.now() });
         noteAnswerSkill(turn);
         void refreshConversations();
         void refreshProjects();
@@ -746,12 +746,15 @@ function Shell({ api }: { api: Api }) {
   );
 
   const togglePin = useCallback(
-    async (kind: PinKind, id: Id, pinned: boolean, what: string) => {
+    /** Whether it worked: a page that moved focus ahead of the change needs to know. */
+    async (kind: PinKind, id: Id, pinned: boolean, what: string): Promise<boolean> => {
       try {
         await api.setPinned(kind, id, pinned);
         setPins(await api.listPins());
+        return true;
       } catch (e) {
         toast({ tone: "error", title: `Couldn't ${pinned ? "pin" : "unpin"} ${what}. ${errorMessage(e)}` });
+        return false;
       }
     },
     [api, toast],
@@ -780,7 +783,7 @@ function Shell({ api }: { api: Api }) {
     dispatch({ kind: "sending" });
     try {
       const turn = await api.regenerate(id, onEvent);
-      dispatch({ kind: "turn_started", conversationId: id, turn });
+      dispatch({ kind: "turn_started", conversationId: id, turn, at: Date.now() });
       noteAnswerSkill(turn);
     } catch (e) {
       dispatch({ kind: "turn_failed" });
@@ -905,7 +908,6 @@ function Shell({ api }: { api: Api }) {
         toast({ tone: "error", title: `Couldn't delete the project. ${errorMessage(e)}` });
         return;
       }
-      setProjectDrafts(({ [p.id]: _gone, ...rest }) => rest);
       void refreshProjects();
       // A failed reload shows the list's error with Retry; no guessed list stands in for it.
       let next: Id | null = null;
@@ -927,15 +929,20 @@ function Shell({ api }: { api: Api }) {
             ? `Deleted “${p.name}”`
             : `Deleted “${p.name}” and its ${chats === 1 ? "chat" : `${chats} chats`}`,
         duration: 10_000,
+        // Unsaved edits to the name and instructions stay until the undo window closes, so Undo
+        // brings them back with the project.
+        onExpire: () => setProjectDrafts(({ [p.id]: _gone, ...rest }) => rest),
         action: {
           label: "Undo",
           onAction: () => {
             void api
               .restoreProject(p.id)
               .then(() => Promise.all([refreshProjects(), refreshConversations()]))
-              .catch((e: unknown) =>
-                toast({ tone: "error", title: `Couldn't restore the project. ${errorMessage(e)}` }),
-              );
+              .catch((e: unknown) => {
+                // Nothing came back, so the kept edits have no project to return to.
+                setProjectDrafts(({ [p.id]: _gone, ...rest }) => rest);
+                toast({ tone: "error", title: `Couldn't restore the project. ${errorMessage(e)}` });
+              });
           },
         },
       });
@@ -1359,7 +1366,7 @@ function Shell({ api }: { api: Api }) {
             onOpen={(id) => setView({ kind: "project", id })}
             onOpenSettings={(id) => setView({ kind: "project", id, settings: {} })}
             onNew={() => setView({ kind: "project", id: "new" })}
-            onTogglePin={(p) => void togglePin("project", p.id, !pins.projects.includes(p.id), `“${p.name}”`)}
+            onTogglePin={(p) => togglePin("project", p.id, !pins.projects.includes(p.id), `“${p.name}”`)}
             onDelete={(p) => void removeProject(p)}
             onRetry={() => void refreshProjects()}
           />
@@ -1420,9 +1427,7 @@ function Shell({ api }: { api: Api }) {
                 onTogglePinProject={() =>
                   void togglePin("project", openProject.id, !pins.projects.includes(openProject.id), `“${openProject.name}”`)
                 }
-                onTogglePinChat={(c) =>
-                  void togglePin("chat", c.id, !pins.chats.includes(c.id), `“${c.title}”`)
-                }
+                onTogglePinChat={(c) => togglePin("chat", c.id, !pins.chats.includes(c.id), `“${c.title}”`)}
                 onSettings={(focus) =>
                   setView({ kind: "project", id: openProject.id, settings: focus === undefined ? {} : { focus } })
                 }
