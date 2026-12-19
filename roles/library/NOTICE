@@ -1,0 +1,33 @@
+Almend role library: third-party attributions
+
+The role files in this folder are written in our own words for Almend's Role
+format. They do not contain text copied from the sources below. Each role was
+written after reading the source named in PROVENANCE.json, and borrows only the
+general approach (the steps a good practitioner takes). We list the sources
+because their licences ask for credit, and as a courtesy where they do not.
+
+1. google/adk-samples (https://github.com/google/adk-samples)
+   Licence: Apache License 2.0 (LICENSE at the repository root).
+   Copyright (c) Google LLC. Used as a reference for: deep-search, llm-auditor,
+   ambient-expense-agent, brand-aligned-presentations, brand-search-optimization,
+   high-volume-document-analyzer, code-security-fixer.
+   Changes: our roles are new text with a different structure, tools and
+   approval rules. They are not endorsed by Google.
+
+2. anthropics/knowledge-work-plugins (https://github.com/anthropics/knowledge-work-plugins)
+   Licence: Apache License 2.0 (LICENSE at the repository root).
+   Copyright (c) Anthropic, PBC. Used as a reference for the customer-support,
+   sales, marketing, finance, legal, human-resources, operations, data and
+   productivity skills named in PROVENANCE.json.
+   Changes: our roles are new text, not derived copies. They are not endorsed
+   by Anthropic.
+
+3. VoltAgent/awesome-claude-code-subagents (https://github.com/VoltAgent/awesome-claude-code-subagents)
+   Licence: MIT. Copyright (c) 2025 VoltAgent. Used as a reference for the
+   research-analyst, project-manager, content-quality-editor, legal-advisor,
+   code-reviewer and security-auditor agents.
+
+The Apache License 2.0 is at https://www.apache.org/licenses/LICENSE-2.0 and the
+MIT licence at https://opensource.org/license/mit. If a maintainer finds that a
+role is closer to its source than this notice says, tell us and we will change
+or remove it.
