@@ -732,7 +732,7 @@ function Shell({ api }: { api: Api }) {
         void api.listBlockSends(id).then((s) => {
           if (openIdRef.current === id) setSentBlocks(s);
         });
-        dispatch({ kind: "turn_started", conversationId: id, turn });
+        dispatch({ kind: "turn_started", conversationId: id, turn, at: Date.now() });
         noteAnswerSkill(turn);
         void refreshConversations();
         return true;
