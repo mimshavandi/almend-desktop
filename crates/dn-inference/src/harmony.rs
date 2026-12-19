@@ -150,8 +150,9 @@ impl HarmonyParser {
         }
     }
 
-    /// The least time between two progress events of a call (tests use zero).
-    pub fn with_progress_gap(mut self, gap: Duration) -> Self {
+    /// The least time between two progress events of a call (tests set their own).
+    #[cfg(test)]
+    fn with_progress_gap(mut self, gap: Duration) -> Self {
         self.progress_gap = gap;
         self
     }
@@ -1028,15 +1029,10 @@ mod tests {
         let ev = feed_call(&mut p, "create_artifact", &pieces, true);
         let progress = progress_of(&ev);
         // From the first 256 bytes, then every 256 bytes or more; never every token.
-        assert!(progress.first().is_some_and(|p| p.1 >= 256), "{progress:?}");
-        assert!(
-            progress.len() >= 3 && progress.len() < pieces.len(),
-            "{progress:?}"
-        );
-        assert!(
-            progress.windows(2).all(|w| w[1].1 >= w[0].1 + 256),
-            "{progress:?}"
-        );
+        // 9 bytes of opening, then 100 a piece: 309, 609 and 909 are the first pieces past
+        // each 256-byte step.
+        let sizes: Vec<u32> = progress.iter().map(|p| p.1).collect();
+        assert_eq!(sizes, vec![309, 609, 909]);
         assert!(progress.iter().all(|(n, _)| n == "create_artifact"));
         // The call itself still arrives whole, after the progress.
         let last = ev.last().unwrap();
@@ -1052,26 +1048,53 @@ mod tests {
     }
 
     #[test]
-    fn progress_waits_for_the_gap_so_a_fast_stream_sends_a_few_a_second() {
-        // The default gap is a quarter second: a burst of 5 KiB in no time sends only the
-        // first event.
-        let mut p = HarmonyParser::new();
+    fn progress_waits_for_the_gap_and_goes_out_when_it_has_passed() {
+        let mut p = HarmonyParser::new().with_progress_gap(Duration::from_millis(40));
         let chunk = "y".repeat(512);
-        let pieces: Vec<&str> = std::iter::repeat_n(chunk.as_str(), 10).collect();
+        // A burst: the first event goes out at once, the rest are held back by the gap.
+        let pieces: Vec<&str> = std::iter::repeat_n(chunk.as_str(), 3).collect();
         let ev = feed_call(&mut p, "create_artifact", &pieces, false);
         assert_eq!(progress_of(&ev), vec![("create_artifact".to_string(), 512)]);
+        // Once the gap has passed, the next chunk sends one, with the size so far.
+        std::thread::sleep(Duration::from_millis(60));
+        let ev = p.feed(Piece::Text(&chunk));
+        assert_eq!(
+            progress_of(&ev),
+            vec![("create_artifact".to_string(), 2048)]
+        );
+    }
+
+    #[test]
+    fn each_call_counts_from_its_own_start() {
+        let mut p = HarmonyParser::new().with_progress_gap(Duration::ZERO);
+        let body = "z".repeat(300);
+        let first = feed_call(&mut p, "create_artifact", &[body.as_str()], true);
+        let second = feed_call(&mut p, "create_artifact", &[body.as_str()], true);
+        assert_eq!(
+            progress_of(&first),
+            vec![("create_artifact".to_string(), 300)]
+        );
+        assert_eq!(
+            progress_of(&second),
+            vec![("create_artifact".to_string(), 300)]
+        );
     }
 
     #[test]
     fn a_name_that_is_not_a_function_name_gets_no_progress_but_the_call_still_parses() {
-        let mut p = HarmonyParser::new().with_progress_gap(Duration::ZERO);
         let long = "a".repeat(PROGRESS_NAME_MAX + 1);
-        for name in [long.as_str(), "bad<name>"] {
-            let ev = feed_call(&mut p, name, &["{}"], true);
-            assert!(progress_of(&ev).is_empty(), "{name}");
+        // Long enough that a call with a good name would send progress.
+        let body = format!("{{\"x\":\"{}\"}}", "x".repeat(300));
+        let mut p = HarmonyParser::new().with_progress_gap(Duration::ZERO);
+        let ev = feed_call(&mut p, "good_name", &[body.as_str()], true);
+        assert_eq!(progress_of(&ev).len(), 1, "the control case sends one");
+        for name in [long.as_str(), "bad<name>", ""] {
+            let mut p = HarmonyParser::new().with_progress_gap(Duration::ZERO);
+            let ev = feed_call(&mut p, name, &[body.as_str()], true);
+            assert!(progress_of(&ev).is_empty(), "{name:?}");
             assert!(
                 ev.iter().any(|e| matches!(e, StreamEvent::ToolCall { .. })),
-                "{name}"
+                "{name:?}"
             );
         }
     }
