@@ -50,9 +50,11 @@ describe("Title bar layout follows the chat column", () => {
     expect(rule(".app.sidebar-collapsed .titlebar-main")).toMatch(/grid-column:\s*1\b/);
     expect(box).toMatch(/--dn-chat-max-width/);
     expect(box).toMatch(/--dn-space-6/);
-    // The chip ends at the box's right edge; the title is centred in it.
+    // The chat's place starts at the box's left edge and the chip ends at its right edge, apart
+    // (ChatTopBar, approved 2026-12-19).
     expect(rule(".titlebar-chip")).toMatch(/justify-self:\s*end/);
-    expect(rule(".titlebar-title")).toMatch(/text-align:\s*center/);
+    expect(rule(".titlebar-title")).toMatch(/justify-self:\s*start/);
+    expect(rule(".chat-path")).toMatch(/justify-self:\s*start/);
   });
 
   it("keeps the bar's buttons out of the title's way", () => {
