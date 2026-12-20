@@ -21,6 +21,7 @@
 mod activity_messages;
 mod addon_messages;
 pub mod addons;
+mod app_pairing;
 pub mod config;
 mod connect_messages;
 mod connect_signin;
@@ -145,6 +146,7 @@ pub struct Node {
     data_dir: PathBuf,
     #[cfg(unix)]
     pairing: control::PairingState,
+    app_pairings: Arc<app_pairing::AppPairings>,
     #[cfg(unix)]
     control: tokio::net::UnixListener,
     keys: Arc<DeviceKeys>,
@@ -481,6 +483,7 @@ impl Node {
             data_dir: data_dir.to_owned(),
             #[cfg(unix)]
             pairing: Arc::new(tokio::sync::Mutex::new(None)),
+            app_pairings: Default::default(),
             #[cfg(unix)]
             control,
             keys,
@@ -536,6 +539,7 @@ impl Node {
                 db: self.db.clone(),
                 base: base.clone(),
                 pairing: self.pairing.clone(),
+                app_pairings: self.app_pairings.clone(),
                 secrets: self.secrets.clone(),
                 group: self.group.clone(),
                 records: self.records.clone(),
@@ -593,6 +597,7 @@ impl Node {
                 base: base.clone(),
                 #[cfg(unix)]
                 pairing: self.pairing.clone(),
+                app_pairings: self.app_pairings.clone(),
                 secrets: self.secrets.clone(),
                 group: self.group.clone(),
                 records: self.records.clone(),
@@ -700,12 +705,15 @@ async fn licence_loop(
 }
 
 /// What every connection uses.
+#[derive(Clone)]
 struct Shared {
     keys: Arc<DeviceKeys>,
     db: Arc<Mutex<Connection>>,
     base: Arc<StatusBase>,
     #[cfg(unix)]
     pairing: control::PairingState,
+    /// The pairing a paired desktop opened, if one (protocol minor 10).
+    app_pairings: Arc<app_pairing::AppPairings>,
     secrets: Arc<dyn SecretStore>,
     group: Arc<Mutex<NodeGroup>>,
     records: Arc<NodeRecords>,
@@ -1227,6 +1235,10 @@ async fn handle(stream: TcpStream, peer: SocketAddr, shared: &Shared) {
                 }
             },
             Message::RemoveDevice { id } => remove_device(shared, &device, &id),
+            m @ (Message::PairStart { .. }
+            | Message::PairStatus
+            | Message::PairAnswer { .. }
+            | Message::PairCancel) => app_pairing::handle(shared, &device, m).await,
             Message::AddonsRequest => addon_messages::list(shared),
             Message::AddonConsent { message, signature } => {
                 addon_messages::apply(shared, &device, &message, &signature)
@@ -3675,6 +3687,7 @@ mod tests {
         let dir = TempDir::new("ckept");
         let (node, laptop, _, [twin, _]) = node_with_consents(&dir.0).await;
         let shared = |secrets: Arc<dyn SecretStore>| Shared {
+            app_pairings: Default::default(),
             keys: node.keys.clone(),
             db: node.db.clone(),
             base: Arc::new(StatusBase {
@@ -3714,6 +3727,7 @@ mod tests {
     /// What every connection uses, for a Node that isn't serving.
     fn shared_of(node: &Node) -> Shared {
         Shared {
+            app_pairings: Default::default(),
             keys: node.keys.clone(),
             db: node.db.clone(),
             base: Arc::new(StatusBase {
@@ -4492,6 +4506,346 @@ mod tests {
             assert!(third.is_err(), "it waits for a device, so it's still open");
             stop.notify_waiters();
             serving.await.unwrap().unwrap();
+        }
+
+        /// A running Node with `laptop` (a desktop) paired. Returns its address, key, and the
+        /// handle to stop it.
+        async fn serving_with(
+            dir: &Path,
+            members: &[(&DeviceKeys, &str, DeviceKind)],
+        ) -> (SocketAddr, [u8; 32], PublicIdentity, Node2) {
+            let node_pub = {
+                let node = started(dir).await;
+                let conn = lock(&node.db);
+                DeviceList::members(&conn).unwrap()[0].keys
+            };
+            {
+                let conn = dn_store::open(
+                    &dir.join(config::DATABASE_FILE),
+                    &[
+                        MigrationSet::new("sync", dn_sync::migrations()),
+                        MigrationSet::new("jobs", dn_jobs::migrations()),
+                    ],
+                )
+                .unwrap();
+                for (keys, name, kind) in members {
+                    DeviceList::add(&conn, &keys.public(), name, *kind, None, 1).unwrap();
+                }
+            }
+            let node = started(dir).await;
+            let addr = node.local_addr().unwrap();
+            let db = node.db.clone();
+            let stop = Arc::new(Notify::new());
+            let serving = tokio::spawn(node.serve(stop.clone()));
+            (
+                addr,
+                node_pub.ed25519,
+                node_pub,
+                Node2 { db, stop, serving },
+            )
+        }
+
+        async fn member(
+            addr: SocketAddr,
+            keys: &DeviceKeys,
+            node: &[u8; 32],
+        ) -> transport::Channel<TcpStream> {
+            let stream = TcpStream::connect(addr).await.unwrap();
+            transport::connect(stream, keys, node).await.unwrap()
+        }
+
+        async fn progress(
+            addr: SocketAddr,
+            keys: &DeviceKeys,
+            node: &[u8; 32],
+        ) -> transport::PairProgress {
+            let mut ch = member(addr, keys, node).await;
+            transport::request_pair_progress(&mut ch).await.unwrap()
+        }
+
+        /// Until `want` says so; a joining device needs a moment to reach the Node.
+        async fn progress_until(
+            addr: SocketAddr,
+            keys: &DeviceKeys,
+            node: &[u8; 32],
+            want: impl Fn(&transport::PairProgress) -> bool,
+        ) -> transport::PairProgress {
+            for _ in 0..100 {
+                let p = progress(addr, keys, node).await;
+                if want(&p) {
+                    return p;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            panic!(
+                "the pairing never got there: {:?}",
+                progress(addr, keys, node).await
+            );
+        }
+
+        async fn open(
+            addr: SocketAddr,
+            keys: &DeviceKeys,
+            node: &[u8; 32],
+        ) -> transport::PairStartOutcome {
+            let mut ch = member(addr, keys, node).await;
+            transport::send_pair_start(&mut ch, Some(addr.to_string()), None)
+                .await
+                .unwrap()
+        }
+
+        fn link_of(offer: transport::PairStartOutcome) -> PairingLink {
+            let transport::PairStartOutcome::Offer { link, expires_at } = offer else {
+                panic!("expected a code: {offer:?}");
+            };
+            assert!(expires_at > now_secs() as u64);
+            PairingLink::parse(&link, now_secs() as u64).unwrap()
+        }
+
+        /// ADR-0014 §2: a paired desktop opens the pairing, a phone joins with the code, and
+        /// the desktop that opened it confirms the numbers.
+        #[tokio::test]
+        async fn a_paired_desktop_opens_a_pairing_and_confirms_the_numbers() {
+            let dir = TempDir::new("ap-ok");
+            init(&dir.0, SecretsConfig::InsecurePlaintext);
+            let laptop = DeviceKeys::generate().unwrap();
+            let phone = DeviceKeys::generate().unwrap();
+            let (addr, node_key, node_pub, node) =
+                serving_with(&dir.0, &[(&laptop, "MacBook Pro", DeviceKind::Desktop)]).await;
+            assert_eq!(
+                progress(addr, &laptop, &node_key).await,
+                transport::PairProgress::None
+            );
+            let link = link_of(open(addr, &laptop, &node_key).await);
+            assert!(matches!(
+                progress(addr, &laptop, &node_key).await,
+                transport::PairProgress::Waiting { .. }
+            ));
+            let phone_pub = phone.public();
+            let joining = tokio::spawn({
+                async move {
+                    let stream = TcpStream::connect(addr).await.unwrap();
+                    let pending =
+                        transport::join(stream, &phone, &link, "Work phone", DeviceKind::Phone)
+                            .await?;
+                    pending.answer().await.map(|_| ())
+                }
+            });
+            let want = CheckNumbers::new(&node_pub, &phone_pub).to_string();
+            let seen = progress_until(addr, &laptop, &node_key, |p| {
+                matches!(p, transport::PairProgress::Joining { .. })
+            })
+            .await;
+            let transport::PairProgress::Joining {
+                name,
+                kind,
+                numbers,
+            } = seen
+            else {
+                unreachable!()
+            };
+            assert_eq!((name.as_str(), kind.as_str()), ("Work phone", "phone"));
+            assert_eq!(numbers, want, "the desktop shows what the phone shows");
+            let mut ch = member(addr, &laptop, &node_key).await;
+            let done = transport::send_pair_answer(&mut ch, true).await.unwrap();
+            assert_eq!(
+                done,
+                transport::PairProgress::Paired {
+                    name: "Work phone".into()
+                }
+            );
+            joining.await.unwrap().unwrap();
+            let members = DeviceList::members(&lock(&node.db)).unwrap();
+            assert!(
+                members
+                    .iter()
+                    .any(|d| d.name == "Work phone" && d.kind == DeviceKind::Phone)
+            );
+            node.stop().await;
+        }
+
+        #[tokio::test]
+        async fn a_no_from_the_desktop_adds_nothing() {
+            let dir = TempDir::new("ap-no");
+            init(&dir.0, SecretsConfig::InsecurePlaintext);
+            let laptop = DeviceKeys::generate().unwrap();
+            let phone = DeviceKeys::generate().unwrap();
+            let (addr, node_key, _, node) =
+                serving_with(&dir.0, &[(&laptop, "MacBook Pro", DeviceKind::Desktop)]).await;
+            let link = link_of(open(addr, &laptop, &node_key).await);
+            let joining = tokio::spawn({
+                async move {
+                    let stream = TcpStream::connect(addr).await.unwrap();
+                    let pending =
+                        transport::join(stream, &phone, &link, "Work phone", DeviceKind::Phone)
+                            .await?;
+                    pending.answer().await.map(|_| ())
+                }
+            });
+            progress_until(addr, &laptop, &node_key, |p| {
+                matches!(p, transport::PairProgress::Joining { .. })
+            })
+            .await;
+            let mut ch = member(addr, &laptop, &node_key).await;
+            assert_eq!(
+                transport::send_pair_answer(&mut ch, false).await.unwrap(),
+                transport::PairProgress::Declined
+            );
+            assert!(joining.await.unwrap().is_err());
+            assert_eq!(DeviceList::members(&lock(&node.db)).unwrap().len(), 2);
+            node.stop().await;
+        }
+
+        /// A device that proved the code and isn't answered for would hold the Node's one
+        /// pairing for ever: it is declined after a limit.
+        #[tokio::test]
+        async fn numbers_nobody_answers_are_declined() {
+            let dir = TempDir::new("ap-sil");
+            init(&dir.0, SecretsConfig::InsecurePlaintext);
+            let laptop = DeviceKeys::generate().unwrap();
+            let phone = DeviceKeys::generate().unwrap();
+            let (addr, node_key, _, node) =
+                serving_with(&dir.0, &[(&laptop, "MacBook Pro", DeviceKind::Desktop)]).await;
+            let link = link_of(open(addr, &laptop, &node_key).await);
+            let joining = tokio::spawn({
+                async move {
+                    let stream = TcpStream::connect(addr).await.unwrap();
+                    let pending =
+                        transport::join(stream, &phone, &link, "Work phone", DeviceKind::Phone)
+                            .await?;
+                    pending.answer().await.map(|_| ())
+                }
+            });
+            progress_until(addr, &laptop, &node_key, |p| {
+                matches!(p, transport::PairProgress::Joining { .. })
+            })
+            .await;
+            let ended = progress_until(addr, &laptop, &node_key, |p| {
+                !matches!(p, transport::PairProgress::Joining { .. })
+            })
+            .await;
+            assert_eq!(ended, transport::PairProgress::Declined);
+            assert!(joining.await.unwrap().is_err());
+            // And the Node takes a new pairing again.
+            assert!(matches!(
+                open(addr, &laptop, &node_key).await,
+                transport::PairStartOutcome::Offer { .. }
+            ));
+            node.stop().await;
+        }
+
+        #[tokio::test]
+        async fn only_the_desktop_that_opened_a_pairing_sees_it_and_only_one_is_open() {
+            let dir = TempDir::new("ap-own");
+            init(&dir.0, SecretsConfig::InsecurePlaintext);
+            let laptop = DeviceKeys::generate().unwrap();
+            let other = DeviceKeys::generate().unwrap();
+            let phone = DeviceKeys::generate().unwrap();
+            let (addr, node_key, _, node) = serving_with(
+                &dir.0,
+                &[
+                    (&laptop, "MacBook Pro", DeviceKind::Desktop),
+                    (&other, "Mac mini", DeviceKind::Desktop),
+                    (&phone, "Work phone", DeviceKind::Phone),
+                ],
+            )
+            .await;
+            // A phone can't open one.
+            let refused = open(addr, &phone, &node_key).await;
+            assert!(
+                matches!(&refused, transport::PairStartOutcome::Refused { reason, .. } if reason == transport::PAIR_KIND),
+                "{refused:?}"
+            );
+            let first = open(addr, &laptop, &node_key).await;
+            assert!(matches!(first, transport::PairStartOutcome::Offer { .. }));
+            // Another desktop is told the Node is busy, sees nothing, and can't answer or close it.
+            let busy = open(addr, &other, &node_key).await;
+            assert!(
+                matches!(&busy, transport::PairStartOutcome::Refused { reason, .. } if reason == transport::PAIR_BUSY),
+                "{busy:?}"
+            );
+            assert_eq!(
+                progress(addr, &other, &node_key).await,
+                transport::PairProgress::None
+            );
+            let mut ch = member(addr, &other, &node_key).await;
+            assert_eq!(
+                transport::send_pair_answer(&mut ch, true).await.unwrap(),
+                transport::PairProgress::None
+            );
+            transport::send_pair_cancel(&mut ch).await.unwrap();
+            assert!(matches!(
+                progress(addr, &laptop, &node_key).await,
+                transport::PairProgress::Waiting { .. }
+            ));
+            // `dn node pair` is told the same.
+            let cli = control::client_pair(&dir.0, addr.to_string(), |_, _, _| true, |_| {}).await;
+            assert!(cli.unwrap_err().contains("already open"));
+            // Closing it by its owner ends the code, and a new one can open.
+            let mut ch = member(addr, &laptop, &node_key).await;
+            transport::send_pair_cancel(&mut ch).await.unwrap();
+            assert_eq!(
+                progress(addr, &laptop, &node_key).await,
+                transport::PairProgress::None
+            );
+            let mut reopened = false;
+            for _ in 0..50 {
+                if matches!(
+                    open(addr, &other, &node_key).await,
+                    transport::PairStartOutcome::Offer { .. }
+                ) {
+                    reopened = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert!(reopened, "the Node's pairing slot is free again");
+            node.stop().await;
+        }
+
+        /// Five wrong proofs close the code (it can't be guessed at); the desktop is told
+        /// the code stopped working, not that it ran out.
+        #[tokio::test]
+        async fn a_code_that_was_tried_wrongly_too_often_is_reported_as_locked() {
+            let dir = TempDir::new("ap-lck");
+            init(&dir.0, SecretsConfig::InsecurePlaintext);
+            let laptop = DeviceKeys::generate().unwrap();
+            let (addr, node_key, _, node) =
+                serving_with(&dir.0, &[(&laptop, "MacBook Pro", DeviceKind::Desktop)]).await;
+            let transport::PairStartOutcome::Offer { link, .. } =
+                open(addr, &laptop, &node_key).await
+            else {
+                panic!("expected a code");
+            };
+            // The same link with another secret: every try has a wrong proof.
+            let forged = link
+                .split('&')
+                .map(|part| {
+                    if part.starts_with("s=") {
+                        format!("s={}", dn_sync::b64::encode(&[9; 16]))
+                    } else {
+                        part.to_owned()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("&");
+            let forged = PairingLink::parse(&forged, now_secs() as u64).unwrap();
+            for _ in 0..dn_sync::pairing::MAX_WRONG_PROOFS {
+                let stranger = DeviceKeys::generate().unwrap();
+                let stream = TcpStream::connect(addr).await.unwrap();
+                // The device can't tell until the Node answers: the proof was wrong.
+                let pending =
+                    transport::join(stream, &stranger, &forged, "Intruder", DeviceKind::Phone)
+                        .await
+                        .unwrap();
+                assert!(pending.answer().await.is_err());
+            }
+            let seen = progress_until(addr, &laptop, &node_key, |p| {
+                !matches!(p, transport::PairProgress::Waiting { .. })
+            })
+            .await;
+            assert_eq!(seen, transport::PairProgress::Locked);
+            node.stop().await;
         }
 
         #[test]

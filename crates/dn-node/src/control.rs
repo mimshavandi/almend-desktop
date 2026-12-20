@@ -31,6 +31,8 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 
 pub const SOCKET_FILE: &str = "control.sock";
 pub const MAX_LINE: usize = 64 * 1024;
+/// What `dn node pair` is told when its code ran out (or stopped working after wrong tries).
+pub const CODE_EXPIRED: &str = "the code expired; run dn node pair again for a new one";
 
 /// From `dn node pair` to the Node.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,6 +181,8 @@ pub fn kind_name(kind: DeviceKind) -> &'static str {
 }
 
 #[cfg(unix)]
+pub(crate) use unix::session_io;
+#[cfg(unix)]
 pub use unix::{bind, client_pair, client_pair_relay, client_request, client_rotate, serve};
 
 #[cfg(unix)]
@@ -196,11 +200,13 @@ mod unix {
     } else {
         Duration::from_secs(2)
     };
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::io::{
+        AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
+    };
     use tokio::net::{UnixListener, UnixStream};
 
     async fn read_line<T: for<'de> Deserialize<'de>>(
-        reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>,
+        reader: &mut BufReader<impl AsyncRead + Unpin>,
     ) -> Result<Option<T>, String> {
         let mut line = String::new();
         let n = (&mut *reader)
@@ -219,8 +225,8 @@ mod unix {
             .map_err(|_| "unreadable control message".into())
     }
 
-    async fn write_line<T: Serialize>(
-        writer: &mut tokio::net::unix::OwnedWriteHalf,
+    async fn write_line<W: AsyncWrite + Unpin, T: Serialize>(
+        writer: &mut W,
         message: &T,
     ) -> Result<(), String> {
         let mut text = serde_json::to_string(message).map_err(|e| e.to_string())?;
@@ -310,7 +316,20 @@ mod unix {
         ops: &dyn NodeOps,
         records: Records,
     ) -> Result<(), String> {
-        let (read, mut write) = stream.into_split();
+        let (read, write) = stream.into_split();
+        session_io(read, write, node, pairing, ops, records).await
+    }
+
+    /// One control session over any pair of byte streams: the Node's socket, or the pipe a
+    /// desktop's pairing runs over (`app_pairing`).
+    pub(crate) async fn session_io<X: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
+        read: X,
+        mut write: W,
+        node: PublicIdentity,
+        pairing: PairingState,
+        ops: &dyn NodeOps,
+        records: Records,
+    ) -> Result<(), String> {
         let mut reader = BufReader::new(read);
         let address = match read_line::<Request>(&mut reader).await? {
             Some(Request::Pair { address }) => {
@@ -410,9 +429,9 @@ mod unix {
     /// `dn node pair --relay`: the pairing mailbox lives on the Relay, so no device needs to
     /// reach this Node's address. Same shape as [`pair_once`]: a link, the check numbers,
     /// the person's yes or no.
-    async fn relay_session(
-        reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>,
-        write: &mut tokio::net::unix::OwnedWriteHalf,
+    async fn relay_session<X: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
+        reader: &mut BufReader<X>,
+        write: &mut W,
         pairing: PairingState,
         ops: &dyn NodeOps,
         relay_url: String,
@@ -455,9 +474,9 @@ mod unix {
         result
     }
 
-    async fn relay_pair_once(
-        reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>,
-        write: &mut tokio::net::unix::OwnedWriteHalf,
+    async fn relay_pair_once<X: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
+        reader: &mut BufReader<X>,
+        write: &mut W,
         ops: &dyn NodeOps,
         relay: &impl PairingRelay,
         relay_url: &str,
@@ -511,8 +530,7 @@ mod unix {
                     return write_line(
                         write,
                         &Reply::Error {
-                            message: "the code expired; run dn node pair again for a new one"
-                                .into(),
+                            message: CODE_EXPIRED.into(),
                         },
                     )
                     .await;
@@ -578,10 +596,7 @@ mod unix {
 
     /// Rotates the records key, a batch at a time, reporting progress. The database is let
     /// go between batches, so devices keep syncing.
-    async fn rotate(
-        r: &Records,
-        write: &mut tokio::net::unix::OwnedWriteHalf,
-    ) -> Result<u32, String> {
+    async fn rotate<W: AsyncWrite + Unpin>(r: &Records, write: &mut W) -> Result<u32, String> {
         let lock = || r.db.lock().unwrap_or_else(|p| p.into_inner());
         let keys = r.records.keys();
         let started = keys
@@ -615,9 +630,9 @@ mod unix {
         Ok(keys.current())
     }
 
-    async fn pair_once(
-        reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>,
-        write: &mut tokio::net::unix::OwnedWriteHalf,
+    async fn pair_once<X: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
+        reader: &mut BufReader<X>,
+        write: &mut W,
         rx: &mut mpsc::Receiver<Joining>,
         expires_at: u64,
     ) -> Result<(), String> {
@@ -626,7 +641,7 @@ mod unix {
             j = rx.recv() => j.ok_or("the pairing closed")?,
             _ = tokio::time::sleep(Duration::from_secs(left)) => {
                 return write_line(write, &Reply::Error {
-                    message: "the code expired; run dn node pair again for a new one".into(),
+                    message: CODE_EXPIRED.into(),
                 }).await;
             }
             closed = read_line::<Request>(reader) => {

@@ -66,7 +66,10 @@ pub const PROTOCOL_MAJOR: u16 = 1;
 ///   devices (ADR-0022); an older peer skips it.
 /// - 9: the Node's activity rows (`ActivityRequest`, `Activity`, `ActivityDrop`,
 ///   `ActivityDropped`; #940).
-pub const PROTOCOL_MINOR: u16 = 9;
+/// - 10: a paired desktop opens a pairing on the Node and answers its check numbers
+///   (`PairStart`, `PairStatus`, `PairAnswer`, `PairCancel` and their answers; ADR-0014 §2:
+///   the device that started the pairing confirms).
+pub const PROTOCOL_MINOR: u16 = 10;
 /// The first minor that applies a removal sent after the message: a device sends its earlier
 /// removals again once the Node it talks to is at this minor or later.
 pub const REMOVAL_MINOR: u16 = 8;
@@ -87,6 +90,9 @@ pub const CONNECT_SIGNIN_MINOR: u16 = 7;
 /// The first minor with the activity messages ([`request_activity`],
 /// [`send_activity_drop`]).
 pub const ACTIVITY_MINOR: u16 = 9;
+/// The first minor with the pairing messages ([`send_pair_start`], [`request_pair_progress`],
+/// [`send_pair_answer`], [`send_pair_cancel`]).
+pub const PAIR_MINOR: u16 = 10;
 /// Most rows one `Activity` page carries, and the most bytes of them (a frame is
 /// [`MAX_FRAME`] until sync is allowed).
 pub const ACTIVITY_PAGE_ROWS: usize = 25;
@@ -463,6 +469,37 @@ pub enum Message {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
     },
+    /// A desktop asks the Node to open a pairing (minor 10, ADR-0014 §2): devices connect to
+    /// `address`, or through the Relay `relay` (https), with `address` as the optional direct
+    /// address. Answered `PairOffer` or `PairRefused`.
+    PairStart {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        address: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relay: Option<String>,
+    },
+    /// The pairing is open: the link (also the QR payload) and when it expires (Unix seconds).
+    PairOffer {
+        link: String,
+        expires_at: u64,
+    },
+    /// The device that opened the pairing asks where it stands. Answered `PairProgress`.
+    PairStatus,
+    /// The device that opened the pairing answers the check numbers. Answered `PairProgress`.
+    PairAnswer {
+        accepted: bool,
+    },
+    /// The device that opened the pairing closes it. Answered `Done`.
+    PairCancel,
+    /// Where the pairing stands.
+    PairProgress(PairProgress),
+    /// The pairing wasn't opened. `reason` is a code (`busy`, `licence`, `kind`,
+    /// [`UNAVAILABLE`]); `detail` is one plain sentence, absent for `unavailable`.
+    PairRefused {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
     /// The request was done.
     Done,
     /// A device starts a sync round: how much of the membership chain it has, and what it
@@ -576,6 +613,40 @@ pub enum Message {
         detail: Option<String>,
     },
 }
+
+/// Where a pairing that a desktop opened on the Node stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum PairProgress {
+    /// No pairing of this device is open (it ended, or was never opened).
+    None,
+    /// The code is out; no device has used it yet.
+    Waiting { expires_at: u64 },
+    /// A device proved it has the code: compare the numbers (three groups of four digits)
+    /// and answer.
+    Joining {
+        name: String,
+        kind: String,
+        numbers: String,
+    },
+    /// The device was added to the group.
+    Paired { name: String },
+    /// The numbers didn't match, or the person said no. Nothing was added.
+    Declined,
+    /// The code ran out before a device used it.
+    Expired,
+    /// Too many wrong tries: the code stopped working.
+    Locked,
+    /// It failed after the numbers were answered, or the Node couldn't go on.
+    Failed { message: String },
+}
+
+/// The refusal code for a pairing another one is open for.
+pub const PAIR_BUSY: &str = "busy";
+/// The refusal code for a pairing the licence doesn't allow.
+pub const PAIR_LICENCE: &str = "licence";
+/// The refusal code for a pairing a device of this kind may not open.
+pub const PAIR_KIND: &str = "kind";
 
 /// The refusal code for a consent the Node couldn't check now; the same request may work
 /// later. The cause stays in the Node's log.
@@ -1078,6 +1149,92 @@ pub async fn send_activity_drop<S: AsyncRead + AsyncWrite + Unpin>(
         Message::Refused { reason } => Err(SyncError::Refused(reason)),
         _ => Err(SyncError::Protocol(
             "expected the Node's answer to an activity drop",
+        )),
+    }
+}
+
+/// What the Node answered a pairing start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PairStartOutcome {
+    Offer {
+        link: String,
+        expires_at: u64,
+    },
+    /// Refused, nothing opened: the code, and the sentence (none for [`UNAVAILABLE`]).
+    Refused {
+        reason: String,
+        detail: Option<String>,
+    },
+}
+
+fn pair_supported<S>(channel: &Channel<S>) -> Result<()> {
+    if channel.peer_minor < PAIR_MINOR {
+        return Err(SyncError::NodeTooOld {
+            major: PROTOCOL_MAJOR,
+            minor: channel.peer_minor,
+        });
+    }
+    Ok(())
+}
+
+/// A desktop asks the Node to open a pairing. A Node below [`PAIR_MINOR`] is never asked.
+pub async fn send_pair_start<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+    address: Option<String>,
+    relay: Option<String>,
+) -> Result<PairStartOutcome> {
+    pair_supported(channel)?;
+    channel.send(&Message::PairStart { address, relay }).await?;
+    match channel.recv().await? {
+        Message::PairOffer { link, expires_at } => Ok(PairStartOutcome::Offer { link, expires_at }),
+        Message::PairRefused { reason, detail } => Ok(PairStartOutcome::Refused { reason, detail }),
+        Message::Refused { reason } => Err(SyncError::Refused(reason)),
+        _ => Err(SyncError::Protocol(
+            "expected the Node's answer to a pairing start",
+        )),
+    }
+}
+
+async fn pair_progress_answer<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+) -> Result<PairProgress> {
+    match channel.recv().await? {
+        Message::PairProgress(p) => Ok(p),
+        Message::Refused { reason } => Err(SyncError::Refused(reason)),
+        _ => Err(SyncError::Protocol("expected where the pairing stands")),
+    }
+}
+
+/// The desktop that opened the pairing asks where it stands.
+pub async fn request_pair_progress<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+) -> Result<PairProgress> {
+    pair_supported(channel)?;
+    channel.send(&Message::PairStatus).await?;
+    pair_progress_answer(channel).await
+}
+
+/// The desktop that opened the pairing answers the check numbers.
+pub async fn send_pair_answer<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+    accepted: bool,
+) -> Result<PairProgress> {
+    pair_supported(channel)?;
+    channel.send(&Message::PairAnswer { accepted }).await?;
+    pair_progress_answer(channel).await
+}
+
+/// The desktop that opened the pairing closes it.
+pub async fn send_pair_cancel<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+) -> Result<()> {
+    pair_supported(channel)?;
+    channel.send(&Message::PairCancel).await?;
+    match channel.recv().await? {
+        Message::Done => Ok(()),
+        Message::Refused { reason } => Err(SyncError::Refused(reason)),
+        _ => Err(SyncError::Protocol(
+            "expected the Node's answer to a pairing cancel",
         )),
     }
 }
@@ -1924,6 +2081,39 @@ mod tests {
             );
         }
         assert!(next.is_err(), "nothing was sent: {next:?}");
+    }
+
+    #[test]
+    fn the_pairing_messages_keep_their_wire_shape() {
+        let start = Message::PairStart {
+            address: Some("192.168.1.20:7443".into()),
+            relay: None,
+        };
+        let text = serde_json::to_string(&start).unwrap();
+        assert_eq!(
+            text,
+            r#"{"type":"pair_start","address":"192.168.1.20:7443"}"#
+        );
+        assert_eq!(serde_json::from_str::<Message>(&text).unwrap(), start);
+        let joining = Message::PairProgress(PairProgress::Joining {
+            name: "Phone".into(),
+            kind: "phone".into(),
+            numbers: "4821 0937 5512".into(),
+        });
+        let text = serde_json::to_string(&joining).unwrap();
+        assert_eq!(
+            text,
+            r#"{"type":"pair_progress","state":"joining","name":"Phone","kind":"phone","numbers":"4821 0937 5512"}"#
+        );
+        assert_eq!(serde_json::from_str::<Message>(&text).unwrap(), joining);
+        assert_eq!(
+            serde_json::to_string(&Message::PairProgress(PairProgress::None)).unwrap(),
+            r#"{"type":"pair_progress","state":"none"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&Message::PairAnswer { accepted: true }).unwrap(),
+            r#"{"type":"pair_answer","accepted":true}"#
+        );
     }
 
     #[test]
