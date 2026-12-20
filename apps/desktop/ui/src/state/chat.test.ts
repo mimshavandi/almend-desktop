@@ -101,6 +101,27 @@ describe("chatReducer", () => {
     expect(s.messages.map((m) => m.id)).toEqual(["u1", "a2"]);
   });
 
+  it("an edit replaces the edited message and what followed it, and takes its versions later", () => {
+    let s = chatReducer(initialChat, {
+      kind: "open",
+      conversationId: "c1",
+      messages: [msg("u1", "user", "q"), msg("a1", "assistant", "x"), msg("u2", "user", "q2"), msg("a2", "assistant", "y")],
+    });
+    s = chatReducer(s, {
+      kind: "turn_started",
+      at: 0,
+      conversationId: "c1",
+      edited: "u1",
+      turn: { user_message: msg("u3", "user", "q again"), assistant_message: msg("a3", "assistant", "", "streaming"), title: null, skill: null, grants_reset: false },
+    });
+    expect(s.messages.map((m) => m.id)).toEqual(["u3", "a3"]);
+    const v = { index: 2, count: 2, previous: "u1", next: null };
+    s = chatReducer(s, { kind: "versions", conversationId: "c1", messages: [{ ...msg("u3", "user", "q again"), versions: v }, msg("a3", "assistant", "")] });
+    expect(s.messages[0]?.versions).toEqual(v);
+    expect(s.messages[1]?.content).toEqual([]);
+    expect(s.streamingId).toBe("a3");
+  });
+
   it("marks stopped and failed answers", () => {
     let s = chatReducer(initialChat, {
       kind: "open",

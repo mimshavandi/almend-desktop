@@ -18,6 +18,7 @@ import {
   type ModelTraits,
 } from "../ipc/types";
 import { FIT, FitReason, RecommendedBadge, SMALL, formatBytes } from "./LocalModels";
+import { NotOnListBadge, notOnListNote } from "./NotOnList";
 import { Badge, Button, ICON, IconButton, InlineMessage, Skeleton, TextField } from "./primitives";
 import { useToast } from "./toast";
 
@@ -318,6 +319,11 @@ function RepoDetail({
       )}
       {view !== null && (
         <>
+          {!view.variants.some((v) => v.recommended) && (
+            <span className="dn-help">
+              <NotOnListBadge /> {notOnListNote(view.id)}
+            </span>
+          )}
           <span className="dn-help local-license">
             Licence: {view.license.name ?? view.license.id ?? "not stated"} · Model card:{" "}
             <code>{view.card_url.replace(/^https:\/\//, "")}</code>

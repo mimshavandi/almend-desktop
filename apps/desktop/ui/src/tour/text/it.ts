@@ -74,7 +74,7 @@ export const it: TourText = {
       label: "Il tuo Node",
       title: "Il tuo Node",
       text: "Un Node è Almend in esecuzione su una macchina che possiedi. Mantiene le tue chat sincronizzate tra i tuoi dispositivi ed esegue attività mentre l'app è chiusa. È una funzione Pro, con una prova di 14 giorni. Almend funziona del tutto anche senza.",
-      where: "Mostra le impostazioni del Node",
+      where: "Mostra le impostazioni dei dispositivi",
     },
   },
   chooseModel: {

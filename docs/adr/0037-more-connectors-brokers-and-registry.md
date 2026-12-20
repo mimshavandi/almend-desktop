@@ -1,6 +1,6 @@
 # ADR-0037: More connectors: a larger signed catalogue
 
-**Status:** Proposed. Nothing here is built, and no code changes with this document. The questions in §5 are for the project owner. · **Date:** 2026-12-20 · **Deciders:** project owner, lead · **Extends:** [ADR-0018](0018-connect-catalogue.md) (the Connect catalogue) · **Relates to:** ADR-0006 (tools and approvals), ADR-0009 (security baseline), ADR-0021 (running skill scripts, the sandbox), ADR-0022 (data origin and retention), ADR-0023 (the skill and tool-server scanner)
+**Status:** Accepted (2026-12-20). Nothing here is built yet; the work is tracked as issues. The owner's answers are in §5. · **Date:** 2026-12-20 · **Deciders:** project owner, lead · **Extends:** [ADR-0018](0018-connect-catalogue.md) (the Connect catalogue) · **Relates to:** ADR-0006 (tools and approvals), ADR-0009 (security baseline), ADR-0021 (running skill scripts, the sandbox), ADR-0022 (data origin and retention), ADR-0023 (the skill and tool-server scanner)
 
 ## Context
 
@@ -140,17 +140,21 @@ Grow the signed catalogue in reviewed batches (§1), and add the label and the m
 - The tool scanner becomes part of the review; wiring it for tool servers becomes a dependency.
 - Some useful services stay out for now (Slack, Figma, Box, Dropbox) until a decision on registered OAuth apps.
 
-## 5. Questions for the owner
+## 5. Owner's decisions
 
-1. Updates and revocation: app releases only, or an opt-in signed catalogue file and revocation list from our static address? (Recommendation: the opt-in file, off by default.)
-2. May the catalogue list servers whose sign-in is a personal token stored in the keychain (GitHub on the remote, Trello)? (Recommendation: yes, labelled.)
-3. Register OAuth apps for Slack and Figma, or leave them out? (Recommendation: leave out for now.)
-4. List community-run servers with no vendor server, labelled and pinned, or vendor-only?
-5. High-risk entries (Stripe, Supabase, Playwright): list read-only first, or hold back? (Recommendation: Stripe and Supabase read-only first; Playwright after local runtimes.)
-6. Local runtimes: require Node or Python on the person's computer, or build managed runtimes first (ADR-0021)? (Recommendation: remote wave first.)
-7. Is the list of known connector-service addresses and the help text's wording acceptable? It needs a marketing and legal read.
-8. Add the "returns my mail or calendar" switch for servers added by address? (Recommendation: yes.)
-9. Who signs, how often, and how big is a batch? (Recommendation: the owner signs a reviewed batch of up to ten, about once a month.)
+Decided 2026-12-20, all as recommended:
+
+1. Updates and withdrawal: an opt-in, off-by-default signed catalogue and withdrawal list fetched from our static host, with a line in the privacy text.
+2. Personal-token sign-in entries are allowed, with the token stored in the keychain.
+3. No Almend-registered OAuth apps for Slack or Figma for now.
+4. Community-run servers are listed after review, labelled "community".
+5. High-risk entries (payments, databases, browser control) start read-only.
+6. Vendor-hosted servers first; managed local runtimes, then the local wave, later.
+7. The list of known connector-service addresses and the data-path help text go ahead, with the wording reviewed first.
+8. The "returns my mail or calendar" switch is added.
+9. Monthly signing batches of about ten, prepared for the owner's signature.
+
+The Google questions about hosted connector services are with counsel; nothing in this ADR depends on the answers.
 
 ## 6. Action items
 
