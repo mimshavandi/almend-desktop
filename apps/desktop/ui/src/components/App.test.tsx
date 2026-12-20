@@ -1928,6 +1928,41 @@ describe("App", () => {
     expect(card.getAttribute("aria-describedby")).toBe(why.id);
   });
 
+  it("after the chat read outside content the call asks again, says why and names the sources", async () => {
+    const f = fakeApi();
+    const c = await f.api.createConversation();
+    render(<App api={f.api} />);
+    await screen.findByRole("button", { name: "New chat" });
+    act(() =>
+      f.approve({
+        type: "requested",
+        prompt: {
+          request_id: "r-post",
+          scope: `conv:${c.id}`,
+          capability_id: "mcp.chat.post_message",
+          title: "Post to the team channel",
+          description: "",
+          risk: "external_write",
+          policy: "ask_once_per_conversation",
+          read: [{ kind: "tool_server", name: "Work mail" }],
+          paused: "chat_grant",
+          arguments: { text: "hi" },
+          requester: { kind: "model" },
+        },
+      }),
+    );
+    const card = await screen.findByTestId("approval-card");
+    expect(screen.queryByRole("button", { name: /Allow 8 hours/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /Allow once/ })).toBeTruthy();
+    const why = screen.getByTestId("approval-why");
+    expect(why.textContent).toContain("This chat has read content from outside, so it asks first.");
+    expect(why.textContent).toContain("paused for this call");
+    expect(card.getAttribute("aria-describedby")).toBe(why.id);
+    // The sources by name; nothing of what they said.
+    expect(screen.getByTestId("approval-read").textContent).toContain("Tool server · Work mail");
+    expect(why.textContent).toContain("“Allow 8 hours” for this tool is paused");
+  });
+
   it("asks the user to resolve an unknown outcome", async () => {
     const f = fakeApi();
     await f.api.createConversation();
