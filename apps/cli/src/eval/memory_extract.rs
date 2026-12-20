@@ -182,6 +182,7 @@ pub async fn run(a: MemoryExtractArgs) -> Result<(), String> {
     let model = ModelUse {
         model: &m.chat,
         model_ref: m.model_ref.clone(),
+        cancel: dn_agent::CancelToken::new(),
     };
     let mut items = Vec::new();
     for (n, case) in fixture.cases.iter().enumerate() {
