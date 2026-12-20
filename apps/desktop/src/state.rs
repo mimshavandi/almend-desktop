@@ -214,6 +214,13 @@ pub struct AppState {
     approval_sink: Mutex<Option<ToolSink>>,
     mcp_status: Mutex<std::collections::BTreeMap<String, McpServerStatus>>,
     running: Mutex<HashMap<Id, Running>>,
+    /// Model calls that belong to no chat (an artifact's), so Stop everything can end them.
+    side_calls: Mutex<HashMap<u64, CancelToken>>,
+    /// Set while Stop everything runs, so a second one is refused (#1252).
+    pub(crate) stopping: std::sync::atomic::AtomicBool,
+    /// Set while Stop everything stops what runs here: no answer starts and no model call of no
+    /// chat keeps running meanwhile (#1252), so nothing slips in between the look and the stop.
+    pub(crate) refusing: std::sync::atomic::AtomicBool,
     /// Per chat, the model its "allow for this chat" answers were given under (#878). Kept
     /// here, not read from the chat, whose model can also change by sync.
     pub grants_model: Mutex<HashMap<Id, String>>,
@@ -240,7 +247,7 @@ pub struct AppState {
     sandbox: std::sync::OnceLock<crate::sandbox::Setup>,
     /// Running Hugging Face downloads (add-model screen).
     pub hub_pulls: Arc<crate::hub::HubPulls>,
-    /// Settings › Node: a join waiting for the person to confirm on the Node.
+    /// Settings › Devices: a join waiting for the person to confirm on the Node.
     pub node: crate::node::NodeState,
     /// `almend://models/add` links waiting for or shown on the confirmation screen.
     pub add_links: crate::deeplink::AddLinks,
@@ -294,6 +301,18 @@ impl Drop for Reservation {
         if self.armed {
             self.state.release(self.conversation_id, self.token);
         }
+    }
+}
+
+/// A model call that belongs to no chat, listed while it runs ([`AppState::track_side_call`]).
+pub struct SideCall {
+    state: Arc<AppState>,
+    id: u64,
+}
+
+impl Drop for SideCall {
+    fn drop(&mut self) {
+        lock(&self.state.side_calls).remove(&self.id);
     }
 }
 
@@ -359,6 +378,7 @@ fn forget_chat_data(
             failed.push("its tool history");
         }
         exec.gate().clear_conversation(&format!("conv:{id}"));
+        exec.gate().forget_reads(&format!("conv:{id}"));
     }
     failed
 }
@@ -383,6 +403,9 @@ impl AppState {
             approval_sink: Mutex::new(None),
             mcp_status: Mutex::new(Default::default()),
             running: Mutex::new(HashMap::new()),
+            side_calls: Mutex::new(HashMap::new()),
+            stopping: std::sync::atomic::AtomicBool::new(false),
+            refusing: std::sync::atomic::AtomicBool::new(false),
             grants_model: Mutex::new(HashMap::new()),
             live: Mutex::new(HashMap::new()),
             removed_keys: Mutex::new(HashMap::new()),
@@ -707,6 +730,14 @@ impl AppState {
     /// Reserves the conversation's single generation slot *before* anything is written.
     pub fn reserve(self: &Arc<Self>, conversation_id: Id) -> IpcResult<Reservation> {
         let mut running = lock(&self.running);
+        // Checked under the lock Stop everything takes its list under: an answer is either in
+        // that list or refused here, never missed.
+        if self.refusing.load(Ordering::SeqCst) {
+            return Err(IpcError::new(
+                "stopping",
+                "Almend is stopping everything. Try again in a moment.",
+            ));
+        }
         if running.contains_key(&conversation_id) {
             return Err(IpcError::new(
                 "busy",
@@ -771,6 +802,73 @@ impl AppState {
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    /// How many answers are streaming now, in every chat.
+    pub fn answers_running(&self) -> usize {
+        lock(&self.running).len()
+    }
+
+    /// Stop everything, step one (#1252): cancels every running answer, waits up to `timeout`
+    /// for each to store what it wrote and end, and frees the slot of any that hasn't, as
+    /// Stop does. Returns how many were running and how many had not ended by then (they may
+    /// still store their text).
+    pub async fn stop_answers(&self, timeout: Duration) -> (usize, usize) {
+        // The runs, not the chats: a chat that gets a new answer meanwhile is not waited for
+        // and its new answer is not stopped.
+        let runs: Vec<(Id, u64)> = {
+            let running = lock(&self.running);
+            for r in running.values() {
+                r.cancel.cancel();
+            }
+            running.iter().map(|(id, r)| (*id, r.token)).collect()
+        };
+        let deadline = Instant::now() + timeout;
+        loop {
+            let left: Vec<(Id, u64)> = {
+                let running = lock(&self.running);
+                runs.iter()
+                    .copied()
+                    .filter(|(id, token)| running.get(id).is_some_and(|r| r.token == *token))
+                    .collect()
+            };
+            if left.is_empty() || Instant::now() >= deadline {
+                for (id, token) in &left {
+                    self.release(*id, *token);
+                }
+                return (runs.len(), left.len());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Lists a model call that belongs to no chat until the guard is dropped, so Stop
+    /// everything can cancel it.
+    pub fn track_side_call(self: &Arc<Self>, cancel: &CancelToken) -> SideCall {
+        let id = self.next_token.fetch_add(1, Ordering::Relaxed);
+        lock(&self.side_calls).insert(id, cancel.clone());
+        // One that starts while Stop everything stops the rest is stopped with them.
+        if self.refusing.load(Ordering::SeqCst) {
+            cancel.cancel();
+        }
+        SideCall {
+            state: Arc::clone(self),
+            id,
+        }
+    }
+
+    pub fn side_calls_running(&self) -> usize {
+        lock(&self.side_calls).len()
+    }
+
+    /// Stop everything, step three (#1252): cancels the model calls that belong to no chat.
+    /// Returns how many were running.
+    pub fn stop_side_calls(&self) -> usize {
+        let calls = lock(&self.side_calls);
+        for c in calls.values() {
+            c.cancel();
+        }
+        calls.len()
     }
 
     /// Adds an MCP server unless "Delete all local data" ran since `epoch` (before or while
@@ -859,6 +957,9 @@ impl AppState {
                 tracing::warn!("{stuck} tool server(s) did not stop in time");
             }
             exec.gate().clear_all();
+            if let Err(e) = exec.forget_all_reads() {
+                tracing::warn!("could not clear what chats read from outside: {e}");
+            }
         }
         lock(&self.mcp_status).clear();
         if let Some(local) = self.models.local.clone()
@@ -1003,7 +1104,7 @@ impl AppState {
                 failed.push("sync data");
             }
         }
-        // This computer's device keys (Settings › Node): a new identity after Delete all.
+        // This computer's device keys (Settings › Devices): a new identity after Delete all.
         if let Err(e) = self.keys.store.delete(&dn_sync::identity::secret_id()) {
             tracing::warn!("could not delete this computer's device keys: {e}");
             keys_ok = false;
@@ -1024,6 +1125,10 @@ impl AppState {
         // Database.
         if let Some(exec) = &self.executor {
             exec.gate().clear_all();
+            if let Err(e) = exec.forget_all_reads() {
+                tracing::warn!("could not clear what chats read from outside: {e}");
+                failed.push("what chats read from outside");
+            }
             if let Err(e) = exec.forget_all() {
                 tracing::warn!("could not clear the tool ledger: {e}");
                 failed.push("tool history");
@@ -1731,6 +1836,8 @@ mod tests {
             arguments: serde_json::json!({ "path": "notes/todo.md" }),
             requester: Default::default(),
             approval_required: false,
+            read: Vec::new(),
+            paused: None,
         }
     }
 
