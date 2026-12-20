@@ -102,6 +102,9 @@ pub struct ToolOutput {
     /// Where its content came from (ADR-0022): a connected service with a data rule, or
     /// stored content read back (past chats). The run inherits them.
     pub origins: dn_core::origin::Origins,
+    /// The call asked first because the chat had read outside content, and wasn't allowed:
+    /// the chat row says so (ADR-0033 §3.5).
+    pub after_read: bool,
 }
 
 impl ToolOutput {
@@ -111,6 +114,7 @@ impl ToolOutput {
             is_error: false,
             failure: None,
             origins: dn_core::origin::Origins::new(),
+            after_read: false,
         }
     }
 
@@ -132,6 +136,7 @@ impl ToolOutput {
             is_error: true,
             failure: Some(why),
             origins: dn_core::origin::Origins::new(),
+            after_read: false,
         }
     }
 }
