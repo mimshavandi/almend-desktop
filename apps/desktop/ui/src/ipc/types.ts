@@ -574,6 +574,14 @@ export interface FitView {
 /** Where a local model comes from (T-INF-10). */
 export type ModelOrigin = "catalog" | "hub" | "hf_cache";
 
+/** Almend's list of blocked models, as this build ships it (#1248). */
+export interface DenylistStatus {
+  state: "active" | "no_key" | "invalid";
+  issued: string | null;
+  stale: boolean;
+  message: string | null;
+}
+
 export interface LocalModelRow {
   id: string;
   /** One of the models we recommend, from the catalogue (#219): a "Recommended" chip. */
@@ -599,6 +607,8 @@ export interface LocalModelRow {
   traits: ModelTraits | null;
   /** Why "Remove" can't delete this model, in the user's words (#176); null when it can. */
   remove_blocked: string | null;
+  /** On Almend's list of blocked models (#1248): can't be used or downloaded, can be removed. */
+  blocked?: { reason: string; listed: string } | null;
   /** Removed, with Undo still possible (#176): the file goes when the undo window ends. */
   removing?: boolean;
   /** Why the last removal failed (the file is still there). */

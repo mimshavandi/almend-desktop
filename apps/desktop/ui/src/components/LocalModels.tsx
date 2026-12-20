@@ -7,7 +7,7 @@
 import { Copy, Cpu, Download, Pause, Play, Plus, RotateCcw, ThumbsUp, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Api } from "../ipc/commands";
-import { errorMessage, type AddModelLink, type FitStatus, type LocalCompute, type LocalModelRow } from "../ipc/types";
+import { errorMessage, type AddModelLink, type DenylistStatus, type FitStatus, type LocalCompute, type LocalModelRow } from "../ipc/types";
 import { cachedName, uploadLine } from "../models";
 import { NotOnListBadge, notOnListNote } from "./NotOnList";
 import { Badge, Button, ICON, IconButton, InlineMessage } from "./primitives";
@@ -23,6 +23,14 @@ export const SMALL = { size: 12, strokeWidth: 1.5 } as const;
 export const REMOVE_UNDO_MS = 10_000;
 
 /** One of the models we recommend, from the catalogue's flag (#219). */
+/** `2026-12-03` as "3 Dec 2026" (fixed, not the device's locale, so the line reads the same everywhere). */
+function day(iso: string | null): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso ?? "");
+  if (m === null) return iso ?? "";
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return `${Number(m[3])} ${months[Number(m[2]) - 1] ?? m[2]} ${m[1]}`;
+}
+
 export function RecommendedBadge() {
   return (
     <Badge tone="neutral" icon={<ThumbsUp {...SMALL} aria-hidden="true" />}>
@@ -107,6 +115,20 @@ export function LocalModelsCard({
   const prev = useRef<Map<string, string>>(new Map(initial.map((r) => [r.id, r.state.state])));
   const wasRemoving = useRef<Set<string>>(new Set(initial.filter((r) => r.removing === true).map((r) => r.id)));
 
+  // Almend's list of blocked models (#1248): say when this build can't block, or its list is old.
+  const [list, setList] = useState<DenylistStatus | null>(null);
+  const [listError, setListError] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    api
+      .denylistStatus()
+      .then((s) => alive && setList(s))
+      .catch(() => alive && setListError(true));
+    return () => {
+      alive = false;
+    };
+  }, [api]);
+
   useEffect(() => {
     let alive = true;
     setWatchError(null);
@@ -183,6 +205,20 @@ export function LocalModelsCard({
         Runs on this computer; nothing leaves it. Downloads resume if interrupted and are checked
         against their published checksum.
       </p>
+      {listError && <InlineMessage tone="warning">Couldn't read Almend's list of blocked models.</InlineMessage>}
+      {list?.state === "no_key" && (
+        <InlineMessage tone="info">This version of Almend doesn't block any models yet.</InlineMessage>
+      )}
+      {list?.state === "invalid" && (
+        <InlineMessage tone="error">
+          Almend's list of blocked models can't be read, so no model is blocked. {list.message}
+        </InlineMessage>
+      )}
+      {list?.state === "active" && list.stale && (
+        <InlineMessage tone="warning">
+          This version of Almend has a list of blocked models from {day(list.issued)}. Update Almend to get the latest.
+        </InlineMessage>
+      )}
       {compute !== null &&
         (compute.mode === "cpu" ? (
           <div data-testid="local-compute" data-mode="cpu">
@@ -406,6 +442,8 @@ function LocalModelRowView({
     </IconButton>
   );
 
+  const blocked = row.blocked ?? null;
+
   return (
     <div className="row local-row" data-testid="local-model-row" data-state={s.state}>
       <div className="row-main">
@@ -423,7 +461,18 @@ function LocalModelRowView({
               <NotOnListBadge />
             </>
           )}
+          {blocked && (
+            <>
+              {" "}
+              <Badge tone="danger">Blocked by Almend</Badge>
+            </>
+          )}
         </span>
+        {blocked && (
+          <span className="dn-help" data-testid="blocked-note">
+            Almend blocked this model on {day(blocked.listed)}: {blocked.reason} It can't be used or downloaded.
+          </span>
+        )}
         {row.origin !== "catalog" && (
           <>
             <span className="dn-help local-origin">
@@ -490,7 +539,7 @@ function LocalModelRowView({
         )}
       </div>
       <div className="row-actions local-actions">
-        {s.state === "not_downloaded" && (
+        {s.state === "not_downloaded" && !blocked && (
           <Button
             icon={<Download {...ICON} aria-hidden="true" />}
             loading={busy}
@@ -501,7 +550,7 @@ function LocalModelRowView({
             Download model
           </Button>
         )}
-        {s.state === "failed" && (
+        {s.state === "failed" && !blocked && (
           <Button icon={<RotateCcw {...ICON} aria-hidden="true" />} loading={busy} onClick={() => void download()}>
             Retry
           </Button>
@@ -513,7 +562,7 @@ function LocalModelRowView({
         )}
         {s.state === "ready" && !removing && (
           <>
-            <SetDefault modelRef={row.model_ref} name={row.name} />
+            {!blocked && <SetDefault modelRef={row.model_ref} name={row.name} />}
             <IconButton
               size="sm"
               label="Remove model"
