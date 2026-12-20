@@ -293,8 +293,13 @@ pub async fn pick_skill_folder(
         .map_err(|_| IpcError::invalid("That isn't a folder on this computer."))?;
     let st = Arc::clone(&*state);
     let checked = tauri::async_runtime::spawn_blocking(move || {
-        let r = crate::skill_import::review(&path, &user, |n| st.skills.is_builtin_name(n));
-        st.skills.set_pending_import(r.is_ok().then_some(path));
+        let root = crate::skill_import::stage_folder(&path, &user)?;
+        let r = crate::skill_import::review(&root, &user, |n| st.skills.is_builtin_name(n));
+        if r.is_ok() {
+            st.skills.set_pending_import(Some(root));
+        } else {
+            crate::skill_import::discard_extracted(&root, &user);
+        }
         r
     })
     .await
@@ -350,7 +355,7 @@ pub async fn pick_skill_zip(
         if r.is_ok() {
             st.skills.set_pending_import(Some(root));
         } else {
-            crate::skill_import::discard_extracted(&root);
+            crate::skill_import::discard_extracted(&root, &user);
         }
         r
     })
@@ -397,7 +402,7 @@ pub async fn import_picked_skill(
             crate::skills::check_staged(&st.skills, p)
         }) {
             Ok(name) => {
-                crate::skill_import::discard_extracted(&src);
+                crate::skill_import::discard_extracted(&src, &user);
                 st.skills.reload();
                 Ok(ImportedSkill {
                     name,
@@ -413,13 +418,13 @@ pub async fn import_picked_skill(
                 ))
             }
             Err(crate::skill_import::Refused::Blocked(m)) => {
-                crate::skill_import::discard_extracted(&src);
+                crate::skill_import::discard_extracted(&src, &user);
                 Err(IpcError::invalid(format!(
                     "{m} Nothing in your skills folder changed."
                 )))
             }
             Err(crate::skill_import::Refused::Other(m)) => {
-                crate::skill_import::discard_extracted(&src);
+                crate::skill_import::discard_extracted(&src, &user);
                 Err(IpcError::invalid(m))
             }
         }

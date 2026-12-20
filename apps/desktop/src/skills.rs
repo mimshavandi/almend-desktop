@@ -132,8 +132,9 @@ impl Library {
         // A zip that was unpacked for a pick that is now over is not left behind.
         if let Some(old) = old
             && Some(&old) != p.as_ref()
+            && let Some(user) = self.user_dir()
         {
-            crate::skill_import::discard_extracted(&old);
+            crate::skill_import::discard_extracted(&old, user);
         }
     }
 
