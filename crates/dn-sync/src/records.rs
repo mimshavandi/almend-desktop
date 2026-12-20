@@ -143,8 +143,26 @@ pub trait Collection: Sync {
     ) -> Result<bool> {
         Ok(true)
     }
+    /// Whether a record not held here yet may be written: `false` skips it (counted in
+    /// [`PumpBatch::skipped`]), so one peer's bad record never stops the inbox. Asked before
+    /// [`Collection::write`] on a new record.
+    fn accepts_new(
+        &self,
+        _conn: &Connection,
+        _id: &str,
+        _fields: &Map<String, Value>,
+    ) -> Result<bool> {
+        Ok(true)
+    }
     /// Deletes the record for good.
     fn purge(&self, conn: &Connection, id: &str, at_ms: i64) -> Result<()>;
+    /// Sees the physical time (`hlc_ms`) of a change applied here, any change: the bound on
+    /// a new message's time counts from the latest one (dn-sync.md §6.3.1). Only the device's
+    /// messages keep it: the Node writes no messages of its own, so the bound never applies
+    /// there.
+    fn observe_clock(&self, _conn: &Connection, _hlc_ms: i64) -> Result<()> {
+        Ok(())
+    }
     /// For a child record: its parent (collection, id), to drop children of a purged parent.
     fn parent(&self, _fields: &Map<String, Value>) -> Option<(&'static str, String)> {
         None
@@ -374,15 +392,49 @@ impl Collection for Messages {
         conn: &Connection,
         id: &str,
         fields: &Map<String, Value>,
-        _written: &[Written<'_>],
+        written: &[Written<'_>],
     ) -> Result<()> {
         let row: MessageRow = merged(None, id, fields)?;
-        sync_rows::insert_message(conn, &row)
+        if written.is_empty() {
+            return Err(SyncError::Protocol("a message written without its change"));
+        }
+        if written.iter().all(|w| w.field == PARENT) {
+            return sync_rows::move_message(conn, &row)
+                .map_err(store)
+                .map(|_| ());
+        }
+        // The change that first carried it (`""`) bounds its time, the same on every device.
+        let w = written
+            .iter()
+            .find(|w| w.field.is_empty())
+            .unwrap_or(&written[0]);
+        let hlc_ms = i64::try_from(w.hlc.millis())
+            .map_err(|_| SyncError::Protocol("a change time out of range"))?;
+        sync_rows::insert_message(conn, &row, Some(hlc_ms))
             .map_err(store)
             .map(|_| ())
     }
     fn purge(&self, conn: &Connection, id: &str, _at_ms: i64) -> Result<()> {
         sync_rows::delete_message(conn, id).map_err(store)
+    }
+    fn observe_clock(&self, conn: &Connection, hlc_ms: i64) -> Result<()> {
+        dn_store::chat::raise_clock_floor(conn, hlc_ms).map_err(store)
+    }
+    fn accepts_new(
+        &self,
+        conn: &Connection,
+        id: &str,
+        fields: &Map<String, Value>,
+    ) -> Result<bool> {
+        // A record that doesn't parse fails in `write`, as before; only its parent is judged here.
+        let Ok(row) = merged::<MessageRow>(None, id, fields) else {
+            return Ok(true);
+        };
+        match sync_rows::check_parent(conn, &row) {
+            Ok(()) => Ok(true),
+            Err(dn_store::StoreError::Sqlite(e)) => Err(SyncError::Db(e)),
+            Err(_) => Ok(false),
+        }
     }
     fn parent(&self, fields: &Map<String, Value>) -> Option<(&'static str, String)> {
         fields
@@ -471,6 +523,35 @@ pub(crate) fn record_field(
 
 /// The write that marks an appended record as removed (a redaction), beside its own `""`.
 pub(crate) const REDACTED: &str = "redacted";
+
+/// The write that marks a message moved under a put-back (`add_message_after`), beside its
+/// own `""`: the one change to an appended record's `parent_id` (dn-sync.md §6.3.1). Also
+/// recorded when a message with a stored parent is first sent or applied, so a later move is
+/// seen by its hash.
+pub(crate) const PARENT: &str = "parent_id";
+
+/// An appended record's stored parent, if it has one (`""` included: the chat's first).
+pub(crate) fn stored_parent(fields: &Map<String, Value>) -> Option<&Value> {
+    fields.get(PARENT).filter(|v| v.is_string())
+}
+
+/// Whether `value` is a later parent for a held record than the one this side has: a
+/// different value from a write that sorts after the recorded one. With none recorded (a
+/// message held from before), it is applied; the store keeps it if it's the same.
+pub(crate) fn parent_is_newer(
+    conn: &Connection,
+    col: &dyn Collection,
+    id: &str,
+    value: &Value,
+    author: DeviceId,
+    hlc: Hlc,
+) -> Result<bool> {
+    let hash = col.field_hash(id, PARENT, value)?;
+    Ok(match field_write(conn, col.name(), id, PARENT)? {
+        Some(w) => w.hash != hash && (w.hlc, w.author) < (hlc, author),
+        None => true,
+    })
+}
 
 /// Whether an appended record is a removed one.
 pub(crate) fn is_redacted(fields: &Map<String, Value>) -> bool {
@@ -687,7 +768,16 @@ fn emit(
             // is sent once more, marked by its own write, so every copy loses the content.
             let removed = is_redacted(&now);
             let removal_sent = field_write(tx, name, id, REDACTED)?.is_some();
-            if sent && !(removed && !removal_sent) {
+            // And a message moved under a put-back is sent once more with its new parent.
+            let parent = stored_parent(&now).cloned();
+            let moved = match (&parent, sent) {
+                (Some(v), true) => match field_write(tx, name, id, PARENT)? {
+                    Some(w) => w.hash != col.field_hash(id, PARENT, v)?,
+                    None => true,
+                },
+                _ => false,
+            };
+            if sent && !(removed && !removal_sent) && !moved {
                 return Ok(()); // Already sent, or received from another device.
             }
             b.push(Op::Append {
@@ -702,6 +792,9 @@ fn emit(
             if removed {
                 b.fields
                     .push((name, id.to_owned(), REDACTED.to_owned(), Value::Null));
+            }
+            if let Some(v) = parent.filter(|_| !sent || moved) {
+                b.fields.push((name, id.to_owned(), PARENT.to_owned(), v));
             }
         }
         CollectionKind::Fields(spec) => {
@@ -739,6 +832,25 @@ pub fn scan(
     key: &GroupKey,
     now_ms: u64,
 ) -> Result<Scanned> {
+    // A message of this device dated past the bound, not sent yet, is re-dated first, so
+    // it never goes out further ahead than a new one could be (dn-sync.md §6.3.1).
+    let now = i64::try_from(now_ms).unwrap_or(i64::MAX);
+    let mut unsent = Vec::new();
+    for id in dn_store::chat::dated_past_bound(conn, now).map_err(store)? {
+        if field_write(conn, "message", &id, "")?.is_none() {
+            unsent.push(id);
+        }
+    }
+    if !unsent.is_empty() {
+        // A put-back of one of them moves with it, if it isn't sent yet either.
+        let mut put_backs = Vec::new();
+        for (m, after) in dn_store::chat::put_backs_of(conn, &unsent).map_err(store)? {
+            if field_write(conn, "message", &m, "")?.is_none() {
+                put_backs.push((m, after));
+            }
+        }
+        dn_store::chat::redate(conn, &unsent, &put_backs, now).map_err(store)?;
+    }
     let tx = conn.unchecked_transaction()?;
     let since = scan_rev(&tx)?;
     let entries = sync_rows::log_since(&tx, since).map_err(store)?;
@@ -840,8 +952,26 @@ pub fn apply(
     me: DeviceId,
     now_ms: u64,
 ) -> Result<Vec<(String, String)>> {
+    apply_counted(conn, cols, change, me, now_ms).map(|(purged, _)| purged)
+}
+
+/// [`apply`], also returning how many new records it skipped ([`Collection::accepts_new`]).
+fn apply_counted(
+    conn: &Connection,
+    cols: &[&dyn Collection],
+    change: &Change,
+    me: DeviceId,
+    now_ms: u64,
+) -> Result<(Vec<(String, String)>, usize)> {
     let tx = conn.unchecked_transaction()?;
     let mut purged = Vec::new();
+    let mut skipped = 0;
+    // Every applied change moves the clock the bound on a new message counts from.
+    let hlc_ms = i64::try_from(change.hlc.millis())
+        .map_err(|_| SyncError::Protocol("a change time out of range"))?;
+    for col in cols {
+        col.observe_clock(&tx, hlc_ms)?;
+    }
     fn by<'a>(change: &Change, field: &'a str) -> Written<'a> {
         Written {
             field,
@@ -945,6 +1075,37 @@ pub fn apply(
                             }
                         }
                     }
+                    // A message moved under a put-back: its new parent, if later than the
+                    // one here. Refused by the store, it's a skip like a removal.
+                    if let Some(v) = stored_parent(fields)
+                        && parent_is_newer(&tx, col, id, v, change.author, change.hlc)?
+                    {
+                        tx.execute_batch("SAVEPOINT moved")?;
+                        let done =
+                            col.write(&tx, id, fields, &[by(change, PARENT)])
+                                .and_then(|()| {
+                                    record_field(
+                                        &tx,
+                                        col,
+                                        id,
+                                        PARENT,
+                                        v,
+                                        change.author,
+                                        change.seq,
+                                        change.hlc,
+                                    )
+                                });
+                        match done {
+                            Ok(()) => tx.execute_batch("RELEASE moved")?,
+                            Err(SyncError::Store(_) | SyncError::Protocol(_)) => {
+                                tx.execute_batch("ROLLBACK TO moved; RELEASE moved")?;
+                            }
+                            Err(e) => {
+                                tx.execute_batch("ROLLBACK TO moved; RELEASE moved")?;
+                                return Err(e);
+                            }
+                        }
+                    }
                     continue;
                 }
                 if let Some((pc, pid)) = col.parent(fields)
@@ -952,18 +1113,31 @@ pub fn apply(
                 {
                     continue; // Its parent was deleted for good: a delete wins.
                 }
-                if removed {
-                    col.write(&tx, id, fields, &[by(change, ""), by(change, REDACTED)])?;
-                } else {
-                    col.write(&tx, id, fields, &[by(change, "")])?;
+                if !col.accepts_new(&tx, id, fields)? {
+                    skipped += 1; // A bad record (such as a parent in another chat): skipped.
+                    continue;
                 }
-                for field in [""].into_iter().chain(removed.then_some(REDACTED)) {
+                let parent = stored_parent(fields);
+                let mut written = vec![by(change, "")];
+                if removed {
+                    written.push(by(change, REDACTED));
+                }
+                if parent.is_some() {
+                    written.push(by(change, PARENT));
+                }
+                col.write(&tx, id, fields, &written)?;
+                for w in &written {
+                    let value = if w.field == PARENT {
+                        parent.unwrap_or(&Value::Null)
+                    } else {
+                        &Value::Null
+                    };
                     record_field(
                         &tx,
                         col,
                         id,
-                        field,
-                        &Value::Null,
+                        w.field,
+                        value,
                         change.author,
                         change.seq,
                         change.hlc,
@@ -1071,7 +1245,7 @@ pub fn apply(
     }
     inbox::applied_in(&tx, change, now_ms)?;
     tx.commit()?;
-    Ok(purged)
+    Ok((purged, skipped))
 }
 
 /// What one [`pump_batch`] did.
@@ -1083,6 +1257,9 @@ pub struct PumpBatch {
     /// Records other devices deleted for good, as (collection, id): the app forgets what it
     /// keeps about them elsewhere.
     pub purged: Vec<(String, String)>,
+    /// New records from other devices that were skipped as invalid (a message whose parent is
+    /// itself or in another chat): the app logs how many.
+    pub skipped: usize,
     /// Call again: more local edits or ready changes wait.
     pub more: bool,
 }
@@ -1120,8 +1297,9 @@ pub fn pump_batch(
                 "an inbox envelope isn't the change it was stored as",
             ));
         }
-        out.purged
-            .extend(apply(conn, cols, &opened.change, me.id(), now_ms)?);
+        let (purged, skipped) = apply_counted(conn, cols, &opened.change, me.id(), now_ms)?;
+        out.purged.extend(purged);
+        out.skipped += skipped;
         out.applied += 1;
     }
     out.more = inbox::next_ready(conn, now_ms)?.is_some();
@@ -1370,6 +1548,354 @@ mod tests {
         assert!(got[0].redacted && !got[0].text().contains("secret"));
         assert!(a.send(&key, NOW + 3).is_empty(), "sent once");
         assert!(b.send(&key, NOW + 3).is_empty(), "not sent back");
+    }
+
+    /// Message versions' one switch, forced on for a test (nothing turns it on yet).
+    fn versions_on(conn: &Connection) {
+        conn.execute("UPDATE store_message_versions SET versions_on = 1", [])
+            .unwrap();
+    }
+
+    /// The shown path with each message's "n of m", for comparing devices.
+    fn shown(conn: &Connection, chat_id: dn_core::Id) -> Vec<(String, Option<(u32, u32)>)> {
+        chat::list_messages(conn, chat_id)
+            .unwrap()
+            .into_iter()
+            .map(|m| (m.id.to_string(), m.versions.map(|v| (v.index, v.count))))
+            .collect()
+    }
+
+    /// Two devices that get the same changes in different orders build the same tree: two
+    /// replies to one message from two devices at once, and a row with no parent (as a
+    /// device below minor 10 writes) dated before them.
+    #[test]
+    fn devices_that_apply_the_same_rows_in_different_orders_agree() {
+        let (mut a, mut b, key, _) = pair();
+        let (mut d, mut e) = (Dev::new(), Dev::new());
+        let members = vec![
+            a.keys.public(),
+            b.keys.public(),
+            d.keys.public(),
+            e.keys.public(),
+        ];
+        let c = chat::create_conversation(&a.conn, "Plans").unwrap();
+        let q = chat::add_message(&a.conn, c.id, NewMessage::user_text("q")).unwrap();
+        let a1 = a.send(&key, NOW);
+        b.take(&a1, &key, &members, NOW);
+        // At the same time: B replies, and A replies and also writes a parentless row.
+        chat::add_message(&b.conn, c.id, NewMessage::user_text("from b")).unwrap();
+        chat::add_message(&a.conn, c.id, NewMessage::user_text("from a")).unwrap();
+        a.conn
+            .execute(
+                "INSERT INTO store_messages (id, conversation_id, role, content, status, created_at,
+                     updated_at, parent_id)
+                 VALUES (?1, ?2, 'user', '[]', 'complete', ?3, ?3, NULL)",
+                rusqlite::params![dn_core::Id::new().to_string(), c.id.to_string(), q.created_at],
+            )
+            .unwrap();
+        let b1 = b.send(&key, NOW + 1);
+        let a2 = a.send(&key, NOW + 1);
+        d.take(
+            &[a1.clone(), a2.clone(), b1.clone()].concat(),
+            &key,
+            &members,
+            NOW + 2,
+        );
+        e.take(&[a1, b1, a2].concat(), &key, &members, NOW + 2);
+        for dev in [&a, &b, &d, &e] {
+            versions_on(&dev.conn);
+        }
+        assert_eq!(shown(&d.conn, c.id), shown(&e.conn, c.id));
+        assert!(
+            shown(&d.conn, c.id).iter().any(|(_, v)| v.is_some()),
+            "the two replies are versions of one turn"
+        );
+        assert_eq!(
+            chat::list_all_messages(&d.conn, c.id).unwrap().len(),
+            4,
+            "nothing lost"
+        );
+    }
+
+    fn stored_parent_of(conn: &Connection, id: dn_core::Id) -> Option<String> {
+        conn.query_row(
+            "SELECT parent_id FROM store_messages WHERE id = ?1",
+            [id.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    /// Any applied change raises the clock floor, not only one that carries a message.
+    #[test]
+    fn every_applied_change_raises_the_clock_floor() {
+        let (mut a, mut b, key, members) = pair();
+        chat::create_conversation(&a.conn, "Plans").unwrap();
+        b.take(&a.send(&key, NOW), &key, &members, NOW + 1);
+        let floor: i64 = b
+            .conn
+            .query_row(
+                "SELECT clock_floor FROM store_message_versions WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(floor >= NOW as i64, "{floor}");
+    }
+
+    /// A message written while this device's clock ran far ahead is re-dated before it's
+    /// sent, so it arrives within the bound.
+    #[test]
+    fn an_unsent_message_dated_far_ahead_is_re_dated_before_sending() {
+        let (mut a, mut b, key, members) = pair();
+        let c = chat::create_conversation(&a.conn, "Plans").unwrap();
+        let m = chat::add_message(&a.conn, c.id, NewMessage::user_text("ahead")).unwrap();
+        a.conn
+            .execute(
+                "UPDATE store_messages SET created_at = ?2 WHERE id = ?1",
+                rusqlite::params![m.id.to_string(), (NOW + 365 * 86_400_000) as i64],
+            )
+            .unwrap();
+        b.take(&a.send(&key, NOW), &key, &members, NOW + 1);
+        let bound = NOW as i64 + 10 * 60 * 1000 + 1;
+        let at = |conn: &Connection| chat::get_message(conn, m.id).unwrap().created_at;
+        assert!(at(&a.conn) <= bound, "re-dated here");
+        assert_eq!(at(&a.conn), at(&b.conn), "and the same there");
+    }
+
+    /// A put-back moves the children of `after` under the new message; that move reaches
+    /// the other device, once, and a later record of the child doesn't undo it.
+    #[test]
+    fn a_put_backs_move_reaches_the_other_device() {
+        let (mut a, mut b, key, members) = pair();
+        // B hasn't seen the switch-on yet: it applies the move all the same, so its tree is
+        // right when it turns versions on.
+        versions_on(&a.conn);
+        let c = chat::create_conversation(&a.conn, "Plans").unwrap();
+        let q = chat::add_message(&a.conn, c.id, NewMessage::user_text("q")).unwrap();
+        let next = chat::add_message(&a.conn, c.id, NewMessage::user_text("next")).unwrap();
+        b.take(&a.send(&key, NOW), &key, &members, NOW + 1);
+        assert_eq!(stored_parent_of(&b.conn, next.id), Some(q.id.to_string()));
+        let m = chat::add_message_after(&a.conn, q.id, NewMessage::user_text("put back")).unwrap();
+        assert_eq!(stored_parent_of(&a.conn, next.id), Some(m.id.to_string()));
+        b.take(&a.send(&key, NOW + 2), &key, &members, NOW + 3);
+        assert_eq!(stored_parent_of(&b.conn, next.id), Some(m.id.to_string()));
+        versions_on(&b.conn);
+        assert_eq!(shown(&a.conn, c.id), shown(&b.conn, c.id));
+        // Sent once: nothing more goes out.
+        assert!(a.send(&key, NOW + 4).is_empty());
+    }
+
+    /// A move record built by hand from `fields`, by `author`, at `hlc`.
+    fn move_change(
+        author: DeviceId,
+        seq: u64,
+        hlc: Hlc,
+        id: &str,
+        fields: Map<String, Value>,
+    ) -> Change {
+        Change {
+            group: GROUP,
+            epoch: 0,
+            author,
+            seq,
+            deps: crate::change::Vector::default(),
+            hlc,
+            ops: vec![Op::Append {
+                collection: "message".into(),
+                id: id.to_owned(),
+                value: Value::Object(fields),
+            }],
+        }
+    }
+
+    /// A move naming another chat is skipped and not recorded, so a later genuine move still
+    /// applies; and an older move loses to a newer one.
+    #[test]
+    fn a_bogus_move_is_skipped_unrecorded_and_an_older_move_loses() {
+        let (mut a, mut b, key, members) = pair();
+        versions_on(&a.conn);
+        let c = chat::create_conversation(&a.conn, "Plans").unwrap();
+        let other = chat::create_conversation(&a.conn, "Other").unwrap();
+        let q = chat::add_message(&a.conn, c.id, NewMessage::user_text("q")).unwrap();
+        let r = chat::add_message(&a.conn, c.id, NewMessage::user_text("r")).unwrap();
+        let next = chat::add_message(&a.conn, c.id, NewMessage::user_text("next")).unwrap();
+        let x = chat::add_message(&a.conn, other.id, NewMessage::user_text("x")).unwrap();
+        b.take(&a.send(&key, NOW), &key, &members, NOW + 1);
+        let id = next.id.to_string();
+        let mut fields = Messages.read(&b.conn, &id).unwrap().unwrap();
+        // Changes from A in order, built by hand so their times can go backwards.
+        let seq0 = inbox::vector(&b.conn).unwrap().get(a.keys.id());
+        // Into another chat, at a later time: skipped, nothing recorded.
+        let mut bogus = fields.clone();
+        bogus.insert("conversation_id".into(), other.id.to_string().into());
+        bogus.insert("parent_id".into(), x.id.to_string().into());
+        let far = Hlc::from_parts(NOW + 20, 0);
+        apply(
+            &b.conn,
+            &store_collections(),
+            &move_change(a.keys.id(), seq0 + 1, far, &id, bogus),
+            b.keys.id(),
+            NOW + 2,
+        )
+        .unwrap();
+        assert_eq!(stored_parent_of(&b.conn, next.id), Some(r.id.to_string()));
+        assert!(
+            field_write(&b.conn, "message", &id, PARENT)
+                .unwrap()
+                .unwrap()
+                .hlc
+                < far
+        );
+        // A genuine move at an earlier time than the bogus one still applies: it was never
+        // recorded.
+        fields.insert("parent_id".into(), q.id.to_string().into());
+        let newer = Hlc::from_parts(NOW + 15, 0);
+        apply(
+            &b.conn,
+            &store_collections(),
+            &move_change(a.keys.id(), seq0 + 2, newer, &id, fields.clone()),
+            b.keys.id(),
+            NOW + 3,
+        )
+        .unwrap();
+        assert_eq!(stored_parent_of(&b.conn, next.id), Some(q.id.to_string()));
+        // An older move loses.
+        fields.insert("parent_id".into(), r.id.to_string().into());
+        let older = Hlc::from_parts(NOW + 12, 0);
+        apply(
+            &b.conn,
+            &store_collections(),
+            &move_change(a.keys.id(), seq0 + 3, older, &id, fields),
+            b.keys.id(),
+            NOW + 4,
+        )
+        .unwrap();
+        assert_eq!(stored_parent_of(&b.conn, next.id), Some(q.id.to_string()));
+    }
+
+    /// A new message whose parent is itself, or held in another chat, is skipped and counted;
+    /// it doesn't stall the inbox, and the next change applies.
+    #[test]
+    fn a_new_message_with_a_bad_parent_is_skipped_and_the_next_applies() {
+        let (mut a, mut b, key, members) = pair();
+        let c = chat::create_conversation(&a.conn, "Plans").unwrap();
+        let other = chat::create_conversation(&a.conn, "Other").unwrap();
+        let q = chat::add_message(&a.conn, c.id, NewMessage::user_text("q")).unwrap();
+        let x = chat::add_message(&a.conn, other.id, NewMessage::user_text("x")).unwrap();
+        b.take(&a.send(&key, NOW), &key, &members, NOW + 1);
+        let seq0 = inbox::vector(&b.conn).unwrap().get(a.keys.id());
+        let template = Messages.read(&b.conn, &q.id.to_string()).unwrap().unwrap();
+        let new = |parent: &str| {
+            let id = dn_core::Id::new().to_string();
+            let mut f = template.clone();
+            f.insert("parent_id".into(), parent.into());
+            (id, f)
+        };
+        let hlc = |n| Hlc::from_parts(NOW + n, 0);
+        let (selfish, mut f1) = new("");
+        f1.insert("parent_id".into(), selfish.clone().into());
+        let (elsewhere, f2) = new(&x.id.to_string());
+        let (good, f3) = new(&q.id.to_string());
+        for (n, (id, f)) in [(selfish.clone(), f1), (elsewhere.clone(), f2)]
+            .into_iter()
+            .enumerate()
+        {
+            let ch = move_change(a.keys.id(), seq0 + 1 + n as u64, hlc(2 + n as u64), &id, f);
+            let (_, skipped) =
+                apply_counted(&b.conn, &store_collections(), &ch, b.keys.id(), NOW + 5).unwrap();
+            assert_eq!(skipped, 1, "skipped, not an error");
+        }
+        let ch = move_change(a.keys.id(), seq0 + 3, hlc(4), &good, f3);
+        assert_eq!(
+            apply_counted(&b.conn, &store_collections(), &ch, b.keys.id(), NOW + 5)
+                .unwrap()
+                .1,
+            0
+        );
+        let held = |id: &str| Messages.read(&b.conn, id).unwrap().is_some();
+        assert!(!held(&selfish) && !held(&elsewhere));
+        assert!(held(&good), "the next change applied");
+    }
+
+    /// A message written with no change behind it fails, rather than going unclamped.
+    #[test]
+    fn a_message_written_without_its_change_fails() {
+        let (a, _b, _key, _members) = pair();
+        let c = chat::create_conversation(&a.conn, "Plans").unwrap();
+        let m = chat::add_message(&a.conn, c.id, NewMessage::user_text("q")).unwrap();
+        let fields = Messages.read(&a.conn, &m.id.to_string()).unwrap().unwrap();
+        let fresh = dn_core::Id::new().to_string();
+        assert!(matches!(
+            Messages.write(&a.conn, &fresh, &fields, &[]),
+            Err(SyncError::Protocol(_))
+        ));
+    }
+
+    /// A change that carries only a move raises the clock floor too.
+    #[test]
+    fn a_move_raises_the_clock_floor() {
+        let (mut a, mut b, key, members) = pair();
+        versions_on(&a.conn);
+        let c = chat::create_conversation(&a.conn, "Plans").unwrap();
+        let q = chat::add_message(&a.conn, c.id, NewMessage::user_text("q")).unwrap();
+        let next = chat::add_message(&a.conn, c.id, NewMessage::user_text("next")).unwrap();
+        b.take(&a.send(&key, NOW), &key, &members, NOW + 1);
+        chat::add_message_after(&a.conn, q.id, NewMessage::user_text("back")).unwrap();
+        let _ = next;
+        b.take(&a.send(&key, NOW + 600_000), &key, &members, NOW + 600_001);
+        let floor: i64 = b
+            .conn
+            .query_row(
+                "SELECT clock_floor FROM store_message_versions WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(floor >= (NOW + 600_000) as i64, "{floor}");
+    }
+
+    /// A record that moves a message into another chat, or under itself, is skipped.
+    #[test]
+    fn a_move_into_another_chat_is_skipped() {
+        let (_a, b, _key, _members) = pair();
+        let c = chat::create_conversation(&b.conn, "Plans").unwrap();
+        let other = chat::create_conversation(&b.conn, "Other").unwrap();
+        let q = chat::add_message(&b.conn, c.id, NewMessage::user_text("q")).unwrap();
+        let x = chat::add_message(&b.conn, other.id, NewMessage::user_text("x")).unwrap();
+        let mut row = dn_store::sync_rows::message(&b.conn, q.id.to_string().as_str())
+            .unwrap()
+            .unwrap();
+        row.parent_id = Some(x.id.to_string());
+        assert!(dn_store::sync_rows::move_message(&b.conn, &row).is_err());
+        row.parent_id = Some(q.id.to_string());
+        assert!(dn_store::sync_rows::move_message(&b.conn, &row).is_err());
+        row.parent_id = Some(String::new());
+        assert!(dn_store::sync_rows::move_message(&b.conn, &row).is_err());
+    }
+
+    /// A message dated far ahead in a change with a sane HLC applies at once, clamped, and
+    /// that author's later changes still apply.
+    #[test]
+    fn a_far_future_message_applies_clamped_and_blocks_nothing() {
+        let (mut a, mut b, key, members) = pair();
+        let c = chat::create_conversation(&a.conn, "Plans").unwrap();
+        let far = chat::add_message(&a.conn, c.id, NewMessage::user_text("ahead")).unwrap();
+        a.conn
+            .execute(
+                "UPDATE store_messages SET created_at = ?2 WHERE id = ?1",
+                rusqlite::params![far.id.to_string(), (NOW + 365 * 86_400_000) as i64],
+            )
+            .unwrap();
+        let e1 = a.send(&key, NOW);
+        let next = chat::add_message(&a.conn, c.id, NewMessage::user_text("next")).unwrap();
+        let e2 = a.send(&key, NOW + 1);
+        b.take(&[e1, e2].concat(), &key, &members, NOW + 2);
+        let got = chat::list_all_messages(&b.conn, c.id).unwrap();
+        assert_eq!(got.len(), 2, "the later change applied too");
+        let at = got.iter().find(|m| m.id == far.id).unwrap().created_at;
+        assert!(at <= NOW as i64 + 10 * 60 * 1000 + 1, "clamped: {at}");
+        assert!(got.iter().any(|m| m.id == next.id));
     }
 
     #[test]

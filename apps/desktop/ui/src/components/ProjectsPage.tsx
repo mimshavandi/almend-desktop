@@ -40,7 +40,7 @@ export function ProjectsPage({
   onOpen: (id: Id) => void;
   onOpenSettings: (id: Id) => void;
   onNew: () => void;
-  onTogglePin: (p: ProjectSummary) => void;
+  onTogglePin: (p: ProjectSummary) => Promise<boolean>;
   onDelete: (p: ProjectSummary) => void;
   onRetry: () => void;
 }) {
@@ -94,7 +94,10 @@ export function ProjectsPage({
       onOpenSettings={onOpenSettings}
       onTogglePin={(x) => {
         refocus.current = x.id;
-        onTogglePin(x);
+        void onTogglePin(x).then((ok) => {
+          // A failed pin changes nothing, so no later change may pull focus here.
+          if (!ok && refocus.current === x.id) refocus.current = null;
+        });
       }}
       onDelete={onDelete}
     />
@@ -241,7 +244,7 @@ function ProjectRow({
   pinned: boolean;
   onOpen: (id: Id) => void;
   onOpenSettings: (id: Id) => void;
-  onTogglePin: (p: ProjectSummary) => void;
+  onTogglePin: (p: ProjectSummary) => void | Promise<boolean>;
   onDelete: (p: ProjectSummary) => void;
 }) {
   return (

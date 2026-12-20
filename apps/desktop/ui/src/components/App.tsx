@@ -30,6 +30,7 @@ import {
   type UpdateCheck,
 } from "../ipc/types";
 import { markArtifact } from "../artifactMarks";
+import { autoRepairs, liveVersions } from "../autoRepair";
 import { onHubDownloadFinished } from "../hubDownloads";
 import { chatModel, chatModelReady, describeModel, modelName, providerName } from "../models";
 import { artifactFrameUrl, isMac, mod } from "../platform";
@@ -53,6 +54,7 @@ import { Sidebar, type ListState } from "./Sidebar";
 import { ToastProvider, useToast } from "./toast";
 import { useChatFiles } from "./useChatFiles";
 import { useTitlebarDoubleClick } from "../titlebar";
+import { StopEverythingButton, useStopEverything } from "./StopEverything";
 import { downloadFacts, hasAnswer, hasChatModel } from "../tour/facts";
 import type { Facts, ItemId } from "../tour/model";
 import { TourProvider } from "../tour/TourProvider";
@@ -176,6 +178,8 @@ function Shell({ api }: { api: Api }) {
   const [sidebarOpen, setSidebarOpen] = useState(() => readPref("dn.sidebar", true));
   const [artifactsOpen, setArtifactsOpen] = useState(artifactPaneAtLaunch);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  // Set while Stop everything runs (#1252).
+  const stoppingAll = useRef(false);
   const [approvals, setApprovals] = useState<ApprovalPrompt[]>([]);
   const [unknowns, setUnknowns] = useState<UnknownOutcome[]>([]);
   const [servers, setServers] = useState<McpServerStatus[]>([]);
@@ -601,13 +605,14 @@ function Shell({ api }: { api: Api }) {
   const onEvent = useCallback(
     (event: ChatEvent) => {
       if (event.type === "artifact_changed") {
+        liveVersions.note(event.artifact_id, event.version);
         if (event.conversation_id === openIdRef.current) {
           void refreshArtifacts(event.conversation_id, event.artifact_id);
           announceRef.current?.(`Artifact ${event.title}, version ${event.version}`);
         }
         return;
       }
-      dispatch({ kind: "event", event });
+      dispatch({ kind: "event", event, at: Date.now() });
       if (event.type === "error") {
         if (event.recovery.some((r) => r.action === "new_chat")) {
           setNewChatFor((ids) => [...ids, event.message_id]);
@@ -630,9 +635,10 @@ function Shell({ api }: { api: Api }) {
             : event.finish_reason === "cancelled"
               ? "Answer stopped"
               : "Answer complete";
-        // Clear first so the same words are announced again for the next answer.
+        // Clear first so the same words are announced again for the next answer. Stop
+        // everything announces its own result, once.
         setAnnounce("");
-        window.setTimeout(() => setAnnounce(msg), 50);
+        if (!stoppingAll.current) window.setTimeout(() => setAnnounce(msg), 50);
         void refreshConversations();
         // The run's tool calls and results are stored now; show them as saved.
         const id = openIdRef.current;
@@ -709,7 +715,7 @@ function Shell({ api }: { api: Api }) {
           dispatch({ kind: "sending" });
         }
         const turn = await api.sendMessage(id, text, onEvent);
-        dispatch({ kind: "turn_started", conversationId: id, turn });
+        dispatch({ kind: "turn_started", conversationId: id, turn, at: Date.now() });
         noteAnswerSkill(turn);
         void refreshConversations();
         return true;
@@ -738,7 +744,7 @@ function Shell({ api }: { api: Api }) {
       dispatch({ kind: "sending" });
       try {
         const turn = await api.sendMessage(id, text, onEvent);
-        dispatch({ kind: "turn_started", conversationId: id, turn });
+        dispatch({ kind: "turn_started", conversationId: id, turn, at: Date.now() });
         noteAnswerSkill(turn);
         void refreshConversations();
         void refreshProjects();
@@ -757,12 +763,15 @@ function Shell({ api }: { api: Api }) {
   );
 
   const togglePin = useCallback(
-    async (kind: PinKind, id: Id, pinned: boolean, what: string) => {
+    /** Whether it worked: a page that moved focus ahead of the change needs to know. */
+    async (kind: PinKind, id: Id, pinned: boolean, what: string): Promise<boolean> => {
       try {
         await api.setPinned(kind, id, pinned);
         setPins(await api.listPins());
+        return true;
       } catch (e) {
         toast({ tone: "error", title: `Couldn't ${pinned ? "pin" : "unpin"} ${what}. ${errorMessage(e)}` });
+        return false;
       }
     },
     [api, toast],
@@ -791,13 +800,30 @@ function Shell({ api }: { api: Api }) {
     dispatch({ kind: "sending" });
     try {
       const turn = await api.regenerate(id, onEvent);
-      dispatch({ kind: "turn_started", conversationId: id, turn });
+      dispatch({ kind: "turn_started", conversationId: id, turn, at: Date.now() });
       noteAnswerSkill(turn);
     } catch (e) {
       dispatch({ kind: "turn_failed" });
       failed(e);
     }
   }, [api, chat.conversationId, onEvent, noteAnswerSkill]);
+
+  // Stop everything (#1252): the toolbar button, ⇧⌘. / Ctrl+Shift+. and the Mac menu item.
+  const stopAll = useStopEverything(api, chat.streamingId, stoppingAll);
+  // After Stop everything the button is gone: focus goes back to the message box when it
+  // was on the button.
+  const stopAllAndFocus = useCallback(async () => {
+    const onButton = document.activeElement?.closest(".stop-everything") != null;
+    await stopAll.stop();
+    if (onButton) composerRef.current?.focus();
+  }, [stopAll.stop]);
+  const stopAllRef = useRef(stopAllAndFocus);
+  stopAllRef.current = stopAllAndFocus;
+  useEffect(() => {
+    api.stopEverythingWatch(() => void stopAllRef.current()).catch(() => {
+      // Without it only the Mac menu item is lost; the button and the keys still work.
+    });
+  }, [api]);
 
   // Stop by conversation, so ⌘. also works between Send and the reply that names the
   // assistant message.
@@ -951,7 +977,6 @@ function Shell({ api }: { api: Api }) {
         toast({ tone: "error", title: `Couldn't delete the project. ${errorMessage(e)}` });
         return;
       }
-      setProjectDrafts(({ [p.id]: _gone, ...rest }) => rest);
       void refreshProjects();
       // A failed reload shows the list's error with Retry; no guessed list stands in for it.
       let next: Id | null = null;
@@ -973,15 +998,20 @@ function Shell({ api }: { api: Api }) {
             ? `Deleted “${p.name}”`
             : `Deleted “${p.name}” and its ${chats === 1 ? "chat" : `${chats} chats`}`,
         duration: 10_000,
+        // Unsaved edits to the name and instructions stay until the undo window closes, so Undo
+        // brings them back with the project.
+        onExpire: () => setProjectDrafts(({ [p.id]: _gone, ...rest }) => rest),
         action: {
           label: "Undo",
           onAction: () => {
             void api
               .restoreProject(p.id)
               .then(() => Promise.all([refreshProjects(), refreshConversations()]))
-              .catch((e: unknown) =>
-                toast({ tone: "error", title: `Couldn't restore the project. ${errorMessage(e)}` }),
-              );
+              .catch((e: unknown) => {
+                // Nothing came back, so the kept edits have no project to return to.
+                setProjectDrafts(({ [p.id]: _gone, ...rest }) => rest);
+                toast({ tone: "error", title: `Couldn't restore the project. ${errorMessage(e)}` });
+              });
           },
         },
       });
@@ -1042,7 +1072,10 @@ function Shell({ api }: { api: Api }) {
       const m = isMac ? e.metaKey : e.ctrlKey;
       if (!m) return;
       const k = e.key.toLowerCase();
-      if (k === "n" && !e.shiftKey) {
+      if (e.shiftKey && e.code === "Period") {
+        e.preventDefault();
+        void stopAllRef.current();
+      } else if (k === "n" && !e.shiftKey) {
         e.preventDefault();
         newChat();
       } else if (k === ",") {
@@ -1210,6 +1243,12 @@ function Shell({ api }: { api: Api }) {
             </div>
           )}
           <div className="titlebar-chip">
+            <StopEverythingButton
+              running={stopAll.running}
+              stopping={stopAll.stopping}
+              onStop={() => void stopAllAndFocus()}
+              shortcut={isMac ? "⇧⌘." : "Ctrl+Shift+."}
+            />
             {view.kind === "chat" && (
               <ChatModelPicker
                 catalog={catalog}
@@ -1322,7 +1361,7 @@ function Shell({ api }: { api: Api }) {
                     onClick={() => {
                       setUpdateNotice(false);
                       setRevealUpdates(true);
-                      setView({ kind: "settings", route: { section: "general" } });
+                      setView({ kind: "settings", route: { section: "about" } });
                     }}
                   >
                     View update
@@ -1374,7 +1413,10 @@ function Shell({ api }: { api: Api }) {
             onChooseLocal={() => goSettings({ section: "models", tab: "device" })}
             composerRef={composerRef}
             voiceApi={api}
-            onSend={send}
+            onSend={(text) => {
+              autoRepairs.reset(); // the person spoke: automatic artifact repairs count afresh
+              return send(text);
+            }}
             onStop={() => void stop()}
             onRegenerate={() => void regenerate()}
             contextNeeded={contextNeeded}
@@ -1398,6 +1440,8 @@ function Shell({ api }: { api: Api }) {
             onResolveUnknown={resolveUnknown}
             artifactCards={artifactCards}
             onOpenArtifact={openArtifactById}
+            onOpenToolSettings={() => setView({ kind: "settings", route: { section: "tools" } })}
+            onChangeLimit={() => setView({ kind: "settings", route: { section: "general" } })}
             onReportAnswer={(m) => void report("answer", m)}
             draft={draft}
             onDraft={setDraft}
@@ -1419,7 +1463,7 @@ function Shell({ api }: { api: Api }) {
             onOpen={(id) => setView({ kind: "project", id })}
             onOpenSettings={(id) => setView({ kind: "project", id, settings: {} })}
             onNew={() => setView({ kind: "project", id: "new" })}
-            onTogglePin={(p) => void togglePin("project", p.id, !pins.projects.includes(p.id), `“${p.name}”`)}
+            onTogglePin={(p) => togglePin("project", p.id, !pins.projects.includes(p.id), `“${p.name}”`)}
             onDelete={(p) => void removeProject(p)}
             onRetry={() => void refreshProjects()}
           />
@@ -1480,9 +1524,7 @@ function Shell({ api }: { api: Api }) {
                 onTogglePinProject={() =>
                   void togglePin("project", openProject.id, !pins.projects.includes(openProject.id), `“${openProject.name}”`)
                 }
-                onTogglePinChat={(c) =>
-                  void togglePin("chat", c.id, !pins.chats.includes(c.id), `“${c.title}”`)
-                }
+                onTogglePinChat={(c) => togglePin("chat", c.id, !pins.chats.includes(c.id), `“${c.title}”`)}
                 onSettings={(focus) =>
                   setView({ kind: "project", id: openProject.id, settings: focus === undefined ? {} : { focus } })
                 }
@@ -1551,6 +1593,8 @@ function Shell({ api }: { api: Api }) {
           onOpen={openArtifactById}
           onRestore={(aid, n) => void restoreArtifact(aid, n)}
           onFix={(prompt) => void send(prompt)}
+          busy={chat.awaiting || chat.streamingId !== null}
+          chatId={chat.conversationId}
           modelName={(ref) => modelName(ref, catalog)}
           modelLine={(ref) => {
             const info = describeModel(ref, catalog);

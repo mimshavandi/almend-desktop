@@ -133,6 +133,7 @@ export function ProjectSettings({
 
   const cardsRef = useRef<HTMLDivElement>(null);
   const [leaving, setLeaving] = useState(false);
+  const goBack = () => (dirty ? setLeaving(true) : onBack());
 
   // A project's settings opened: reset messages and move focus to the card asked for, or to
   // the heading (the view changed). The instructions go to their field.
@@ -180,14 +181,22 @@ export function ProjectSettings({
   };
 
   return (
-    <section className="settings" aria-labelledby={`${instructionsId}-title`}>
+    <section
+      className="settings"
+      aria-labelledby={`${instructionsId}-title`}
+      onKeyDown={(e) => {
+        // Escape goes back, through the same guard as the Back button. A menu or dialog that
+        // takes the key has already handled it (and said so with preventDefault).
+        if (e.key === "Escape" && !e.defaultPrevented && !e.nativeEvent.isComposing && !leaving) goBack();
+      }}
+    >
       <div className="settings-column project-page" data-testid="project-settings">
         <Button
           variant="ghost"
           size="sm"
           className="project-back"
           icon={<ArrowLeft {...ICON} aria-hidden="true" />}
-          onClick={() => (dirty ? setLeaving(true) : onBack())}
+          onClick={goBack}
         >
           {project.name}
         </Button>

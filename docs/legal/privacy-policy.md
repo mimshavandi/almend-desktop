@@ -38,7 +38,7 @@ The app keeps its data in a SQLite database called `almend.sqlite3`, in your ope
 | Windows | `%LOCALAPPDATA%\ai.almend.app\` |
 | Linux | `$XDG_DATA_HOME/ai.almend.app/`, usually `~/.local/share/ai.almend.app/` |
 
-**Settings → General → About** in the app shows the exact folder.
+**Settings → About** in the app shows the exact folder.
 
 The database holds:
 
@@ -56,7 +56,7 @@ Other things stored locally:
 - **Interface preferences**, for example whether the sidebar is open, in the app window's own storage.
 - **Project files:** a copy of each file you add to a project, in the `project-files` folder inside the same app-data folder.
 - **Skills you write**, if any: in the `skills` folder inside the same app-data folder.
-- **Model files** you download: `almend/models/` in your user data folder (`~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on Windows, `~/.local/share` on Linux), or the folder set in `DN_MODELS_DIR`. **Settings → General → About** shows it. The `dn` command-line tool uses the same folder. GGUF models the app finds in your own Hugging Face cache are used where they are; the app never changes or deletes them.
+- **Model files** you download: `almend/models/` in your user data folder (`~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on Windows, `~/.local/share` on Linux), or the folder set in `DN_MODELS_DIR`. **Settings → Models** shows it. The `dn` command-line tool uses the same folder. GGUF models the app finds in your own Hugging Face cache are used where they are; the app never changes or deletes them.
 
 Nothing in these folders is uploaded anywhere by the app.
 
@@ -92,7 +92,7 @@ Some models need your Hugging Face token. If you save one, it is kept in your sy
 
 ### Updates (copies downloaded from GitHub)
 
-No build available today checks for updates. Preview builds and builds from source have updates turned off, and **Settings → General → About** says so. Builds with updates turned on, from the first signed release downloaded from GitHub or almend.ai, work as described here. Such a copy checks for a new version when you select **Check for updates** in **Settings → General → About**, and also once each time the app starts if you turn on **Check for updates when Demios starts** there (it's off unless you do). The app then asks GitHub (`github.com`, which sends it on to `release-assets.githubusercontent.com`) for a small file that names the newest version. The address is the same for everyone and carries nothing about you or your copy. GitHub sees your IP address and standard request headers. If a newer version exists, the app shows its release notes, and downloads it from GitHub only after you select **Install and restart**. Nothing else is sent. Almend isn't offered in any app store yet. If it is later, store copies will be updated by their store and won't contact GitHub for updates. [GitHub privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+No build available today checks for updates. Preview builds and builds from source have updates turned off, and **Settings → About** says so. Builds with updates turned on, from the first signed release downloaded from GitHub or almend.ai, work as described here. Such a copy checks for a new version when you select **Check for updates** in **Settings → About**, and also once each time the app starts if you turn on **Check for updates when Demios starts** there (it's off unless you do). The app then asks GitHub (`github.com`, which sends it on to `release-assets.githubusercontent.com`) for a small file that names the newest version. The address is the same for everyone and carries nothing about you or your copy. GitHub sees your IP address and standard request headers. If a newer version exists, the app shows its release notes, and downloads it from GitHub only after you select **Install and restart**. Nothing else is sent. Almend isn't offered in any app store yet. If it is later, store copies will be updated by their store and won't contact GitHub for updates. [GitHub privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 
 ### Tool servers (MCP)
 

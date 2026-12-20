@@ -92,13 +92,61 @@ Headless primitives + our tokens; **no styled component library** (no MUI/Chakra
 |---|---|
 | **Message (assistant)** | streaming (caret at end, `aria-busy`), complete, stopped by user ("Stopped" note + Continue), error (inline error + Retry, prompt kept). Footer on hover/focus: Copy · Retry · model badge · tokens/s (local). Markdown with code blocks (language label, Copy). |
 | **Message (user)** | sent, editing (inline, `Esc` cancels), failed to send (Retry, text preserved). |
+| **Answer progress** (before the first words) | "Thinking…" with the time since the send, the characters of reasoning received so far (when there are any), and, once nothing has arrived for 15 s, "No response for N seconds" (a screen reader hears it every 30 s). It ends when the answer starts; Stop answer stays in the composer. It states only what the stream showed. |
 | **Thinking block** | collapsed by default with duration ("Thought for 12 s"); expandable; never mixed into the answer text. |
-| **Tool call card** | queued, running (live elapsed), succeeded (collapsed result, expandable), failed (`CapabilityError.user_message` + Retry if retryable / Reconnect if `reconnect_required`). Shows server + tool name + risk badge. |
+| **Tool call card** | queued, running (live elapsed), succeeded (collapsed result, expandable), failed (`CapabilityError.user_message` + Retry if retryable / Reconnect if `reconnect_required`). Shows server + tool name + risk badge. **Tries** (Design System ToolCallAttempts, approved 2026-12-19): calls to the same tool, one after another in one answer, where every call but the last failed, are one card: "Running 4 s · try 2" while it retries, "Done after 3 tries" in the head when a try worked, "Failed after 2 tries" (opens by itself with the cause) when none did. Expanded, an **Attempts** list has one row per try (its message and outcome; its arguments open from the row). A call to another tool ends the group; approvals stay their own cards; a single failure stays one closed Failed card. Only the final outcome is announced. **Why it failed** comes from the backend as a typed reason (stored with the result as `tool_failure:<code>`), never from the error text. A declined call reads "Not approved" and a refused one "Didn't run". Neither offers Retry, and neither ever joins a group of tries: each keeps its own card. "Failed" covers an unknown or missing code. Reconnect (to Settings → Tools) shows on an unreachable connected-server call. |
 | **Approval card** (inline, not a modal) | Title says the action in plain words ("Write to `notes/todo.md`"), shows arguments (diff for file writes), risk badge, buttons **Allow once** (primary), **Allow 8 hours** (secondary, hidden for destructive/sensitive), **Deny** (ghost). Keyboard: `⌘↵` allow, `Esc` deny. Never auto-expire into "allow". A chat grant ends after 8 hours, when the tool's risk or approval changes, and when the chat's model or provider changes; on a model or provider change a toast says **Allowed tools were reset because the model changed**. Wording approved by the lead under the owner's delegation, 2026-12-15; the second button was shortened to **Allow 8 hours** by the owner, 2026-12-17. |
 | **Artifact card** (in message) | title, type icon, version, "Open" — clicking focuses the artifact pane. |
 | **Artifact pane chrome** | loading (render skeleton), ready, runtime error (error bar with first error + "Ask to fix"), blocked network (inline notice + per-artifact toggle). Version switcher: `v3 ▾` list with author (model/you) and time; restoring creates a new version (shown as "v4 — restored from v2"). |
 | **Model badge** | `On this device · Qwen3 8B` (local tint) or `Anthropic · Claude Sonnet` (neutral). Fit status on model rows: Ready / Caution / Memory pressure / Won't fit, each with a one-line reason. |
+| **Model origin** (Design System ModelOrigin, approved by the owner 2026-12-20) | not on Almend's list | A model that isn't in Almend's own catalogue (added from Hugging Face, or a file found on this computer) carries a neutral Badge **Not on Almend's list** (circle-help icon) beside its name, with the line "Almend hasn't tested this model. It comes from Hugging Face (publisher/repo)." under it; Add a model shows both before anything downloads, and the chat's model picker shows a short **Not on list** (full text as its name). It is information, not a gate: nothing asks for confirmation, and no model is called "safe" or "unsafe". Models in the catalogue show nothing. The block for models on the signed deny-list follows separately. |
 | **Download row** | queued, downloading (one in-progress line: progress bar, size + ETA, then **Pause** and **Cancel download** as IconButtons), paused (**Resume** in place of Pause), verifying, ready, failed (reason + Retry; also a file that doesn't match its checksum). Ready: an **On this device** Badge beside the fit Badge, and in the action column, on one line, the default control and **Remove**. The default control names the task: a model that suits several tasks has one **Set as default** menu (sm secondary, chevron) listing the tasks still to set, a model with one task left has a button **Use for Chat** (accessible name "Use for Chat (Qwen3 8B)"); toast "Now used for Chat". A task already set shows an accent Badge **Default for Chat** instead. Model server rows use the same control; provider model rows use it as a menu named **Default for…** (see ProviderModels in the Design System). Ready rows also have **Remove**, an sm IconButton with a trash icon (tooltip "Remove model"; accessible name names the model and its size): it acts at once with Undo for 10 s (toast "Qwen3 8B removed (5.0 GB)" and an **Undo** on the row, which says "Removed. The file is deleted in a few seconds."), and is disabled with the reason as help text for files Demios may not delete. Downloading, queued and paused rows have **Cancel download**, no confirmation. **In-progress controls are icon-only** (pattern for secondary actions that repeat on every row): Pause, Resume and Cancel are sm IconButtons (28 px, above WCAG 2.2's 24 px) on the same line as the bar and the size, right-aligned so their right edge is the right edge of the row's action column; the tooltip (hover and keyboard focus) says "Pause download", "Resume download" or "Cancel download", and the accessible name adds the model ("Pause download of Qwen3 8B"). The row's one text button is its primary action (**Download model**, **Retry**), top right, aligned across rows. Below about 450 px (200 % zoom) the size and time drop under the bar; the controls stay at the bar's end. The model-card line stays on one line: the address is cut with an ellipsis (full address as its tooltip) and the copy IconButton stays after it. Downloads started from Add a model use the same line. A catalogue model we recommend carries a neutral Badge **Recommended** (thumbs-up icon) after its name, also in Add a model results; it comes from the catalogue's `recommended` flag. A chat pick is per memory size, so a list shows at most one chat model with the chip (the one for this computer), plus the search model. |
+
+### Stop everything and the answer limit (approved by the project owner on 2026-12-20)
+
+Two controls from the security assessment: one command that stops all work Almend is doing, and a limit on how much one answer may use. Both are new. The owner approved option A below and the default of 200,000 tokens. Nothing here changes how a single answer is stopped today (**Stop answer**, `⌘.`, in the composer). The same text is in the Design System artifact, card **StopEverything**.
+
+**1. Stop everything**
+
+One command, three effects, in this order:
+
+1. **Answers.** Every running answer in every chat is cancelled. Each keeps the text written so far, as with **Stop answer**; a tool call still running for it is cancelled with it.
+2. **Background jobs.** Every add-on job, catch-up run and pending "Run now?" question stops, and **Pause all background jobs** (Settings › Add-ons) is turned on. If this computer is paired with a Node that answers, its jobs are paused too. A Node that doesn't answer is named in the result ("Your Node didn't answer, so its jobs are still running.").
+3. **Waiting work.** Model work queued behind a running answer is dropped, and a local model's running generation is cancelled.
+
+It does not delete anything, stop downloads, close tool servers, stop sync or change settings. Jobs stay paused until the person turns **Pause all background jobs** off or chooses **Resume jobs** in the result.
+
+*Where it lives (the owner chose A):*
+
+- **A. The menu bar and the chat toolbar (no new dependency).** macOS: the menu bar gets a **Chat** menu with **Stop everything**, `⇧⌘.`, always enabled (the app sets no custom menu today, so this adds one). Windows and Linux have no menu bar in this app today, so they get the toolbar button and `Ctrl+Shift+.`.
+- **B. A tray icon as well (not chosen).** It would let a person stop everything with the window closed or hidden, but the app doesn't run in the background today, and the tray needs Tauri's `tray-icon` feature (a new compiled crate, approval and a `docs/dependencies.md` row). Not recommended until there is something to stop with the window closed.
+
+*Chat toolbar.* In the chat's title bar, at the right before the model chip, a secondary danger button with a stop icon and the label **Stop everything**. It is shown only while something runs (an answer, a job, queued model work), so it never sits idle in the bar; its tooltip says what it would stop ("Stops 1 answer and 2 background jobs"). At the narrowest width it keeps the icon and the tooltip. It is not the composer's **Stop answer**, which stays and stops only that chat's answer.
+
+*Feedback.* No "Are you sure": it destroys nothing and can be undone for jobs. A polite status Toast: "Stopped 2 answers and paused background jobs." with **Resume jobs**. Nothing running: "Nothing was running." Partial failure: a warning Toast naming what did not stop ("One answer didn't stop in time and may still be saved." / "Your Node didn't answer, so its jobs are still running.").
+
+| State | What the person sees |
+|---|---|
+| Idle | Toolbar button hidden; menu item enabled, answers "Nothing was running." |
+| Running | Toolbar button with the counts in its tooltip. |
+| Stopping | Button disabled, label **Stopping…**, for at most a few seconds. |
+| Done | Toast with **Resume jobs**; the button disappears; replies show their partial text. |
+| Partly failed | Warning Toast naming what is still running; the button stays. |
+| Jobs paused | Settings › Add-ons shows **Pause all background jobs** on and the **Paused** badges, as if the person had paused them. |
+
+Keyboard and screen reader: `⇧⌘.` / `Ctrl+Shift+.` from anywhere in the window; the button is named "Stop everything"; the result is announced politely, once.
+
+**2. The answer limit**
+
+A limit on the tokens one answer may use, counting everything the answer sends to and gets from the model across its steps (the model's input and output, summed per answer). The existing 10-minute and 8-step limits stay. Background jobs keep their daily token budget (Settings › Add-ons); this limit is for chats.
+
+- **Where:** Settings › General, a **Limits** card (after the Language card). One field, **Tokens for one answer**, a number input with its unit in the label, the line "About ‹n› words. Answers that reach it stop and keep what they wrote." and **Reset to default**. Changing it applies to the next answer, never to one already running. **The proposed default is 200,000 tokens**, from 7,128 measured runs: the 99th percentile is 9.6k tokens, the biggest normal run 32.8k, and a 3B model stuck in a loop reached 79k. So it never cuts off a normal run and still stops a runaway one. The person can raise or lower it. The smallest value is one a normal reply can finish in; the largest is the model's own context.
+- **When an answer reaches it:** the answer stops, keeps the text so far, and an InlineMessage under it says "This answer stopped at its limit of ‹n› tokens." with **Change limit**, which opens Settings › General › Limits. It is not an error: no red, no retry.
+- **States:** loading (field skeleton), default value (**Reset to default** disabled), changed, invalid (empty, not a number, below the smallest or above the largest: the field's own error text, nothing saved), saved (the field keeps the value; no Toast).
+
+**Decided by the owner (2026-12-20):** option A, with no tray and no new dependency; the default of 200,000 tokens; the **Limits** card in Settings › General.
+
+**New work, not wording:** one command in the shell that cancels answers, pauses jobs (and the Node's) and drains the inference queue; the menu item and the toolbar button; a per-answer token count enforced in the agent loop; a setting for the limit. Tests for each.
 
 ## 5. Behaves (states every container must cover)
 
@@ -125,7 +173,7 @@ Sentence case; no full stop on labels/buttons/titles; verb + noun buttons ("Add 
 
 ### Node pairing and activation wording (approved by the project owner on 2026-12-14)
 
-Settings › Node. Button and menu names are written as the screens have them (ADR-0025 §10 "Move the Node here", "Move the Node"; "Unpair this device" and "Forget this Node" as in Settings › Node today). Forget this Node clears this computer only: the Node it was paired with still lists it, so a Node that still runs is left with Unpair this device.
+Settings › Devices. Button and menu names are written as the screens have them (ADR-0025 §10 "Move the Node here", "Move the Node"; "Unpair this device" and "Forget this Node" as in Settings › Node today). Forget this Node clears this computer only: the Node it was paired with still lists it, so a Node that still runs is left with Unpair this device.
 
 Activating the Node role on a computer that is already paired with a Node (the error under the activation button):
 
@@ -138,7 +186,7 @@ Pairing with a Node on a computer that holds the Node role: "This computer is yo
 
 ### Forget and Unpair: keys that may remain (approved by the lead under the owner's delegation on 2026-12-15)
 
-Settings › Node, after Forget this Node or Unpair this device, when the keys this computer kept for the Node's group may still be in the system's password store because the record naming them was damaged (a warning under the "No Node paired" title; it shows once, in the answer to the action):
+Settings › Devices, after Forget this Node or Unpair this device, when the keys this computer kept for the Node's group may still be in the system's password store because the record naming them was damaged (a warning under the "No Node paired" title; it shows once, in the answer to the action):
 
 - "This computer forgot the Node, but some of the keys it kept for it may remain in your system's password store, because their record was damaged. Nothing uses them any more. To remove them, delete the Almend items whose names start with “device/group.” (Keychain Access on a Mac, Credential Manager on Windows)."
 

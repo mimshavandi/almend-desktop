@@ -38,6 +38,8 @@ import type {
   AnswerSkill,
   SkillInfo,
   SkillsOverview,
+  PickedSkill,
+  ImportedSkill,
   Id,
   AddedFiles,
   AddedChatFiles,
@@ -70,6 +72,8 @@ import type {
   RemoteServerStatus,
   ServerAddress,
   Settings,
+  StopRunning,
+  StopSummary,
   TourState,
   StoredMessage,
   TurnStarted,
@@ -256,6 +260,9 @@ interface Commands {
   list_answer_skills: { args: { conversationId: Id }; ret: AnswerSkill[] };
   skills_overview: { args: Record<string, never>; ret: SkillsOverview };
   reload_skills: { args: Record<string, never>; ret: SkillsOverview };
+  cancel_skill_import: { args: Record<string, never>; ret: null };
+  pick_skill_folder: { args: Record<string, never>; ret: PickedSkill | null };
+  import_picked_skill: { args: { replace: boolean }; ret: ImportedSkill };
   open_skills_folder: { args: Record<string, never>; ret: null };
   get_chat_skill: { args: { conversationId: Id }; ret: string | null };
   set_chat_skill: { args: { conversationId: Id; skill: string | null }; ret: null };
@@ -268,6 +275,9 @@ interface Commands {
   };
   regenerate: { args: { conversationId: Id; onEvent: Channel<ChatEvent> }; ret: TurnStarted };
   stop_generation: { args: { conversationId: Id }; ret: boolean };
+  stop_everything: { args: Record<string, never>; ret: StopSummary };
+  stop_everything_running: { args: Record<string, never>; ret: StopRunning };
+  stop_everything_watch: { args: { onRequest: Channel<null> }; ret: null };
   get_settings: { args: Record<string, never>; ret: Settings };
   update_settings: { args: { settings: Settings }; ret: Settings };
   get_tour: { args: Record<string, never>; ret: TourState };
@@ -591,6 +601,12 @@ export const api = {
   skillsOverview: () => call("skills_overview", {}),
   /** Reads the skills folders again. */
   reloadSkills: () => call("reload_skills", {}),
+  /** The system folder picker for Import; the app keeps the pick. `null` when closed; refused with the reason when it isn't a skill folder. */
+  pickSkillFolder: () => call("pick_skill_folder", {}),
+  /** Forgets the pick when the person cancels the replace question. */
+  cancelSkillImport: () => call("cancel_skill_import", {}),
+  /** Copies the picked folder into the skills folder and reloads. Without `replace`, a skill of the same name is refused with code "exists". */
+  importPickedSkill: (replace: boolean) => call("import_picked_skill", { replace }),
   /** Opens the user's skills folder (created if missing) in the file manager. */
   openSkillsFolder: () => call("open_skills_folder", {}),
   getChatSkill: (conversationId: Id) => call("get_chat_skill", { conversationId }),
@@ -605,6 +621,12 @@ export const api = {
   regenerate: (conversationId: Id, onEvent: (ev: ChatEvent) => void) =>
     call("regenerate", { conversationId, onEvent: channel(onEvent) }),
   stopGeneration: (conversationId: Id) => call("stop_generation", { conversationId }),
+  /** Stops every answer and background job and pauses the jobs (#1252). */
+  stopEverything: () => call("stop_everything", {}),
+  stopEverythingRunning: () => call("stop_everything_running", {}),
+  /** The Mac menu's Stop everything: `onRequest` runs when it is chosen. */
+  stopEverythingWatch: (onRequest: () => void) =>
+    call("stop_everything_watch", { onRequest: channel<null>(() => onRequest()) }),
   getSettings: () => call("get_settings", {}),
   updateSettings: (settings: Settings) => call("update_settings", { settings }),
   getTour: () => call("get_tour", {}),

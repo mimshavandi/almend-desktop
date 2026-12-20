@@ -1,8 +1,8 @@
 import * as RMenu from "@radix-ui/react-dropdown-menu";
 import { Check, ChevronRight } from "lucide-react";
-import { useId, useRef, type KeyboardEvent, type ReactNode, type Ref } from "react";
+import { useId, useRef, type KeyboardEvent, type ReactNode } from "react";
 import { errorMessage } from "../ipc/types";
-import { ICON, IconButton } from "./primitives";
+import { Button, ICON, IconButton } from "./primitives";
 import { useToast } from "./toast";
 
 /**
@@ -62,6 +62,7 @@ export function DropdownMenu({
   triggerClassName,
   testId,
   textTrigger = false,
+  text,
   align = "end",
   triggerRef,
   onTriggerKeyDown,
@@ -74,8 +75,11 @@ export function DropdownMenu({
   testId?: string;
   /** A plain button showing `trigger` (text and a chevron) instead of an icon button. */
   textTrigger?: boolean;
+  /** A trigger with a visible name (`trigger` is its icon) instead of an icon button. */
+  text?: string;
   align?: "start" | "end";
-  triggerRef?: Ref<HTMLButtonElement>;
+  /** The trigger, for returning focus to it from a dialog the menu opened. */
+  triggerRef?: React.RefObject<HTMLElement | null>;
   onTriggerKeyDown?: (e: KeyboardEvent<HTMLButtonElement>) => void;
 }) {
   const toast = useToast();
@@ -98,7 +102,7 @@ export function DropdownMenu({
       <RMenu.Trigger asChild>
         {textTrigger ? (
           <button
-            ref={triggerRef}
+            ref={triggerRef as React.Ref<HTMLButtonElement>}
             type="button"
             aria-label={label}
             className={triggerClassName}
@@ -107,6 +111,10 @@ export function DropdownMenu({
           >
             {trigger}
           </button>
+        ) : text !== undefined ? (
+          <Button ref={triggerRef as React.Ref<HTMLButtonElement>} variant="secondary" icon={trigger} aria-label={label} className={triggerClassName} data-testid={testId}>
+            {text}
+          </Button>
         ) : (
           <IconButton size="sm" label={label} className={triggerClassName} data-testid={testId}>
             {trigger}
