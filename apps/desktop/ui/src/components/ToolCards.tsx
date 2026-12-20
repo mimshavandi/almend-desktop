@@ -183,7 +183,7 @@ export function ToolCallCard({
       </span>
       {afterRead === true && status !== "running" && (
         <p className="dn-help tool-after-read" data-testid="tool-after-read">
-          <Eye {...SMALL} aria-hidden="true" /> Asked first: this chat had read content from outside.
+          <Eye {...SMALL} aria-hidden="true" /> Asked first because this chat had read content from outside.
         </p>
       )}
       {open && (
