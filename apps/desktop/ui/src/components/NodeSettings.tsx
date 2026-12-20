@@ -24,10 +24,14 @@ import {
   type SyncStatus,
 } from "../ipc/types";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { isolate } from "./isolate";
+import { PairDeviceDialog } from "./PairDeviceDialog";
 import { Dialog } from "./Dialog";
 import { DropdownMenu } from "./DropdownMenu";
 import { Badge, Button, EmptyState, ICON, InlineMessage, Skeleton, TextField } from "./primitives";
 import { useToast } from "./toast";
+
+export { isolate };
 
 /** "03:12" today, otherwise "26 Nov, 03:12". */
 export function whenText(ms: number, now = Date.now()): string {
@@ -67,15 +71,6 @@ export function thisDeviceSyncText(sync: SyncStatus, now = Date.now()): string {
 function stoppedText(error: string | null): string {
   if (error === null) return "Sync stopped.";
   return `Sync stopped: ${error.charAt(0).toLowerCase()}${error.slice(1)}`;
-}
-
-/**
- * A device's name inside a sentence or a label: isolated, so a name with direction marks (set
- * by the device that paired, not by this person) can't reorder the words around it. In
- * markup use `<bdi>` for the same.
- */
-export function isolate(name: string): string {
-  return `\u2068${name}\u2069`;
 }
 
 const KIND_ICON = { desktop: Laptop, node: Server, phone: Smartphone } as const;
@@ -199,6 +194,8 @@ export function NodeSettings({ api, remove }: { api: Api; remove?: string | unde
     }
   };
   const [joining, setJoining] = useState(false);
+  const [pairingDevice, setPairingDevice] = useState(false);
+  const pairDeviceRef = useRef<HTMLButtonElement>(null);
   const [removing, setRemoving] = useState<NodeDevice | null>(null);
   const [forgetting, setForgetting] = useState(false);
   // "Keep paired" closed the out-of-date-device notice for this device; sync stays paused.
@@ -575,7 +572,7 @@ export function NodeSettings({ api, remove }: { api: Api; remove?: string | unde
             {others.length === 0 ? (
               <p className="dn-help">
                 {view.online
-                  ? "No other devices paired yet."
+                  ? "No other devices paired yet. Choose Pair a device to add a phone or another computer."
                   : "The device list shows when your Node answers."}
               </p>
             ) : (
@@ -633,10 +630,37 @@ export function NodeSettings({ api, remove }: { api: Api; remove?: string | unde
           <section className="card" aria-labelledby="node-pair-h">
             <h2 id="node-pair-h">Pair a new device</h2>
             <p className="dn-help">
-              To pair another device, run <code>dn node pair</code> on the Node and open its link on
-              the device.
+              {!view.online
+                ? "Pairing needs your Node to answer."
+                : blocked
+                  ? "Pairing is off while the Node's licence can't be used."
+                  : "Add a phone or another computer. You confirm the numbers on both devices."}
+            </p>
+            <div className="node-actions">
+              <Button
+                ref={pairDeviceRef}
+                variant="primary"
+                disabled={!view.online || blocked}
+                onClick={() => setPairingDevice(true)}
+              >
+                Pair a device
+              </Button>
+            </div>
+            <p className="dn-help">
+              Or run <code>dn node pair</code> on the Node and open its link on the device.
             </p>
           </section>
+          <PairDeviceDialog
+            api={api}
+            open={pairingDevice}
+            onOpenChange={setPairingDevice}
+            returnFocusTo={pairDeviceRef}
+            onPaired={(name) => {
+              setPairingDevice(false);
+              toast({ tone: "success", title: `${isolate(name)} was added.` });
+              void refresh();
+            }}
+          />
         </>
       )}
 

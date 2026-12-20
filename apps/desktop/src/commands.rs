@@ -2046,6 +2046,39 @@ pub async fn node_unpair(state: AppStateRef<'_>) -> IpcResult<crate::node::NodeO
     crate::node::unpair(state.inner()).await
 }
 
+/// Asks the paired Node for a code that pairs another device; the Node holds it for ten
+/// minutes (ADR-0014 §2).
+#[tauri::command]
+pub async fn node_pair_start(state: AppStateRef<'_>) -> IpcResult<crate::node_pair::PairOffer> {
+    crate::node_pair::start(state.inner()).await
+}
+
+/// Where the pairing this computer opened stands: waiting, the check numbers, or how it ended.
+#[tauri::command]
+pub async fn node_pair_progress(
+    state: AppStateRef<'_>,
+) -> IpcResult<dn_sync::transport::PairProgress> {
+    crate::node_pair::progress(state.inner()).await
+}
+
+/// "They match" or "They don't match" for the numbers the other device shows; `attempt` and
+/// `numbers` are the ones the dialog was showing.
+#[tauri::command]
+pub async fn node_pair_answer(
+    state: AppStateRef<'_>,
+    accepted: bool,
+    attempt: String,
+    numbers: String,
+) -> IpcResult<dn_sync::transport::PairProgress> {
+    crate::node_pair::answer(state.inner(), accepted, &attempt, &numbers).await
+}
+
+/// Closing the dialog: the code stops working.
+#[tauri::command]
+pub async fn node_pair_cancel(state: AppStateRef<'_>) -> IpcResult<()> {
+    crate::node_pair::cancel(state.inner()).await
+}
+
 /// "Sync now": a sync round at once (and sync starts again after it stopped).
 #[tauri::command]
 pub async fn node_sync_now(state: AppStateRef<'_>) -> IpcResult<crate::node::NodeOverview> {

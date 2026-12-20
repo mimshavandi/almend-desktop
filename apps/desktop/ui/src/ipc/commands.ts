@@ -17,6 +17,8 @@ import type {
   ChatSummary,
   JoinStarted,
   NodeOverview,
+  PairOffer,
+  PairProgress,
   ConnectView,
   OwnAppInput,
   KnowledgeStatus,
@@ -299,6 +301,10 @@ interface Commands {
   node_unpair: { args: Record<string, never>; ret: NodeOverview };
   node_forget: { args: Record<string, never>; ret: NodeOverview };
   node_sync_now: { args: Record<string, never>; ret: NodeOverview };
+  node_pair_start: { args: Record<string, never>; ret: PairOffer };
+  node_pair_progress: { args: Record<string, never>; ret: PairProgress };
+  node_pair_answer: { args: { accepted: boolean; attempt: string; numbers: string }; ret: PairProgress };
+  node_pair_cancel: { args: Record<string, never>; ret: null };
   set_provider_key: { args: { providerId: string; apiKey: string }; ret: ModelCatalog };
   delete_provider_key: { args: { providerId: string }; ret: ModelCatalog };
   add_remote_server: {
@@ -661,6 +667,15 @@ export const api = {
   nodeForget: () => call("node_forget", {}),
   /** A sync round at once; after sync stopped, it starts again. */
   nodeSyncNow: () => call("node_sync_now", {}),
+  /** Asks the Node for a code that pairs another device (it holds it for 10 minutes). */
+  nodePairStart: () => call("node_pair_start", {}),
+  /** Where that pairing stands: waiting, the check numbers, or how it ended. */
+  nodePairProgress: () => call("node_pair_progress", {}),
+  /** "They match" (true) or "They don't match" (false), for the attempt and numbers on screen. */
+  nodePairAnswer: (accepted: boolean, attempt: string, numbers: string) =>
+    call("node_pair_answer", { accepted, attempt, numbers }),
+  /** Closing the dialog: the code stops working. */
+  nodePairCancel: () => call("node_pair_cancel", {}),
   setProviderKey: (providerId: string, apiKey: string) =>
     call("set_provider_key", { providerId, apiKey }),
   deleteProviderKey: (providerId: string) => call("delete_provider_key", { providerId }),
