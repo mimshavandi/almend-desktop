@@ -1609,6 +1609,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dn-blocks"
+version = "0.1.0"
+dependencies = [
+ "jsonschema",
+ "serde_json",
+ "unicode-general-category",
+]
+
+[[package]]
 name = "dn-connect"
 version = "0.1.0"
 dependencies = [

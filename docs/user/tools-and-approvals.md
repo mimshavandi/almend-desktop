@@ -60,6 +60,18 @@ Each server's row has a **More actions** menu (the … button):
 - **Reconnect** tries again after a server failed.
 - **Remove** stops the server and deletes its settings, the secrets and sign-in saved for it in your keychain, its tool choices, and the "Allow for this chat" approvals for its tools. For 10 seconds, **Undo** on the message that appears puts it all back and connects the server again. Chats that used its tools keep their history.
 
+### When a tool call doesn't work
+
+A tool's card in the chat says why:
+
+- **Not approved**: you declined it.
+- **Didn't run**: it was stopped before it ran, for example because the tool is off or its server is changing its tools.
+- **Failed**: it ran and something went wrong.
+
+When the same tool fails and the model tries it again, the tries share one card. A call you declined, or one that didn't run, always keeps its own card.
+
+Open a failed card to see more. **Retry** answers again. If a connected server couldn't be reached, **Reconnect** opens **Settings → Tools**, where you can reconnect it.
+
 ## What asks first
 
 Each tool is put in a risk group from what its server says about it. A remote server isn't trusted to call its own tools harmless, so its tools never go below "Changes local data".

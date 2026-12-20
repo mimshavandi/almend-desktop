@@ -607,6 +607,56 @@ async fn length_finish_in_plain_text_says_the_answer_was_cut_off() {
 }
 
 #[tokio::test]
+async fn later_steps_think_at_the_lowest_level_once_a_named_tool_was_called() {
+    let model = ScriptedModel::new(vec![
+        vec![
+            call("c1", "search", json!({"q": "gro"})),
+            done(FinishReason::ToolCalls, 5, 5),
+        ],
+        vec![text("Done."), done(FinishReason::Stop, 5, 5)],
+    ]);
+    let mut c = cfg();
+    c.low_after_tools = vec!["sea".into()];
+    run_loop(
+        &model,
+        &NotesTools::default(),
+        &c,
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    let r = model.requests();
+    assert_eq!(
+        r[0].reasoning,
+        dn_core::chat::Reasoning::Auto,
+        "the first step can't know"
+    );
+    assert_eq!(r[1].reasoning, dn_core::chat::Reasoning::Low);
+    // A run that turns reasoning off keeps it off.
+    let model = ScriptedModel::new(vec![
+        vec![
+            call("c1", "search", json!({})),
+            done(FinishReason::ToolCalls, 5, 5),
+        ],
+        vec![text("Done."), done(FinishReason::Stop, 5, 5)],
+    ]);
+    c.reasoning = dn_core::chat::Reasoning::Off;
+    run_loop(
+        &model,
+        &NotesTools::default(),
+        &c,
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(model.requests()[1].reasoning, dn_core::chat::Reasoning::Off);
+}
+
+#[tokio::test]
 async fn ids_already_in_history_are_never_reused() {
     // A previous run of a local backend already used `call_0` and `call_0_0`.
     let mut h = history();

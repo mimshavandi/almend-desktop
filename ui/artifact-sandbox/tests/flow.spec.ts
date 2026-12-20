@@ -63,6 +63,24 @@ test("create → render → update → v2 → rollback", async ({ page }) => {
   await expect(f.locator("#greeting")).toHaveText("Hello from version 2");
 });
 
+test("the host is told once, after the problems stop, and can build its own message", async ({ page }) => {
+  await openDemo(page);
+  await page.getByTestId("op-create").click();
+  await expect(frame(page).locator("#greeting")).toBeVisible();
+  expect(await page.evaluate(() => window.dnDemo.issueReports.length)).toBe(0);
+  await page.getByTestId("op-break").click();
+  await expect.poll(() => page.evaluate(() => window.dnDemo.issueReports.length), { timeout: 5000 }).toBe(1);
+  await page.waitForTimeout(1200);
+  expect(await page.evaluate(() => window.dnDemo.issueReports.length)).toBe(1);
+  const r = await page.evaluate(() => {
+    const q = window.dnDemo.issueReports[0] as { version: number; content: string; promptFor: (m: unknown) => string };
+    return { version: q.version, content: q.content, auto: q.promptFor({ auto: { n: 1, of: 2 } }) };
+  });
+  expect(r.version).toBe(2);
+  expect(r.content.length).toBeGreaterThan(0);
+  expect(r.auto).toContain("Automatic repair 1 of 2.");
+});
+
 test("runtime errors surface with a Fix this button", async ({ page }) => {
   await openDemo(page);
   await page.getByTestId("op-create").click();
@@ -240,6 +258,22 @@ test.describe("every v1 type renders", () => {
     await openDemo(page);
     await page.evaluate(() => window.dnDemo.show({ kind: "mermaid" }, "flowchart LR\n  A -->"));
     await expect(page.getByTestId("artifact-issues")).toContainText("Mermaid", { timeout: 15_000 });
+  });
+
+  test("a fenced diagram's error says what the diagram must start with", async ({ page }) => {
+    await openDemo(page);
+    await page.evaluate(() => window.dnDemo.show({ kind: "mermaid" }, "```mermaid\ngraph TD\n  A --> B\n```"));
+    await expect(page.getByTestId("artifact-issues")).toContainText("must start with its type", { timeout: 15_000 });
+    await expect(page.getByTestId("artifact-issues")).toContainText("no ``` fences");
+  });
+
+  test("a diagram as the host stores the owner's reported one (fence gone, body still indented) draws", async ({ page }) => {
+    await openDemo(page);
+    const stored =
+      "graph TD\n        subgraph Training\n            A[Large Dataset of Text] --> B[Model]\n            B --> C[Identifies Patterns]\n        end\n        B -->|Learns from| C";
+    await page.evaluate((c) => window.dnDemo.show({ kind: "mermaid" }, c), stored);
+    await expect(frame(page).locator("#root svg")).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId("artifact-issues")).toBeHidden();
   });
 
   test("markdown", async ({ page }) => {

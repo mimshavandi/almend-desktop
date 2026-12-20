@@ -31,6 +31,10 @@ pub struct LoopConfig {
     pub max_tokens: Option<u32>,
     pub temperature: Option<f32>,
     pub reasoning: Reasoning,
+    /// Once a step of this run has called a tool whose name starts with one of these, the
+    /// later steps ask for [`Reasoning::Low`]: what follows is writing, not deciding. Empty:
+    /// the level never changes.
+    pub low_after_tools: Vec<String>,
     pub conversation_id: Option<dn_core::Id>,
     /// Stop when the same tool call is asked for this many times in one run (#513).
     pub max_identical_calls: u32,
@@ -64,6 +68,7 @@ impl LoopConfig {
             max_tokens: None,
             temperature: None,
             reasoning: Reasoning::Auto,
+            low_after_tools: Vec::new(),
             conversation_id: None,
             max_identical_calls: MAX_IDENTICAL_CALLS,
             max_tool_error_streak: MAX_TOOL_ERROR_STREAK,
@@ -82,6 +87,7 @@ impl LoopConfig {
             max_tokens: m.policies.max_tokens,
             temperature: m.policies.temperature,
             reasoning: m.policies.reasoning,
+            low_after_tools: Vec::new(),
             conversation_id: None,
             max_identical_calls: MAX_IDENTICAL_CALLS,
             max_tool_error_streak: MAX_TOOL_ERROR_STREAK,
@@ -346,6 +352,8 @@ async fn run(
     let mut call_counts: std::collections::HashMap<(String, String), u32> =
         std::collections::HashMap::new();
     let mut error_streak = 0u32;
+    // Set once a step of this run has called one of `cfg.low_after_tools`.
+    let mut low_now = false;
     // Every failed call of the current streak was one of the app's own tools.
     let mut streak_own = true;
 
@@ -375,7 +383,11 @@ async fn run(
             max_tokens: cfg.max_tokens,
             temperature: cfg.temperature,
             response_schema: None,
-            reasoning: cfg.reasoning,
+            reasoning: if low_now && cfg.reasoning != Reasoning::Off {
+                Reasoning::Low
+            } else {
+                cfg.reasoning
+            },
             caller: cfg.caller.clone(),
             cache_prefix: None,
             adapter: None,
@@ -560,6 +572,11 @@ async fn run(
             }
             return Ok(o);
         }
+        low_now |= calls.iter().any(|c| {
+            cfg.low_after_tools
+                .iter()
+                .any(|p| c.name.starts_with(p.as_str()))
+        });
         let ctx = ToolContext {
             agent_id: cfg.agent_id.clone(),
             caller: cfg.caller.clone(),
