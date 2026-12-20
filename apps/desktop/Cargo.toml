@@ -91,6 +91,7 @@ tauri = { workspace = true, features = ["unstable"] }
 tauri-plugin-opener = "2"
 # Native confirm before launching a local MCP server, shown from Rust only (T-SHELL-08).
 tauri-plugin-dialog = "2"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 # Parse the OAuth sign-in URL before opening it (T-SHELL-08); already in the tree via reqwest.
 url = "2"
 # Fingerprints of MCP tools, to flag ones that change after review (T-SHELL-11).

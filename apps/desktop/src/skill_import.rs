@@ -692,6 +692,260 @@ pub fn import(
     Ok(name)
 }
 
+/// A zip bigger than this is not a skill (a skill's files are limited to `MAX_BYTES`).
+const MAX_ZIP_BYTES: u64 = 4 * 1024 * 1024;
+/// The longest entry list read, directories included.
+const MAX_ZIP_ENTRIES: usize = 500;
+/// More than this many times smaller on disk than in memory is a zip bomb, once it is also
+/// longer than `RATIO_FLOOR`.
+const MAX_RATIO: u64 = 100;
+const RATIO_FLOOR: u64 = 64 * 1024;
+const ZIP_STAGING: &str = ".skills-import-zip-";
+
+fn bad(message: impl Into<String>) -> Refusal {
+    Refusal::BadFormat {
+        message: message.into(),
+    }
+}
+
+fn io_bad(what: &str, e: io::Error) -> Refusal {
+    tracing::warn!("skill import: {what}: {e}");
+    bad(format!("Couldn't {what}."))
+}
+
+/// Removes the folder `extract_zip` made for a pick, if this path is inside one.
+pub fn discard_extracted(path: &Path) {
+    if let Some(parent) = path.parent()
+        && parent
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with(ZIP_STAGING))
+    {
+        let _ = fs::remove_dir_all(parent);
+    }
+}
+
+/// Reads a skill's .zip into a folder next to the skills folder and returns that folder
+/// (named as the skill), for `review` and `import` to check as any picked folder. Entries are
+/// read one at a time and checked as they are read: the path stays inside the folder
+/// (no `..`, drive or absolute path), no links or special entries, nothing encrypted, no more
+/// than `MAX_FILES` files and `MAX_BYTES` bytes counted as they are decompressed, and a
+/// bomb-sized ratio is refused. Finder's `__MACOSX` folder and `.DS_Store` files, which every
+/// Mac zip carries, are left out; nothing else is. `SKILL.md` sits at the top of the zip or in
+/// the one folder that holds everything. On any refusal nothing is left behind.
+pub fn extract_zip(zip: &Path, user_dir: &Path) -> Result<PathBuf, Refusal> {
+    let file = open_plain(zip).map_err(|_| bad("Couldn't read that file."))?;
+    let meta = file
+        .metadata()
+        .map_err(|_| bad("Couldn't read that file."))?;
+    if !meta.is_file() {
+        return Err(bad("Choose a .zip file."));
+    }
+    if meta.len() > MAX_ZIP_BYTES {
+        return Err(bad(format!(
+            "That file is {} MB. A skill is a short set of text files, far smaller than that.",
+            meta.len() / (1024 * 1024)
+        )));
+    }
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|_| bad("That isn't a .zip file Almend can read."))?;
+    if archive.len() > MAX_ZIP_ENTRIES {
+        return Err(bad(format!(
+            "That zip has more than {MAX_ZIP_ENTRIES} entries, which is too many for a skill."
+        )));
+    }
+    // The list first, without reading any file: names, kinds and declared sizes.
+    struct Entry {
+        index: usize,
+        rel: PathBuf,
+        dir: bool,
+    }
+    let mut entries: Vec<Entry> = Vec::new();
+    let (mut files, mut declared) = (0usize, 0u64);
+    for index in 0..archive.len() {
+        let e = archive
+            .by_index_raw(index)
+            .map_err(|_| bad("That zip is damaged."))?;
+        let raw = e
+            .name()
+            .map_err(|_| bad("A name in that zip isn't readable text."))?
+            .into_owned();
+        if raw.starts_with("__MACOSX/") || raw == "__MACOSX" || raw.ends_with(".DS_Store") {
+            continue;
+        }
+        if e.encrypted() {
+            return Err(bad(format!("\"{raw}\" is password-protected.")));
+        }
+        if e.is_symlink()
+            || e.unix_mode()
+                .is_some_and(|m| !matches!(m & 0o170000, 0 | 0o100000 | 0o040000))
+        {
+            return Err(bad(format!(
+                "\"{raw}\" is a link or a special file. A skill can only hold plain files and folders."
+            )));
+        }
+        // A backslash is a folder separator on Windows (`..\x` would leave the folder there), and a
+        // leading slash is an absolute path; neither is a name inside the skill.
+        let rel = e
+            .enclosed_name()
+            .filter(|_| !raw.contains('\\') && !raw.starts_with('/'))
+            .ok_or_else(|| {
+                bad(format!(
+                    "\"{raw}\" points outside the skill's folder. Almend won't unpack it."
+                ))
+            })?;
+        if rel.as_os_str().is_empty() {
+            continue;
+        }
+        // The name as written, not as `enclosed_name` cleaned it: `C:/x` must not become `x`.
+        if raw.split('/').filter(|c| !c.is_empty()).any(reserved) {
+            return Err(bad(format!(
+                "\"{raw}\" has a name that can't be used on every system (a device name, a character like : * ? < > | \", or a trailing dot or space). Rename it and try again."
+            )));
+        }
+        let dir = e.is_dir();
+        if !dir {
+            files += 1;
+            declared += e.size();
+            if e.size() > RATIO_FLOOR && e.size() / e.compressed_size().max(1) > MAX_RATIO {
+                return Err(bad(format!(
+                    "\"{raw}\" is packed far smaller than it really is, which is how a zip bomb looks."
+                )));
+            }
+        }
+        entries.push(Entry { index, rel, dir });
+    }
+    if files > MAX_FILES || declared > MAX_BYTES {
+        return Err(Refusal::TooLarge {
+            files,
+            bytes: declared,
+            max_files: MAX_FILES,
+            max_bytes: MAX_BYTES,
+        });
+    }
+    // Two names that differ only in case would be one file on a Mac or on Windows.
+    let mut seen = std::collections::HashSet::new();
+    for e in &entries {
+        if !seen.insert(e.rel.to_string_lossy().to_lowercase()) {
+            return Err(bad(format!(
+                "That zip has two entries called \"{}\".",
+                e.rel.display()
+            )));
+        }
+    }
+    // Where the skill's own files start: SKILL.md at the top, or in the one folder.
+    let top_files: Vec<&Entry> = entries.iter().filter(|e| !e.dir).collect();
+    let prefix: PathBuf = if top_files.iter().any(|e| e.rel == Path::new("SKILL.md")) {
+        PathBuf::new()
+    } else {
+        let firsts: std::collections::BTreeSet<_> = entries
+            .iter()
+            .filter_map(|e| e.rel.components().next())
+            .collect();
+        match firsts.iter().collect::<Vec<_>>().as_slice() {
+            [one]
+                if top_files
+                    .iter()
+                    .any(|e| e.rel == Path::new(one.as_os_str()).join("SKILL.md")) =>
+            {
+                PathBuf::from(one.as_os_str())
+            }
+            _ => {
+                return Err(bad(
+                    "That zip has no SKILL.md at its top (or in the one folder that holds everything), so it isn't a skill.",
+                ));
+            }
+        }
+    };
+    let skill_md = prefix.join("SKILL.md");
+    let name = {
+        let entry = entries
+            .iter()
+            .find(|e| !e.dir && e.rel == skill_md)
+            .expect("checked above");
+        let mut text = String::new();
+        let mut z = archive
+            .by_index(entry.index)
+            .map_err(|_| bad("That zip is damaged."))?;
+        Read::take(&mut z, dn_agent::chat_skill::MAX_FILE_BYTES + 1)
+            .read_to_string(&mut text)
+            .map_err(|_| bad("SKILL.md isn't text."))?;
+        let skill =
+            dn_agent::chat_skill::parse(Path::new("SKILL.md"), &text, None).map_err(|e| {
+                bad(e
+                    .problems
+                    .iter()
+                    .map(|p| p.message.clone())
+                    .collect::<Vec<_>>()
+                    .join("; "))
+            })?;
+        skill.name
+    };
+    if !valid_folder_name(&name) {
+        return Err(bad(
+            "The skill's name uses lowercase letters, numbers and single hyphens, for example \"meeting-notes\".",
+        ));
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let holder = user_dir.with_file_name(format!("{ZIP_STAGING}{}-{nanos}", std::process::id()));
+    let root = holder.join(&name);
+    let result = (|| -> Result<(), Refusal> {
+        fs::create_dir_all(&root).map_err(|e| io_bad("unpack the zip", e))?;
+        let mut total = 0u64;
+        for e in &entries {
+            let Ok(inside) = e.rel.strip_prefix(&prefix) else {
+                return Err(bad(format!(
+                    "\"{}\" is outside the skill's folder. Put everything for the skill in one folder.",
+                    e.rel.display()
+                )));
+            };
+            if inside.as_os_str().is_empty() {
+                continue;
+            }
+            let to = root.join(inside);
+            if e.dir {
+                fs::create_dir_all(&to).map_err(|e| io_bad("unpack the zip", e))?;
+                continue;
+            }
+            if let Some(parent) = to.parent() {
+                fs::create_dir_all(parent).map_err(|e| io_bad("unpack the zip", e))?;
+            }
+            let mut z = archive
+                .by_index(e.index)
+                .map_err(|_| bad("That zip is damaged."))?;
+            // Counted as it is decompressed: what the list declared is only a claim.
+            let room = (MAX_BYTES + 1).saturating_sub(total);
+            let mut out = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&to)
+                .map_err(|e| io_bad("unpack the zip", e))?;
+            let n = io::copy(&mut Read::take(&mut z, room), &mut out)
+                .map_err(|_| bad("That zip is damaged."))?;
+            total += n;
+            if total > MAX_BYTES {
+                return Err(Refusal::TooLarge {
+                    files,
+                    bytes: total,
+                    max_files: MAX_FILES,
+                    max_bytes: MAX_BYTES,
+                });
+            }
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => Ok(root),
+        Err(e) => {
+            let _ = fs::remove_dir_all(&holder);
+            Err(e)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1399,5 +1653,171 @@ mod tests {
             fs::read_to_string(data.join(".skills-replaced-1-1/a/SKILL.md")).unwrap(),
             "old"
         );
+    }
+
+    /// Writes a zip of `(name, bytes)` entries (stored, so sizes are exact) to `t/z.zip`.
+    fn make_zip(t: &Tmp, entries: &[(&str, &[u8])]) -> PathBuf {
+        use std::io::Write as _;
+        let path = t.0.join("z.zip");
+        let mut w = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        let o = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, bytes) in entries {
+            w.start_file(*name, o).unwrap();
+            w.write_all(bytes).unwrap();
+        }
+        w.finish().unwrap();
+        path
+    }
+
+    const MD: &[u8] =
+        b"---\nname: meeting-notes\ndescription: Test.\nallowed-tools: []\n---\nBe brief.\n";
+
+    fn leftovers(t: &Tmp) -> Vec<String> {
+        hidden_leftovers(t)
+    }
+
+    #[test]
+    fn a_zip_with_skill_md_at_the_top_or_in_its_one_folder_unpacks_and_reviews() {
+        let t = Tmp::new("zipok");
+        let user = user_dir(&t);
+        for entries in [
+            vec![("SKILL.md", MD), ("notes/extra.md", b"more")],
+            vec![
+                ("meeting-notes/SKILL.md", MD),
+                ("meeting-notes/notes/extra.md", b"more"),
+            ],
+            // What Finder adds is left out; nothing else is.
+            vec![
+                ("SKILL.md", MD),
+                ("__MACOSX/._SKILL.md", b"\0\0"),
+                (".DS_Store", b"\0\0"),
+            ],
+        ] {
+            let zip = make_zip(&t, &entries);
+            let root = extract_zip(&zip, &user).unwrap();
+            assert_eq!(root.file_name().unwrap(), "meeting-notes");
+            let r = review(&root, &user, |_| false).unwrap();
+            assert_eq!(r.name, "meeting-notes");
+            assert!(
+                r.files
+                    .iter()
+                    .all(|f| !f.path.contains("MACOSX") && !f.path.contains("DS_Store"))
+            );
+            discard_extracted(&root);
+            assert!(leftovers(&t).is_empty(), "{:?}", leftovers(&t));
+        }
+    }
+
+    #[test]
+    fn a_zip_entry_that_leaves_the_folder_is_refused_and_nothing_is_written() {
+        let t = Tmp::new("zipslip");
+        let user = user_dir(&t);
+        for evil in [
+            "../evil.md",
+            "notes/../../evil.md",
+            "/etc/evil.md",
+            "C:/evil.md",
+            "..\\evil.md",
+        ] {
+            let zip = make_zip(&t, &[("SKILL.md", MD), (evil, b"x")]);
+            let err = extract_zip(&zip, &user).expect_err(evil);
+            assert!(
+                matches!(&err, Refusal::BadFormat { message } if message.contains("outside") || message.contains("can't be used")),
+                "{evil}: {err:?}"
+            );
+            assert!(leftovers(&t).is_empty());
+            assert!(!t.0.join("evil.md").exists() && !t.0.join("data/evil.md").exists());
+        }
+    }
+
+    #[test]
+    fn a_symlink_entry_is_refused() {
+        use std::io::Write as _;
+        let t = Tmp::new("zipsym");
+        let user = user_dir(&t);
+        let path = t.0.join("z.zip");
+        let mut w = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        let o = zip::write::SimpleFileOptions::default();
+        w.start_file("SKILL.md", o).unwrap();
+        w.write_all(MD).unwrap();
+        w.add_symlink("link.md", "/etc/passwd", o).unwrap();
+        w.finish().unwrap();
+        let err = extract_zip(&path, &user).unwrap_err();
+        assert!(
+            matches!(&err, Refusal::BadFormat { message } if message.contains("link")),
+            "{err:?}"
+        );
+        assert!(leftovers(&t).is_empty());
+    }
+
+    #[test]
+    fn a_zip_bomb_and_a_zip_over_the_limits_are_refused_while_reading() {
+        let t = Tmp::new("zipbig");
+        let user = user_dir(&t);
+        // 200 KB of zeros packs to a few hundred bytes.
+        let zeros = vec![0u8; 200 * 1024];
+        {
+            use std::io::Write as _;
+            let path = t.0.join("z.zip");
+            let mut w = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+            let o = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            w.start_file("SKILL.md", o).unwrap();
+            w.write_all(MD).unwrap();
+            w.start_file("notes/zeros.md", o).unwrap();
+            w.write_all(&zeros).unwrap();
+            w.finish().unwrap();
+            let err = extract_zip(&path, &user).unwrap_err();
+            assert!(
+                matches!(&err, Refusal::BadFormat { message } if message.contains("zip bomb")),
+                "{err:?}"
+            );
+        }
+        // One file over 1 MB, stored.
+        let big = vec![b'a'; MAX_BYTES as usize + 1];
+        let zip = make_zip(&t, &[("SKILL.md", MD), ("notes/big.md", &big)]);
+        assert!(matches!(
+            extract_zip(&zip, &user),
+            Err(Refusal::TooLarge { .. })
+        ));
+        // More than 50 files.
+        let names: Vec<String> = (0..MAX_FILES).map(|i| format!("notes/n{i}.md")).collect();
+        let mut entries: Vec<(&str, &[u8])> = vec![("SKILL.md", MD)];
+        entries.extend(names.iter().map(|n| (n.as_str(), &b"x"[..])));
+        let zip = make_zip(&t, &entries);
+        assert!(
+            matches!(extract_zip(&zip, &user), Err(Refusal::TooLarge { files, .. }) if files == MAX_FILES + 1)
+        );
+        assert!(leftovers(&t).is_empty());
+    }
+
+    #[test]
+    fn a_zip_without_skill_md_or_with_two_top_folders_or_a_repeated_name_is_refused() {
+        let t = Tmp::new("zipshape");
+        let user = user_dir(&t);
+        for entries in [
+            vec![("notes/a.md", &b"x"[..])],
+            vec![("a/SKILL.md", MD), ("b/other.md", b"x")],
+            vec![
+                ("SKILL.md", MD),
+                ("Notes/a.md", b"x"),
+                ("notes/A.md", b"y"),
+                ("notes/a.md", b"z"),
+            ],
+        ] {
+            let zip = make_zip(&t, &entries);
+            assert!(
+                matches!(extract_zip(&zip, &user), Err(Refusal::BadFormat { .. })),
+                "{entries:?}"
+            );
+        }
+        assert!(leftovers(&t).is_empty());
+        // Not a zip at all.
+        fs::write(t.0.join("n.zip"), b"hello").unwrap();
+        assert!(matches!(
+            extract_zip(&t.0.join("n.zip"), &user),
+            Err(Refusal::BadFormat { .. })
+        ));
     }
 }
