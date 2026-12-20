@@ -615,6 +615,35 @@ mod tests {
         .unwrap();
     }
 
+    /// A revoked origin's content goes from a version that isn't shown too: removal runs
+    /// over every row, not the shown path.
+    #[test]
+    fn a_revoked_origin_leaves_no_content_in_a_hidden_version() {
+        let mut c = db();
+        chat::set_versions_on(&c, true).unwrap();
+        let conv = chat::create_conversation(&c, "x").unwrap();
+        let g = id("mcp:gmail");
+        let tagged = Origins::one(g.clone(), stamp(&c, &g).unwrap());
+        let q = chat::add_message(&c, conv.id, NewMessage::user_text("q")).unwrap();
+        chat::add_message(
+            &c,
+            conv.id,
+            NewMessage::tool_result("d", SENTINEL).with_origins(tagged),
+        )
+        .unwrap();
+        // A new version of the question hides that answer.
+        chat::edit_message(&c, conv.id, q.id, NewMessage::user_text("q2")).unwrap();
+        assert!(
+            !chat::list_messages(&c, conv.id)
+                .unwrap()
+                .iter()
+                .any(|m| m.text().contains(SENTINEL))
+        );
+        assert!(everything(&c).contains(SENTINEL), "kept, hidden");
+        revoke_and_remove(&mut c, &g, &[remove_by_origin]).unwrap();
+        assert!(!everything(&c).contains(SENTINEL));
+    }
+
     /// Security review: a far-future time can't freeze the clock; a reply finishing after a
     /// revocation is stored as the marker, never as untagged text; a late title isn't set;
     /// the person's own title is kept; a revocation is one transaction and is re-applied.
