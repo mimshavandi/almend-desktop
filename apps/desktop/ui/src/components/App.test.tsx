@@ -402,6 +402,7 @@ function fakeApi() {
       return before;
     },
     listProjectFiles: async (pid) => files.filter((f) => f.project_id === pid),
+    listUnsearchableFiles: async () => [],
     listPins: async () => ({ projects: [...project.pins.projects], chats: [...project.pins.chats] }),
     setPinned: async (kind, pid, pinned) => {
       if (project.failPin) throw { code: "storage", message: "Could not read or write local data." };
@@ -1863,6 +1864,36 @@ describe("App", () => {
     expect(card.getAttribute("aria-describedby")).toBe(why.id);
     // The sources by name; nothing of what they said.
     expect(screen.getByTestId("approval-read").textContent).toContain("Read a message · plugin:outlook");
+  });
+
+  it("a secret in the arguments or the result asks, says so, and offers Allow once and Deny only", async () => {
+    const f = fakeApi();
+    const c = await f.api.createConversation();
+    render(<App api={f.api} />);
+    await screen.findByRole("button", { name: "New chat" });
+    act(() =>
+      f.approve({
+        type: "requested",
+        prompt: {
+          request_id: "r-secret",
+          scope: `conv:${c.id}`,
+          capability_id: "mcp.files.read_file",
+          title: "Let the result of Read file through?",
+          description: "",
+          risk: "read",
+          policy: "auto",
+          secret: "result",
+          arguments: { tool: "Read file" },
+          requester: { kind: "model" },
+        },
+      }),
+    );
+    const card = await screen.findByTestId("approval-card");
+    expect(screen.queryByRole("button", { name: /Allow 8 hours/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /Allow once/ })).toBeTruthy();
+    const why = screen.getByTestId("approval-why");
+    expect(why.textContent).toContain("This result looks like it holds a key, token or password");
+    expect(card.getAttribute("aria-describedby")).toBe(why.id);
   });
 
   it("asks the user to resolve an unknown outcome", async () => {

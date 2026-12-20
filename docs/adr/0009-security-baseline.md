@@ -15,3 +15,13 @@ The predecessor codebase (Demios) carries history and delivery practices we do n
 - No telemetry by default; opt-in only and documented.
 - New dependencies need a line in `docs/dependencies.md` (why, licence) — mirrors the Demios "ask before adding dependencies" rule.
 - Artifact sandbox and MCP tool execution get dedicated threat models (T-ART-05, T-CON-05).
+
+## Addendum: a secret found in a call or a file asks the person (#1244, 2026-12-20)
+
+The owner decided (2026-12-19) that a secret found in tool arguments or results asks the person before it goes anywhere, and that the search index skips such a file and says so instead of masking it.
+
+- **Detection.** The rules of the activity list's redaction (`dn_tools::redact`: 36 Gitleaks token rules, our URL-password, `Authorization`/`Bearer` and `name=value` patterns, and argument names such as `password`). No new library. Arguments use all of them; results and files use the token shapes and the `name=value` patterns, not field names, so a field called `next_page_token` is not a hit. A value that can't be scanned (a pattern at its limit) counts as a hit: it asks, never guesses.
+- **Arguments.** A hit makes the call ask, whatever its tool's risk, policy and grants say, also for a read, also from a job. Only Allow once or Deny; "Allow 8 hours" is not accepted.
+- **Results.** A hit asks "Let the result of ‹tool› through?" before the result goes to the model or is kept in the chat. The card names the tool and never shows the result. Denied: the model is told the result was withheld. The ledger and the activity list keep redacted copies either way; a write has already happened when its result is withheld.
+- **Search index.** A project file with a hit is left out of the index whole, and the project's files list says "isn't searchable: it looks like it holds a key, token or password". Not stored; recomputed each time the project is indexed.
+- **Not covered here.** Streamed replies and chat-history files are not scanned; text the person types is theirs.

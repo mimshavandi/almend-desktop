@@ -365,6 +365,11 @@ export interface ApprovalPrompt {
   read?: ReadSource[];
   /** The tool was allowed for this chat, and that choice is paused for this call. */
   grant_paused?: boolean;
+  /**
+   * A key, token or password was found in the arguments, or in the result (then the card
+   * asks whether to let the result through). Allow once and Deny only (#1244).
+   */
+  secret?: "arguments" | "result";
   /** Exactly what the tool will receive; always shown. */
   arguments: unknown;
   /** Who asked: the chat's model, or an add-on (ADR-0013). */
