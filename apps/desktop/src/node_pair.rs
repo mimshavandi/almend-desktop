@@ -1,7 +1,7 @@
 //! Settings › Devices › Pair a device: this computer asks its Node to open a pairing, shows
 //! the code (as a QR code and as a link), then the check numbers, and answers them
 //! (ADR-0014 §2: "on an already paired device, the user starts pairing", and the device that
-//! started it confirms; protocol minor 10).
+//! started it confirms; protocol minor 11).
 //!
 //! Nothing here keeps the code: it is the Node's, held on the Node for ten minutes. This
 //! computer asks, shows what the Node answers, and sends the person's yes or no. Each call

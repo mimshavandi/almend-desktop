@@ -66,10 +66,13 @@ pub const PROTOCOL_MAJOR: u16 = 1;
 ///   devices (ADR-0022); an older peer skips it.
 /// - 9: the Node's activity rows (`ActivityRequest`, `Activity`, `ActivityDrop`,
 ///   `ActivityDropped`; #940).
-/// - 10: a paired desktop opens a pairing on the Node and answers its check numbers
+/// - 10: message versions (`docs/design/dn-sync.md` §6.3.1): `MessageRow.parent_id`,
+///   `SyncState.minors` and `versions_on`, and `SyncStart.versions_on`. Once every member is
+///   at 10 the Node switches versions on, and refuses a device below 10 from then on.
+/// - 11: a paired desktop opens a pairing on the Node and answers its check numbers
 ///   (`PairStart`, `PairStatus`, `PairAnswer`, `PairCancel` and their answers; ADR-0014 §2:
 ///   the device that started the pairing confirms).
-pub const PROTOCOL_MINOR: u16 = 10;
+pub const PROTOCOL_MINOR: u16 = 11;
 /// The first minor that applies a removal sent after the message: a device sends its earlier
 /// removals again once the Node it talks to is at this minor or later.
 pub const REMOVAL_MINOR: u16 = 8;
@@ -92,7 +95,7 @@ pub const CONNECT_SIGNIN_MINOR: u16 = 7;
 pub const ACTIVITY_MINOR: u16 = 9;
 /// The first minor with the pairing messages ([`send_pair_start`], [`request_pair_progress`],
 /// [`send_pair_answer`], [`send_pair_cancel`]).
-pub const PAIR_MINOR: u16 = 10;
+pub const PAIR_MINOR: u16 = 11;
 /// Most rows one `Activity` page carries, and the most bytes of them (a frame is
 /// [`MAX_FRAME`] until sync is allowed).
 pub const ACTIVITY_PAGE_ROWS: usize = 25;
@@ -469,7 +472,7 @@ pub enum Message {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
     },
-    /// A desktop asks the Node to open a pairing (minor 10, ADR-0014 §2): devices connect to
+    /// A desktop asks the Node to open a pairing (minor 11, ADR-0014 §2): devices connect to
     /// `address`, or through the Relay `relay` (https), with `address` as the optional direct
     /// address. Answered `PairOffer` or `PairRefused`.
     PairStart {
@@ -510,6 +513,10 @@ pub enum Message {
         /// What the device has applied, for compaction (minor 1).
         #[serde(default)]
         applied: std::collections::BTreeMap<String, u64>,
+        /// The device has seen message versions on in this group (minor 10): a Node restored
+        /// from a backup records it before it admits anyone else.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        versions_on: bool,
     },
     /// The Node's answer: the chain entries the device lacks, and what the Node has applied.
     SyncState {
@@ -519,6 +526,13 @@ pub enum Message {
         /// any of them asks for a snapshot (minor 1).
         #[serde(default)]
         floor: std::collections::BTreeMap<String, u64>,
+        /// The protocol minor of each current member, by device id; 0 for one not seen since
+        /// it updated (minor 10).
+        #[serde(default)]
+        minors: std::collections::BTreeMap<String, u16>,
+        /// Message versions are on for the group (minor 10).
+        #[serde(default)]
+        versions_on: bool,
     },
     /// A device asks for the Node's current snapshot (minor 1).
     SnapshotRequest,
@@ -1681,6 +1695,7 @@ async fn check_join<S: AsyncRead + AsyncWrite + Unpin>(
     else {
         return Err(SyncError::Protocol("expected a pairing request"));
     };
+    crate::versions::admit(&lock_db(db), channel.peer_minor)?;
     let existing = DeviceList::by_signing_key(&lock_db(db), &channel.peer)?;
     if let Some(existing) = existing {
         return Err(if existing.is_member() {
@@ -1724,14 +1739,23 @@ pub async fn finish_join<S: AsyncRead + AsyncWrite + Unpin>(
             .await?;
         return Ok(None);
     }
-    let added = DeviceList::add(
-        &lock_db(db),
-        &request.identity,
-        &request.name,
-        request.kind,
-        confirmed_by,
-        now_ms,
-    );
+    // Added with the minor it spoke in, under one lock: until it syncs at 10 or later, it
+    // keeps message versions off for the group (dn-sync.md §6.3.1).
+    let added = {
+        let conn = lock_db(db);
+        crate::versions::admit(&conn, channel.peer_minor).and_then(|()| {
+            let d = DeviceList::add(
+                &conn,
+                &request.identity,
+                &request.name,
+                request.kind,
+                confirmed_by,
+                now_ms,
+            )?;
+            crate::versions::record_minor(&conn, d.id, channel.peer_minor, now_ms.max(0) as u64)?;
+            Ok(d)
+        })
+    };
     channel
         .send(&Message::JoinAnswer {
             accepted: added.is_ok(),
@@ -2189,6 +2213,49 @@ mod tests {
         };
         let (next, (asked, dropped)) = tokio::join!(old_node, device);
         for e in [asked, dropped] {
+            assert!(matches!(e, SyncError::NodeTooOld { .. }), "{e}");
+        }
+        assert!(next.is_err(), "nothing was sent: {next:?}");
+    }
+
+    /// A Node at minor 10 (message versions, no pairing messages) is never asked to open a
+    /// pairing: minor 11 includes everything at 10, and 10 is turned away with nothing sent.
+    #[tokio::test]
+    async fn a_node_without_the_pairing_messages_is_not_asked() {
+        assert!(PAIR_MINOR > 10 && PROTOCOL_MINOR >= PAIR_MINOR);
+        let node = DeviceKeys::generate().unwrap();
+        let node_key = node.public().ed25519;
+        let laptop = DeviceKeys::generate().unwrap();
+        let (a, b) = pipe();
+        let old_node = async {
+            let tls = TlsAcceptor::from(Arc::new(server_config(&node).unwrap()))
+                .accept(b)
+                .await
+                .unwrap();
+            let mut ch = Channel::open(TlsStream::Server(tls)).unwrap();
+            ch.recv().await.unwrap();
+            ch.send(&Message::Hello {
+                protocol: PROTOCOL.into(),
+                major: PROTOCOL_MAJOR,
+                minor: PAIR_MINOR - 1,
+            })
+            .await
+            .unwrap();
+            ch.recv().await
+        };
+        let device = async {
+            let mut ch = connect(a, &laptop, &node_key).await.unwrap();
+            let started = send_pair_start(&mut ch, Some("192.168.1.20:7443".into()), None)
+                .await
+                .unwrap_err();
+            let looked = request_pair_progress(&mut ch).await.unwrap_err();
+            let answered = send_pair_answer(&mut ch, true).await.unwrap_err();
+            let cancelled = send_pair_cancel(&mut ch).await.unwrap_err();
+            ch.close().await.unwrap();
+            [started, looked, answered, cancelled]
+        };
+        let (next, errors) = tokio::join!(old_node, device);
+        for e in errors {
             assert!(matches!(e, SyncError::NodeTooOld { .. }), "{e}");
         }
         assert!(next.is_err(), "nothing was sent: {next:?}");

@@ -712,7 +712,7 @@ struct Shared {
     base: Arc<StatusBase>,
     #[cfg(unix)]
     pairing: control::PairingState,
-    /// The pairing a paired desktop opened, if one (protocol minor 10).
+    /// The pairing a paired desktop opened, if one (protocol minor 11).
     app_pairings: Arc<app_pairing::AppPairings>,
     secrets: Arc<dyn SecretStore>,
     group: Arc<Mutex<NodeGroup>>,
@@ -946,6 +946,10 @@ fn remove_member(
                 DeviceList::remove(&tx, id, dn_store::now_ms())?;
                 let forgotten = dn_addons::store::forget_signer(&tx, &id.to_hex())?;
                 group.remove(&tx, &*shared.secrets, keys, id, by)?;
+                // Message versions switch on now if this was the last member below minor 10
+                // (dn-sync.md §6.3.1), in the same transaction as the removal.
+                dn_sync::versions::forget_member(&tx, id)?;
+                dn_sync::versions::check(&tx, group.chain(), dn_store::now_ms().max(0) as u64)?;
                 tx.commit()?;
                 Ok(forgotten)
             });
@@ -969,6 +973,7 @@ fn remove_member(
         done
     };
     let forgotten = removed?;
+    app_pairing::cancel_for(shared, id);
     if !forgotten.is_empty() {
         let names: Vec<&str> = forgotten.iter().map(|p| p.as_str()).collect();
         eprintln!(
@@ -2464,6 +2469,7 @@ mod tests {
             chain_len: 0,
             vector: Default::default(),
             applied: Default::default(),
+            versions_on: false,
         }
     }
 
@@ -4800,6 +4806,48 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             assert!(reopened, "the Node's pairing slot is free again");
+            node.stop().await;
+        }
+
+        /// A desktop removed while its pairing is open loses the pairing and its code.
+        #[tokio::test]
+        async fn removing_the_desktop_that_opened_a_pairing_closes_it() {
+            let dir = TempDir::new("ap-rm");
+            init(&dir.0, SecretsConfig::InsecurePlaintext);
+            let laptop = DeviceKeys::generate().unwrap();
+            let other = DeviceKeys::generate().unwrap();
+            let (addr, node_key, _, node) = serving_with(
+                &dir.0,
+                &[
+                    (&laptop, "MacBook Pro", DeviceKind::Desktop),
+                    (&other, "Mac mini", DeviceKind::Desktop),
+                ],
+            )
+            .await;
+            assert!(matches!(
+                open(addr, &laptop, &node_key).await,
+                transport::PairStartOutcome::Offer { .. }
+            ));
+            let mut ch = member(addr, &other, &node_key).await;
+            ch.send(&Message::RemoveDevice {
+                id: laptop.id().to_hex(),
+            })
+            .await
+            .unwrap();
+            assert_eq!(ch.recv().await.unwrap(), Message::Done);
+            // The Node's slot is free again at once.
+            let mut reopened = false;
+            for _ in 0..50 {
+                if matches!(
+                    open(addr, &other, &node_key).await,
+                    transport::PairStartOutcome::Offer { .. }
+                ) {
+                    reopened = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert!(reopened);
             node.stop().await;
         }
 

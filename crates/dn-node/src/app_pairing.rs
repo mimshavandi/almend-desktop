@@ -1,4 +1,4 @@
-//! A paired desktop opens a pairing on the Node (protocol minor 10; ADR-0014 §2: "on an
+//! A paired desktop opens a pairing on the Node (protocol minor 11; ADR-0014 §2: "on an
 //! already paired device, the user starts pairing", and the device that started it confirms).
 //!
 //! The Node runs the pairing exactly as `dn node pair` does: the same control session
@@ -15,7 +15,7 @@
 use dn_sync::transport::{self, Message, PairProgress};
 
 #[cfg(unix)]
-pub(crate) use unix::{AppPairings, handle};
+pub(crate) use unix::{AppPairings, cancel_for, handle};
 
 #[cfg(unix)]
 mod unix {
@@ -105,6 +105,11 @@ mod unix {
             Some(a) if a.owner == owner => lock(&a.state).progress.clone(),
             _ => PairProgress::None,
         }
+    }
+
+    /// A device that was removed loses the pairing it opened, with its code.
+    pub(crate) fn cancel_for(shared: &Shared, owner: DeviceId) {
+        cancel(shared, owner);
     }
 
     fn cancel(shared: &Shared, owner: DeviceId) {
@@ -376,7 +381,7 @@ mod unix {
 }
 
 #[cfg(not(unix))]
-pub(crate) use other::{AppPairings, handle};
+pub(crate) use other::{AppPairings, cancel_for, handle};
 
 #[cfg(not(unix))]
 mod other {
@@ -384,6 +389,8 @@ mod other {
 
     #[derive(Default)]
     pub(crate) struct AppPairings;
+
+    pub(crate) fn cancel_for(_: &crate::Shared, _: dn_sync::DeviceId) {}
 
     pub(crate) async fn handle(
         _: &crate::Shared,

@@ -624,8 +624,13 @@ pub async fn join_wait(
             },
             dn_store::now_ms(),
         )
-        .map(|_| ())
-        .map_err(|e| IpcError::new("node", e.to_string()))
+        .map_err(|e| IpcError::new("node", e.to_string()))?;
+        // Paired already: a failure here doesn't undo that. The first sync settles versions
+        // again (and refuses to send if this device keeps them while the group can't).
+        if let Err(e) = crate::node_sync::versions_when_paired(&*st.db()?) {
+            tracing::warn!("couldn't settle message versions after pairing: {e}");
+        }
+        Ok(())
     })
     .await
     .map_err(|e| IpcError::new("node", e.to_string()));
