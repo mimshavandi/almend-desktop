@@ -35,6 +35,13 @@ pub enum ChatEvent {
         message_id: Id,
         text: String,
     },
+    /// The model is writing a tool call that hasn't closed: its name and the size of its
+    /// arguments so far (bytes). Names and sizes only (ADR-0003 amendment B).
+    ToolCallProgress {
+        message_id: Id,
+        name: String,
+        bytes: u32,
+    },
     /// The model asked for a tool; it may now wait for approval.
     ToolCallStarted {
         message_id: Id,
@@ -46,6 +53,11 @@ pub enum ChatEvent {
         message_id: Id,
         call_id: String,
         is_error: bool,
+        /// Why it failed (declined, refused, unreachable, failed), when `is_error`.
+        failure: Option<dn_agent::ToolFailure>,
+        /// The call asked first because the chat had read outside content, and wasn't
+        /// allowed (ADR-0033 §3.5): the row says so.
+        after_read: bool,
         /// First part of the result text, for the collapsed card.
         summary: String,
     },
@@ -188,8 +200,20 @@ fn model_for_turn(
     // No chat without the assistant's instructions (#141): refuse before anything is written.
     state.agent.ready()?;
     let own = chat_model(state, conversation_id)?;
-    let keys = crate::models::provider_keys(&state.keys);
-    let settings = crate::commands::fill_empty_slots(state, state.settings()?, &keys)?;
+    let settings = state.settings()?;
+    // Only the key the chosen model needs, from the per-launch record: none for a local or
+    // remote model, its provider's for a cloud one. While the Chat slot is empty, every key
+    // freshly from the store, since filling the slot depends on which cloud models have one.
+    let keys = match (settings.slot("chat"), own.clone()) {
+        (None, _) => crate::models::provider_keys(&state.keys),
+        (Some(slot), own) => match own.unwrap_or(slot) {
+            ModelRef::Byok { provider_id, .. } => {
+                crate::secrets::KeyCheck::recorded(&state.keys, [provider_id])
+            }
+            _ => crate::secrets::KeyCheck::recorded(&state.keys, std::iter::empty::<String>()),
+        },
+    };
+    let settings = crate::commands::fill_empty_slots(state, settings, &keys)?;
     let chosen = own.clone().or_else(|| settings.slot("chat"));
     let model = match state
         .agent
@@ -317,6 +341,45 @@ pub fn send(
     text: String,
     sink: impl EventSink,
 ) -> IpcResult<TurnStarted> {
+    send_turn(state, conversation_id, text, None, sink)
+}
+
+/// Edits the user message `of` and answers it. With message versions on, the edit is a new
+/// version and the old one stays, with its answers, behind the arrows (ADR-0007 Amendment
+/// A). With them off, which they are everywhere for now, it replaces `of` and everything
+/// after it, as before.
+pub fn edit(
+    state: &Arc<AppState>,
+    conversation_id: Id,
+    of: Id,
+    text: String,
+    sink: impl EventSink,
+) -> IpcResult<TurnStarted> {
+    send_turn(state, conversation_id, text, Some(of), sink)
+}
+
+/// Shows the version `id` of its turn, with the answers below it. The choice stays on this
+/// device; the chat search follows what is shown.
+pub fn choose_version(state: &Arc<AppState>, conversation_id: Id, id: Id) -> IpcResult<()> {
+    // Not while an answer is being written: the path it extends must stay put.
+    let _busy = state.reserve(conversation_id)?;
+    let db = state.db()?;
+    let m = store::get_message(&db, id)?;
+    if m.conversation_id != conversation_id {
+        return Err(IpcError::invalid("That message isn't in this chat."));
+    }
+    store::choose_version(&db, conversation_id, id)?;
+    crate::knowledge::chat_changed(conversation_id);
+    Ok(())
+}
+
+fn send_turn(
+    state: &Arc<AppState>,
+    conversation_id: Id,
+    text: String,
+    edit: Option<Id>,
+    sink: impl EventSink,
+) -> IpcResult<TurnStarted> {
     let text = text.trim_end().to_string();
     if text.trim().is_empty() {
         return Err(IpcError::invalid("Message is empty."));
@@ -335,13 +398,31 @@ pub fn send(
         let skill = turn_skill(state, &db, conversation_id)?;
         // Before any write: content that needs consent doesn't go to a cloud model without it.
         let read = check_consent(&db, conversation_id, &model)?;
+        // Before any write: only a user message that is shown in this chat can be edited.
+        if let Some(of) = edit {
+            let shown = store::list_messages(&db, conversation_id)?;
+            if !shown.iter().any(|m| m.id == of && m.role == Role::User) {
+                return Err(IpcError::invalid(
+                    "Only a message you sent, and that is shown, can be edited.",
+                ));
+            }
+        }
         let grants_reset = reset_grants_on_model_change(state, conversation_id, &model);
-        let title = (conv.title == DEFAULT_TITLE).then(|| title_from(&text));
+        let title = (edit.is_none() && conv.title == DEFAULT_TITLE).then(|| title_from(&text));
         if let Some(t) = &title {
             store::rename_conversation(&db, conversation_id, t)?;
         }
         store::set_conversation_model(&db, conversation_id, &model.to_string())?;
-        let user = store::add_message(&db, conversation_id, NewMessage::user_text(text))?;
+        let user = match edit {
+            None => store::add_message(&db, conversation_id, NewMessage::user_text(text))?,
+            Some(of) if store::versions_on(&db)? => {
+                store::edit_message(&db, conversation_id, of, NewMessage::user_text(text))?
+            }
+            Some(of) => {
+                store::truncate_from(&db, conversation_id, of)?;
+                store::add_message(&db, conversation_id, NewMessage::user_text(text))?
+            }
+        };
         let assistant = store::add_message(
             &db,
             conversation_id,
@@ -571,6 +652,14 @@ fn turn_parts(
 ) -> IpcResult<TurnInput> {
     let project = crate::projects::instructions_for(db, conversation_id)?;
     let messages = store::list_messages(db, conversation_id)?;
+    // What the chat read from outside before this app started (ADR-0033 §3.5). If the record
+    // can't be read, the turn doesn't start: its calls must not run on standing choices.
+    if let Some(exec) = &state.executor {
+        exec.load_reads(&format!("conv:{conversation_id}"))
+            .map_err(|e| {
+                IpcError::new("tools", format!("Couldn't read what this chat read: {e}"))
+            })?;
+    }
     let question = messages
         .iter()
         .rev()
@@ -765,6 +854,14 @@ fn start(
     cfg.conversation_id = Some(conversation_id);
     // A chat request stops after this long, saying so (#513).
     cfg.time_limit = Some(CHAT_TIME_LIMIT);
+    // The most tokens this answer may use (#1252), as the setting is now. Settings that
+    // can't be read leave the default in force: an answer is never left without a limit.
+    cfg.max_total_tokens = Some(u64::from(
+        state
+            .settings()
+            .map(|s| s.answer_token_limit())
+            .unwrap_or(crate::settings::DEFAULT_ANSWER_TOKEN_LIMIT),
+    ));
     // The model's own web search, if the person turned it on for this model (#369). The
     // request still passes the consent guard below: nothing goes out that it would refuse.
     cfg.native_web_search = native_web_search(state, &model);
@@ -785,6 +882,12 @@ fn start(
         .db()
         .ok()
         .is_some_and(|db| crate::chat_files::has_data_files(&db, conversation_id));
+    // Once the model has called an artifact tool, the later steps of the run think at the
+    // lowest level: reasoning shares the output limit with the file it is writing. The first
+    // step can't be told apart from a plain question before the model answers.
+    if mode == ArtifactMode::Tools {
+        cfg.low_after_tools.push("artifact_".into());
+    }
     // Artifacts only through tool calls (ADR-0004): a model without tool calling gets none.
     let contrast = crate::artifacts::contrast_offered(&state, mode, skill.as_deref());
     // What the run reads (ADR-0022): the chat's stored content to start with, then every
@@ -958,7 +1061,10 @@ async fn run(
 ) -> (Result<RunOutcome, CoreError>, CallLog, RunResult) {
     // Tool calls that came back as errors (their stored result rows say so), and the
     // origins of each call's result.
-    let mut failed = CallLog::default();
+    let mut failed = CallLog {
+        scope: cfg.conversation_id.map(|c| format!("conv:{c}")),
+        ..CallLog::default()
+    };
     // A run that ends in Err returns no outcome: its result comes from the events.
     let mut meter = RunMeter::start(Id::new(), cfg.caller.clone(), cfg.model.clone());
     // Citation markers with no source behind them are dropped as the text streams (#531).
@@ -996,12 +1102,14 @@ fn emit_text(state: &AppState, message_id: Id, sink: &dyn EventSink, text: Strin
 struct CallLog {
     /// By (step, call id): call ids repeat across steps (a local model numbers each step's
     /// calls from 1).
-    failed: std::collections::HashSet<(u32, String)>,
+    failed: std::collections::HashMap<(u32, String), dn_agent::ToolFailure>,
     origins: std::collections::HashMap<(u32, String), dn_core::origin::Origins>,
     /// What the run read before any tool: the chat's own content.
     base: dn_core::origin::Origins,
     /// The core profile's labels (`M<n>` → memory item id), for its citations (#346).
     profile_labels: Vec<(String, String)>,
+    /// The chat's scope in the approval gate, to record that the model's own web search ran.
+    scope: Option<String>,
 }
 
 /// While storing a run: its calls, and what it had read up to the message being stored.
@@ -1034,6 +1142,13 @@ fn on_agent_event(
         AgentEvent::ReasoningDelta { text, .. } => {
             sink.send(ChatEvent::ReasoningDelta { message_id, text })
         }
+        AgentEvent::ToolCallProgress { name, bytes, .. } => {
+            sink.send(ChatEvent::ToolCallProgress {
+                message_id,
+                name,
+                bytes,
+            })
+        }
         AgentEvent::ToolCallStarted { call, .. } => sink.send(ChatEvent::ToolCallStarted {
             message_id,
             call_id: call.id,
@@ -1045,8 +1160,11 @@ fn on_agent_event(
             call_id,
             output,
         } => {
-            if output.is_error {
-                failed.failed.insert((step, call_id.clone()));
+            let failure = output
+                .is_error
+                .then(|| output.failure.unwrap_or(dn_agent::ToolFailure::Failed));
+            if let Some(f) = failure {
+                failed.failed.insert((step, call_id.clone()), f);
             }
             if !output.origins.is_empty() {
                 failed
@@ -1057,8 +1175,16 @@ fn on_agent_event(
                 message_id,
                 call_id,
                 is_error: output.is_error,
+                failure,
+                after_read: output.after_read,
                 summary: summary(&output.content),
             })
+        }
+        AgentEvent::WebSearched { .. } => {
+            // The model read the web: its later calls above `LowWrite` ask (ADR-0033 §3.5).
+            if let (Some(exec), Some(scope)) = (&state.executor, &failed.scope) {
+                exec.note_native_read(scope);
+            }
         }
         AgentEvent::StepStarted { .. } | AgentEvent::StepFinished { .. } => {}
     }
@@ -1106,6 +1232,9 @@ fn finish_of(stop: StopReason) -> (FinishReason, MessageStatus, &'static str) {
         StopReason::RepeatedCall => (FinishReason::Error, MessageStatus::Error, "repeated_call"),
         StopReason::ToolErrors => (FinishReason::Error, MessageStatus::Error, "tool_errors"),
         StopReason::TimeLimit => (FinishReason::Error, MessageStatus::Error, "time_limit"),
+        // The answer keeps what it wrote and is complete: reaching the limit is not a failure
+        // (#1252). Its note, stored with it, starts with `TOKEN_LIMIT_PREFIX`.
+        StopReason::TokenLimit => (FinishReason::Length, MessageStatus::Complete, "token_limit"),
     }
 }
 
@@ -1276,7 +1405,9 @@ fn persist(
             tracing::warn!("couldn't record which memories an answer used: {e}");
         }
     }
-    if let Some(message) = note {
+    if let Some(message) = note
+        && outcome.result.stop != StopReason::TokenLimit
+    {
         // A stuck stop (#513): what was done is stored; the note says why it stopped.
         return Ok(ChatEvent::Error {
             message_id: placeholder,
@@ -1349,10 +1480,11 @@ fn add_run_message(
         finish_reason,
         error,
     } = end;
-    let failed_tool = m.role == Role::Tool
-        && m.tool_call_id
-            .as_ref()
-            .is_some_and(|id| calls.failed.contains(&(step, id.clone())));
+    let failure = match (m.role, &m.tool_call_id) {
+        (Role::Tool, Some(id)) => calls.failed.get(&(step, id.clone())).copied(),
+        _ => None,
+    };
+    let failed_tool = failure.is_some();
     // A tool result carries its own origins; an answer, everything read before it.
     let origins = match (m.role, &m.tool_call_id) {
         (Role::Tool, Some(id)) => calls
@@ -1377,6 +1509,8 @@ fn add_run_message(
         } else {
             MessageStatus::Complete
         },
+        // The reason, as a fixed code the UI reads back; never the tool's own words.
+        error: failure.map(dn_agent::ToolFailure::stored),
     };
     let row = match store::add_message(
         db,
@@ -1472,6 +1606,8 @@ mod tests {
             arguments: serde_json::json!({}),
             requester: ApprovalRequester::Model,
             approval_required: false,
+            read: Vec::new(),
+            paused: None,
         };
         tokio::join!(gate.check(prompt), async {
             let req = rx.recv().await.unwrap();
@@ -1637,6 +1773,37 @@ mod tests {
         (events, move |ev| e2.lock().unwrap().push(ev))
     }
 
+    #[test]
+    fn a_calls_progress_reaches_the_ui_as_a_name_and_a_size() {
+        let st = state(0);
+        let (events, sink) = sink();
+        let id = Id::new();
+        on_agent_event(
+            AgentEvent::ToolCallProgress {
+                step: 0,
+                name: "create_artifact".into(),
+                bytes: 1024,
+            },
+            &st,
+            id,
+            &sink,
+            &mut CallLog::default(),
+            &mut crate::citations::MarkerFilter::new(Default::default()),
+        );
+        let evs = events.lock().unwrap().clone();
+        assert_eq!(
+            evs,
+            vec![ChatEvent::ToolCallProgress {
+                message_id: id,
+                name: "create_artifact".into(),
+                bytes: 1024,
+            }]
+        );
+        let json = serde_json::to_value(&evs[0]).unwrap();
+        assert_eq!(json["type"], "tool_call_progress");
+        assert_eq!(json["bytes"], 1024);
+    }
+
     /// Waits until no message in the conversation is still streaming (stored outcome).
     /// Waits until the run is fully over: its row stored (not "streaming") *and* the chat's
     /// busy flag released. The flag is cleared just after the row is written, so waiting on
@@ -1662,6 +1829,64 @@ mod tests {
         store::list_messages(&state.db().unwrap(), conv)
             .unwrap()
             .len()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_answer_that_reaches_the_token_limit_stops_and_keeps_what_it_wrote() {
+        let st = state(0);
+        let mut settings = st.settings().unwrap();
+        settings.answer_token_limit = Some(1_024);
+        st.save_settings(&settings).unwrap();
+        let conv = st.create_conversation().unwrap();
+        let (events, sink) = sink();
+        // The fake quotes the message back (about 2,000 tokens), so the limit, which counts only
+        // what the answer writes, is reached part way through the quote.
+        send(&st, conv.id, "word ".repeat(1_600), sink).unwrap();
+        wait_idle(&st, conv.id).await;
+
+        let evs = events.lock().unwrap().clone();
+        // Not an error: the answer is complete and the event says why it stopped.
+        assert!(
+            matches!(
+                evs.last(),
+                Some(ChatEvent::Done {
+                    finish_reason: FinishReason::Length,
+                    stop: "token_limit",
+                    ..
+                })
+            ),
+            "{:?}",
+            evs.last()
+        );
+        let db = st.db().unwrap();
+        let msgs = store::list_messages(&db, conv.id).unwrap();
+        let answer = &msgs[1];
+        assert_eq!(answer.status, MessageStatus::Complete);
+        assert!(
+            answer.text().starts_with("**Dev fake model**"),
+            "what was written is kept"
+        );
+        assert!(answer.text().len() < 7_000, "the quote was cut short");
+        assert_eq!(
+            answer.error.as_deref(),
+            Some("This answer stopped at its limit of 1,024 tokens.")
+        );
+        let run = crate::runs::for_message(&db, answer.id).unwrap().unwrap();
+        assert_eq!(run.stop, StopReason::TokenLimit);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_limit_defaults_and_refuses_numbers_outside_its_range() {
+        let st = state(0);
+        let mut s = st.settings().unwrap();
+        assert_eq!(s.answer_token_limit(), 200_000);
+        for bad in [0, 1_023, 10_000_001] {
+            s.answer_token_limit = Some(bad);
+            assert!(st.save_settings(&s).is_err(), "{bad} was saved");
+        }
+        s.answer_token_limit = Some(50_000);
+        st.save_settings(&s).unwrap();
+        assert_eq!(st.settings().unwrap().answer_token_limit(), 50_000);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1819,6 +2044,41 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn stop_everything_stops_the_answers_of_two_chats_and_each_keeps_its_text() {
+        let st = state(20);
+        let (c1, c2) = (
+            st.create_conversation().unwrap(),
+            st.create_conversation().unwrap(),
+        );
+        let (e1, s1) = sink();
+        let (e2, s2) = sink();
+        send(&st, c1.id, "first".into(), s1).unwrap();
+        send(&st, c2.id, "second".into(), s2).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        for events in [&e1, &e2] {
+            while !events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, ChatEvent::TextDelta { .. }))
+            {
+                assert!(std::time::Instant::now() < deadline, "no text streamed");
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        }
+        let summary = crate::stop_everything::run(&st).await.unwrap();
+        assert!(!summary.idle);
+        assert_eq!((summary.answers, summary.answers_left), (2, 0));
+        for c in [c1.id, c2.id] {
+            wait_idle(&st, c).await;
+            let db = st.db().unwrap();
+            let msgs = store::list_messages(&db, c).unwrap();
+            assert_eq!(msgs[1].status, MessageStatus::Cancelled);
+            assert!(!msgs[1].text().is_empty(), "the partial text is kept");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn stop_keeps_partial_text_as_cancelled() {
         let st = state(20);
         let conv = st.create_conversation().unwrap();
@@ -1886,6 +2146,112 @@ mod tests {
         assert_ne!(msgs[1].id, first.assistant_message.id);
         assert_eq!(msgs[1].id, second.assistant_message.id);
         assert_eq!(msgs[1].status, MessageStatus::Complete);
+    }
+
+    /// The one switch, forced in tests: nothing in the app turns versions on yet.
+    fn force_versions(st: &AppState, on: bool) {
+        st.db()
+            .unwrap()
+            .execute(
+                "UPDATE store_message_versions SET versions_on = ?1",
+                [i64::from(on)],
+            )
+            .unwrap();
+    }
+
+    /// With versions on, Edit keeps the old message and its answer behind the arrows, and
+    /// switching back shows them; the model only sees the shown path.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn edit_keeps_the_old_version_when_versions_are_on() {
+        let st = state(0);
+        force_versions(&st, true);
+        let conv = st.create_conversation().unwrap();
+        let (_e, s1) = sink();
+        let first = send(&st, conv.id, "one".into(), s1).unwrap();
+        wait_idle(&st, conv.id).await;
+        let q = first.user_message.unwrap().id;
+        let (_e, s2) = sink();
+        let edited = edit(&st, conv.id, q, "two".into(), s2).unwrap();
+        wait_idle(&st, conv.id).await;
+        let db = st.db().unwrap();
+        let shown = store::list_messages(&db, conv.id).unwrap();
+        assert_eq!(shown.len(), 2);
+        assert_eq!(shown[0].text(), "two");
+        assert_eq!(
+            shown[0].versions.as_ref().map(|v| (v.index, v.count)),
+            Some((2, 2))
+        );
+        assert_eq!(shown[1].id, edited.assistant_message.id);
+        assert_eq!(store::list_all_messages(&db, conv.id).unwrap().len(), 4);
+        drop(db);
+        choose_version(&st, conv.id, q).unwrap();
+        let db = st.db().unwrap();
+        let shown = store::list_messages(&db, conv.id).unwrap();
+        assert_eq!(shown[0].text(), "one");
+        assert_eq!(shown[1].id, first.assistant_message.id);
+    }
+
+    /// With versions off (a sync group with an older device), Edit replaces, as before.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn edit_replaces_when_versions_are_off() {
+        let st = state(0);
+        force_versions(&st, false);
+        let conv = st.create_conversation().unwrap();
+        let (_e, s1) = sink();
+        let first = send(&st, conv.id, "one".into(), s1).unwrap();
+        wait_idle(&st, conv.id).await;
+        let (_e, s2) = sink();
+        edit(
+            &st,
+            conv.id,
+            first.user_message.unwrap().id,
+            "two".into(),
+            s2,
+        )
+        .unwrap();
+        wait_idle(&st, conv.id).await;
+        let db = st.db().unwrap();
+        let all = store::list_all_messages(&db, conv.id).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].text(), "two");
+    }
+
+    /// Switching is refused while versions are off (a choice row would mean this device holds
+    /// versions) and while an answer is being written.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn switching_versions_is_refused_when_off_or_busy() {
+        let st = state(20);
+        let conv = st.create_conversation().unwrap();
+        let (_e, s1) = sink();
+        let first = send(&st, conv.id, "one".into(), s1).unwrap();
+        let q = first.user_message.unwrap().id;
+        force_versions(&st, true);
+        assert_eq!(choose_version(&st, conv.id, q).unwrap_err().code, "busy");
+        assert!(stop(&st, conv.id));
+        wait_idle(&st, conv.id).await;
+        force_versions(&st, false);
+        assert!(choose_version(&st, conv.id, q).is_err());
+        let n: i64 = st
+            .db()
+            .unwrap()
+            .query_row("SELECT count(*) FROM store_message_choice", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(n, 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_a_shown_user_message_can_be_edited() {
+        let st = state(0);
+        let conv = st.create_conversation().unwrap();
+        let (_e, s1) = sink();
+        let first = send(&st, conv.id, "one".into(), s1).unwrap();
+        wait_idle(&st, conv.id).await;
+        let (_e, s2) = sink();
+        let err = edit(&st, conv.id, first.assistant_message.id, "x".into(), s2).unwrap_err();
+        assert_eq!(err.code, "invalid_input");
+        assert_eq!(count(&st, conv.id), 2, "nothing written");
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2058,6 +2424,27 @@ mod tests {
     }
 
     struct Calc(bool);
+
+    /// Like `Calc`, but every call is declined at its approval.
+    struct DeclinedCalc;
+    impl dn_agent::ToolExecutor for DeclinedCalc {
+        fn tools(&self) -> Vec<dn_core::chat::ToolSpec> {
+            Calc(true).tools()
+        }
+        fn execute<'a>(
+            &'a self,
+            _call: &'a dn_core::chat::ToolCall,
+            _ctx: &'a dn_agent::ToolContext,
+        ) -> dn_agent::BoxFuture<'a, Result<dn_agent::ToolOutput, CoreError>> {
+            Box::pin(async {
+                Ok(dn_agent::ToolOutput::failure(
+                    "You declined \"calc\".",
+                    dn_agent::ToolFailure::Declined,
+                ))
+            })
+        }
+    }
+
     impl dn_agent::ToolExecutor for Calc {
         fn tools(&self) -> Vec<dn_core::chat::ToolSpec> {
             vec![dn_core::chat::ToolSpec {
@@ -2212,6 +2599,211 @@ mod tests {
         }
     }
 
+    /// A chat whose model asks for a slow write at once. With `approve` the write is approved
+    /// as asked; without, its approval waits for the person (the request is held in the
+    /// returned channel). Returns the app, the chat, the ledger, how many times the write was
+    /// started, the chat's events and the held approval requests.
+    #[allow(clippy::type_complexity)]
+    fn chat_that_asks_for_a_slow_write(
+        approve: bool,
+    ) -> (
+        Arc<AppState>,
+        Id,
+        Arc<Mutex<dn_store::Connection>>,
+        Arc<std::sync::atomic::AtomicUsize>,
+        Arc<Mutex<Vec<ChatEvent>>>,
+        std::sync::mpsc::Receiver<dn_tools::ApprovalRequest>,
+    ) {
+        use dn_core::capability::RiskTier;
+        use dn_tools::{
+            ApprovalDecision, CallContext, InProcessTool, McpCallOutput, PluginTool,
+            error::ToolError,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        /// Asks for the write on every step it has no result for.
+        struct AsksToWrite;
+        impl ChatModel for AsksToWrite {
+            fn limits<'a>(
+                &'a self,
+                _model: &'a dn_core::model::ModelRef,
+            ) -> dn_core::chat::BoxFuture<'a, dn_core::chat::ModelLimits> {
+                Box::pin(async {
+                    dn_core::chat::ModelLimits::known(32_768, dn_core::chat::LimitSource::Provider)
+                })
+            }
+            fn chat(&self, _req: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
+                use dn_core::chat::{StreamEvent, ToolCall};
+                Box::pin(Iter(
+                    vec![
+                        Ok(StreamEvent::ToolCall {
+                            call: ToolCall {
+                                id: "call_1".into(),
+                                name: "plugin__acme_notes__save".into(),
+                                arguments: serde_json::json!({ "text": "hello" }),
+                            },
+                        }),
+                        Ok(StreamEvent::Done {
+                            finish_reason: FinishReason::ToolCalls,
+                            usage: Usage::default(),
+                        }),
+                    ]
+                    .into_iter(),
+                ))
+            }
+        }
+
+        /// A write that takes a long time.
+        struct SlowSave(Arc<AtomicUsize>);
+        impl InProcessTool for SlowSave {
+            fn call<'a>(
+                &'a self,
+                _ctx: &'a CallContext,
+                _arguments: serde_json::Value,
+            ) -> dn_agent::BoxFuture<'a, Result<McpCallOutput, ToolError>> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    Ok(McpCallOutput {
+                        content: serde_json::json!([{"type": "text", "text": "saved"}]),
+                        structured_content: None,
+                        is_error: false,
+                        origins: Default::default(),
+                    })
+                })
+            }
+        }
+
+        let (held, prompts) = std::sync::mpsc::channel();
+        let (gate, mut rx) = dn_tools::ApprovalGate::new(4);
+        tokio::spawn(async move {
+            // Waiting for the person, or saying yes at once.
+            while let Some(req) = rx.recv().await {
+                if approve {
+                    req.respond(ApprovalDecision::Approve);
+                } else {
+                    held.send(req).ok();
+                }
+            }
+        });
+        let ledger = Arc::new(Mutex::new(
+            dn_store::open_in_memory(&crate::state::migration_sets()).unwrap(),
+        ));
+        let exec = Arc::new(dn_tools::Executor::new(Arc::new(gate), Arc::clone(&ledger)));
+        // A write is only recorded with the activity list's key at hand.
+        exec.set_activity_key_store(Arc::new(dn_tools::MemorySecretStore::new()));
+        let started = Arc::new(AtomicUsize::new(0));
+        exec.add_plugin(
+            "acme.notes",
+            vec![PluginTool {
+                name: "save".into(),
+                title: "Save".into(),
+                description: "Saves a note".into(),
+                input_schema: serde_json::json!({"type": "object"}),
+                output_schema: None,
+                risk: RiskTier::LowWrite,
+                floor: RiskTier::LowWrite,
+                idempotency_key_field: None,
+                approval_required: false,
+                handler: Arc::new(SlowSave(Arc::clone(&started))),
+            }],
+        )
+        .unwrap();
+
+        let mut models = crate::models::ModelRegistry::default();
+        models.register("local:writer".parse().unwrap(), Arc::new(AsksToWrite));
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        s.tools = Arc::clone(&exec) as Arc<dyn dn_agent::ToolExecutor>;
+        s.executor = Some(exec);
+        let st = Arc::new(s);
+        let mut settings = crate::settings::Settings::default();
+        settings.slots.insert("chat".into(), "local:writer".into());
+        st.save_settings(&settings).unwrap();
+        let conv = st.create_conversation().unwrap();
+        let (events, sink) = sink();
+        send(&st, conv.id, "save a note".into(), sink).unwrap();
+        (st, conv.id, ledger, started, events, prompts)
+    }
+
+    /// Stop everything (#1252) while a slow write tool runs: the write's outcome is unknown (it
+    /// may have happened), the ledger says so and keeps it for the person to settle, and the
+    /// run never tries it again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stop_everything_during_a_slow_write_leaves_it_unknown_and_never_runs_it_again() {
+        use std::sync::atomic::Ordering;
+        let (st, conv, ledger, started, events, _prompts) = chat_that_asks_for_a_slow_write(true);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while started.load(Ordering::SeqCst) == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the write never started: {:?}",
+                events.lock().unwrap()
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let summary = crate::stop_everything::run(&st).await.unwrap();
+        assert_eq!((summary.answers, summary.answers_left), (1, 0));
+        wait_idle(&st, conv).await;
+
+        let rows: Vec<(String, Option<String>)> = {
+            let db = ledger.lock().unwrap();
+            let mut q = db
+                .prepare("SELECT status, error FROM tool_ledger_runs")
+                .unwrap();
+            q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        assert_eq!(rows.len(), 1, "one attempt, one row: {rows:?}");
+        assert_eq!(rows[0].0, "unknown", "{rows:?}");
+        assert_eq!(started.load(Ordering::SeqCst), 1, "never run a second time");
+        let msgs = store::list_messages(&st.db().unwrap(), conv).unwrap();
+        assert!(
+            msgs.iter().any(|m| m.status == MessageStatus::Cancelled),
+            "the answer was stopped"
+        );
+    }
+
+    /// Stop everything (#1252) while a write waits for the person's approval: the answer ends,
+    /// the write never runs and no row says it did.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stop_everything_while_a_write_waits_for_approval_never_runs_it() {
+        use std::sync::atomic::Ordering;
+        let (st, conv, ledger, started, events, prompts) = chat_that_asks_for_a_slow_write(false);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let _held = loop {
+            match prompts.try_recv() {
+                Ok(request) => break request,
+                Err(_) => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "no approval was asked: {:?}",
+                        events.lock().unwrap()
+                    );
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }
+        };
+        let summary = crate::stop_everything::run(&st).await.unwrap();
+        assert_eq!((summary.answers, summary.answers_left), (1, 0));
+        wait_idle(&st, conv).await;
+        assert_eq!(started.load(Ordering::SeqCst), 0, "the write never started");
+        let rows: i64 = ledger
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM tool_ledger_runs WHERE status IN ('running', 'succeeded')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 0, "no row says it ran");
+        let msgs = store::list_messages(&st.db().unwrap(), conv).unwrap();
+        assert!(msgs.iter().any(|m| m.status == MessageStatus::Cancelled));
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn tool_calls_run_and_are_stored_in_order() {
         let mut models = crate::models::ModelRegistry::default();
@@ -2311,6 +2903,42 @@ mod tests {
         let tool = tool.expect("tool result stored");
         assert_eq!(tool.status, MessageStatus::Error);
         assert!(tool.text().contains("calculator offline"));
+        // The reason is a fixed code, never the tool's words.
+        assert_eq!(tool.error.as_deref(), Some("tool_failure:failed"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_declined_call_is_stored_and_sent_as_declined() {
+        let mut models = crate::models::ModelRegistry::default();
+        models.register("local:scripted".parse().unwrap(), Arc::new(ToolThenAnswer));
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        s.tools = Arc::new(DeclinedCalc);
+        let st = Arc::new(s);
+        let mut settings = crate::settings::Settings::default();
+        settings
+            .slots
+            .insert("chat".into(), "local:scripted".into());
+        st.save_settings(&settings).unwrap();
+        let conv = st.create_conversation().unwrap();
+        let (events, s1) = sink();
+        send(&st, conv.id, "what is 6*7?".into(), s1).unwrap();
+        wait_idle(&st, conv.id).await;
+        let tool = store::list_messages(&st.db().unwrap(), conv.id)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.role == Role::Tool)
+            .expect("tool result stored");
+        assert_eq!(tool.status, MessageStatus::Error);
+        assert_eq!(tool.error.as_deref(), Some("tool_failure:declined"));
+        assert!(events.lock().unwrap().iter().any(|e| matches!(
+            e,
+            ChatEvent::ToolCallFinished {
+                is_error: true,
+                failure: Some(dn_agent::ToolFailure::Declined),
+                ..
+            }
+        )));
     }
 
     /// Asks for the same calculation every time, never answering.
@@ -3327,6 +3955,85 @@ mod tests {
             .join("\n")
     }
 
+    /// Never answers a summary: stands in for a slow model while a long chat is summarised.
+    struct SlowSummer;
+    impl ChatModel for SlowSummer {
+        fn limits<'a>(
+            &'a self,
+            _model: &'a dn_core::model::ModelRef,
+        ) -> dn_core::chat::BoxFuture<'a, dn_core::chat::ModelLimits> {
+            Box::pin(async {
+                dn_core::chat::ModelLimits::known(8_192, dn_core::chat::LimitSource::Provider)
+            })
+        }
+        fn chat(&self, _req: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
+            struct Never;
+            impl futures_core::Stream for Never {
+                type Item = Result<dn_core::chat::StreamEvent, dn_core::CoreError>;
+                fn poll_next(
+                    self: std::pin::Pin<&mut Self>,
+                    _: &mut std::task::Context<'_>,
+                ) -> std::task::Poll<Option<Self::Item>> {
+                    std::task::Poll::Pending
+                }
+            }
+            Box::pin(Never)
+        }
+    }
+
+    /// Stop everything (#1252) ends a summary that is being written: the summary belongs to the
+    /// answer's run, so it stops with it, and nothing is kept from it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stop_everything_ends_a_summary_being_written() {
+        let st = artifact_state("local:summer", Arc::new(SlowSummer), false);
+        let conv = st.create_conversation().unwrap();
+        {
+            let db = st.db().unwrap();
+            for i in 0..30 {
+                store::add_message(
+                    &db,
+                    conv.id,
+                    NewMessage::user_text(format!("Question {i}. {}", "q".repeat(1200))),
+                )
+                .unwrap();
+                let a = NewMessage {
+                    role: Role::Assistant,
+                    status: MessageStatus::Complete,
+                    ..NewMessage::user_text(format!("Answer {i}. {}", "a".repeat(1200)))
+                };
+                store::add_message(&db, conv.id, a).unwrap();
+            }
+        }
+        let (events, sink) = sink();
+        send(&st, conv.id, "What's my flight number?".into(), sink).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, ChatEvent::Summarising { .. }))
+        {
+            assert!(std::time::Instant::now() < deadline, "never summarised");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let summary = crate::stop_everything::run(&st).await.unwrap();
+        assert_eq!((summary.answers, summary.answers_left), (1, 0));
+        wait_idle(&st, conv.id).await;
+        assert!(
+            dn_store::summary::get(&st.db().unwrap(), conv.id)
+                .unwrap()
+                .is_none(),
+            "no summary was kept"
+        );
+        assert!(
+            !events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, ChatEvent::Summarised { .. }))
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_long_chat_is_summarised_kept_and_read_from_the_summary_next_time() {
         let model = Arc::new(Summer::default());
@@ -3624,6 +4331,65 @@ mod tests {
         assert_eq!(last.web_citations[0].url, "https://example.org/rust");
     }
 
+    /// Searches but cites nothing.
+    struct SearchesQuietly;
+
+    impl ChatModel for SearchesQuietly {
+        fn limits<'a>(
+            &'a self,
+            _model: &'a dn_core::model::ModelRef,
+        ) -> dn_core::chat::BoxFuture<'a, dn_core::chat::ModelLimits> {
+            Box::pin(async {
+                dn_core::chat::ModelLimits::known(32_768, dn_core::chat::LimitSource::Provider)
+            })
+        }
+        fn chat(&self, _req: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
+            use dn_core::chat::StreamEvent;
+            Box::pin(Iter(
+                vec![
+                    Ok(StreamEvent::WebSearchRan),
+                    Ok(StreamEvent::TextDelta {
+                        text: "Nothing to cite.".into(),
+                    }),
+                    Ok(StreamEvent::Done {
+                        finish_reason: FinishReason::Stop,
+                        usage: Usage::default(),
+                    }),
+                ]
+                .into_iter(),
+            ))
+        }
+    }
+
+    /// A search that cites nothing still means the chat read from outside (ADR-0033 §3.5):
+    /// its next risky call asks.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_search_with_no_citations_still_marks_the_chat_as_having_read_outside() {
+        let mut models = crate::models::ModelRegistry::default();
+        let model = "byok:anthropic:claude-test";
+        models.register(model.parse().unwrap(), Arc::new(SearchesQuietly));
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        s.agent = crate::agent::Agent::load(crate::agent::skills_dir(None).as_deref());
+        let (gate, _rx) = dn_tools::ApprovalGate::new(1);
+        let ledger = dn_store::open_in_memory(&crate::state::migration_sets()).unwrap();
+        let exec = Arc::new(dn_tools::Executor::new(
+            Arc::new(gate),
+            Arc::new(Mutex::new(ledger)),
+        ));
+        s.executor = Some(Arc::clone(&exec));
+        let st = Arc::new(s);
+        let mut settings = crate::settings::Settings::default();
+        settings.slots.insert("chat".into(), model.into());
+        st.save_settings(&settings).unwrap();
+        let conv = st.create_conversation().unwrap();
+        turn(&st, conv.id, "Anything new?").await;
+        wait_idle(&st, conv.id).await;
+        let reads = exec.gate().reads(&format!("conv:{}", conv.id));
+        assert_eq!(reads.len(), 1);
+        assert_eq!(reads[0].kind, dn_tools::ReadKind::WebSearch);
+    }
+
     // ---- the core profile (#346, #511)
 
     /// Answers citing the first profile item, and records what it was sent.
@@ -3761,6 +4527,120 @@ mod tests {
             .insert("chat".into(), "local:dev-fake".into());
         st.save_settings(&settings).unwrap();
         st
+    }
+
+    /// A key store that counts what reaches the store underneath.
+    #[derive(Default)]
+    struct CountingStore {
+        inner: dn_secrets::MemoryStore,
+        reads: Mutex<std::collections::HashMap<String, usize>>,
+    }
+
+    impl dn_secrets::SecretStore for CountingStore {
+        fn get(
+            &self,
+            id: &dn_secrets::SecretId,
+        ) -> Result<Option<dn_secrets::Secret>, dn_secrets::SecretError> {
+            *self.reads.lock().unwrap().entry(id.account()).or_default() += 1;
+            self.inner.get(id)
+        }
+        fn set(
+            &self,
+            id: &dn_secrets::SecretId,
+            v: &dn_secrets::Secret,
+        ) -> Result<(), dn_secrets::SecretError> {
+            self.inner.set(id, v)
+        }
+        fn delete(&self, id: &dn_secrets::SecretId) -> Result<bool, dn_secrets::SecretError> {
+            self.inner.delete(id)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sends_read_each_key_at_most_once_and_a_local_chat_reads_no_provider_key() {
+        let counting = Arc::new(CountingStore::default());
+        let mut models = crate::models::ModelRegistry::default();
+        for r in ["local:dev-fake", "byok:openai:gpt"] {
+            models.register(
+                r.parse().unwrap(),
+                Arc::new(FakeChatModel {
+                    delay: Duration::ZERO,
+                }),
+            );
+        }
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        s.keys = crate::secrets::Keys::over(counting.clone(), "counting");
+        let st = Arc::new(s);
+        let mut settings = crate::settings::Settings::default();
+        settings
+            .slots
+            .insert("chat".into(), "local:dev-fake".into());
+        st.save_settings(&settings).unwrap();
+
+        let local = st.create_conversation().unwrap();
+        for text in ["one", "two", "three"] {
+            let (_e, sk) = sink();
+            send(&st, local.id, text.into(), sk).unwrap();
+            wait_idle(&st, local.id).await;
+        }
+        let provider_reads: usize = counting
+            .reads
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(k, _)| k.starts_with("provider/"))
+            .map(|(_, n)| *n)
+            .sum();
+        assert_eq!(provider_reads, 0, "a local chat read provider keys");
+
+        let cloud = st.create_conversation().unwrap();
+        set_model(&st, cloud.id, "byok:openai:gpt").unwrap();
+        for text in ["one", "two", "three"] {
+            let (_e, sk) = sink();
+            send(&st, cloud.id, text.into(), sk).unwrap();
+            wait_idle(&st, cloud.id).await;
+        }
+        // One read for "is there a key?" (only presence is remembered; the fake model needs
+        // no adapter, whose build would read the value once more), none per message.
+        let reads = counting.reads.lock().unwrap().clone();
+        assert!(reads.values().all(|n| *n == 1), "{reads:?}");
+        for text in ["four", "five"] {
+            let (_e, sk) = sink();
+            send(&st, cloud.id, text.into(), sk).unwrap();
+            wait_idle(&st, cloud.id).await;
+        }
+        assert_eq!(*counting.reads.lock().unwrap(), reads);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_empty_chat_slot_is_filled_from_the_store_not_from_the_record() {
+        let counting = Arc::new(CountingStore::default());
+        let mut models = crate::models::ModelRegistry::default();
+        models.register(
+            "local:dev-fake".parse().unwrap(),
+            Arc::new(FakeChatModel {
+                delay: Duration::ZERO,
+            }),
+        );
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        s.keys = crate::secrets::Keys::over(counting.clone(), "counting");
+        let st = Arc::new(s);
+        // The record says "no OpenAI key"; then one is saved outside the app.
+        assert!(!st.keys.has_recorded("openai").unwrap());
+        dn_secrets::SecretStore::set(
+            &counting.inner,
+            &dn_secrets::SecretId::provider("openai"),
+            &dn_secrets::Secret::new("sk-test"),
+        )
+        .unwrap();
+        let conv = st.create_conversation().unwrap();
+        let (_e, sk) = sink();
+        // With the key there are several chat models: nothing is picked for the person.
+        let e = send(&st, conv.id, "hi".into(), sk).unwrap_err();
+        assert_eq!(e.code, "model_choice_required", "{e:?}");
+        assert_eq!(st.settings().unwrap().slot("chat"), None);
     }
 
     fn model_of(st: &AppState, conv: Id) -> Option<String> {

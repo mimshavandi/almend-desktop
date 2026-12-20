@@ -66,7 +66,10 @@ pub const PROTOCOL_MAJOR: u16 = 1;
 ///   devices (ADR-0022); an older peer skips it.
 /// - 9: the Node's activity rows (`ActivityRequest`, `Activity`, `ActivityDrop`,
 ///   `ActivityDropped`; #940).
-pub const PROTOCOL_MINOR: u16 = 9;
+/// - 10: message versions (`docs/design/dn-sync.md` §6.3.1): `MessageRow.parent_id`,
+///   `SyncState.minors` and `versions_on`, and `SyncStart.versions_on`. Once every member is
+///   at 10 the Node switches versions on, and refuses a device below 10 from then on.
+pub const PROTOCOL_MINOR: u16 = 10;
 /// The first minor that applies a removal sent after the message: a device sends its earlier
 /// removals again once the Node it talks to is at this minor or later.
 pub const REMOVAL_MINOR: u16 = 8;
@@ -473,6 +476,10 @@ pub enum Message {
         /// What the device has applied, for compaction (minor 1).
         #[serde(default)]
         applied: std::collections::BTreeMap<String, u64>,
+        /// The device has seen message versions on in this group (minor 10): a Node restored
+        /// from a backup records it before it admits anyone else.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        versions_on: bool,
     },
     /// The Node's answer: the chain entries the device lacks, and what the Node has applied.
     SyncState {
@@ -482,6 +489,13 @@ pub enum Message {
         /// any of them asks for a snapshot (minor 1).
         #[serde(default)]
         floor: std::collections::BTreeMap<String, u64>,
+        /// The protocol minor of each current member, by device id; 0 for one not seen since
+        /// it updated (minor 10).
+        #[serde(default)]
+        minors: std::collections::BTreeMap<String, u16>,
+        /// Message versions are on for the group (minor 10).
+        #[serde(default)]
+        versions_on: bool,
     },
     /// A device asks for the Node's current snapshot (minor 1).
     SnapshotRequest,
@@ -1524,6 +1538,7 @@ async fn check_join<S: AsyncRead + AsyncWrite + Unpin>(
     else {
         return Err(SyncError::Protocol("expected a pairing request"));
     };
+    crate::versions::admit(&lock_db(db), channel.peer_minor)?;
     let existing = DeviceList::by_signing_key(&lock_db(db), &channel.peer)?;
     if let Some(existing) = existing {
         return Err(if existing.is_member() {
@@ -1567,14 +1582,23 @@ pub async fn finish_join<S: AsyncRead + AsyncWrite + Unpin>(
             .await?;
         return Ok(None);
     }
-    let added = DeviceList::add(
-        &lock_db(db),
-        &request.identity,
-        &request.name,
-        request.kind,
-        confirmed_by,
-        now_ms,
-    );
+    // Added with the minor it spoke in, under one lock: until it syncs at 10 or later, it
+    // keeps message versions off for the group (dn-sync.md §6.3.1).
+    let added = {
+        let conn = lock_db(db);
+        crate::versions::admit(&conn, channel.peer_minor).and_then(|()| {
+            let d = DeviceList::add(
+                &conn,
+                &request.identity,
+                &request.name,
+                request.kind,
+                confirmed_by,
+                now_ms,
+            )?;
+            crate::versions::record_minor(&conn, d.id, channel.peer_minor, now_ms.max(0) as u64)?;
+            Ok(d)
+        })
+    };
     channel
         .send(&Message::JoinAnswer {
             accepted: added.is_ok(),

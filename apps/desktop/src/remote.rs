@@ -648,10 +648,7 @@ mod tests {
     }
 
     fn state_with(err: fn() -> SecretError) -> (AppState, Keys) {
-        let keys = Keys {
-            store: Arc::new(Broken(err)),
-            description: "broken (tests)",
-        };
+        let keys = Keys::over(Arc::new(Broken(err)), "broken (tests)");
         let conn = dn_store::open_in_memory(&crate::state::migration_sets()).unwrap();
         let st = AppState::new(conn, crate::models::ModelRegistry::default(), keys.clone());
         (st, keys)
