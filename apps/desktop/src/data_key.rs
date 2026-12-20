@@ -2,7 +2,8 @@
 //!
 //! A random 256-bit **data key** encrypts the database. It is never stored as it is: it sits
 //! next to the database, in `almend.keys`, **wrapped** (AES-256-GCM) by a **keychain key**
-//! that lives in the system's password store as `device/main-db`. Later steps add a second
+//! that lives in the system's password store as `device/main-db.<id>` (the id is made with the
+//! database and written in `almend.keys`, so every data folder has a key of its own). Later steps add a second
 //! wrapping under a key made from a recovery key (and a third for a paired Node), so a new
 //! recovery key or a new keychain entry means wrapping the data key again, never encrypting
 //! the whole database again.
@@ -30,9 +31,16 @@ pub const KEYS_FILE: &str = "almend.keys";
 /// What the data key is wrapped for: a wrapping made for another purpose doesn't open.
 const AAD_KEYCHAIN: &[u8] = b"almend main database key v1: keychain";
 
-/// Where the keychain key is kept: `device/main-db`.
-pub fn keychain_id() -> SecretId {
-    SecretId::device("main-db")
+/// Where one database's keychain key is kept: `device/main-db.<id>`, the id being made with
+/// the database and written in its `almend.keys`. A key per database, so a second data
+/// folder (a throwaway profile, a restored copy) can never replace the key of another one.
+fn keychain_id(id: &str) -> SecretId {
+    SecretId::device(format!("main-db.{id}"))
+}
+
+/// Only used to ask whether the password store works at all: nothing is ever stored here.
+fn probe_id() -> SecretId {
+    SecretId::device("main-db-probe")
 }
 
 /// How the database was opened, for the screen that says so (Settings › About).
@@ -109,6 +117,8 @@ fn keys_path(db: &Path) -> PathBuf {
 #[derive(Serialize, Deserialize)]
 struct KeysFile {
     version: u32,
+    /// Which password-store entry holds the keychain key (see [`keychain_id`]).
+    keychain_id: String,
     /// The data key wrapped by the keychain key: nonce, ciphertext and tag, base64.
     keychain: String,
 }
@@ -136,7 +146,9 @@ fn wrap(kek: &DbKey, dek: &DbKey) -> Result<Vec<u8>, OpenError> {
             "the system couldn't make a random nonce".into(),
         ))
     })?;
-    let mut buf = Zeroizing::new(dek.as_bytes().to_vec());
+    // Room for the tag too, so sealing never reallocates and leaves an unwiped copy.
+    let mut buf = Zeroizing::new(Vec::with_capacity(dek.as_bytes().len() + 16));
+    buf.extend_from_slice(dek.as_bytes());
     aead(kek)
         .seal_in_place_append_tag(
             Nonce::assume_unique_for_key(nonce),
@@ -167,9 +179,10 @@ fn unwrap(kek: &DbKey, wrapped: &[u8]) -> Option<DbKey> {
 
 /// Writes `almend.keys` whole or not at all (a temporary file, then a rename), readable by
 /// the owner only where the system has such a thing.
-fn write_keys(path: &Path, wrapped: &[u8]) -> Result<(), OpenError> {
+fn write_keys(path: &Path, id: &str, wrapped: &[u8]) -> Result<(), OpenError> {
     let file = KeysFile {
         version: 1,
+        keychain_id: id.to_string(),
         keychain: base64::engine::general_purpose::STANDARD.encode(wrapped),
     };
     let json = serde_json::to_vec_pretty(&file).map_err(StoreError::from)?;
@@ -188,17 +201,28 @@ fn write_keys(path: &Path, wrapped: &[u8]) -> Result<(), OpenError> {
         f.write_all(&json).map_err(fail)?;
         f.sync_all().map_err(fail)?;
     }
-    std::fs::rename(&tmp, path).map_err(fail)
+    std::fs::rename(&tmp, path).map_err(fail)?;
+    // The rename itself must reach the disk, or a power cut right after the first start could
+    // keep the database and lose the file that opens it.
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        std::fs::File::open(dir)
+            .and_then(|d| d.sync_all())
+            .map_err(fail)?;
+    }
+    Ok(())
 }
 
-fn read_keys(path: &Path) -> Option<Vec<u8>> {
+/// The keychain entry's id and the wrapped data key, from `almend.keys`.
+fn read_keys(path: &Path) -> Option<(String, Vec<u8>)> {
     let file: KeysFile = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-    if file.version != 1 {
+    if file.version != 1 || file.keychain_id.is_empty() {
         return None;
     }
-    base64::engine::general_purpose::STANDARD
+    let wrapped = base64::engine::general_purpose::STANDARD
         .decode(file.keychain)
-        .ok()
+        .ok()?;
+    Some((file.keychain_id, wrapped))
 }
 
 /// What opening the main database gives: the connection, the key to open more connections
@@ -215,7 +239,6 @@ pub fn open_main(
     store: &dyn SecretStore,
     sets: &[MigrationSet],
 ) -> Result<Opened, OpenError> {
-    let id = keychain_id();
     let found = look(path).map_err(StoreError::from)?;
     match found {
         Found::Nothing => {
@@ -223,8 +246,9 @@ pub fn open_main(
                 dn_store::create_private_dir(dir).map_err(StoreError::from)?;
             }
             let (dek, kek) = (random_key()?, random_key()?);
+            let id = dn_core::Id::new().to_string();
             // The password store first: if it can't keep the key, nothing was encrypted.
-            if let Err(e) = store.set(&id, &Secret::new(kek.hex().as_str())) {
+            if let Err(e) = store.set(&keychain_id(&id), &Secret::new(kek.hex().as_str())) {
                 let conn = dn_store::open(path, sets)?;
                 return Ok(Opened {
                     conn,
@@ -232,7 +256,11 @@ pub fn open_main(
                     protection: Protection::Plain(PlainWhy::NoKeychain(e.to_string())),
                 });
             }
-            write_keys(&keys_path(path), &wrap(&kek, &dek)?)?;
+            if let Err(e) = write_keys(&keys_path(path), &id, &wrap(&kek, &dek)?) {
+                // The entry would belong to nothing.
+                let _ = store.delete(&keychain_id(&id));
+                return Err(e);
+            }
             let conn = dn_store::open_keyed(path, &dek, sets)?;
             Ok(Opened {
                 conn,
@@ -242,7 +270,7 @@ pub fn open_main(
         }
         Found::Plain => {
             // Whether the store is usable says why this one isn't encrypted yet.
-            let why = match store.get(&id) {
+            let why = match store.get(&probe_id()) {
                 Ok(_) => PlainWhy::NotYetEncrypted,
                 Err(e) => PlainWhy::NoKeychain(e.to_string()),
             };
@@ -254,7 +282,10 @@ pub fn open_main(
             })
         }
         Found::Encrypted => {
-            let kek = match store.get(&id) {
+            let (id, wrapped) = read_keys(&keys_path(path)).ok_or(DataKeyError::KeyMissing(
+                "the file with the wrapped key is missing or damaged",
+            ))?;
+            let kek = match store.get(&keychain_id(&id)) {
                 Ok(Some(s)) => DbKey::from_hex(s.expose()).ok_or(DataKeyError::KeyMissing(
                     "the key in the password store isn't valid",
                 ))?,
@@ -265,9 +296,6 @@ pub fn open_main(
                 }
                 Err(e) => return Err(DataKeyError::KeychainUnavailable(e.to_string()).into()),
             };
-            let wrapped = read_keys(&keys_path(path)).ok_or(DataKeyError::KeyMissing(
-                "the file with the wrapped key is missing or damaged",
-            ))?;
             let dek = unwrap(&kek, &wrapped).ok_or(DataKeyError::KeyMissing(
                 "the password store's key doesn't open the wrapped key",
             ))?;
@@ -312,10 +340,35 @@ mod tests {
         fn db(&self) -> PathBuf {
             self.0.join("almend.sqlite3")
         }
+        /// The password-store entry this folder's database uses.
+        fn id(&self) -> SecretId {
+            let file: KeysFile =
+                serde_json::from_slice(&std::fs::read(self.0.join(KEYS_FILE)).unwrap()).unwrap();
+            keychain_id(&file.keychain_id)
+        }
     }
     impl Drop for TempDir {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A password store that remembers which entries were made.
+    #[derive(Default)]
+    struct Recording {
+        inner: MemoryStore,
+        set_ids: std::sync::Mutex<Vec<SecretId>>,
+    }
+    impl SecretStore for Recording {
+        fn get(&self, id: &SecretId) -> Result<Option<Secret>, dn_secrets::SecretError> {
+            self.inner.get(id)
+        }
+        fn set(&self, id: &SecretId, v: &Secret) -> Result<(), dn_secrets::SecretError> {
+            self.set_ids.lock().unwrap().push(id.clone());
+            self.inner.set(id, v)
+        }
+        fn delete(&self, id: &SecretId) -> Result<bool, dn_secrets::SecretError> {
+            self.inner.delete(id)
         }
     }
 
@@ -380,7 +433,7 @@ mod tests {
         let store = MemoryStore::new();
         let opened = open_main(&dir.db(), &store, &[]).unwrap();
         let dek = opened.key.as_ref().unwrap().hex();
-        let kek = store.get(&keychain_id()).unwrap().unwrap();
+        let kek = store.get(&dir.id()).unwrap().unwrap();
         let file = std::fs::read_to_string(dir.0.join(KEYS_FILE)).unwrap();
         assert!(!file.contains(dek.as_str()), "the data key is in the file");
         assert!(
@@ -436,7 +489,7 @@ mod tests {
             ("empty", Some(Vec::new())),
             (
                 "another version",
-                Some(br#"{"version":2,"keychain":"AAAA"}"#.to_vec()),
+                Some(br#"{"version":2,"keychain_id":"x","keychain":"AAAA"}"#.to_vec()),
             ),
             ("missing", None),
         ] {
@@ -467,7 +520,7 @@ mod tests {
         // Another keychain key doesn't unwrap it.
         store
             .set(
-                &keychain_id(),
+                &dir.id(),
                 &Secret::new(random_key().unwrap().hex().as_str()),
             )
             .unwrap();
@@ -476,9 +529,7 @@ mod tests {
             OpenError::Key(DataKeyError::KeyMissing(_))
         ));
         // A key that isn't a key at all.
-        store
-            .set(&keychain_id(), &Secret::new("not a key"))
-            .unwrap();
+        store.set(&dir.id(), &Secret::new("not a key")).unwrap();
         assert!(matches!(
             open_main(&dir.db(), &store, &[]).err().unwrap(),
             OpenError::Key(DataKeyError::KeyMissing(_))
@@ -539,7 +590,7 @@ mod tests {
         );
         assert_eq!(titles(&opened.conn), ["old"]);
         // Nothing was made for it: no key, no file.
-        assert!(store.get(&keychain_id()).unwrap().is_none());
+        assert!(store.get(&probe_id()).unwrap().is_none());
         assert!(!dir.0.join(KEYS_FILE).exists());
     }
 
@@ -555,6 +606,51 @@ mod tests {
         assert_eq!(
             open_main(&dir.db(), &store, &[]).unwrap().protection,
             Protection::Encrypted
+        );
+    }
+
+    #[test]
+    fn a_second_data_folder_never_replaces_the_key_of_the_first() {
+        // ALMEND_DATA_DIR for a throwaway profile, a restored copy, a volume that wasn't
+        // mounted: a new database in another folder, same user, same password store.
+        let (a, b) = (TempDir::new(), TempDir::new());
+        let store = MemoryStore::new();
+        put(&open_main(&a.db(), &store, &[]).unwrap().conn, "first");
+        put(&open_main(&b.db(), &store, &[]).unwrap().conn, "second");
+        assert_ne!(a.id(), b.id());
+        assert_eq!(
+            titles(&open_main(&a.db(), &store, &[]).unwrap().conn),
+            ["first"]
+        );
+        assert_eq!(
+            titles(&open_main(&b.db(), &store, &[]).unwrap().conn),
+            ["second"]
+        );
+        // And the first one's database is made again in its place: a new key, the old
+        // one is left alone.
+        std::fs::remove_file(a.db()).unwrap();
+        let old = a.id();
+        drop(open_main(&a.db(), &store, &[]).unwrap());
+        assert_ne!(a.id(), old);
+        assert!(store.get(&old).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_keys_file_that_cant_be_written_leaves_no_entry_behind() {
+        let dir = TempDir::new();
+        let store = Recording::default();
+        // A directory where the temporary file goes.
+        std::fs::create_dir(dir.0.join("almend.keys.tmp")).unwrap();
+        assert!(matches!(
+            open_main(&dir.db(), &store, &[]).err().unwrap(),
+            OpenError::KeysFile(..)
+        ));
+        assert!(!dir.db().exists(), "a database was made without its keys");
+        let made = store.set_ids.lock().unwrap().clone();
+        assert_eq!(made.len(), 1, "the key was never put in the store");
+        assert!(
+            store.inner.get(&made[0]).unwrap().is_none(),
+            "an entry was left in the password store"
         );
     }
 
