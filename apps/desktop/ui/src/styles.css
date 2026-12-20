@@ -60,16 +60,35 @@ kbd { font-family: var(--dn-font-sans); font-size: var(--dn-text-xs); color: var
   --tb-side: max(var(--dn-space-6), calc((100% - var(--dn-chat-max-width)) / 2));
   grid-row: 1; grid-column: 2; min-width: 0; box-sizing: border-box;
   padding-left: max(var(--tb-side), var(--tb-rs)); padding-right: max(var(--tb-side), var(--tb-re));
-  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(min-content, 1fr); align-items: center;
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(min-content, auto); column-gap: var(--dn-space-4); align-items: center;
 }
 .app.sidebar-collapsed .titlebar-main { grid-column: 1; }
 .titlebar-title {
-  grid-column: 2; min-width: 0; text-align: center;
+  grid-column: 1; justify-self: start; min-width: 0; text-align: start;
   font-size: var(--dn-text-sm); line-height: var(--dn-leading-sm);
   font-weight: var(--dn-weight-medium); color: var(--dn-color-text-muted);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.titlebar-chip { grid-column: 3; justify-self: end; display: flex; align-items: center; gap: var(--dn-space-2); min-width: 0; white-space: nowrap; }
+.titlebar-chip { grid-column: 2; justify-self: end; display: flex; align-items: center; gap: var(--dn-space-2); min-width: 0; white-space: nowrap; }
+
+/* The chat's place (ChatTopBar): project, "/", and the title that opens the chat menu. Buttons
+   are not drag regions; the empty space around them is. The project gives way first. */
+.chat-path { grid-column: 1; justify-self: start; width: 100%; display: flex; align-items: center; gap: var(--dn-space-1); min-width: 0; max-width: 100%; }
+.chat-path-project, .chat-path-title {
+  display: inline-flex; align-items: center; gap: var(--dn-space-1); min-width: 0; min-height: var(--dn-hit-target);
+  padding: 0 var(--dn-space-2); border: 0; border-radius: var(--dn-radius-md); background: transparent;
+  font: inherit; font-size: var(--dn-text-sm); line-height: var(--dn-leading-sm); cursor: pointer;
+}
+.chat-path-project { flex: 0 1 auto; max-width: 40%; color: var(--dn-color-text-muted); font-weight: var(--dn-weight-regular); }
+.chat-path-title.titlebar-title { flex: 0 1 auto; color: var(--dn-color-text); font-weight: var(--dn-weight-medium); }
+.chat-path-project:hover, .chat-path-title:hover, .chat-path-title[data-state="open"] { background: var(--dn-color-surface-sunken); }
+.chat-path-project:focus-visible, .chat-path-title:focus-visible { outline: 2px solid var(--dn-color-focus); outline-offset: -2px; }
+.chat-path-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-path-sep { flex: none; color: var(--dn-color-text-subtle); }
+.chat-path-chevron { flex: none; color: var(--dn-color-text-muted); }
+.chat-path-rename { position: relative; flex: 1 1 auto; min-width: 12em; }
+.chat-path-rename input { width: 100%; height: var(--dn-space-8); padding: 0 var(--dn-space-2); font: inherit; font-size: var(--dn-text-sm); border: 1px solid var(--dn-color-border-strong); border-radius: var(--dn-radius-md); background: var(--dn-color-surface); color: var(--dn-color-text); }
+.chat-path-error { position: absolute; top: 100%; left: 0; z-index: var(--dn-z-sticky); padding: var(--dn-space-1) var(--dn-space-2); background: var(--dn-color-surface); border-radius: var(--dn-radius-sm); box-shadow: var(--dn-shadow-1); white-space: nowrap; }
 
 /* ---------- buttons ---------- */
 .dn-btn {
@@ -960,6 +979,8 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .dn-menu-item > svg { flex: none; }
 .dn-menu-chevron, .dn-menu-check { margin-left: auto; display: inline-flex; }
 .dn-menu-hint { margin-left: auto; font-size: var(--dn-text-xs); color: var(--dn-color-text-subtle); }
+.dn-menu-value { margin-left: auto; padding-left: var(--dn-space-4); max-width: 12em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--dn-text-xs); color: var(--dn-color-text-subtle); }
+.dn-menu-value + .dn-menu-chevron { margin-left: var(--dn-space-2); }
 .dn-menu-sep { height: 1px; margin: var(--dn-space-1) 0; background: var(--dn-color-border); }
 .conv-rename { flex: 1; min-width: 0; padding: var(--dn-space-1) var(--dn-space-2); }
 .conv-rename input { width: 100%; min-height: calc(var(--dn-space-8) - var(--dn-space-1)); padding: 0 var(--dn-space-2); border: 1px solid var(--dn-color-border-strong); border-radius: var(--dn-radius-md); background: var(--dn-color-surface); color: var(--dn-color-text); }
