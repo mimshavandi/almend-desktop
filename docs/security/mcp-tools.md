@@ -132,8 +132,7 @@ an error message echoes a header.*
 - The model never sees secret values: they are resolved at connect time inside dn-tools and are
   not part of any `ToolSpec` or argument.
 - **Residual:** if the model has seen a secret (the user pasted it into the chat), it can put it
-  into arguments. Approval prompts show arguments for writes; reads to open-world servers do
-  not prompt. **Closed (#1244):** a key, token or password in a call's arguments always asks
+  into arguments. Approval prompts show arguments for writes. **Closed (#1244):** a key, token or password in a call's arguments always asks
   first, even for a read (Allow once or Deny only), and the same in a result asks before it goes
   to the model or is kept. The patterns are the activity list's (`dn_tools::redact`, ADR-0009
   addendum); a value that can't be scanned counts as a hit.
