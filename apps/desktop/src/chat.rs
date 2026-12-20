@@ -53,6 +53,8 @@ pub enum ChatEvent {
         message_id: Id,
         call_id: String,
         is_error: bool,
+        /// Why it failed (declined, refused, unreachable, failed), when `is_error`.
+        failure: Option<dn_agent::ToolFailure>,
         /// First part of the result text, for the collapsed card.
         summary: String,
     },
@@ -861,6 +863,12 @@ fn start(
         .db()
         .ok()
         .is_some_and(|db| crate::chat_files::has_data_files(&db, conversation_id));
+    // Once the model has called an artifact tool, the later steps of the run think at the
+    // lowest level: reasoning shares the output limit with the file it is writing. The first
+    // step can't be told apart from a plain question before the model answers.
+    if mode == ArtifactMode::Tools {
+        cfg.low_after_tools.push("artifact_".into());
+    }
     // Artifacts only through tool calls (ADR-0004): a model without tool calling gets none.
     let contrast = crate::artifacts::contrast_offered(&state, mode, skill.as_deref());
     // What the run reads (ADR-0022): the chat's stored content to start with, then every
@@ -1072,7 +1080,7 @@ fn emit_text(state: &AppState, message_id: Id, sink: &dyn EventSink, text: Strin
 struct CallLog {
     /// By (step, call id): call ids repeat across steps (a local model numbers each step's
     /// calls from 1).
-    failed: std::collections::HashSet<(u32, String)>,
+    failed: std::collections::HashMap<(u32, String), dn_agent::ToolFailure>,
     origins: std::collections::HashMap<(u32, String), dn_core::origin::Origins>,
     /// What the run read before any tool: the chat's own content.
     base: dn_core::origin::Origins,
@@ -1128,8 +1136,11 @@ fn on_agent_event(
             call_id,
             output,
         } => {
-            if output.is_error {
-                failed.failed.insert((step, call_id.clone()));
+            let failure = output
+                .is_error
+                .then(|| output.failure.unwrap_or(dn_agent::ToolFailure::Failed));
+            if let Some(f) = failure {
+                failed.failed.insert((step, call_id.clone()), f);
             }
             if !output.origins.is_empty() {
                 failed
@@ -1140,6 +1151,7 @@ fn on_agent_event(
                 message_id,
                 call_id,
                 is_error: output.is_error,
+                failure,
                 summary: summary(&output.content),
             })
         }
@@ -1432,10 +1444,11 @@ fn add_run_message(
         finish_reason,
         error,
     } = end;
-    let failed_tool = m.role == Role::Tool
-        && m.tool_call_id
-            .as_ref()
-            .is_some_and(|id| calls.failed.contains(&(step, id.clone())));
+    let failure = match (m.role, &m.tool_call_id) {
+        (Role::Tool, Some(id)) => calls.failed.get(&(step, id.clone())).copied(),
+        _ => None,
+    };
+    let failed_tool = failure.is_some();
     // A tool result carries its own origins; an answer, everything read before it.
     let origins = match (m.role, &m.tool_call_id) {
         (Role::Tool, Some(id)) => calls
@@ -1460,6 +1473,8 @@ fn add_run_message(
         } else {
             MessageStatus::Complete
         },
+        // The reason, as a fixed code the UI reads back; never the tool's own words.
+        error: failure.map(dn_agent::ToolFailure::stored),
     };
     let row = match store::add_message(
         db,
@@ -2278,6 +2293,27 @@ mod tests {
     }
 
     struct Calc(bool);
+
+    /// Like `Calc`, but every call is declined at its approval.
+    struct DeclinedCalc;
+    impl dn_agent::ToolExecutor for DeclinedCalc {
+        fn tools(&self) -> Vec<dn_core::chat::ToolSpec> {
+            Calc(true).tools()
+        }
+        fn execute<'a>(
+            &'a self,
+            _call: &'a dn_core::chat::ToolCall,
+            _ctx: &'a dn_agent::ToolContext,
+        ) -> dn_agent::BoxFuture<'a, Result<dn_agent::ToolOutput, CoreError>> {
+            Box::pin(async {
+                Ok(dn_agent::ToolOutput::failure(
+                    "You declined \"calc\".",
+                    dn_agent::ToolFailure::Declined,
+                ))
+            })
+        }
+    }
+
     impl dn_agent::ToolExecutor for Calc {
         fn tools(&self) -> Vec<dn_core::chat::ToolSpec> {
             vec![dn_core::chat::ToolSpec {
@@ -2531,6 +2567,42 @@ mod tests {
         let tool = tool.expect("tool result stored");
         assert_eq!(tool.status, MessageStatus::Error);
         assert!(tool.text().contains("calculator offline"));
+        // The reason is a fixed code, never the tool's words.
+        assert_eq!(tool.error.as_deref(), Some("tool_failure:failed"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_declined_call_is_stored_and_sent_as_declined() {
+        let mut models = crate::models::ModelRegistry::default();
+        models.register("local:scripted".parse().unwrap(), Arc::new(ToolThenAnswer));
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        s.tools = Arc::new(DeclinedCalc);
+        let st = Arc::new(s);
+        let mut settings = crate::settings::Settings::default();
+        settings
+            .slots
+            .insert("chat".into(), "local:scripted".into());
+        st.save_settings(&settings).unwrap();
+        let conv = st.create_conversation().unwrap();
+        let (events, s1) = sink();
+        send(&st, conv.id, "what is 6*7?".into(), s1).unwrap();
+        wait_idle(&st, conv.id).await;
+        let tool = store::list_messages(&st.db().unwrap(), conv.id)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.role == Role::Tool)
+            .expect("tool result stored");
+        assert_eq!(tool.status, MessageStatus::Error);
+        assert_eq!(tool.error.as_deref(), Some("tool_failure:declined"));
+        assert!(events.lock().unwrap().iter().any(|e| matches!(
+            e,
+            ChatEvent::ToolCallFinished {
+                is_error: true,
+                failure: Some(dn_agent::ToolFailure::Declined),
+                ..
+            }
+        )));
     }
 
     /// Asks for the same calculation every time, never answering.

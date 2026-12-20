@@ -247,6 +247,9 @@ pub struct NewMessage {
     pub status: MessageStatus,
     /// Where its content came from (ADR-0022).
     pub origins: Origins,
+    /// A failed tool result's reason, a fixed code such as `tool_failure:declined`
+    /// (`dn_agent::ToolFailure::stored`); `None` for everything else.
+    pub error: Option<String>,
 }
 
 impl NewMessage {
@@ -264,6 +267,7 @@ impl NewMessage {
             model: None,
             status: MessageStatus::Complete,
             origins: Origins::new(),
+            error: None,
         }
     }
 
@@ -276,6 +280,7 @@ impl NewMessage {
             model: None,
             status: MessageStatus::Complete,
             origins: Origins::new(),
+            error: None,
         }
     }
 
@@ -288,6 +293,7 @@ impl NewMessage {
             model,
             status: MessageStatus::Streaming,
             origins: Origins::new(),
+            error: None,
         }
     }
 }
@@ -1005,7 +1011,7 @@ fn insert_message(
         model: m.model,
         status: m.status,
         finish_reason: None,
-        error: None,
+        error: m.error,
         created_at: created,
         updated_at: now,
         origins: m.origins,
@@ -1019,7 +1025,7 @@ fn insert_message(
         "INSERT INTO store_messages
            (id, conversation_id, role, content, tool_calls, tool_call_id, model, status,
             finish_reason, error, created_at, updated_at, incognito, origins, parent_id)
-         SELECT ?1, ?2, ?3, ?4, '[]', ?5, ?6, ?7, NULL, NULL, ?10, ?8, incognito, ?9, ?11
+         SELECT ?1, ?2, ?3, ?4, '[]', ?5, ?6, ?7, NULL, ?11, ?10, ?8, incognito, ?9, ?12
          FROM store_conversations WHERE id = ?2",
         params![
             msg.id.to_string(),
@@ -1032,6 +1038,7 @@ fn insert_message(
             now,
             msg.origins.to_json(),
             created,
+            msg.error,
             parent,
         ],
     )?;
