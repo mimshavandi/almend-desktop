@@ -1164,16 +1164,7 @@ impl<B: InferenceBackend> LocalModels<B> {
     /// The refusal for a repo on the list, for a download that doesn't go through `download`
     /// (Add a model from Hugging Face). Whole-repo entries only: the file isn't known yet.
     pub fn refuse_repo(&self, repo: &str) -> Result<(), String> {
-        match lock(&self.denylist)
-            .list()
-            .and_then(|l| l.blocking(repo, None))
-        {
-            Some(b) => Err(format!(
-                "{repo} is on Almend's list of blocked models: {}",
-                b.reason
-            )),
-            None => Ok(()),
-        }
+        lock(&self.denylist).refuse(repo, None)
     }
 
     /// What this build knows about the list, for the Models page.

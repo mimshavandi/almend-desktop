@@ -33,8 +33,30 @@ function fail(msg, code = 1) {
   process.exit(code);
 }
 
-export function checkRelease(dir = DIR) {
+const CATALOGUE = join(REPO, "crates/dn-models/catalog.json");
+
+/**
+ * Entries that would do nothing: a `file_sha256` entry for a repo that isn't in Almend's
+ * catalogue is matched only by the command line and the Node (by the file's hash), not by the
+ * app's list of models added from Hugging Face, so the owner is told before signing it. Name
+ * the whole repo instead (leave out `file_sha256`).
+ */
+export function unenforceable(bytes, catalogueFile = CATALOGUE) {
+  const repos = new Set(JSON.parse(readFileSync(catalogueFile, "utf8")).models.map((m) => m.repo.toLowerCase()));
+  return (JSON.parse(bytes.toString("utf8")).entries ?? [])
+    .filter((e) => e.file_sha256 && !repos.has(String(e.repo).toLowerCase()))
+    .map((e) => e.repo);
+}
+
+export function checkRelease(dir = DIR, catalogueFile = CATALOGUE) {
   const bytes = list(dir);
+  const loose = unenforceable(bytes, catalogueFile);
+  if (loose.length > 0) {
+    return {
+      ok: false,
+      message: `denylist.json has file_sha256 entries for repos that aren't in the catalogue (${loose.join(", ")}): the app can't enforce them. Block the whole repo instead (remove file_sha256).`,
+    };
+  }
   const pub = text("denylist.pub", dir);
   if (pub === "") return { ok: true, message: "No denylist key yet (models/denylist.pub is empty): this release blocks no models and says so." };
   if (!isHex(pub, 64)) return { ok: false, message: "apps/desktop/models/denylist.pub isn't 64 hex digits." };
@@ -74,6 +96,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     if (!arg) fail("usage: node scripts/models/denylist.mjs sign <private-key.pem> | --test", 2);
     const test = arg === "--test";
     const bytes = list();
+    const loose = unenforceable(bytes);
+    if (loose.length > 0) fail(`Refusing to sign: file_sha256 entries for repos that aren't in the catalogue do nothing in the app (${loose.join(", ")}). Block the whole repo instead (remove file_sha256).`, 2);
     const key = test ? generateKeyPairSync("ed25519").privateKey : createPrivateKey(readFileSync(arg));
     if (key.asymmetricKeyType !== "ed25519") fail(`not an Ed25519 key: ${key.asymmetricKeyType}`, 2);
     const pub = rawPublicKey(createPublicKey(key)).toString("hex");

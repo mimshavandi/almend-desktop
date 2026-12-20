@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { rawPublicKey, REPO } from "../connect/lib.mjs";
-import { checkRelease } from "./denylist.mjs";
+import { checkRelease, unenforceable } from "./denylist.mjs";
 
 const pair = () => {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -66,4 +66,19 @@ test("new-key refuses a path inside the repository", () => {
   const r = spawnSync("node", [join(REPO, "scripts/models/denylist.mjs"), "new-key", join(REPO, "scripts/models/k.pem")], { encoding: "utf8" });
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /inside the repository/);
+});
+
+test("a file_sha256 entry for a repo outside the catalogue is refused (it would do nothing)", () => {
+  const cat = join(mkdtempSync(join(tmpdir(), "denylist-cat-")), "catalog.json");
+  writeFileSync(cat, JSON.stringify({ models: [{ repo: "Known/Repo-GGUF" }] }));
+  const entry = (repo) => ({ repo, file_sha256: "a".repeat(64), reason: "x", listed: "2026-12-01" });
+  const list = (...entries) => Buffer.from(JSON.stringify({ format: 1, serial: 1, issued: "2026-12-20", entries }));
+  assert.deepEqual(unenforceable(list(entry("known/repo-gguf")), cat), []);
+  assert.deepEqual(unenforceable(list(entry("Other/Repo")), cat), ["Other/Repo"]);
+  assert.deepEqual(unenforceable(list({ repo: "Other/Repo", reason: "x", listed: "2026-12-01" }), cat), []);
+  const k = pair();
+  const body2 = list(entry("Other/Repo"));
+  const r = checkRelease(dir({ pub: k.pub, sig: sigOf(k.privateKey, body2), text: body2 }), cat);
+  assert.equal(r.ok, false);
+  assert.match(r.message, /aren't in the catalogue/);
 });
