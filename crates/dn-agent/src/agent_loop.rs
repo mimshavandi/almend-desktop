@@ -31,6 +31,10 @@ pub struct LoopConfig {
     pub max_tokens: Option<u32>,
     pub temperature: Option<f32>,
     pub reasoning: Reasoning,
+    /// Once a step of this run has called a tool whose name starts with one of these, the
+    /// later steps ask for [`Reasoning::Low`]: what follows is writing, not deciding. Empty:
+    /// the level never changes.
+    pub low_after_tools: Vec<String>,
     pub conversation_id: Option<dn_core::Id>,
     /// Stop when the same tool call is asked for this many times in one run (#513).
     pub max_identical_calls: u32,
@@ -64,6 +68,7 @@ impl LoopConfig {
             max_tokens: None,
             temperature: None,
             reasoning: Reasoning::Auto,
+            low_after_tools: Vec::new(),
             conversation_id: None,
             max_identical_calls: MAX_IDENTICAL_CALLS,
             max_tool_error_streak: MAX_TOOL_ERROR_STREAK,
@@ -82,6 +87,7 @@ impl LoopConfig {
             max_tokens: m.policies.max_tokens,
             temperature: m.policies.temperature,
             reasoning: m.policies.reasoning,
+            low_after_tools: Vec::new(),
             conversation_id: None,
             max_identical_calls: MAX_IDENTICAL_CALLS,
             max_tool_error_streak: MAX_TOOL_ERROR_STREAK,
@@ -143,6 +149,18 @@ pub struct RunOutcome {
     /// For a stuck stop ([`StopReason::RepeatedCall`], [`StopReason::ToolErrors`],
     /// [`StopReason::TimeLimit`]): why, in plain words, for the person.
     pub stop_note: Option<String>,
+}
+
+/// Why a step ended on the length limit, in plain words, and what the person can do. A
+/// call the model was still writing never runs (earlier steps may have changed things).
+pub fn length_note(dropped_call: bool) -> String {
+    let what = if dropped_call {
+        "The model ran out of room while it was still writing a tool call (an artifact, for \
+         example), so that call didn't run."
+    } else {
+        "The model ran out of room before it finished its answer."
+    };
+    format!("{what} Ask for a smaller piece (one section or one change at a time) and try again.")
 }
 
 /// Feeds a progress event into a [`RunMeter`]: a surface that needs a result for a run
@@ -334,6 +352,8 @@ async fn run(
     let mut call_counts: std::collections::HashMap<(String, String), u32> =
         std::collections::HashMap::new();
     let mut error_streak = 0u32;
+    // Set once a step of this run has called one of `cfg.low_after_tools`.
+    let mut low_now = false;
     // Every failed call of the current streak was one of the app's own tools.
     let mut streak_own = true;
 
@@ -363,7 +383,11 @@ async fn run(
             max_tokens: cfg.max_tokens,
             temperature: cfg.temperature,
             response_schema: None,
-            reasoning: cfg.reasoning,
+            reasoning: if low_now && cfg.reasoning != Reasoning::Off {
+                Reasoning::Low
+            } else {
+                cfg.reasoning
+            },
             caller: cfg.caller.clone(),
             cache_prefix: None,
             adapter: None,
@@ -499,9 +523,11 @@ async fn run(
                 }],
             });
         }
+        let mut dropped_call = false;
         if finish == FinishReason::Length {
             // Out of tokens: tool calls may be half-formed, so they never run (and are not
             // kept, so history has no calls without results).
+            dropped_call = !calls.is_empty();
             calls.clear();
         }
         // Model-provided ids aren't unique (local models send "" or reuse `call_0`), and
@@ -540,8 +566,17 @@ async fn run(
             } else {
                 StopReason::Completed
             };
-            return Ok(outcome(messages, meter, stop, final_text, &last));
+            let mut o = outcome(messages, meter, stop, final_text, &last);
+            if stop == StopReason::Length {
+                o.stop_note = Some(length_note(dropped_call));
+            }
+            return Ok(o);
         }
+        low_now |= calls.iter().any(|c| {
+            cfg.low_after_tools
+                .iter()
+                .any(|p| c.name.starts_with(p.as_str()))
+        });
         let ctx = ToolContext {
             agent_id: cfg.agent_id.clone(),
             caller: cfg.caller.clone(),

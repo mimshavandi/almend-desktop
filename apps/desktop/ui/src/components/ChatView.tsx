@@ -1,7 +1,9 @@
-import { ArrowUp, Copy, Flag, FoldVertical, Library, Paperclip, Plus, RotateCcw, Sparkles, Square, X } from "lucide-react";
+import { ArrowUp, Copy, Flag, FoldVertical, Library, Paperclip, Plus, RotateCcw, Sparkles, Square, Wrench, X } from "lucide-react";
 import { Fragment, useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import {
   messageText,
+  toolFailureOf,
+  type ToolFailure,
   type ApprovalDecision,
   type ApprovalPrompt,
   type ArtifactType,
@@ -13,6 +15,7 @@ import {
   type UnknownOutcome,
 } from "../ipc/types";
 import { AI_DISCLOSURE, AI_FIRST_RUN_NOTICE } from "../ai";
+import { parseFixMessage, type FixMessage } from "../fixMessage";
 import { StartCard } from "../tour/StartCard";
 import { useTour } from "../tour/TourProvider";
 import { chatModelsAvailable, describeModel } from "../models";
@@ -84,6 +87,8 @@ interface Props {
   /** Artifacts each assistant message made (by message id), for the artifact cards. */
   artifactCards: Record<Id, ArtifactCardInfo[]>;
   onOpenArtifact: (id: Id) => void;
+  /** Opens Settings → Tools (a tool card's Reconnect). */
+  onOpenToolSettings?: () => void;
   /** Show the first-run AI notice (T-STORE-09). */
   aiNotice?: boolean;
   onDismissAiNotice?: () => void;
@@ -144,13 +149,38 @@ export const MODEL_FAILED_PREFIX = "This model couldn't finish after ";
  * changed an artifact becomes that artifact's card (once), every other call a tool card. Cards
  * the calls don't point to (an artifact from the stored versions only) come last.
  */
-export function orderCards<C extends { name: string; status: string; summary: string }>(
+/**
+ * Tries of one call (design ToolCallAttempts, approved 2026-12-19): calls to the same tool, one
+ * after another, where every call but the last failed, are one call with earlier tries. A call to
+ * another tool ends the group. A call the person declined, or that was refused before it ran,
+ * is never a try: it keeps its own card and ends the group, so no try is approved or hidden.
+ */
+export function groupTries<C extends { name: string; status: string; failure?: ToolFailure | undefined }>(
+  calls: C[],
+): Array<{ call: C; tries: C[] }> {
+  const gated = (c: C) => c.failure === "declined" || c.failure === "refused";
+  const out: Array<{ call: C; tries: C[] }> = [];
+  for (const c of calls) {
+    const prev = out.at(-1);
+    if (prev !== undefined && prev.call.name === c.name && prev.call.status === "error" && !gated(prev.call) && !gated(c)) {
+      prev.tries.push(prev.call);
+      prev.call = c;
+    } else {
+      out.push({ call: c, tries: [] });
+    }
+  }
+  return out;
+}
+
+export type MessageCard<C> = { kind: "call"; call: C; tries: C[] } | { kind: "artifact"; artifact: ArtifactCardInfo };
+
+export function orderCards<C extends { name: string; status: string; summary: string; failure?: ToolFailure | undefined }>(
   calls: C[],
   artifacts: ArtifactCardInfo[],
-): Array<{ kind: "call"; call: C } | { kind: "artifact"; artifact: ArtifactCardInfo }> {
-  const out: Array<{ kind: "call"; call: C } | { kind: "artifact"; artifact: ArtifactCardInfo }> = [];
+): Array<MessageCard<C>> {
+  const out: Array<MessageCard<C>> = [];
   const placed = new Set<Id>();
-  for (const c of calls) {
+  for (const { call: c, tries } of groupTries(calls)) {
     if (c.name.startsWith("artifact_") && c.status === "done") {
       let id: unknown;
       try {
@@ -162,13 +192,17 @@ export function orderCards<C extends { name: string; status: string; summary: st
       if (a === undefined) {
         // The artifact hasn't arrived yet (streaming): keep this call's place with its tool card;
         // the artifact's card takes the same place when it arrives.
-        out.push({ kind: "call", call: c });
-      } else if (!placed.has(a.id)) {
-        placed.add(a.id);
-        out.push({ kind: "artifact", artifact: a });
+        out.push({ kind: "call", call: c, tries });
+      } else {
+        // Earlier tries stay visible, in one card above the artifact's ("done after N tries").
+        if (tries.length > 0) out.push({ kind: "call", call: c, tries });
+        if (!placed.has(a.id)) {
+          placed.add(a.id);
+          out.push({ kind: "artifact", artifact: a });
+        }
       }
     } else {
-      out.push({ kind: "call", call: c });
+      out.push({ kind: "call", call: c, tries });
     }
   }
   for (const a of artifacts) if (!placed.has(a.id)) out.push({ kind: "artifact", artifact: a });
@@ -178,6 +212,8 @@ export function orderCards<C extends { name: string; status: string; summary: st
 interface ToolResult {
   text: string;
   isError: boolean;
+  /** Why it failed, read from the stored row (see `toolFailureOf`). */
+  failure?: ToolFailure | undefined;
 }
 
 const EXAMPLES = [
@@ -217,6 +253,7 @@ export function ChatView(p: Props) {
   }, [focusAfterRemove, fileCount]);
   const streaming = p.state.streamingId !== null;
   const lastId = p.state.messages[p.state.messages.length - 1]?.id;
+  const chatArtifactIds = new Set(Object.values(p.artifactCards).flatMap((cards) => cards.map((c) => c.id)));
 
   // Follow the stream while the reader is near the bottom.
   useEffect(() => {
@@ -253,7 +290,8 @@ export function ChatView(p: Props) {
   const results = new Map<string, ToolResult>();
   for (const m of p.state.messages) {
     if (m.role === "tool" && m.tool_call_id !== null) {
-      results.set(m.tool_call_id, { text: messageText(m), isError: m.status === "error" });
+      const isError = m.status === "error";
+      results.set(m.tool_call_id, { text: messageText(m), isError, failure: isError ? toolFailureOf(m.error) : undefined });
     }
   }
 
@@ -394,8 +432,10 @@ export function ChatView(p: Props) {
                   live={p.state.tools[m.id] ?? []}
                   results={results}
                   artifacts={p.artifactCards[m.id] ?? []}
+                  chatArtifactIds={chatArtifactIds}
                   skill={p.answerSkills?.[m.id]}
                   onOpenArtifact={p.onOpenArtifact}
+                  onOpenToolSettings={p.onOpenToolSettings}
                   summarising={p.state.summarising === m.id}
                   activity={m.id === p.state.streamingId ? p.state.activity : null}
                   newChat={p.newChatFor?.includes(m.id) ? p.onNewChat : undefined}
@@ -721,6 +761,8 @@ export function Message({
   results,
   artifacts,
   onOpenArtifact,
+  chatArtifactIds,
+  onOpenToolSettings,
   skill,
   rateLimited,
   onChooseModel,
@@ -754,6 +796,10 @@ export function Message({
   results: Map<string, ToolResult>;
   artifacts: ArtifactCardInfo[];
   onOpenArtifact: (id: Id) => void;
+  /** Ids of this chat's artifacts: a repair row is shown only for one of them. */
+  chatArtifactIds?: ReadonlySet<Id> | undefined;
+  /** Opens Settings → Tools, where a connected server can be reconnected. */
+  onOpenToolSettings?: (() => void) | undefined;
 }) {
   const toast = useToast();
   const raw = messageText(m);
@@ -768,11 +814,14 @@ export function Message({
           status:
             results.get(c.id)?.isError === false ? ("done" as const) : ("error" as const),
           summary: results.get(c.id)?.text ?? "",
+          failure: results.get(c.id)?.failure,
         }))
       : live;
   // Artifact tool calls that worked are shown as artifact cards instead of tool cards.
   const cards = orderCards(calls, artifacts);
   const text = raw;
+  const fix = m.role === "user" ? parseFixMessage(text) : null;
+  if (fix !== null && chatArtifactIds?.has(fix.artifactId) === true) return <FixRow fix={fix} />;
   if (m.role === "user") {
     return (
       <article className="msg msg-user" aria-label="You" data-testid="message-user">
@@ -819,16 +868,21 @@ export function Message({
           />
         ) : (
           <ToolCallCard
-            key={c.call.call_id}
+            // The first try's id: a retry joining the card keeps its timer and open state.
+            key={(c.tries[0] ?? c.call).call_id}
             name={c.call.name}
             args={c.call.arguments}
             status={c.call.status}
             result={c.call.summary}
+            tries={c.tries.map((t) => ({ args: t.arguments, result: t.summary }))}
+            failure={c.call.status === "error" ? (c.call.failure ?? "failed") : undefined}
+            onRetry={retry && !streaming ? onRetry : undefined}
+            onReconnect={onOpenToolSettings}
           />
         ),
       )}
       {m.status === "complete" && m.finish_reason === "length" && isLast && (
-        <InlineMessage tone="info">The answer hit the length limit.</InlineMessage>
+        <InlineMessage tone="info">{m.error ?? "The answer hit the length limit."}</InlineMessage>
       )}
       {m.status === "complete" && m.finish_reason === "tool_calls" && isLast && (
         <InlineMessage tone="info">Stopped after the maximum number of tool steps.</InlineMessage>
@@ -1064,4 +1118,29 @@ function switchedSince(messages: StoredMessage[], model: string | null): boolean
 function SwitchLine({ model, catalog }: { model: string | null; catalog: ModelCatalog | null }) {
   const name = describeModel(model, catalog)?.text ?? model ?? "";
   return <p className="model-switch">Switched this chat to {name}.</p>;
+}
+
+/**
+ * A message the app sent to have the model repair an artifact: one line, with the report folded
+ * away. The report is the artifact's own text and stays untrusted; it is shown as plain text.
+ */
+function FixRow({ fix }: { fix: FixMessage }) {
+  const label =
+    fix.auto !== null
+      ? `Fixing ${fix.what} error (${fix.auto.n} of ${fix.auto.of})…`
+      : `Asked to fix ${fix.what} error`;
+  return (
+    <article className="msg msg-user" aria-label="You" data-testid="message-user">
+      <div className="fixrow" data-testid="fix-row">
+        <div className="fixrow-line">
+          <Wrench {...ICON} aria-hidden="true" />
+          <span>{label}</span>
+        </div>
+        <details className="fixrow-details">
+          <summary>Details</summary>
+          <pre>{fix.report}</pre>
+        </details>
+      </div>
+    </article>
+  );
 }
