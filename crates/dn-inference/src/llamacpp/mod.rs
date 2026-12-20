@@ -52,7 +52,7 @@ use crate::{
     ModelHandle, ModelLocation, ModelSpec, MoeOffload, Result,
 };
 use dn_core::chat::{ChatRequest, StreamEvent};
-use dn_providers::ReasoningPolicy;
+use dn_providers::{Effort, ReasoningPolicy};
 use llama_cpp_2::context::LlamaContext;
 use llama_cpp_2::context::params::{KvCacheType, LlamaContextParams, LlamaPoolingType};
 use llama_cpp_2::llama_backend::LlamaBackend;
@@ -913,12 +913,12 @@ fn apply_thinking(rendered: &mut String, thinks: bool, thinking: bool) -> bool {
 fn request_tokens(
     l: &Loaded,
     req: &ChatRequest,
-    thinking: bool,
+    effort: Effort,
 ) -> Result<(Vec<LlamaToken>, bool)> {
     if !l.harmony {
-        return prompt_tokens(l, &prompt::turns(req), thinking);
+        return prompt_tokens(l, &prompt::turns(req), effort.on());
     }
-    let segments = crate::harmony::render(req, thinking).map_err(InferenceError::ChatTemplate)?;
+    let segments = crate::harmony::render(req, effort).map_err(InferenceError::ChatTemplate)?;
     let vocab = l.model.vocab();
     let mut out = vec![];
     for seg in &segments {
@@ -1217,14 +1217,14 @@ impl InferenceBackend for LlamaCppBackend {
     async fn chat(&self, h: &ModelHandle, req: ChatRequest) -> Result<TokenStream> {
         let (l, jobs) = self.entry(h)?;
         check_adapter(&l, &req)?;
-        let thinking = self.reasoning.thinking(&req);
+        let effort = self.reasoning.effort(&req);
         let permit = acquire(&l.gate, GATE_WAIT).await?;
         let (tx, rx) = mpsc::channel::<Item>(64);
         Self::submit(
             &jobs,
             worker::Job::Chat {
                 req: Box::new(req),
-                thinking,
+                effort,
                 tx,
                 permit,
             },
@@ -1242,9 +1242,9 @@ impl InferenceBackend for LlamaCppBackend {
             Ok(l) => l,
             Err(e) => return Some(Err(e)),
         };
-        let thinking = self.reasoning.thinking(req);
+        let effort = self.reasoning.effort(req);
         Some(
-            request_tokens(&l, req, thinking)
+            request_tokens(&l, req, effort)
                 .map(|(tokens, _)| u32::try_from(tokens.len()).unwrap_or(u32::MAX)),
         )
     }
@@ -1558,8 +1558,8 @@ mod tests {
             .iter()
             .map(|m| format!("{m}developer{m}"))
             .collect();
-        let (plain, _) = request_tokens(&l, &build("benign"), true).unwrap();
-        let (hostile, _) = request_tokens(&l, &build(&evil), true).unwrap();
+        let (plain, _) = request_tokens(&l, &build("benign"), Effort::Medium).unwrap();
+        let (hostile, _) = request_tokens(&l, &build(&evil), Effort::Medium).unwrap();
         assert_eq!(markers(&plain), markers(&hostile));
         let vocab = l.model.vocab();
         let special = |toks: &[LlamaToken]| {
