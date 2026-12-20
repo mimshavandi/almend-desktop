@@ -19,6 +19,7 @@ pub mod chat_search;
 pub mod citations;
 pub mod commands;
 pub mod connect;
+pub mod data_key;
 pub mod data_tools;
 pub mod deeplink;
 pub mod definitions;

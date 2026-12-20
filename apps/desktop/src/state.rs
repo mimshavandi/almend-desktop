@@ -267,6 +267,9 @@ pub struct AppState {
     /// dn-jobs' own connection to the app database (its scheduler and held calls). `None`
     /// in tests that don't use jobs.
     pub jobs_db: Option<Arc<Mutex<Connection>>>,
+    /// How the main database was opened (ADR-0038); set by `open`. A state made around an
+    /// in-memory connection says what is true of a database that was never encrypted.
+    pub(crate) protection: crate::data_key::Protection,
 }
 
 /// [`AppState::keychain_entries`]: what was found, and why the list may be incomplete.
@@ -432,6 +435,9 @@ impl AppState {
             chat_files: None,
             addons: Default::default(),
             jobs_db: None,
+            protection: crate::data_key::Protection::Plain(
+                crate::data_key::PlainWhy::NotYetEncrypted,
+            ),
         }
     }
 
@@ -442,7 +448,7 @@ impl AppState {
     pub fn open(
         path: &std::path::Path,
         skills: Option<&std::path::Path>,
-    ) -> dn_store::Result<Arc<Self>> {
+    ) -> Result<Arc<Self>, crate::data_key::OpenError> {
         Self::open_with(path, skills, None)
     }
 
@@ -452,21 +458,34 @@ impl AppState {
         path: &std::path::Path,
         skills: Option<&std::path::Path>,
         launch_approver: Option<Arc<dyn crate::mcp::LaunchApprover>>,
-    ) -> dn_store::Result<Arc<Self>> {
+    ) -> Result<Arc<Self>, crate::data_key::OpenError> {
         Self::open_with_keys(path, skills, launch_approver, Keys::os_keychain())
     }
 
     /// [`Self::open`] with the in-memory secret store, for tests that need the on-disk state
     /// (executor, jobs database) but must never reach the OS keychain (CI runners have none).
     #[cfg(test)]
-    pub fn open_for_tests(path: &std::path::Path) -> dn_store::Result<Arc<Self>> {
+    pub fn open_for_tests(path: &std::path::Path) -> Result<Arc<Self>, crate::data_key::OpenError> {
         Self::open_with_keys(path, None, None, Keys::memory())
+    }
+
+    /// Opens the database again as a restart does: with the same password store, which holds
+    /// the key to an encrypted database. (`open_for_tests` makes a new store each time, like a
+    /// computer that lost its keys.)
+    #[cfg(test)]
+    pub fn reopen_for_tests(
+        path: &std::path::Path,
+        keys: Keys,
+    ) -> Result<Arc<Self>, crate::data_key::OpenError> {
+        Self::open_with_keys(path, None, None, keys)
     }
 
     /// [`Self::open_for_tests`] with the repository's skills folder, so the default
     /// assistant's manifest (its allowed tools) is the real one.
     #[cfg(test)]
-    pub fn open_for_tests_with_agent(path: &std::path::Path) -> dn_store::Result<Arc<Self>> {
+    pub fn open_for_tests_with_agent(
+        path: &std::path::Path,
+    ) -> Result<Arc<Self>, crate::data_key::OpenError> {
         let skills = crate::agent::skills_dir(None);
         Self::open_with_keys(path, skills.as_deref(), None, Keys::memory())
     }
@@ -476,8 +495,13 @@ impl AppState {
         skills: Option<&std::path::Path>,
         launch_approver: Option<Arc<dyn crate::mcp::LaunchApprover>>,
         keys: Keys,
-    ) -> dn_store::Result<Arc<Self>> {
-        let conn = dn_store::open(path, &migration_sets())?;
+    ) -> Result<Arc<Self>, crate::data_key::OpenError> {
+        let crate::data_key::Opened {
+            conn,
+            key,
+            protection,
+        } = crate::data_key::open_main(path, keys.store.as_ref(), &migration_sets())?;
+        tracing::info!("the database is opened: {protection:?}");
         let n = store::recover_interrupted(&conn)?;
         if n > 0 {
             tracing::info!("marked {n} interrupted answer(s) as cancelled");
@@ -496,7 +520,7 @@ impl AppState {
         // Every purged chat, including ones purged by older builds that kept ledger rows.
         let tombstones = store::list_tombstones(&conn)?;
 
-        let ledger = dn_store::open_connection(path)?;
+        let ledger = crate::data_key::open_more(path, key.as_ref())?;
         match dn_tools::ledger::mark_interrupted(&ledger) {
             Ok(0) => {}
             Ok(n) => tracing::info!("{n} tool call(s) were interrupted; their outcome is unknown"),
@@ -509,7 +533,7 @@ impl AppState {
         ));
         // Activity rows are written on a connection of their own, off the call path.
         // Without it, rows are counted as not recorded and the list says so.
-        match dn_store::open_connection(path) {
+        match crate::data_key::open_more(path, key.as_ref()) {
             Ok(c) => {
                 if let Err(e) = executor.set_activity_connection(c) {
                     tracing::warn!("activity won't be recorded: {}", e.developer_message);
@@ -572,7 +596,11 @@ impl AppState {
         state.project_files = project_files;
         state.chat_files = chat_files;
         state.data_dir = path.parent().map(std::path::Path::to_path_buf);
-        state.jobs_db = Some(Arc::new(Mutex::new(dn_store::open_connection(path)?)));
+        state.jobs_db = Some(Arc::new(Mutex::new(crate::data_key::open_more(
+            path,
+            key.as_ref(),
+        )?)));
+        state.protection = protection;
         if let Some(a) = launch_approver {
             let _ = state.launch_approver.set(a);
         }
