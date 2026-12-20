@@ -30,7 +30,7 @@ pub mod tree;
 
 pub use key::DbKey;
 #[cfg(feature = "sqlcipher")]
-pub use keyed::{open_connection_keyed, open_keyed};
+pub use keyed::{CopyReport, encrypt_copy, open_connection_keyed, open_keyed};
 pub use migrate::{MigrationSet, run_migrations};
 pub use rusqlite::Connection;
 

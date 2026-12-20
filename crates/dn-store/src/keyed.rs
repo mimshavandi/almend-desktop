@@ -110,6 +110,193 @@ pub fn open_connection_keyed(path: &Path, key: &DbKey) -> Result<Connection> {
     Ok(conn)
 }
 
+/// What [`encrypt_copy`] checked, for the log and the tests.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CopyReport {
+    /// Tables (including full-text tables and their shadow tables) whose row counts matched.
+    pub tables: usize,
+    /// Rows in all of them.
+    pub rows: u64,
+}
+
+/// Copies the plain database at `plain` into a new encrypted file at `to` (which must not
+/// exist) and checks the copy; the plain file is only read (its write-ahead log is merged
+/// into it first). This is the one-time migration's data step (ADR-0038):
+///
+/// 1. `sqlcipher_export` into `to`, with the same cipher settings every other database here
+///    has;
+/// 2. the copy is opened with `key` like any other keyed database, and must have the same
+///    schema, the same number of rows in every table, a clean integrity check, and answer the
+///    same full-text query as the original in each of its full-text tables.
+///
+/// Any failure is an error and the caller removes `to`. Nothing here replaces or deletes the
+/// plain file.
+pub fn encrypt_copy(plain: &Path, to: &Path, key: &DbKey) -> Result<CopyReport> {
+    if to.exists() {
+        return Err(StoreError::Invalid(format!(
+            "{} is already there",
+            to.display()
+        )));
+    }
+    if !plain.is_file() {
+        return Err(StoreError::NotFound(plain.display().to_string()));
+    }
+    {
+        // CREATE is for the attached file: SQLite opens it with the connection's flags.
+        let src = Connection::open_with_flags(
+            plain,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        src.busy_timeout(crate::BUSY_TIMEOUT)?;
+        // Everything in the write-ahead log into the file, so the copy has all of it.
+        src.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        let attach = attach_statement(to, key);
+        src.execute_batch(attach.as_str())
+            .map_err(|e| key_error(&e))?;
+        drop(attach);
+        src.execute_batch(
+            "PRAGMA encrypted.cipher_page_size = 4096; \
+             PRAGMA encrypted.cipher_hmac_algorithm = HMAC_SHA512; \
+             PRAGMA encrypted.cipher_kdf_algorithm = PBKDF2_HMAC_SHA512;",
+        )?;
+        src.query_row("SELECT sqlcipher_export('encrypted')", [], |_| Ok(()))?;
+        src.execute_batch("DETACH DATABASE encrypted;")?;
+    }
+    // The copy reaches the disk before anything is switched.
+    std::fs::File::open(to)?.sync_all()?;
+    verify_copy(plain, to, key)
+}
+
+/// `ATTACH DATABASE '<to>' AS encrypted KEY "x'<64 hex digits>'";` in one buffer that is
+/// wiped on drop and sized so it never grows (as for [`key_pragma`]).
+fn attach_statement(to: &Path, key: &DbKey) -> Zeroizing<String> {
+    let path = to.display().to_string().replace('\'', "''");
+    const HEAD: &str = "ATTACH DATABASE '";
+    const MID: &str = "' AS encrypted KEY \"x'";
+    const TAIL: &str = "'\";";
+    let mut s = Zeroizing::new(String::with_capacity(
+        HEAD.len() + path.len() + MID.len() + 64 + TAIL.len(),
+    ));
+    let capacity = s.capacity();
+    s.push_str(HEAD);
+    s.push_str(&path);
+    s.push_str(MID);
+    s.push_str(key.hex().as_str());
+    s.push_str(TAIL);
+    debug_assert_eq!(s.capacity(), capacity, "the key's buffer grew");
+    s
+}
+
+fn verify_copy(plain: &Path, to: &Path, key: &DbKey) -> Result<CopyReport> {
+    let bad =
+        |what: String| StoreError::Invalid(format!("the encrypted copy doesn't match: {what}"));
+    let a = Connection::open_with_flags(
+        plain,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let b = open_connection_keyed(to, key)?;
+    // The same schema: every table, index, trigger and view, by its own SQL.
+    let schema = |c: &Connection| -> Result<Vec<(String, String, Option<String>)>> {
+        let mut st = c.prepare(
+            "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+        )?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    };
+    let (sa, sb) = (schema(&a)?, schema(&b)?);
+    if sa != sb {
+        return Err(bad("its schema differs".into()));
+    }
+    let (mut tables, mut rows) = (0usize, 0u64);
+    let mut fts = Vec::new();
+    for (kind, name, sql) in &sa {
+        if kind != "table" {
+            continue;
+        }
+        let q = format!("SELECT count(*) FROM \"{}\"", name.replace('"', "\"\""));
+        let (na, nb): (i64, i64) = (
+            a.query_row(&q, [], |r| r.get(0))?,
+            b.query_row(&q, [], |r| r.get(0))?,
+        );
+        if na != nb {
+            return Err(bad(format!("{name} has {nb} rows, not {na}")));
+        }
+        tables += 1;
+        rows += na as u64;
+        if sql
+            .as_deref()
+            .is_some_and(|s| s.to_ascii_lowercase().contains("using fts5"))
+        {
+            fts.push(name.clone());
+        }
+    }
+    let ok: String = b.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+    if ok != "ok" {
+        return Err(bad(format!("its integrity check says: {ok}")));
+    }
+    for name in fts {
+        check_fts(&a, &b, &name).map_err(|e| match e {
+            StoreError::Invalid(m) => bad(m),
+            other => other,
+        })?;
+    }
+    Ok(CopyReport { tables, rows })
+}
+
+/// A full-text table answers a query from its own first row the same way in both copies, and
+/// its first rows read back the same.
+fn check_fts(a: &Connection, b: &Connection, name: &str) -> Result<()> {
+    let quoted = format!("\"{}\"", name.replace('"', "\"\""));
+    let first = |c: &Connection| -> Result<Vec<Vec<Option<String>>>> {
+        let mut st = c.prepare(&format!("SELECT * FROM {quoted} ORDER BY rowid LIMIT 20"))?;
+        let n = st.column_count();
+        let rows = st.query_map([], |r| {
+            (0..n)
+                .map(|i| {
+                    r.get_ref(i).map(|v| match v {
+                        rusqlite::types::ValueRef::Null => None,
+                        rusqlite::types::ValueRef::Text(t) => {
+                            Some(String::from_utf8_lossy(t).into_owned())
+                        }
+                        other => Some(format!("{other:?}")),
+                    })
+                })
+                .collect::<std::result::Result<Vec<_>, _>>()
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    };
+    let (ra, rb) = (first(a)?, first(b)?);
+    if ra != rb {
+        return Err(StoreError::Invalid(format!(
+            "the first rows of {name} differ"
+        )));
+    }
+    // A word from the first row that has one.
+    let term = ra
+        .iter()
+        .flatten()
+        .flatten()
+        .flat_map(|t| t.split(|c: char| !c.is_alphanumeric()))
+        .find(|w| w.chars().count() >= 3)
+        .map(str::to_string);
+    if let Some(term) = term {
+        let q = format!("SELECT count(*) FROM {quoted} WHERE {quoted} MATCH ?1");
+        let phrase = format!("\"{}\"", term.replace('"', "\"\""));
+        let (na, nb): (i64, i64) = (
+            a.query_row(&q, [&phrase], |r| r.get(0))?,
+            b.query_row(&q, [&phrase], |r| r.get(0))?,
+        );
+        if na == 0 || na != nb {
+            return Err(StoreError::Invalid(format!(
+                "a search of {name} for a word it holds finds {nb} rows, not {na}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -347,5 +534,130 @@ mod tests {
         .unwrap();
         let wal = std::fs::read(dir.file("a.db-wal")).unwrap_or_default();
         assert!(!String::from_utf8_lossy(&wal).contains("a-distinct-title-for-the-log"));
+    }
+
+    /// A plain database with ordinary rows and a full-text table, still open (so part of it
+    /// is in the write-ahead log).
+    fn plain_with_data(dir: &TempDir) -> (std::path::PathBuf, Connection) {
+        let path = dir.file("plain.db");
+        let c = crate::open(&path, SETS).unwrap();
+        for i in 0..50 {
+            c.execute(
+                "INSERT INTO store_conversations (id, title, created_at, updated_at) VALUES (?1, ?2, 1, 1)",
+                rusqlite::params![format!("c{i}"), format!("chat number {i} about gardens")],
+            )
+            .unwrap();
+        }
+        c.execute_batch(
+            "CREATE VIRTUAL TABLE notes_fts USING fts5(body);
+             INSERT INTO notes_fts (body) VALUES ('the tomato plants need water'), ('a note about compost');",
+        )
+        .unwrap();
+        (path, c)
+    }
+
+    #[test]
+    fn a_plain_database_is_copied_into_an_encrypted_one_and_checked() {
+        let dir = TempDir::new();
+        let (plain, held) = plain_with_data(&dir);
+        let to = dir.file("enc.db");
+        let report = encrypt_copy(&plain, &to, &key(10)).unwrap();
+        assert!(report.tables >= 2 && report.rows >= 52, "{report:?}");
+        // The copy is encrypted, opens only with its key and holds the same data, including
+        // what answers a full-text search.
+        let bytes = std::fs::read(&to).unwrap();
+        assert_ne!(&bytes[..16], b"SQLite format 3\0");
+        assert!(!String::from_utf8_lossy(&bytes).contains("tomato"));
+        assert!(matches!(
+            open_connection_keyed(&to, &key(11)),
+            Err(StoreError::KeyRefused)
+        ));
+        let c = open_keyed(&to, &key(10), SETS).unwrap();
+        let n: i64 = c
+            .query_row("SELECT count(*) FROM store_conversations", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 50);
+        let hits: i64 = c
+            .query_row(
+                "SELECT count(*) FROM notes_fts WHERE notes_fts MATCH 'tomato'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(hits, 1);
+        // The plain file is still the same plain database.
+        drop(held);
+        assert_eq!(&std::fs::read(&plain).unwrap()[..16], b"SQLite format 3\0");
+        let p = crate::open(&plain, SETS).unwrap();
+        let n: i64 = p
+            .query_row("SELECT count(*) FROM store_conversations", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 50);
+    }
+
+    #[test]
+    fn a_copy_is_never_made_over_a_file_that_is_there_or_with_an_unwritable_place() {
+        let dir = TempDir::new();
+        let (plain, _held) = plain_with_data(&dir);
+        let there = dir.file("there.db");
+        std::fs::write(&there, b"mine").unwrap();
+        assert!(encrypt_copy(&plain, &there, &key(10)).is_err());
+        assert_eq!(std::fs::read(&there).unwrap(), b"mine");
+        // A failed ATTACH says nothing of the key.
+        let nowhere = dir.file("no/such/folder/enc.db");
+        let err = encrypt_copy(&plain, &nowhere, &key(10)).unwrap_err();
+        let hex = key(10).hex();
+        assert!(!err.to_string().contains(hex.as_str()), "{err}");
+        assert!(!format!("{err:?}").contains(hex.as_str()), "{err:?}");
+    }
+
+    #[test]
+    fn the_check_refuses_a_copy_that_differs() {
+        let dir = TempDir::new();
+        let (plain, _held) = plain_with_data(&dir);
+        let to = dir.file("enc.db");
+        encrypt_copy(&plain, &to, &key(10)).unwrap();
+        let c = open_connection_keyed(&to, &key(10)).unwrap();
+        // A row is missing.
+        c.execute("DELETE FROM store_conversations WHERE id = 'c7'", [])
+            .unwrap();
+        assert!(
+            verify_copy(&plain, &to, &key(10))
+                .unwrap_err()
+                .to_string()
+                .contains("rows")
+        );
+        // A table is missing.
+        c.execute_batch("DROP TABLE notes_fts;").unwrap();
+        assert!(
+            verify_copy(&plain, &to, &key(10))
+                .unwrap_err()
+                .to_string()
+                .contains("schema")
+        );
+    }
+
+    #[test]
+    fn the_check_refuses_a_full_text_table_that_answers_differently() {
+        let dir = TempDir::new();
+        let (plain, _held) = plain_with_data(&dir);
+        let to = dir.file("enc.db");
+        encrypt_copy(&plain, &to, &key(10)).unwrap();
+        // The same number of rows, other words in them.
+        let c = open_connection_keyed(&to, &key(10)).unwrap();
+        c.execute_batch(
+            "DELETE FROM notes_fts; INSERT INTO notes_fts (body) VALUES ('nothing alike'), ('at all');",
+        )
+        .unwrap();
+        let err = verify_copy(&plain, &to, &key(10)).unwrap_err().to_string();
+        assert!(err.contains("notes_fts"), "{err}");
+    }
+
+    #[test]
+    fn the_attach_statement_is_built_in_one_buffer_that_never_grows() {
+        let s = attach_statement(Path::new("/tmp/it's here/enc.db"), &key(12));
+        assert!(s.contains("'/tmp/it''s here/enc.db'"));
+        assert!(s.contains("x'0c0c0c0c"));
+        assert_eq!(s.len(), s.capacity(), "the buffer was reallocated");
     }
 }
