@@ -62,7 +62,7 @@ impl ReadKind {
 /// Where outside content a chat read came from: the kind, and our own record of the name
 /// (the name the person gave the server, or the add-on's id), never text a server supplied
 /// and never what was read (ADR-0033 §3.5).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ReadSource {
     pub kind: ReadKind,
     pub name: String,

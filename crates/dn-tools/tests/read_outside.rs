@@ -332,9 +332,9 @@ fn a_long_multibyte_name_is_cut_by_characters() {
 }
 
 #[tokio::test]
-async fn a_read_that_could_not_be_saved_is_saved_by_the_next_read_of_it() {
-    let Setup { ex, db, .. } = setup();
-    // The table is gone: the save fails, and the read is not left in memory alone.
+async fn a_read_that_could_not_be_saved_keeps_the_chat_marked_and_is_saved_when_it_can() {
+    let Setup { ex, mut rx, db, .. } = setup();
+    // The table is gone: the save fails.
     db.lock()
         .unwrap()
         .execute("ALTER TABLE tool_ledger_chat_reads RENAME TO parked", [])
@@ -343,21 +343,30 @@ async fn a_read_that_could_not_be_saved_is_saved_by_the_next_read_of_it() {
     ex.execute(&ctx_in("c", run), &call("1", READ, json!({})))
         .await
         .unwrap();
-    assert!(ex.gate().reads("conv:c").is_empty(), "not counted as saved");
+    // The chat is still marked: the next ExternalWrite asks, whatever was allowed.
+    assert_eq!(ex.gate().reads("conv:c").len(), 1, "still marked");
+    let ex2 = ex.clone();
+    let post = tokio::spawn(async move {
+        ex2.execute(&ctx_in("c", run), &call("2", POST, json!({})))
+            .await
+    });
+    let req = rx.recv().await.expect("it asks");
+    assert_eq!(req.prompt.read.len(), 1);
+    req.respond(ApprovalDecision::Approve);
+    post.await.unwrap().unwrap();
+    // The table is back: the next turn starts by saving what wasn't saved.
     db.lock()
         .unwrap()
         .execute("ALTER TABLE parked RENAME TO tool_ledger_chat_reads", [])
         .unwrap();
-    ex.execute(&ctx_in("c", run), &call("2", READ, json!({})))
-        .await
-        .unwrap();
+    ex.load_reads("conv:c").unwrap();
     let (gate, _rx) = dn_tools::ApprovalGate::new(4);
     let fresh = Executor::new(Arc::new(gate), db.clone());
     fresh.load_reads("conv:c").unwrap();
     assert_eq!(
         fresh.gate().reads("conv:c").len(),
         1,
-        "it survives a restart"
+        "saved, so it survives a restart"
     );
 }
 
