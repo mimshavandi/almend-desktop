@@ -318,6 +318,11 @@ kbd { font-family: var(--dn-font-sans); font-size: var(--dn-text-xs); color: var
   background: var(--dn-color-surface-sunken); padding: var(--dn-space-2) var(--dn-space-4);
   border-radius: var(--dn-radius-lg); white-space: pre-wrap; overflow-wrap: anywhere;
 }
+/* A repair the app asked for (fixMessage.ts): one muted line, the report folded away. */
+.fixrow { display: grid; gap: var(--dn-space-1); padding: var(--dn-space-1) var(--dn-space-3); border: 1px solid var(--dn-color-border); border-radius: var(--dn-radius-lg); color: var(--dn-color-text-muted); font-size: var(--dn-text-sm); line-height: var(--dn-leading-sm); }
+.fixrow-line { display: flex; align-items: center; gap: var(--dn-space-2); }
+.fixrow-details summary { cursor: pointer; width: fit-content; }
+.fixrow-details pre { margin: var(--dn-space-2) 0 0; max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--dn-font-mono); font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); }
 .msg-assistant { display: grid; gap: var(--dn-space-2); }
 /* A step with nothing to show (its artifact cards sit on another step) leaves no gap. */
 .msg-assistant:empty { display: none; }
