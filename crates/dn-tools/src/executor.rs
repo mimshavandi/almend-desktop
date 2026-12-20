@@ -250,6 +250,8 @@ pub struct Executor {
     /// Reads that are kept in memory (the chat stays marked) but whose save to the ledger
     /// failed; saved again on the next read and at the start of the next turn.
     unsaved_reads: Mutex<Vec<(String, ReadSource)>>,
+    /// How long one call of an add-on's in-process tool may run before it is stopped.
+    in_process_timeout: Mutex<std::time::Duration>,
     capabilities: RwLock<HashMap<String, McpCapability>>,
     /// LLM-safe name → capability id.
     llm_names: RwLock<HashMap<String, String>>,
@@ -501,7 +503,18 @@ fn ledger_tool_error(cap_id: &str, e: ledger::LedgerError) -> ToolError {
     ToolError::new(cap_id, kind, e.to_string())
 }
 
+/// How long one call of an add-on's in-process tool may run (2 minutes, like a server's).
+pub const IN_PROCESS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 impl Executor {
+    /// Changes how long an in-process call may run (for tests).
+    pub fn set_in_process_timeout(&self, limit: std::time::Duration) {
+        *self
+            .in_process_timeout
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = limit;
+    }
+
     /// The connection the executor keeps (the ledger's), for the kept full results of
     /// `agent.rs` (#510).
     pub(crate) fn db(&self) -> &Arc<Mutex<rusqlite::Connection>> {
@@ -599,6 +612,7 @@ impl Executor {
         Self {
             clients: RwLock::default(),
             unsaved_reads: Mutex::default(),
+            in_process_timeout: Mutex::new(IN_PROCESS_TIMEOUT),
             capabilities: RwLock::default(),
             llm_names: RwLock::default(),
             tagged: RwLock::default(),
@@ -2169,11 +2183,40 @@ impl Executor {
                             .call_tool(&cap.tool_name, call.arguments.clone())
                             .await
                     }
-                    Target::InProcess(handler) => handler.call(ctx, call.arguments.clone()).await,
+                    Target::InProcess(handler) => {
+                        let limit = *self
+                            .in_process_timeout
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner());
+                        match tokio::time::timeout(limit, handler.call(ctx, call.arguments.clone()))
+                            .await
+                        {
+                            Ok(r) => r,
+                            Err(_) => {
+                                // The handler was dropped mid-call: a write may have gone
+                                // through.
+                                let e = ToolError::new(
+                                    id.clone(),
+                                    ToolErrorKind::Timeout,
+                                    format!(
+                                        "the add-on's tool ran longer than {} ms",
+                                        limit.as_millis()
+                                    ),
+                                );
+                                Err(if cap.spec.risk == RiskTier::Read {
+                                    e
+                                } else {
+                                    e.maybe_executed()
+                                })
+                            }
+                        }
+                    }
                 };
                 match out {
                     Ok(out) => break Ok(out),
-                    Err(e) if e.retryable() && tries < max => {
+                    // A call that already used up its time is not tried again: it would take
+                    // the limit again, several times over.
+                    Err(e) if e.retryable() && e.kind != ToolErrorKind::Timeout && tries < max => {
                         tokio::time::sleep(self.retry.backoff * tries).await;
                         continue;
                     }
