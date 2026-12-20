@@ -277,6 +277,8 @@ export type ChatEvent =
       message_id: Id;
       call_id: string;
       is_error: boolean;
+      /** Why it failed, when `is_error` (absent from an older app: read as "failed"). */
+      failure?: ToolFailure | null;
       summary: string;
     }
   | {
@@ -1735,4 +1737,18 @@ export interface ActivityView {
   keep_full_text: boolean;
   /** Calls since Almend started that couldn't be listed. */
   unrecorded: number;
+}
+
+/**
+ * Why a tool call failed: the person declined it, it was refused before it ran, its server
+ * couldn't be reached, or it ran and failed. Stored with the result as `tool_failure:<code>`.
+ */
+export type ToolFailure = "declined" | "refused" | "unreachable" | "failed";
+
+const TOOL_FAILURE_PREFIX = "tool_failure:";
+
+/** A failed tool row's reason, from its stored `error`. Anything else, or nothing, is "failed". */
+export function toolFailureOf(error: string | null | undefined): ToolFailure {
+  const code = error?.startsWith(TOOL_FAILURE_PREFIX) === true ? error.slice(TOOL_FAILURE_PREFIX.length) : "";
+  return code === "declined" || code === "refused" || code === "unreachable" ? code : "failed";
 }

@@ -7,7 +7,7 @@
 // tokens from ui/design-tokens (the host loads tokens.css). Styles go in through a constructable
 // stylesheet, so the host CSP needs no 'unsafe-inline'.
 
-import { buildFixPrompt } from "./fix";
+import { buildFixPrompt, type FixMeta } from "./fix";
 import { ArtifactFrame, type ArtifactFrameOptions, type BridgeSession, type FrameLike } from "./frame";
 import type { KeyPress } from "./protocol";
 import { latest, type Artifact, type ArtifactVersion, type SandboxIssue } from "./types";
@@ -18,6 +18,10 @@ export interface FixRequest {
   issues: SandboxIssue[];
   /** Message for the model: the issues as delimited, labelled, capped untrusted data (fix.ts). */
   prompt: string;
+  /** The same message with the host's own marks (an automatic repair's count). */
+  promptFor: (meta: FixMeta) => string;
+  /** The content of the version these problems belong to. */
+  content: string;
 }
 
 export interface ArtifactViewOptions {
@@ -27,6 +31,11 @@ export interface ArtifactViewOptions {
   onRestore?: (artifactId: string, n: number) => void;
   /** "Ask to fix": send the problems to the model. */
   onFix?: (req: FixRequest) => void;
+  /**
+   * The version on screen has reported problems and no more came for a moment: the host may
+   * repair on its own (and say so). Not called for network notices.
+   */
+  onIssues?: (req: FixRequest) => void;
   /** Per-artifact network toggle (ADR-0004); off by default. */
   allowNetwork?: (artifactId: string) => boolean;
   /** "Allow network for this artifact" in the blocked-network notice. The view re-renders after. */
@@ -54,6 +63,9 @@ export interface ArtifactViewOptions {
   /** A version is about to be shown (the host's permissions follow the version on screen). */
   onShow?: (artifact: Artifact, v: ArtifactVersion) => void;
 }
+
+/** How long without a new problem before `onIssues` is called. */
+const ISSUES_QUIET_MS = 600;
 
 const CSS = `
 .dn-av { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--dn-color-border); border-radius: var(--dn-radius-lg); overflow: hidden; background: var(--dn-color-surface); color: var(--dn-color-text); font-family: var(--dn-font-sans); font-size: var(--dn-text-base); line-height: var(--dn-leading-base); box-shadow: var(--dn-shadow-1); }
@@ -145,6 +157,7 @@ export class ArtifactView {
   private artifact: Artifact | null = null;
   private shown = 0;
   private issues: SandboxIssue[] = [];
+  private issuesTimer: number | undefined;
   private networkBlocked = false;
   private confirming = false;
   private confirmTimer = 0;
@@ -246,15 +259,8 @@ export class ArtifactView {
       if (this.artifact) this.opts.onRestore?.(this.artifact.id, this.shown);
     });
     fix.addEventListener("click", () => {
-      if (this.artifact && this.issues.length) {
-        const a = this.artifact;
-        this.opts.onFix?.({
-          artifactId: a.id,
-          version: this.shown,
-          issues: [...this.issues],
-          prompt: buildFixPrompt(a.id, a.title, this.shown, this.issues),
-        });
-      }
+      const req = this.fixRequest();
+      if (req) this.opts.onFix?.(req);
     });
     allowNet.addEventListener("click", () => {
       this.confirming = true;
@@ -307,6 +313,7 @@ export class ArtifactView {
   }
 
   destroy(): void {
+    window.clearTimeout(this.issuesTimer);
     this.frame.destroy();
     this.element.remove();
   }
@@ -333,6 +340,7 @@ export class ArtifactView {
     this.ui.restore.textContent = `Restore v${n}`;
     this.ui.restore.hidden = !this.opts.onRestore;
     this.issues = [];
+    window.clearTimeout(this.issuesTimer);
     this.networkBlocked = false;
     this.confirming = false;
     this.renderIssues();
@@ -347,6 +355,22 @@ export class ArtifactView {
     });
   }
 
+  private fixRequest(): FixRequest | null {
+    const a = this.artifact;
+    const v = a?.versions.find((x) => x.n === this.shown);
+    if (!a || !v || this.issues.length === 0) return null;
+    const issues = [...this.issues];
+    const kind = a.artifact_type.kind;
+    return {
+      artifactId: a.id,
+      version: this.shown,
+      issues,
+      prompt: buildFixPrompt(a.id, a.title, this.shown, issues, { kind }),
+      promptFor: (meta) => buildFixPrompt(a.id, a.title, this.shown, issues, { kind, ...meta }),
+      content: v.content,
+    };
+  }
+
   private addIssue(i: SandboxIssue): void {
     if (i.kind === "network") {
       this.networkBlocked = true;
@@ -356,6 +380,12 @@ export class ArtifactView {
     if (this.issues.length >= 50) return;
     this.issues.push(i);
     this.renderIssues();
+    // Problems arrive one after another; tell the host once they stop.
+    window.clearTimeout(this.issuesTimer);
+    this.issuesTimer = window.setTimeout(() => {
+      const req = this.fixRequest();
+      if (req) this.opts.onIssues?.(req);
+    }, ISSUES_QUIET_MS);
   }
 
   private renderIssues(): void {

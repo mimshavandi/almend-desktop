@@ -337,6 +337,11 @@ kbd { font-family: var(--dn-font-sans); font-size: var(--dn-text-xs); color: var
   background: var(--dn-color-surface-sunken); padding: var(--dn-space-2) var(--dn-space-4);
   border-radius: var(--dn-radius-lg); white-space: pre-wrap; overflow-wrap: anywhere;
 }
+/* A repair the app asked for (fixMessage.ts): one muted line, the report folded away. */
+.fixrow { display: grid; gap: var(--dn-space-1); padding: var(--dn-space-1) var(--dn-space-3); border: 1px solid var(--dn-color-border); border-radius: var(--dn-radius-lg); color: var(--dn-color-text-muted); font-size: var(--dn-text-sm); line-height: var(--dn-leading-sm); }
+.fixrow-line { display: flex; align-items: center; gap: var(--dn-space-2); }
+.fixrow-details summary { cursor: pointer; width: fit-content; }
+.fixrow-details pre { margin: var(--dn-space-2) 0 0; max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--dn-font-mono); font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); }
 .msg-assistant { display: grid; gap: var(--dn-space-2); }
 /* A step with nothing to show (its artifact cards sit on another step) leaves no gap. */
 .msg-assistant:empty { display: none; }
@@ -472,6 +477,14 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .tool-server { color: var(--dn-color-text-subtle); }
 .tool-status { display: inline-flex; align-items: center; gap: var(--dn-space-1); color: var(--dn-color-text-subtle); white-space: nowrap; }
 .tool-status-error { color: var(--dn-color-danger); }
+.tool-tries { color: var(--dn-color-text-subtle); }
+/* Tries of one call (ToolCallAttempts): one row each, its arguments open from the row. */
+.tool-attempts { margin: 0 0 var(--dn-space-2); padding: 0; list-style: none; display: grid; gap: var(--dn-space-1); }
+.tool-attempt summary { display: flex; align-items: baseline; gap: var(--dn-space-2); cursor: pointer; font-size: var(--dn-text-sm); line-height: var(--dn-leading-sm); color: var(--dn-color-text-muted); }
+.tool-attempt-n { flex: none; font-weight: var(--dn-weight-medium); color: var(--dn-color-text); }
+.tool-attempt-msg { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.tool-attempt-state { flex: none; }
+.tool-attempt details[open] summary { margin-bottom: var(--dn-space-1); }
 .tool-error { border-color: var(--dn-color-danger); }
 .tool-body { padding: 0 var(--dn-space-3) var(--dn-space-3); display: grid; gap: var(--dn-space-1); }
 .tool-label { font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); color: var(--dn-color-text-subtle); font-weight: var(--dn-weight-medium); }
