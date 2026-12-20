@@ -170,12 +170,20 @@ pub fn encrypt_copy(plain: &Path, to: &Path, key: &DbKey) -> Result<CopyReport> 
         src.execute_batch("DETACH DATABASE encrypted;")?;
     }
     // The copy reaches the disk before anything is switched.
-    // (Opened for writing: Windows flushes only a file it may write to.)
+    sync_file(to)?;
+    let report = verify_copy(plain, to, key)?;
+    // Checking it opened the copy for writing (the journal mode is part of the file), so it
+    // reaches the disk once more.
+    sync_file(to)?;
+    Ok(report)
+}
+
+/// (Opened for writing: Windows flushes only a file it may write to.)
+fn sync_file(path: &Path) -> std::io::Result<()> {
     std::fs::OpenOptions::new()
         .write(true)
-        .open(to)?
-        .sync_all()?;
-    verify_copy(plain, to, key)
+        .open(path)?
+        .sync_all()
 }
 
 /// `ATTACH DATABASE '<to>' AS encrypted KEY "x'<64 hex digits>'";` in one buffer that is
@@ -209,7 +217,7 @@ fn verify_copy(plain: &Path, to: &Path, key: &DbKey) -> Result<CopyReport> {
     // The same schema: every table, index, trigger and view, by its own SQL.
     let schema = |c: &Connection| -> Result<Vec<(String, String, Option<String>)>> {
         let mut st = c.prepare(
-            "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+            "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY type, name",
         )?;
         let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
@@ -232,6 +240,10 @@ fn verify_copy(plain: &Path, to: &Path, key: &DbKey) -> Result<CopyReport> {
         if na != nb {
             return Err(bad(format!("{name} has {nb} rows, not {na}")));
         }
+        let (ca, cb) = (checksum(&a, name)?, checksum(&b, name)?);
+        if ca != cb {
+            return Err(bad(format!("what {name} holds differs")));
+        }
         tables += 1;
         rows += na as u64;
         if sql
@@ -252,6 +264,32 @@ fn verify_copy(plain: &Path, to: &Path, key: &DbKey) -> Result<CopyReport> {
         })?;
     }
     Ok(CopyReport { tables, rows })
+}
+
+/// What a table holds, as one number that doesn't depend on the order of the rows: each row's
+/// values (with their types) hashed, and the hashes added up. A row that differs, is missing
+/// or is added changes it.
+fn checksum(c: &Connection, table: &str) -> Result<u64> {
+    use rusqlite::types::ValueRef;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut st = c.prepare(&format!("SELECT * FROM \"{}\"", table.replace('"', "\"\"")))?;
+    let columns = st.column_count();
+    let mut rows = st.query([])?;
+    let mut sum = 0u64;
+    while let Some(row) = rows.next()? {
+        let mut h = DefaultHasher::new();
+        for i in 0..columns {
+            match row.get_ref(i)? {
+                ValueRef::Null => 0u8.hash(&mut h),
+                ValueRef::Integer(v) => (1u8, v).hash(&mut h),
+                ValueRef::Real(v) => (2u8, v.to_bits()).hash(&mut h),
+                ValueRef::Text(v) => (3u8, v).hash(&mut h),
+                ValueRef::Blob(v) => (4u8, v).hash(&mut h),
+            }
+        }
+        sum = sum.wrapping_add(h.finish());
+    }
+    Ok(sum)
 }
 
 /// A full-text table answers a query from its own first row the same way in both copies, and
@@ -664,6 +702,36 @@ mod tests {
                 .to_string()
                 .contains("schema")
         );
+    }
+
+    #[test]
+    fn the_check_refuses_a_value_that_changed_with_the_same_rows_and_reads_tables_named_like_sqlite()
+     {
+        let dir = TempDir::new();
+        let (plain, held) = plain_with_data(&dir);
+        // `sqlitexdata` is not one of SQLite's own tables (those are `sqlite_…`).
+        held.execute_batch(
+            "CREATE TABLE sqlitexdata (n INTEGER, t TEXT); INSERT INTO sqlitexdata VALUES (1, 'a'), (2, 'b');",
+        )
+        .unwrap();
+        let to = dir.file("enc.db");
+        encrypt_copy(&plain, &to, &key(10)).unwrap();
+        let c = open_connection_keyed(&to, &key(10)).unwrap();
+        c.execute("UPDATE sqlitexdata SET t = 'c' WHERE n = 2", [])
+            .unwrap();
+        let err = verify_copy(&plain, &to, &key(10)).unwrap_err().to_string();
+        assert!(err.contains("what sqlitexdata holds differs"), "{err}");
+        // The same for a value in a table of the app's own.
+        c.execute("UPDATE sqlitexdata SET t = 'b' WHERE n = 2", [])
+            .unwrap();
+        verify_copy(&plain, &to, &key(10)).unwrap();
+        c.execute(
+            "UPDATE store_conversations SET title = 'changed' WHERE id = 'c7'",
+            [],
+        )
+        .unwrap();
+        let err = verify_copy(&plain, &to, &key(10)).unwrap_err().to_string();
+        assert!(err.contains("store_conversations"), "{err}");
     }
 
     #[test]
