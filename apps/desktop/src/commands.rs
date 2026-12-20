@@ -547,6 +547,20 @@ pub async fn choose_version(
     .await
 }
 
+/// What a chat shows about message versions: on or off, the devices to update first, and
+/// the forks made on two devices at the same time.
+#[tauri::command]
+pub async fn chat_versions(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+) -> IpcResult<crate::node_sync::ChatVersions> {
+    blocking(&state, move |s| {
+        crate::node_sync::chat_versions(&*s.db()?, conversation_id)
+            .map_err(|e| IpcError::new("storage", e))
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn stop_generation(state: AppStateRef<'_>, conversation_id: Id) -> IpcResult<bool> {
     Ok(chat::stop(&state, conversation_id))
@@ -2030,6 +2044,39 @@ pub async fn node_remove_device(
 #[tauri::command]
 pub async fn node_unpair(state: AppStateRef<'_>) -> IpcResult<crate::node::NodeOverview> {
     crate::node::unpair(state.inner()).await
+}
+
+/// Asks the paired Node for a code that pairs another device; the Node holds it for ten
+/// minutes (ADR-0014 §2).
+#[tauri::command]
+pub async fn node_pair_start(state: AppStateRef<'_>) -> IpcResult<crate::node_pair::PairOffer> {
+    crate::node_pair::start(state.inner()).await
+}
+
+/// Where the pairing this computer opened stands: waiting, the check numbers, or how it ended.
+#[tauri::command]
+pub async fn node_pair_progress(
+    state: AppStateRef<'_>,
+) -> IpcResult<dn_sync::transport::PairProgress> {
+    crate::node_pair::progress(state.inner()).await
+}
+
+/// "They match" or "They don't match" for the numbers the other device shows; `attempt` and
+/// `numbers` are the ones the dialog was showing.
+#[tauri::command]
+pub async fn node_pair_answer(
+    state: AppStateRef<'_>,
+    accepted: bool,
+    attempt: String,
+    numbers: String,
+) -> IpcResult<dn_sync::transport::PairProgress> {
+    crate::node_pair::answer(state.inner(), accepted, &attempt, &numbers).await
+}
+
+/// Closing the dialog: the code stops working.
+#[tauri::command]
+pub async fn node_pair_cancel(state: AppStateRef<'_>) -> IpcResult<()> {
+    crate::node_pair::cancel(state.inner()).await
 }
 
 /// "Sync now": a sync round at once (and sync starts again after it stopped).
