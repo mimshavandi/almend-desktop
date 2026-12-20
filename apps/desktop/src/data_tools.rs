@@ -76,7 +76,29 @@ impl DataTools {
         })
         .await;
         match r {
-            Ok(Ok(text)) => ToolOutput::text(text),
+            Ok(Ok(text)) => {
+                // Rows read from a file may hold a key: the person is asked first (#1244).
+                let scope = self
+                    .conversation_id
+                    .map_or_else(|| "data".to_owned(), |c| format!("conv:{c}"));
+                let withheld = match (&self.state.executor, capability_id(&call.name)) {
+                    (Some(exec), Some(cap)) => {
+                        exec.withhold_result(&scope, cap, &call.name, &text).await
+                    }
+                    // Nobody to ask: a result that holds a secret is withheld.
+                    _ => dn_tools::redact::holds_secret(
+                        &serde_json::Value::String(text.clone()),
+                        false,
+                    ),
+                };
+                if withheld {
+                    ToolOutput::error(
+                        "The result held what looks like a secret, and the user didn't allow it to be used. It was withheld.",
+                    )
+                } else {
+                    ToolOutput::text(text)
+                }
+            }
             Ok(Err(e)) => ToolOutput::error(e),
             Err(e) => {
                 tracing::warn!("{} failed: {e}", call.name);
@@ -643,5 +665,22 @@ mod tests {
             assert_eq!(kept, i64::from(!incognito));
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Rows that hold a key-shaped value are caught by the scan the data tools run before
+    /// the model sees them; plain rows are not (the ask itself is tested in dn-tools).
+    #[test]
+    fn the_scan_the_data_tools_use_catches_a_key_in_rows_and_not_plain_rows() {
+        // Built at run time, so no secret-shaped text sits in the source.
+        let key = format!("ghp_{}", "a1B2".repeat(9));
+        let v = |t: String| serde_json::Value::String(t);
+        assert!(dn_tools::redact::holds_secret(
+            &v(format!("region,{key}\nNorth,10\n")),
+            false
+        ));
+        assert!(!dn_tools::redact::holds_secret(
+            &v("region,n\nNorth,10\n".into()),
+            false
+        ));
     }
 }

@@ -69,7 +69,11 @@ pub fn tool_spec() -> ToolSpec {
 /// The text indexed for a chat: its finished user and assistant messages, one per paragraph,
 /// with the lines of each tagged message and its origins (ADR-0022), so every chunk that
 /// holds a tool's content (an answer that quoted mail, say) carries its origin.
-fn transcript(conn: &Connection, c: &Conversation) -> Result<(String, Vec<LineOrigins>)> {
+fn transcript(
+    conn: &Connection,
+    c: &Conversation,
+    hold: &dyn Fn(&str) -> bool,
+) -> Result<(String, Vec<LineOrigins>)> {
     let mut out = String::new();
     let mut tagged = Vec::new();
     for m in chat_store::list_messages(conn, c.id)? {
@@ -83,6 +87,10 @@ fn transcript(conn: &Connection, c: &Conversation) -> Result<(String, Vec<LineOr
         };
         let text = m.text();
         if text.trim().is_empty() {
+            continue;
+        }
+        // A message that holds a key, token or password stays out of the index whole (#1244).
+        if hold(&text) {
             continue;
         }
         let entry = format!("{who}: {}", text.trim());
@@ -110,6 +118,17 @@ pub fn index_chat(
     conversation: Id,
     embedder: Option<&dyn Embedder>,
 ) -> Result<()> {
+    index_chat_screened(conn, conversation, embedder, &|_| false)
+}
+
+/// [`index_chat`], leaving out each message for which `hold` is true (one that holds a
+/// secret).
+pub fn index_chat_screened(
+    conn: &Connection,
+    conversation: Id,
+    embedder: Option<&dyn Embedder>,
+    hold: &dyn Fn(&str) -> bool,
+) -> Result<()> {
     let idx = Index::new(conn);
     let src = source_id(conversation);
     let c = match chat_store::get_conversation(conn, conversation) {
@@ -120,7 +139,7 @@ pub fn index_chat(
         }
         Err(e) => return Err(e.into()),
     };
-    let (text, tagged) = transcript(conn, &c)?;
+    let (text, tagged) = transcript(conn, &c, hold)?;
     let files = if text.is_empty() {
         Vec::new()
     } else {
