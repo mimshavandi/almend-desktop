@@ -2,7 +2,7 @@
 
 Almend collects no usage data. There is no Almend account and no Almend server.
 
-**Settings → General → Privacy** shows the same information as this page, with the folder your chats are stored in.
+**Settings → About → Privacy** shows the same information as this page, with the folder your chats are stored in.
 
 ## Where your data goes
 
@@ -11,11 +11,11 @@ Almend collects no usage data. There is no Almend account and no Almend server.
 - **Hugging Face.** Searching for and downloading a model contacts Hugging Face. Downloading a speech model for dictation does too (the model and a small voice detector). If you save a Hugging Face token for gated models, it's kept in your keychain and sent only to Hugging Face. Your chats are never sent there.
 - **Your Almend Node, if you pair one.** Your chats and projects sync to a Node you run on your own machine, and through it to your other paired devices, encrypted end to end. Nothing goes to Almend. Files attached to a chat stay on this computer and don't sync. See [Your Almend Node](node.md).
 - **Tool servers (MCP).** A tool server receives what its tools are asked to do, which can include text from your chat. See [Tools and approvals](tools-and-approvals.md).
-- **GitHub, for updates.** If you downloaded Almend from GitHub, **Settings → General → About → Check for updates** asks GitHub for the newest version when you select it. If you turn on **Check for updates when Almend starts** (it's off unless you do), Almend also asks once each time it starts. **Install and restart** downloads the update from GitHub after you confirm. Nothing else is sent. Almend isn't in any app store yet.
+- **GitHub, for updates.** If you downloaded Almend from GitHub, **Settings → About → Check for updates** asks GitHub for the newest version when you select it. If you turn on **Check for updates when Almend starts** (it's off unless you do), Almend also asks once each time it starts. **Install and restart** downloads the update from GitHub after you confirm. Nothing else is sent. Almend isn't in any app store yet.
 
-**Settings → General → About** shows the exact folders for your chats and for downloaded models. The confirmation for **Delete all local data** shows them too.
+**Settings → About** shows the folder for your chats, and **Settings → Models → On this device** the folder for downloaded models. The confirmation for **Delete all local data** shows them too.
 
-The full privacy policy is at [almend.ai/privacy](https://almend.ai/privacy), and the accessibility statement at [almend.ai/accessibility](https://almend.ai/accessibility). **Settings → General → About** links to both. Almend asks before it opens your browser.
+The full privacy policy is at [almend.ai/privacy](https://almend.ai/privacy), and the accessibility statement at [almend.ai/accessibility](https://almend.ai/accessibility). **Settings → General → Help and legal** links to both. Almend asks before it opens your browser.
 
 ## Delete one chat
 
