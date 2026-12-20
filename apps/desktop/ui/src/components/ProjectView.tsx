@@ -324,11 +324,14 @@ function ProjectFiles({ api, projectId, onChanged }: { api: Api; projectId: Id; 
     }
   }, [api, projectId]);
 
+  const [unsearchableError, setUnsearchableError] = useState<string | null>(null);
+  const indexTimer = useRef<number | undefined>(undefined);
   const loadUnsearchable = useCallback(async () => {
     try {
       setUnsearchable(await api.listUnsearchableFiles(projectId));
-    } catch {
-      setUnsearchable([]);
+      setUnsearchableError(null);
+    } catch (e) {
+      setUnsearchableError(errorMessage(e));
     }
   }, [api, projectId]);
 
@@ -336,6 +339,7 @@ function ProjectFiles({ api, projectId, onChanged }: { api: Api; projectId: Id; 
     setSkipped([]);
     void load();
     void loadUnsearchable();
+    return () => window.clearTimeout(indexTimer.current);
   }, [load, loadUnsearchable]);
 
   const add = async () => {
@@ -345,7 +349,9 @@ function ProjectFiles({ api, projectId, onChanged }: { api: Api; projectId: Id; 
       const r = await api.addProjectFiles(projectId);
       if (r.cancelled) return;
       setSkipped(r.skipped);
-      window.setTimeout(() => void loadUnsearchable(), 2000);
+      // Indexing runs after the files are added: look again once it has had a moment.
+      window.clearTimeout(indexTimer.current);
+      indexTimer.current = window.setTimeout(() => void loadUnsearchable(), 2000);
       if (r.added.length > 0) {
         setFiles((f) => (f.kind === "ready" ? { kind: "ready", value: [...f.value, ...r.added] } : f));
         toast({
@@ -370,6 +376,7 @@ function ProjectFiles({ api, projectId, onChanged }: { api: Api; projectId: Id; 
       return;
     }
     setFiles((s) => (s.kind === "ready" ? { kind: "ready", value: s.value.filter((x) => x.id !== f.id) } : s));
+    void loadUnsearchable();
     // The row is gone: keep focus in the section.
     addRef.current?.focus();
     onChanged();
@@ -411,6 +418,9 @@ function ProjectFiles({ api, projectId, onChanged }: { api: Api; projectId: Id; 
         file.
       </p>
       <BetterSearchOffer api={api} hasFiles={files.kind === "ready" && files.value.length > 0} />
+      {unsearchableError !== null && (
+        <InlineMessage tone="warning">Couldn't check which files can't be searched. {unsearchableError}</InlineMessage>
+      )}
       {unsearchable.length > 0 && (
         <InlineMessage tone="warning">
           {unsearchable.length === 1

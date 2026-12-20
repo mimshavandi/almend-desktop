@@ -225,16 +225,29 @@ pub fn redact_tokens(mut v: Value) -> Option<Value> {
     Some(v)
 }
 
-/// Whether `v` holds something [`redact`] (`names`: true) or [`redact_tokens`] would remove:
-/// a key, a token or a password. A value that can't be scanned counts as holding one, so the
-/// caller asks (ADR-0033 §3.5 style: fail closed, never guess).
+/// The most a value is scanned by [`holds_secret`] for token shapes; a larger one counts as
+/// holding a secret (it can't be checked, so the person is asked).
+const SHAPE_SCAN_LIMIT: usize = 16 * 1024 * 1024;
+
+/// Whether `v` holds a key, a token or a password.
+///
+/// With `names`: what [`redact`] would remove, a secret by its name too (`password: …`), for
+/// what a tool is about to receive. Without: only a known token shape, a password in a URL
+/// or an authorization value, for what came back or what is read from a file. Ordinary text
+/// such as `token: string` or `max_tokens: 1000` is no hit there. A value that can't be
+/// scanned (too large, or a pattern that can't run) counts as holding one: fail closed.
 pub fn holds_secret(v: &Value, names: bool) -> bool {
-    let cleaned = if names {
-        redact(v.clone())
-    } else {
-        redact_tokens(v.clone())
+    if names {
+        return redact(v.clone()).is_none_or(|c| &c != v);
+    }
+    let Some(all) = rules() else { return true };
+    // The `name=value` rule is the last of ours: left out here.
+    let Some((_, shapes)) = all.split_last() else {
+        return true;
     };
-    cleaned.is_none_or(|c| &c != v)
+    let mut copy = v.clone();
+    let mut budget = SHAPE_SCAN_LIMIT;
+    walk(&mut copy, shapes, &mut budget, false).is_none_or(|()| &copy != v)
 }
 
 // ---- text a Node already cut
@@ -897,5 +910,39 @@ mod tests {
             "{}",
             mask_cut(hook, m)
         );
+    }
+
+    #[test]
+    fn a_result_scan_looks_at_shapes_only_and_is_not_cut_by_size() {
+        let token = format!(
+            "{}_{}",
+            "ghp",
+            "a1B2c3D4e5F6g7H8i9J0".repeat(2).get(..36).unwrap()
+        );
+        let big = "plain words ".repeat(20_000);
+        assert!(
+            !holds_secret(&Value::String(big.clone()), false),
+            "240 KB of plain text"
+        );
+        assert!(
+            holds_secret(&Value::String(format!("{big}{token}")), false),
+            "a token past 64 KB"
+        );
+        for ordinary in [
+            r#"{"next_page_token": "abc123def"}"#,
+            "token: string",
+            "max_tokens: 1000",
+            "secret: Option<String>",
+        ] {
+            assert!(
+                !holds_secret(&Value::String(ordinary.into()), false),
+                "{ordinary}"
+            );
+        }
+        assert!(holds_secret(
+            &serde_json::json!({"password": "hunter2hunter2"}),
+            true
+        ));
+        assert_eq!(OUR_RULES.last().map(|r| r.0), Some("named-secret-value"));
     }
 }
