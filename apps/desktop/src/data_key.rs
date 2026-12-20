@@ -549,16 +549,17 @@ fn encrypt_plain(
     // is the one in place, and after it `finish_switch` does the second (a start that finds
     // the database gone does the same).
     let backup = backup_path(path);
-    let moved = std::fs::rename(path, &backup)
-        .map_err(|e| OpenError::KeysFile(backup.clone(), e))
-        .and_then(|()| sync_dir(path));
-    if let Err(e) = moved {
-        // Not moved (or not known to be): put it back if it was, and try at another start.
-        if !path.exists() {
-            let _ = std::fs::rename(&backup, path);
+    if let Err(e) = std::fs::rename(path, &backup) {
+        // The plain database is still in place: nothing happened. If it isn't, something is
+        // wrong that a start can't mend, and it is not hidden behind an empty database.
+        if path.exists() {
+            return failed(e.to_string());
         }
-        return failed(e.to_string());
+        return Err(OpenError::KeysFile(backup, e));
     }
+    // From here on the start only goes forward: whatever stops it, the next one finds the
+    // database gone, the backup, the checked copy and `migrating` keys, and finishes.
+    sync_dir(path)?;
     finish_switch(path)?;
     let conn = dn_store::open_keyed(path, &dek, sets)?;
     // The backup stays until the encrypted database has been opened on a later start.

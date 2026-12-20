@@ -151,7 +151,12 @@ pub fn encrypt_copy(plain: &Path, to: &Path, key: &DbKey) -> Result<CopyReport> 
         )?;
         src.busy_timeout(crate::BUSY_TIMEOUT)?;
         // Everything in the write-ahead log into the file, so the copy has all of it.
-        src.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        let busy: i64 = src.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+        if busy != 0 {
+            return Err(StoreError::Invalid(
+                "the database is in use by another connection, so its log can't be merged".into(),
+            ));
+        }
         let attach = attach_statement(to, key);
         src.execute_batch(attach.as_str())
             .map_err(|e| key_error(&e))?;
@@ -165,7 +170,11 @@ pub fn encrypt_copy(plain: &Path, to: &Path, key: &DbKey) -> Result<CopyReport> 
         src.execute_batch("DETACH DATABASE encrypted;")?;
     }
     // The copy reaches the disk before anything is switched.
-    std::fs::File::open(to)?.sync_all()?;
+    // (Opened for writing: Windows flushes only a file it may write to.)
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(to)?
+        .sync_all()?;
     verify_copy(plain, to, key)
 }
 
@@ -593,6 +602,26 @@ mod tests {
             .query_row("SELECT count(*) FROM store_conversations", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 50);
+    }
+
+    #[test]
+    fn a_database_in_use_by_a_reader_is_not_copied_with_part_of_its_log_left_behind() {
+        let dir = TempDir::new();
+        let (plain, writer) = plain_with_data(&dir);
+        // A reader that holds a snapshot while more is written: the log can't be merged whole.
+        let reader = Connection::open(&plain).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT count(*) FROM store_conversations;")
+            .unwrap();
+        writer
+            .execute(
+                "INSERT INTO store_conversations (id, title, created_at, updated_at) VALUES ('late', 't', 1, 1)",
+                [],
+            )
+            .unwrap();
+        let to = dir.file("enc.db");
+        let err = encrypt_copy(&plain, &to, &key(10)).unwrap_err();
+        assert!(err.to_string().contains("in use"), "{err}");
     }
 
     #[test]
