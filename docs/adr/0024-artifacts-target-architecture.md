@@ -926,9 +926,9 @@ Moving A.6's typed-document guides into skills (C.3.1) goes in with A1's guide w
 7. **May we adapt Apache-2.0 and MIT skill text from other projects with credit** (a `NOTICE.md` per skill, as `design-review` has), and read each licence again at the moment we copy? Recommended: yes; nothing without a licence is copied.
 8. **Which models should the first scores run on?** Recommended: the two local models we already test and the cloud models you name, with a free-tier cloud model so the table shows what people without a paid key will get.
 
-## Amendment D (proposed, 2026-12-20): an artifact reaches only the sites on its own list
+## Amendment D (accepted, 2026-12-20): an artifact reaches only the sites on its own list
 
-**Status:** Proposed. This amendment changes no code. Its screens (the Design System card ArtifactSites) go to the owner first and nothing is built before they are approved. It closes residual **R6** in the threat model and replaces the "any `https:` site" switch that §4.4 already promised to remove.
+**Status:** Accepted by the owner (2026-12-20, all four questions as recommended); the ArtifactSites screens are approved too. This amendment changes no code; the build is rollout step 6. It closes residual **R6** in the threat model and replaces the "any `https:` site" switch that §4.4 already promised to remove.
 
 ### D.1 The rule
 
@@ -954,9 +954,6 @@ The request is refused and the artifact gets a typed error. The pane shows one n
 
 One PR with the egress proxy's per-artifact list and the removal of the all-`https:` toggle (rollout step 6), after the owner approves the ArtifactSites screens; the threat model's R6 row and §4.4's network paragraph are updated in that PR. Tests: a name that resolves to a private address, a redirect to an unlisted host, a wildcard, an `http:` URL, the eleventh site, and a model-made version with a paused list.
 
-### D.5 Questions for the owner (each with a recommended answer)
+### D.5 The owner's answers (2026-12-20, all as recommended)
 
-1. **Exact names only?** Recommended: yes. (Alternative: a leading `*.` for one site's own subdomains; one entry then reaches many hosts.)
-2. **A notice when a page asks for an unlisted site?** Recommended: yes, once per site until the artifact is reopened.
-3. **At most 10 sites?** Recommended: yes.
-4. **Remove at once with Undo, no confirmation?** Recommended: yes.
+1. Exact names only. 2. A notice when a page asks for an unlisted site, once per site until the artifact is reopened. 3. At most 10 sites. 4. Remove at once with Undo, no confirmation.
