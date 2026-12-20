@@ -237,17 +237,19 @@ const SHAPE_SCAN_LIMIT: usize = 16 * 1024 * 1024;
 /// such as `token: string` or `max_tokens: 1000` is no hit there. A value that can't be
 /// scanned (too large, or a pattern that can't run) counts as holding one: fail closed.
 pub fn holds_secret(v: &Value, names: bool) -> bool {
-    if names {
-        return redact(v.clone()).is_none_or(|c| &c != v);
-    }
     let Some(all) = rules() else { return true };
-    // The `name=value` rule is the last of ours: left out here.
-    let Some((_, shapes)) = all.split_last() else {
-        return true;
+    // The `name=value` rule is the last of ours: left out without `names`.
+    let used = if names {
+        all
+    } else {
+        match all.split_last() {
+            Some((_, shapes)) => shapes,
+            None => return true,
+        }
     };
     let mut copy = v.clone();
     let mut budget = SHAPE_SCAN_LIMIT;
-    walk(&mut copy, shapes, &mut budget, false).is_none_or(|()| &copy != v)
+    walk(&mut copy, used, &mut budget, names).is_none_or(|()| &copy != v)
 }
 
 // ---- text a Node already cut

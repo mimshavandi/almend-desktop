@@ -1898,6 +1898,35 @@ describe("App", () => {
     expect(card.getAttribute("aria-describedby")).toBe(why.id);
   });
 
+  it("a secret in the arguments says what the tool will receive and offers Allow once and Deny only", async () => {
+    const f = fakeApi();
+    const c = await f.api.createConversation();
+    render(<App api={f.api} />);
+    await screen.findByRole("button", { name: "New chat" });
+    act(() =>
+      f.approve({
+        type: "requested",
+        prompt: {
+          request_id: "r-secret-args",
+          scope: `conv:${c.id}`,
+          capability_id: "mcp.files.read_file",
+          title: "Read file",
+          description: "",
+          risk: "read",
+          policy: "auto",
+          secret: "arguments",
+          arguments: { path: "notes.txt" },
+          requester: { kind: "model" },
+        },
+      }),
+    );
+    await screen.findByTestId("approval-card");
+    expect(screen.getByText(/will receive/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Allow once/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Allow 8 hours/ })).toBeNull();
+    expect(screen.getByTestId("approval-why").textContent).toContain("look like they hold a key, token or password");
+  });
+
   it("asks the user to resolve an unknown outcome", async () => {
     const f = fakeApi();
     await f.api.createConversation();
@@ -2357,6 +2386,30 @@ describe("Projects", () => {
     const item = screen.getByTestId("project-item");
     expect(item.textContent).toContain("Thesis");
     expect(item.textContent).toContain("not pinned");
+  });
+
+  it("lists the files left out of search because they hold a key, and says when it can't check", async () => {
+    const { api, projects } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    api.listUnsearchableFiles = async () => ["keys.txt", "notes/old.env"];
+    render(<App api={api} />);
+    await openProject("Thesis");
+    await openProjectSettings();
+    expect(await screen.findByText(/2 files aren't searchable: they look like they hold a key, token or password/)).toBeTruthy();
+    expect(screen.getByText("keys.txt")).toBeTruthy();
+    expect(screen.getByText("notes/old.env")).toBeTruthy();
+  });
+
+  it("says it couldn't check which files aren't searchable instead of showing none", async () => {
+    const { api, projects } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    api.listUnsearchableFiles = async () => {
+      throw { code: "storage", message: "Could not read or write local data." };
+    };
+    render(<App api={api} />);
+    await openProject("Thesis");
+    await openProjectSettings();
+    expect(await screen.findByText(/Couldn't check which files can't be searched/)).toBeTruthy();
   });
 
   it("shows an error with Retry when projects can't load", async () => {

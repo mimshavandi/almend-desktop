@@ -1723,9 +1723,11 @@ impl Executor {
     ) -> Result<McpCallOutput, ToolError> {
         let holds = match &result {
             // An output that can't be turned into JSON can't be scanned: it counts.
-            Ok(out) => serde_json::to_value(out)
-                .map(|v| crate::redact::holds_secret(&v, false))
-                .unwrap_or(true),
+            // Only what the model would see: not the origins' addresses.
+            Ok(out) => crate::redact::holds_secret(
+                &serde_json::json!([out.content, out.structured_content]),
+                false,
+            ),
             Err(e) if e.kind == ToolErrorKind::ToolFailed => {
                 let text = serde_json::json!([e.developer_message, e.model_message]);
                 crate::redact::holds_secret(&text, false)
@@ -1735,7 +1737,14 @@ impl Executor {
         if !holds {
             return result;
         }
-        self.ask_result(ctx, cap, cancel).await?;
+        // The tool ran: a refusal of its result doesn't say a write didn't happen.
+        self.ask_result(ctx, cap, cancel).await.map_err(|e| {
+            if result.is_ok() && cap.spec.risk != RiskTier::Read {
+                e.maybe_executed()
+            } else {
+                e
+            }
+        })?;
         result
     }
 

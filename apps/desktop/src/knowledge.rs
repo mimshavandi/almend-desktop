@@ -151,13 +151,14 @@ pub fn index_project(state: &AppState, project_id: Id) -> Result<(), String> {
         dn_store::project::list_files(&db, project_id).map_err(err)?
     };
     let (sources, held) = read_files(state, &files);
-    if let Ok(mut m) = held_back().lock() {
-        if held.is_empty() {
-            m.remove(&project_id);
-        } else {
-            m.insert(project_id, held);
-        }
+    // The map holds plain names: a panic elsewhere doesn't make it wrong.
+    let mut m = held_back().lock().unwrap_or_else(|p| p.into_inner());
+    if held.is_empty() {
+        m.remove(&project_id);
+    } else {
+        m.insert(project_id, held);
     }
+    drop(m);
     let db = state.db().map_err(|e| e.message)?;
     let report = Index::new(&db)
         .sync_source(&project_id.to_string(), &sources, None)
@@ -180,33 +181,40 @@ fn read_files(
     let Some(root) = state.project_files_root() else {
         return (Vec::new(), Vec::new());
     };
-    let held = Mutex::new(Vec::new());
-    let sources = files
+    let read = files
         .iter()
         .filter(|f| f.size <= dn_knowledge::chunk::MAX_FILE_BYTES as u64)
         .filter_map(|f| {
             let path = dn_store::project::file_path(root, f);
             match std::fs::read(&path) {
-                Ok(content) if holds_secret(&content) => {
-                    // Skipped whole, not masked: masking would change what a search finds.
-                    if let Ok(mut h) = held.lock() {
-                        h.push(f.name.clone());
-                    }
-                    None
-                }
-                Ok(content) => Some(SourceFile {
-                    file_id: f.id.to_string(),
-                    display_path: f.name.clone(),
-                    content,
-                }),
+                Ok(content) => Some((f, content)),
                 Err(e) => {
                     tracing::warn!("knowledge index: a project file's copy can't be read: {e}");
                     None
                 }
             }
-        })
-        .collect();
-    (sources, held.into_inner().unwrap_or_default())
+        });
+    screen(read)
+}
+
+/// Splits files into what is indexed and the names of those left out whole because they hold
+/// a key, a token or a password: not masked, as masking would change what a search finds.
+fn screen<'a>(
+    files: impl IntoIterator<Item = (&'a dn_store::project::ProjectFile, Vec<u8>)>,
+) -> (Vec<SourceFile>, Vec<String>) {
+    let (mut sources, mut held) = (Vec::new(), Vec::new());
+    for (f, content) in files {
+        if holds_secret(&content) {
+            held.push(f.name.clone());
+        } else {
+            sources.push(SourceFile {
+                file_id: f.id.to_string(),
+                display_path: f.name.clone(),
+                content,
+            });
+        }
+    }
+    (sources, held)
 }
 
 /// Full reconcile: drops the index of projects and the sources of conversations that are
@@ -737,10 +745,8 @@ pub fn answer_offer(state: &AppState, accept: bool) -> Result<(), String> {
 /// password (#1244): names only.
 #[tauri::command]
 pub async fn list_unsearchable_files(project_id: Id) -> IpcResult<Vec<String>> {
-    Ok(held_back()
-        .lock()
-        .map(|m| m.get(&project_id).cloned().unwrap_or_default())
-        .unwrap_or_default())
+    let m = held_back().lock().unwrap_or_else(|p| p.into_inner());
+    Ok(m.get(&project_id).cloned().unwrap_or_default())
 }
 
 #[tauri::command]
@@ -779,6 +785,32 @@ mod tests {
             "ghp",
             "a1B2c3D4e5F6g7H8i9J0".repeat(2).get(..36).unwrap()
         )
+    }
+
+    fn pfile(name: &str) -> dn_store::project::ProjectFile {
+        dn_store::project::ProjectFile {
+            id: Id::new(),
+            project_id: Id::new(),
+            name: name.into(),
+            media_type: "text/plain".into(),
+            size: 10,
+            sha256: String::new(),
+            source_path: None,
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
+
+    #[test]
+    fn a_secret_file_is_held_back_by_name_and_the_others_are_indexed() {
+        let (keys, notes) = (pfile("keys.txt"), pfile("notes.txt"));
+        let (sources, held) = super::screen([
+            (&keys, format!("export TOKEN={}\n", canary()).into_bytes()),
+            (&notes, b"Notes about March.\n".to_vec()),
+        ]);
+        assert_eq!(held, vec!["keys.txt".to_owned()]);
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].display_path, "notes.txt");
     }
 
     #[test]

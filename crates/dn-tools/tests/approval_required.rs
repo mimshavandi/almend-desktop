@@ -440,3 +440,28 @@ async fn a_call_held_under_the_models_tool_name_runs_with_its_approval() {
         .unwrap();
     assert_eq!(sent.count(), 1);
 }
+
+#[tokio::test]
+async fn a_held_call_whose_arguments_hold_a_secret_asks_again_with_a_card_that_says_so() {
+    let (ex, mut rx) = executor();
+    let sent = Arc::new(Sent::default());
+    mail(&ex, sent.clone(), true);
+    let conn = jobs_db();
+    let run = Id::new();
+    // Built at run time, so this file holds no secret-shaped text.
+    let key = format!("ghp_{}", "a1B2".repeat(9));
+    let (_, tc, token) = ex
+        .approval_for_held(hold_and_allow(&conn, run, json!({"to": "a", "body": key})))
+        .unwrap();
+    let ctx = job_ctx(run, false).with_approval(token);
+    let ex2 = ex.clone();
+    let task = tokio::spawn(async move { ex2.execute(&ctx, &tc).await });
+    let req = rx
+        .recv()
+        .await
+        .expect("the answer given before doesn't cover a secret");
+    assert_eq!(req.prompt.secret, Some(dn_tools::SecretIn::Arguments));
+    req.respond(dn_tools::ApprovalDecision::Deny);
+    assert!(task.await.unwrap().is_err());
+    assert_eq!(sent.count(), 0);
+}
