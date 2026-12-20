@@ -312,6 +312,8 @@ export type ChatEvent =
       is_error: boolean;
       /** Why it failed, when `is_error` (absent from an older app: read as "failed"). */
       failure?: ToolFailure | null;
+      /** It asked first because the chat had read outside content, and wasn't allowed. */
+      after_read?: boolean;
       summary: string;
     }
   | {
@@ -371,6 +373,13 @@ export interface AnswerSkill {
 
 // ---- tools (dn-tools via the app)
 
+/** `dn_tools::ReadSource`: what kind of outside content a chat read, by our own name for it. */
+export interface ReadSource {
+  kind: "tool_server" | "addon" | "web_search";
+  /** The name the person gave the server, the add-on's id, or "web search". */
+  name: string;
+}
+
 /** `dn_tools::ApprovalPrompt`. */
 export interface ApprovalPrompt {
   request_id: Id;
@@ -383,6 +392,13 @@ export interface ApprovalPrompt {
   policy: ApprovalPolicy;
   /** The tool always needs a fresh approval (ADR-0013 §9.4): Allow once and Deny only. */
   approval_required?: boolean;
+  /**
+   * What the chat had read from outside (ADR-0033 §3.5). Not empty: the call always asks,
+   * and "Allow 8 hours" isn't offered.
+   */
+  read?: ReadSource[];
+  /** The standing choice paused for this call because of `read`. */
+  paused?: "chat_grant" | "run_without_asking" | null;
   /** Exactly what the tool will receive; always shown. */
   arguments: unknown;
   /** Who asked: the chat's model, or an add-on (ADR-0013). */
@@ -979,7 +995,7 @@ export interface McpServerInput {
 export type ReportKind = "problem" | "answer";
 
 /** What "Delete all local data" removes (confirm dialog). */
-// ---- Settings › Node (ADR-0014)
+// ---- Settings › Devices (ADR-0014)
 
 /** What a Node reports about itself. */
 export interface NodeStatus {
@@ -1037,6 +1053,8 @@ export interface SyncStatus {
 /** `paired: null` when no Node is paired. Offline alone is `online: false` with no problem. */
 export interface NodeOverview {
   paired: PairedNode | null;
+  /** This computer's name; the device list is empty when the Node doesn't answer. */
+  this_computer: string;
   online: boolean;
   status: NodeStatus | null;
   devices: NodeDevice[];
@@ -1764,7 +1782,7 @@ export interface VoiceStatus {
 export type ActivityWho =
   | { kind: "chat"; id: string | null }
   | { kind: "addon"; id: string; name: string; job: string | null };
-export type ActivityApproval = "read" | "always" | "this_call" | "chat_grant" | "held";
+export type ActivityApproval = "read" | "always" | "this_call" | "chat_grant" | "held" | "after_read";
 export type ActivityResult = "done" | "refused" | "failed";
 
 export interface ActivityRow {

@@ -65,7 +65,7 @@ dn-models = { path = "../../crates/dn-models", version = "0.1.0" }
 dn-oml = { path = "../../crates/dn-oml", version = "0.1.0" }
 # The framing to the speech helper (ADR-0026 §2.1); no speech engine is linked here.
 dn-whisper = { path = "../../crates/dn-whisper", version = "0.1.0" }
-# Settings › Node: this computer's device keys, pairing and the paired channel (ADR-0014).
+# Settings › Devices: this computer's device keys, pairing and the paired channel (ADR-0014).
 # The context assembler every chat turn goes through (ADR-0020).
 dn-runtime.workspace = true
 dn-sync.workspace = true
