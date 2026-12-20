@@ -365,6 +365,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_asked_first_mark_reaches_the_output() {
+        let e = ToolError::new("mcp.s.t", ToolErrorKind::Denied, "no").after_read();
+        assert!(map_error(e).unwrap().after_read);
+        let e = ToolError::new("mcp.s.t", ToolErrorKind::Denied, "no");
+        assert!(!map_error(e).unwrap().after_read);
+    }
+
+    #[test]
     fn a_failed_call_carries_why() {
         use dn_agent::ToolFailure;
         let out = |k| {

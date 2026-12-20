@@ -316,3 +316,17 @@ async fn what_a_chat_read_is_kept_across_a_restart_a_grant_reset_and_goes_with_t
     again.load_reads("conv:c").unwrap();
     assert!(again.gate().reads("conv:c").is_empty());
 }
+
+#[test]
+fn a_long_multibyte_name_is_cut_by_characters() {
+    let (gate, _rx) = dn_tools::ApprovalGate::new(4);
+    let name = "é".repeat(200);
+    gate.note_read(
+        "conv:c",
+        dn_tools::ReadSource {
+            kind: ReadKind::ToolServer,
+            name,
+        },
+    );
+    assert_eq!(gate.reads("conv:c")[0].name.chars().count(), 80);
+}
