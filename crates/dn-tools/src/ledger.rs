@@ -53,6 +53,14 @@ CREATE INDEX IF NOT EXISTS tool_ledger_runs_unknown
         // Per paired Node: the last of its activity rows copied here, and up to when it was
         // told to drop its rows (#940).
         crate::activity::NODE_MIGRATION,
+        // What a chat read from outside, for the rest of the chat (ADR-0033 §3.5): the kind
+        // and our own name for the source, never what was read.
+        "CREATE TABLE IF NOT EXISTS tool_ledger_chat_reads (
+            scope TEXT NOT NULL,
+            kind  TEXT NOT NULL,
+            name  TEXT NOT NULL,
+            PRIMARY KEY (scope, kind, name)
+        );",
     ]
 }
 
@@ -663,6 +671,56 @@ pub fn delete_scope(conn: &Connection, scope: &str) -> Result<usize, LedgerError
          WHERE conversation_id = ?1 AND status IN ('succeeded', 'failed')",
         params![scope],
     )?)
+}
+
+/// Records that `scope` read from `source`.
+pub fn note_read(
+    conn: &Connection,
+    scope: &str,
+    source: &crate::approval::ReadSource,
+) -> Result<(), LedgerError> {
+    conn.execute(
+        "INSERT OR IGNORE INTO tool_ledger_chat_reads (scope, kind, name) VALUES (?1, ?2, ?3)",
+        params![scope, source.kind.as_str(), source.name],
+    )?;
+    Ok(())
+}
+
+/// What `scope` read, oldest first. A row of a kind this build doesn't know is an error:
+/// the chat would ask, never guess.
+pub fn reads_of(
+    conn: &Connection,
+    scope: &str,
+) -> Result<Vec<crate::approval::ReadSource>, LedgerError> {
+    let mut st = conn
+        .prepare("SELECT kind, name FROM tool_ledger_chat_reads WHERE scope = ?1 ORDER BY rowid")?;
+    let rows = st.query_map(params![scope], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (kind, name) = row?;
+        let kind = crate::approval::ReadKind::parse(&kind)
+            .ok_or_else(|| {
+                LedgerError::Corrupt(format!(
+                    "what this chat read was saved by a newer version of the app (unknown kind `{kind}`); update the app"
+                ))
+            })?;
+        out.push(crate::approval::ReadSource { kind, name });
+    }
+    Ok(out)
+}
+
+/// Forgets what `scope` (a deleted chat) or, with `None`, every chat read.
+pub fn forget_reads(conn: &Connection, scope: Option<&str>) -> Result<(), LedgerError> {
+    match scope {
+        Some(s) => conn.execute(
+            "DELETE FROM tool_ledger_chat_reads WHERE scope = ?1",
+            params![s],
+        )?,
+        None => conn.execute("DELETE FROM tool_ledger_chat_reads", [])?,
+    };
+    Ok(())
 }
 
 /// Deletes one row if it is finished (`succeeded` / `failed`). Returns whether it did.

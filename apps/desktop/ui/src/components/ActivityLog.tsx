@@ -18,6 +18,7 @@ const APPROVED_BY: Record<ActivityApproval, string> = {
   this_call: "You (this call)",
   chat_grant: "You (allowed for this chat)",
   held: "A held answer",
+  after_read: "You (asked first: the chat had read outside content)",
 };
 
 const RESULT: Record<ActivityResult, { label: string; tone: "success" | "warning" | "danger" }> = {
