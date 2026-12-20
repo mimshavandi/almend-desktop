@@ -1030,6 +1030,7 @@ impl AppState {
             exec.gate().clear_all();
             if let Err(e) = exec.forget_all_reads() {
                 tracing::warn!("could not clear what chats read from outside: {e}");
+                failed.push("what chats read from outside");
             }
             if let Err(e) = exec.forget_all() {
                 tracing::warn!("could not clear the tool ledger: {e}");

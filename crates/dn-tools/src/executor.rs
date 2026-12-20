@@ -2244,6 +2244,7 @@ impl Executor {
         }
         let n = n?;
         rows?;
+        reads?;
         Ok(n)
     }
 
