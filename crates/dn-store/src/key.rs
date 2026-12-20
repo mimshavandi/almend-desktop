@@ -1,7 +1,7 @@
 //! The key of an encrypted database: 32 bytes, kept out of logs and wiped when dropped.
 //! The same type opens the add-on databases (`dn-addons`) and Almend's own (ADR-0038).
 
-use std::fmt;
+use std::fmt::{self, Write as _};
 
 use zeroize::Zeroizing;
 
@@ -21,7 +21,8 @@ impl DbKey {
     pub fn hex(&self) -> Zeroizing<String> {
         let mut s = Zeroizing::new(String::with_capacity(64));
         for b in self.0.iter() {
-            s.push_str(&format!("{b:02x}"));
+            // Written in place: no throwaway string holds a digit of the key.
+            let _ = write!(s, "{b:02x}");
         }
         s
     }
