@@ -256,7 +256,9 @@ impl Wrapping {
 }
 
 /// Writes `almend.keys` whole or not at all (a temporary file, then a rename), readable by
-/// the owner only where the system has such a thing. Only called where there is no such file.
+/// the owner only where the system has such a thing. It replaces the file when the first
+/// start's keys are flipped to `ready`; an unfinished start's keys are removed before any new
+/// ones are written.
 fn write_keys(path: &Path, w: &Wrapping) -> Result<(), OpenError> {
     let file = KeysFile {
         version: Wrapping::VERSION,
@@ -291,13 +293,7 @@ fn write_keys(path: &Path, w: &Wrapping) -> Result<(), OpenError> {
     std::fs::rename(&tmp, path).map_err(fail)?;
     // The rename itself must reach the disk, or a power cut right after the first start could
     // keep the database and lose the file that opens it.
-    #[cfg(unix)]
-    if let Some(dir) = path.parent() {
-        std::fs::File::open(dir)
-            .and_then(|d| d.sync_all())
-            .map_err(fail)?;
-    }
-    Ok(())
+    sync_dir(path)
 }
 
 /// What `almend.keys` holds, or `None` if it is missing, damaged or of another version.
@@ -360,32 +356,10 @@ pub fn open_main(
             if keys.try_exists().map_err(StoreError::from)? {
                 match read_keys(&keys) {
                     // The first start never got as far as opening its database: nothing
-                    // was ever in it. The keys, and the entry they name (the app's own,
-                    // made for this), belong to nothing.
-                    Some(Wrapping {
-                        state: Some(KeysState::Creating),
-                        keychain_id: orphan,
-                        ..
-                    }) => {
-                        if let Err(e) = store.delete(&keychain_id(&orphan)) {
-                            tracing::warn!(
-                                "couldn't remove the key of an unfinished first start: {e}"
-                            );
-                        }
-                        // And what it left beside them: no data ever existed, so a log of
-                        // writes under the old key must not be replayed into the new database.
-                        for stale in [
-                            keys.clone(),
-                            sidecar(path, "-wal"),
-                            sidecar(path, "-shm"),
-                            sidecar(path, "-journal"),
-                        ] {
-                            match std::fs::remove_file(&stale) {
-                                Ok(()) => {}
-                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                                Err(e) => return Err(OpenError::KeysFile(stale, e)),
-                            }
-                        }
+                    // was ever in it. The keys, and the entry they name if it is the app's
+                    // own for these keys, belong to nothing.
+                    Some(w) if w.state == Some(KeysState::Creating) => {
+                        discard_unfinished(path, &keys, store, &w)?
                     }
                     _ => return Err(DataKeyError::DatabaseMissing.into()),
                 }
@@ -485,6 +459,63 @@ fn sidecar(db: &Path, suffix: &str) -> PathBuf {
     let mut name = db.as_os_str().to_owned();
     name.push(suffix);
     PathBuf::from(name)
+}
+
+/// Removes what an unfinished first start left, in an order where every stop can be started
+/// again from the top: first the write-ahead files (no data ever existed, so a log under the
+/// old key must not reach the new database), then the password-store entry, and only then
+/// the keys file. The keys file is the commit point: while it is there, this runs again and
+/// finds the earlier steps done; once it is gone (and the folder synced), the start is a
+/// plain new install with nothing of the old one beside it.
+fn discard_unfinished(
+    db: &Path,
+    keys: &Path,
+    store: &dyn SecretStore,
+    w: &Wrapping,
+) -> Result<(), OpenError> {
+    for suffix in ["-wal", "-shm", "-journal"] {
+        remove_if_there(&sidecar(db, suffix))?;
+    }
+    // The file's fields aren't signed, so a copied or edited file could name another
+    // database's entry. The entry is deleted only if it opens this file's own wrapping.
+    let id = keychain_id(&w.keychain_id);
+    match store.get(&id) {
+        Ok(Some(s)) => {
+            let ours = DbKey::from_hex(s.expose())
+                .and_then(|kek| unwrap(&kek, &w.wrapped, &w.aad()))
+                .is_some();
+            if !ours {
+                tracing::warn!("the key an unfinished first start names isn't its own; left alone");
+            } else if let Err(e) = store.delete(&id) {
+                tracing::warn!("couldn't remove the key of an unfinished first start: {e}");
+            }
+        }
+        Ok(None) => {}
+        Err(e) => tracing::warn!("couldn't look for the key of an unfinished first start: {e}"),
+    }
+    remove_if_there(keys)?;
+    sync_dir(keys)
+}
+
+fn remove_if_there(path: &Path) -> Result<(), OpenError> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(OpenError::KeysFile(path.to_path_buf(), e)),
+    }
+}
+
+/// Makes a rename or removal in `path`'s folder reach the disk (where the system has a way).
+fn sync_dir(path: &Path) -> Result<(), OpenError> {
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        std::fs::File::open(dir)
+            .and_then(|d| d.sync_all())
+            .map_err(|e| OpenError::KeysFile(path.to_path_buf(), e))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
 }
 
 /// `almend.keys` says `ready`: the database exists and has been opened. A hard error if it
@@ -898,6 +929,11 @@ mod tests {
         }
         std::fs::write(&path, serde_json::to_vec(&v).unwrap()).unwrap();
     }
+    fn a_id_text(dir: &TempDir) -> String {
+        let v: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.0.join(KEYS_FILE)).unwrap()).unwrap();
+        v["keychain_id"].as_str().unwrap().to_string()
+    }
     fn state_of(dir: &TempDir) -> Option<String> {
         let v: serde_json::Value =
             serde_json::from_slice(&std::fs::read(dir.0.join(KEYS_FILE)).unwrap()).unwrap();
@@ -950,6 +986,81 @@ mod tests {
                 ["kept"]
             );
         }
+    }
+
+    #[test]
+    fn a_stop_at_any_step_of_clearing_an_unfinished_start_is_started_again_from_the_top() {
+        // What is left after each step of `discard_unfinished`, in its order.
+        for done in 0..=3 {
+            let dir = TempDir::new();
+            let store = Recording::default();
+            drop(open_main(&dir.db(), &store, &[]).unwrap());
+            let first = dir.id();
+            remove_database(&dir);
+            set_state(&dir, Some("creating"));
+            for suffix in ["-wal", "-shm", "-journal"] {
+                std::fs::write(sidecar(&dir.db(), suffix), b"frames under the old key").unwrap();
+            }
+            if done >= 1 {
+                for suffix in ["-wal", "-shm", "-journal"] {
+                    std::fs::remove_file(sidecar(&dir.db(), suffix)).unwrap();
+                }
+            }
+            if done >= 2 {
+                assert!(store.inner.delete(&first).unwrap());
+            }
+            if done >= 3 {
+                std::fs::remove_file(dir.0.join(KEYS_FILE)).unwrap();
+            }
+            let opened = open_main(&dir.db(), &store, &[]).unwrap();
+            assert_eq!(
+                opened.protection,
+                Protection::Encrypted,
+                "after step {done}"
+            );
+            put(&opened.conn, "kept");
+            drop(opened);
+            assert!(
+                store.inner.get(&first).unwrap().is_none(),
+                "after step {done}"
+            );
+            assert_ne!(dir.id(), first, "after step {done}");
+            assert_eq!(state_of(&dir).as_deref(), Some("ready"));
+            assert_eq!(
+                titles(&open_main(&dir.db(), &store, &[]).unwrap().conn),
+                ["kept"]
+            );
+        }
+    }
+
+    #[test]
+    fn a_keys_file_that_names_another_databases_entry_never_deletes_it() {
+        let (a, b) = (TempDir::new(), TempDir::new());
+        let store = Recording::default();
+        put(&open_main(&a.db(), &store, &[]).unwrap().conn, "first");
+        drop(open_main(&b.db(), &store, &[]).unwrap());
+        let (a_id, b_id) = (a.id(), b.id());
+        // B's keys edited to say `creating` and to name A's entry, with no database.
+        remove_database(&b);
+        let path = b.0.join(KEYS_FILE);
+        let mut v: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        v["state"] = "creating".into();
+        v["keychain_id"] = a_id_text(&a).into();
+        std::fs::write(&path, serde_json::to_vec(&v).unwrap()).unwrap();
+        let opened = open_main(&b.db(), &store, &[]).unwrap();
+        assert_eq!(opened.protection, Protection::Encrypted);
+        drop(opened);
+        assert!(
+            store.inner.get(&a_id).unwrap().is_some(),
+            "another database's entry was deleted"
+        );
+        assert_eq!(
+            titles(&open_main(&a.db(), &store, &[]).unwrap().conn),
+            ["first"]
+        );
+        // B's own entry was never named by its file, so it is still there, unused.
+        assert!(store.inner.get(&b_id).unwrap().is_some());
     }
 
     #[test]
