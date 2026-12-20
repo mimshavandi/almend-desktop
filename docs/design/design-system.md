@@ -148,9 +148,9 @@ A limit on the tokens one answer may use, counting everything the answer sends t
 
 **New work, not wording:** one command in the shell that cancels answers, pauses jobs (and the Node's) and drains the inference queue; the menu item and the toolbar button; a per-answer token count enforced in the agent loop; a setting for the limit. Tests for each.
 
-### Encrypted data (proposed, awaiting the owner; ADR-0038, #1309)
+### Encrypted data (approved by the project owner on 2026-12-20; ADR-0038, #1309)
 
-Almend encrypts its main database (chats, projects, settings, memory, tool history) with a key kept in the system's password store. These are the screens for it. Nothing here is built yet. The key design behind it (ADR-0038): a random data key encrypts the database and is stored wrapped twice, once under the password store's key and once under a key from the recovery key, so a new recovery key never re-encrypts the data.
+Almend encrypts its main database (chats, projects, settings, memory, tool history) with a key kept in the system's password store. These are the screens for it. It is built step by step. The key design behind it (ADR-0038): a random data key encrypts the database and is stored wrapped twice, once under the password store's key and once under a key from the recovery key, so a new recovery key never re-encrypts the data.
 
 **What the words promise.** One sentence, used everywhere the state is explained, and nothing stronger (no "military grade", no "fully encrypted", no "secure"): *"Almend encrypts its database on this computer. That protects a copy of your data folder, and a computer that is stolen without disk encryption. It doesn't protect against a program running as you, or against a computer that is on and unlocked."*
 
@@ -187,7 +187,7 @@ States: loading (Skeleton rows), ready, error (InlineMessage "Couldn't check how
 - **Copy** changes to "Copied" for 3 s and says so in a polite live region. **Save as a file…** uses the system's save dialog (never a folder Almend chooses); **Print…** the system's print dialog. If one fails, an InlineMessage says what failed ("Couldn't save the file. Try Copy instead.") and the key stays on screen.
 - **I saved it** (primary) closes the dialog and the key is gone from memory. **Not now** closes it too and leaves the card's Recovery key row on **Not made** with **Make a recovery key**, because a new key can always be made. Closing with `Esc` is **Not now**. The key is never logged, never written to disk by Almend and not in the clipboard history it can control.
 - Making a new key (card action): the dialog is the same; the old key keeps working until **I saved it** is chosen, then stops.
-- Open question for the owner: should **I saved it** ask the person to type two of the groups back, to be sure they saved it? Proposed: no. It is slower and the card lets them make another key at any time.
+- **I saved it** does not ask the person to type groups back (decided by the owner, 2026-12-20): it would be slower, and the card lets them make another key at any time.
 
 **3. When the key is missing: "Almend can't open your data"** (a full window, in place of the app, when the database is encrypted and the password store has no key for it)
 
@@ -242,8 +242,8 @@ Keys follow `context.state` from ui-ux-behaves; each maps to a component above.
 | MCP servers | Skeleton | EmptyState + Add server | rows with status | Reconnect | risky permissions notice |
 | Settings forms | – | – | form | field errors + summary at top on save | unsaved changes guard on leave |
 | Settings › Add-ons (only with add-ons; AddonsSettings, AddonConsent) | Skeleton rows | – (no page without add-ons) | rows; an add-on's page with permissions and background jobs | InlineMessage + Retry; why an add-on isn't running | Waiting for you (held calls, "Run it now?"); a new version asks for more |
-| Settings › About › Stored on this computer (proposed) | Skeleton rows, "Checking…" | – (always three rows) | Encrypted / Saved state per row | InlineMessage + Retry | Not encrypted (with the reason and Try again), recovery key Not made, disk Not encrypted |
-| Key missing window (proposed) | button loading while the key is checked | – | – | "That isn't a recovery key…" / "That recovery key doesn't open this data…" / folder unreadable + Try again | the window itself: data is encrypted and the key is missing |
+| Settings › About › Stored on this computer | Skeleton rows, "Checking…" | – (always three rows) | Encrypted / Saved state per row | InlineMessage + Retry | Not encrypted (with the reason and Try again), recovery key Not made, disk Not encrypted |
+| Key missing window | button loading while the key is checked | – | – | "That isn't a recovery key…" / "That recovery key doesn't open this data…" / folder unreadable + Try again | the window itself: data is encrypted and the key is missing |
 
 Destructive actions (delete chat, delete model, remove server): act immediately, show a toast with **Undo** (soft delete for 10 s / trash). A confirmation dialog only when undo is impossible (e.g. deleting a downloaded model file > 1 GB), and it names the object and size.
 
