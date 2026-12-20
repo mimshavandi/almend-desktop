@@ -863,6 +863,13 @@ impl dn_runtime::Compactor for ChatCompactor {
     }
 }
 
+/// Whether the chat has an artifact. A chat that can't be read has none.
+fn chat_has_artifact(db: &rusqlite::Connection, conversation_id: Id) -> bool {
+    dn_artifacts::ArtifactStore::new(db)
+        .list(conversation_id)
+        .is_ok_and(|a| !a.is_empty())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn start(
     state: &Arc<AppState>,
@@ -919,6 +926,15 @@ fn start(
     // step can't be told apart from a plain question before the model answers.
     if mode == ArtifactMode::Tools {
         cfg.low_after_tools.push("artifact_".into());
+        // A chat that already has an artifact is most likely working on it: the first step
+        // thinks at the lowest level too, since the work is writing the next version.
+        if state
+            .db()
+            .ok()
+            .is_some_and(|db| chat_has_artifact(&db, conversation_id))
+        {
+            cfg.reasoning = dn_core::chat::Reasoning::Low;
+        }
     }
     // Artifacts only through tool calls (ADR-0004): a model without tool calling gets none.
     let contrast = crate::artifacts::contrast_offered(&state, mode, skill.as_deref());
@@ -1618,6 +1634,31 @@ pub(crate) fn measured_context(state: &AppState, model: &ModelRef) -> Option<u32
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_chat_with_an_artifact_is_told_apart_from_one_without() {
+        let dir = std::env::temp_dir().join(format!("dn-chat-art-{}", Id::new()));
+        let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+        let db = st.db().unwrap();
+        let conv = store::create_conversation_with(&db, "Chat", None, false)
+            .unwrap()
+            .id;
+        assert!(!chat_has_artifact(&db, conv));
+        dn_artifacts::ArtifactStore::new(&db)
+            .create(
+                conv,
+                &dn_core::artifact::ArtifactType::React,
+                "App",
+                "x",
+                &[],
+                &[],
+                &dn_artifacts::OpContext::model(None),
+            )
+            .unwrap();
+        assert!(chat_has_artifact(&db, conv));
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     use super::*;
     use crate::fake::FakeChatModel;
     use std::sync::Mutex;
