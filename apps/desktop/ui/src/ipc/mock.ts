@@ -65,7 +65,7 @@ const REPLY = (q: string, turn: number) =>
   "- *Stop* and *Retry* work on this reply too.";
 
 function noNode(): NodeOverview {
-  return { paired: null, online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } };
+  return { paired: null, this_computer: "MacBook Pro", online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } };
 }
 
 /**
@@ -74,7 +74,7 @@ function noNode(): NodeOverview {
  */
 /**
  * The licence a mock Node reports: "trial" in the link gives a trial with 9 days left,
- * "trialend" one with 2 days left, "ended" a licence that ended (#377); otherwise For teams.
+ * "trialend" one with 2 days left, "ended" a licence that ended (#377); otherwise a for-teams licence.
  */
 function mockLicence(link: string): NodeLicence {
   const secs = Math.floor(Date.now() / 1000);
@@ -89,6 +89,7 @@ function mockPairedNode(link = ""): NodeOverview {
   const outside = link.includes("outside");
   return {
     paired: { name: "Home server", address: "192.168.1.20:7443", paired_at: now, last_reached_at: now },
+    this_computer: "MacBook Pro",
     online: true,
     status: {
       name: "Home server",
@@ -1477,6 +1478,31 @@ export function createMockApi(): Api {
       }
       return false;
     },
+    stopEverythingRunning: async () => ({
+      answers: stops.size,
+      jobs: 0,
+      model_calls: 0,
+    }),
+    stopEverything: async () => {
+      const answers = stops.size;
+      for (const [cid, s] of [...stops]) {
+        stops.delete(cid);
+        s();
+      }
+      return {
+        idle: answers === 0,
+        answers,
+        answers_left: 0,
+        job_stopped: false,
+        model_calls: 0,
+        job_left: false,
+        jobs_paused: answers > 0,
+        jobs_were_paused: false,
+        jobs_error: null,
+        node: { state: "not_paired" as const },
+      };
+    },
+    stopEverythingWatch: async () => null,
     getSettings: async () => settings,
     getTour: async () => tour,
     setTour: async (t) => {

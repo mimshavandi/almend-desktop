@@ -74,7 +74,7 @@ export const de: TourText = {
       label: "Ihr Node",
       title: "Ihr Node",
       text: "Ein Node ist Almend, das auf einem Rechner läuft, der Ihnen gehört. Er hält Ihre Chats auf Ihren Geräten synchron und führt Aufgaben aus, während die App geschlossen ist. Er ist Teil von „Für Teams“, mit 14 Tagen Testzeit. Almend funktioniert auch ohne ihn vollständig.",
-      where: "Node-Einstellungen anzeigen",
+      where: "Geräte-Einstellungen anzeigen",
     },
   },
   chooseModel: {
