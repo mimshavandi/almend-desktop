@@ -17,6 +17,7 @@ globalThis.ResizeObserver ??= class {
 const NOW = Date.now();
 const none: NodeOverview = {
   paired: null,
+  this_computer: "MacBook Pro",
   online: false,
   status: null,
   devices: [],
@@ -24,6 +25,7 @@ const none: NodeOverview = {
   sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 },
 };
 const paired: NodeOverview = {
+  this_computer: "MacBook Pro",
   paired: { name: "Home server", address: "192.168.1.20:7443", paired_at: NOW, last_reached_at: NOW },
   online: true,
   status: {
@@ -100,7 +102,7 @@ function show(api: Api) {
   );
 }
 
-describe("Settings › Node (ADR-0014)", () => {
+describe("Settings › Devices (ADR-0014)", () => {
   it("with no Node, says what a Node holds and offers to pair one", async () => {
     show(fake(none).api);
     expect(await screen.findByRole("heading", { name: "No Node paired" })).toBeTruthy();
@@ -179,19 +181,78 @@ describe("Settings › Node (ADR-0014)", () => {
     expect(within(dialog).getByLabelText("Pairing link")).toBeTruthy();
   });
 
-  it("paired and online: the Node's facts and the devices, with this device marked", async () => {
+  it("paired and online: four cards, each about one thing", async () => {
     show(fake(paired).api);
     expect(await screen.findByText("Online")).toBeTruthy();
+    const names = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent?.trim());
+    expect(names).toEqual(["This computer", "Home server Online", "Paired devices", "Pair a new device"]);
+    // This computer: its name, where it stands, and how sync is.
+    const mine = screen.getByRole("heading", { name: "This computer" }).closest("section")!;
+    expect(within(mine).getByText("MacBook Pro")).toBeTruthy();
+    expect(within(mine).getByText("This computer is paired with Home server")).toBeTruthy();
+    expect(within(mine).getByText(/Up to date · synced/)).toBeTruthy();
+    // The Node: its facts.
     expect(screen.getByText("1.4.0")).toBeTruthy();
     expect(screen.getByText("192.168.1.20:7443")).toBeTruthy();
     expect(screen.getByText("Encrypted file, key from a systemd credential")).toBeTruthy();
     expect(screen.queryByText("Unprotected")).toBeNull();
     expect(screen.getByText("Devices on its network")).toBeTruthy();
-    expect(screen.getByText("This device")).toBeTruthy();
-    expect(screen.getByText("Last synced 5 min ago")).toBeTruthy();
-    // The Node itself has no menu; the others do.
+    // The list holds the others only: not this computer and not the Node.
+    const list = screen.getByRole("heading", { name: "Paired devices" }).closest("section")!;
+    expect(within(list).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(list).getByText("Work phone")).toBeTruthy();
+    expect(within(list).getByText("Phone")).toBeTruthy();
+    expect(within(list).getByText("Last synced 5 min ago")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "More for Home server" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "More for MacBook Pro" })).toBeNull();
     expect(screen.getByRole("button", { name: "More for Work phone" })).toBeTruthy();
+  });
+
+  it("with no Node, this computer says so and there are no cards about other devices", async () => {
+    show(fake(none).api);
+    await screen.findByRole("heading", { name: "No Node paired" });
+    expect(screen.getByText("MacBook Pro")).toBeTruthy();
+    expect(screen.getByText("This computer is not paired with a Node")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Paired devices" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Pair a new device" })).toBeNull();
+  });
+
+  it("with the Node not answering, this computer still has its name and the list says why it's empty", async () => {
+    show(fake({ ...paired, online: false, status: null, devices: [] }).api);
+    await screen.findByText("Offline");
+    const mine = screen.getByRole("heading", { name: "This computer" }).closest("section")!;
+    expect(within(mine).getByText("MacBook Pro")).toBeTruthy();
+    expect(screen.getByText("The device list shows when your Node answers.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Unpair this device" })).toBeNull();
+  });
+
+  it("without an entry for this computer on the Node's list, there is no Unpair button", async () => {
+    show(fake({ ...paired, devices: paired.devices.filter((d) => !d.this_device) }).api);
+    await screen.findByText("Online");
+    expect(screen.queryByRole("button", { name: "Unpair this device" })).toBeNull();
+  });
+
+  it("with the Node answering and no other device, the list says so", async () => {
+    const alone = { ...paired, devices: paired.devices.filter((d) => d.kind !== "phone") };
+    show(fake(alone).api);
+    expect(await screen.findByText(/No other devices paired yet/)).toBeTruthy();
+  });
+
+  it("a record that can't be read has the Node's card and Forget, and no cards about other devices", async () => {
+    const damaged: NodeOverview = {
+      ...paired,
+      paired: { name: "Your Node", address: "", paired_at: NOW, last_reached_at: null },
+      online: false,
+      status: null,
+      devices: [],
+      problem: "This computer's record of its Node can't be read. Choose Forget this Node to clear it.",
+    };
+    show(fake(damaged).api);
+    expect(await screen.findByRole("heading", { name: /Your Node/ })).toBeTruthy();
+    expect(screen.getByText(/can't be read/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Forget this Node" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Paired devices" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Pair a new device" })).toBeNull();
   });
 
   it("a plaintext store is flagged Unprotected", async () => {
@@ -382,11 +443,11 @@ describe("Settings › Node (ADR-0014)", () => {
     await waitFor(() => expect(screen.queryByText("Work phone")).toBeNull());
   });
 
-  it("this device's menu offers to unpair", async () => {
+  it("the Node's card offers to unpair this computer, after a confirmation", async () => {
     const f = fake(paired);
     show(f.api);
-    fireEvent.pointerDown(await screen.findByRole("button", { name: "More for MacBook Pro" }), { button: 0 });
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Unpair this device" }));
+    const card = (await screen.findByRole("heading", { name: /Home server/ })).closest("section")!;
+    fireEvent.click(within(card).getByRole("button", { name: "Unpair this device" }));
     const confirm = await screen.findByRole("alertdialog");
     expect(within(confirm).getByText("This device stops syncing. Your data stays here.")).toBeTruthy();
     const button = within(confirm).getByRole("button", { name: "Unpair this device" }) as HTMLButtonElement;

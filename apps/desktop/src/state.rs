@@ -240,7 +240,7 @@ pub struct AppState {
     sandbox: std::sync::OnceLock<crate::sandbox::Setup>,
     /// Running Hugging Face downloads (add-model screen).
     pub hub_pulls: Arc<crate::hub::HubPulls>,
-    /// Settings › Node: a join waiting for the person to confirm on the Node.
+    /// Settings › Devices: a join waiting for the person to confirm on the Node.
     pub node: crate::node::NodeState,
     /// `almend://models/add` links waiting for or shown on the confirmation screen.
     pub add_links: crate::deeplink::AddLinks,
@@ -1003,7 +1003,7 @@ impl AppState {
                 failed.push("sync data");
             }
         }
-        // This computer's device keys (Settings › Node): a new identity after Delete all.
+        // This computer's device keys (Settings › Devices): a new identity after Delete all.
         if let Err(e) = self.keys.store.delete(&dn_sync::identity::secret_id()) {
             tracing::warn!("could not delete this computer's device keys: {e}");
             keys_ok = false;

@@ -4,7 +4,7 @@
 //!   app opens with a Node paired, and stops on Unpair, Forget and Delete all, which also
 //!   end change logging and delete the group keys and what sync kept ([`leave`]).
 //! - A round runs every [`INTERVAL_SECS`], and at once on "Sync now".
-//! - A failed round is shown in Settings › Node. It's tried again after a growing pause,
+//! - A failed round is shown in Settings › Devices. It's tried again after a growing pause,
 //!   at most [`MAX_FAILURES`] times in a row; then sync stops until "Sync now". A failure
 //!   that waiting won't fix (this computer was removed, the Node's key or version doesn't
 //!   match, the Node refused) stops it at once.
@@ -31,7 +31,7 @@ const FIRST_RETRY_SECS: u64 = 5;
 /// The longest a round may take before it counts as failed.
 const ROUND_SECS: u64 = 15 * 60;
 
-/// Where sync stands, for Settings › Node.
+/// Where sync stands, for Settings › Devices.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SyncState {

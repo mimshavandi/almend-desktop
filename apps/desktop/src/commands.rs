@@ -1854,7 +1854,7 @@ mod tests {
     }
 }
 
-// Settings › Node (ADR-0014): see crate::node.
+// Settings › Devices (ADR-0014): see crate::node.
 
 /// The paired Node's status and devices, asked now; `paired: null` when none.
 #[tauri::command]
