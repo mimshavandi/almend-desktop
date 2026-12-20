@@ -24,11 +24,14 @@ import {
   type SyncStatus,
 } from "../ipc/types";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { isolate } from "./isolate";
 import { PairDeviceDialog } from "./PairDeviceDialog";
 import { Dialog } from "./Dialog";
 import { DropdownMenu } from "./DropdownMenu";
 import { Badge, Button, EmptyState, ICON, InlineMessage, Skeleton, TextField } from "./primitives";
 import { useToast } from "./toast";
+
+export { isolate };
 
 /** "03:12" today, otherwise "26 Nov, 03:12". */
 export function whenText(ms: number, now = Date.now()): string {
@@ -68,15 +71,6 @@ export function thisDeviceSyncText(sync: SyncStatus, now = Date.now()): string {
 function stoppedText(error: string | null): string {
   if (error === null) return "Sync stopped.";
   return `Sync stopped: ${error.charAt(0).toLowerCase()}${error.slice(1)}`;
-}
-
-/**
- * A device's name inside a sentence or a label: isolated, so a name with direction marks (set
- * by the device that paired, not by this person) can't reorder the words around it. In
- * markup use `<bdi>` for the same.
- */
-export function isolate(name: string): string {
-  return `\u2068${name}\u2069`;
 }
 
 const KIND_ICON = { desktop: Laptop, node: Server, phone: Smartphone } as const;
@@ -588,7 +582,7 @@ export function NodeSettings({ api }: { api: Api }) {
             returnFocusTo={pairDeviceRef}
             onPaired={(name) => {
               setPairingDevice(false);
-              toast({ tone: "success", title: `${name} was added.` });
+              toast({ tone: "success", title: `${isolate(name)} was added.` });
               void refresh();
             }}
           />

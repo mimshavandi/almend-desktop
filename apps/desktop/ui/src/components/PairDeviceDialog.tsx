@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState, type RefObject } from 
 import type { Api } from "../ipc/commands";
 import { errorCode, errorMessage, type PairOffer, type PairProgress } from "../ipc/types";
 import { Dialog } from "./Dialog";
+import { isolate } from "./isolate";
 import { Button, InlineMessage } from "./primitives";
 import { useToast } from "./toast";
 
@@ -222,7 +223,7 @@ export function PairDeviceDialog({
         {numbers !== null ? (
           <>
             <h3 ref={stepRef} tabIndex={-1} className="pd-step">
-              {numbers.name} wants to join
+              <bdi>{numbers.name}</bdi> wants to join
             </h3>
             <p className="pd-numbers" aria-label={numbers.numbers.split(" ").join(", ")} data-testid="check-numbers" dir="ltr">
               {numbers.numbers}
@@ -385,6 +386,6 @@ function next(current: Code, p: PairProgress): Code {
       return { kind: "ended", message: "This code stopped working." };
     case "paired":
       // The dialog that answered closes itself; a poll that sees it first does the same.
-      return { kind: "ended", message: `${p.name} was added.` };
+      return { kind: "ended", message: `${isolate(p.name)} was added.` };
   }
 }
