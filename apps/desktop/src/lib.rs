@@ -20,6 +20,8 @@ pub mod citations;
 pub mod commands;
 pub mod connect;
 pub mod data_tools;
+#[cfg(test)]
+mod db_measure;
 pub mod deeplink;
 pub mod definitions;
 pub mod distribution;
