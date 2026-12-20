@@ -4,7 +4,7 @@ Both kinds of report open a form on GitHub in your browser. You need a GitHub ac
 
 ## Something in the app went wrong
 
-Go to **Settings → General → About** and select **Report a problem**. The form opens with the app version and your operating system filled in.
+Go to **Settings → General → Help and legal** and select **Report a problem**. The form opens with the app version and your operating system filled in.
 
 ## An answer was wrong, harmful or offensive
 

@@ -65,7 +65,7 @@ const REPLY = (q: string, turn: number) =>
   "- *Stop* and *Retry* work on this reply too.";
 
 function noNode(): NodeOverview {
-  return { paired: null, online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } };
+  return { paired: null, this_computer: "MacBook Pro", online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } };
 }
 
 /**
@@ -74,7 +74,7 @@ function noNode(): NodeOverview {
  */
 /**
  * The licence a mock Node reports: "trial" in the link gives a trial with 9 days left,
- * "trialend" one with 2 days left, "ended" a licence that ended (#377); otherwise Pro.
+ * "trialend" one with 2 days left, "ended" a licence that ended (#377); otherwise a for-teams licence.
  */
 function mockLicence(link: string): NodeLicence {
   const secs = Math.floor(Date.now() / 1000);
@@ -89,6 +89,7 @@ function mockPairedNode(link = ""): NodeOverview {
   const outside = link.includes("outside");
   return {
     paired: { name: "Home server", address: "192.168.1.20:7443", paired_at: now, last_reached_at: now },
+    this_computer: "MacBook Pro",
     online: true,
     status: {
       name: "Home server",
@@ -331,6 +332,7 @@ export function createMockApi(): Api {
       label: "Proofread",
       description: "Fixes spelling, grammar and punctuation without changing the meaning or tone.",
       allowed_tools: [],
+      tools: [],
       source: "builtin",
     },
     {
@@ -338,6 +340,7 @@ export function createMockApi(): Api {
       label: "Explain code",
       description: "Explains what a piece of code does, step by step.",
       allowed_tools: ["artifact.*"],
+      tools: [{ id: "artifact.*", label: "Artifacts" }],
       source: "user",
     },
   ];
@@ -445,20 +448,20 @@ export function createMockApi(): Api {
         command: "/usr/local/bin/mcp-server-files",
         args: ["--root", "~/projects"],
         env: [{ name: "LOG_LEVEL", secret: false, value: "info", stored: false }],
-        sandbox: { mode: "sandboxed", allow: ["api.example.com:443"], read: ["/Users/you/projects/notes"], executables: [] },
+        sandbox: { mode: "sandboxed", allow: ["api.example.com:443"], read: ["/Users/you/projects/notes"], executables: [] }, memory_mb: 1024, call_seconds: 120,
       },
     },
     {
       id: "scripts",
       name: "Local scripts",
       status: null,
-      transport: { type: "stdio", command: "/usr/local/bin/mcp-scripts", args: [], env: [], sandbox: { mode: "unsandboxed" } },
+      transport: { type: "stdio", command: "/usr/local/bin/mcp-scripts", args: [], env: [], sandbox: { mode: "unsandboxed" }, memory_mb: 1024, call_seconds: 120 },
     },
     {
       id: "notes",
       name: "Notes folder",
       status: null,
-      transport: { type: "stdio", command: "/usr/local/bin/mcp-notes", args: [], env: [], sandbox: { mode: "missing" } },
+      transport: { type: "stdio", command: "/usr/local/bin/mcp-notes", args: [], env: [], sandbox: { mode: "missing" }, memory_mb: 1024, call_seconds: 120 },
     },
     {
       id: "tracker",
@@ -1429,6 +1432,13 @@ export function createMockApi(): Api {
     }),
     reloadSkills: async () => ({ skills: structuredClone(skills), problems: [], folder: "~/.local/share/almend/skills" }),
     openSkillsFolder: async () => null,
+    cancelSkillImport: async () => null,
+    pickSkillFolder: async () => ({ name: "meeting-notes", exists: false }),
+    importPickedSkill: async () => {
+      const added: SkillInfo = { name: "meeting-notes", label: "Meeting notes", description: "Turns rough notes into decisions and actions.", allowed_tools: [], tools: [], source: "user" };
+      if (!skills.some((s) => s.name === added.name)) skills.push(added);
+      return { name: added.name, overview: { skills: structuredClone(skills), problems: [], folder: "~/.local/share/almend/skills" } };
+    },
     setChatSkill: async (cid, skill) => {
       if (skill === null) chatSkills.delete(cid);
       else if (skills.some((s) => s.name === skill)) chatSkills.set(cid, skill);
@@ -1477,6 +1487,31 @@ export function createMockApi(): Api {
       }
       return false;
     },
+    stopEverythingRunning: async () => ({
+      answers: stops.size,
+      jobs: 0,
+      model_calls: 0,
+    }),
+    stopEverything: async () => {
+      const answers = stops.size;
+      for (const [cid, s] of [...stops]) {
+        stops.delete(cid);
+        s();
+      }
+      return {
+        idle: answers === 0,
+        answers,
+        answers_left: 0,
+        job_stopped: false,
+        model_calls: 0,
+        job_left: false,
+        jobs_paused: answers > 0,
+        jobs_were_paused: false,
+        jobs_error: null,
+        node: { state: "not_paired" as const },
+      };
+    },
+    stopEverythingWatch: async () => null,
     getSettings: async () => settings,
     getTour: async () => tour,
     setTour: async (t) => {
@@ -1790,6 +1825,8 @@ export function createMockApi(): Api {
                 args: input.transport.args,
                 env: vals(input.transport.env, prev),
                 sandbox: input.transport.sandbox ?? { mode: "missing" },
+                memory_mb: input.transport.limits?.memory_mb ?? 1024,
+                call_seconds: input.transport.limits?.call_seconds ?? 120,
               }
             : {
                 type: "streamable_http",

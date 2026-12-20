@@ -54,6 +54,7 @@ import { Sidebar, type ListState } from "./Sidebar";
 import { ToastProvider, useToast } from "./toast";
 import { useChatFiles } from "./useChatFiles";
 import { useTitlebarDoubleClick } from "../titlebar";
+import { StopEverythingButton, useStopEverything } from "./StopEverything";
 import { downloadFacts, hasAnswer, hasChatModel } from "../tour/facts";
 import type { Facts, ItemId } from "../tour/model";
 import { TourProvider } from "../tour/TourProvider";
@@ -177,6 +178,8 @@ function Shell({ api }: { api: Api }) {
   const [sidebarOpen, setSidebarOpen] = useState(() => readPref("dn.sidebar", true));
   const [artifactsOpen, setArtifactsOpen] = useState(artifactPaneAtLaunch);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  // Set while Stop everything runs (#1252).
+  const stoppingAll = useRef(false);
   const [approvals, setApprovals] = useState<ApprovalPrompt[]>([]);
   const [unknowns, setUnknowns] = useState<UnknownOutcome[]>([]);
   const [servers, setServers] = useState<McpServerStatus[]>([]);
@@ -632,9 +635,10 @@ function Shell({ api }: { api: Api }) {
             : event.finish_reason === "cancelled"
               ? "Answer stopped"
               : "Answer complete";
-        // Clear first so the same words are announced again for the next answer.
+        // Clear first so the same words are announced again for the next answer. Stop
+        // everything announces its own result, once.
         setAnnounce("");
-        window.setTimeout(() => setAnnounce(msg), 50);
+        if (!stoppingAll.current) window.setTimeout(() => setAnnounce(msg), 50);
         void refreshConversations();
         // The run's tool calls and results are stored now; show them as saved.
         const id = openIdRef.current;
@@ -803,6 +807,23 @@ function Shell({ api }: { api: Api }) {
       failed(e);
     }
   }, [api, chat.conversationId, onEvent, noteAnswerSkill]);
+
+  // Stop everything (#1252): the toolbar button, ⇧⌘. / Ctrl+Shift+. and the Mac menu item.
+  const stopAll = useStopEverything(api, chat.streamingId, stoppingAll);
+  // After Stop everything the button is gone: focus goes back to the message box when it
+  // was on the button.
+  const stopAllAndFocus = useCallback(async () => {
+    const onButton = document.activeElement?.closest(".stop-everything") != null;
+    await stopAll.stop();
+    if (onButton) composerRef.current?.focus();
+  }, [stopAll.stop]);
+  const stopAllRef = useRef(stopAllAndFocus);
+  stopAllRef.current = stopAllAndFocus;
+  useEffect(() => {
+    api.stopEverythingWatch(() => void stopAllRef.current()).catch(() => {
+      // Without it only the Mac menu item is lost; the button and the keys still work.
+    });
+  }, [api]);
 
   // Stop by conversation, so ⌘. also works between Send and the reply that names the
   // assistant message.
@@ -1051,7 +1072,10 @@ function Shell({ api }: { api: Api }) {
       const m = isMac ? e.metaKey : e.ctrlKey;
       if (!m) return;
       const k = e.key.toLowerCase();
-      if (k === "n" && !e.shiftKey) {
+      if (e.shiftKey && e.code === "Period") {
+        e.preventDefault();
+        void stopAllRef.current();
+      } else if (k === "n" && !e.shiftKey) {
         e.preventDefault();
         newChat();
       } else if (k === ",") {
@@ -1219,6 +1243,12 @@ function Shell({ api }: { api: Api }) {
             </div>
           )}
           <div className="titlebar-chip">
+            <StopEverythingButton
+              running={stopAll.running}
+              stopping={stopAll.stopping}
+              onStop={() => void stopAllAndFocus()}
+              shortcut={isMac ? "⇧⌘." : "Ctrl+Shift+."}
+            />
             {view.kind === "chat" && (
               <ChatModelPicker
                 catalog={catalog}
@@ -1331,7 +1361,7 @@ function Shell({ api }: { api: Api }) {
                     onClick={() => {
                       setUpdateNotice(false);
                       setRevealUpdates(true);
-                      setView({ kind: "settings", route: { section: "general" } });
+                      setView({ kind: "settings", route: { section: "about" } });
                     }}
                   >
                     View update
@@ -1411,6 +1441,7 @@ function Shell({ api }: { api: Api }) {
             artifactCards={artifactCards}
             onOpenArtifact={openArtifactById}
             onOpenToolSettings={() => setView({ kind: "settings", route: { section: "tools" } })}
+            onChangeLimit={() => setView({ kind: "settings", route: { section: "general" } })}
             onReportAnswer={(m) => void report("answer", m)}
             draft={draft}
             onDraft={setDraft}
