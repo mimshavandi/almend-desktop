@@ -640,6 +640,13 @@ function fakeApi() {
     regenerate: async () => {
       throw { code: "invalid_input", message: "Nothing to regenerate." };
     },
+    editMessage: async () => {
+      throw { code: "invalid_input", message: "Only a message you sent, and that is shown, can be edited." };
+    },
+    chooseVersion: async () => {
+      throw { code: "invalid_input", message: "message versions are off" };
+    },
+    chatVersions: async () => ({ on: true, max: 20, behind: [], forks: [] }),
     stopGeneration: async () => true,
     stopEverything: async () => ({
       idle: true,
@@ -885,6 +892,75 @@ describe("App", () => {
     expect(screen.getAllByText(/On this device/).length).toBeGreaterThan(0);
   });
 
+  it("reads a chat's versions again when the window comes back, as sync may have changed them", async () => {
+    const { api, emit } = fakeApi();
+    let reads = 0;
+    api.chatVersions = async () => {
+      reads += 1;
+      return { on: reads === 1, max: 20, behind: [], forks: [] };
+    };
+    render(<App api={api} />);
+    expect(await screen.findByText("What can I help with?")).toBeTruthy();
+    const box = screen.getByLabelText("Message");
+    fireEvent.change(box, { target: { value: "one" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByRole("button", { name: "Stop answer" })).toBeTruthy();
+    act(() => {
+      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+    });
+    await waitFor(() => expect(reads).toBeGreaterThan(0));
+    const before = reads;
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(reads).toBe(before + 1));
+  });
+
+  it("after an edit, focus is on the new message's Edit; after a switch, on the arrow used, read out", async () => {
+    const { api, emit, msgs } = fakeApi();
+    const usage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 };
+    render(<App api={api} />);
+    expect(await screen.findByText("What can I help with?")).toBeTruthy();
+    const box = screen.getByLabelText("Message");
+    fireEvent.change(box, { target: { value: "one" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByRole("button", { name: "Stop answer" })).toBeTruthy();
+    act(() => {
+      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage });
+    });
+    const [q1, a1] = msgs.get("id-1") ?? [];
+    if (!q1 || !a1) throw new Error("no messages");
+    // As the store keeps it once the answer is done.
+    a1.status = "complete";
+    const q2: StoredMessage = { ...q1, id: "q2", content: [{ type: "text", text: "two" }], versions: { index: 2, count: 2, previous: q1.id, next: null } };
+    const a2: StoredMessage = { ...a1, id: "a2", status: "streaming" };
+    const first = { ...q1, versions: { index: 1, count: 2, previous: null, next: "q2" } };
+    let onEvent: ((ev: ChatEvent) => void) | null = null;
+    api.editMessage = async (_c, _m, _t, listen) => {
+      onEvent = listen;
+      msgs.set("id-1", [q2, a2]);
+      return { user_message: q2, assistant_message: a2, title: null, skill: null, grants_reset: false, edit: "version" };
+    };
+    api.chooseVersion = async () => {
+      msgs.set("id-1", [first, { ...a1, status: "complete" }]);
+      return null;
+    };
+    await waitFor(() => expect(screen.getByRole("button", { name: "Edit message" }).getAttribute("aria-disabled")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Edit message" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Edit message" }), { target: { value: "two" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(document.activeElement?.getAttribute("aria-label")).toBe("Edit message"));
+    act(() => {
+      onEvent?.({ type: "done", message_id: "a2", finish_reason: "stop", usage });
+    });
+    a2.status = "complete";
+    await waitFor(() => expect(screen.getByRole("button", { name: "Previous version" }).getAttribute("aria-disabled")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Previous version" }));
+    await waitFor(() => expect(screen.getByText("1 of 2")).toBeTruthy());
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Previous version" }));
+    await waitFor(() => expect(screen.getAllByRole("status").some((el) => el.textContent === "Version 1 of 2")).toBe(true));
+  });
+
   it("marks where the earlier messages were summarised and shows the summary word for word", async () => {
     const { api, emit, msgs } = fakeApi();
     render(<App api={api} />);
@@ -915,7 +991,7 @@ describe("App", () => {
     expect(show.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByText("The person's flight is LH 2024.")).toBeTruthy();
     // Every message stays on screen.
-    expect(screen.getByTestId("message-user").textContent).toBe("Where was I?");
+    expect(screen.getByTestId("message-user").querySelector(".bubble")?.textContent).toBe("Where was I?");
 
     // A chat still too long: the error offers a new chat; the message is kept.
     const failed =
