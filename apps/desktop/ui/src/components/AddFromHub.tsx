@@ -3,6 +3,7 @@
 // (verified against the published checksum, resumable). States per design-system §4–§5:
 // loading, empty, error with Retry, "Checking model…" while the repo's details are read.
 
+import { NotOnListBadge, notOnListNote } from "./NotOnList";
 import { ArrowLeft, Copy, Cpu, Download, KeyRound, Search } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { Api } from "../ipc/commands";
@@ -318,6 +319,9 @@ function RepoDetail({
       )}
       {view !== null && (
         <>
+          <span className="dn-help">
+            <NotOnListBadge /> {notOnListNote(repo)}
+          </span>
           <span className="dn-help local-license">
             Licence: {view.license.name ?? view.license.id ?? "not stated"} · Model card:{" "}
             <code>{view.card_url.replace(/^https:\/\//, "")}</code>

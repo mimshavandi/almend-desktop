@@ -40,5 +40,8 @@ describe("models found on this computer (#1049)", () => {
     expect(found.map((o) => o.label)).toEqual(["Qwen3-30B-A3B · Q4_K_M", "Qwen_Qwen3-30B-A3B · Q4_K_M"]);
     expect(found.map((o) => o.source)).toEqual(["From Qwen on Hugging Face", "From bartowski on Hugging Face"]);
     expect(groups[0]!.options.every((o) => o.source === null)).toBe(true);
+    // Only the files that aren't in Almend's list carry the label (#1248).
+    expect(groups[0]!.options.map((o) => o.unlisted)).toEqual([false]);
+    expect(found.map((o) => o.unlisted)).toEqual([true, true]);
   });
 });

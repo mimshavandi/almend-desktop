@@ -9,6 +9,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Api } from "../ipc/commands";
 import { errorMessage, type AddModelLink, type FitStatus, type LocalCompute, type LocalModelRow } from "../ipc/types";
 import { cachedName, uploadLine } from "../models";
+import { NotOnListBadge, notOnListNote } from "./NotOnList";
 import { Badge, Button, ICON, IconButton, InlineMessage } from "./primitives";
 import { SetDefault } from "./SetDefault";
 import { useToast } from "./toast";
@@ -416,6 +417,12 @@ function LocalModelRowView({
               <RecommendedBadge />
             </>
           )}
+          {row.origin !== "catalog" && (
+            <>
+              {" "}
+              <NotOnListBadge />
+            </>
+          )}
         </span>
         {row.origin !== "catalog" && (
           <span className="dn-help local-origin">
@@ -428,6 +435,7 @@ function LocalModelRowView({
             ) : null}
           </span>
         )}
+        {row.origin !== "catalog" && <span className="dn-help">{notOnListNote(row.repo)}</span>}
         <span className="local-meta">
           {s.state === "ready" && !removing && (
             <Badge tone="local" icon={<Cpu {...SMALL} aria-hidden="true" />}>

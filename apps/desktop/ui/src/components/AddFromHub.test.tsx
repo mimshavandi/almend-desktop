@@ -138,6 +138,8 @@ describe("AddFromHub", () => {
     expect(f16!.textContent).toContain("No published checksum");
     expect((within(f16!).getByRole("button", { name: "Download" }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(/Licence: apache-2.0/)).toBeTruthy();
+    expect(screen.getByText("Not on Almend's list")).toBeTruthy();
+    expect(screen.getByText(/Almend hasn't tested this model. It comes from Hugging Face \(org\/Tiny-GGUF\)./)).toBeTruthy();
     expect(screen.getByText("huggingface.co/org/Tiny-GGUF")).toBeTruthy();
 
     fireEvent.click(within(q4!).getByRole("button", { name: "Download" }));
