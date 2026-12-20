@@ -930,8 +930,8 @@ pub fn mark_recovery_offered(db: &Path) -> Result<(), OpenError> {
     write_keys(&keys, &w)
 }
 
-/// Makes `key` a way to the data key, replacing any earlier recovery key (which stops
-/// working). The data key is read again from the password store's wrapping and goes nowhere
+/// Makes `key` a way to the data key, replacing any earlier recovery key in this keys file
+/// (an older copy of the file, from a backup, still holds the old wrapping). The data key is read again from the password store's wrapping and goes nowhere
 /// else. Returns when it was made.
 pub fn add_recovery(
     db: &Path,

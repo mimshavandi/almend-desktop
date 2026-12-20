@@ -240,9 +240,30 @@ pub async fn recovery_key_save(
          Keep it somewhere safe and away from this computer. Almend doesn't keep it and can't show it again.\n",
         text.as_str()
     ));
-    std::fs::write(&path, contents.as_bytes())
+    write_private(&path, contents.as_bytes())
         .map_err(|e| IpcError::new("io", format!("Couldn't save the file. {e}")))?;
     Ok(true)
+}
+
+/// Writes `bytes` to `path` readable by its owner only (where the system has such a thing),
+/// also when the person picked a file that was already there with a wider mode.
+fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    f.write_all(bytes)?;
+    f.sync_all()
 }
 
 /// "Print…": the system's print dialog for the page, whose print style shows only the key.
@@ -256,6 +277,26 @@ pub fn recovery_key_print(window: tauri::WebviewWindow) -> IpcResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_saved_key_file_is_readable_by_its_owner_only_even_over_a_wider_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("almend-rk-{}", dn_core::Id::new()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (fresh, wide) = (dir.join("fresh.txt"), dir.join("wide.txt"));
+        std::fs::write(&wide, b"old contents that are longer").unwrap();
+        std::fs::set_permissions(&wide, std::fs::Permissions::from_mode(0o644)).unwrap();
+        for f in [&fresh, &wide] {
+            write_private(f, b"KEY").unwrap();
+            assert_eq!(std::fs::read(f).unwrap(), b"KEY");
+            assert_eq!(
+                std::fs::metadata(f).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_key_is_14_groups_of_four_without_look_alikes_and_reads_back() {
