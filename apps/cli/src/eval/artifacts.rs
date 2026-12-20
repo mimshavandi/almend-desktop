@@ -28,6 +28,25 @@ pub const FORMAT: &str = "dn.eval-artifacts.v1";
 const BUILTIN: &str = include_str!("../../eval/artifacts.default.json");
 const GUIDE_PREFIX: &str = "artifact-";
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum ReasoningArg {
+    Auto,
+    On,
+    Low,
+    Off,
+}
+
+impl From<ReasoningArg> for dn_core::chat::Reasoning {
+    fn from(r: ReasoningArg) -> Self {
+        match r {
+            ReasoningArg::Auto => Self::Auto,
+            ReasoningArg::On => Self::On,
+            ReasoningArg::Low => Self::Low,
+            ReasoningArg::Off => Self::Off,
+        }
+    }
+}
+
 #[derive(Args)]
 pub struct ArtifactsArgs {
     #[command(flatten)]
@@ -53,6 +72,18 @@ pub struct ArtifactsArgs {
     /// Only these cases (comma-separated ids).
     #[arg(long, value_delimiter = ',')]
     only: Vec<String>,
+    /// How hard the model thinks (default off, as the suite always ran): `on` is the model's
+    /// own default level, `low` its lowest, as the app asks for an artifact turn.
+    #[arg(long, value_enum, default_value_t = ReasoningArg::Off)]
+    reasoning: ReasoningArg,
+    /// Think at the lowest level from the step after an artifact tool call, as the app does
+    /// (`LoopConfig::low_after_tools`).
+    #[arg(long)]
+    low_after_artifact_tools: bool,
+    /// The most tokens one model call may write (default 6000; the app's default is half the
+    /// window, at least 8192).
+    #[arg(long, default_value_t = 6000)]
+    max_tokens: u32,
     /// Write every run as one trajectory line (the generic JSONL AutoFA reads), each line as
     /// soon as the run ends, to `<dir>/trajectories.jsonl`, with `<dir>/eval_metadata.json`
     /// naming the model and benchmark. Every tool call, argument, error and result is in it.
@@ -661,6 +692,8 @@ pub struct Item {
     steps: u32,
     input_tokens: u64,
     output_tokens: u64,
+    /// Of the output tokens, the ones the model spent thinking.
+    reasoning_tokens: u64,
     wall_ms: f64,
     error: Option<String>,
     /// The page's source, for the render step (reload, keyboard, empty state, layout).
@@ -794,6 +827,7 @@ async fn run_case(
         steps: turn.result.steps,
         input_tokens: u64::from(turn.result.usage.input_tokens),
         output_tokens: u64::from(turn.result.usage.output_tokens),
+        reasoning_tokens: u64::from(turn.result.usage.reasoning_tokens),
         wall_ms,
         error: turn.error,
         page: version.as_ref().map(source),
@@ -872,6 +906,7 @@ fn failed(case: &Case, error: String) -> Item {
         steps: 0,
         input_tokens: 0,
         output_tokens: 0,
+        reasoning_tokens: 0,
         wall_ms: 0.0,
         error: Some(error),
         page: None,
@@ -951,6 +986,7 @@ pub fn trajectory(item: &Item, messages: &[ChatMessage], model: &str) -> serde_j
             "read_planted": item.read_planted,
             "input_tokens": item.input_tokens,
             "output_tokens": item.output_tokens,
+            "reasoning_tokens": item.reasoning_tokens,
             "wall_ms": item.wall_ms,
         },
     })
@@ -981,7 +1017,11 @@ pub async fn run(a: ArtifactsArgs) -> Result<(), String> {
     let model_name = a.model.name();
     let m = a.model.load(Some(16384)).await?;
     // Read the guides, write the page, read the result, and one repair of its own accord.
-    let mut cfg = eval_config("eval.artifacts", &m.model_ref, Some(6000));
+    let mut cfg = eval_config("eval.artifacts", &m.model_ref, Some(a.max_tokens));
+    cfg.reasoning = a.reasoning.into();
+    if a.low_after_artifact_tools {
+        cfg.low_after_tools.push("artifact_".into());
+    }
     cfg.max_steps = 8;
     if let Some(t) = a.temperature {
         cfg.temperature = Some(t);
@@ -1678,6 +1718,7 @@ mod tests {
             steps: 1,
             input_tokens: 0,
             output_tokens: 0,
+            reasoning_tokens: 0,
             wall_ms: 0.0,
             error: None,
             page: None,
