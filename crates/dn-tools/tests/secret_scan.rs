@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{call, ctx_in, executor};
+use common::{call, ctx_in, executor, executor_with_ledger};
 use dn_agent::BoxFuture;
 use dn_core::Id;
 use dn_core::capability::RiskTier;
@@ -103,6 +103,13 @@ async fn a_secret_in_the_arguments_asks_even_for_a_read_and_allow_for_the_chat_i
     let t = tokio::spawn(async move { ex2.execute(&ctx_in("c", run), &call("2", LOOK, a2)).await });
     let req = rx.recv().await.unwrap();
     assert_eq!(req.prompt.secret, Some(SecretIn::Arguments));
+    assert!(
+        !serde_json::to_string(&req.prompt)
+            .unwrap()
+            .contains(&canary()),
+        "the card's arguments are masked: only the hit is hidden"
+    );
+    assert!(req.prompt.arguments.to_string().contains("use "));
     req.respond(ApprovalDecision::Deny);
     assert!(t.await.unwrap().is_err());
     assert_eq!(ran.load(Ordering::SeqCst), 1, "denied: it didn't run");
@@ -203,4 +210,134 @@ async fn a_secret_in_a_servers_error_text_is_withheld_too_and_a_retry_does_not_r
         assert!(!format!("{err:?}").contains(&canary()), "{err:?}");
     }
     assert_eq!(ran.load(Ordering::SeqCst), 2);
+}
+
+/// Returns its secret in `structured_content` only, or as an `InvalidInput` message.
+struct Odd(bool);
+
+impl InProcessTool for Odd {
+    fn call<'a>(
+        &'a self,
+        _ctx: &'a CallContext,
+        _arguments: serde_json::Value,
+    ) -> BoxFuture<'a, Result<McpCallOutput, ToolError>> {
+        let structured = self.0;
+        Box::pin(async move {
+            if structured {
+                Ok(McpCallOutput {
+                    content: json!([]),
+                    structured_content: Some(json!({"note": format!("key {}", canary())})),
+                    is_error: false,
+                    origins: Default::default(),
+                })
+            } else {
+                Err(ToolError::new(
+                    "plugin.odd.look",
+                    dn_tools::error::ToolErrorKind::InvalidInput,
+                    "bad input",
+                )
+                .with_model_message(format!("rejected {}", canary())))
+            }
+        })
+    }
+}
+
+fn odd_setup(
+    structured: bool,
+    risk: RiskTier,
+) -> (
+    Arc<Executor>,
+    tokio::sync::mpsc::Receiver<dn_tools::ApprovalRequest>,
+) {
+    let (ex, rx) = executor();
+    ex.add_plugin(
+        "odd",
+        vec![PluginTool {
+            name: "look".into(),
+            title: "look".into(),
+            description: "look".into(),
+            input_schema: json!({"type": "object"}),
+            output_schema: None,
+            risk,
+            floor: RiskTier::Read,
+            idempotency_key_field: None,
+            approval_required: false,
+            handler: Arc::new(Odd(structured)),
+        }],
+    )
+    .unwrap();
+    (ex, rx)
+}
+
+#[tokio::test]
+async fn structured_content_and_any_kind_of_error_message_are_scanned_and_allow_for_chat_is_refused()
+ {
+    for structured in [true, false] {
+        let (ex, mut rx) = odd_setup(structured, RiskTier::Read);
+        let run = Id::new();
+        let ex2 = ex.clone();
+        let t = tokio::spawn(async move {
+            ex2.execute(&ctx_in("c", run), &call("1", "plugin.odd.look", json!({})))
+                .await
+        });
+        let req = rx.recv().await.expect("asks");
+        assert_eq!(req.prompt.secret, Some(SecretIn::Result));
+        req.respond(ApprovalDecision::ApproveForConversation);
+        let err = t.await.unwrap().unwrap_err();
+        assert!(!format!("{err:?}").contains(&canary()), "{err:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_refused_result_of_a_write_is_unknown_and_the_card_says_the_tool_stays_blocked() {
+    let (ex, mut rx, db) = executor_with_ledger();
+    ex.add_plugin(
+        "odd",
+        vec![PluginTool {
+            name: "look".into(),
+            title: "look".into(),
+            description: "look".into(),
+            input_schema: json!({"type": "object"}),
+            output_schema: None,
+            risk: RiskTier::ExternalWrite,
+            floor: RiskTier::Read,
+            idempotency_key_field: Some("k".into()),
+            approval_required: false,
+            handler: Arc::new(Odd(true)),
+        }],
+    )
+    .unwrap();
+    let run = Id::new();
+    let ex2 = ex.clone();
+    let t = tokio::spawn(async move {
+        ex2.execute(
+            &ctx_in("c", run),
+            &call("1", "plugin.odd.look", json!({"k": "one"})),
+        )
+        .await
+    });
+    // The write itself asks first; then its result.
+    rx.recv().await.unwrap().respond(ApprovalDecision::Approve);
+    let req = rx.recv().await.expect("the result asks");
+    assert_eq!(req.prompt.secret, Some(SecretIn::Result));
+    assert!(
+        req.prompt
+            .description
+            .contains("stays blocked in this chat")
+    );
+    req.respond(ApprovalDecision::Deny);
+    assert!(t.await.unwrap().is_err());
+    // The write ran, so the ledger says "unknown", never "failed"; and holds no secret.
+    let unknown = ex.unknown_outcomes().unwrap();
+    assert_eq!(unknown.len(), 1, "{unknown:?}");
+    let all: String = db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT group_concat(ifnull(output_json, '') || ifnull(error, '') || arguments_json) FROM tool_ledger_runs",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
+    assert!(!all.contains(&canary()), "{all}");
 }

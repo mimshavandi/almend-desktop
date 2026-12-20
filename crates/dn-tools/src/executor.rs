@@ -501,6 +501,14 @@ fn ledger_tool_error(cap_id: &str, e: ledger::LedgerError) -> ToolError {
     ToolError::new(cap_id, kind, e.to_string())
 }
 
+/// [`crate::redact::holds_secret`] (token shapes) off the async workers: a large value takes a
+/// while to scan. A scan that fails to run counts as a hit.
+async fn holds_secret_blocking(v: serde_json::Value) -> bool {
+    tokio::task::spawn_blocking(move || crate::redact::holds_secret(&v, false))
+        .await
+        .unwrap_or(true)
+}
+
 impl Executor {
     /// The connection the executor keeps (the ledger's), for the kept full results of
     /// `agent.rs` (#510).
@@ -1747,6 +1755,40 @@ impl Executor {
         }
     }
 
+    /// For the app's own tools (the data tools): whether `text`, about to go to the model,
+    /// holds a key, token or password and the person didn't let it through. The card names
+    /// the tool and never shows the text (#1244).
+    pub async fn withhold_result(
+        &self,
+        scope: &str,
+        capability_id: &str,
+        title: &str,
+        text: &str,
+    ) -> bool {
+        if !holds_secret_blocking(serde_json::Value::String(text.to_owned())).await {
+            return false;
+        }
+        let outcome = self
+            .gate
+            .check(ApprovalPrompt {
+                request_id: Id::new(),
+                scope: scope.to_owned(),
+                capability_id: capability_id.to_owned(),
+                title: format!("Let the result of {title} through?"),
+                description: String::new(),
+                risk: RiskTier::Read,
+                policy: ApprovalPolicy::AlwaysAsk,
+                arguments: serde_json::json!({ "tool": title }),
+                requester: ApprovalRequester::Model,
+                approval_required: false,
+                secret: Some(SecretIn::Result),
+                read: Vec::new(),
+                paused: None,
+            })
+            .await;
+        outcome != GateOutcome::Approved
+    }
+
     /// Asks before a result or an error text that holds a secret reaches the model (#1244).
     async fn scan_result(
         &self,
@@ -1756,17 +1798,19 @@ impl Executor {
         result: Result<McpCallOutput, ToolError>,
     ) -> Result<McpCallOutput, ToolError> {
         let holds = match &result {
-            // An output that can't be turned into JSON can't be scanned: it counts.
             // Only what the model would see: not the origins' addresses.
-            Ok(out) => crate::redact::holds_secret(
-                &serde_json::json!([out.content, out.structured_content]),
-                false,
-            ),
-            Err(e) if e.kind == ToolErrorKind::ToolFailed => {
-                let text = serde_json::json!([e.developer_message, e.model_message]);
-                crate::redact::holds_secret(&text, false)
+            Ok(out) => {
+                holds_secret_blocking(serde_json::json!([out.content, out.structured_content]))
+                    .await
             }
-            Err(_) => false,
+            // A server's error text, and any message the model is shown.
+            Err(e) => {
+                let mut texts = serde_json::json!([e.model_message]);
+                if e.kind == ToolErrorKind::ToolFailed {
+                    texts = serde_json::json!([e.developer_message, e.model_message]);
+                }
+                holds_secret_blocking(texts).await
+            }
         };
         if !holds {
             return result;
@@ -1803,7 +1847,15 @@ impl Executor {
             scope: ctx.scope(),
             capability_id: id.clone(),
             title: format!("Let the result of {title} through?"),
-            description: String::new(),
+            // A write whose result is refused stays blocked until the person says whether it
+            // went through.
+            description: if cap.spec.risk == RiskTier::Read {
+                String::new()
+            } else {
+                "If you don't let it through, this tool stays blocked in this chat until you \
+                 say whether it went through."
+                    .into()
+            },
             risk: cap.spec.risk,
             policy: ApprovalPolicy::AlwaysAsk,
             arguments: serde_json::json!({ "tool": title }),
@@ -1841,8 +1893,9 @@ impl Executor {
         cancel: std::pin::Pin<&mut (impl std::future::Future<Output = ()> + Send)>,
     ) -> Result<GateOutcome, ToolError> {
         let id = &cap.spec.id;
-        let secret =
-            crate::redact::holds_secret(&call.arguments, true).then_some(SecretIn::Arguments);
+        let secret = holds_secret_blocking(call.arguments.clone())
+            .await
+            .then_some(SecretIn::Arguments);
         let read = self.read_before(ctx, cap.spec.risk);
         let asked_after_read = !read.is_empty();
         let approval = self.gate.check(ApprovalPrompt {
@@ -1853,7 +1906,12 @@ impl Executor {
             description: cap.spec.description.clone(),
             risk: cap.spec.risk,
             policy,
-            arguments: call.arguments.clone(),
+            // The card shows what the call holds with the secret itself masked.
+            arguments: if secret.is_some() {
+                crate::redact::mask_secrets(&call.arguments)
+            } else {
+                call.arguments.clone()
+            },
             requester: ctx.requester(),
             approval_required,
             secret,
@@ -1937,8 +1995,9 @@ impl Executor {
         let required = cap.spec.approval_required;
         // A key, token or password in what the model wants to send: the person is asked
         // first, whatever the tool's policy, risk and grants say (#1244).
-        let secret_args =
-            crate::redact::holds_secret(&call.arguments, true).then_some(SecretIn::Arguments);
+        let secret_args = holds_secret_blocking(call.arguments.clone())
+            .await
+            .then_some(SecretIn::Arguments);
         let approved_already = if required {
             ctx.approval.is_some()
         } else {

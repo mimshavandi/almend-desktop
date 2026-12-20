@@ -45,6 +45,10 @@ const OUR_RULES: &[(&str, &str)] = &[
         r#"(?i)\bbearer\s+([A-Za-z0-9._~+/=-]{16,})"#,
     ),
     (
+        "aws-secret-near-key-id",
+        r#"\b(?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16}\b[\s\S]{0,120}?\b([A-Za-z0-9/+=]{40})\b"#,
+    ),
+    (
         "named-secret-value",
         r#"(?i)[\w.-]*(?:api[_-]?key|access[_-]?token|client[_-]?secret|secret|password|passwd|token)(?:\\?["'])?\s*[:=]\s*(?:"([^"]+)"|'([^']+)'|\\"([^"\\]+)\\"|([^\s"'\\&;,}]{4,}))"#,
     ),
@@ -237,6 +241,10 @@ const SHAPE_SCAN_LIMIT: usize = 16 * 1024 * 1024;
 /// such as `token: string` or `max_tokens: 1000` is no hit there. A value that can't be
 /// scanned (too large, or a pattern that can't run) counts as holding one: fail closed.
 pub fn holds_secret(v: &Value, names: bool) -> bool {
+    holds_secret_within(v, names, SHAPE_SCAN_LIMIT)
+}
+
+fn holds_secret_within(v: &Value, names: bool, limit: usize) -> bool {
     let Some(all) = rules() else { return true };
     // The `name=value` rule is the last of ours: left out without `names`.
     let used = if names {
@@ -248,8 +256,16 @@ pub fn holds_secret(v: &Value, names: bool) -> bool {
         }
     };
     let mut copy = v.clone();
-    let mut budget = SHAPE_SCAN_LIMIT;
+    let mut budget = limit;
     walk(&mut copy, used, &mut budget, names).is_none_or(|()| &copy != v)
+}
+
+/// `v` with only the token shapes replaced (the rest of it as it is), for showing a person
+/// what a call holds without showing the secret. A value that can't be scanned is hidden
+/// whole.
+pub fn mask_secrets(v: &Value) -> Value {
+    redact_tokens(v.clone())
+        .unwrap_or_else(|| Value::String("[hidden: couldn't be checked]".into()))
 }
 
 // ---- text a Node already cut
@@ -375,6 +391,7 @@ const CUT_PREFIXES: &[CutPrefix] = &[
 #[cfg(test)]
 const NO_PREFIX: &[&str] = &[
     "private-key",
+    "aws-secret-near-key-id",
     "slack-webhook-url",
     "hashicorp-tf-api-token",
     "telegram-bot-api-token",
@@ -946,5 +963,27 @@ mod tests {
             true
         ));
         assert_eq!(OUR_RULES.last().map(|r| r.0), Some("named-secret-value"));
+        // Over the limit it can't be checked: it counts.
+        let over = Value::String("plain words ".repeat(100));
+        assert!(!holds_secret_within(&over, false, 10_000));
+        assert!(
+            holds_secret_within(&over, false, 100),
+            "over the limit fails closed"
+        );
+        // A bare 40-character AWS secret next to a key id; and only the hit is masked.
+        let id = format!(
+            "AKIA{}",
+            "ABCDEFGH23456723".chars().take(16).collect::<String>()
+        );
+        let secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYzZzZzZzZzZ"; // 40 characters
+        assert_eq!(secret.len(), 40);
+        let both = Value::String(format!("id {id} secret {secret}"));
+        assert!(holds_secret(&both, false));
+        let shown = mask_secrets(&serde_json::json!({"q": format!("use {}", token), "n": 5}));
+        let shown = shown.to_string();
+        assert!(
+            !shown.contains(&token) && shown.contains("\"n\":5"),
+            "{shown}"
+        );
     }
 }
