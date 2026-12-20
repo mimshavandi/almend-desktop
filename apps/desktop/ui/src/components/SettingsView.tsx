@@ -1,4 +1,4 @@
-import { BookMarked, Blocks, Boxes, Cpu, ExternalLink, Info, KeyRound, Mic, Server, SlidersHorizontal, Sparkles, Trash2, Wrench } from "lucide-react";
+import { BookMarked, Blocks, Boxes, Cpu, ExternalLink, Info, KeyRound, Mic, MonitorSmartphone, SlidersHorizontal, Sparkles, Trash2, Wrench } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { Api } from "../ipc/commands";
 import { AlmendLockup } from "./AlmendLogo";
@@ -35,6 +35,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { AddonsPage } from "./Addons";
 import { Licences } from "./Licences";
 import { ActivityLog } from "./ActivityLog";
+import { AnswerLimit } from "./AnswerLimit";
 import { ConnectCard } from "./Connect";
 import { McpServersCard } from "./McpServers";
 import { SandboxPermissionCard } from "./SandboxPermission";
@@ -65,6 +66,8 @@ export interface SettingsRoute {
   /** For Add-ons: the add-on whose page opens, and its setting (an add-on view's button). */
   addon?: string;
   setting?: string;
+  /** For Node: the device whose Remove confirmation opens (a chat's "Remove Work laptop…"). */
+  remove?: string;
 }
 
 /** Settings pages the first-run tour points at (its step ids are the section ids). */
@@ -77,7 +80,7 @@ const SECTIONS: { id: SettingsSection; label: string; icon: typeof Cpu }[] = [
   { id: "tools", label: "Tools", icon: Wrench },
   { id: "skills", label: "Skills", icon: Sparkles },
   { id: "memory", label: "Memory", icon: BookMarked },
-  { id: "node", label: "Node", icon: Server },
+  { id: "node", label: "Devices", icon: MonitorSmartphone },
   // Only in a build with add-ons (ADR-0013); the regular build never shows it.
   { id: "addons", label: "Add-ons", icon: Blocks },
   { id: "about", label: "About", icon: Info },
@@ -372,7 +375,7 @@ export function SettingsView({
           {section === "voice" && <VoicePage api={api} />}
           {section === "memory" && <MemoryPage api={api} />}
 
-          {section === "node" && <NodeSettings api={api} />}
+          {section === "node" && <NodeSettings key={route.remove ?? ""} api={api} remove={route.remove} />}
           {section === "addons" && <AddonsPage
               key={route.addon ?? ""}
               api={api}
@@ -1030,6 +1033,7 @@ function GeneralPage({ api, info }: { api: Api; info: AppInfo | null }) {
 
   return (
     <>
+      <AnswerLimit api={api} />
       <ActivityLog api={api} />
 
       <section className="card" aria-labelledby="help-h">

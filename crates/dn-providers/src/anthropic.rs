@@ -253,7 +253,11 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
                                 }],
                             ));
                         }
-                        Some("server_tool_use") | Some("web_search_tool_result") => Block::Search,
+                        Some("server_tool_use") | Some("web_search_tool_result") => {
+                            // The search is happening, with or without sources.
+                            emit(&tx, StreamEvent::WebSearchRan).await?;
+                            Block::Search
+                        }
                         _ => {
                             for c in cb["citations"].as_array().into_iter().flatten() {
                                 cite(&mut citations, c);

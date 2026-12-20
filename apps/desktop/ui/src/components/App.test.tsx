@@ -604,14 +604,19 @@ function fakeApi() {
     listMessages: async (cid) => [...(msgs.get(cid) ?? [])],
     getChatSummary: async (cid) => summaries.get(cid) ?? null,
     listSkills: async () => [
-      { name: "proofread", label: "Proofread", description: "Fixes spelling and grammar.", allowed_tools: [], source: "builtin" },
-      { name: "explain-code", label: "Explain code", description: "Explains code.", allowed_tools: [], source: "builtin" },
+      { name: "proofread", label: "Proofread", description: "Fixes spelling and grammar.", allowed_tools: [], tools: [], source: "builtin" },
+      { name: "explain-code", label: "Explain code", description: "Explains code.", allowed_tools: [], tools: [], source: "builtin" },
     ],
     getChatSkill: async (cid) => chatSkills.get(cid) ?? null,
     listAnswerSkills: async (cid) => answerSkills.filter((a) => msgs.get(cid)?.some((x) => x.id === a.message_id)),
     skillsOverview: async () => ({ skills: [], problems: [], folder: "/tmp/skills" }),
     reloadSkills: async () => ({ skills: [], problems: [], folder: "/tmp/skills" }),
     openSkillsFolder: async () => null,
+    cancelSkillImport: async () => null,
+    pickSkillFolder: async () => null,
+    importPickedSkill: async () => {
+      throw new Error("not used");
+    },
     setChatSkill: async (cid, skill) => {
       chatSkills.set(cid, skill);
       return null;
@@ -635,7 +640,28 @@ function fakeApi() {
     regenerate: async () => {
       throw { code: "invalid_input", message: "Nothing to regenerate." };
     },
+    editMessage: async () => {
+      throw { code: "invalid_input", message: "Only a message you sent, and that is shown, can be edited." };
+    },
+    chooseVersion: async () => {
+      throw { code: "invalid_input", message: "message versions are off" };
+    },
+    chatVersions: async () => ({ on: true, max: 20, behind: [], forks: [] }),
     stopGeneration: async () => true,
+    stopEverything: async () => ({
+      idle: true,
+      answers: 0,
+      answers_left: 0,
+      job_stopped: false,
+      model_calls: 0,
+      job_left: false,
+      jobs_paused: false,
+      jobs_were_paused: false,
+      jobs_error: null,
+      node: { state: "not_paired" },
+    }),
+    stopEverythingRunning: async () => ({ answers: 0, jobs: 0, model_calls: 0 }),
+    stopEverythingWatch: async () => null,
     getSettings: async () => settings,
     getTour: async () => tourState,
     setTour: async (t) => {
@@ -648,14 +674,14 @@ function fakeApi() {
     },
     listModels: async () => catalog(),
     checkKeys: async () => catalog(),
-    nodeOverview: async () => ({ paired: null, online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
+    nodeOverview: async () => ({ paired: null, this_computer: "MacBook Pro", online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
     nodeJoinBegin: async () => ({ numbers: ["0000", "0000", "0000"], address: "nas:7443" }),
-    nodeJoinWait: async () => ({ paired: null, online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
+    nodeJoinWait: async () => ({ paired: null, this_computer: "MacBook Pro", online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
     nodeJoinCancel: async () => null,
-    nodeRemoveDevice: async () => ({ paired: null, online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
-    nodeUnpair: async () => ({ paired: null, online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
-    nodeSyncNow: async () => ({ paired: null, online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
-    nodeForget: async () => ({ paired: null, online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
+    nodeRemoveDevice: async () => ({ paired: null, this_computer: "MacBook Pro", online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
+    nodeUnpair: async () => ({ paired: null, this_computer: "MacBook Pro", online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
+    nodeSyncNow: async () => ({ paired: null, this_computer: "MacBook Pro", online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
+    nodeForget: async () => ({ paired: null, this_computer: "MacBook Pro", online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
     setProviderKey: async () => catalog(),
     addRemoteServer: async () => catalog(),
     refreshRemoteServer: async () => catalog(),
@@ -866,6 +892,75 @@ describe("App", () => {
     expect(screen.getAllByText(/On this device/).length).toBeGreaterThan(0);
   });
 
+  it("reads a chat's versions again when the window comes back, as sync may have changed them", async () => {
+    const { api, emit } = fakeApi();
+    let reads = 0;
+    api.chatVersions = async () => {
+      reads += 1;
+      return { on: reads === 1, max: 20, behind: [], forks: [] };
+    };
+    render(<App api={api} />);
+    expect(await screen.findByText("What can I help with?")).toBeTruthy();
+    const box = screen.getByLabelText("Message");
+    fireEvent.change(box, { target: { value: "one" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByRole("button", { name: "Stop answer" })).toBeTruthy();
+    act(() => {
+      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
+    });
+    await waitFor(() => expect(reads).toBeGreaterThan(0));
+    const before = reads;
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(reads).toBe(before + 1));
+  });
+
+  it("after an edit, focus is on the new message's Edit; after a switch, on the arrow used, read out", async () => {
+    const { api, emit, msgs } = fakeApi();
+    const usage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 };
+    render(<App api={api} />);
+    expect(await screen.findByText("What can I help with?")).toBeTruthy();
+    const box = screen.getByLabelText("Message");
+    fireEvent.change(box, { target: { value: "one" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByRole("button", { name: "Stop answer" })).toBeTruthy();
+    act(() => {
+      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage });
+    });
+    const [q1, a1] = msgs.get("id-1") ?? [];
+    if (!q1 || !a1) throw new Error("no messages");
+    // As the store keeps it once the answer is done.
+    a1.status = "complete";
+    const q2: StoredMessage = { ...q1, id: "q2", content: [{ type: "text", text: "two" }], versions: { index: 2, count: 2, previous: q1.id, next: null } };
+    const a2: StoredMessage = { ...a1, id: "a2", status: "streaming" };
+    const first = { ...q1, versions: { index: 1, count: 2, previous: null, next: "q2" } };
+    let onEvent: ((ev: ChatEvent) => void) | null = null;
+    api.editMessage = async (_c, _m, _t, listen) => {
+      onEvent = listen;
+      msgs.set("id-1", [q2, a2]);
+      return { user_message: q2, assistant_message: a2, title: null, skill: null, grants_reset: false, edit: "version" };
+    };
+    api.chooseVersion = async () => {
+      msgs.set("id-1", [first, { ...a1, status: "complete" }]);
+      return null;
+    };
+    await waitFor(() => expect(screen.getByRole("button", { name: "Edit message" }).getAttribute("aria-disabled")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Edit message" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Edit message" }), { target: { value: "two" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(document.activeElement?.getAttribute("aria-label")).toBe("Edit message"));
+    act(() => {
+      onEvent?.({ type: "done", message_id: "a2", finish_reason: "stop", usage });
+    });
+    a2.status = "complete";
+    await waitFor(() => expect(screen.getByRole("button", { name: "Previous version" }).getAttribute("aria-disabled")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Previous version" }));
+    await waitFor(() => expect(screen.getByText("1 of 2")).toBeTruthy());
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Previous version" }));
+    await waitFor(() => expect(screen.getAllByRole("status").some((el) => el.textContent === "Version 1 of 2")).toBe(true));
+  });
+
   it("marks where the earlier messages were summarised and shows the summary word for word", async () => {
     const { api, emit, msgs } = fakeApi();
     render(<App api={api} />);
@@ -896,7 +991,7 @@ describe("App", () => {
     expect(show.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByText("The person's flight is LH 2024.")).toBeTruthy();
     // Every message stays on screen.
-    expect(screen.getByTestId("message-user").textContent).toBe("Where was I?");
+    expect(screen.getByTestId("message-user").querySelector(".bubble")?.textContent).toBe("Where was I?");
 
     // A chat still too long: the error offers a new chat; the message is kept.
     const failed =
@@ -942,6 +1037,56 @@ describe("App", () => {
     fireEvent.keyDown(screen.getByRole("combobox", { name: "Skill" }), { key: "ArrowDown" });
     fireEvent.click(await screen.findByRole("option", { name: "No skill" }));
     await waitFor(() => expect(chatSkills.get("id-1")).toBeNull());
+  });
+
+  it("stops everything from the title bar, with Ctrl+Shift+., and the Mac menu's request", async () => {
+    const { api } = fakeApi();
+    let running = { answers: 1, jobs: 1, model_calls: 0 };
+    api.stopEverythingRunning = async () => running;
+    const stopEverything = vi.fn(async () => {
+      running = { answers: 0, jobs: 0, model_calls: 0 };
+      return {
+        idle: false,
+        answers: 1,
+        answers_left: 0,
+        job_stopped: true,
+        model_calls: 0,
+        job_left: false,
+        jobs_paused: true,
+        jobs_were_paused: false,
+        jobs_error: null,
+        node: { state: "not_paired" as const },
+      };
+    });
+    api.stopEverything = stopEverything;
+    let menu: () => void = () => {};
+    api.stopEverythingWatch = async (f) => {
+      menu = f;
+      return null;
+    };
+    render(<App api={api} />);
+    // Shown while something runs, in the title bar, with what it would stop.
+    const button = await screen.findByRole("button", { name: "Stop everything" });
+    expect(button.closest(".titlebar")).not.toBeNull();
+    fireEvent.click(button);
+    expect(await screen.findByText("Stopped 1 answer and a background job, and paused background jobs.")).toBeTruthy();
+    expect(stopEverything).toHaveBeenCalledTimes(1);
+    // Gone again once nothing runs.
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Stop everything" })).toBeNull());
+    // The keyboard and the Mac menu reach the same command, a moment apart.
+    await new Promise((r) => setTimeout(r, 600));
+    fireEvent.keyDown(window, { key: ">", code: "Period", ctrlKey: true, shiftKey: true });
+    await waitFor(() => expect(stopEverything).toHaveBeenCalledTimes(2));
+    await new Promise((r) => setTimeout(r, 600));
+    await act(async () => menu());
+    await waitFor(() => expect(stopEverything).toHaveBeenCalledTimes(3));
+    // On a Mac the menu and the key can both report one press: it runs once.
+    await new Promise((r) => setTimeout(r, 600));
+    fireEvent.keyDown(window, { key: ">", code: "Period", metaKey: true, shiftKey: true });
+    await act(async () => menu());
+    await waitFor(() => expect(stopEverything).toHaveBeenCalledTimes(4));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(stopEverything).toHaveBeenCalledTimes(4);
   });
 
   it("discloses AI answers: first-run notice, composer line, labelled answers", async () => {
@@ -1864,6 +2009,41 @@ describe("App", () => {
     expect(card.getAttribute("aria-describedby")).toBe(why.id);
   });
 
+  it("after the chat read outside content the call asks again, says why and names the sources", async () => {
+    const f = fakeApi();
+    const c = await f.api.createConversation();
+    render(<App api={f.api} />);
+    await screen.findByRole("button", { name: "New chat" });
+    act(() =>
+      f.approve({
+        type: "requested",
+        prompt: {
+          request_id: "r-post",
+          scope: `conv:${c.id}`,
+          capability_id: "mcp.chat.post_message",
+          title: "Post to the team channel",
+          description: "",
+          risk: "external_write",
+          policy: "ask_once_per_conversation",
+          read: [{ kind: "tool_server", name: "Work mail" }],
+          paused: "chat_grant",
+          arguments: { text: "hi" },
+          requester: { kind: "model" },
+        },
+      }),
+    );
+    const card = await screen.findByTestId("approval-card");
+    expect(screen.queryByRole("button", { name: /Allow 8 hours/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /Allow once/ })).toBeTruthy();
+    const why = screen.getByTestId("approval-why");
+    expect(why.textContent).toContain("This chat has read content from outside, so it asks first.");
+    expect(why.textContent).toContain("paused for this call");
+    expect(card.getAttribute("aria-describedby")).toBe(why.id);
+    // The sources by name; nothing of what they said.
+    expect(screen.getByTestId("approval-read").textContent).toContain("Tool server · Work mail");
+    expect(why.textContent).toContain("“Allow 8 hours” for this tool is paused");
+  });
+
   it("asks the user to resolve an unknown outcome", async () => {
     const f = fakeApi();
     await f.api.createConversation();
@@ -1951,6 +2131,37 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: /write_file/ }));
     expect(await screen.findByText("Wrote 1 file.")).toBeTruthy();
     expect(screen.getByText("Saved.")).toBeTruthy();
+  });
+
+  it("shows the token-limit note of a run that ended on tool results, with Change limit (#1252)", async () => {
+    const f = fakeApi();
+    const c = await f.api.createConversation();
+    const base = {
+      conversation_id: c.id,
+      tool_call_id: null,
+      model: "byok:anthropic:claude-sonnet-5-5",
+      status: "complete" as const,
+      error: null,
+      created_at: 1,
+      updated_at: 1,
+    };
+    f.msgs.set(c.id, [
+      { ...base, id: "u", role: "user", content: [{ type: "text", text: "dig" }], tool_calls: [], finish_reason: null },
+      {
+        ...base,
+        id: "a1",
+        role: "assistant",
+        content: [{ type: "text", text: "Looking." }],
+        tool_calls: [{ id: "call_1", name: "mcp__files__read_file", arguments: { path: "x.md" } }],
+        finish_reason: "length",
+        error: "This answer stopped at its limit of 200,000 tokens.",
+      },
+      { ...base, id: "t", role: "tool", tool_call_id: "call_1", content: [{ type: "text", text: "Not run." }], tool_calls: [], finish_reason: null },
+    ]);
+    render(<App api={f.api} />);
+    expect(await screen.findByText("This answer stopped at its limit of 200,000 tokens.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Change limit" }));
+    expect(await screen.findByLabelText("Tokens for one answer")).toBeTruthy();
   });
 
   it("never approves when the user is typing in the composer as a card appears", async () => {
@@ -3208,7 +3419,7 @@ describe("Settings sections (#174)", () => {
     await openSettings("General");
     const nav = screen.getByRole("navigation", { name: "Settings sections" });
     const items = within(nav).getAllByRole("button");
-    expect(items.map((b) => b.textContent)).toEqual(["General", "Models", "Voice", "Tools", "Skills", "Memory", "Node", "About"]);
+    expect(items.map((b) => b.textContent)).toEqual(["General", "Models", "Voice", "Tools", "Skills", "Memory", "Devices", "About"]);
     expect(items[0]!.getAttribute("aria-current")).toBe("page");
     // Roving focus: only the open section is in the Tab order.
     expect(items.map((b) => b.tabIndex)).toEqual([0, -1, -1, -1, -1, -1, -1, -1]);
@@ -3250,7 +3461,7 @@ describe("Settings sections (#174)", () => {
         "Tools",
         "Skills",
         "Memory",
-        "Node",
+        "Devices",
         "Add-ons",
         "About",
       ]),
