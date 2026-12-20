@@ -21,7 +21,7 @@ Three things shape the design:
 | **1. Dictation** | Presses the mic button (or holds a key), speaks, and gets text in the composer to check and edit. Nothing is sent until they press Send. | Desktop |
 | **2. Read aloud** | Presses "Read aloud" on an answer; a Stop button stops it at once. | Desktop |
 | **3. Conversation** | Starts a hands-free conversation. Almend listens, answers aloud, and stops talking when the person starts (barge-in). It ends with a button, a key, or after a silence. | Desktop; phone on a direct path |
-| **4. Voice on the Node** | The phone and the gadget send speech to the Node and get text and audio back. | Node (Pro) |
+| **4. Voice on the Node** | The phone and the gadget send speech to the Node and get text and audio back. | Node (For teams) |
 
 Stages are numbered by feature; they are built in the order in Rollout (stage 4 before stage 3). Each stage ships behind a setting and is measured (§8) before it is on by default. A later stage never changes what an earlier one does.
 
@@ -188,9 +188,9 @@ A thin client: push-to-talk audio up, text and audio down, through its Node. Whe
 
 The benchmark harness gets a voice suite: word error rate on a fixed set of recordings per language we list, and these latencies per hardware tier, cold and warm. A stage turns on by default only when it meets its target.
 
-### 9. Free or Pro
+### 9. Free or For teams
 
-Decided by the owner: **local voice on the desktop (stages 1 to 3) is free**; **voice through the Node (stage 4, phone and gadget) is Pro**, because the Node is Pro (ADR-0025 §9). Cloud voice with the person's own key is free on the desktop, like cloud chat models. See §13, Q1.
+Decided by the owner: **local voice on the desktop (stages 1 to 3) is free**; **voice through the Node (stage 4, phone and gadget) is For teams**, because the Node is For teams (ADR-0025 §9). Cloud voice with the person's own key is free on the desktop, like cloud chat models. See §13, Q1.
 
 **Amendment (decided by the owner, 2026-12-17; [ADR-0030](0030-open-model-link-host.md) §3, O1):** an app paired through Open Model Link on the same network may use the host's voice models without For teams. This exception covers same-network app pairing only; the rest of this section is unchanged.
 
@@ -244,7 +244,7 @@ Wording follows the Design System: verb plus noun, sentence case, no full stops 
 
 The owner answered every question as recommended.
 
-- **Q1. Free or Pro?** **Decided:** local voice on the desktop is free; voice through the Node (phone, gadget) is Pro.
+- **Q1. Free or For teams?** **Decided:** local voice on the desktop is free; voice through the Node (phone, gadget) is For teams.
 - **Q2. Order of stages?** **Decided:** dictation, then read aloud, then voice on the Node (push-to-talk, which the gadget needs), then the hands-free conversation last.
 - **Q3. Keep recordings?** **Decided:** off by default, with the 24-hour and keep-with-chat options.
 - **Q4. Cloud voice at all in the first release?** **Decided:** not in the first release; add it after local voice is measured, with the consent rules in §3.
