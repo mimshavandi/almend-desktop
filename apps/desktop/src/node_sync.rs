@@ -93,6 +93,28 @@ impl SyncControl {
     }
 }
 
+/// Message versions with no Node paired: on, since no other device has to show them. With
+/// a Node, sync turns them on once the group has them on (dn-sync.md §6.3.1).
+pub fn versions_when_unpaired(db: &rusqlite::Connection) -> Result<(), String> {
+    if link::get(db).map_err(|e| e.to_string())?.is_none() {
+        dn_store::chat::turn_versions_on(db).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Message versions once a Node is paired: off until the group has them on, unless this
+/// device already keeps versions; then its first sync sends nothing and names the device to
+/// update or remove.
+pub fn versions_when_paired(db: &rusqlite::Connection) -> Result<(), String> {
+    let store = |e: dn_store::StoreError| e.to_string();
+    if !dn_sync::versions::seen(db).map_err(|e| e.to_string())?
+        && !dn_store::chat::holds_versions(db).map_err(store)?
+    {
+        dn_store::chat::set_versions_on(db, false).map_err(store)?;
+    }
+    Ok(())
+}
+
 /// Starts the background task if a Node is paired and it isn't running.
 pub fn start(state: &Arc<AppState>) {
     let paired = state
@@ -169,6 +191,8 @@ pub fn leave(state: &AppState) -> Result<bool, String> {
         );
     }
     dn_store::sync_rows::disable(&db).map_err(|e| e.to_string())?;
+    // No group any more: versions are this device's alone.
+    dn_store::chat::turn_versions_on(&db).map_err(|e| e.to_string())?;
     Ok(all_keys)
 }
 
@@ -178,6 +202,7 @@ fn lasting(e: &SyncError) -> bool {
         e,
         SyncError::Removed
             | SyncError::Refused(_)
+            | SyncError::VersionsHeld(_)
             | SyncError::NodeKeyMismatch
             | SyncError::VersionMismatch(_)
             | SyncError::ForkedChain
@@ -192,6 +217,10 @@ fn message(e: &SyncError) -> String {
             "Your Node removed this computer. Forget the Node here, then pair again.".into()
         }
         SyncError::Refused(reason) => format!("Your Node refused to sync: {reason}."),
+        SyncError::VersionsHeld(name) => format!(
+            "Update {name}, or remove it, first. This device keeps message versions, and \
+             {name} can't show them yet."
+        ),
         SyncError::NodeKeyMismatch => "The device at your Node's address isn't your Node. \
              Sync stopped; check the Node, then choose Sync now."
             .into(),
@@ -213,6 +242,12 @@ async fn run_loop(state: Arc<AppState>, generation: u64) {
                 .unwrap_or(Err(SyncError::Io(std::io::ErrorKind::TimedOut.into())));
         let pause = match result {
             Ok(report) => {
+                if report.skipped > 0 {
+                    tracing::warn!(
+                        "sync skipped {} record(s) from other devices as invalid",
+                        report.skipped
+                    );
+                }
                 control.set(|s| {
                     *s = SyncStatus {
                         state: SyncState::UpToDate,
