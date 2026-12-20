@@ -492,17 +492,68 @@ fn sqlcipher_does_what_the_encryption_work_relies_on() {
         assert_eq!(a, b, "{sql}");
         assert!(a > 0, "{sql}");
     }
-    let vocab = vocabulary();
-    for t in terms(&vocab) {
-        for table in ["memory_fts", "knowledge_fts"] {
-            let sql = format!(
-                "SELECT group_concat(rowid) FROM (SELECT rowid FROM {table} WHERE {table} MATCH ?1 ORDER BY rowid)"
+    // Searches find the same rows with the same text. The terms are words taken from the
+    // plain copy's own rows, so each one must match something there: two empty answers
+    // can't pass for "the same".
+    for (table, source) in [
+        (
+            "memory_fts",
+            "SELECT text FROM memory_fts ORDER BY rowid LIMIT 10",
+        ),
+        (
+            "knowledge_fts",
+            "SELECT text FROM knowledge_chunks ORDER BY id LIMIT 10",
+        ),
+    ] {
+        let mut words: Vec<String> = p
+            .prepare(source)
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .flat_map(|t| {
+                t.unwrap()
+                    .split(' ')
+                    .take(2)
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        words.sort();
+        words.dedup();
+        assert!(words.len() >= 10, "{table}: too few terms to mean anything");
+        let sql = format!(
+            "SELECT rowid, text FROM {table} WHERE {table} MATCH ?1 ORDER BY rowid LIMIT 5"
+        );
+        let hits = |c: &Connection, t: &str| -> Vec<(i64, String)> {
+            c.prepare(&sql)
+                .unwrap()
+                .query_map([t], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        for t in &words {
+            let (a, b) = (hits(&p, t), hits(&e, t));
+            assert!(
+                !a.is_empty(),
+                "{table}: {t:?} found nothing in the plain copy"
             );
-            let a: Option<String> = p.query_row(&sql, [&t], |r| r.get(0)).unwrap();
-            let b: Option<String> = e.query_row(&sql, [&t], |r| r.get(0)).unwrap();
-            assert_eq!(a, b, "{table} {t}");
+            assert_eq!(a, b, "{table}: {t:?}");
         }
     }
+    // Message text, not only counts, is the same.
+    let sample = "SELECT id, content FROM store_messages ORDER BY id LIMIT 20";
+    let text_of = |c: &Connection| -> Vec<(String, String)> {
+        c.prepare(sample)
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let (a, b) = (text_of(&p), text_of(&e));
+    assert_eq!(a.len(), 20);
+    assert_eq!(a, b);
     let r: String = e
         .query_row("PRAGMA integrity_check", [], |r| r.get(0))
         .unwrap();
@@ -516,12 +567,25 @@ fn sqlcipher_does_what_the_encryption_work_relies_on() {
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
         .unwrap();
     assert_eq!(mode, "wal");
-    // The write-ahead log is encrypted as well: after a write, no plain text is in it.
-    e.execute("UPDATE store_messages SET content = 'a-distinct-sentence-for-the-log' WHERE id = 'm000000-000'", [])
-        .unwrap();
-    let wal = std::fs::read(format!("{}-wal", enc.display())).unwrap_or_default();
+    // The write-ahead log is encrypted as well. A plain database's log shows the same sentence
+    // (the control: the check can see plain text when there is some), the encrypted one's
+    // doesn't, and neither log is empty.
+    let sentence = "a-distinct-sentence-for-the-log";
+    let write = "UPDATE store_messages SET content = 'a-distinct-sentence-for-the-log' WHERE id = 'm000000-000'";
+    p.execute(write, []).unwrap();
+    e.execute(write, []).unwrap();
+    let log = |path: &Path| std::fs::read(format!("{}-wal", path.display())).unwrap();
+    let (plain_log, enc_log) = (log(&plain), log(&enc));
     assert!(
-        !String::from_utf8_lossy(&wal).contains("a-distinct-sentence-for-the-log"),
+        !plain_log.is_empty() && !enc_log.is_empty(),
+        "a log is empty"
+    );
+    assert!(
+        String::from_utf8_lossy(&plain_log).contains(sentence),
+        "the control failed: the plain log doesn't show the sentence"
+    );
+    assert!(
+        !String::from_utf8_lossy(&enc_log).contains(sentence),
         "plain text in the write-ahead log"
     );
 }
