@@ -246,8 +246,12 @@ pub async fn reload_skills(state: AppStateRef<'_>) -> IpcResult<crate::skills::S
 #[derive(serde::Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum PickOutcome {
-    Review(crate::skill_import::Review),
-    Refused(crate::skill_import::Refusal),
+    Review {
+        review: crate::skill_import::Review,
+    },
+    Refused {
+        refusal: crate::skill_import::Refusal,
+    },
 }
 
 /// Settings › Skills › Add skill › Import: opens the folder picker and checks the pick: the review the person reads before anything is saved, or why the skill can't be imported. The
@@ -296,8 +300,8 @@ pub async fn pick_skill_folder(
     .await
     .map_err(|_| IpcError::new("internal", "Couldn't check the folder."))?;
     Ok(Some(match checked {
-        Ok(review) => PickOutcome::Review(review),
-        Err(refusal) => PickOutcome::Refused(refusal),
+        Ok(review) => PickOutcome::Review { review },
+        Err(refusal) => PickOutcome::Refused { refusal },
     }))
 }
 

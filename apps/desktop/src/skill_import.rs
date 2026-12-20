@@ -37,7 +37,7 @@ pub struct Review {
     pub name: String,
     pub description: String,
     /// The tool patterns the skill may use (it can only narrow, never widen).
-    pub tools: Vec<String>,
+    pub tools: Vec<crate::tool_labels::SkillTool>,
     /// SKILL.md first, then the rest by path.
     pub files: Vec<ReviewFile>,
     /// The SKILL.md text after its header: what the assistant would be told.
@@ -445,7 +445,7 @@ pub fn review(
     Ok(Review {
         name,
         description: skill.description,
-        tools: skill.allowed_tools,
+        tools: crate::tool_labels::skill_tools(&skill.allowed_tools),
         files,
         instructions: skill.instructions,
         exists,
@@ -1236,10 +1236,8 @@ mod tests {
         let src = t.0.join("e/uses-tools");
         put(&src, "SKILL.md", b"---\nname: uses-tools\ndescription: Uses tools.\nallowed-tools: [artifact.*, contrast.check]\n---\nBe brief.\n");
         let r = review(&src, &user, |_| false).unwrap();
-        assert_eq!(
-            r.tools,
-            vec!["artifact.*".to_string(), "contrast.check".to_string()]
-        );
+        let ids: Vec<&str> = r.tools.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["artifact.*", "contrast.check"]);
         assert!(!r.exists);
         fs::create_dir_all(user.join("uses-tools")).unwrap();
         assert!(review(&src, &user, |_| false).unwrap().exists);
