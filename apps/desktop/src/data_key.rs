@@ -372,6 +372,20 @@ pub fn open_main(
                                 "couldn't remove the key of an unfinished first start: {e}"
                             );
                         }
+                        // And what it left beside them: no data ever existed, so a log of
+                        // writes under the old key must not be replayed into the new database.
+                        for stale in [
+                            keys.clone(),
+                            sidecar(path, "-wal"),
+                            sidecar(path, "-shm"),
+                            sidecar(path, "-journal"),
+                        ] {
+                            match std::fs::remove_file(&stale) {
+                                Ok(()) => {}
+                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                                Err(e) => return Err(OpenError::KeysFile(stale, e)),
+                            }
+                        }
                     }
                     _ => return Err(DataKeyError::DatabaseMissing.into()),
                 }
@@ -464,6 +478,13 @@ pub fn open_main(
             })
         }
     }
+}
+
+/// The file SQLite keeps beside the database: `-wal`, `-shm` or `-journal`.
+fn sidecar(db: &Path, suffix: &str) -> PathBuf {
+    let mut name = db.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
 }
 
 /// `almend.keys` says `ready`: the database exists and has been opened. A hard error if it
@@ -908,6 +929,10 @@ mod tests {
             if zero_bytes {
                 std::fs::write(dir.db(), b"").unwrap();
             }
+            // Leftovers of the cut-short start: they must not reach the new database.
+            for suffix in ["-wal", "-shm", "-journal"] {
+                std::fs::write(sidecar(&dir.db(), suffix), b"frames under the old key").unwrap();
+            }
             set_state(&dir, Some("creating"));
             let opened = open_main(&dir.db(), &store, &[]).unwrap();
             assert_eq!(opened.protection, Protection::Encrypted);
@@ -925,6 +950,20 @@ mod tests {
                 ["kept"]
             );
         }
+    }
+
+    #[test]
+    fn a_cut_short_first_start_without_a_usable_password_store_leaves_no_stale_keys() {
+        let dir = TempDir::new();
+        drop(open_main(&dir.db(), &MemoryStore::new(), &[]).unwrap());
+        remove_database(&dir);
+        set_state(&dir, Some("creating"));
+        let opened = open_main(&dir.db(), &Refusing, &[]).unwrap();
+        assert!(matches!(opened.protection, Protection::Plain(_)));
+        assert!(
+            !dir.0.join(KEYS_FILE).exists(),
+            "the old keys file was left"
+        );
     }
 
     #[test]
