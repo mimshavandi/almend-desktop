@@ -1432,7 +1432,17 @@ export function createMockApi(): Api {
     reloadSkills: async () => ({ skills: structuredClone(skills), problems: [], folder: "~/.local/share/almend/skills" }),
     openSkillsFolder: async () => null,
     cancelSkillImport: async () => null,
-    pickSkillFolder: async () => ({ name: "meeting-notes", exists: false }),
+    pickSkillFolder: async () => ({
+      status: "review" as const,
+      review: {
+        name: "meeting-notes",
+        description: "Turns rough notes into decisions and actions.",
+        tools: [],
+        files: [{ path: "SKILL.md", bytes: 412 }],
+        instructions: "List the decisions first, then the actions with an owner.",
+        exists: false,
+      },
+    }),
     importPickedSkill: async () => {
       const added: SkillInfo = { name: "meeting-notes", label: "Meeting notes", description: "Turns rough notes into decisions and actions.", allowed_tools: [], tools: [], source: "user" };
       if (!skills.some((s) => s.name === added.name)) skills.push(added);

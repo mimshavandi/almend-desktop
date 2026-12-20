@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Api } from "../ipc/commands";
-import type { ImportedSkill, PickedSkill, SkillsOverview } from "../ipc/types";
+import type { ImportedSkill, PickedSkill, SkillReview, SkillsOverview } from "../ipc/types";
 import { TooltipProvider } from "./primitives";
 import { SkillsCard } from "./Skills";
 import { ToastProvider } from "./toast";
@@ -10,6 +10,30 @@ afterEach(cleanup);
 
 const builtin = { name: "summarize", label: "Summarize", description: "Key points.", allowed_tools: [], tools: [], source: "builtin" as const };
 const mine = { name: "haiku", label: "Haiku", description: "Answers in haiku.", allowed_tools: ["artifact.*"], tools: [{ id: "artifact.*", label: "Artifacts" }], source: "user" as const };
+
+/** A folder the app checked and found fine: what the review shows. */
+function reviewOf(name: string, exists = false, over: Partial<SkillReview> = {}): PickedSkill {
+  return {
+    status: "review",
+    review: {
+      name,
+      description: "Turns rough notes into decisions.",
+      tools: [{ id: "artifact.*", label: "Artifacts" }],
+      files: [
+        { path: "SKILL.md", bytes: 1200 },
+        { path: "notes/extra.md", bytes: 900 },
+      ],
+      instructions: "List the decisions first.",
+      exists,
+      ...over,
+    },
+  };
+}
+
+async function addInReview() {
+  const dialog = await screen.findByTestId("skill-review");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Add skill" }));
+}
 
 function fake(first: SkillsOverview, afterReload: SkillsOverview, pick: PickedSkill | null | Error = null, imported?: ImportedSkill) {
   const calls: string[] = [];
@@ -146,10 +170,11 @@ describe("SkillsCard", () => {
   it("imports a picked folder without asking when the name is new", async () => {
     const added = { ...mine, name: "notes", label: "Notes" };
     const after = { skills: [builtin, mine, added], problems: [], folder: "/d" };
-    const { api, calls } = fake(empty, empty, { name: "notes", exists: false }, { name: "notes", overview: after });
+    const { api, calls } = fake(empty, empty, reviewOf("notes"), { name: "notes", overview: after });
     let changed = 0;
     ui(api, () => changed++);
     await choose("Import a skill folder…");
+    await addInReview();
     expect(await screen.findByText("Imported Notes")).toBeTruthy();
     expect(calls).toEqual(["pick", "import:false"]);
     expect(screen.getAllByTestId("skill-row")).toHaveLength(3);
@@ -157,9 +182,10 @@ describe("SkillsCard", () => {
   });
 
   it("asks before replacing a skill of the same name, and Cancel imports nothing", async () => {
-    const { api, calls } = fake(empty, empty, { name: "haiku", exists: true }, { name: "haiku", overview: empty });
+    const { api, calls } = fake(empty, empty, reviewOf("haiku", true), { name: "haiku", overview: empty });
     ui(api);
     await choose("Import a skill folder…");
+    await addInReview();
     const dialog = await screen.findByRole("alertdialog");
     expect(within(dialog).getByText("Replace “haiku”?")).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
@@ -167,6 +193,7 @@ describe("SkillsCard", () => {
     expect(calls).toEqual(["pick", "cancel"]);
 
     await choose("Import a skill folder…");
+    await addInReview();
     const again = await screen.findByRole("alertdialog");
     await waitFor(() => expect((within(again).getByRole("button", { name: "Replace" }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(within(again).getByRole("button", { name: "Replace" }));
@@ -180,9 +207,10 @@ describe("SkillsCard", () => {
       problems: [{ file: "sneaky/SKILL.md", message: "The skill scanner stopped it from loading: x.", source: "user" }],
       folder: "/d",
     };
-    const { api, calls } = fake(empty, empty, { name: "sneaky", exists: false }, { name: "sneaky", overview: bad });
+    const { api, calls } = fake(empty, empty, reviewOf("sneaky"), { name: "sneaky", overview: bad });
     ui(api);
     await choose("Import a skill folder…");
+    await addInReview();
     expect(await screen.findByText("Imported sneaky, but it didn't load. See below.")).toBeTruthy();
     expect(screen.getByTestId("skill-problems").textContent).toContain("scanner stopped it");
     expect(calls).toEqual(["pick", "import:false"]);
@@ -202,14 +230,69 @@ describe("SkillsCard", () => {
   });
 
   it("closes the question and says why when a replace fails", async () => {
-    const { api, calls } = fake(empty, empty, { name: "haiku", exists: true });
+    const { api, calls } = fake(empty, empty, reviewOf("haiku", true));
     ui(api);
     await choose("Import a skill folder…");
+    await addInReview();
     const dialog = await screen.findByRole("alertdialog");
     await waitFor(() => expect((within(dialog).getByRole("button", { name: "Replace" }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(within(dialog).getByRole("button", { name: "Replace" }));
     expect(await screen.findByText(/Couldn't replace the skill. nothing to import/)).toBeTruthy();
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     expect(calls).toEqual(["pick", "import:true"]);
+  });
+
+  it("shows the review before anything is saved: the files, the tools, the instructions, and Cancel saves nothing", async () => {
+    const { api, calls } = fake(empty, empty, reviewOf("notes"));
+    ui(api);
+    await choose("Import a skill folder…");
+    const dialog = await screen.findByTestId("skill-review");
+    expect(within(dialog).getByText("Add “notes”?")).toBeTruthy();
+    expect(within(dialog).getByText("Artifacts")).toBeTruthy();
+    expect(within(dialog).getByText("notes/extra.md")).toBeTruthy();
+    expect(within(dialog).getByText("1.2 KB")).toBeTruthy();
+    expect(within(dialog).getByText("Files (2, 2.1 KB)")).toBeTruthy();
+    expect(within(dialog).getByText("From a folder on this computer")).toBeTruthy();
+    expect(within(dialog).getByText("List the decisions first.")).toBeTruthy();
+    expect(calls).toEqual(["pick"]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByTestId("skill-review")).toBeNull());
+    expect(calls).toEqual(["pick", "cancel"]);
+  });
+
+  it("says no tools when the skill names none", async () => {
+    const { api } = fake(empty, empty, reviewOf("plain", false, { tools: [] }));
+    ui(api);
+    await choose("Import a skill folder…");
+    expect(within(await screen.findByTestId("skill-review")).getByText("No tools")).toBeTruthy();
+  });
+
+  it.each([
+    [{ kind: "bad_format", message: "name: `x` must match the folder" }, "This isn't a skill Almend can read", /must match the folder/],
+    [{ kind: "programs", files: [{ path: "scripts/run.sh", what: "script" }, { path: "bin/a.exe", what: "program" }] }, "This skill contains programs", /scripts\/run.sh/],
+    [{ kind: "not_text", path: "pic.dat" }, "This skill has a file that isn't text", /pic.dat/],
+    [{ kind: "too_large", files: 143, bytes: 6500000, max_files: 50, max_bytes: 1048576 }, "This skill is too big", /143 files and 6.2 MB. The most Almend takes is 50 files and 1.0 MB/],
+    [{ kind: "builtin_name", name: "code-review" }, "“code-review” is already a built-in skill", /code-review-team/],
+  ] as const)("refuses %j in plain words and saves nothing", async (refusal, title, text) => {
+    const { api, calls } = fake(empty, empty, { status: "refused", refusal } as PickedSkill);
+    ui(api);
+    await choose("Import a skill folder…");
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText(title)).toBeTruthy();
+    expect(dialog.textContent).toMatch(text);
+    expect(calls).toEqual(["pick"]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(calls).toEqual(["pick"]);
+  });
+
+  it("Choose another opens the picker again after a refusal", async () => {
+    const { api, calls } = fake(empty, empty, { status: "refused", refusal: { kind: "not_text", path: "x.dat" } });
+    ui(api);
+    await choose("Import a skill folder…");
+    const another = within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Choose another" });
+    await waitFor(() => expect((another as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(another);
+    await waitFor(() => expect(calls).toEqual(["pick", "pick"]));
   });
 });
