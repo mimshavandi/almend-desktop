@@ -273,6 +273,22 @@ describe("On this device: files found on this computer (#1049)", () => {
     expect(screen.getByText("x.gguf")).toBeTruthy();
     expect(screen.queryByText("/Users/me/.cache/x.gguf")).toBeNull();
   });
+
+  it("labels a model that isn't in Almend's list, and only that one (#1248)", async () => {
+    const found = row({ state: "ready" }, { id: "hfcache/owner/x", origin: "hf_cache", repo: "owner/x-GGUF", name: "x", location: "/m/x.gguf" });
+    ui(fake(found).api, found);
+    expect(await screen.findByText("Not on Almend's list")).toBeTruthy();
+    expect(screen.getByText("Almend hasn't tested this model. It comes from Hugging Face (owner/x-GGUF).")).toBeTruthy();
+    cleanup();
+    const hub = row({ state: "ready" }, { id: "hub/org/y", origin: "hub", repo: "org/y-GGUF", name: "y" });
+    ui(fake(hub).api, hub);
+    expect(await screen.findByText("Not on Almend's list")).toBeTruthy();
+    cleanup();
+    const listed = row({ state: "ready" }, { id: "qwen3-8b", origin: "catalog", name: "Qwen3 8B" });
+    ui(fake(listed).api, listed);
+    await screen.findByText("Qwen3 8B");
+    expect(screen.queryByText("Not on Almend's list")).toBeNull();
+  });
 });
 
 describe("On this device: best fit first (#1049)", () => {
