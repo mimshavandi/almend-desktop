@@ -1,4 +1,4 @@
-import { FolderInput, FolderOpen, Plus, RefreshCw } from "lucide-react";
+import { FileArchive, FolderInput, FolderOpen, Plus, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Api } from "../ipc/commands";
 import { errorMessage, type SkillInfo, type SkillRefusal, type SkillReview, type SkillsOverview } from "../ipc/types";
@@ -22,6 +22,7 @@ export function SkillsCard({ api, onChanged }: { api: Api; onChanged?: () => voi
   const [reviewing, setReviewing] = useState<SkillReview | null>(null);
   const [refused, setRefused] = useState<SkillRefusal | null>(null);
   const [adding, setAdding] = useState(false);
+  const [source, setSource] = useState<"folder" | "zip">("folder");
   const [replacing, setReplacing] = useState(false);
   const [replaceName, setReplaceName] = useState("");
   const [importing, setImporting] = useState(false);
@@ -81,12 +82,13 @@ export function SkillsCard({ api, onChanged }: { api: Api; onChanged?: () => voi
 
   // The app holds the pick; the page never names a path. Choosing a folder checks it and shows
   // the review (or why it can't be imported); nothing is saved until Add skill.
-  const importFolder = async () => {
+  const importFrom = async (kind: "folder" | "zip") => {
     if (importing) return;
     setImporting(true);
     try {
-      const picked = await api.pickSkillFolder();
+      const picked = await (kind === "zip" ? api.pickSkillZip() : api.pickSkillFolder());
       if (picked === null) return;
+      setSource(kind);
       if (picked.status === "refused") setRefused(picked.refusal);
       else setReviewing(picked.review);
     } finally {
@@ -174,7 +176,8 @@ export function SkillsCard({ api, onChanged }: { api: Api; onChanged?: () => voi
           triggerRef={addRef}
           trigger={<Plus {...ICON} aria-hidden="true" />}
           entries={[
-            { kind: "item", label: "Import a skill folder…", icon: <FolderInput {...ICON} aria-hidden="true" />, failure: "Couldn't import the skill", ...(importing ? { disabled: "Importing…" } : {}), run: importFolder },
+            { kind: "item", label: "Import a skill folder…", icon: <FolderInput {...ICON} aria-hidden="true" />, failure: "Couldn't import the skill", ...(importing ? { disabled: "Importing…" } : {}), run: () => importFrom("folder") },
+            { kind: "item", label: "Import a skill .zip file…", icon: <FileArchive {...ICON} aria-hidden="true" />, failure: "Couldn't import the skill", ...(importing ? { disabled: "Importing…" } : {}), run: () => importFrom("zip") },
             { kind: "item", label: "Open skills folder", icon: <FolderOpen {...ICON} aria-hidden="true" />, failure: "Couldn't open the folder", run: openFolder },
             {
               kind: "item",
@@ -274,7 +277,7 @@ export function SkillsCard({ api, onChanged }: { api: Api; onChanged?: () => voi
       </ConfirmDialog>
       <SkillReviewDialog
         review={reviewing}
-        source="From a folder on this computer"
+        source={source === "zip" ? "From a .zip file on this computer" : "From a folder on this computer"}
         busy={adding}
         onAdd={() => void addSkill()}
         onCancel={cancelReview}
@@ -285,7 +288,7 @@ export function SkillsCard({ api, onChanged }: { api: Api; onChanged?: () => voi
         onClose={() => setRefused(null)}
         onChooseAnother={() => {
           setRefused(null);
-          void importFolder();
+          void importFrom(source);
         }}
         returnFocusTo={addRef}
       />

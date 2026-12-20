@@ -614,6 +614,7 @@ function fakeApi() {
     openSkillsFolder: async () => null,
     cancelSkillImport: async () => null,
     pickSkillFolder: async () => null,
+    pickSkillZip: async () => null,
     importPickedSkill: async () => {
       throw new Error("not used");
     },

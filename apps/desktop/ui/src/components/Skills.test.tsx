@@ -307,4 +307,21 @@ describe("SkillsCard", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(calls).toEqual(["pick", "import:false", "cancel"]));
   });
+
+  it("imports a .zip the same way: review first, source says it is a zip, Add skill saves", async () => {
+    const added = { ...mine, name: "notes", label: "Notes" };
+    const after = { skills: [builtin, mine, added], problems: [], folder: "/d" };
+    const { api, calls } = fake(empty, empty, reviewOf("notes"), { name: "notes", overview: after });
+    (api as unknown as { pickSkillZip: () => Promise<PickedSkill> }).pickSkillZip = async () => {
+      calls.push("pick-zip");
+      return reviewOf("notes");
+    };
+    ui(api);
+    await choose("Import a skill .zip file…");
+    const dialog = await screen.findByTestId("skill-review");
+    expect(within(dialog).getByText("From a .zip file on this computer")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add skill" }));
+    expect(await screen.findByText("Imported Notes")).toBeTruthy();
+    expect(calls).toEqual(["pick-zip", "import:false"]);
+  });
 });
