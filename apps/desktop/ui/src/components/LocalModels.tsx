@@ -22,7 +22,6 @@ export const SMALL = { size: 12, strokeWidth: 1.5 } as const;
 /** How long Undo stays on the toast after Remove (#176); the app deletes the file a little later. */
 export const REMOVE_UNDO_MS = 10_000;
 
-/** One of the models we recommend, from the catalogue's flag (#219). */
 /** `2026-12-03` as "3 Dec 2026" (fixed, not the device's locale, so the line reads the same everywhere). */
 function day(iso: string | null): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso ?? "");
@@ -31,6 +30,7 @@ function day(iso: string | null): string {
   return `${Number(m[3])} ${months[Number(m[2]) - 1] ?? m[2]} ${m[1]}`;
 }
 
+/** One of the models we recommend, from the catalogue's flag (#219). */
 export function RecommendedBadge() {
   return (
     <Badge tone="neutral" icon={<ThumbsUp {...SMALL} aria-hidden="true" />}>
@@ -625,6 +625,7 @@ function LocalModelRowView({
         strip(
           bar(s.done, s.total, `Paused at ${formatBytes(s.done)} of ${formatBytes(s.total)}`),
           <>
+            {!blocked && (
             <IconButton
               size="sm"
               label="Resume download"
@@ -634,6 +635,7 @@ function LocalModelRowView({
             >
               <Play {...ICON} aria-hidden="true" />
             </IconButton>
+            )}
             {cancelButton}
           </>,
         )}

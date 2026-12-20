@@ -1161,6 +1161,21 @@ impl<B: InferenceBackend> LocalModels<B> {
             })
     }
 
+    /// The refusal for a repo on the list, for a download that doesn't go through `download`
+    /// (Add a model from Hugging Face). Whole-repo entries only: the file isn't known yet.
+    pub fn refuse_repo(&self, repo: &str) -> Result<(), String> {
+        match lock(&self.denylist)
+            .list()
+            .and_then(|l| l.blocking(repo, None))
+        {
+            Some(b) => Err(format!(
+                "{repo} is on Almend's list of blocked models: {}",
+                b.reason
+            )),
+            None => Ok(()),
+        }
+    }
+
     /// What this build knows about the list, for the Models page.
     pub fn denylist_status(&self) -> crate::denylist::Status {
         lock(&self.denylist).clone()
@@ -3306,6 +3321,11 @@ mod tests {
         lm.set_denylist(crate::denylist::Status::Active(list));
         assert!(!lm.is_ready("m"), "never loaded");
         assert!(lm.ready().is_empty(), "never offered");
+        assert!(
+            lm.refuse_repo(&repo)
+                .is_err_and(|e| e.contains("Known bad"))
+        );
+        assert!(lm.refuse_repo("other/repo").is_ok());
         let lm = Arc::new(lm);
         assert!(lm.download("m").is_err_and(|e| e.contains("Known bad")));
         let row = &lm.rows()[0];

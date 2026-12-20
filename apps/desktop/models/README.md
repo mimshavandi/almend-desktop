@@ -12,7 +12,9 @@ the Models page says so; there is no unsigned fallback.
   `listed` (`YYYY-MM-DD`). `dn_models::denylist::parse` checks every field.
 - **Matching:** by repo, case-insensitive, and for an entry with a file hash, by that hash.
   Catalogue models are matched with their pinned hash; files found on a computer by repo only
-  (their hash isn't known without reading them).
+  (their hash isn't known without reading them). Add a model from Hugging Face refuses a
+  blocked repo before downloading; a file-hash entry is enforced for catalogue models only, so
+  the list names whole repos where it must also stop a file added from Hugging Face.
 - **Age:** more than 30 days after `issued`, the Models page warns that the list is old.
 - **Keys and signing:** the owner's key and steps are in [docs/releasing.md](../../../docs/releasing.md)
   ("Blocked-models key"). `denylist.pub` is empty until the owner makes a key; `build.rs` refuses
