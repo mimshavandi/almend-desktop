@@ -260,9 +260,20 @@ pub async fn node_addons(state: AppStateRef<'_>) -> IpcResult<super::node_addons
 /// that doesn't come is `node_unconfirmed` and the switch stays where the Node last said.
 #[tauri::command]
 pub async fn node_addons_set_paused(state: AppStateRef<'_>, paused: bool) -> IpcResult<bool> {
-    use dn_sync::transport;
+    /// How long to wait for the Node's answer once the message has left.
     const ANSWER_SECS: u64 = 30;
-    let (keys, link, mut ch) = crate::node::member_channel(state.inner()).await?;
+    set_node_paused(state.inner(), paused, ANSWER_SECS).await
+}
+
+/// [`node_addons_set_paused`], waiting `answer_secs` for the Node's answer; Stop everything
+/// (#1252) waits less than the add-ons screen does.
+pub(crate) async fn set_node_paused(
+    state: &std::sync::Arc<crate::state::AppState>,
+    paused: bool,
+    answer_secs: u64,
+) -> IpcResult<bool> {
+    use dn_sync::transport;
+    let (keys, link, mut ch) = crate::node::member_channel(state).await?;
     let result = async {
         let nonce = dn_sync::change::GroupId::random()
             .map_err(|e| IpcError::new("node", e.to_string()))?
@@ -271,7 +282,7 @@ pub async fn node_addons_set_paused(state: AppStateRef<'_>, paused: bool) -> Ipc
             dn_sync::pause::sign_pause(&keys, link.node.id, paused, dn_store::now_ms(), nonce)
                 .map_err(|e| IpcError::new("node", e))?;
         let sent = tokio::time::timeout(
-            std::time::Duration::from_secs(ANSWER_SECS),
+            std::time::Duration::from_secs(answer_secs),
             transport::send_set_paused(&mut ch, &message, &signature),
         )
         .await;

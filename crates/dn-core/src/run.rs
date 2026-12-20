@@ -33,6 +33,10 @@ pub enum StopReason {
     ToolErrors,
     /// The run reached its wall-clock limit (#513). What it did so far is kept.
     TimeLimit,
+    /// The run used the most tokens one answer may use (#1252, ADR-0020 §8): everything it
+    /// sent to and got from the model, summed over its steps. What it did so far is kept; this
+    /// is not a failure.
+    TokenLimit,
 }
 
 /// The context assembler's slots, in their fixed order (ADR-0020 §2.2, as amended:

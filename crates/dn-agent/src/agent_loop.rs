@@ -42,6 +42,9 @@ pub struct LoopConfig {
     pub max_tool_error_streak: u32,
     /// The run's wall-clock limit (#513); `None` for none.
     pub time_limit: Option<std::time::Duration>,
+    /// The most tokens the run may use, input and output of every step summed (#1252); `None`
+    /// for no limit. A run that reaches it stops, keeps what it wrote, and says so.
+    pub max_total_tokens: Option<u64>,
     /// The run belongs to an incognito chat (passed to tools, #510).
     pub incognito: bool,
     /// The provider's own web search, when the person chose it in Settings (#369).
@@ -54,6 +57,28 @@ pub const MAX_IDENTICAL_CALLS: u32 = 3;
 /// shows its Choose model and Try again buttons for a note that starts with it (design
 /// ToolCallCard, approved 2026-12-17).
 pub const MODEL_FAILED_PREFIX: &str = "This model couldn't finish after ";
+
+/// How the stop note of a run that used up its tokens starts. The UI shows **Change limit**
+/// for a message whose note starts with it (design StopEverything, approved 2026-12-20).
+pub const TOKEN_LIMIT_PREFIX: &str = "This answer stopped at its limit of ";
+
+/// The note for [`StopReason::TokenLimit`]: "This answer stopped at its limit of 200,000
+/// tokens."
+pub fn token_limit_note(limit: u64) -> String {
+    let digits = limit.to_string();
+    let mut grouped = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(c);
+    }
+    format!("{TOKEN_LIMIT_PREFIX}{grouped} tokens.")
+}
+
+/// What a streamed piece of text is counted as while its step has not reported its usage
+/// yet: one token for every four bytes.
+const BYTES_PER_TOKEN: u64 = 4;
 
 /// The default for [`LoopConfig::max_tool_error_streak`].
 pub const MAX_TOOL_ERROR_STREAK: u32 = 3;
@@ -73,6 +98,7 @@ impl LoopConfig {
             max_identical_calls: MAX_IDENTICAL_CALLS,
             max_tool_error_streak: MAX_TOOL_ERROR_STREAK,
             time_limit: None,
+            max_total_tokens: None,
             incognito: false,
             native_web_search: None,
         }
@@ -92,6 +118,7 @@ impl LoopConfig {
             max_identical_calls: MAX_IDENTICAL_CALLS,
             max_tool_error_streak: MAX_TOOL_ERROR_STREAK,
             time_limit: None,
+            max_total_tokens: None,
             incognito: false,
             native_web_search: None,
         }
@@ -352,6 +379,9 @@ async fn run(
     let mut call_counts: std::collections::HashMap<(String, String), u32> =
         std::collections::HashMap::new();
     let mut error_streak = 0u32;
+    // Tokens the finished steps used, input and output (#1252).
+    let mut spent: u64 = 0;
+    let token_limit = cfg.max_total_tokens;
     // Set once a step of this run has called one of `cfg.low_after_tools`.
     let mut low_now = false;
     // Every failed call of the current streak was one of the app's own tools.
@@ -370,6 +400,13 @@ async fn run(
         if time_up() {
             let mut o = outcome(messages, meter, StopReason::TimeLimit, final_text, &last);
             o.stop_note = Some(time_note());
+            return Ok(o);
+        }
+        if let Some(limit) = token_limit
+            && spent >= limit
+        {
+            let mut o = outcome(messages, meter, StopReason::TokenLimit, final_text, &last);
+            o.stop_note = Some(token_limit_note(limit));
             return Ok(o);
         }
         meter.step();
@@ -422,6 +459,10 @@ async fn run(
         let mut got_done = false;
         let mut cancelled = false;
         let mut timed_out = false;
+        let mut over_limit = false;
+        // Bytes this step has streamed so far (text, reasoning, a tool call being written),
+        // counted as tokens until the step reports its own usage.
+        let mut streamed: u64 = 0;
         loop {
             let ev = async {
                 tokio::select! {
@@ -457,13 +498,17 @@ async fn run(
                     return Err(e);
                 }
                 Some(Ok(StreamEvent::TextDelta { text: t })) => {
+                    streamed += t.len() as u64;
                     text.push_str(&t);
                     on_event(AgentEvent::TextDelta { step, text: t });
                 }
                 Some(Ok(StreamEvent::ReasoningDelta { text: t })) => {
+                    streamed += t.len() as u64;
                     on_event(AgentEvent::ReasoningDelta { step, text: t });
                 }
                 Some(Ok(StreamEvent::ToolCallProgress { name, bytes })) => {
+                    // The size so far, not a chunk: the biggest seen is what is written.
+                    streamed = streamed.max(u64::from(bytes));
                     on_event(AgentEvent::ToolCallProgress { step, name, bytes });
                 }
                 Some(Ok(StreamEvent::ToolCall { call })) => calls.push(call),
@@ -489,6 +534,7 @@ async fn run(
                         }
                     }
                     builder.reported(u.input_tokens);
+                    spent += u64::from(u.input_tokens) + u64::from(u.output_tokens);
                     on_event(AgentEvent::StepFinished {
                         step,
                         finish_reason,
@@ -496,8 +542,26 @@ async fn run(
                     });
                 }
             }
+            // A step that is still writing counts what it has written, so a model stuck in a
+            // loop inside one answer is stopped without waiting for the step to end.
+            if !got_done
+                && let Some(limit) = token_limit
+                && spent + streamed / BYTES_PER_TOKEN > limit
+            {
+                over_limit = true;
+                break;
+            }
         }
         drop(stream); // cancels the model call if it is still running
+        if over_limit {
+            // Keep the partial answer, but not half-announced tool calls.
+            if !text.is_empty() {
+                messages.push(ChatMessage::text(Role::Assistant, text.clone()));
+            }
+            let mut o = outcome(messages, meter, StopReason::TokenLimit, text, &last);
+            o.stop_note = Some(token_limit_note(token_limit.unwrap_or_default()));
+            return Ok(o);
+        }
         if cancelled || timed_out {
             // Keep the partial answer, but not half-announced tool calls.
             if !text.is_empty() {

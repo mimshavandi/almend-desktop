@@ -843,6 +843,14 @@ fn start(
     cfg.conversation_id = Some(conversation_id);
     // A chat request stops after this long, saying so (#513).
     cfg.time_limit = Some(CHAT_TIME_LIMIT);
+    // The most tokens this answer may use (#1252), as the setting is now. Settings that
+    // can't be read leave the default in force: an answer is never left without a limit.
+    cfg.max_total_tokens = Some(u64::from(
+        state
+            .settings()
+            .map(|s| s.answer_token_limit())
+            .unwrap_or(crate::settings::DEFAULT_ANSWER_TOKEN_LIMIT),
+    ));
     // The model's own web search, if the person turned it on for this model (#369). The
     // request still passes the consent guard below: nothing goes out that it would refuse.
     cfg.native_web_search = native_web_search(state, &model);
@@ -1201,6 +1209,9 @@ fn finish_of(stop: StopReason) -> (FinishReason, MessageStatus, &'static str) {
         StopReason::RepeatedCall => (FinishReason::Error, MessageStatus::Error, "repeated_call"),
         StopReason::ToolErrors => (FinishReason::Error, MessageStatus::Error, "tool_errors"),
         StopReason::TimeLimit => (FinishReason::Error, MessageStatus::Error, "time_limit"),
+        // The answer keeps what it wrote and is complete: reaching the limit is not a failure
+        // (#1252). Its note, stored with it, starts with `TOKEN_LIMIT_PREFIX`.
+        StopReason::TokenLimit => (FinishReason::Length, MessageStatus::Complete, "token_limit"),
     }
 }
 
@@ -1371,7 +1382,9 @@ fn persist(
             tracing::warn!("couldn't record which memories an answer used: {e}");
         }
     }
-    if let Some(message) = note {
+    if let Some(message) = note
+        && outcome.result.stop != StopReason::TokenLimit
+    {
         // A stuck stop (#513): what was done is stored; the note says why it stopped.
         return Ok(ChatEvent::Error {
             message_id: placeholder,
@@ -1794,6 +1807,63 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn an_answer_that_reaches_the_token_limit_stops_and_keeps_what_it_wrote() {
+        let st = state(0);
+        let mut settings = st.settings().unwrap();
+        settings.answer_token_limit = Some(1_024);
+        st.save_settings(&settings).unwrap();
+        let conv = st.create_conversation().unwrap();
+        let (events, sink) = sink();
+        // The fake quotes the message back: well over 1,024 tokens once it has written it.
+        send(&st, conv.id, "word ".repeat(2_000), sink).unwrap();
+        wait_idle(&st, conv.id).await;
+
+        let evs = events.lock().unwrap().clone();
+        // Not an error: the answer is complete and the event says why it stopped.
+        assert!(
+            matches!(
+                evs.last(),
+                Some(ChatEvent::Done {
+                    finish_reason: FinishReason::Length,
+                    stop: "token_limit",
+                    ..
+                })
+            ),
+            "{:?}",
+            evs.last()
+        );
+        let db = st.db().unwrap();
+        let msgs = store::list_messages(&db, conv.id).unwrap();
+        let answer = &msgs[1];
+        assert_eq!(answer.status, MessageStatus::Complete);
+        assert!(
+            answer.text().starts_with("**Dev fake model**"),
+            "what was written is kept"
+        );
+        assert!(answer.text().len() < 10_000, "the quote was cut short");
+        assert_eq!(
+            answer.error.as_deref(),
+            Some("This answer stopped at its limit of 1,024 tokens.")
+        );
+        let run = crate::runs::for_message(&db, answer.id).unwrap().unwrap();
+        assert_eq!(run.stop, StopReason::TokenLimit);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_limit_defaults_and_refuses_numbers_outside_its_range() {
+        let st = state(0);
+        let mut s = st.settings().unwrap();
+        assert_eq!(s.answer_token_limit(), 200_000);
+        for bad in [0, 1_023, 10_000_001] {
+            s.answer_token_limit = Some(bad);
+            assert!(st.save_settings(&s).is_err(), "{bad} was saved");
+        }
+        s.answer_token_limit = Some(50_000);
+        st.save_settings(&s).unwrap();
+        assert_eq!(st.settings().unwrap().answer_token_limit(), 50_000);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn send_streams_and_persists() {
         let st = state(0);
         let conv = st.create_conversation().unwrap();
@@ -1945,6 +2015,41 @@ mod tests {
             .find(|m| m.id == started.assistant_message.id)
             .unwrap();
         assert_eq!(stored.text(), expected);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stop_everything_stops_the_answers_of_two_chats_and_each_keeps_its_text() {
+        let st = state(20);
+        let (c1, c2) = (
+            st.create_conversation().unwrap(),
+            st.create_conversation().unwrap(),
+        );
+        let (e1, s1) = sink();
+        let (e2, s2) = sink();
+        send(&st, c1.id, "first".into(), s1).unwrap();
+        send(&st, c2.id, "second".into(), s2).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        for events in [&e1, &e2] {
+            while !events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, ChatEvent::TextDelta { .. }))
+            {
+                assert!(std::time::Instant::now() < deadline, "no text streamed");
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        }
+        let summary = crate::stop_everything::run(&st).await.unwrap();
+        assert!(!summary.idle);
+        assert_eq!((summary.answers, summary.answers_left), (2, 0));
+        for c in [c1.id, c2.id] {
+            wait_idle(&st, c).await;
+            let db = st.db().unwrap();
+            let msgs = store::list_messages(&db, c).unwrap();
+            assert_eq!(msgs[1].status, MessageStatus::Cancelled);
+            assert!(!msgs[1].text().is_empty(), "the partial text is kept");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

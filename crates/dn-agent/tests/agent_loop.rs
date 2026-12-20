@@ -986,6 +986,95 @@ async fn the_time_limit_is_checked_between_tool_calls_never_cutting_one_off() {
     assert!(last_text(out.messages.last().unwrap()).contains("time limit"));
 }
 
+// ---------- the answer's token limit (#1252) ----------
+
+#[tokio::test]
+async fn the_token_limit_stops_a_run_whose_steps_add_up_to_it_and_keeps_its_work() {
+    // Two steps of 60 tokens each (input and output together) against a limit of 100: the
+    // second step's tools ran, the third step never starts.
+    let model = ScriptedModel::new(vec![
+        vec![
+            call("a", "search", json!({"q": "one"})),
+            done(FinishReason::ToolCalls, 40, 20),
+        ],
+        vec![
+            call("b", "search", json!({"q": "two"})),
+            done(FinishReason::ToolCalls, 40, 20),
+        ],
+        vec![text("never"), done(FinishReason::Stop, 1, 1)],
+    ]);
+    let mut c = cfg();
+    c.max_total_tokens = Some(100);
+    let tools = NotesTools::default();
+    let out = run_loop(
+        &model,
+        &tools,
+        &c,
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.result.stop, StopReason::TokenLimit);
+    assert_eq!(model.requests().len(), 2, "no third model call");
+    assert!(consistent(&out.messages), "every call has its result");
+    let note = out.stop_note.unwrap();
+    assert_eq!(note, "This answer stopped at its limit of 100 tokens.");
+    assert!(note.starts_with(dn_agent::TOKEN_LIMIT_PREFIX));
+}
+
+#[tokio::test]
+async fn the_token_limit_stops_a_step_that_never_ends_and_keeps_what_it_wrote() {
+    // One step that keeps writing: 4 bytes count as a token, so the limit of 50 is passed
+    // after about 200 bytes, long before the (never sent) end of the step.
+    let mut events: Vec<StreamEvent> = (0..100).map(|_| text("loop loop loop ")).collect();
+    events.push(done(FinishReason::Stop, 10, 400));
+    let model = ScriptedModel::new(vec![events]);
+    let mut c = cfg();
+    c.max_total_tokens = Some(50);
+    let out = run_loop(
+        &model,
+        &NotesTools::default(),
+        &c,
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.result.stop, StopReason::TokenLimit);
+    assert!(out.final_text.is_empty() || out.final_text.len() < 100 * 15);
+    let kept = last_text(out.messages.last().unwrap());
+    assert!(
+        kept.starts_with("loop loop"),
+        "the text so far is kept: {kept}"
+    );
+    assert!(kept.len() < 100 * 15, "the rest was never written");
+    assert!(out.stop_note.unwrap().contains("limit of 50 tokens"));
+}
+
+#[tokio::test]
+async fn with_no_token_limit_or_room_left_a_run_is_not_stopped() {
+    for limit in [None, Some(10_000)] {
+        let model = ScriptedModel::new(vec![vec![text("Fine"), done(FinishReason::Stop, 100, 50)]]);
+        let mut c = cfg();
+        c.max_total_tokens = limit;
+        let out = run_loop(
+            &model,
+            &NotesTools::default(),
+            &c,
+            history(),
+            &CancelToken::new(),
+            &mut |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.result.stop, StopReason::Completed, "{limit:?}");
+        assert!(out.stop_note.is_none());
+    }
+}
+
 // ---------- run_finished (#510) ----------
 
 /// Records the runs it was told had finished.
