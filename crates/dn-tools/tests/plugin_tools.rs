@@ -561,3 +561,58 @@ async fn a_user_lowering_a_tools_tier_doesnt_open_it_to_a_lower_tier_handler() {
     }
     assert!(h.calls().is_empty());
 }
+
+/// Never returns.
+struct Hangs;
+
+impl InProcessTool for Hangs {
+    fn call<'a>(
+        &'a self,
+        _ctx: &'a CallContext,
+        _arguments: serde_json::Value,
+    ) -> BoxFuture<'a, Result<McpCallOutput, ToolError>> {
+        Box::pin(async { std::future::pending().await })
+    }
+}
+
+#[tokio::test]
+async fn an_in_process_tool_that_never_returns_is_stopped_at_its_limit() {
+    let (ex, mut rx, _db) = common::executor_with_ledger();
+    ex.set_in_process_timeout(Duration::from_millis(200));
+    let tools: Vec<PluginTool> = [
+        ("hang_read", RiskTier::Read),
+        ("hang_write", RiskTier::ExternalWrite),
+    ]
+    .into_iter()
+    .map(|(name, risk)| {
+        let mut t = tool(name, risk, RiskTier::Read, Arc::new(Recorder::default()));
+        t.handler = Arc::new(Hangs);
+        t.idempotency_key_field = Some("k".into());
+        t
+    })
+    .collect();
+    ex.add_plugin("p", tools).unwrap();
+    for name in ["hang_read", "hang_write"] {
+        let id = format!("plugin.p.{name}");
+        let run = Id::new();
+        let ex2 = ex.clone();
+        let mut task = tokio::spawn(async move {
+            ex2.execute(
+                &ctx_in("c", run),
+                &call("1", &id, serde_json::json!({"k": name})),
+            )
+            .await
+        });
+        let out = loop {
+            tokio::select! {
+                r = &mut task => break r.unwrap(),
+                req = rx.recv() => { req.unwrap().respond(ApprovalDecision::Approve); }
+            }
+        };
+        let shown = format!("{:?}", out.unwrap_err());
+        assert!(shown.contains("took too long"), "{shown}");
+    }
+    // The write may have gone through, so it is listed as unknown, never as failed.
+    let unknown = ex.unknown_outcomes().unwrap();
+    assert_eq!(unknown.len(), 1, "{unknown:?}");
+}

@@ -331,3 +331,13 @@ The skill-script sandbox (§2) isn't affected: it uses Landlock and seccomp, cre
 - **Option 1 on stock 24.04:** the profile loads, and the namespaces and the loopback come up. **Still open:** the self-test's service probes, which come with the Linux service path (A-1).
 - **22.04 and Debian 12:** neither restricts user namespaces, so neither needs the profile. On their stock kernels (Landlock ABI 1 and 2) the sandbox is unavailable, and the refusal names the fix: Ubuntu's HWE kernel, or Debian's bookworm-backports kernel. With those kernels (ABI 4 and 6) the self-test passes.
 - **CI:** the Linux job either turns the restriction off for the test (`kernel.apparmor_restrict_unprivileged_userns=0`) or loads the profile. Either one is a workflow change, which needs the owner's OK.
+
+## Amendment C (owner design approved 2026-12-20): limits for local tool servers and add-on tools, and a stronger confirmation for full access (#1243)
+
+- **Keep the opt-out.** "Run without sandbox" stays (A, Q-A1). It now needs more than a radio choice.
+- **Stronger confirmation.** Choosing it shows the full command line that will run and a tick, "I trust this program". A server can't be saved to run with full access without the tick, and it is asked each time it is saved. The launch dialog still names the exact command and asks again if it changes.
+- **Memory limit for a local server, sandboxed or not.** 1 GB by default, the person can change it (1 MB to 64 GB). The server and the programs it starts are checked together once a second; past the limit they are stopped and the server's details say so. Resident memory is polled, so a program can pass the limit briefly between checks. It is the same method the skill runner uses.
+- **Wall time for a call.** The most one call to a local server may take is 2 minutes by default (1 s to 1 hour); past it the call is cancelled. This replaces the 60 s default of the per-request timeout; a server added earlier keeps what it had saved.
+- **Add-on tools.** An in-process tool call is stopped after 2 minutes. A write that is stopped is recorded as outcome unknown, not failed, because it may have gone through.
+- **What this doesn't do.** It doesn't limit the CPU, the disk, or the number of programs a server starts, and it doesn't make a full-access program safe: it still reads and changes the person's files.
+

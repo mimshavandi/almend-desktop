@@ -623,6 +623,46 @@ fn drain<R: Read + Send + 'static>(
     })
 }
 
+/// Stops the process `pid` and every program it started if together they use more than
+/// `limit` bytes of memory. Returns the amount used when it did, for the message.
+pub fn stop_if_over_memory(pid: u32, limit: u64) -> Option<u64> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+    let mut sys = System::new();
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().with_memory(),
+    );
+    let root = Pid::from_u32(pid);
+    sys.process(root)?;
+    // The process and everything below it.
+    let mut tree = vec![root];
+    let mut i = 0;
+    while i < tree.len() {
+        let parent = tree[i];
+        for (p, proc) in sys.processes() {
+            if proc.parent() == Some(parent) && !tree.contains(p) {
+                tree.push(*p);
+            }
+        }
+        i += 1;
+    }
+    let used: u64 = tree
+        .iter()
+        .filter_map(|p| sys.process(*p))
+        .map(sysinfo::Process::memory)
+        .sum();
+    if used <= limit {
+        return None;
+    }
+    for p in tree.iter().rev() {
+        if let Some(proc) = sys.process(*p) {
+            proc.kill();
+        }
+    }
+    Some(used)
+}
+
 type Watched = (std::process::ExitStatus, Option<Killed>, u64, u64);
 
 /// Polls the run until it ends or passes a limit, then kills it.

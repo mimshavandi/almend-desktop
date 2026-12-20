@@ -188,7 +188,20 @@ struct Conn {
     /// A sandboxed server's egress proxy: it lives exactly as long as this connection, and
     /// each new connection starts its own before the server does (ADR-0021 A3).
     _proxy: Option<dn_sandbox::egress::EgressProxy>,
+    /// Stops the server when it passes its memory limit; ends with the connection.
+    _memory_watch: Option<AbortOnDrop>,
 }
+
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// How often a local server's memory is checked.
+const MEMORY_POLL: std::time::Duration = std::time::Duration::from_secs(1);
 
 impl Conn {
     async fn close(mut self) {
@@ -334,6 +347,33 @@ impl McpClient {
     }
 
     /// Last stderr lines of a stdio server (for developer messages; may contain paths).
+    /// Stops a local server, and what it started, if it passes the memory limit the person
+    /// set (1 GB unless changed), and says so where the server's diagnostics are shown.
+    fn watch_memory(&self, pid: Option<u32>) -> Option<AbortOnDrop> {
+        let pid = pid?;
+        let limit = self.config.memory_limit_mb.saturating_mul(1024 * 1024);
+        let (tail, mb) = (self.stderr_tail.clone(), self.config.memory_limit_mb);
+        let task = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(MEMORY_POLL).await;
+                let over = tokio::task::spawn_blocking(move || {
+                    dn_sandbox::stop_if_over_memory(pid, limit)
+                })
+                .await;
+                if let Ok(Some(used)) = over {
+                    if let Ok(mut t) = tail.lock() {
+                        t.push_back(format!(
+                            "[Almend stopped this program: it used {} MB, more than its limit of {mb} MB]",
+                            used / (1024 * 1024)
+                        ));
+                    }
+                    break;
+                }
+            }
+        });
+        Some(AbortOnDrop(task.abort_handle()))
+    }
+
     pub fn stderr_tail(&self) -> Vec<String> {
         self.stderr_tail
             .lock()
@@ -735,6 +775,7 @@ impl McpClient {
                         service,
                         child: Some(guard),
                         _proxy: proxy,
+                        _memory_watch: self.watch_memory(pid),
                     }),
                     Err(e) => {
                         guard.terminate().await;
@@ -792,6 +833,7 @@ impl McpClient {
                     .map(|service| Conn {
                         service,
                         child: None,
+                        _memory_watch: None,
                         _proxy: None,
                     })
                     .map_err(|e| {

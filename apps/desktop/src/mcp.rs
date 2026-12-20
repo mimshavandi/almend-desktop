@@ -55,7 +55,12 @@ pub enum SandboxView {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum SandboxInput {
-    Unsandboxed,
+    /// Runs with the person's full access. `trusted` is the "I trust this program" tick: a
+    /// server can't be saved to run this way without it.
+    Unsandboxed {
+        #[serde(default)]
+        trusted: bool,
+    },
     Sandboxed {
         #[serde(default)]
         allow: Vec<String>,
@@ -74,6 +79,8 @@ pub enum TransportView {
         args: Vec<String>,
         env: Vec<ValueView>,
         sandbox: SandboxView,
+        memory_mb: u64,
+        call_seconds: u64,
     },
     StreamableHttp {
         url: String,
@@ -139,6 +146,15 @@ pub struct SandboxActivity {
     pub blocked: Vec<BlockedView>,
 }
 
+/// A local server's limits from the form: memory in MB, and the most one call may take.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct LimitsInput {
+    #[serde(default)]
+    pub memory_mb: Option<u64>,
+    #[serde(default)]
+    pub call_seconds: Option<u64>,
+}
+
 /// An env var or header from the form. For a secret, `value: None` keeps the stored one.
 #[derive(Clone, Debug, Deserialize)]
 pub struct ValueInput {
@@ -160,6 +176,9 @@ pub enum TransportInput {
         /// edited server's choice as it was while its program is the same.
         #[serde(default)]
         sandbox: Option<SandboxInput>,
+        /// The most memory and time it may use. Left out, the defaults apply.
+        #[serde(default)]
+        limits: LimitsInput,
     },
     StreamableHttp {
         url: String,
@@ -277,6 +296,9 @@ pub struct LaunchRequest {
     pub env: Vec<(String, Option<String>)>,
     /// How it will run: what the prompt says it may use.
     pub sandbox: LaunchSandbox,
+    /// The most memory (MB) and the most one call (seconds) it may use before it is stopped.
+    pub memory_mb: u64,
+    pub call_seconds: u64,
 }
 
 /// How a server about to start runs (a server with no choice yet never gets this far).
@@ -343,6 +365,8 @@ impl LaunchRequest {
                     }
                 },
                 server_name: cfg.display_name.clone().unwrap_or_else(|| cfg.id.clone()),
+                memory_mb: cfg.memory_limit_mb,
+                call_seconds: cfg.request_timeout_ms / 1000,
                 command: command.clone(),
                 args: args.clone(),
                 env: env
@@ -392,6 +416,10 @@ impl LaunchRequest {
                 }
             }
         }
+        t.push_str(&format!(
+            "\n\nIt is stopped if it uses more than {} MB of memory, and a call that takes longer than {} s is cancelled.",
+            self.memory_mb, self.call_seconds
+        ));
         t.push_str(&match &self.sandbox {
             LaunchSandbox::Unsandboxed => {
                 "\n\nIt runs with your full access: it can read and change your files and reach the internet. Allow it only if you trust it. You'll be asked again if the command changes."
@@ -546,7 +574,7 @@ fn sandbox_from_input(input: &SandboxInput) -> dn_tools::StdioSandbox {
         v.iter().map(|s| s.trim()).filter(|s| !s.is_empty())
     }
     match input {
-        SandboxInput::Unsandboxed => dn_tools::StdioSandbox::Unsandboxed,
+        SandboxInput::Unsandboxed { .. } => dn_tools::StdioSandbox::Unsandboxed,
         SandboxInput::Sandboxed {
             allow,
             read,
@@ -590,6 +618,7 @@ pub fn config_from_input(
             args,
             env,
             sandbox,
+            limits,
         } => {
             if !local_allowed {
                 return Err(invalid(LOCAL_SERVERS_UNAVAILABLE));
@@ -612,8 +641,20 @@ pub fn config_from_input(
                     &mut writes,
                 )?;
                 if let Some(input) = sandbox {
+                    // Full access needs the tick, every time it is saved.
+                    if matches!(input, SandboxInput::Unsandboxed { trusted: false }) {
+                        return Err(invalid(
+                            "To run this program with your full access, tick \"I trust this program\".",
+                        ));
+                    }
                     *choice = sandbox_from_input(input);
                 }
+            }
+            if let Some(mb) = limits.memory_mb {
+                c.memory_limit_mb = mb;
+            }
+            if let Some(s) = limits.call_seconds {
+                c.request_timeout_ms = s.saturating_mul(1000);
             }
             c
         }
@@ -753,6 +794,8 @@ pub fn view(
             args: args.clone(),
             env: value_views(env, &has_stored),
             sandbox: sandbox_view(sandbox),
+            memory_mb: cfg.memory_limit_mb,
+            call_seconds: cfg.request_timeout_ms / 1000,
         },
         McpTransport::StreamableHttp {
             url,
@@ -1454,6 +1497,7 @@ mod tests {
                 args: vec!["--root".into(), "/tmp".into()],
                 env: vec![],
                 sandbox: None,
+                limits: Default::default(),
             },
         };
         assert!(config_from_input(&input, |_| false, true).is_ok());
@@ -2049,6 +2093,7 @@ mod tests {
                 args: vec!["-v".into()],
                 env: vec![],
                 sandbox: None,
+                limits: Default::default(),
             },
         };
         st.save_mcp_server(&edit, Some("files")).unwrap();
@@ -2888,6 +2933,7 @@ mod tests {
                 args,
                 env: vec![secret("API_TOKEN", value)],
                 sandbox: None,
+                limits: Default::default(),
             },
         };
         st.save_mcp_server(&input(vec!["pkg-a".into()], Some("t0k")), None)
@@ -2925,6 +2971,7 @@ mod tests {
                 args: vec![],
                 env: vec![],
                 sandbox,
+                limits: Default::default(),
             },
         }
     }
@@ -2934,6 +2981,44 @@ mod tests {
             McpTransport::Stdio { sandbox, .. } => sandbox.clone(),
             _ => panic!("not stdio"),
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn full_access_needs_the_trust_tick_and_the_limits_are_kept() {
+        let no_tick = stdio_input(Some(SandboxInput::Unsandboxed { trusted: false }));
+        let e = config_from_input(&no_tick, |_| false, true).unwrap_err();
+        assert!(format!("{e:?}").contains("I trust this program"), "{e:?}");
+        let mut ticked = stdio_input(Some(SandboxInput::Unsandboxed { trusted: true }));
+        if let TransportInput::Stdio { limits, .. } = &mut ticked.transport {
+            limits.memory_mb = Some(2048);
+            limits.call_seconds = Some(30);
+        }
+        let (cfg, _) = config_from_input(&ticked, |_| false, true).unwrap();
+        assert_eq!(
+            (cfg.memory_limit_mb, cfg.request_timeout_ms),
+            (2048, 30_000)
+        );
+        // Left out, the defaults: 1 GB and 2 minutes.
+        let (cfg, _) = config_from_input(
+            &stdio_input(Some(SandboxInput::Unsandboxed { trusted: true })),
+            |_| false,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            (cfg.memory_limit_mb, cfg.request_timeout_ms),
+            (1024, 120_000)
+        );
+        // The launch dialog says what it is stopped at.
+        let text = LaunchRequest::of(&cfg).unwrap().dialog_text();
+        assert!(text.contains("1024 MB") && text.contains("120 s"), "{text}");
+        // A limit the config refuses is refused where it is saved.
+        let mut zero = stdio_input(Some(SandboxInput::Unsandboxed { trusted: true }));
+        if let TransportInput::Stdio { limits, .. } = &mut zero.transport {
+            limits.memory_mb = Some(0);
+        }
+        assert!(config_from_input(&zero, |_| false, true).is_err());
     }
 
     #[cfg(unix)]
@@ -2952,7 +3037,7 @@ mod tests {
             other => panic!("{other:?}"),
         }
         let (cfg, _) = config_from_input(
-            &stdio_input(Some(SandboxInput::Unsandboxed)),
+            &stdio_input(Some(SandboxInput::Unsandboxed { trusted: true })),
             |_| false,
             true,
         )
@@ -3143,6 +3228,7 @@ mod tests {
                         args: vec![],
                         env: vec![],
                         sandbox: Some(sandboxed_input(&[], &[read])),
+                        limits: Default::default(),
                     },
                 },
                 None,
