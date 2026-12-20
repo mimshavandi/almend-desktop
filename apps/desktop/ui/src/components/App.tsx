@@ -1343,7 +1343,7 @@ function Shell({ api }: { api: Api }) {
                     onClick={() => {
                       setUpdateNotice(false);
                       setRevealUpdates(true);
-                      setView({ kind: "settings", route: { section: "general" } });
+                      setView({ kind: "settings", route: { section: "about" } });
                     }}
                   >
                     View update

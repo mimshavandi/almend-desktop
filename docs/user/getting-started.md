@@ -12,7 +12,7 @@ The preview isn't signed, so your system warns you the first time you open it. T
 - **Windows:** run the `-setup.exe`. It installs for you only and doesn't need an administrator. If SmartScreen says "Windows protected your PC", select **More info**, then **Run anyway**.
 - **Linux:** make the AppImage executable (`chmod +x`) and run it, or install the `.deb` with `sudo apt install ./<file>.deb`, or the `.rpm` with `sudo dnf install ./<file>.rpm`. On openSUSE, add `--allow-unsigned-rpm` to `zypper install`.
 
-**Settings → General → About** shows "Preview build (unsigned)" and the commit it was built from. A preview doesn't update itself. To get a newer one, install it over the old one; your chats and settings are kept.
+**Settings → About** shows "Preview build (unsigned)" and the commit it was built from. A preview doesn't update itself. To get a newer one, install it over the old one; your chats and settings are kept.
 
 ### Or build it from source
 
@@ -68,11 +68,11 @@ The model in use is shown at the top right of the window and under each answer.
 ## Finding your way around
 
 - **Settings** at the bottom of the sidebar, or ⌘, (Ctrl+, on Windows and Linux), opens Settings on the page you had open last. Its sections are listed on the left:
-  - **General**: **About** and updates, **Privacy** (with the folder your chats are stored in), **Help and legal** (reporting a problem, the privacy policy, the accessibility statement and **Open-source licences**: every package shipped with the app, searchable, with its full licence text), and **Delete local data**.
+  - **General**: your activity, **Help and legal** (reporting a problem, the privacy policy, the accessibility statement and **Open-source licences**: every package shipped with the app, searchable, with its full licence text), and **Delete local data**.
   - **Models**: which model does each task, then **On this device** (download models; the folder they're stored in) and **Providers** (your API keys).
   - **Tools**: tool servers (MCP).
   - **Skills**: built-in skills and your own.
-- **About** shows the app version. In a copy downloaded from GitHub, **Check for updates** looks for a new version when you select it. You can also turn on **Check for updates when Almend starts**; it's off unless you do.
+  - **About**: the app version and **Privacy** (where your data goes, with the folder your chats are stored in). In a copy downloaded from GitHub, **Check for updates** looks for a new version when you select it. You can also turn on **Check for updates when Almend starts**; it's off unless you do.
 
 ## Next
 

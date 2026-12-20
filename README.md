@@ -21,7 +21,7 @@ A source-available desktop app for chatting with AI models you choose: one runni
 - Add GGUF models from Hugging Face: search, see each version's size, whether it fits and its licence before downloading, and add a Hugging Face token for gated models. GGUF models already in your Hugging Face cache are used where they are, never changed or deleted. An `almend://models/add` link opens the same check in the app; nothing downloads until you choose to.
 - Use your own key for Anthropic, OpenAI or Google Gemini.
 - Light and dark appearance that follows your system, and keyboard shortcuts for the main actions.
-- See where your data goes in **Settings → General**, and remove everything with **Delete all local data**: chats, settings, downloaded models and the keys Almend saved, after a confirmation that lists what will go.
+- See where your data goes in **Settings → About**, and remove everything with **Settings → General → Delete all local data**: chats, settings, downloaded models and the keys Almend saved, after a confirmation that lists what will go.
 - A notice on first run, and a line under the message box, say that answers come from the model you chose and can be wrong.
 - Report a problem, or a single answer, through a prefilled form on GitHub. Nothing from your chats is sent.
 - Read the licence of every package shipped with the app, searchable, in **Settings → General → Help and legal → Open-source licences**.
@@ -36,7 +36,7 @@ Not available yet:
 
 - Connecting the app to an OpenAI-compatible server (such as Ollama). The `dn` CLI can already do this.
 - Signed installers, on GitHub Releases and almend.ai: `.dmg` for macOS, `.exe` for Windows, and AppImage, `.deb` and `.rpm` for Linux.
-- Updates in the app for those installers. **Settings → General → About → Check for updates** is built, and starts working with the first signed release.
+- Updates in the app for those installers. **Settings → About → Check for updates** is built, and starts working with the first signed release.
 
 Versions in app stores (Mac App Store, Microsoft Store, Flathub) are not planned for the first releases.
 
