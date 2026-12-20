@@ -265,6 +265,9 @@ async fn a_server_over_its_memory_limit_is_stopped_and_says_so() {
         "{e:?}"
     );
     assert_eq!(c.connect_count(), 1, "no reconnect loop");
+    // An edit builds a new client, which starts the program again under its new limit.
+    let fresh = client(stdio_cfg());
+    fresh.connect().await.unwrap();
 }
 
 #[tokio::test]

@@ -642,11 +642,29 @@ pub enum MemoryCheck {
 pub struct MemoryWatch {
     pid: u32,
     started: Option<u64>,
+    lister: GroupLister,
 }
+
+/// Lists the ids in a process group.
+type GroupLister = Box<dyn Fn(u32) -> Result<Vec<u32>, String> + Send>;
 
 impl MemoryWatch {
     pub fn new(pid: u32) -> Self {
-        Self { pid, started: None }
+        Self {
+            pid,
+            started: None,
+            lister: Box::new(group_members),
+        }
+    }
+
+    /// With another way to list a group (for tests).
+    #[cfg(test)]
+    fn with_lister(pid: u32, lister: GroupLister) -> Self {
+        Self {
+            pid,
+            started: None,
+            lister,
+        }
     }
 
     /// Measures; past `limit` bytes the whole tree is stopped. An id that now belongs to a
@@ -669,7 +687,7 @@ impl MemoryWatch {
             Some(first) if first != started => return MemoryCheck::Gone,
             Some(_) => {}
         }
-        let members = match group_members(self.pid) {
+        let members = match (self.lister)(self.pid) {
             Ok(m) => m,
             Err(why) => {
                 stop_tree(&sys, root, &[]);
@@ -728,25 +746,62 @@ pub fn stop_process_tree(pid: u32) {
     stop_tree(&sys, sysinfo::Pid::from_u32(pid), &[]);
 }
 
+/// The most a `ps` run may take.
+#[cfg(unix)]
+const PS_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// The ids in process group `pgid`. The program is started as its group's leader, so its
-/// group id is its own id. Where groups don't exist there are none.
+/// group id is its own id. `ps` is run by its absolute path (never through `PATH`) and
+/// within [`PS_TIMEOUT`]; a group with no members at all (the leader itself is one) can't be
+/// right, so it counts as not measurable.
 #[cfg(unix)]
 fn group_members(pgid: u32) -> Result<Vec<u32>, String> {
-    let out = Command::new("ps")
+    let ps = ["/bin/ps", "/usr/bin/ps"]
+        .into_iter()
+        .find(|p| Path::new(p).is_file())
+        .ok_or("`ps` was not found in /bin or /usr/bin")?;
+    let mut child = Command::new(ps)
         .args(["-A", "-o", "pid=", "-o", "pgid="])
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
         .map_err(|e| format!("`ps` could not run: {e}"))?;
-    if !out.status.success() {
+    let mut stdout = child.stdout.take().ok_or("`ps` gave no output")?;
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = stdout.read_to_string(&mut text);
+        text
+    });
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if start.elapsed() > PS_TIMEOUT => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("`ps` took too long".to_owned());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(e) => return Err(format!("`ps` could not be waited for: {e}")),
+        }
+    };
+    if !status.success() {
         return Err("`ps` failed".to_owned());
     }
-    Ok(String::from_utf8_lossy(&out.stdout)
+    let text = reader.join().map_err(|_| "`ps` output was lost")?;
+    let members: Vec<u32> = text
         .lines()
         .filter_map(|l| {
             let mut f = l.split_whitespace();
             let (pid, group): (u32, u32) = (f.next()?.parse().ok()?, f.next()?.parse().ok()?);
             (group == pgid).then_some(pid)
         })
-        .collect())
+        .collect();
+    if members.is_empty() {
+        return Err("`ps` listed no members of the program's group".to_owned());
+    }
+    Ok(members)
 }
 
 #[cfg(not(unix))]
@@ -1209,5 +1264,78 @@ mod memory_watch_tests {
         // The unrelated program, which has no relation to the shell (nor the user's gid), lives.
         assert!(other.try_wait().unwrap().is_none());
         other.kill().unwrap();
+    }
+
+    #[test]
+    fn a_group_that_cant_be_listed_stops_the_program_and_says_so() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut watch =
+            MemoryWatch::with_lister(child.id(), Box::new(|_| Err("`ps` failed".to_owned())));
+        let seen = watch.check(u64::MAX);
+        assert_eq!(seen, MemoryCheck::Unmeasurable("`ps` failed".to_owned()));
+        // Stopped, not left running unwatched.
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn the_real_lister_finds_the_leader_and_a_pid_reused_by_a_later_program_is_not_touched() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        assert!(
+            super::group_members(child.id())
+                .unwrap()
+                .contains(&child.id())
+        );
+        // A group that doesn't exist has no members: not measurable.
+        assert!(super::group_members(u32::MAX - 1).is_err());
+        // The id now belongs to a program that started at another time: left alone.
+        let mut watch = MemoryWatch::new(child.id());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(watch.check(u64::MAX), MemoryCheck::Within);
+        watch.started = watch.started.map(|t| t + 100);
+        assert_eq!(watch.check(1), MemoryCheck::Gone);
+        assert!(child.try_wait().unwrap().is_none(), "it was not killed");
+        child.kill().unwrap();
+    }
+
+    /// A child that starts its own session while its parent is alive is still below that
+    /// parent, so it is counted and stopped.
+    #[test]
+    fn a_child_in_its_own_session_below_a_live_parent_is_counted_and_stopped() {
+        use std::io::BufRead;
+        let mut parent = std::process::Command::new("perl")
+            .args([
+                "-e",
+                "use POSIX; $|=1; $p=fork; if(!$p){POSIX::setsid(); exec 'sleep','30'} print \"$p\\n\"; wait;",
+            ])
+            .process_group(0)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(parent.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let kid: u32 = line.trim().parse().unwrap();
+        let mut watch = MemoryWatch::new(parent.id());
+        assert!(matches!(watch.check(1), MemoryCheck::Stopped(_)));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let _ = parent.wait();
+        let state = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &kid.to_string()])
+            .output()
+            .unwrap();
+        let state = String::from_utf8_lossy(&state.stdout);
+        assert!(
+            state.trim().is_empty() || state.trim().starts_with('Z'),
+            "{state}"
+        );
     }
 }
