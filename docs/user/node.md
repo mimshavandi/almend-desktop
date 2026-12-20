@@ -165,6 +165,15 @@ Either way:
 
 You can't remove the Node itself this way. To delete it, see [Delete the Node](#delete-the-node).
 
+## Lost or broken computer?
+
+You don't need the computer to remove it.
+
+1. **Remove it from another paired device:** open **Settings → Devices**, then in **Paired devices** choose **More** (the … button), then **Remove device**. Or remove it on the Node with `dn node remove-device` (see [Remove a device](#remove-a-device)).
+2. **After that,** the computer can't sync, and changes it sends are refused. The Node makes a new key for the devices that remain, so the removed computer can't read anything that syncs afterwards.
+3. **It keeps the copy it already had.** Removing it can't reach into the computer. If it is lost or stolen, that copy is only as safe as the computer is, so turn on disk encryption on every computer you use: FileVault on a Mac, BitLocker on Windows, LUKS or the equivalent on Linux.
+4. **If it's only broken,** remove it, then pair the new computer (see [Pair this computer with the Node](#pair-this-computer-with-the-node)). Your chats and projects sync back from the Node. Artifacts, files you added to projects, settings, models, tool servers, skills and provider keys aren't synced (see [What syncs](#what-syncs)), so they're not on the new computer until you set them up again.
+
 ## Unpair, forget or delete
 
 - **Unpair this device:** on the **Your Node** card, choose **Unpair this device**. The Node removes this computer, and this computer stops syncing. Your chats and projects stay here. This needs the Node to answer; if it doesn't, nothing changes and the app says so.

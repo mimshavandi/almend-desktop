@@ -80,6 +80,10 @@ export function isolate(name: string): string {
 
 const KIND_ICON = { desktop: Laptop, node: Server, phone: Smartphone } as const;
 
+/** The user docs' section for a lost or broken computer, opened only when the person asks. */
+export const LOST_COMPUTER_URL =
+  "https://github.com/mimshavandi/almend-desktop/blob/main/docs/user/node.md#lost-or-broken-computer";
+
 /** Where to get a licence for the Node; opened in the browser only when the person asks. */
 export const PRO_URL = "https://demios.io/pro";
 
@@ -183,6 +187,13 @@ export function NodeSettings({ api }: { api: Api }) {
   const openPro = async () => {
     try {
       await api.openLink(PRO_URL);
+    } catch (e) {
+      toast({ tone: "error", title: `Couldn't open the page. ${errorMessage(e)}` });
+    }
+  };
+  const openLostComputer = async () => {
+    try {
+      await api.openLink(LOST_COMPUTER_URL);
     } catch (e) {
       toast({ tone: "error", title: `Couldn't open the page. ${errorMessage(e)}` });
     }
@@ -552,6 +563,16 @@ export function NodeSettings({ api }: { api: Api }) {
                   );
                 })}
               </ul>
+            )}
+            {others.length > 0 && (
+              <Button
+                variant="ghost"
+                size="sm"
+                icon={<ExternalLink {...ICON} aria-hidden="true" />}
+                onClick={() => void openLostComputer()}
+              >
+                Lost or broken computer?
+              </Button>
             )}
           </section>
 
