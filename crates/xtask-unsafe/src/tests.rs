@@ -345,7 +345,7 @@ fn winjob_is_exactly_the_approved_file() {
         ),
     );
     for (from, to) in [
-        ("JOB_OBJECT_LIMIT_JOB_MEMORY;", "0;"),
+        ("JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;", "0;"),
         (
             "TerminateJobObject(self.raw(), 1);",
             "TerminateJobObject(null_mut(), 1);",
@@ -369,6 +369,25 @@ fn winjob_is_exactly_the_approved_file() {
     )
     .unwrap();
     ok(WINJOB, &real);
+}
+
+#[test]
+fn windows_sys_features_and_place_are_pinned() {
+    let m = |rel: &str, body: &str| manifest_problems(rel, &format!("{PKG}{body}{DENY}"));
+    let feats = "[\"Win32_Foundation\", \"Win32_System_JobObjects\", \"Win32_System_Threading\"]";
+    let ok_dep = format!(
+        "[target.'cfg(windows)'.dependencies]\nwindows-sys = {{ version = \"0.61\", features = {feats} }}\n"
+    );
+    assert!(m(SANDBOX, &ok_dep).is_empty(), "{:?}", m(SANDBOX, &ok_dep));
+    let more = ok_dep.replace(
+        "\"Win32_Foundation\"",
+        "\"Win32_Foundation\", \"Win32_Security\"",
+    );
+    assert!(!m(SANDBOX, &more).is_empty());
+    let fewer = ok_dep.replace("\"Win32_Foundation\", ", "");
+    assert!(!m(SANDBOX, &fewer).is_empty());
+    let everywhere = ok_dep.replace("target.'cfg(windows)'.dependencies", "dependencies");
+    assert!(!m(SANDBOX, &everywhere).is_empty());
 }
 
 const DENY: &str = "\n[lints.rust]\nunsafe_code = \"deny\"\n";

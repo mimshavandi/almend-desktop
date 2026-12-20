@@ -675,8 +675,11 @@ impl MemoryWatch {
     #[cfg(windows)]
     fn job_members(&mut self, limit: u64) -> Result<Vec<u32>, String> {
         if self.job.is_none() {
+            let started = self
+                .started
+                .ok_or("the program's start time is not known")?;
             self.job = Some(
-                winjob::Job::around(self.pid, limit)
+                winjob::Job::around(self.pid, limit, started)
                     .map_err(|e| format!("its job could not be set up: {e}"))?,
             );
         }
@@ -688,6 +691,29 @@ impl MemoryWatch {
             return Err("its job listed no processes".to_owned());
         }
         Ok(ids)
+    }
+
+    /// Windows: whether the job's committed memory reached its limit, which the OS enforces by
+    /// refusing allocations, so the program fails without saying why. Within 1% of the limit
+    /// counts as reached. The most it held, when it did.
+    fn job_hit_its_limit(&self, limit: u64) -> Option<u64> {
+        #[cfg(windows)]
+        {
+            let peak = self.job.as_ref()?.peak().ok()?;
+            (u128::from(peak) * 100 >= u128::from(limit) * 99).then_some(peak)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = limit;
+            None
+        }
+    }
+
+    /// The program is not there: nothing left to watch, unless its job's limit was reached.
+    fn gone(&self, limit: u64) -> MemoryCheck {
+        let hit = self.job_hit_its_limit(limit);
+        self.end_job();
+        hit.map_or(MemoryCheck::Gone, MemoryCheck::Stopped)
     }
 
     /// Ends what the job holds, when there is one.
@@ -720,12 +746,12 @@ impl MemoryWatch {
         );
         let root = Pid::from_u32(self.pid);
         let Some(root_proc) = sys.process(root) else {
-            return MemoryCheck::Gone;
+            return self.gone(limit);
         };
         let started = root_proc.start_time();
         match self.started {
             None => self.started = Some(started),
-            Some(first) if first != started => return MemoryCheck::Gone,
+            Some(first) if first != started => return self.gone(limit),
             Some(_) => {}
         }
         #[cfg(unix)]
@@ -735,11 +761,37 @@ impl MemoryWatch {
         let members = match listed {
             Ok(m) => m,
             Err(why) => {
+                // It may just have ended while the job was being made: that is not a failure.
+                let mut again = System::new();
+                again.refresh_processes_specifics(
+                    ProcessesToUpdate::Some(&[root]),
+                    true,
+                    ProcessRefreshKind::nothing(),
+                );
+                if again.process(root).is_none() {
+                    return self.gone(limit);
+                }
+                // Over the limit already (so the job refused it): measure it plainly.
+                let tree = tree_of(&sys, root, &[]);
+                let used: u64 = tree
+                    .iter()
+                    .filter_map(|p| sys.process(*p))
+                    .map(sysinfo::Process::memory)
+                    .sum();
                 self.end_job();
                 stop_tree(&sys, root, &[]);
-                return MemoryCheck::Unmeasurable(why);
+                return if used > limit {
+                    MemoryCheck::Stopped(used)
+                } else {
+                    MemoryCheck::Unmeasurable(why)
+                };
             }
         };
+        if let Some(peak) = self.job_hit_its_limit(limit) {
+            self.end_job();
+            stop_tree(&sys, root, &members);
+            return MemoryCheck::Stopped(peak);
+        }
         let tree = tree_of(&sys, root, &members);
         let used: u64 = tree
             .iter()
@@ -1386,33 +1438,31 @@ mod memory_watch_tests {
 mod windows_memory_watch_tests {
     use super::{MemoryCheck, MemoryWatch};
 
-    /// `cmd` starting `ping`, which waits about 30 s: a program with a descendant.
+    /// `cmd` that starts a `ping` three seconds in (after the job is made) and another that
+    /// lasts: a program whose later child must join the job.
     fn program_with_a_child() -> std::process::Child {
         std::process::Command::new("cmd")
-            .args(["/C", "ping -n 30 127.0.0.1 > nul"])
+            .args([
+                "/C",
+                "ping -n 3 127.0.0.1 > nul & ping -n 30 127.0.0.1 > nul",
+            ])
             .spawn()
             .unwrap()
     }
 
-    #[test]
-    fn the_job_holds_the_program_and_what_it_started_and_is_left_within_the_limit() {
-        let mut child = program_with_a_child();
-        let mut watch = MemoryWatch::new(child.id());
-        let limit = 1u64 << 40;
-        assert_eq!(watch.check(limit), MemoryCheck::Within);
-        let ids = watch.job_members(limit).unwrap();
-        assert!(ids.contains(&child.id()), "{ids:?}");
-        assert!(child.try_wait().unwrap().is_none(), "left running");
-        // Its child started a moment after it: wait until the job holds it too.
-        let mut both = ids.len() >= 2;
-        for _ in 0..50 {
-            if both {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            both = watch.job_members(limit).unwrap().len() >= 2;
-        }
-        assert!(both, "the program's child is in the job");
+    fn started_secs(pid: u32) -> u64 {
+        let mut sys = sysinfo::System::new();
+        sys.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::All,
+            true,
+            sysinfo::ProcessRefreshKind::nothing(),
+        );
+        sys.process(sysinfo::Pid::from_u32(pid))
+            .unwrap()
+            .start_time()
+    }
+
+    fn stop(child: &mut std::process::Child) {
         let _ = std::process::Command::new("taskkill")
             .args(["/F", "/T", "/PID", &child.id().to_string()])
             .output();
@@ -1420,18 +1470,53 @@ mod windows_memory_watch_tests {
     }
 
     #[test]
-    fn past_the_limit_the_job_is_stopped_with_everything_in_it() {
+    fn a_child_started_after_the_job_is_made_joins_it_and_the_program_is_left_within_the_limit() {
         let mut child = program_with_a_child();
-        std::thread::sleep(std::time::Duration::from_millis(1000));
         let mut watch = MemoryWatch::new(child.id());
-        // With a limit of 1 byte the program is over it, or the OS refuses a limit under what
-        // the processes already hold: either way it is stopped, with its reason.
+        let limit = 1u64 << 40;
+        assert_eq!(watch.check(limit), MemoryCheck::Within);
+        let mut ids = watch.job_members(limit).unwrap();
+        assert!(ids.contains(&child.id()), "{ids:?}");
+        for _ in 0..80 {
+            if ids.len() >= 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            ids = watch.job_members(limit).unwrap();
+        }
+        assert!(ids.len() >= 2, "the later child joined the job: {ids:?}");
+        assert!(child.try_wait().unwrap().is_none(), "left running");
+        stop(&mut child);
+    }
+
+    #[test]
+    fn past_the_limit_the_job_is_stopped_and_it_says_how_much_was_used() {
+        let mut child = program_with_a_child();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let mut watch = MemoryWatch::new(child.id());
+        // Over a 1-byte limit already when the job is made (the job may refuse it, which is
+        // measured plainly), or measured in the job: both are the stop with its amount.
         let seen = watch.check(1);
         assert!(
-            matches!(seen, MemoryCheck::Stopped(_) | MemoryCheck::Unmeasurable(_)),
+            matches!(seen, MemoryCheck::Stopped(used) if used > 1),
             "{seen:?}"
         );
         child.wait().unwrap();
+    }
+
+    #[test]
+    fn ending_the_job_ends_a_member_and_a_reused_id_is_refused() {
+        let mut child = program_with_a_child();
+        let job =
+            super::winjob::Job::around(child.id(), 1 << 40, started_secs(child.id())).unwrap();
+        assert!(job.pids().unwrap().contains(&child.id()));
+        assert!(job.peak().unwrap() < 1 << 40);
+        job.terminate();
+        child.wait().unwrap();
+        let mut other = program_with_a_child();
+        let wrong = started_secs(other.id()) + 1000;
+        assert!(super::winjob::Job::around(other.id(), 1 << 40, wrong).is_err());
+        stop(&mut other);
     }
 
     #[test]
