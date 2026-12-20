@@ -5,7 +5,7 @@
 //! staging folder next to the skills folder, **checked again as a skill** (the same format
 //! check and skill scanner `Library::reload` uses, ADR-0023), and only then renamed into
 //! place. A skill the scanner blocks is never put in the skills folder, and a skill it
-//! replaces is kept. There is no other way in and nothing is skipped.
+//! replaces is kept. There is no other way in. Files are copied as they are, so a script in the folder comes across too; the loader and scanner decide whether the skill loads.
 //!
 //! The copy refuses what a person wouldn't expect a skill folder to hold: links of any kind
 //! (they could point at files outside the folder), device files and the like, names Windows
@@ -29,7 +29,7 @@ pub struct PickedSkill {
 /// Names Windows keeps for devices, with or without an extension, in any case.
 fn reserved(n: &str) -> bool {
     // Windows drops a trailing dot or space, so such a name can't be created as written.
-    if n.ends_with('.') || n.ends_with(' ') {
+    if n.ends_with('.') || n.ends_with(' ') || n.contains([':', '*', '?', '<', '>', '|', '"']) {
         return true;
     }
     let stem = n.split('.').next().unwrap_or(n).to_ascii_lowercase();
@@ -68,6 +68,20 @@ fn identity(m: &fs::Metadata) -> Option<(u64, u64)> {
     {
         let _ = m;
         None
+    }
+}
+
+/// How many names the file has; more than one is a hard link.
+fn nlink(m: &fs::Metadata) -> u64 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        m.nlink()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = m;
+        1
     }
 }
 
@@ -138,7 +152,7 @@ fn inspect(src: &Path, user_dir: &Path) -> Result<Inspected, String> {
             let shown = rel_e.display();
             if e.file_name().to_str().is_none_or(reserved) {
                 return Err(format!(
-                    "\"{shown}\" has a name Windows keeps for devices (or isn't plain text). Rename it and try again."
+                    "\"{shown}\" has a name that can't be used on every system (a device name, a character like : * ? < > | \", or a trailing dot or space). Rename it and try again."
                 ));
             }
             if m.is_dir() {
@@ -148,6 +162,11 @@ fn inspect(src: &Path, user_dir: &Path) -> Result<Inspected, String> {
                 dirs.push(rel_e.clone());
                 stack.push((abs_e, rel_e, depth + 1));
             } else if m.is_file() {
+                if nlink(&m) > 1 {
+                    return Err(format!(
+                        "\"{shown}\" is a hard link (the same file under another name). A skill folder can only hold plain files and folders."
+                    ));
+                }
                 bytes += m.len();
                 if bytes > limits.max_total_bytes {
                     return Err(format!(
@@ -201,8 +220,10 @@ fn staging(user_dir: &Path, replaced: bool) -> PathBuf {
     user_dir.with_file_name(format!("{prefix}{}-{nanos}", std::process::id()))
 }
 
-/// Removes what an import that was cut short left next to the skills folder (hidden folders
-/// this module made). At start.
+/// Cleans up what an import that was cut short left next to the skills folder (hidden folders
+/// this module made). At start. A half-done import is deleted. A skill that was being replaced
+/// is put back if its place is empty (the app died between the two renames, so the old copy
+/// is the only one); a copy that can't be put back is kept and reported, never deleted.
 pub fn sweep_stale(user_dir: &Path) {
     let Some(parent) = user_dir.parent() else {
         return;
@@ -211,12 +232,40 @@ pub fn sweep_stale(user_dir: &Path) {
     for e in rd.flatten() {
         let name = e.file_name();
         let Some(name) = name.to_str() else { continue };
-        if STAGING_PREFIXES.iter().any(|p| name.starts_with(p))
-            && e.file_type().is_ok_and(|t| t.is_dir())
+        if !STAGING_PREFIXES.iter().any(|p| name.starts_with(p))
+            || !e.file_type().is_ok_and(|t| t.is_dir())
         {
-            let _ = fs::remove_dir_all(e.path());
+            continue;
+        }
+        if name.starts_with(STAGING_PREFIXES[1]) && !restore_replaced(&e.path(), user_dir) {
+            continue;
+        }
+        let _ = fs::remove_dir_all(e.path());
+    }
+}
+
+/// Puts the skill kept in a `.skills-replaced-*` folder back if nothing is at its place.
+/// False when it should have been put back and wasn't (the folder must stay).
+fn restore_replaced(folder: &Path, user_dir: &Path) -> bool {
+    let Ok(rd) = fs::read_dir(folder) else {
+        return false;
+    };
+    let mut all = true;
+    for e in rd.flatten() {
+        let dest = user_dir.join(e.file_name());
+        if fs::symlink_metadata(&dest).is_ok() {
+            continue; // the new copy is in place; the old one can go
+        }
+        if let Err(err) = fs::create_dir_all(user_dir).and_then(|()| fs::rename(e.path(), &dest)) {
+            tracing::warn!(
+                "skill import: couldn't put back {:?}: {err}; it is kept in {}",
+                e.file_name(),
+                folder.display()
+            );
+            all = false;
         }
     }
+    all
 }
 
 fn io_msg(what: &str, e: io::Error) -> Refused {
@@ -315,9 +364,12 @@ pub fn import(
         return Err(e);
     }
     let old = if exists {
+        // The old skill goes into a folder of its own, under its own name, so a sweep after a
+        // crash knows where to put it back.
         let old = staging(user_dir, true);
-        if let Err(e) = fs::rename(&dest, &old) {
+        if let Err(e) = fs::create_dir_all(&old).and_then(|()| fs::rename(&dest, old.join(&name))) {
             let _ = fs::remove_dir_all(&stage);
+            let _ = fs::remove_dir(&old);
             return Err(io_msg("replace the skill", e));
         }
         Some(old)
@@ -325,10 +377,17 @@ pub fn import(
         None
     };
     if let Err(e) = fs::rename(&staged, &dest) {
-        if let Some(old) = &old {
-            let _ = fs::rename(old, &dest);
-        }
         let _ = fs::remove_dir_all(&stage);
+        if let Some(old) = &old {
+            if let Err(r) = fs::rename(old.join(&name), &dest) {
+                tracing::warn!("skill import: couldn't restore {name}: {r}");
+                return Err(Refused::Other(format!(
+                    "Couldn't put the new skill in place, and couldn't put the old \"{name}\" back. The old copy is in {}.",
+                    old.display()
+                )));
+            }
+            let _ = fs::remove_dir(old);
+        }
         return Err(io_msg("put the skill in place", e));
     }
     let _ = fs::remove_dir_all(&stage);
@@ -800,5 +859,89 @@ mod tests {
     fn trailing_dots_and_spaces_are_refused_in_names_inside_the_skill() {
         assert!(reserved("notes.") && reserved("notes "));
         assert!(!reserved("notes.md"));
+    }
+
+    #[test]
+    fn a_kill_between_the_two_renames_leaves_the_old_skill_to_be_put_back_at_next_start() {
+        let t = Tmp::new("kill");
+        let user = user_dir(&t);
+        fs::create_dir_all(user.join("haiku")).unwrap();
+        fs::write(user.join("haiku/SKILL.md"), "old").unwrap();
+        // The state a kill leaves: the old skill moved into its replaced folder, nothing at
+        // its place, the new one still staged.
+        let data = user.parent().unwrap();
+        let old = data.join(".skills-replaced-1-2");
+        fs::create_dir_all(&old).unwrap();
+        fs::rename(user.join("haiku"), old.join("haiku")).unwrap();
+        fs::create_dir_all(data.join(".skills-import-1-3/haiku")).unwrap();
+        sweep_stale(&user);
+        assert_eq!(
+            fs::read_to_string(user.join("haiku/SKILL.md")).unwrap(),
+            "old"
+        );
+        assert!(hidden_leftovers(&t).is_empty());
+    }
+
+    #[test]
+    fn a_sweep_never_replaces_a_skill_that_is_in_place_and_keeps_an_old_copy_it_cant_restore() {
+        let t = Tmp::new("sweep2");
+        let user = user_dir(&t);
+        let data = user.parent().unwrap();
+        // The new skill is in place: the old copy goes.
+        fs::create_dir_all(user.join("a")).unwrap();
+        fs::write(user.join("a/SKILL.md"), "new").unwrap();
+        fs::create_dir_all(data.join(".skills-replaced-1-1/a")).unwrap();
+        sweep_stale(&user);
+        assert_eq!(fs::read_to_string(user.join("a/SKILL.md")).unwrap(), "new");
+        assert!(!data.join(".skills-replaced-1-1").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hard_link_inside_the_folder_is_refused() {
+        let t = Tmp::new("hard");
+        let user = user_dir(&t);
+        let src = skill(&t.0.join("e"), "linked");
+        fs::write(t.0.join("outside.md"), "x").unwrap();
+        fs::hard_link(t.0.join("outside.md"), src.join("alias.md")).unwrap();
+        let err = pick(&src, &user).unwrap_err();
+        assert!(
+            err.contains("alias.md") && err.contains("hard link"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn characters_windows_forbids_in_a_file_name_are_refused() {
+        let t = Tmp::new("chars");
+        let user = user_dir(&t);
+        for bad in [
+            "a:b.md", "a*b.md", "a?b.md", "a<b.md", "a>b.md", "a|b.md", "a\"b.md",
+        ] {
+            let src = skill(&t.0.join("e"), "odd-name");
+            if fs::write(src.join(bad), "x").is_err() {
+                continue; // this system can't hold the name at all
+            }
+            assert!(pick(&src, &user).is_err(), "{bad}");
+            fs::remove_dir_all(&src).unwrap();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_inside_the_folder_is_refused() {
+        let t = Tmp::new("junction");
+        let user = user_dir(&t);
+        let src = skill(&t.0.join("e"), "has-junction");
+        let target = t.0.join("target");
+        fs::create_dir_all(&target).unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(src.join("j"))
+            .arg(&target)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        assert!(pick(&src, &user).is_err());
     }
 }

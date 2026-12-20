@@ -11,7 +11,7 @@ afterEach(cleanup);
 const builtin = { name: "summarize", label: "Summarize", description: "Key points.", allowed_tools: [], tools: [], source: "builtin" as const };
 const mine = { name: "haiku", label: "Haiku", description: "Answers in haiku.", allowed_tools: ["artifact.*"], tools: [{ id: "artifact.*", label: "Artifacts" }], source: "user" as const };
 
-function fake(first: SkillsOverview, afterReload: SkillsOverview, pick: PickedSkill | null | Error = null, imported?: ImportedSkill) {
+function fake(first: SkillsOverview, afterReload: SkillsOverview, pick: PickedSkill | null | Error = null, imported?: ImportedSkill | { code: string; message: string }) {
   const calls: string[] = [];
   const api = {
     cancelSkillImport: async () => {
@@ -26,6 +26,7 @@ function fake(first: SkillsOverview, afterReload: SkillsOverview, pick: PickedSk
     importPickedSkill: async (replace: boolean) => {
       calls.push(`import:${replace}`);
       if (imported === undefined) throw new Error("nothing to import");
+      if ("code" in imported) throw imported;
       return imported;
     },
     skillsOverview: async () => first,
@@ -211,5 +212,15 @@ describe("SkillsCard", () => {
     expect(await screen.findByText(/Couldn't replace the skill. nothing to import/)).toBeTruthy();
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     expect(calls).toEqual(["pick", "import:true"]);
+  });
+
+  it("opens the replace question when the app says a skill of that name appeared, and Cancel releases the pick", async () => {
+    const { api, calls } = fake(empty, empty, { name: "haiku", exists: false }, { code: "exists", message: "You already have a skill called \"haiku\"." });
+    ui(api);
+    await choose("Import a skill folder…");
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText("Replace “haiku”?")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(calls).toEqual(["pick", "import:false", "cancel"]));
   });
 });
