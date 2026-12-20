@@ -21,6 +21,7 @@ use crate::stream::Item;
 use crate::tags::TagParser;
 use crate::{InferenceError, Result};
 use dn_core::chat::{ChatRequest, FinishReason, StreamEvent, Usage};
+use dn_providers::Effort;
 use llama_cpp_2::LlamaStateSeqFlags;
 use llama_cpp_2::SeqState;
 use llama_cpp_2::context::LlamaContext;
@@ -34,7 +35,7 @@ use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot};
 pub(super) enum Job {
     Chat {
         req: Box<ChatRequest>,
-        thinking: bool,
+        effort: Effort,
         tx: mpsc::Sender<Item>,
         permit: OwnedSemaphorePermit,
     },
@@ -108,13 +109,13 @@ impl<'m> Worker<'m> {
         match job {
             Job::Chat {
                 req,
-                thinking,
+                effort,
                 tx,
                 permit,
             } => {
                 let _active = super::ActiveGuard::new();
                 let _permit = permit;
-                let r = self.guarded(|w| w.chat(&req, thinking, &tx));
+                let r = self.guarded(|w| w.chat(&req, effort, &tx));
                 if let Err(e) = r {
                     let _ = tx.blocking_send(Err(e.into()));
                 }
@@ -311,9 +312,9 @@ impl<'m> Worker<'m> {
         Ok(keep)
     }
 
-    fn chat(&mut self, req: &ChatRequest, thinking: bool, tx: &mpsc::Sender<Item>) -> Result<()> {
+    fn chat(&mut self, req: &ChatRequest, effort: Effort, tx: &mpsc::Sender<Item>) -> Result<()> {
         let l = self.l;
-        let (tokens, in_think) = request_tokens(l, req, thinking)?;
+        let (tokens, in_think) = request_tokens(l, req, effort)?;
         let vocab = l.model.vocab();
         let n_prompt = tokens.len();
         if n_prompt as u32 >= l.n_ctx {
@@ -322,8 +323,7 @@ impl<'m> Worker<'m> {
                 n_ctx: l.n_ctx,
             });
         }
-        let room = l.n_ctx as usize - n_prompt;
-        let max_new = req.max_tokens.map_or(room, |m| (m as usize).min(room));
+        let max_new = turn_limit(req, l.n_ctx, n_prompt);
 
         let cached = self.reuse(&tokens, &slots::adapter_key(req.adapter.as_ref()))?;
         let live = self.live()?;
@@ -351,6 +351,7 @@ impl<'m> Worker<'m> {
             },
             utf8: Utf8Buf::default(),
             generated: 0,
+            reasoning: 0,
             max_new,
         };
         let mut usage = Usage {
@@ -395,6 +396,7 @@ impl<'m> Worker<'m> {
             finish = FinishReason::ToolCalls;
         }
         usage.output_tokens = out.generated as u32;
+        usage.reasoning_tokens = out.reasoning as u32;
         send(
             tx,
             StreamEvent::Done {
@@ -521,6 +523,14 @@ enum Reader {
 impl Reader {
     /// Ordinary text. (Tags are read from it for the tag format; harmony never reads structure
     /// from text.)
+    /// Whether the reader is inside the model's reasoning, by its own state.
+    fn reasoning(&self) -> bool {
+        match self {
+            Self::Tags(t) => t.reasoning(),
+            Self::Harmony(h) => h.reasoning(),
+        }
+    }
+
     fn text(&mut self, s: &str) -> Vec<StreamEvent> {
         match self {
             Self::Tags(t) => t.push(s),
@@ -552,8 +562,36 @@ struct Emitter<'a, 'v> {
     parser: Reader,
     utf8: Utf8Buf,
     generated: usize,
+    /// Of `generated`, the tokens written while the model was reasoning.
+    reasoning: usize,
     max_new: usize,
 }
+
+/// The most tokens one turn may write, reasoning included. A request that names no limit
+/// gets half the context window (at least [`MIN_DEFAULT_OUTPUT`]), not whatever is left of
+/// it: a model that loops or over-thinks would otherwise run for minutes until the window is
+/// full and then have nothing to show. Half, because reasoning and a whole-file artifact call
+/// share the limit and a smaller share cuts honest turns short. Always within `room`.
+pub(super) fn max_new_tokens(asked: Option<u32>, n_ctx: u32, room: usize) -> usize {
+    let cap = asked.map_or_else(
+        || (n_ctx as usize / 2).max(MIN_DEFAULT_OUTPUT),
+        |m| m as usize,
+    );
+    cap.min(room)
+}
+
+/// What the request gets: its own limit or the default, within the window left after the
+/// prompt.
+pub(super) fn turn_limit(req: &ChatRequest, n_ctx: u32, n_prompt: usize) -> usize {
+    max_new_tokens(
+        req.max_tokens,
+        n_ctx,
+        (n_ctx as usize).saturating_sub(n_prompt),
+    )
+}
+
+/// The least a default output limit allows, so a small window can still hold an answer.
+const MIN_DEFAULT_OUTPUT: usize = 8192;
 
 impl Emitter<'_, '_> {
     /// Before the first token.
@@ -596,6 +634,7 @@ impl Emitter<'_, '_> {
                 return Flow::Stop(FinishReason::Stop);
             }
             self.generated += 1;
+            self.reasoning += usize::from(self.parser.reasoning());
             return if self.generated >= self.max_new {
                 Flow::Stop(FinishReason::Length)
             } else {
@@ -617,6 +656,7 @@ impl Emitter<'_, '_> {
                 return Flow::Stop(FinishReason::Stop);
             }
         }
+        self.reasoning += usize::from(self.parser.reasoning());
         if self.generated >= self.max_new {
             Flow::Stop(FinishReason::Length)
         } else {
@@ -775,5 +815,35 @@ impl Speculation<'_, '_> {
             }
         }
         Ok(drafted)
+    }
+}
+
+#[cfg(test)]
+mod max_new_tests {
+    use super::{max_new_tokens, turn_limit};
+    use dn_core::chat::ChatRequest;
+
+    #[test]
+    fn no_limit_asked_gives_half_the_window_within_what_is_left() {
+        assert_eq!(max_new_tokens(None, 32768, 25975), 16384);
+        // A small window still gets room for an answer, but never more than is left.
+        assert_eq!(max_new_tokens(None, 8192, 6000), 6000);
+        assert_eq!(max_new_tokens(None, 8192, 1000), 1000);
+        // A limit the caller names is theirs, within the room.
+        assert_eq!(max_new_tokens(Some(20000), 32768, 25975), 20000);
+        assert_eq!(max_new_tokens(Some(30000), 32768, 25975), 25975);
+    }
+
+    #[test]
+    fn a_chat_request_without_a_limit_is_capped_by_the_turn_limit() {
+        // The owner's turn: 32k window, 6793 prompt tokens, no max_tokens.
+        let req: ChatRequest = serde_json::from_value(serde_json::json!({
+            "model": "local:x", "messages": [], "caller": "chat.reply"
+        }))
+        .unwrap();
+        assert_eq!(req.max_tokens, None);
+        assert_eq!(turn_limit(&req, 32768, 6793), 16384);
+        // A prompt that leaves less room than the default leaves less.
+        assert_eq!(turn_limit(&req, 32768, 30000), 2768);
     }
 }

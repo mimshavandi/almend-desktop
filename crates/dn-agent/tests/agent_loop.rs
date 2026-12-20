@@ -581,6 +581,79 @@ async fn length_finish_never_runs_tool_calls() {
     assert_eq!(out.messages.len(), 1);
     assert!(out.messages[0].tool_calls.is_empty());
     assert_eq!(out.result.usage.output_tokens, 64);
+    // The person is told why, and that the call didn't run.
+    let note = out.stop_note.expect("a note");
+    assert!(note.contains("still writing a tool call") && note.contains("that call didn't run"));
+}
+
+#[tokio::test]
+async fn length_finish_in_plain_text_says_the_answer_was_cut_off() {
+    let model = ScriptedModel::new(vec![vec![text("Half"), done(FinishReason::Length, 5, 64)]]);
+    let out = run_loop(
+        &model,
+        &NotesTools::default(),
+        &cfg(),
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    let note = out.stop_note.expect("a note");
+    assert!(
+        note.starts_with("The model ran out of room before it finished"),
+        "{note}"
+    );
+}
+
+#[tokio::test]
+async fn later_steps_think_at_the_lowest_level_once_a_named_tool_was_called() {
+    let model = ScriptedModel::new(vec![
+        vec![
+            call("c1", "search", json!({"q": "gro"})),
+            done(FinishReason::ToolCalls, 5, 5),
+        ],
+        vec![text("Done."), done(FinishReason::Stop, 5, 5)],
+    ]);
+    let mut c = cfg();
+    c.low_after_tools = vec!["sea".into()];
+    run_loop(
+        &model,
+        &NotesTools::default(),
+        &c,
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    let r = model.requests();
+    assert_eq!(
+        r[0].reasoning,
+        dn_core::chat::Reasoning::Auto,
+        "the first step can't know"
+    );
+    assert_eq!(r[1].reasoning, dn_core::chat::Reasoning::Low);
+    // A run that turns reasoning off keeps it off.
+    let model = ScriptedModel::new(vec![
+        vec![
+            call("c1", "search", json!({})),
+            done(FinishReason::ToolCalls, 5, 5),
+        ],
+        vec![text("Done."), done(FinishReason::Stop, 5, 5)],
+    ]);
+    c.reasoning = dn_core::chat::Reasoning::Off;
+    run_loop(
+        &model,
+        &NotesTools::default(),
+        &c,
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(model.requests()[1].reasoning, dn_core::chat::Reasoning::Off);
 }
 
 #[tokio::test]

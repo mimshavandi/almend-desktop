@@ -415,7 +415,11 @@ fn prepare(
     let settings = app
         .settings()
         .map_err(|_| err("unavailable", "Couldn't read your settings"))?;
-    let keys = crate::models::provider_keys(&app.keys);
+    // From the per-launch record: an artifact's model call doesn't ask the keychain each time.
+    let keys = crate::secrets::KeyCheck::recorded(
+        &app.keys,
+        crate::models::PROVIDERS.iter().map(|p| p.id),
+    );
     // Never another model in its place.
     let model = app
         .agent

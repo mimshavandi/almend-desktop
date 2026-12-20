@@ -3,7 +3,7 @@
 // that announces the assistant message; while a send is in flight those are buffered in
 // `pending`. Events for messages of other (closed) conversations are dropped.
 
-import type { ChatEvent, ChatSummary, Id, StoredMessage, TurnStarted } from "../ipc/types";
+import type { ChatEvent, ChatSummary, Id, StoredMessage, ToolFailure, TurnStarted } from "../ipc/types";
 
 /** A tool call seen on the stream (before the run's messages are stored). */
 export interface LiveToolCall {
@@ -12,6 +12,8 @@ export interface LiveToolCall {
   arguments: unknown;
   status: "running" | "done" | "error";
   summary: string;
+  /** Why it failed, once it has (see `ToolFailure`). */
+  failure?: ToolFailure | undefined;
 }
 
 /**
@@ -140,7 +142,12 @@ function applyTools(tools: Record<Id, LiveToolCall[]>, ev: ChatEvent): Record<Id
   if (ev.type === "tool_call_finished") {
     const list = (tools[ev.message_id] ?? []).map((c) =>
       c.call_id === ev.call_id
-        ? { ...c, status: ev.is_error ? ("error" as const) : ("done" as const), summary: ev.summary }
+        ? {
+            ...c,
+            status: ev.is_error ? ("error" as const) : ("done" as const),
+            summary: ev.summary,
+            failure: ev.is_error ? (ev.failure ?? "failed") : undefined,
+          }
         : c,
     );
     return { ...tools, [ev.message_id]: list };

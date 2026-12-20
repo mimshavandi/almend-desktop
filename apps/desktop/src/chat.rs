@@ -53,6 +53,8 @@ pub enum ChatEvent {
         message_id: Id,
         call_id: String,
         is_error: bool,
+        /// Why it failed (declined, refused, unreachable, failed), when `is_error`.
+        failure: Option<dn_agent::ToolFailure>,
         /// First part of the result text, for the collapsed card.
         summary: String,
     },
@@ -195,8 +197,20 @@ fn model_for_turn(
     // No chat without the assistant's instructions (#141): refuse before anything is written.
     state.agent.ready()?;
     let own = chat_model(state, conversation_id)?;
-    let keys = crate::models::provider_keys(&state.keys);
-    let settings = crate::commands::fill_empty_slots(state, state.settings()?, &keys)?;
+    let settings = state.settings()?;
+    // Only the key the chosen model needs, from the per-launch record: none for a local or
+    // remote model, its provider's for a cloud one. While the Chat slot is empty, every key
+    // freshly from the store, since filling the slot depends on which cloud models have one.
+    let keys = match (settings.slot("chat"), own.clone()) {
+        (None, _) => crate::models::provider_keys(&state.keys),
+        (Some(slot), own) => match own.unwrap_or(slot) {
+            ModelRef::Byok { provider_id, .. } => {
+                crate::secrets::KeyCheck::recorded(&state.keys, [provider_id])
+            }
+            _ => crate::secrets::KeyCheck::recorded(&state.keys, std::iter::empty::<String>()),
+        },
+    };
+    let settings = crate::commands::fill_empty_slots(state, settings, &keys)?;
     let chosen = own.clone().or_else(|| settings.slot("chat"));
     let model = match state
         .agent
@@ -792,6 +806,12 @@ fn start(
         .db()
         .ok()
         .is_some_and(|db| crate::chat_files::has_data_files(&db, conversation_id));
+    // Once the model has called an artifact tool, the later steps of the run think at the
+    // lowest level: reasoning shares the output limit with the file it is writing. The first
+    // step can't be told apart from a plain question before the model answers.
+    if mode == ArtifactMode::Tools {
+        cfg.low_after_tools.push("artifact_".into());
+    }
     // Artifacts only through tool calls (ADR-0004): a model without tool calling gets none.
     let contrast = crate::artifacts::contrast_offered(&state, mode, skill.as_deref());
     // What the run reads (ADR-0022): the chat's stored content to start with, then every
@@ -1003,7 +1023,7 @@ fn emit_text(state: &AppState, message_id: Id, sink: &dyn EventSink, text: Strin
 struct CallLog {
     /// By (step, call id): call ids repeat across steps (a local model numbers each step's
     /// calls from 1).
-    failed: std::collections::HashSet<(u32, String)>,
+    failed: std::collections::HashMap<(u32, String), dn_agent::ToolFailure>,
     origins: std::collections::HashMap<(u32, String), dn_core::origin::Origins>,
     /// What the run read before any tool: the chat's own content.
     base: dn_core::origin::Origins,
@@ -1059,8 +1079,11 @@ fn on_agent_event(
             call_id,
             output,
         } => {
-            if output.is_error {
-                failed.failed.insert((step, call_id.clone()));
+            let failure = output
+                .is_error
+                .then(|| output.failure.unwrap_or(dn_agent::ToolFailure::Failed));
+            if let Some(f) = failure {
+                failed.failed.insert((step, call_id.clone()), f);
             }
             if !output.origins.is_empty() {
                 failed
@@ -1071,6 +1094,7 @@ fn on_agent_event(
                 message_id,
                 call_id,
                 is_error: output.is_error,
+                failure,
                 summary: summary(&output.content),
             })
         }
@@ -1363,10 +1387,11 @@ fn add_run_message(
         finish_reason,
         error,
     } = end;
-    let failed_tool = m.role == Role::Tool
-        && m.tool_call_id
-            .as_ref()
-            .is_some_and(|id| calls.failed.contains(&(step, id.clone())));
+    let failure = match (m.role, &m.tool_call_id) {
+        (Role::Tool, Some(id)) => calls.failed.get(&(step, id.clone())).copied(),
+        _ => None,
+    };
+    let failed_tool = failure.is_some();
     // A tool result carries its own origins; an answer, everything read before it.
     let origins = match (m.role, &m.tool_call_id) {
         (Role::Tool, Some(id)) => calls
@@ -1391,6 +1416,8 @@ fn add_run_message(
         } else {
             MessageStatus::Complete
         },
+        // The reason, as a fixed code the UI reads back; never the tool's own words.
+        error: failure.map(dn_agent::ToolFailure::stored),
     };
     let row = match store::add_message(
         db,
@@ -2103,6 +2130,27 @@ mod tests {
     }
 
     struct Calc(bool);
+
+    /// Like `Calc`, but every call is declined at its approval.
+    struct DeclinedCalc;
+    impl dn_agent::ToolExecutor for DeclinedCalc {
+        fn tools(&self) -> Vec<dn_core::chat::ToolSpec> {
+            Calc(true).tools()
+        }
+        fn execute<'a>(
+            &'a self,
+            _call: &'a dn_core::chat::ToolCall,
+            _ctx: &'a dn_agent::ToolContext,
+        ) -> dn_agent::BoxFuture<'a, Result<dn_agent::ToolOutput, CoreError>> {
+            Box::pin(async {
+                Ok(dn_agent::ToolOutput::failure(
+                    "You declined \"calc\".",
+                    dn_agent::ToolFailure::Declined,
+                ))
+            })
+        }
+    }
+
     impl dn_agent::ToolExecutor for Calc {
         fn tools(&self) -> Vec<dn_core::chat::ToolSpec> {
             vec![dn_core::chat::ToolSpec {
@@ -2356,6 +2404,42 @@ mod tests {
         let tool = tool.expect("tool result stored");
         assert_eq!(tool.status, MessageStatus::Error);
         assert!(tool.text().contains("calculator offline"));
+        // The reason is a fixed code, never the tool's words.
+        assert_eq!(tool.error.as_deref(), Some("tool_failure:failed"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_declined_call_is_stored_and_sent_as_declined() {
+        let mut models = crate::models::ModelRegistry::default();
+        models.register("local:scripted".parse().unwrap(), Arc::new(ToolThenAnswer));
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        s.tools = Arc::new(DeclinedCalc);
+        let st = Arc::new(s);
+        let mut settings = crate::settings::Settings::default();
+        settings
+            .slots
+            .insert("chat".into(), "local:scripted".into());
+        st.save_settings(&settings).unwrap();
+        let conv = st.create_conversation().unwrap();
+        let (events, s1) = sink();
+        send(&st, conv.id, "what is 6*7?".into(), s1).unwrap();
+        wait_idle(&st, conv.id).await;
+        let tool = store::list_messages(&st.db().unwrap(), conv.id)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.role == Role::Tool)
+            .expect("tool result stored");
+        assert_eq!(tool.status, MessageStatus::Error);
+        assert_eq!(tool.error.as_deref(), Some("tool_failure:declined"));
+        assert!(events.lock().unwrap().iter().any(|e| matches!(
+            e,
+            ChatEvent::ToolCallFinished {
+                is_error: true,
+                failure: Some(dn_agent::ToolFailure::Declined),
+                ..
+            }
+        )));
     }
 
     /// Asks for the same calculation every time, never answering.
@@ -3806,6 +3890,120 @@ mod tests {
             .insert("chat".into(), "local:dev-fake".into());
         st.save_settings(&settings).unwrap();
         st
+    }
+
+    /// A key store that counts what reaches the store underneath.
+    #[derive(Default)]
+    struct CountingStore {
+        inner: dn_secrets::MemoryStore,
+        reads: Mutex<std::collections::HashMap<String, usize>>,
+    }
+
+    impl dn_secrets::SecretStore for CountingStore {
+        fn get(
+            &self,
+            id: &dn_secrets::SecretId,
+        ) -> Result<Option<dn_secrets::Secret>, dn_secrets::SecretError> {
+            *self.reads.lock().unwrap().entry(id.account()).or_default() += 1;
+            self.inner.get(id)
+        }
+        fn set(
+            &self,
+            id: &dn_secrets::SecretId,
+            v: &dn_secrets::Secret,
+        ) -> Result<(), dn_secrets::SecretError> {
+            self.inner.set(id, v)
+        }
+        fn delete(&self, id: &dn_secrets::SecretId) -> Result<bool, dn_secrets::SecretError> {
+            self.inner.delete(id)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sends_read_each_key_at_most_once_and_a_local_chat_reads_no_provider_key() {
+        let counting = Arc::new(CountingStore::default());
+        let mut models = crate::models::ModelRegistry::default();
+        for r in ["local:dev-fake", "byok:openai:gpt"] {
+            models.register(
+                r.parse().unwrap(),
+                Arc::new(FakeChatModel {
+                    delay: Duration::ZERO,
+                }),
+            );
+        }
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        s.keys = crate::secrets::Keys::over(counting.clone(), "counting");
+        let st = Arc::new(s);
+        let mut settings = crate::settings::Settings::default();
+        settings
+            .slots
+            .insert("chat".into(), "local:dev-fake".into());
+        st.save_settings(&settings).unwrap();
+
+        let local = st.create_conversation().unwrap();
+        for text in ["one", "two", "three"] {
+            let (_e, sk) = sink();
+            send(&st, local.id, text.into(), sk).unwrap();
+            wait_idle(&st, local.id).await;
+        }
+        let provider_reads: usize = counting
+            .reads
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(k, _)| k.starts_with("provider/"))
+            .map(|(_, n)| *n)
+            .sum();
+        assert_eq!(provider_reads, 0, "a local chat read provider keys");
+
+        let cloud = st.create_conversation().unwrap();
+        set_model(&st, cloud.id, "byok:openai:gpt").unwrap();
+        for text in ["one", "two", "three"] {
+            let (_e, sk) = sink();
+            send(&st, cloud.id, text.into(), sk).unwrap();
+            wait_idle(&st, cloud.id).await;
+        }
+        // One read for "is there a key?" (only presence is remembered; the fake model needs
+        // no adapter, whose build would read the value once more), none per message.
+        let reads = counting.reads.lock().unwrap().clone();
+        assert!(reads.values().all(|n| *n == 1), "{reads:?}");
+        for text in ["four", "five"] {
+            let (_e, sk) = sink();
+            send(&st, cloud.id, text.into(), sk).unwrap();
+            wait_idle(&st, cloud.id).await;
+        }
+        assert_eq!(*counting.reads.lock().unwrap(), reads);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_empty_chat_slot_is_filled_from_the_store_not_from_the_record() {
+        let counting = Arc::new(CountingStore::default());
+        let mut models = crate::models::ModelRegistry::default();
+        models.register(
+            "local:dev-fake".parse().unwrap(),
+            Arc::new(FakeChatModel {
+                delay: Duration::ZERO,
+            }),
+        );
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        s.keys = crate::secrets::Keys::over(counting.clone(), "counting");
+        let st = Arc::new(s);
+        // The record says "no OpenAI key"; then one is saved outside the app.
+        assert!(!st.keys.has_recorded("openai").unwrap());
+        dn_secrets::SecretStore::set(
+            &counting.inner,
+            &dn_secrets::SecretId::provider("openai"),
+            &dn_secrets::Secret::new("sk-test"),
+        )
+        .unwrap();
+        let conv = st.create_conversation().unwrap();
+        let (_e, sk) = sink();
+        // With the key there are several chat models: nothing is picked for the person.
+        let e = send(&st, conv.id, "hi".into(), sk).unwrap_err();
+        assert_eq!(e.code, "model_choice_required", "{e:?}");
+        assert_eq!(st.settings().unwrap().slot("chat"), None);
     }
 
     fn model_of(st: &AppState, conv: Id) -> Option<String> {

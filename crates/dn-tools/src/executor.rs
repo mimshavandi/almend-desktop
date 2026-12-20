@@ -267,7 +267,9 @@ pub struct Executor {
     /// Whether rows from before arguments were hashed have been protected ([`Self::protect_ledger`]).
     ledger_protected: AtomicBool,
     /// The ledger's arguments key, once read from the keychain.
-    ledger_key_cache: Mutex<Option<String>>,
+    ledger_key_cache: Mutex<Option<zeroize::Zeroizing<String>>>,
+    /// The activity fingerprint key once read or made; dropped when the key is deleted.
+    activity_key_cache: Mutex<Option<zeroize::Zeroizing<String>>>,
     retry: RetryPolicy,
     diagnostics: Arc<Mutex<std::collections::VecDeque<ToolDiagnostic>>>,
     /// Set for good when a lock is found poisoned (#145): the maps behind it, and with them
@@ -605,6 +607,7 @@ impl Executor {
             activity: crate::activity_writer::Shared::new(activity_unrecorded, diagnostics.clone()),
             ledger_protected: AtomicBool::new(false),
             ledger_key_cache: Mutex::new(None),
+            activity_key_cache: Mutex::new(None),
             retry: RetryPolicy::default(),
             diagnostics,
             unavailable: AtomicBool::new(false),
@@ -2180,8 +2183,18 @@ impl Executor {
 
     /// The fingerprint key; made on first use when `create`. `None` without a store or when
     /// the keychain fails: a Sensitive row then has no fingerprint (never a weaker one).
+    /// Read from the keychain once, then kept in memory (zeroed on drop) until deleted.
     fn activity_key(&self, create: bool) -> Option<String> {
-        self.keychain_key(ACTIVITY_KEY_ID, create)
+        let mut cached = self
+            .activity_key_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(k) = cached.as_ref() {
+            return Some(k.to_string());
+        }
+        let k = self.keychain_key(ACTIVITY_KEY_ID, create)?;
+        *cached = Some(zeroize::Zeroizing::new(k.clone()));
+        Some(k)
     }
 
     fn keychain_key(&self, id: &str, create: bool) -> Option<String> {
@@ -2213,7 +2226,7 @@ impl Executor {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         if let Some(k) = cached.as_ref() {
-            return Ok(k.clone());
+            return Ok(k.to_string());
         }
         let store = self
             .activity_keys
@@ -2244,7 +2257,7 @@ impl Executor {
             }
             Err(e) => return Err(refuse(&format!("the keychain couldn't be read: {e}"))),
         };
-        *cached = Some(key.clone());
+        *cached = Some(zeroize::Zeroizing::new(key.clone()));
         Ok(key)
     }
 
@@ -2267,6 +2280,13 @@ impl Executor {
     }
 
     fn remove_activity_key(&self) -> Result<(), ToolError> {
+        // Held until the keychain delete returns, so no call can cache the old key between
+        // the two.
+        let mut cached = self
+            .activity_key_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        *cached = None;
         self.delete_keychain_key(ACTIVITY_KEY_ID)
     }
 
