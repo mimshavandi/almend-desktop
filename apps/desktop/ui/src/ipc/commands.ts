@@ -34,6 +34,7 @@ import type {
   ToolSnapshot,
   UnknownOutcome,
   ChatEvent,
+  ChatVersions,
   Conversation,
   AnswerSkill,
   SkillInfo,
@@ -274,6 +275,9 @@ interface Commands {
     ret: TurnStarted;
   };
   regenerate: { args: { conversationId: Id; onEvent: Channel<ChatEvent> }; ret: TurnStarted };
+  edit_message: { args: { conversationId: Id; messageId: Id; text: string; onEvent: Channel<ChatEvent> }; ret: TurnStarted };
+  choose_version: { args: { conversationId: Id; messageId: Id }; ret: null };
+  chat_versions: { args: { conversationId: Id }; ret: ChatVersions };
   stop_generation: { args: { conversationId: Id }; ret: boolean };
   stop_everything: { args: Record<string, never>; ret: StopSummary };
   stop_everything_running: { args: Record<string, never>; ret: StopRunning };
@@ -620,6 +624,12 @@ export const api = {
     call("send_message", { conversationId, text, onEvent: channel(onEvent) }),
   regenerate: (conversationId: Id, onEvent: (ev: ChatEvent) => void) =>
     call("regenerate", { conversationId, onEvent: channel(onEvent) }),
+  /** Edits a sent message and answers it again: a new version with versions on, a replacement with them off. */
+  editMessage: (conversationId: Id, messageId: Id, text: string, onEvent: (ev: ChatEvent) => void) =>
+    call("edit_message", { conversationId, messageId, text, onEvent: channel(onEvent) }),
+  /** Shows another version of a message, with its answers (kept on this device). */
+  chooseVersion: (conversationId: Id, messageId: Id) => call("choose_version", { conversationId, messageId }),
+  chatVersions: (conversationId: Id) => call("chat_versions", { conversationId }),
   stopGeneration: (conversationId: Id) => call("stop_generation", { conversationId }),
   /** Stops every answer and background job and pauses the jobs (#1252). */
   stopEverything: () => call("stop_everything", {}),

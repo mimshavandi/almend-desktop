@@ -64,6 +64,7 @@
     "allow-regenerate",
     "allow-edit-message",
     "allow-choose-version",
+    "allow-chat-versions",
     "allow-stop-generation",
     "allow-stop-everything",
     "allow-stop-everything-running",

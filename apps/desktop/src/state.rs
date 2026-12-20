@@ -352,6 +352,10 @@ fn forget_chat_data(
         tracing::warn!("could not delete the core profile copy of a deleted chat: {e}");
         failed.push("its copy of your memory");
     }
+    if let Err(e) = dn_sync::versions::forget_chat_forks(conn, &[id.to_string()]) {
+        tracing::warn!("could not forget the version forks of a deleted chat: {e}");
+        failed.push("its version marks");
+    }
     if let Err(e) = dn_tools::results::remove_conversation(conn, &id.to_string()) {
         tracing::warn!("could not delete the kept tool results of a deleted chat: {e}");
         failed.push("its tool results");

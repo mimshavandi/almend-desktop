@@ -268,6 +268,37 @@ export interface StoredMessage {
   web_citations?: WebCitation[];
   /** Google's Search Suggestions are kept for this answer (#707); shown only in their frame. */
   has_search_suggestions?: boolean;
+  /** Its place among the versions of its turn ("2 of 3"); absent with one version or versions off. */
+  versions?: MessageVersions;
+}
+
+export interface MessageVersions {
+  /** 1-based. */
+  index: number;
+  count: number;
+  previous: Id | null;
+  next: Id | null;
+}
+
+/** A device the group waits for before message versions turn on (last seen below minor 10). */
+export interface BehindDevice {
+  /** Device id, for Remove. */
+  id: string;
+  name: string;
+  /** Any member but the Node can be removed. */
+  removable: boolean;
+}
+
+/** What a chat shows about message versions. */
+export interface ChatVersions {
+  /** Edit keeps versions on this device. */
+  on: boolean;
+  /** The most versions a message keeps. */
+  max: number;
+  /** With versions off: the devices to update before they turn on. */
+  behind: BehindDevice[];
+  /** Messages continued on two or more devices at the same time: their versions, and the devices. */
+  forks: { messages: Id[]; devices: string[] }[];
 }
 
 // ---- app ----
@@ -342,6 +373,8 @@ export interface TurnStarted {
   skill: string | null;
   /** "Allow for this chat" answers were dropped: this turn uses another model or provider. */
   grants_reset: boolean;
+  /** For an edit: a new version, or (versions off) the message and what followed were replaced. */
+  edit?: "version" | "replaced";
 }
 
 /** An answer written with a skill (skills.rs `AnswerSkill`). */
@@ -1026,6 +1059,8 @@ export interface SyncStatus {
   failures: number;
   /** Why the last round failed, in the user's words. */
   error: string | null;
+  /** When sync stopped because this device keeps message versions: the devices to update or remove first. */
+  held_by?: BehindDevice[];
   /** Changes from other devices applied in the last round that worked. */
   applied: number;
 }
