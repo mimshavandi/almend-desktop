@@ -745,6 +745,31 @@ impl Collection for Sealed {
     fn read(&self, conn: &Connection, id: &str) -> Result<Option<Map<String, Value>>> {
         self.get(conn, id)
     }
+    fn accepts_new(
+        &self,
+        conn: &Connection,
+        id: &str,
+        fields: &Map<String, Value>,
+    ) -> Result<bool> {
+        if !matches!(self.spec, Spec::Messages) {
+            return Ok(true);
+        }
+        // A record that doesn't parse fails in `write`, as before; only its parent is judged.
+        let Ok((row, _)) = checked::<MessageRow>(None, id, fields) else {
+            return Ok(true);
+        };
+        let Some(parent) = row.parent_id.as_deref().filter(|p| !p.is_empty()) else {
+            return Ok(true);
+        };
+        if sync_rows::canonical_id(parent).is_err() {
+            return Ok(false);
+        }
+        match Self::check_parent(conn, id, parent, &row.conversation_id) {
+            Ok(()) => Ok(true),
+            Err(SyncError::Protocol(_)) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
     fn accepts_removal(
         &self,
         conn: &Connection,
@@ -1339,6 +1364,30 @@ mod tests {
             |r| r.get(0),
         )
         .unwrap()
+    }
+
+    /// The Node skips a new message whose parent is itself or held in another chat, rather
+    /// than failing the change.
+    #[test]
+    fn the_node_skips_a_new_message_with_a_bad_parent() {
+        let (mut a, node, key, members) = device_and_node();
+        let c = chat::create_conversation(&a.conn, "Plans").unwrap();
+        let other = chat::create_conversation(&a.conn, "Other").unwrap();
+        let q = chat::add_message(&a.conn, c.id, NewMessage::user_text("q")).unwrap();
+        let x = chat::add_message(&a.conn, other.id, NewMessage::user_text("x")).unwrap();
+        node.take(&a.send(&key, NOW), &key, &members, NOW);
+        let col = node.records.collections()[MESSAGES];
+        let mut f = records::Messages
+            .read(&a.conn, &q.id.to_string())
+            .unwrap()
+            .unwrap();
+        let id = dn_core::Id::new().to_string();
+        f.insert("parent_id".into(), x.id.to_string().into());
+        assert!(!col.accepts_new(&node.conn, &id, &f).unwrap());
+        f.insert("parent_id".into(), id.clone().into());
+        assert!(!col.accepts_new(&node.conn, &id, &f).unwrap());
+        f.insert("parent_id".into(), q.id.to_string().into());
+        assert!(col.accepts_new(&node.conn, &id, &f).unwrap());
     }
 
     /// The Node doesn't move the clock floor: it writes no messages of its own, so the bound

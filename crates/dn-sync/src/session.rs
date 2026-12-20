@@ -348,6 +348,8 @@ pub struct Report {
     pub received: usize,
     /// Changes from other devices applied here.
     pub applied: usize,
+    /// New records from other devices skipped as invalid ([`records::PumpBatch::skipped`]).
+    pub skipped: usize,
     /// Records another device deleted for good, as (collection, id).
     pub purged: Vec<(String, String)>,
     /// This device started from the Node's snapshot (it was behind the Node's log).
@@ -389,6 +391,7 @@ impl Device<'_> {
             };
             report.recorded += b.local.len();
             report.applied += b.applied;
+            report.skipped += b.skipped;
             report.purged.extend(b.purged);
             if !b.more {
                 return Ok(());
@@ -1839,6 +1842,43 @@ mod tests {
             panic!("expected the sync state");
         };
         assert!(!versions_on);
+    }
+
+    /// A device recorded at 0 (paired through a Relay, or not seen since it updated) blocks a
+    /// claim; its first sync records its real minor.
+    #[tokio::test]
+    async fn a_zero_row_blocks_a_claim_until_that_device_syncs() {
+        let node = Node::new();
+        let (a, b) = (Dev::new(), Dev::new());
+        node.add(&a);
+        node.add(&b);
+        crate::versions::record_minor(&node.db.lock().unwrap(), b.keys.id(), 0, NOW).unwrap();
+        let cols = node.records.collections();
+        let Ok(Message::SyncState { versions_on, .. }) = node_sync(
+            &node,
+            &cols,
+            crate::transport::PROTOCOL_MINOR,
+        )
+        .answer(a.keys.id(), claim(), NOW) else {
+            panic!("expected the sync state");
+        };
+        assert!(!versions_on, "B is recorded at 0");
+        b.sync(&node).await.unwrap();
+        let minor: i64 = node
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT minor FROM sync_member_minor WHERE device = ?1",
+                [b.keys.id().to_hex()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            minor,
+            i64::from(crate::transport::PROTOCOL_MINOR),
+            "overwritten at its first sync"
+        );
     }
 
     /// A device on the Node's list but not yet in the chain (pairing done, not yet added to

@@ -143,6 +143,17 @@ pub trait Collection: Sync {
     ) -> Result<bool> {
         Ok(true)
     }
+    /// Whether a record not held here yet may be written: `false` skips it (counted in
+    /// [`PumpBatch::skipped`]), so one peer's bad record never stops the inbox. Asked before
+    /// [`Collection::write`] on a new record.
+    fn accepts_new(
+        &self,
+        _conn: &Connection,
+        _id: &str,
+        _fields: &Map<String, Value>,
+    ) -> Result<bool> {
+        Ok(true)
+    }
     /// Deletes the record for good.
     fn purge(&self, conn: &Connection, id: &str, at_ms: i64) -> Result<()>;
     /// Sees the physical time (`hlc_ms`) of a change applied here, any change: the bound on
@@ -408,6 +419,22 @@ impl Collection for Messages {
     }
     fn observe_clock(&self, conn: &Connection, hlc_ms: i64) -> Result<()> {
         dn_store::chat::raise_clock_floor(conn, hlc_ms).map_err(store)
+    }
+    fn accepts_new(
+        &self,
+        conn: &Connection,
+        id: &str,
+        fields: &Map<String, Value>,
+    ) -> Result<bool> {
+        // A record that doesn't parse fails in `write`, as before; only its parent is judged here.
+        let Ok(row) = merged::<MessageRow>(None, id, fields) else {
+            return Ok(true);
+        };
+        match sync_rows::check_parent(conn, &row) {
+            Ok(()) => Ok(true),
+            Err(dn_store::StoreError::Sqlite(e)) => Err(SyncError::Db(e)),
+            Err(_) => Ok(false),
+        }
     }
     fn parent(&self, fields: &Map<String, Value>) -> Option<(&'static str, String)> {
         fields
@@ -925,8 +952,20 @@ pub fn apply(
     me: DeviceId,
     now_ms: u64,
 ) -> Result<Vec<(String, String)>> {
+    apply_counted(conn, cols, change, me, now_ms).map(|(purged, _)| purged)
+}
+
+/// [`apply`], also returning how many new records it skipped ([`Collection::accepts_new`]).
+fn apply_counted(
+    conn: &Connection,
+    cols: &[&dyn Collection],
+    change: &Change,
+    me: DeviceId,
+    now_ms: u64,
+) -> Result<(Vec<(String, String)>, usize)> {
     let tx = conn.unchecked_transaction()?;
     let mut purged = Vec::new();
+    let mut skipped = 0;
     // Every applied change moves the clock the bound on a new message counts from.
     let hlc_ms = i64::try_from(change.hlc.millis())
         .map_err(|_| SyncError::Protocol("a change time out of range"))?;
@@ -1074,6 +1113,10 @@ pub fn apply(
                 {
                     continue; // Its parent was deleted for good: a delete wins.
                 }
+                if !col.accepts_new(&tx, id, fields)? {
+                    skipped += 1; // A bad record (such as a parent in another chat): skipped.
+                    continue;
+                }
                 let parent = stored_parent(fields);
                 let mut written = vec![by(change, "")];
                 if removed {
@@ -1202,7 +1245,7 @@ pub fn apply(
     }
     inbox::applied_in(&tx, change, now_ms)?;
     tx.commit()?;
-    Ok(purged)
+    Ok((purged, skipped))
 }
 
 /// What one [`pump_batch`] did.
@@ -1214,6 +1257,9 @@ pub struct PumpBatch {
     /// Records other devices deleted for good, as (collection, id): the app forgets what it
     /// keeps about them elsewhere.
     pub purged: Vec<(String, String)>,
+    /// New records from other devices that were skipped as invalid (a message whose parent is
+    /// itself or in another chat): the app logs how many.
+    pub skipped: usize,
     /// Call again: more local edits or ready changes wait.
     pub more: bool,
 }
@@ -1251,8 +1297,9 @@ pub fn pump_batch(
                 "an inbox envelope isn't the change it was stored as",
             ));
         }
-        out.purged
-            .extend(apply(conn, cols, &opened.change, me.id(), now_ms)?);
+        let (purged, skipped) = apply_counted(conn, cols, &opened.change, me.id(), now_ms)?;
+        out.purged.extend(purged);
+        out.skipped += skipped;
         out.applied += 1;
     }
     out.more = inbox::next_ready(conn, now_ms)?.is_some();
@@ -1725,6 +1772,50 @@ mod tests {
         )
         .unwrap();
         assert_eq!(stored_parent_of(&b.conn, next.id), Some(q.id.to_string()));
+    }
+
+    /// A new message whose parent is itself, or held in another chat, is skipped and counted;
+    /// it doesn't stall the inbox, and the next change applies.
+    #[test]
+    fn a_new_message_with_a_bad_parent_is_skipped_and_the_next_applies() {
+        let (mut a, mut b, key, members) = pair();
+        let c = chat::create_conversation(&a.conn, "Plans").unwrap();
+        let other = chat::create_conversation(&a.conn, "Other").unwrap();
+        let q = chat::add_message(&a.conn, c.id, NewMessage::user_text("q")).unwrap();
+        let x = chat::add_message(&a.conn, other.id, NewMessage::user_text("x")).unwrap();
+        b.take(&a.send(&key, NOW), &key, &members, NOW + 1);
+        let seq0 = inbox::vector(&b.conn).unwrap().get(a.keys.id());
+        let template = Messages.read(&b.conn, &q.id.to_string()).unwrap().unwrap();
+        let new = |parent: &str| {
+            let id = dn_core::Id::new().to_string();
+            let mut f = template.clone();
+            f.insert("parent_id".into(), parent.into());
+            (id, f)
+        };
+        let hlc = |n| Hlc::from_parts(NOW + n, 0);
+        let (selfish, mut f1) = new("");
+        f1.insert("parent_id".into(), selfish.clone().into());
+        let (elsewhere, f2) = new(&x.id.to_string());
+        let (good, f3) = new(&q.id.to_string());
+        for (n, (id, f)) in [(selfish.clone(), f1), (elsewhere.clone(), f2)]
+            .into_iter()
+            .enumerate()
+        {
+            let ch = move_change(a.keys.id(), seq0 + 1 + n as u64, hlc(2 + n as u64), &id, f);
+            let (_, skipped) =
+                apply_counted(&b.conn, &store_collections(), &ch, b.keys.id(), NOW + 5).unwrap();
+            assert_eq!(skipped, 1, "skipped, not an error");
+        }
+        let ch = move_change(a.keys.id(), seq0 + 3, hlc(4), &good, f3);
+        assert_eq!(
+            apply_counted(&b.conn, &store_collections(), &ch, b.keys.id(), NOW + 5)
+                .unwrap()
+                .1,
+            0
+        );
+        let held = |id: &str| Messages.read(&b.conn, id).unwrap().is_some();
+        assert!(!held(&selfish) && !held(&elsewhere));
+        assert!(held(&good), "the next change applied");
     }
 
     /// A message written with no change behind it fails, rather than going unclamped.

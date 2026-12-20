@@ -608,7 +608,7 @@ pub fn removal_of(
 
 /// Checks a synced message's stored parent against what is here: never itself, and a parent
 /// that is here is in the same chat. `''` (the chat's first) and a parent not here yet pass.
-fn check_parent(conn: &Connection, row: &MessageRow) -> Result<()> {
+pub fn check_parent(conn: &Connection, row: &MessageRow) -> Result<()> {
     let Some(parent) = row.parent_id.as_deref().filter(|p| !p.is_empty()) else {
         return Ok(());
     };

@@ -242,6 +242,12 @@ async fn run_loop(state: Arc<AppState>, generation: u64) {
                 .unwrap_or(Err(SyncError::Io(std::io::ErrorKind::TimedOut.into())));
         let pause = match result {
             Ok(report) => {
+                if report.skipped > 0 {
+                    tracing::warn!(
+                        "sync skipped {} record(s) from other devices as invalid",
+                        report.skipped
+                    );
+                }
                 control.set(|s| {
                     *s = SyncStatus {
                         state: SyncState::UpToDate,
