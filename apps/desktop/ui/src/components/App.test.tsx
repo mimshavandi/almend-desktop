@@ -1891,7 +1891,8 @@ describe("App", () => {
     );
     const card = await screen.findByTestId("approval-card");
     expect(screen.queryByRole("button", { name: /Allow 8 hours/ })).toBeNull();
-    expect(screen.getByRole("button", { name: /Allow once/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Let it through/ })).toBeTruthy();
+    expect(screen.getByText(/Result of/)).toBeTruthy();
     const why = screen.getByTestId("approval-why");
     expect(why.textContent).toContain("This result looks like it holds a key, token or password");
     expect(card.getAttribute("aria-describedby")).toBe(why.id);

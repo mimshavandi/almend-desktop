@@ -352,10 +352,16 @@ export function ApprovalCard({
         <RiskBadge risk={prompt.risk} />
       </div>
       {prompt.description !== "" && <p className="dn-help">{prompt.description}</p>}
-      <div className="tool-label">
-        {server !== null ? `${server} · ${tool}` : prompt.capability_id} will receive
-      </div>
-      <Args value={prompt.arguments} />
+      {secret === "result" ? (
+        <div className="tool-label">Result of {server !== null ? `${server} · ${tool}` : prompt.capability_id}</div>
+      ) : (
+        <>
+          <div className="tool-label">
+            {server !== null ? `${server} · ${tool}` : prompt.capability_id} will receive
+          </div>
+          <Args value={prompt.arguments} />
+        </>
+      )}
       {secret !== null && (
         <p id={whyId} className="dn-help approval-why" data-testid="approval-why">
           <KeyRound {...SMALL} aria-hidden="true" />{" "}
@@ -397,7 +403,7 @@ export function ApprovalCard({
           onClick={() => void decide("approve")}
           aria-keyshortcuts={`${isMac ? "Meta" : "Control"}+Enter`}
         >
-          Allow once <kbd className="on-accent">{mod}↵</kbd>
+          {secret === "result" ? "Let it through" : "Allow once"} <kbd className="on-accent">{mod}↵</kbd>
         </Button>
         {canRemember && (
           <Button

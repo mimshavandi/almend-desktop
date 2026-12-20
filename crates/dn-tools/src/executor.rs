@@ -1706,6 +1706,32 @@ impl Executor {
         }
     }
 
+    /// Asks before a result or an error text that holds a secret reaches the model (#1244).
+    async fn scan_result(
+        &self,
+        ctx: &CallContext,
+        cap: &McpCapability,
+        cancel: std::pin::Pin<&mut (impl std::future::Future<Output = ()> + Send)>,
+        result: Result<McpCallOutput, ToolError>,
+    ) -> Result<McpCallOutput, ToolError> {
+        let holds = match &result {
+            // An output that can't be turned into JSON can't be scanned: it counts.
+            Ok(out) => serde_json::to_value(out)
+                .map(|v| crate::redact::holds_secret(&v, false))
+                .unwrap_or(true),
+            Err(e) if e.kind == ToolErrorKind::ToolFailed => {
+                let text = serde_json::json!([e.developer_message, e.model_message]);
+                crate::redact::holds_secret(&text, false)
+            }
+            Err(_) => false,
+        };
+        if !holds {
+            return result;
+        }
+        self.ask_result(ctx, cap, cancel).await?;
+        result
+    }
+
     /// The question "let this result through?" for a result that holds a secret (#1244). The
     /// card shows the tool, never the result. Only a plain Allow once lets it through.
     async fn ask_result(
@@ -1762,10 +1788,11 @@ impl Executor {
         call: &ToolCall,
         policy: ApprovalPolicy,
         approval_required: bool,
-        secret: Option<SecretIn>,
         cancel: std::pin::Pin<&mut (impl std::future::Future<Output = ()> + Send)>,
     ) -> Result<GateOutcome, ToolError> {
         let id = &cap.spec.id;
+        let secret =
+            crate::redact::holds_secret(&call.arguments, true).then_some(SecretIn::Arguments);
         let read = self.read_before(ctx, cap.spec.risk);
         let asked_after_read = !read.is_empty();
         let approval = self.gate.check(ApprovalPrompt {
@@ -2011,8 +2038,9 @@ impl Executor {
             cap.approval
         };
         let token = match (&ctx.approval, required) {
-            // A person already answered this exact call (a held call). Checked below.
-            (Some(t), true) => {
+            // A person already answered this exact call (a held call). Checked below. Not
+            // when its arguments hold a secret: that card didn't say so, so it asks again.
+            (Some(t), true) if secret_args.is_none() => {
                 trace.approval = Some(activity::Approval::Held);
                 Some(t.clone())
             }
@@ -2021,15 +2049,7 @@ impl Executor {
                 // change why this call was asked.
                 let asked_after_read = !self.read_before(ctx, cap.spec.risk).is_empty();
                 let outcome = self
-                    .ask(
-                        ctx,
-                        &cap,
-                        call,
-                        policy,
-                        required,
-                        secret_args,
-                        cancel.as_mut(),
-                    )
+                    .ask(ctx, &cap, call, policy, required, cancel.as_mut())
                     .await?;
                 trace.approval = Some(match (policy, outcome) {
                     (_, GateOutcome::Approved) if asked_after_read => activity::Approval::AfterRead,
@@ -2232,6 +2252,11 @@ impl Executor {
             }
         });
 
+        // A key, token or password in what came back (a result, or the text of an error):
+        // the person is asked before it goes to the model or is kept, so a refusal is what
+        // the ledger records too and a retry can't replay it.
+        let result = self.scan_result(ctx, &cap, cancel.as_mut(), result).await;
+
         if let Some(key) = &key {
             // One task writes the result and, if that fails, marks the row unknown, so a call
             // dropped meanwhile still leaves the row finished. The guard stands down: the
@@ -2249,21 +2274,6 @@ impl Executor {
             };
             self.record_result_blocking(&id, key, write).await?;
         }
-
-        // A key, token or password in what came back: the person is asked before it goes to
-        // the model or is kept (the ledger and activity copies are redacted regardless).
-        let result = match result {
-            Ok(out)
-                if serde_json::to_value(&out)
-                    .map(|v| crate::redact::holds_secret(&v, false))
-                    .unwrap_or(true) =>
-            {
-                self.ask_result(ctx, &cap, cancel.as_mut())
-                    .await
-                    .map(|()| out)
-            }
-            other => other,
-        };
 
         // What a tool returned is someone else's text: this chat has now read from outside,
         // for the rest of the chat (ADR-0033 §3.5). A server's error text reaches the model

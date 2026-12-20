@@ -67,7 +67,7 @@ fn held_back() -> &'static Mutex<HashMap<Id, Vec<String>>> {
 /// text is left to the index's own rules.
 fn holds_secret(content: &[u8]) -> bool {
     std::str::from_utf8(content).is_ok_and(|t| {
-        dn_tools::redact::holds_secret(&serde_json::Value::String(t.to_owned()), true)
+        dn_tools::redact::holds_secret(&serde_json::Value::String(t.to_owned()), false)
     })
 }
 
@@ -786,7 +786,14 @@ mod tests {
         assert!(super::holds_secret(
             format!("deploy with {}\n", canary()).as_bytes()
         ));
-        assert!(super::holds_secret(b"password = hunter2hunter2\n"));
+        // Ordinary code and prose about tokens and passwords stays searchable.
+        assert!(!super::holds_secret(
+            b"token: string\nmax_tokens: 1000\nPassword: required\n"
+        ));
+        // A large plain file is not "too big to check".
+        assert!(!super::holds_secret(
+            "a plain line of notes\n".repeat(8000).as_bytes()
+        ));
         assert!(!super::holds_secret(b"Notes about the weather in March.\n"));
         assert!(
             !super::holds_secret(&[0xff, 0xfe, 0x00]),

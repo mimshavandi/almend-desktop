@@ -25,7 +25,7 @@ fn canary() -> String {
 }
 
 /// Returns `reply` and counts its calls.
-struct Reply(String, Arc<AtomicUsize>);
+struct Reply(String, Arc<AtomicUsize>, bool);
 
 impl InProcessTool for Reply {
     fn call<'a>(
@@ -35,11 +35,12 @@ impl InProcessTool for Reply {
     ) -> BoxFuture<'a, Result<McpCallOutput, ToolError>> {
         self.1.fetch_add(1, Ordering::SeqCst);
         let text = self.0.clone();
+        let failing = self.2;
         Box::pin(async move {
             Ok(McpCallOutput {
                 content: json!([{"type": "text", "text": text}]),
                 structured_content: None,
-                is_error: false,
+                is_error: failing,
                 origins: Default::default(),
             })
         })
@@ -48,6 +49,17 @@ impl InProcessTool for Reply {
 
 fn setup(
     reply: String,
+) -> (
+    Arc<Executor>,
+    tokio::sync::mpsc::Receiver<dn_tools::ApprovalRequest>,
+    Arc<AtomicUsize>,
+) {
+    setup_with(reply, false)
+}
+
+fn setup_with(
+    reply: String,
+    failing: bool,
 ) -> (
     Arc<Executor>,
     tokio::sync::mpsc::Receiver<dn_tools::ApprovalRequest>,
@@ -67,7 +79,7 @@ fn setup(
             floor: RiskTier::Read,
             idempotency_key_field: None,
             approval_required: false,
-            handler: Arc::new(Reply(reply, ran.clone())),
+            handler: Arc::new(Reply(reply, ran.clone(), failing)),
         }],
     )
     .unwrap();
@@ -155,4 +167,40 @@ async fn a_secret_in_a_result_is_withheld_unless_the_person_allows_it_and_the_ca
             .text()
             .contains("the key is")
     );
+}
+
+#[tokio::test]
+async fn ordinary_text_and_a_large_plain_result_do_not_ask() {
+    let plain = format!(
+        "{} {{\"next_page_token\": \"abc123def\"}} token: string max_tokens: 1000",
+        "plain words ".repeat(20_000)
+    );
+    let (ex, mut rx, ran) = setup(plain);
+    let run = Id::new();
+    let out = ex
+        .execute(&ctx_in("c", run), &call("1", LOOK, json!({})))
+        .await
+        .unwrap();
+    assert!(out.output.text().len() > 200_000);
+    assert!(rx.try_recv().is_err(), "no card");
+    assert_eq!(ran.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_secret_in_a_servers_error_text_is_withheld_too_and_a_retry_does_not_replay_it() {
+    let (ex, mut rx, ran) = setup_with(format!("invalid token {}", canary()), true);
+    let run = Id::new();
+    for id in ["1", "2"] {
+        let (ex2, id) = (ex.clone(), id.to_owned());
+        let t = tokio::spawn(async move {
+            ex2.execute(&ctx_in("c", run), &call(&id, LOOK, json!({})))
+                .await
+        });
+        let req = rx.recv().await.expect("asks");
+        assert_eq!(req.prompt.secret, Some(SecretIn::Result));
+        req.respond(ApprovalDecision::Deny);
+        let err = t.await.unwrap().unwrap_err();
+        assert!(!format!("{err:?}").contains(&canary()), "{err:?}");
+    }
+    assert_eq!(ran.load(Ordering::SeqCst), 2);
 }
