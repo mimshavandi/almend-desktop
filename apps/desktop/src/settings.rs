@@ -199,7 +199,17 @@ pub struct Settings {
     /// guessed; `None` until answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gemini_region: Option<dn_providers::presets::Region>,
+    /// Settings › General › Limits: the most tokens one answer may add to the chat: what it
+    /// writes plus what its tools return (#1252), not the chat it was given. `None`: [`DEFAULT_ANSWER_TOKEN_LIMIT`]. Read when an
+    /// answer starts, so a change applies to the next answer only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_token_limit: Option<u32>,
 }
+
+/// The default of [`Settings::answer_token_limit`].
+pub const DEFAULT_ANSWER_TOKEN_LIMIT: u32 = 200_000;
+/// What the person may set it to (the same range as a model's context size).
+pub const ANSWER_TOKEN_LIMIT: std::ops::RangeInclusive<u32> = 1_024..=10_000_000;
 
 /// An OpenAI-compatible server (Ollama, LM Studio, llama.cpp, vLLM, a hosted gateway). Its
 /// models are `remote:<id>:<model>`.
@@ -275,8 +285,23 @@ pub fn valid_server_id(id: &str) -> bool {
 }
 
 impl Settings {
+    /// The most tokens one answer may use now.
+    pub fn answer_token_limit(&self) -> u32 {
+        self.answer_token_limit
+            .unwrap_or(DEFAULT_ANSWER_TOKEN_LIMIT)
+    }
+
     pub fn validate(&self) -> std::result::Result<(), String> {
         self.voice.validate()?;
+        if let Some(n) = self.answer_token_limit
+            && !ANSWER_TOKEN_LIMIT.contains(&n)
+        {
+            return Err(format!(
+                "The limit for one answer is a whole number of tokens, from {} to {}.",
+                ANSWER_TOKEN_LIMIT.start(),
+                ANSWER_TOKEN_LIMIT.end()
+            ));
+        }
         for (slot, model) in &self.slots {
             if !SLOTS.iter().any(|s| s.slot_id == slot) {
                 return Err(format!("unknown slot `{slot}`"));
