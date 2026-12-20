@@ -2078,7 +2078,9 @@ impl Executor {
                 };
                 match out {
                     Ok(out) => break Ok(out),
-                    Err(e) if e.retryable() && tries < max => {
+                    // A call that already used up its time is not tried again: it would take
+                    // the limit again, several times over.
+                    Err(e) if e.retryable() && e.kind != ToolErrorKind::Timeout && tries < max => {
                         tokio::time::sleep(self.retry.backoff * tries).await;
                         continue;
                     }

@@ -246,7 +246,7 @@ async fn a_server_over_its_memory_limit_is_stopped_and_says_so() {
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         if c.stderr_tail()
             .iter()
-            .any(|l| l.contains("Almend stopped this program"))
+            .any(|l| l.contains("It was stopped: it used"))
         {
             said = true;
             break;
@@ -255,8 +255,16 @@ async fn a_server_over_its_memory_limit_is_stopped_and_says_so() {
     assert!(said, "{:?}", c.stderr_tail());
     // The program is gone: the next call fails at once, long before the call time limit.
     let started = std::time::Instant::now();
-    assert!(c.call_tool("slow", serde_json::json!({})).await.is_err());
+    let e = c
+        .call_tool("slow", serde_json::json!({}))
+        .await
+        .unwrap_err();
     assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    assert!(
+        e.developer_message.contains("Raise the limit in Edit"),
+        "{e:?}"
+    );
+    assert_eq!(c.connect_count(), 1, "no reconnect loop");
 }
 
 #[tokio::test]
@@ -267,7 +275,7 @@ async fn a_server_under_its_limit_keeps_running() {
     assert!(
         c.stderr_tail()
             .iter()
-            .all(|l| !l.contains("Almend stopped"))
+            .all(|l| !l.contains("It was stopped"))
     );
 }
 

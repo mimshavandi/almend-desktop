@@ -258,6 +258,9 @@ pub struct McpClient {
     service: Mutex<Option<Conn>>,
     status: StdMutex<ConnectionStatus>,
     stderr_tail: Arc<StdMutex<VecDeque<String>>>,
+    /// Why the program was stopped for its memory: the server doesn't start again until the
+    /// person edits it (a new client).
+    memory_stopped: Arc<StdMutex<Option<String>>>,
     /// Secret values resolved for this server, scrubbed from diagnostics.
     secret_values: StdMutex<Vec<String>>,
     /// Set once a connect has resolved this server's secrets (the list is complete).
@@ -289,6 +292,7 @@ impl McpClient {
             service: Mutex::new(None),
             status: StdMutex::new(ConnectionStatus::Disconnected),
             stderr_tail: Arc::new(StdMutex::new(VecDeque::new())),
+            memory_stopped: Arc::new(StdMutex::new(None)),
             secret_values: StdMutex::new(Vec::new()),
             secrets_known: std::sync::atomic::AtomicBool::new(false),
             connects: std::sync::atomic::AtomicU32::new(0),
@@ -346,47 +350,60 @@ impl McpClient {
         self.connects.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Last stderr lines of a stdio server (for developer messages; may contain paths).
     /// Stops a local server, and what it started, if it passes the memory limit the person
-    /// set (1 GB unless changed), and says so where the server's diagnostics are shown.
-    fn watch_memory(&self, pid: Option<u32>) -> Option<AbortOnDrop> {
-        let Some(pid) = pid else {
-            // No process id to watch: said, not skipped.
-            if let Ok(mut t) = self.stderr_tail.lock() {
-                t.push_back(
-                    "[Almend can't check this program's memory limit: no process id]".into(),
-                );
-            }
-            return None;
-        };
+    /// set (1 GB unless changed). Starts as soon as the program does. When it stops the
+    /// program, or can't measure it, it is said in the diagnostics and the server stays
+    /// stopped until the person changes it: it isn't started again in a loop.
+    fn watch_memory(&self, pid: u32) -> AbortOnDrop {
         let limit = self.config.memory_limit_mb.saturating_mul(1024 * 1024);
-        let (tail, mb) = (self.stderr_tail.clone(), self.config.memory_limit_mb);
+        let (tail, stopped, mb) = (
+            self.stderr_tail.clone(),
+            self.memory_stopped.clone(),
+            self.config.memory_limit_mb,
+        );
         let task = tokio::spawn(async move {
+            let mut watch = dn_sandbox::MemoryWatch::new(pid);
             loop {
                 tokio::time::sleep(MEMORY_POLL).await;
-                let over = tokio::task::spawn_blocking(move || {
-                    dn_sandbox::stop_if_over_memory(pid, limit)
+                let (back, checked) = tokio::task::spawn_blocking(move || {
+                    let c = watch.check(limit);
+                    (watch, c)
                 })
-                .await;
-                match over {
-                    Ok(dn_sandbox::MemoryCheck::Stopped(used)) => {
-                        if let Ok(mut t) = tail.lock() {
-                            t.push_back(format!(
-                                "[Almend stopped this program: it used {} MB, more than its limit of {mb} MB]",
-                                used / (1024 * 1024)
-                            ));
-                        }
-                        break;
+                .await
+                .map(|(w, c)| (Some(w), c))
+                .unwrap_or_else(|e| {
+                    // The check itself failed: the program is stopped, never left unwatched.
+                    dn_sandbox::stop_process_tree(pid);
+                    (None, dn_sandbox::MemoryCheck::Unmeasurable(e.to_string()))
+                });
+                let why = match checked {
+                    dn_sandbox::MemoryCheck::Within => {
+                        watch = back.expect("a check that ran returns its watch");
+                        continue;
                     }
                     // The program has ended: nothing left to watch.
-                    Ok(dn_sandbox::MemoryCheck::Gone) => break,
-                    _ => {}
+                    dn_sandbox::MemoryCheck::Gone => break,
+                    dn_sandbox::MemoryCheck::Stopped(used) => format!(
+                        "It was stopped: it used {} MB, more than its limit of {mb} MB. Raise the limit in Edit if it needs more.",
+                        used / (1024 * 1024)
+                    ),
+                    dn_sandbox::MemoryCheck::Unmeasurable(e) => format!(
+                        "It was stopped: its memory could not be checked ({e}), so the {mb} MB limit could not be kept."
+                    ),
+                };
+                if let Ok(mut t) = tail.lock() {
+                    t.push_back(format!("[Almend] {why}"));
                 }
+                if let Ok(mut m) = stopped.lock() {
+                    *m = Some(why);
+                }
+                break;
             }
         });
-        Some(AbortOnDrop(task.abort_handle()))
+        AbortOnDrop(task.abort_handle())
     }
 
+    /// Last stderr lines of a stdio server (for developer messages; may contain paths).
     pub fn stderr_tail(&self) -> Vec<String> {
         self.stderr_tail
             .lock()
@@ -504,6 +521,10 @@ impl McpClient {
 
     /// Connect if not connected (or if the previous connection died).
     pub async fn connect(&self) -> Result<(), ToolError> {
+        let stopped = self.memory_stopped.lock().ok().and_then(|m| m.clone());
+        if let Some(why) = stopped {
+            return Err(self.err(ToolErrorKind::Connection, why));
+        }
         let mut guard = self.service.lock().await;
         if let Some(s) = guard.as_ref()
             && !s.service.is_closed()
@@ -740,6 +761,15 @@ impl McpClient {
                 let stderr = child.stderr().take();
                 let pid = child.id();
                 let mut guard = ChildGuard { child: Some(child) };
+                // Without a process id the memory limit can't be kept: it doesn't run.
+                let Some(watched) = pid else {
+                    guard.terminate().await;
+                    return Err(self.err(
+                        ToolErrorKind::Connection,
+                        "the program has no process id, so its memory limit can't be kept",
+                    ));
+                };
+                let memory_watch = self.watch_memory(watched);
                 let (Some(stdin), Some(stdout)) = (stdin, stdout) else {
                     guard.terminate().await;
                     return Err(self.err(ToolErrorKind::Connection, "child stdio not piped"));
@@ -788,7 +818,7 @@ impl McpClient {
                         service,
                         child: Some(guard),
                         _proxy: proxy,
-                        _memory_watch: self.watch_memory(pid),
+                        _memory_watch: Some(memory_watch),
                     }),
                     Err(e) => {
                         guard.terminate().await;

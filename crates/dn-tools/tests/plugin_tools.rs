@@ -562,8 +562,8 @@ async fn a_user_lowering_a_tools_tier_doesnt_open_it_to_a_lower_tier_handler() {
     assert!(h.calls().is_empty());
 }
 
-/// Never returns.
-struct Hangs;
+/// Never returns; counts its calls.
+struct Hangs(std::sync::atomic::AtomicUsize);
 
 impl InProcessTool for Hangs {
     fn call<'a>(
@@ -571,6 +571,7 @@ impl InProcessTool for Hangs {
         _ctx: &'a CallContext,
         _arguments: serde_json::Value,
     ) -> BoxFuture<'a, Result<McpCallOutput, ToolError>> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Box::pin(async { std::future::pending().await })
     }
 }
@@ -579,6 +580,7 @@ impl InProcessTool for Hangs {
 async fn an_in_process_tool_that_never_returns_is_stopped_at_its_limit() {
     let (ex, mut rx, _db) = common::executor_with_ledger();
     ex.set_in_process_timeout(Duration::from_millis(200));
+    let hangs = Arc::new(Hangs(Default::default()));
     let tools: Vec<PluginTool> = [
         ("hang_read", RiskTier::Read),
         ("hang_write", RiskTier::ExternalWrite),
@@ -586,7 +588,7 @@ async fn an_in_process_tool_that_never_returns_is_stopped_at_its_limit() {
     .into_iter()
     .map(|(name, risk)| {
         let mut t = tool(name, risk, RiskTier::Read, Arc::new(Recorder::default()));
-        t.handler = Arc::new(Hangs);
+        t.handler = hangs.clone();
         t.idempotency_key_field = Some("k".into());
         t
     })
@@ -612,6 +614,8 @@ async fn an_in_process_tool_that_never_returns_is_stopped_at_its_limit() {
         let shown = format!("{:?}", out.unwrap_err());
         assert!(shown.contains("took too long"), "{shown}");
     }
+    // Each was tried once: a call that used its time isn't repeated.
+    assert_eq!(hangs.0.load(std::sync::atomic::Ordering::SeqCst), 2);
     // The write may have gone through, so it is listed as unknown, never as failed.
     let unknown = ex.unknown_outcomes().unwrap();
     assert_eq!(unknown.len(), 1, "{unknown:?}");

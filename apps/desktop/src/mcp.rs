@@ -366,7 +366,7 @@ impl LaunchRequest {
                 },
                 server_name: cfg.display_name.clone().unwrap_or_else(|| cfg.id.clone()),
                 memory_mb: cfg.memory_limit_mb,
-                call_seconds: cfg.request_timeout_ms / 1000,
+                call_seconds: cfg.request_timeout_ms.div_ceil(1000),
                 command: command.clone(),
                 args: args.clone(),
                 env: env
@@ -497,12 +497,39 @@ pub fn destination(cfg: &McpServerConfig) -> String {
     }
 }
 
-/// An edit keeps what the form doesn't show: timeouts, annotation trust and the working
-/// directory stay as they were, and so does the sandbox choice while the program (command
+/// Whether `new` runs with full access and its program, arguments or environment differ
+/// from `old`'s.
+fn runs_with_full_access_changed(old: &McpServerConfig, new: &McpServerConfig) -> bool {
+    match (&old.transport, &new.transport) {
+        (
+            McpTransport::Stdio {
+                command: oc,
+                args: oa,
+                env: oe,
+                ..
+            },
+            McpTransport::Stdio {
+                command,
+                args,
+                env,
+                sandbox: dn_tools::StdioSandbox::Unsandboxed,
+                ..
+            },
+        ) => oc != command || oa != args || oe != env,
+        _ => false,
+    }
+}
+
+/// An edit keeps what the form doesn't show: annotation trust and the working directory
+/// stay as they were (the form always sends the limits, so those come from the edit), and so does the sandbox choice while the program (command
 /// and arguments) is the same.
 pub fn merge_edit(existing: &McpServerConfig, edited: McpServerConfig) -> McpServerConfig {
     let mut out = existing.clone();
     out.display_name = edited.display_name;
+    if matches!(edited.transport, McpTransport::Stdio { .. }) {
+        out.memory_limit_mb = edited.memory_limit_mb;
+        out.request_timeout_ms = edited.request_timeout_ms;
+    }
     out.transport = match (edited.transport, &existing.transport) {
         (
             McpTransport::Stdio {
@@ -795,7 +822,7 @@ pub fn view(
             env: value_views(env, &has_stored),
             sandbox: sandbox_view(sandbox),
             memory_mb: cfg.memory_limit_mb,
-            call_seconds: cfg.request_timeout_ms / 1000,
+            call_seconds: cfg.request_timeout_ms.div_ceil(1000),
         },
         McpTransport::StreamableHttp {
             url,
@@ -947,6 +974,22 @@ impl AppState {
             Some(e) => merge_edit(e, edited),
             None => edited,
         };
+        // A full-access program that was changed (its command, arguments or environment:
+        // `PATH`, `NODE_OPTIONS`…) needs the tick again, even when the form sent no choice.
+        if let Some(e) = &existing
+            && runs_with_full_access_changed(e, &cfg)
+            && !matches!(
+                &input.transport,
+                TransportInput::Stdio {
+                    sandbox: Some(SandboxInput::Unsandboxed { trusted: true }),
+                    ..
+                }
+            )
+        {
+            return Err(invalid(
+                "To run this program with your full access, tick \"I trust this program\".",
+            ));
+        }
         // A sandboxed server's folders are checked and stored as resolved full paths.
         if let McpTransport::Stdio {
             command,
@@ -2109,6 +2152,54 @@ mod tests {
             .save_mcp_server(&http("files", vec![], false), Some("files"))
             .unwrap_err();
         assert!(err.message.contains("can't switch"));
+    }
+
+    #[test]
+    fn an_edit_carries_the_limits_and_a_changed_full_access_program_needs_the_tick_again() {
+        let (st, _) = app();
+        st.set_mcp_servers(vec![
+            McpServerConfig::stdio("raw", "/bin/raw", vec![]).unsandboxed(),
+        ])
+        .unwrap();
+        let edit = |env: Vec<ValueInput>, sandbox, memory_mb| ServerInput {
+            id: "raw".into(),
+            name: None,
+            transport: TransportInput::Stdio {
+                command: "/bin/raw".into(),
+                args: vec![],
+                env,
+                sandbox,
+                limits: LimitsInput {
+                    memory_mb,
+                    call_seconds: Some(45),
+                },
+            },
+        };
+        // Only the limits change, and no tick is needed for that.
+        st.save_mcp_server(&edit(vec![], None, Some(4096)), Some("raw"))
+            .unwrap();
+        let c = st.mcp_server("raw").unwrap();
+        assert_eq!((c.memory_limit_mb, c.request_timeout_ms), (4096, 45_000));
+        // A changed environment (NODE_OPTIONS and the like) on a full-access program, with no
+        // choice sent, is refused until the tick comes.
+        let env = vec![ValueInput {
+            name: "NODE_OPTIONS".into(),
+            secret: false,
+            value: Some("--require /tmp/x.js".into()),
+        }];
+        let err = st
+            .save_mcp_server(&edit(env.clone(), None, Some(4096)), Some("raw"))
+            .unwrap_err();
+        assert!(err.message.contains("I trust this program"), "{err:?}");
+        st.save_mcp_server(
+            &edit(
+                env,
+                Some(SandboxInput::Unsandboxed { trusted: true }),
+                Some(4096),
+            ),
+            Some("raw"),
+        )
+        .unwrap();
     }
 
     #[test]
