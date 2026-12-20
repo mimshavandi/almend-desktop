@@ -275,6 +275,7 @@ function fakeApi() {
     titlebarDoubleClick: async () => null,
     knowledgeOffer: async () => null,
     appInfo: async () => ({ version: "0.1.0", dev_fake_model: true, data_dir: "/tmp", models_dir: "/tmp/models", updates: launch.mode }),
+    diskEncryption: async () => ({ state: "encrypted", method: "file_vault" }),
     checkForUpdate: async () => ({ status: "up_to_date", current: "0.1.0" }) as const,
     installUpdate: async () => null,
     launchUpdateCheck: async () => launch.result,
