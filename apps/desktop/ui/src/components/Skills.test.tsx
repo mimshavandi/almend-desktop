@@ -35,7 +35,7 @@ async function addInReview() {
   fireEvent.click(within(dialog).getByRole("button", { name: "Add skill" }));
 }
 
-function fake(first: SkillsOverview, afterReload: SkillsOverview, pick: PickedSkill | null | Error = null, imported?: ImportedSkill) {
+function fake(first: SkillsOverview, afterReload: SkillsOverview, pick: PickedSkill | null | Error = null, imported?: ImportedSkill | { code: string; message: string }) {
   const calls: string[] = [];
   const api = {
     cancelSkillImport: async () => {
@@ -50,6 +50,7 @@ function fake(first: SkillsOverview, afterReload: SkillsOverview, pick: PickedSk
     importPickedSkill: async (replace: boolean) => {
       calls.push(`import:${replace}`);
       if (imported === undefined) throw new Error("nothing to import");
+      if ("code" in imported) throw imported;
       return imported;
     },
     skillsOverview: async () => first,
@@ -294,5 +295,16 @@ describe("SkillsCard", () => {
     await waitFor(() => expect((another as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(another);
     await waitFor(() => expect(calls).toEqual(["pick", "pick"]));
+  });
+
+  it("opens the replace question when the app says a skill of that name appeared, and Cancel releases the pick", async () => {
+    const { api, calls } = fake(empty, empty, reviewOf("haiku"), { code: "exists", message: "You already have a skill called \"haiku\"." });
+    ui(api);
+    await choose("Import a skill folder…");
+    await addInReview();
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText("Replace “haiku”?")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(calls).toEqual(["pick", "import:false", "cancel"]));
   });
 });
