@@ -946,7 +946,7 @@ export interface McpServerInput {
 export type ReportKind = "problem" | "answer";
 
 /** What "Delete all local data" removes (confirm dialog). */
-// ---- Settings › Node (ADR-0014)
+// ---- Settings › Devices (ADR-0014)
 
 /** What a Node reports about itself. */
 export interface NodeStatus {
@@ -1004,6 +1004,8 @@ export interface SyncStatus {
 /** `paired: null` when no Node is paired. Offline alone is `online: false` with no problem. */
 export interface NodeOverview {
   paired: PairedNode | null;
+  /** This computer's name; the device list is empty when the Node doesn't answer. */
+  this_computer: string;
   online: boolean;
   status: NodeStatus | null;
   devices: NodeDevice[];
