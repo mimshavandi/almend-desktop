@@ -338,6 +338,45 @@ pub fn send(
     text: String,
     sink: impl EventSink,
 ) -> IpcResult<TurnStarted> {
+    send_turn(state, conversation_id, text, None, sink)
+}
+
+/// Edits the user message `of` and answers it. With message versions on, the edit is a new
+/// version and the old one stays, with its answers, behind the arrows (ADR-0007 Amendment
+/// A). With them off, which they are everywhere for now, it replaces `of` and everything
+/// after it, as before.
+pub fn edit(
+    state: &Arc<AppState>,
+    conversation_id: Id,
+    of: Id,
+    text: String,
+    sink: impl EventSink,
+) -> IpcResult<TurnStarted> {
+    send_turn(state, conversation_id, text, Some(of), sink)
+}
+
+/// Shows the version `id` of its turn, with the answers below it. The choice stays on this
+/// device; the chat search follows what is shown.
+pub fn choose_version(state: &Arc<AppState>, conversation_id: Id, id: Id) -> IpcResult<()> {
+    // Not while an answer is being written: the path it extends must stay put.
+    let _busy = state.reserve(conversation_id)?;
+    let db = state.db()?;
+    let m = store::get_message(&db, id)?;
+    if m.conversation_id != conversation_id {
+        return Err(IpcError::invalid("That message isn't in this chat."));
+    }
+    store::choose_version(&db, conversation_id, id)?;
+    crate::knowledge::chat_changed(conversation_id);
+    Ok(())
+}
+
+fn send_turn(
+    state: &Arc<AppState>,
+    conversation_id: Id,
+    text: String,
+    edit: Option<Id>,
+    sink: impl EventSink,
+) -> IpcResult<TurnStarted> {
     let text = text.trim_end().to_string();
     if text.trim().is_empty() {
         return Err(IpcError::invalid("Message is empty."));
@@ -356,13 +395,31 @@ pub fn send(
         let skill = turn_skill(state, &db, conversation_id)?;
         // Before any write: content that needs consent doesn't go to a cloud model without it.
         let read = check_consent(&db, conversation_id, &model)?;
+        // Before any write: only a user message that is shown in this chat can be edited.
+        if let Some(of) = edit {
+            let shown = store::list_messages(&db, conversation_id)?;
+            if !shown.iter().any(|m| m.id == of && m.role == Role::User) {
+                return Err(IpcError::invalid(
+                    "Only a message you sent, and that is shown, can be edited.",
+                ));
+            }
+        }
         let grants_reset = reset_grants_on_model_change(state, conversation_id, &model);
-        let title = (conv.title == DEFAULT_TITLE).then(|| title_from(&text));
+        let title = (edit.is_none() && conv.title == DEFAULT_TITLE).then(|| title_from(&text));
         if let Some(t) = &title {
             store::rename_conversation(&db, conversation_id, t)?;
         }
         store::set_conversation_model(&db, conversation_id, &model.to_string())?;
-        let user = store::add_message(&db, conversation_id, NewMessage::user_text(text))?;
+        let user = match edit {
+            None => store::add_message(&db, conversation_id, NewMessage::user_text(text))?,
+            Some(of) if store::versions_on(&db)? => {
+                store::edit_message(&db, conversation_id, of, NewMessage::user_text(text))?
+            }
+            Some(of) => {
+                store::truncate_from(&db, conversation_id, of)?;
+                store::add_message(&db, conversation_id, NewMessage::user_text(text))?
+            }
+        };
         let assistant = store::add_message(
             &db,
             conversation_id,
@@ -1958,6 +2015,112 @@ mod tests {
         assert_ne!(msgs[1].id, first.assistant_message.id);
         assert_eq!(msgs[1].id, second.assistant_message.id);
         assert_eq!(msgs[1].status, MessageStatus::Complete);
+    }
+
+    /// The one switch, forced in tests: nothing in the app turns versions on yet.
+    fn force_versions(st: &AppState, on: bool) {
+        st.db()
+            .unwrap()
+            .execute(
+                "UPDATE store_message_versions SET versions_on = ?1",
+                [i64::from(on)],
+            )
+            .unwrap();
+    }
+
+    /// With versions on, Edit keeps the old message and its answer behind the arrows, and
+    /// switching back shows them; the model only sees the shown path.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn edit_keeps_the_old_version_when_versions_are_on() {
+        let st = state(0);
+        force_versions(&st, true);
+        let conv = st.create_conversation().unwrap();
+        let (_e, s1) = sink();
+        let first = send(&st, conv.id, "one".into(), s1).unwrap();
+        wait_idle(&st, conv.id).await;
+        let q = first.user_message.unwrap().id;
+        let (_e, s2) = sink();
+        let edited = edit(&st, conv.id, q, "two".into(), s2).unwrap();
+        wait_idle(&st, conv.id).await;
+        let db = st.db().unwrap();
+        let shown = store::list_messages(&db, conv.id).unwrap();
+        assert_eq!(shown.len(), 2);
+        assert_eq!(shown[0].text(), "two");
+        assert_eq!(
+            shown[0].versions.as_ref().map(|v| (v.index, v.count)),
+            Some((2, 2))
+        );
+        assert_eq!(shown[1].id, edited.assistant_message.id);
+        assert_eq!(store::list_all_messages(&db, conv.id).unwrap().len(), 4);
+        drop(db);
+        choose_version(&st, conv.id, q).unwrap();
+        let db = st.db().unwrap();
+        let shown = store::list_messages(&db, conv.id).unwrap();
+        assert_eq!(shown[0].text(), "one");
+        assert_eq!(shown[1].id, first.assistant_message.id);
+    }
+
+    /// With versions off (a sync group with an older device), Edit replaces, as before.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn edit_replaces_when_versions_are_off() {
+        let st = state(0);
+        force_versions(&st, false);
+        let conv = st.create_conversation().unwrap();
+        let (_e, s1) = sink();
+        let first = send(&st, conv.id, "one".into(), s1).unwrap();
+        wait_idle(&st, conv.id).await;
+        let (_e, s2) = sink();
+        edit(
+            &st,
+            conv.id,
+            first.user_message.unwrap().id,
+            "two".into(),
+            s2,
+        )
+        .unwrap();
+        wait_idle(&st, conv.id).await;
+        let db = st.db().unwrap();
+        let all = store::list_all_messages(&db, conv.id).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].text(), "two");
+    }
+
+    /// Switching is refused while versions are off (a choice row would mean this device holds
+    /// versions) and while an answer is being written.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn switching_versions_is_refused_when_off_or_busy() {
+        let st = state(20);
+        let conv = st.create_conversation().unwrap();
+        let (_e, s1) = sink();
+        let first = send(&st, conv.id, "one".into(), s1).unwrap();
+        let q = first.user_message.unwrap().id;
+        force_versions(&st, true);
+        assert_eq!(choose_version(&st, conv.id, q).unwrap_err().code, "busy");
+        assert!(stop(&st, conv.id));
+        wait_idle(&st, conv.id).await;
+        force_versions(&st, false);
+        assert!(choose_version(&st, conv.id, q).is_err());
+        let n: i64 = st
+            .db()
+            .unwrap()
+            .query_row("SELECT count(*) FROM store_message_choice", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(n, 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_a_shown_user_message_can_be_edited() {
+        let st = state(0);
+        let conv = st.create_conversation().unwrap();
+        let (_e, s1) = sink();
+        let first = send(&st, conv.id, "one".into(), s1).unwrap();
+        wait_idle(&st, conv.id).await;
+        let (_e, s2) = sink();
+        let err = edit(&st, conv.id, first.assistant_message.id, "x".into(), s2).unwrap_err();
+        assert_eq!(err.code, "invalid_input");
+        assert_eq!(count(&st, conv.id), 2, "nothing written");
     }
 
     #[tokio::test(flavor = "multi_thread")]
