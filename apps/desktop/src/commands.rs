@@ -242,7 +242,15 @@ pub async fn reload_skills(state: AppStateRef<'_>) -> IpcResult<crate::skills::S
     .map_err(|_| IpcError::new("internal", "Couldn't reload the skills."))
 }
 
-/// Settings › Skills › Add skill › Import: opens the folder picker and checks the pick. The
+/// What checking a picked skill gave: what to read, or why it can't be imported.
+#[derive(serde::Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum PickOutcome {
+    Review(crate::skill_import::Review),
+    Refused(crate::skill_import::Refusal),
+}
+
+/// Settings › Skills › Add skill › Import: opens the folder picker and checks the pick: the review the person reads before anything is saved, or why the skill can't be imported. The
 /// app keeps the chosen path; the page never sends one, so it can't make the app copy a
 /// folder the person didn't choose. `None` when the picker is closed.
 #[tauri::command]
@@ -250,7 +258,7 @@ pub async fn pick_skill_folder(
     app: tauri::AppHandle,
     window: tauri::Window,
     state: AppStateRef<'_>,
-) -> IpcResult<Option<crate::skill_import::PickedSkill>> {
+) -> IpcResult<Option<PickOutcome>> {
     use tauri_plugin_dialog::DialogExt;
     state.skills.set_pending_import(None);
     let user = state
@@ -281,13 +289,16 @@ pub async fn pick_skill_folder(
         .map_err(|_| IpcError::invalid("That isn't a folder on this computer."))?;
     let st = Arc::clone(&*state);
     let checked = tauri::async_runtime::spawn_blocking(move || {
-        let r = crate::skill_import::pick(&path, &user);
+        let r = crate::skill_import::review(&path, &user, |n| st.skills.is_builtin_name(n));
         st.skills.set_pending_import(r.is_ok().then_some(path));
         r
     })
     .await
     .map_err(|_| IpcError::new("internal", "Couldn't check the folder."))?;
-    checked.map(Some).map_err(IpcError::invalid)
+    Ok(Some(match checked {
+        Ok(review) => PickOutcome::Review(review),
+        Err(refusal) => PickOutcome::Refused(refusal),
+    }))
 }
 
 /// The person cancelled the replace question: forget the pick.

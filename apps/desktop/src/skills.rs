@@ -273,6 +273,16 @@ impl Library {
         Arc::clone(&self.loaded.read().unwrap_or_else(|p| p.into_inner()))
     }
 
+    /// Whether a built-in skill, or a built-in guide, already has this name.
+    pub fn is_builtin_name(&self, name: &str) -> bool {
+        name == dn_artifacts::protocol::GUIDE_DOC
+            || self
+                .current()
+                .skills
+                .iter()
+                .any(|k| k.source == SkillSource::Builtin && k.skill.name == name)
+    }
+
     pub fn list(&self) -> Vec<SkillInfo> {
         self.current().skills.iter().map(|s| s.info()).collect()
     }
