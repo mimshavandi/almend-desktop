@@ -87,7 +87,14 @@ pub const FROZEN_WEBVIEWS: &[&str] = &[MAIN];
 ///
 /// A failure to read the monitors is logged and the window is shown where the OS put
 /// it: it must still appear. A failure to create it is an error.
-pub fn open<R: Runtime>(app: &tauri::AppHandle<R>, state: &AppState) -> tauri::Result<()> {
+///
+/// `state` is `None` when the window opens before the database does (the one-time encryption
+/// of a database made before it, or a start that can't open it): the window is then placed
+/// without the saved position, and a later call finds it open and leaves it as it is.
+pub fn open<R: Runtime>(app: &tauri::AppHandle<R>, state: Option<&AppState>) -> tauri::Result<()> {
+    if app.get_webview_window(MAIN).is_some() {
+        return Ok(());
+    }
     let Some(config) = app.config().app.windows.iter().find(|w| w.label == MAIN) else {
         return Err(tauri::Error::WindowNotFound);
     };
@@ -104,15 +111,17 @@ pub fn open<R: Runtime>(app: &tauri::AppHandle<R>, state: &AppState) -> tauri::R
     Ok(())
 }
 
-fn place<R: Runtime>(w: &WebviewWindow<R>, state: &AppState) -> Result<(), String> {
-    let saved = state
-        .db()
-        .map_err(|e| e.message)
-        .and_then(|db| crate::settings::load_window(&db).map_err(|e| e.to_string()))
-        .unwrap_or_else(|e| {
-            tracing::warn!("could not read the saved window position: {e}");
-            None
-        });
+fn place<R: Runtime>(w: &WebviewWindow<R>, state: Option<&AppState>) -> Result<(), String> {
+    let saved = state.and_then(|state| {
+        state
+            .db()
+            .map_err(|e| e.message)
+            .and_then(|db| crate::settings::load_window(&db).map_err(|e| e.to_string()))
+            .unwrap_or_else(|e| {
+                tracing::warn!("could not read the saved window position: {e}");
+                None
+            })
+    });
     let (list, here) = screens(w).map_err(|e| e.to_string())?;
     let outer = w.outer_size().map_err(|e| e.to_string())?;
     let inner = w.inner_size().map_err(|e| e.to_string())?;

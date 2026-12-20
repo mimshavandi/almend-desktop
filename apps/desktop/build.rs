@@ -35,6 +35,8 @@ const COMMANDS: &[&str] = &[
     "hub_cancel",
     "hub_pull_status",
     "watch_add_links",
+    "watch_start",
+    "restart_app",
     "add_link_done",
     "hub_resolve_link",
     "hf_token_status",

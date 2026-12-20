@@ -96,6 +96,7 @@ import type {
   HubSort,
   HubPullProgress,
   AddModelLink,
+  StartPhase,
   UpdateCheck,
   UpdateProgress,
   AddonBudget,
@@ -188,6 +189,8 @@ interface Commands {
   hub_pull: { args: { repo: string; sha: string; variant: string; onEvent: Channel<HubPullEvent> }; ret: string };
   hub_cancel: { args: { repo: string; sha: string; variant: string }; ret: boolean };
   hub_pull_status: { args: { repo: string; sha: string; variants: string[] }; ret: Record<string, HubPullProgress> };
+  watch_start: { args: { onEvent: Channel<StartPhase> }; ret: null };
+  restart_app: { args: Record<string, never>; ret: null };
   watch_add_links: { args: { onEvent: Channel<AddModelLink> }; ret: AddModelLink | null };
   add_link_done: { args: Record<string, never>; ret: null };
   hub_resolve_link: { args: { link: AddModelLink }; ret: HubRepoView };
@@ -490,6 +493,8 @@ export const api = {
   /** Progress of running downloads of these variants (for a screen that came back). */
   hubPullStatus: (repo: string, sha: string, variants: string[]) => call("hub_pull_status", { repo, sha, variants }),
   /** almend://models/add links from the OS; resolves to one that arrived before subscribing. */
+  watchStart: (onEvent: (p: StartPhase) => void) => call("watch_start", { onEvent: channel(onEvent) }),
+  restartApp: () => call("restart_app", {}),
   watchAddLinks: (onEvent: (l: AddModelLink) => void) => call("watch_add_links", { onEvent: channel(onEvent) }),
   /** The link's confirmation closed: the next link may open it. */
   addLinkDone: () => call("add_link_done", {}),

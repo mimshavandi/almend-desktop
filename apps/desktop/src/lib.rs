@@ -55,6 +55,7 @@ pub mod secrets;
 pub mod settings;
 pub mod skill_import;
 pub mod skills;
+pub mod start;
 pub mod state;
 pub mod stop_everything;
 pub mod support;
@@ -186,6 +187,121 @@ fn install_add_links(app: &tauri::AppHandle, state: &std::sync::Arc<state::AppSt
     });
 }
 
+/// The start, on its own thread: opens the database (saying so when that is the one-time
+/// encryption), then finishes the setup on the main thread and tells the window.
+fn start_app(
+    app: tauri::AppHandle,
+    dir: std::path::PathBuf,
+    skills: Option<std::path::PathBuf>,
+    addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>,
+) {
+    use tauri::Manager;
+    let fail = |app: &tauri::AppHandle, details: String| {
+        tracing::error!("the app could not start: {details}");
+        let app2 = app.clone();
+        let shown = app.run_on_main_thread(move || {
+            // The window is there to say why; without it the person sees nothing at all.
+            if let Err(e) = window_state::open(&app2, None) {
+                tracing::error!("could not open the window: {e}");
+            }
+            app2.state::<start::Start>()
+                .set(start::Phase::Failed { details });
+        });
+        if let Err(e) = shown {
+            tracing::error!("could not tell the window: {e}");
+        }
+    };
+    let on_encrypting = || {
+        let app2 = app.clone();
+        let shown = app.run_on_main_thread(move || {
+            if let Err(e) = window_state::open(&app2, None) {
+                tracing::error!("could not open the window: {e}");
+            }
+        });
+        if let Err(e) = shown {
+            tracing::error!("could not open the window: {e}");
+        }
+        app.state::<start::Start>().set(start::Phase::Encrypting);
+    };
+    let opened = state::AppState::open_with(
+        &dir.join(dn_store::paths::DB_FILE),
+        skills.as_deref(),
+        Some(std::sync::Arc::new(NativeLaunchApprover(app.clone()))),
+        &on_encrypting,
+    );
+    let state = match opened {
+        Ok(state) => state,
+        Err(e) => {
+            fail(
+                &app,
+                format!(
+                    "could not open the local database in {}: {e}",
+                    dir.display()
+                ),
+            );
+            return;
+        }
+    };
+    let app2 = app.clone();
+    let run = app.run_on_main_thread(move || {
+        if let Err(e) = finish_start(&app2, &state, addons) {
+            let details = format!("could not finish starting: {e}");
+            tracing::error!("{details}");
+            app2.state::<start::Start>()
+                .set(start::Phase::Failed { details });
+        }
+    });
+    if let Err(e) = run {
+        fail(&app, format!("could not finish starting: {e}"));
+    }
+}
+
+/// Everything after the database is open, on the main thread; the window then shows the app.
+fn finish_start(
+    app: &tauri::AppHandle,
+    state: &std::sync::Arc<state::AppState>,
+    addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use tauri::Manager;
+    install_add_links(app, state);
+    knowledge::start(state);
+    if let Err(e) = state
+        .db()
+        .map_err(|e| e.message)
+        .and_then(|db| node_sync::versions_when_unpaired(&db))
+    {
+        tracing::warn!("couldn't settle message versions: {e}");
+    }
+    node_sync::start(state);
+    node_activity_run::start(state);
+    addons::Addons::install(state, addons);
+    // The page's first commands need these, so they come before the window.
+    app.manage(state.clone());
+    app.manage(artifact_child::ChildState::default());
+    // Dictation (ADR-0026 stage 1): speech models next to the chat models.
+    let models_dir = state
+        .models
+        .local
+        .as_ref()
+        .map(|l| l.dir().to_path_buf())
+        .unwrap_or_else(dn_models::download::default_models_dir);
+    let voice = std::sync::Arc::new(voice::Voice::new(models_dir, voice::helper_path()));
+    // Only an optimisation: a settings error is logged and the app opens anyway.
+    match state.settings() {
+        Ok(s) => std::sync::Arc::clone(&voice).prewarm(&s.voice),
+        Err(err) => tracing::warn!("speech prewarm skipped: {}", err.message),
+    }
+    app.manage(voice);
+    // Create the window hidden (unless the start opened it already), fit it to the screen's
+    // work area (or put it back where it was), then show it (#172, #195).
+    window_state::open(app, Some(state))?;
+    menu::install(app)?;
+    let notice = start::Notice::of(&state.protection, state.encrypted_now);
+    app.state::<start::Start>()
+        .set(start::Phase::Ready { notice });
+    Ok(())
+}
+
 /// Whether the app registers `almend://` itself: dev builds, and an AppImage on Linux.
 pub fn register_scheme_at_runtime(debug: bool, appimage: bool) -> bool {
     debug || (cfg!(target_os = "linux") && appimage)
@@ -314,57 +430,18 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
         .manage(window_state::Tracker::default())
         .manage(menu::StopRequests::default())
         .on_window_event(window_state::on_event)
+        .manage(start::Start::default())
         .setup(move |app| {
             use tauri::Manager;
             let dir = data_dir().ok_or("no home directory to keep app data in")?;
             let resources = app.path().resource_dir().ok();
             let skills = agent::skills_dir(resources.as_deref());
-            let state = state::AppState::open_with(
-                &dir.join(dn_store::paths::DB_FILE),
-                skills.as_deref(),
-                Some(std::sync::Arc::new(NativeLaunchApprover(
-                    app.handle().clone(),
-                ))),
-            )
-            .map_err(|e| {
-                format!(
-                    "could not open the local database in {}: {e}",
-                    dir.display()
-                )
-            })?;
-            install_add_links(app.handle(), &state);
-            knowledge::start(&state);
-            if let Err(e) = state
-                .db()
-                .map_err(|e| e.message)
-                .and_then(|db| node_sync::versions_when_unpaired(&db))
-            {
-                tracing::warn!("couldn't settle message versions: {e}");
-            }
-            node_sync::start(&state);
-            node_activity_run::start(&state);
-            addons::Addons::install(&state, addons);
-            // The page's first commands need these, so they come before the window.
-            app.manage(state.clone());
-            app.manage(artifact_child::ChildState::default());
-            // Dictation (ADR-0026 stage 1): speech models next to the chat models.
-            let models_dir = state
-                .models
-                .local
-                .as_ref()
-                .map(|l| l.dir().to_path_buf())
-                .unwrap_or_else(dn_models::download::default_models_dir);
-            let voice = std::sync::Arc::new(voice::Voice::new(models_dir, voice::helper_path()));
-            // Only an optimisation: a settings error is logged and the app opens anyway.
-            match state.settings() {
-                Ok(s) => std::sync::Arc::clone(&voice).prewarm(&s.voice),
-                Err(err) => tracing::warn!("speech prewarm skipped: {}", err.message),
-            }
-            app.manage(voice);
-            // Create the window hidden, fit it to the screen's work area (or put it back
-            // where it was), then show it (#172, #195).
-            window_state::open(app.handle(), &state)?;
-            menu::install(app)?;
+            // The window opens first and the database on a thread of its own, so a start
+            // that takes a while can say what it is doing, and one that fails can say why.
+            let handle = app.handle().clone();
+            std::thread::Builder::new()
+                .name("start".into())
+                .spawn(move || start_app(handle, dir, skills, addons))?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -435,6 +512,8 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::hub_cancel,
             commands::hub_pull_status,
             commands::watch_add_links,
+            start::watch_start,
+            start::restart_app,
             commands::add_link_done,
             commands::hub_resolve_link,
             commands::hf_token_status,

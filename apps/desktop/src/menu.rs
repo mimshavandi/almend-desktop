@@ -34,10 +34,9 @@ const STOP_EVERYTHING: &str = "stop-everything";
 /// menu is the only way to reach Stop everything from the keyboard on a Mac while the
 /// page has no focus.
 #[cfg(target_os = "macos")]
-pub fn install(app: &tauri::App) -> tauri::Result<()> {
+pub fn install(handle: &tauri::AppHandle) -> tauri::Result<()> {
     use tauri::Manager;
     use tauri::menu::{Menu, MenuItem, MenuItemKind, Submenu};
-    let handle = app.handle();
     let menu = Menu::default(handle)?;
     let stop = MenuItem::with_id(
         handle,
@@ -55,8 +54,8 @@ pub fn install(app: &tauri::App) -> tauri::Result<()> {
         Some(at) => menu.insert(&chat, at)?,
         None => menu.append(&chat)?,
     }
-    app.set_menu(menu)?;
-    app.on_menu_event(|app, event| {
+    handle.set_menu(menu)?;
+    handle.on_menu_event(|app, event| {
         if event.id().as_ref() == STOP_EVERYTHING {
             app.state::<StopRequests>().ask();
         }
@@ -65,6 +64,6 @@ pub fn install(app: &tauri::App) -> tauri::Result<()> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn install(_app: &tauri::App) -> tauri::Result<()> {
+pub fn install(_handle: &tauri::AppHandle) -> tauri::Result<()> {
     Ok(())
 }

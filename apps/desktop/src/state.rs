@@ -270,6 +270,8 @@ pub struct AppState {
     /// How the main database was opened (ADR-0038); set by `open`. A state made around an
     /// in-memory connection says what is true of a database that was never encrypted.
     pub(crate) protection: crate::data_key::Protection,
+    /// This start encrypted a database that was plain (for the message once it is open).
+    pub(crate) encrypted_now: bool,
 }
 
 /// [`AppState::keychain_entries`]: what was found, and why the list may be incomplete.
@@ -401,6 +403,7 @@ impl AppState {
             models,
             keys,
             key_checks: Default::default(),
+            encrypted_now: false,
             agent: Agent::empty(),
             skills: Default::default(),
             tools: Arc::new(NoTools),
@@ -449,24 +452,34 @@ impl AppState {
         path: &std::path::Path,
         skills: Option<&std::path::Path>,
     ) -> Result<Arc<Self>, crate::data_key::OpenError> {
-        Self::open_with(path, skills, None)
+        Self::open_with(path, skills, None, &|| {})
     }
 
     /// [`Self::open`] with the launch approver for local MCP servers, set before the saved
     /// servers start connecting.
+    ///
+    /// `on_encrypting` is called once if the database was plain and its encryption begins (it
+    /// takes a few seconds), so the window can say what the wait is for.
     pub fn open_with(
         path: &std::path::Path,
         skills: Option<&std::path::Path>,
         launch_approver: Option<Arc<dyn crate::mcp::LaunchApprover>>,
+        on_encrypting: &dyn Fn(),
     ) -> Result<Arc<Self>, crate::data_key::OpenError> {
-        Self::open_with_keys(path, skills, launch_approver, Keys::os_keychain())
+        Self::open_with_keys(
+            path,
+            skills,
+            launch_approver,
+            Keys::os_keychain(),
+            on_encrypting,
+        )
     }
 
     /// [`Self::open`] with the in-memory secret store, for tests that need the on-disk state
     /// (executor, jobs database) but must never reach the OS keychain (CI runners have none).
     #[cfg(test)]
     pub fn open_for_tests(path: &std::path::Path) -> Result<Arc<Self>, crate::data_key::OpenError> {
-        Self::open_with_keys(path, None, None, Keys::memory())
+        Self::open_with_keys(path, None, None, Keys::memory(), &|| {})
     }
 
     /// Opens the database again as a restart does: with the same password store, which holds
@@ -477,7 +490,7 @@ impl AppState {
         path: &std::path::Path,
         keys: Keys,
     ) -> Result<Arc<Self>, crate::data_key::OpenError> {
-        Self::open_with_keys(path, None, None, keys)
+        Self::open_with_keys(path, None, None, keys, &|| {})
     }
 
     /// [`Self::open_for_tests`] with the repository's skills folder, so the default
@@ -487,7 +500,7 @@ impl AppState {
         path: &std::path::Path,
     ) -> Result<Arc<Self>, crate::data_key::OpenError> {
         let skills = crate::agent::skills_dir(None);
-        Self::open_with_keys(path, skills.as_deref(), None, Keys::memory())
+        Self::open_with_keys(path, skills.as_deref(), None, Keys::memory(), &|| {})
     }
 
     fn open_with_keys(
@@ -495,12 +508,19 @@ impl AppState {
         skills: Option<&std::path::Path>,
         launch_approver: Option<Arc<dyn crate::mcp::LaunchApprover>>,
         keys: Keys,
+        on_encrypting: &dyn Fn(),
     ) -> Result<Arc<Self>, crate::data_key::OpenError> {
         let crate::data_key::Opened {
             conn,
             key,
             protection,
-        } = crate::data_key::open_main(path, keys.store.as_ref(), &migration_sets())?;
+            migrated,
+        } = crate::data_key::open_main_with(
+            path,
+            keys.store.as_ref(),
+            &migration_sets(),
+            on_encrypting,
+        )?;
         tracing::info!("the database is opened: {protection:?}");
         let n = store::recover_interrupted(&conn)?;
         if n > 0 {
@@ -601,6 +621,7 @@ impl AppState {
             key.as_ref(),
         )?)));
         state.protection = protection;
+        state.encrypted_now = migrated;
         if let Some(a) = launch_approver {
             let _ = state.launch_approver.set(a);
         }

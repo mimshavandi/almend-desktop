@@ -372,6 +372,8 @@ pub struct Opened {
     pub conn: Connection,
     pub key: Option<DbKey>,
     pub protection: Protection,
+    /// This start encrypted a database that was plain (the one-time migration finished).
+    pub migrated: bool,
 }
 
 /// Where the plain database waits, renamed, from the migration until the encrypted one has
@@ -392,6 +394,7 @@ fn plain_opened(path: &Path, sets: &[MigrationSet], why: PlainWhy) -> Result<Ope
         conn,
         key: None,
         protection: Protection::Plain(why),
+        migrated: false,
     })
 }
 
@@ -400,6 +403,18 @@ pub fn open_main(
     path: &Path,
     store: &dyn SecretStore,
     sets: &[MigrationSet],
+) -> Result<Opened, OpenError> {
+    open_main_with(path, store, sets, &|| {})
+}
+
+/// [`open_main`], calling `on_encrypting` once, as the one-time migration of a plain
+/// database begins (after the password store has been found usable), so the window can say
+/// what the wait is for.
+pub fn open_main_with(
+    path: &Path,
+    store: &dyn SecretStore,
+    sets: &[MigrationSet],
+    on_encrypting: &dyn Fn(),
 ) -> Result<Opened, OpenError> {
     let keys = keys_path(path);
     let found = look(path).map_err(StoreError::from)?;
@@ -427,9 +442,9 @@ pub fn open_main(
             open_encrypted(path, &keys, store, sets)
         }
         (Found::Nothing, Some(_)) => Err(DataKeyError::DatabaseMissing.into()),
-        (Found::Plain, None) => encrypt_plain(path, &keys, store, sets, None),
+        (Found::Plain, None) => encrypt_plain(path, &keys, store, sets, None, on_encrypting),
         (Found::Plain, Some(w)) if state(&w) == Some(KeysState::Migrating) => {
-            encrypt_plain(path, &keys, store, sets, w)
+            encrypt_plain(path, &keys, store, sets, w, on_encrypting)
         }
         (Found::Plain, Some(_)) => Err(DataKeyError::PlainBesideKeys.into()),
         (Found::Encrypted, _) => open_encrypted(path, &keys, store, sets),
@@ -486,6 +501,7 @@ fn new_install(
         conn,
         key: Some(dek),
         protection: Protection::Encrypted,
+        migrated: false,
     })
 }
 
@@ -511,11 +527,13 @@ fn encrypt_plain(
     store: &dyn SecretStore,
     sets: &[MigrationSet],
     earlier: Option<Wrapping>,
+    on_encrypting: &dyn Fn(),
 ) -> Result<Opened, OpenError> {
     // Whether the store is usable says first of all whether this can be done.
     if let Err(e) = store.get(&probe_id()) {
         return plain_opened(path, sets, PlainWhy::from_store(&e));
     }
+    on_encrypting();
     let failed = |why: String| plain_opened(path, sets, PlainWhy::EncryptionFailed(why));
     // What an earlier try left: its keys never held anything (the copy was never switched in),
     // and the copy may be half made.
@@ -568,6 +586,7 @@ fn encrypt_plain(
         conn,
         key: Some(dek),
         protection: Protection::Encrypted,
+        migrated: true,
     })
 }
 
@@ -626,6 +645,7 @@ fn open_encrypted(
         conn,
         key: Some(dek),
         protection: Protection::Encrypted,
+        migrated: false,
     })
 }
 
@@ -1065,6 +1085,40 @@ mod tests {
     }
     fn backup(dir: &TempDir) -> PathBuf {
         backup_path(&dir.db())
+    }
+
+    #[test]
+    fn the_start_says_once_when_the_one_time_encryption_begins_and_only_then() {
+        use std::cell::Cell;
+        let begun = Cell::new(0);
+        let say = || begun.set(begun.get() + 1);
+        // A new install, a plain database with no usable store, and an encrypted one: nothing
+        // to wait for.
+        let fresh = TempDir::new();
+        let store = MemoryStore::new();
+        let opened = open_main_with(&fresh.db(), &store, &[], &say).unwrap();
+        assert!(!opened.migrated);
+        drop(opened);
+        let again = open_main_with(&fresh.db(), &store, &[], &say).unwrap();
+        assert!(!again.migrated);
+        drop(again);
+        let no_store = TempDir::new();
+        plain_install(&no_store, &["one"]);
+        let opened = open_main_with(&no_store.db(), &Refusing, &[], &say).unwrap();
+        assert!(!opened.migrated);
+        drop(opened);
+        assert_eq!(begun.get(), 0);
+        // A plain database with a usable store: said once, and the open says it migrated.
+        let old = TempDir::new();
+        plain_install(&old, &["one"]);
+        let opened = open_main_with(&old.db(), &store, &[], &say).unwrap();
+        assert!(opened.migrated);
+        drop(opened);
+        assert_eq!(begun.get(), 1);
+        // The start after it has nothing to say.
+        let next = open_main_with(&old.db(), &store, &[], &say).unwrap();
+        assert!(!next.migrated);
+        assert_eq!(begun.get(), 1);
     }
 
     #[test]
