@@ -139,7 +139,7 @@ describe("UserMessage (design UserMessageActions)", () => {
   it("with versions off, the edit replaces, and names the device to update", () => {
     const calls = show({ versions: { ...on, on: false, behind: [laptop] } });
     fireEvent.click(screen.getByRole("button", { name: "Edit message" }));
-    expect(screen.getByText("The answers after this message will be replaced.")).toBeTruthy();
+    expect(screen.getByText("Everything after this message will be replaced.")).toBeTruthy();
     expect(screen.getByText(/Versions turn on once Work laptop is updated\./)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Remove Work laptop…" }));
     expect(calls.onRemoveDevice).toHaveBeenCalledWith(laptop);

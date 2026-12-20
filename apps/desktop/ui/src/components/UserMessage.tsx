@@ -225,7 +225,7 @@ export function UserMessage({
               <span>
                 {on
                   ? `The answers after this message stay in version ${v?.index ?? 1}.`
-                  : "The answers after this message will be replaced."}
+                  : "Everything after this message will be replaced."}
               </span>
               {first !== undefined && (
                 <span className="msg-edit-behind">

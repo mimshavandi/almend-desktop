@@ -472,16 +472,37 @@ describe("sync", () => {
     await waitFor(() => expect(calls).toContainEqual(["remove", "p1"]));
   });
 
-  it("a Node that holds versions back can't be removed: only Sync now and Cancel", async () => {
-    const { api } = fake({
+  it("a Node that holds versions back can't be removed: Keep paired, Sync now and Forget this Node", async () => {
+    const { api, calls } = fake({
       ...paired,
       sync: { ...paired.sync, state: "stopped", error: "x", held_by: [{ id: "n1", name: "Home server", removable: false }] },
     });
     show(api);
     expect(await screen.findByText("Update Home server, or remove it, first.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Remove Home server…" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(within(await screen.findByRole("alertdialog")).getByText("Forget Home server?")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Forget this Node…" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText("Forget Home server?")).toBeTruthy();
+    expect(within(dialog).getByText(/The Node keeps its copy of your data/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(calls.some((c) => c[0] === "forget")).toBe(false);
+  });
+
+  it("Keep paired closes the notice without forgetting; sync stays paused, Sync now stays", async () => {
+    const { api, calls } = fake({
+      ...paired,
+      sync: { ...paired.sync, state: "stopped", error: "x", held_by: [{ id: "p1", name: "Work phone", removable: true }] },
+    });
+    show(api);
+    expect(await screen.findByText("Update Work phone, or remove it, first.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Keep paired" }));
+    expect(screen.queryByText("Update Work phone, or remove it, first.")).toBeNull();
+    expect(screen.getByText("Sync is paused until Work phone is updated.")).toBeTruthy();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.getByRole("button", { name: "Sync now" })).toBeTruthy();
+    expect(calls.some((c) => c[0] === "forget")).toBe(false);
   });
 
   it("opened from a chat's Remove, asks to remove that device", async () => {

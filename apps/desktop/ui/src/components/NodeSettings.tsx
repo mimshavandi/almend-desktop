@@ -179,6 +179,8 @@ export function NodeSettings({ api, remove }: { api: Api; remove?: string | unde
   const [joining, setJoining] = useState(false);
   const [removing, setRemoving] = useState<NodeDevice | null>(null);
   const [forgetting, setForgetting] = useState(false);
+  // "Keep paired" closed the out-of-date-device notice for this device; sync stays paused.
+  const [keptFor, setKeptFor] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const pairRef = useRef<HTMLButtonElement>(null);
@@ -360,11 +362,26 @@ export function NodeSettings({ api, remove }: { api: Api; remove?: string | unde
         {!blocked && view.sync.state === "retrying" && view.sync.error !== null && (
           <InlineMessage tone="warning">{view.sync.error} Trying again soon.</InlineMessage>
         )}
-        {!blocked && view.sync.state === "stopped" && held !== undefined && (
+        {!blocked && view.sync.state === "stopped" && held !== undefined && keptFor === held.id && (
+          <InlineMessage
+            tone="warning"
+            action={
+              <Button size="sm" disabled={busy} onClick={() => void syncNow()}>
+                Sync now
+              </Button>
+            }
+          >
+            Sync is paused until {held.name} is updated.
+          </InlineMessage>
+        )}
+        {!blocked && view.sync.state === "stopped" && held !== undefined && keptFor !== held.id && (
           <InlineMessage
             tone="error"
             action={
               <>
+                <Button size="sm" variant="primary" disabled={busy} onClick={() => setKeptFor(held.id)}>
+                  Keep paired
+                </Button>
                 {heldDevice !== undefined && (
                   <Button size="sm" disabled={busy} onClick={() => setRemoving(heldDevice)}>
                     Remove {held.name}…
@@ -374,7 +391,7 @@ export function NodeSettings({ api, remove }: { api: Api; remove?: string | unde
                   Sync now
                 </Button>
                 <Button size="sm" variant="ghost" disabled={busy} onClick={() => setForgetting(true)}>
-                  Cancel
+                  Forget this Node…
                 </Button>
               </>
             }
@@ -555,9 +572,9 @@ export function NodeSettings({ api, remove }: { api: Api; remove?: string | unde
         onConfirm={() => void confirmForget()}
       >
         <p>
-          This computer stops syncing with it. Your data stays here. The Node still lists this
-          computer until you run <code>dn node remove-device</code> on the Node, or remove it from
-          another paired device.
+          This computer stops syncing with it, and your data stays here. The Node keeps its copy of
+          your data, and still lists this computer until you run <code>dn node remove-device</code>{" "}
+          on the Node, or remove it from another paired device.
         </p>
       </ConfirmDialog>
     </>
