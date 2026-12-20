@@ -240,6 +240,9 @@ pub(crate) fn forget_grants_of_chats_using(s: &AppState, prefix: &str) {
         Err(()) => {
             tracing::warn!("could not list chats to end a removed server's grants; ended all");
             exec.gate().clear_all();
+            if let Err(e) = exec.forget_all_reads() {
+                tracing::warn!("could not clear what chats read from outside: {e}");
+            }
         }
     }
 }

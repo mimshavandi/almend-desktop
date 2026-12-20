@@ -279,6 +279,8 @@ export type ChatEvent =
       is_error: boolean;
       /** Why it failed, when `is_error` (absent from an older app: read as "failed"). */
       failure?: ToolFailure | null;
+      /** It asked first because the chat had read outside content, and wasn't allowed. */
+      after_read?: boolean;
       summary: string;
     }
   | {
@@ -338,12 +340,11 @@ export interface AnswerSkill {
 
 // ---- tools (dn-tools via the app)
 
-/** `dn_tools::ReadSource`: where outside content a chat read came from. Names only. */
+/** `dn_tools::ReadSource`: what kind of outside content a chat read, by our own name for it. */
 export interface ReadSource {
-  /** `mcp:<id>` or `plugin:<id>`. */
-  server_id: string;
-  /** The tool's title. */
-  tool: string;
+  kind: "tool_server" | "addon" | "web_search";
+  /** The name the person gave the server, the add-on's id, or "web search". */
+  name: string;
 }
 
 /** `dn_tools::ApprovalPrompt`. */
@@ -363,8 +364,8 @@ export interface ApprovalPrompt {
    * and "Allow 8 hours" isn't offered.
    */
   read?: ReadSource[];
-  /** The tool was allowed for this chat, and that choice is paused for this call. */
-  grant_paused?: boolean;
+  /** The standing choice paused for this call because of `read`. */
+  paused?: "chat_grant" | "run_without_asking" | null;
   /** Exactly what the tool will receive; always shown. */
   arguments: unknown;
   /** Who asked: the chat's model, or an add-on (ADR-0013). */
