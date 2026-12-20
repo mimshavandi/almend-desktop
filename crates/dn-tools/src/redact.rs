@@ -188,7 +188,44 @@ fn within_budget(text: &str, budget: &mut usize) -> String {
     }
 }
 
-fn walk(v: &mut Value, rules: &[Regex], budget: &mut usize, names: bool) -> Option<()> {
+/// Which names count as secrets while a value is walked.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Names {
+    /// Token shapes only: a field's name is not looked at.
+    Tokens,
+    /// A call's arguments: a key that is clearly a secret's (`password`, `api_key`…) whose
+    /// value is a non-empty string, besides the token shapes.
+    Keys,
+    /// Every name that says it holds a secret (what is stored in the ledger).
+    All,
+}
+
+/// Keys whose string value is always a secret in a call's arguments. Not `token`, `key`,
+/// `session`, `auth`, `pin` or `sid`: those are ordinary fields in ordinary calls.
+const CLEAR_SECRET_KEYS: &[&str] = &[
+    "password",
+    "passwd",
+    "secret",
+    "api_key",
+    "apikey",
+    "api-key",
+    "client_secret",
+    "client-secret",
+    "access_token",
+    "access-token",
+    "refresh_token",
+    "refresh-token",
+    "authorization",
+    "private_key",
+    "private-key",
+    "privatekey",
+];
+
+fn is_clear_secret_key(k: &str) -> bool {
+    CLEAR_SECRET_KEYS.iter().any(|n| k.eq_ignore_ascii_case(n))
+}
+
+fn walk(v: &mut Value, rules: &[Regex], budget: &mut usize, names: Names) -> Option<()> {
     match v {
         Value::String(s) => *s = redact_text(&within_budget(s, budget), rules)?,
         Value::Array(a) => {
@@ -201,8 +238,13 @@ fn walk(v: &mut Value, rules: &[Regex], budget: &mut usize, names: bool) -> Opti
             for (k, mut x) in std::mem::take(m) {
                 // A name that says it holds a secret blanks everything under it; a token
                 // used as a name is replaced too.
-                if names && is_secret_name(&k) {
+                if names == Names::All && is_secret_name(&k) {
                     blank(&mut x, is_numeric_secret_name(&k));
+                } else if names == Names::Keys
+                    && is_clear_secret_key(&k)
+                    && matches!(&x, Value::String(s) if !s.is_empty())
+                {
+                    blank(&mut x, false);
                 } else {
                     walk(&mut x, rules, budget, names)?;
                 }
@@ -218,14 +260,14 @@ fn walk(v: &mut Value, rules: &[Regex], budget: &mut usize, names: bool) -> Opti
 /// `v` with secrets removed (see the module), or `None` when that couldn't be done: keep
 /// nothing then.
 pub fn redact(mut v: Value) -> Option<Value> {
-    walk(&mut v, rules()?, &mut SCAN_BUDGET.clone(), true)?;
+    walk(&mut v, rules()?, &mut SCAN_BUDGET.clone(), Names::All)?;
     Some(v)
 }
 
 /// `v` with only known token shapes replaced; names are not looked at, so a field called
 /// `next_page_token` keeps its value. For output that is stored to be replayed.
 pub fn redact_tokens(mut v: Value) -> Option<Value> {
-    walk(&mut v, rules()?, &mut SCAN_BUDGET.clone(), false)?;
+    walk(&mut v, rules()?, &mut SCAN_BUDGET.clone(), Names::Tokens)?;
     Some(v)
 }
 
@@ -241,13 +283,24 @@ const SHAPE_SCAN_LIMIT: usize = 16 * 1024 * 1024;
 /// such as `token: string` or `max_tokens: 1000` is no hit there. A value that can't be
 /// scanned (too large, or a pattern that can't run) counts as holding one: fail closed.
 pub fn holds_secret(v: &Value, names: bool) -> bool {
-    holds_secret_within(v, names, SHAPE_SCAN_LIMIT)
+    holds_secret_within(
+        v,
+        if names { Names::All } else { Names::Tokens },
+        SHAPE_SCAN_LIMIT,
+    )
 }
 
-fn holds_secret_within(v: &Value, names: bool, limit: usize) -> bool {
+/// Whether a call's arguments hold a secret: a token shape, or a clearly secret key
+/// (`password`, `api_key`, `client_secret`, `authorization`…) with a value. Free text such
+/// as `token: string` in a written file is no hit.
+pub fn holds_secret_in_arguments(v: &Value) -> bool {
+    holds_secret_within(v, Names::Keys, SHAPE_SCAN_LIMIT)
+}
+
+fn holds_secret_within(v: &Value, names: Names, limit: usize) -> bool {
     let Some(all) = rules() else { return true };
-    // The `name=value` rule is the last of ours: left out without `names`.
-    let used = if names {
+    // The `name=value` rule is the last of ours: left out unless every name counts.
+    let used = if names == Names::All {
         all
     } else {
         match all.split_last() {
@@ -264,8 +317,14 @@ fn holds_secret_within(v: &Value, names: bool, limit: usize) -> bool {
 /// what a call holds without showing the secret. A value that can't be scanned is hidden
 /// whole.
 pub fn mask_secrets(v: &Value) -> Value {
-    redact_tokens(v.clone())
-        .unwrap_or_else(|| Value::String("[hidden: couldn't be checked]".into()))
+    let mut out = v.clone();
+    let masked = rules()
+        .and_then(|all| all.split_last().map(|(_, shapes)| shapes.to_vec()))
+        .and_then(|shapes| walk(&mut out, &shapes, &mut SCAN_BUDGET.clone(), Names::Keys));
+    match masked {
+        Some(()) => out,
+        None => Value::String("[hidden: couldn't be checked]".into()),
+    }
 }
 
 // ---- text a Node already cut
@@ -965,9 +1024,9 @@ mod tests {
         assert_eq!(OUR_RULES.last().map(|r| r.0), Some("named-secret-value"));
         // Over the limit it can't be checked: it counts.
         let over = Value::String("plain words ".repeat(100));
-        assert!(!holds_secret_within(&over, false, 10_000));
+        assert!(!holds_secret_within(&over, Names::Tokens, 10_000));
         assert!(
-            holds_secret_within(&over, false, 100),
+            holds_secret_within(&over, Names::Tokens, 100),
             "over the limit fails closed"
         );
         // A bare 40-character AWS secret next to a key id; and only the hit is masked.

@@ -53,6 +53,18 @@ impl DataTools {
         self.specs().iter().any(|s| s.name == name)
     }
 
+    /// Whether `text`, about to go to the model, holds a secret the person didn't let
+    /// through (#1244): they are asked first; with nobody to ask it is withheld.
+    async fn withheld(&self, call: &ToolCall, text: &str) -> bool {
+        let scope = self
+            .conversation_id
+            .map_or_else(|| "data".to_owned(), |c| format!("conv:{c}"));
+        match (&self.state.executor, capability_id(&call.name)) {
+            (Some(exec), Some(cap)) => exec.withhold_result(&scope, cap, &call.name, text).await,
+            _ => dn_tools::redact::holds_secret(&serde_json::Value::String(text.to_owned()), false),
+        }
+    }
+
     /// Runs a call. Every failure is a message the model can act on (a missing file names
     /// the project's data files).
     pub async fn execute(&self, call: &ToolCall) -> ToolOutput {
@@ -77,29 +89,20 @@ impl DataTools {
         .await;
         match r {
             Ok(Ok(text)) => {
-                // Rows read from a file may hold a key: the person is asked first (#1244).
-                let scope = self
-                    .conversation_id
-                    .map_or_else(|| "data".to_owned(), |c| format!("conv:{c}"));
-                let withheld = match (&self.state.executor, capability_id(&call.name)) {
-                    (Some(exec), Some(cap)) => {
-                        exec.withhold_result(&scope, cap, &call.name, &text).await
-                    }
-                    // Nobody to ask: a result that holds a secret is withheld.
-                    _ => dn_tools::redact::holds_secret(
-                        &serde_json::Value::String(text.clone()),
-                        false,
-                    ),
-                };
-                if withheld {
-                    ToolOutput::error(
-                        "The result held what looks like a secret, and the user didn't allow it to be used. It was withheld.",
-                    )
+                if self.withheld(call, &text).await {
+                    ToolOutput::error(WITHHELD)
                 } else {
                     ToolOutput::text(text)
                 }
             }
-            Ok(Err(e)) => ToolOutput::error(e),
+            // An error can quote a cell: scanned like a result.
+            Ok(Err(e)) => {
+                if self.withheld(call, &e).await {
+                    ToolOutput::error(WITHHELD)
+                } else {
+                    ToolOutput::error(e)
+                }
+            }
             Err(e) => {
                 tracing::warn!("{} failed: {e}", call.name);
                 ToolOutput::error("The file couldn't be read as data.")
@@ -107,6 +110,8 @@ impl DataTools {
         }
     }
 }
+
+const WITHHELD: &str = "The result held what looks like a secret, and the user didn't allow it to be used. It was withheld.";
 
 enum Request {
     Profile(dn_data::tool::Args),
