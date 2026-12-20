@@ -162,4 +162,15 @@ describe("Why a call failed (declined, refused, unreachable)", () => {
     fireEvent.click(screen.getByRole("button"));
     expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
   });
+
+  it("says a call asked first after outside content, also when it was refused, and not while it runs", () => {
+    const { rerender } = render(
+      <ToolCallCard name="mcp__chat__post" args={{}} status="error" failure="declined" afterRead result="" />,
+    );
+    expect(screen.getByTestId("tool-after-read").textContent).toContain("Asked first because this chat had read content from outside.");
+    rerender(<ToolCallCard name="mcp__chat__post" args={{}} status="running" afterRead result="" />);
+    expect(screen.queryByTestId("tool-after-read")).toBeNull();
+    rerender(<ToolCallCard name="mcp__chat__post" args={{}} status="done" result="" />);
+    expect(screen.queryByTestId("tool-after-read")).toBeNull();
+  });
 });

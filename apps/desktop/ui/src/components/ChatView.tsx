@@ -7,6 +7,9 @@ import {
   type ApprovalDecision,
   type ApprovalPrompt,
   type ArtifactType,
+  type BehindDevice,
+  type ChatVersions,
+  type MessageVersions,
   type ChatFile,
   type Id,
   type ModelCatalog,
@@ -37,6 +40,12 @@ import { ModelBadge } from "./ModelBadge";
 import { Badge, Button, ICON, IconButton, InlineMessage, Select, Skeleton } from "./primitives";
 import { ApprovalCard, ToolCallCard, UnknownOutcomeCard } from "./ToolCards";
 import { useToast } from "./toast";
+import { UserMessage, type MessageFocus } from "./UserMessage";
+
+type UserActions = Omit<Parameters<typeof UserMessage>[0], "m" | "text">;
+
+/** How the note of an answer that stopped at its limit starts (`dn_agent::TOKEN_LIMIT_PREFIX`). */
+const TOKEN_LIMIT_PREFIX = "This answer stopped at its limit of ";
 
 interface Props {
   state: ChatState;
@@ -59,6 +68,18 @@ interface Props {
   onSend: (text: string) => Promise<boolean>;
   onStop: () => void;
   onRegenerate: () => void;
+  /** Message versions in this chat: on or off, the devices to update, forks made on two devices. */
+  versions?: ChatVersions | null;
+  /** Edits a sent message; resolves to null once the answer started, or to why it couldn't be saved. */
+  onEditMessage?: (id: Id, text: string) => Promise<string | null>;
+  /** Shows another version; resolves to its place ("1 of 2") once shown, or null if it wasn't. */
+  onChooseVersion?: (id: Id) => Promise<MessageVersions | null>;
+  /** Opens the Remove device confirmation for a device that holds versions back. */
+  onRemoveDevice?: (d: BehindDevice) => void;
+  /** Opens Settings at the device list. */
+  onManageDevices?: () => void;
+  /** Edit was opened: versions are read again so the hint is current. */
+  onEditStart?: () => void;
   /** Failed answers whose model has no known context size: message id → model ref. */
   contextNeeded?: Record<Id, string>;
   /** Answers stopped by a provider's limit (#854), with when the error arrived. */
@@ -89,6 +110,8 @@ interface Props {
   onOpenArtifact: (id: Id) => void;
   /** Opens Settings → Tools (a tool card's Reconnect). */
   onOpenToolSettings?: () => void;
+  /** Opens Settings › General › Limits, from an answer that stopped at its limit (#1252). */
+  onChangeLimit?: () => void;
   /** Show the first-run AI notice (T-STORE-09). */
   aiNotice?: boolean;
   onDismissAiNotice?: () => void;
@@ -254,8 +277,56 @@ export function ChatView(p: Props) {
     setFocusAfterRemove(null);
   }, [focusAfterRemove, fileCount]);
   const streaming = p.state.streamingId !== null;
-  const lastId = p.state.messages[p.state.messages.length - 1]?.id;
+  // The last answer shown: a run can end with tool rows, which aren't, and its note (the step
+  // limit, the token limit) belongs on the answer above them.
+  const lastId = p.state.messages.filter((m) => m.role !== "tool" && m.role !== "system").at(-1)?.id;
   const chatArtifactIds = new Set(Object.values(p.artifactCards).flatMap((cards) => cards.map((c) => c.id)));
+  // The last message the person sent that is shown (a repair the app asked for is folded away).
+  const lastUserId = p.state.messages
+    .filter((m) => {
+      if (m.role !== "user") return false;
+      const fix = parseFixMessage(messageText(m));
+      return fix === null || !chatArtifactIds.has(fix.artifactId);
+    })
+    .at(-1)?.id;
+  // Read out after a switch between versions (polite). Cleared first, so the same words are
+  // read again, and cleared when another chat opens.
+  const [versionSaid, setVersionSaid] = useState("");
+  useEffect(() => setVersionSaid(""), [p.state.conversationId]);
+  const say = (text: string) => {
+    setVersionSaid("");
+    window.setTimeout(() => setVersionSaid(text), 50);
+  };
+  // Where focus goes once a message is shown: the arrow used on the version switched to, or
+  // Edit on the message an edit just sent.
+  const [focusOn, setFocusOn] = useState<{ id: Id | "last-user"; what: MessageFocus } | null>(null);
+  const forkOf = (id: Id) => p.versions?.forks.find((f) => f.messages.includes(id))?.devices;
+  const userActions = (m: StoredMessage): UserActions => {
+    const target = focusOn !== null && (focusOn.id === m.id || (focusOn.id === "last-user" && m.id === lastUserId));
+    return {
+      pinned: m.id === lastUserId,
+      busy: streaming || p.state.awaiting,
+      versions: p.versions ?? null,
+      fork: forkOf(m.id),
+      focus: target ? focusOn.what : undefined,
+      onFocused: () => setFocusOn(null),
+      onEditStart: () => p.onEditStart?.(),
+      onEdit: async (text) => {
+        const why = (await p.onEditMessage?.(m.id, text)) ?? "Editing isn't available here.";
+        if (why === null) setFocusOn({ id: "last-user", what: "edit" });
+        return why;
+      },
+      onChoose: (id, via) => {
+        void p.onChooseVersion?.(id).then((v) => {
+          if (v === null) return;
+          setFocusOn({ id, what: via });
+          say(`Version ${v.index} of ${v.count}`);
+        });
+      },
+      onRemoveDevice: (d) => p.onRemoveDevice?.(d),
+      onManageDevices: () => p.onManageDevices?.(),
+    };
+  };
 
   // Follow the stream while the reader is near the bottom.
   useEffect(() => {
@@ -438,15 +509,20 @@ export function ChatView(p: Props) {
                   skill={p.answerSkills?.[m.id]}
                   onOpenArtifact={p.onOpenArtifact}
                   onOpenToolSettings={p.onOpenToolSettings}
+                  onChangeLimit={p.onChangeLimit}
                   summarising={p.state.summarising === m.id}
                   activity={m.id === p.state.streamingId ? p.state.activity : null}
                   newChat={p.newChatFor?.includes(m.id) ? p.onNewChat : undefined}
                   rateLimited={p.rateLimited?.[m.id]}
                   onChooseModel={p.onChooseModel}
                   switched={m.model != null && p.model !== null && m.model !== p.model}
+                  user={m.role === "user" ? userActions(m) : undefined}
                 />
                 </Fragment>
               ))}
+          <div className="sr-only" role="status" aria-live="polite">
+            {versionSaid}
+          </div>
           {!p.loading && switchedSince(p.state.messages, p.model) && <SwitchLine model={p.model} catalog={p.catalog} />}
           {p.approvals.map((a) => (
             <ApprovalCard
@@ -700,11 +776,15 @@ export function Message({
   onOpenArtifact,
   chatArtifactIds,
   onOpenToolSettings,
+  onChangeLimit,
   skill,
   rateLimited,
   onChooseModel,
   switched = false,
+  user,
 }: {
+  /** For a message the person sent: its actions (time, Copy, Edit, versions). */
+  user?: UserActions | undefined;
   /** Label of the skill this answer was written with. */
   skill?: string | undefined;
   m: StoredMessage;
@@ -737,6 +817,7 @@ export function Message({
   chatArtifactIds?: ReadonlySet<Id> | undefined;
   /** Opens Settings → Tools, where a connected server can be reconnected. */
   onOpenToolSettings?: (() => void) | undefined;
+  onChangeLimit?: (() => void) | undefined;
 }) {
   const toast = useToast();
   const raw = messageText(m);
@@ -760,6 +841,7 @@ export function Message({
   const fix = m.role === "user" ? parseFixMessage(text) : null;
   if (fix !== null && chatArtifactIds?.has(fix.artifactId) === true) return <FixRow fix={fix} />;
   if (m.role === "user") {
+    if (user !== undefined) return <UserMessage m={m} text={text} {...user} />;
     return (
       <article className="msg msg-user" aria-label="You" data-testid="message-user">
         <div className="bubble">{text}</div>
@@ -813,13 +895,25 @@ export function Message({
             result={c.call.summary}
             tries={c.tries.map((t) => ({ args: t.arguments, result: t.summary }))}
             failure={c.call.status === "error" ? (c.call.failure ?? "failed") : undefined}
+            afterRead={c.call.afterRead}
             onRetry={retry && !streaming ? onRetry : undefined}
             onReconnect={onOpenToolSettings}
           />
         ),
       )}
       {m.status === "complete" && m.finish_reason === "length" && isLast && (
-        <InlineMessage tone="info">{m.error ?? "The answer hit the length limit."}</InlineMessage>
+        <InlineMessage
+          tone="info"
+          action={
+            m.error?.startsWith(TOKEN_LIMIT_PREFIX) === true && onChangeLimit !== undefined ? (
+              <Button size="sm" onClick={onChangeLimit}>
+                Change limit
+              </Button>
+            ) : undefined
+          }
+        >
+          {m.error ?? "The answer hit the length limit."}
+        </InlineMessage>
       )}
       {m.status === "complete" && m.finish_reason === "tool_calls" && isLast && (
         <InlineMessage tone="info">Stopped after the maximum number of tool steps.</InlineMessage>

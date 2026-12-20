@@ -154,6 +154,16 @@ pub trait Collection: Sync {
     ) -> Result<bool> {
         Ok(true)
     }
+    /// For a new record that continues another (a message, after the one it follows): its
+    /// chat, that one, and the held records that continue it too, so sync can tell a fork
+    /// made on two devices at the same time ([`crate::versions::forks`]).
+    fn continuing(
+        &self,
+        _conn: &Connection,
+        _fields: &Map<String, Value>,
+    ) -> Result<Option<(String, String, Vec<String>)>> {
+        Ok(None)
+    }
     /// Deletes the record for good.
     fn purge(&self, conn: &Connection, id: &str, at_ms: i64) -> Result<()>;
     /// Sees the physical time (`hlc_ms`) of a change applied here, any change: the bound on
@@ -419,6 +429,24 @@ impl Collection for Messages {
     }
     fn observe_clock(&self, conn: &Connection, hlc_ms: i64) -> Result<()> {
         dn_store::chat::raise_clock_floor(conn, hlc_ms).map_err(store)
+    }
+    fn continuing(
+        &self,
+        conn: &Connection,
+        fields: &Map<String, Value>,
+    ) -> Result<Option<(String, String, Vec<String>)>> {
+        let Some(parent) = fields
+            .get("parent_id")
+            .and_then(Value::as_str)
+            .filter(|p| !p.is_empty())
+        else {
+            return Ok(None);
+        };
+        let Some(chat) = fields.get("conversation_id").and_then(Value::as_str) else {
+            return Ok(None); // Fails in `write`, as before.
+        };
+        let held = sync_rows::continuing(conn, chat, parent).map_err(store)?;
+        Ok(Some((chat.to_owned(), parent.to_owned(), held)))
     }
     fn accepts_new(
         &self,
@@ -1117,6 +1145,26 @@ fn apply_counted(
                     skipped += 1; // A bad record (such as a parent in another chat): skipped.
                     continue;
                 }
+                // Before it's written: does it continue a message another device continued
+                // without knowing of this one? Advisory: the author chooses its `deps`, so a
+                // member could claim not to have seen a message; it only changes a hint.
+                if let Some((chat, after, held)) = col.continuing(&tx, fields)? {
+                    for other in held {
+                        let by_other = match field_write(&tx, col.name(), &other, "")? {
+                            None => Some(me), // Ours, not sent yet: nobody else knew of it.
+                            Some(w)
+                                if w.author != change.author
+                                    && !change.deps.includes(w.author, w.seq) =>
+                            {
+                                Some(w.author)
+                            }
+                            Some(_) => None,
+                        };
+                        if let Some(d) = by_other {
+                            crate::versions::note_fork(&tx, &chat, &after, &[change.author, d])?;
+                        }
+                    }
+                }
                 let parent = stored_parent(fields);
                 let mut written = vec![by(change, "")];
                 if removed {
@@ -1548,6 +1596,63 @@ mod tests {
         assert!(got[0].redacted && !got[0].text().contains("secret"));
         assert!(a.send(&key, NOW + 3).is_empty(), "sent once");
         assert!(b.send(&key, NOW + 3).is_empty(), "not sent back");
+    }
+
+    /// Two devices that continue the same message without knowing of each other's message
+    /// make a fork "continued on two devices"; a version made after seeing the other doesn't.
+    #[test]
+    fn a_fork_made_on_two_devices_at_once_is_noted_and_an_edit_is_not() {
+        let (mut a, mut b, key, members) = pair();
+        versions_on(&a.conn);
+        versions_on(&b.conn);
+        let c = chat::create_conversation(&a.conn, "Plans").unwrap();
+        let q = chat::add_message(&a.conn, c.id, NewMessage::user_text("q")).unwrap();
+        let x = chat::add_message(&a.conn, c.id, NewMessage::assistant_placeholder(None)).unwrap();
+        chat::finish_message(
+            &a.conn,
+            x.id,
+            chat::MessageOutcome {
+                content: vec![dn_core::chat::ContentPart::Text { text: "x".into() }],
+                tool_calls: vec![],
+                status: chat::MessageStatus::Complete,
+                finish_reason: None,
+                error: None,
+                web_citations: vec![],
+                search_suggestions: None,
+            },
+        )
+        .unwrap();
+        b.take(&a.send(&key, NOW), &key, &members, NOW + 1);
+        // An edit on B after seeing q: q's versions, not a fork made at once.
+        chat::edit_message(&b.conn, c.id, q.id, NewMessage::user_text("q2")).unwrap();
+        a.take(&b.send(&key, NOW + 2), &key, &members, NOW + 3);
+        assert!(
+            crate::versions::forks(&a.conn, &c.id.to_string())
+                .unwrap()
+                .is_empty()
+        );
+        // Both show q and its answer x again, and continue after x, neither knowing.
+        chat::choose_version(&a.conn, c.id, q.id).unwrap();
+        chat::choose_version(&b.conn, c.id, q.id).unwrap();
+        chat::add_message(&a.conn, c.id, NewMessage::user_text("from A")).unwrap();
+        chat::add_message(&b.conn, c.id, NewMessage::user_text("from B")).unwrap();
+        let from_a = a.send(&key, NOW + 4);
+        let from_b = b.send(&key, NOW + 4);
+        b.take(&from_a, &key, &members, NOW + 5);
+        a.take(&from_b, &key, &members, NOW + 5);
+        let mut both = vec![a.keys.id().to_hex(), b.keys.id().to_hex()];
+        both.sort();
+        for dev in [&a, &b] {
+            let other = chat::create_conversation(&dev.conn, "Other").unwrap();
+            assert!(
+                crate::versions::forks(&dev.conn, &other.id.to_string())
+                    .unwrap()
+                    .is_empty()
+            );
+            let forks = crate::versions::forks(&dev.conn, &c.id.to_string()).unwrap();
+            assert_eq!(forks.len(), 1);
+            assert_eq!(forks[&x.id.to_string()], both);
+        }
     }
 
     /// Message versions' one switch, forced on for a test (nothing turns it on yet).

@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StoredMessage, ToolFailure } from "../ipc/types";
 import { type ArtifactCardInfo, Message } from "./ChatView";
 import { TooltipProvider } from "./primitives";
@@ -43,6 +43,7 @@ function show(
   results: [string, { text: string; isError: boolean; failure?: ToolFailure }][] = [],
   artifacts: ArtifactCardInfo[] = [],
   isLast = false,
+  onChangeLimit: (() => void) | undefined = undefined,
 ) {
   return render(
     <ToastProvider>
@@ -61,6 +62,7 @@ function show(
           artifacts={artifacts}
           onOpenArtifact={() => {}}
           newChat={undefined}
+          onChangeLimit={onChangeLimit}
         />
       </TooltipProvider>
     </ToastProvider>,
@@ -307,6 +309,25 @@ describe("an answer that hit the length limit", () => {
   it("keeps the short line when the run left no note", () => {
     show(msg({ finish_reason: "length" }), [], [], true);
     expect(screen.getByText("The answer hit the length limit.")).toBeTruthy();
+  });
+});
+
+describe("an answer that stopped at its token limit (#1252)", () => {
+  const NOTE = "This answer stopped at its limit of 200,000 tokens.";
+
+  it("says so, as information, with Change limit", () => {
+    const open = vi.fn();
+    show(msg({ finish_reason: "length", error: NOTE }), [], [], true, open);
+    const note = screen.getByText(NOTE);
+    // Information, not an error: nothing is announced as an alert.
+    expect(note.closest("[role=alert]")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Change limit" }));
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers no Change limit for a model's own length stop", () => {
+    show(msg({ finish_reason: "length", error: "The model ran out of room." }), [], [], true, vi.fn());
+    expect(screen.queryByRole("button", { name: "Change limit" })).toBeNull();
   });
 });
 

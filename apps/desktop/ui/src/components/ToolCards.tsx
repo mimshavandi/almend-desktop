@@ -3,7 +3,7 @@
 // a badge, "Allow 8 hours" is hidden for destructive/sensitive tools, ⌘↵ allows,
 // Esc denies, and nothing ever auto-allows (an unanswered request is denied by the backend).
 
-import { Check, ChevronRight, CircleAlert, Lock, LoaderCircle, Plug, RotateCcw, ShieldAlert, Wrench } from "lucide-react";
+import { Check, ChevronRight, CircleAlert, Eye, Lock, LoaderCircle, Plug, RotateCcw, ShieldAlert, Wrench } from "lucide-react";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import type { ApprovalDecision, ApprovalPrompt, RiskTier, ToolFailure, UnknownOutcome } from "../ipc/types";
 import { isMac, mod } from "../platform";
@@ -85,6 +85,7 @@ export function ToolCallCard({
   result,
   tries = [],
   failure,
+  afterRead,
   onRetry,
   onReconnect,
 }: {
@@ -96,6 +97,8 @@ export function ToolCallCard({
   tries?: ToolAttempt[];
   /** Why it failed, when `status` is "error". */
   failure?: ToolFailure | undefined;
+  /** It asked first because the chat had read outside content, and wasn't allowed. */
+  afterRead?: boolean | undefined;
   /** Answers again (the answer's own Retry), offered on a failed call when the answer can be retried. */
   onRetry?: (() => void) | undefined;
   /** Opens where a connected server is reconnected, offered when its server couldn't be reached. */
@@ -178,6 +181,11 @@ export function ToolCallCard({
       <span className="dn-visually-hidden" role="alert" data-testid="tool-outcome-failed">
         {said !== null && said.failed ? said.text : ""}
       </span>
+      {afterRead === true && status !== "running" && (
+        <p className="dn-help tool-after-read" data-testid="tool-after-read">
+          <Eye {...SMALL} aria-hidden="true" /> Asked first because this chat had read content from outside.
+        </p>
+      )}
       {open && (
         <div className="tool-body">
           {status === "error" && (retried || retryHere !== undefined || reconnect !== undefined) && (
@@ -274,8 +282,13 @@ export function ApprovalCard({
   const mountedAt = useRef(Date.now());
   // A tool that sends, answers or pays always asks: no "Always allow", whatever its policy.
   const mustAsk = prompt.approval_required === true;
+  // The chat read from outside: this call asks again, and a standing choice is paused
+  // (ADR-0033 §3.5). A tool that always asks keeps its own line.
+  const read = prompt.read ?? [];
+  const afterRead = read.length > 0;
   const canRemember =
     !mustAsk &&
+    !afterRead &&
     prompt.policy === "ask_once_per_conversation" &&
     prompt.risk !== "destructive" &&
     prompt.risk !== "sensitive";
@@ -327,7 +340,7 @@ export function ApprovalCard({
       className="approval-card"
       role="group"
       aria-labelledby={titleId}
-      {...(mustAsk ? { "aria-describedby": whyId } : {})}
+      {...(mustAsk || afterRead ? { "aria-describedby": whyId } : {})}
       tabIndex={-1}
       onKeyDown={onKeyDown}
       data-testid="approval-card"
@@ -344,7 +357,28 @@ export function ApprovalCard({
       {mustAsk && (
         <p id={whyId} className="dn-help approval-why" data-testid="approval-why">
           <Lock {...SMALL} aria-hidden="true" /> This tool always asks, and each use is recorded.
+          {afterRead && " This chat has also read content from outside."}
         </p>
+      )}
+      {!mustAsk && afterRead && (
+        <p id={whyId} className="dn-help approval-why" data-testid="approval-why">
+          <Eye {...SMALL} aria-hidden="true" /> This chat has read content from outside, so it asks first.
+          {prompt.paused === "chat_grant" && " Your “Allow 8 hours” for this tool is paused for this call."}
+          {prompt.paused === "run_without_asking" && " Your “Run without asking” for this tool is paused for this call."}
+        </p>
+      )}
+      {afterRead && (
+        <details className="approval-read" data-testid="approval-read">
+          <summary className="dn-help">What it read</summary>
+          <ul className="dn-help">
+            {read.map((r) => (
+              <li key={`${r.kind}/${r.name}`}>
+                {r.kind === "web_search" ? "Web search" : r.kind === "addon" ? "Add-on" : "Tool server"}
+                {r.kind === "web_search" ? "" : ` · ${r.name}`}
+              </li>
+            ))}
+          </ul>
+        </details>
       )}
       <div className="approval-actions">
         <Button

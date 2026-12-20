@@ -66,6 +66,7 @@ pub fn migrations() -> &'static [&'static str] {
         node_call::MIGRATION,
         records::MIGRATION_REMOVALS,
         versions::MIGRATION,
+        versions::MIGRATION_SHOWN,
     ]
 }
 

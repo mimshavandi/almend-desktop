@@ -542,6 +542,9 @@ async fn run_model_of(
     };
     let history = vec![ChatMessage::text(Role::User, request)];
     let cancel = CancelToken::new();
+    // A job's run stops with the job (pausing stops it, Stop everything pauses). Any other run
+    // is listed, so Stop everything cancels it and counts it.
+    let _listed = job.is_none().then(|| app.track_side_call(&cancel));
     // The job's token stops the call; a watcher ends with the call.
     let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
     if let Some(j) = &job {
@@ -771,6 +774,69 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM app_runs", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 1);
+    }
+
+    /// Never answers: stands in for a slow model.
+    struct Silent;
+    impl ChatModel for Silent {
+        fn limits<'a>(
+            &'a self,
+            _: &'a ModelRef,
+        ) -> dn_core::chat::BoxFuture<'a, dn_core::chat::ModelLimits> {
+            Box::pin(async {
+                dn_core::chat::ModelLimits::known(32_768, dn_core::chat::LimitSource::Provider)
+            })
+        }
+        fn chat(&self, _: ChatRequest) -> dn_core::chat::EventStream {
+            struct Never;
+            impl futures_core::Stream for Never {
+                type Item = Result<StreamEvent, CoreError>;
+                fn poll_next(
+                    self: std::pin::Pin<&mut Self>,
+                    _: &mut std::task::Context<'_>,
+                ) -> std::task::Poll<Option<Self::Item>> {
+                    std::task::Poll::Pending
+                }
+            }
+            Box::pin(Never)
+        }
+    }
+
+    /// Stop everything (#1252) counts and cancels an add-on's model run that isn't a job's.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stop_everything_cancels_an_add_ons_model_run() {
+        let mut models = crate::models::ModelRegistry::default();
+        models.register("local:qwen3-8b-q4_k_m".parse().unwrap(), Arc::new(Silent));
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        s.agent = crate::agent::Agent::load(crate::agent::skills_dir(None).as_deref());
+        let st = Arc::new(s);
+        let mut settings = crate::settings::Settings::default();
+        settings
+            .slots
+            .insert("chat".into(), "local:qwen3-8b-q4_k_m".into());
+        st.save_settings(&settings).unwrap();
+
+        let run = tokio::spawn(super::run(
+            Arc::clone(&st),
+            caller(),
+            ModelSlot::Chat,
+            prompt(),
+            Default::default(),
+        ));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while st.side_calls_running() == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the run never started"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert_eq!(crate::stop_everything::running(&st).model_calls, 1);
+        assert_eq!(st.stop_side_calls(), 1);
+        let e = run.await.unwrap().unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Cancelled, "{e:?}");
+        assert_eq!(st.side_calls_running(), 0, "listed no more once it ended");
     }
 
     #[tokio::test(flavor = "multi_thread")]
