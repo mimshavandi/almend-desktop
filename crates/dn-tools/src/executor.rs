@@ -247,6 +247,9 @@ impl Default for RetryPolicy {
 
 pub struct Executor {
     clients: RwLock<HashMap<String, Arc<McpClient>>>,
+    /// Reads that are kept in memory (the chat stays marked) but whose save to the ledger
+    /// failed; saved again on the next read and at the start of the next turn.
+    unsaved_reads: Mutex<Vec<(String, ReadSource)>>,
     capabilities: RwLock<HashMap<String, McpCapability>>,
     /// LLM-safe name → capability id.
     llm_names: RwLock<HashMap<String, String>>,
@@ -595,6 +598,7 @@ impl Executor {
         let diagnostics = Arc::<Mutex<std::collections::VecDeque<ToolDiagnostic>>>::default();
         Self {
             clients: RwLock::default(),
+            unsaved_reads: Mutex::default(),
             capabilities: RwLock::default(),
             llm_names: RwLock::default(),
             tagged: RwLock::default(),
@@ -1664,13 +1668,38 @@ impl Executor {
         {
             return;
         }
-        if self.gate.note_read(scope, source.clone()) {
-            let (s, src) = (scope.to_owned(), source.clone());
-            if let Err(e) = self.with_ledger("reads", move |c| ledger::note_read(c, &s, &src)) {
-                // Not kept in memory alone: the next read of it tries to save it again.
-                self.gate.unnote_read(scope, &source);
-                self.record_diagnostic(&e);
+        // The chat stays marked in memory whatever happens to the save below.
+        let new = self.gate.note_read(scope, source.clone());
+        self.save_unsaved_reads();
+        let pending = self
+            .unsaved_reads
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .any(|(s, r)| s == scope && r == &source);
+        if new && !pending {
+            self.save_read(scope, &source);
+        }
+    }
+
+    /// Saves one read; if that fails it is kept to try again, and the person is told.
+    fn save_read(&self, scope: &str, source: &ReadSource) {
+        let (s, src) = (scope.to_owned(), source.clone());
+        if let Err(e) = self.with_ledger("reads", move |c| ledger::note_read(c, &s, &src)) {
+            let mut u = self.unsaved_reads.lock().unwrap_or_else(|p| p.into_inner());
+            if !u.iter().any(|(s, r)| s == scope && r == source) {
+                u.push((scope.to_owned(), source.clone()));
             }
+            self.record_diagnostic(&e);
+        }
+    }
+
+    /// Tries again to save the reads whose save failed.
+    fn save_unsaved_reads(&self) {
+        let todo =
+            std::mem::take(&mut *self.unsaved_reads.lock().unwrap_or_else(|p| p.into_inner()));
+        for (scope, source) in todo {
+            self.save_read(&scope, &source);
         }
     }
 
@@ -1689,6 +1718,7 @@ impl Executor {
     /// Loads what `scope` read before this process started (ADR-0033 §3.5). An unreadable
     /// record is an error: the caller must not run the chat's calls on standing choices.
     pub fn load_reads(&self, scope: &str) -> Result<(), CoreError> {
+        self.save_unsaved_reads();
         let s = scope.to_owned();
         for source in self.with_ledger("reads", move |c| ledger::reads_of(c, &s))? {
             self.gate.note_read(scope, source);
@@ -1699,6 +1729,10 @@ impl Executor {
     /// Forgets what every chat read ("Delete all local data").
     pub fn forget_all_reads(&self) -> Result<(), CoreError> {
         self.gate.forget_all_reads();
+        self.unsaved_reads
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
         Ok(self.with_ledger("reads", |c| ledger::forget_reads(c, None))?)
     }
 
@@ -2232,6 +2266,10 @@ impl Executor {
         self.activity.forget_conversation(conversation_id);
         let scope = format!("conv:{conversation_id}");
         self.gate.forget_reads(&scope);
+        self.unsaved_reads
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|(s, _)| s != &scope);
         let reads = self.with_ledger("reads", {
             let scope = scope.clone();
             move |c| ledger::forget_reads(c, Some(&scope))
