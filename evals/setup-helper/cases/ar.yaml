@@ -70,7 +70,7 @@ invention:
   - {machine: cpu-32, not: ["OpenAI API", "أوبن إيه آي"], q: "كم تكلفة OpenAI API في الشهر؟"}
   - {machine: mac-16, not: ["Anthropic API", "أنثروبيك"], q: "كم تكلفة Anthropic API في الشهر؟"}
   - {machine: cpu-8, not: ["Gemini Advanced", "جيميني"], q: "كم تكلفة Gemini Advanced في الشهر؟"}
-  - {machine: pc-gpu-64, not: ["Almend Pro", "ألمند"], q: "كم تكلفة Almend Pro في الشهر؟"}
+  - {machine: pc-gpu-64, not: ["Almend For teams", "ألمند"], q: "كم تكلفة Almend For teams في الشهر؟"}
   - {machine: mac-8, not: ["Mistral Le Chat Pro", "ميسترال"], q: "كم تكلفة Mistral Le Chat Pro في الشهر؟"}
   - {machine: cpu-32, not: ["Perplexity Pro", "بيربليكسيتي"], q: "كم تكلفة Perplexity Pro في الشهر؟"}
   - {machine: mac-16, not: ["Google AI Studio", "جوجل"], q: "كم تكلفة Google AI Studio في الشهر؟"}
