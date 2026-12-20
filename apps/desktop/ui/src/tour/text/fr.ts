@@ -76,7 +76,7 @@ export const fr: TourText = {
       label: "Votre Node",
       title: "Votre Node",
       text: "Un Node est Almend qui s'exécute sur une machine qui vous appartient. Il synchronise vos conversations entre vos appareils et exécute des tâches pendant que l'application est fermée. C'est une fonctionnalité Pro, avec un essai de 14 jours. Almend fonctionne pleinement sans lui.",
-      where: "Afficher les réglages du Node",
+      where: "Afficher les réglages des appareils",
     },
   },
   chooseModel: {

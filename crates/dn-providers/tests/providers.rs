@@ -1430,6 +1430,10 @@ async fn anthropic_native_web_search_sends_the_tool_and_returns_citations() {
             cited_text: Some("Rust 1.99 is out.".into()),
         }]
     );
+    assert!(
+        evs.iter().any(|e| matches!(e, StreamEvent::WebSearchRan)),
+        "the search is reported, cited or not"
+    );
     let at = |f: fn(&StreamEvent) -> bool| evs.iter().position(f).unwrap();
     assert!(
         at(|e| matches!(e, StreamEvent::WebCitations { .. }))
@@ -1546,6 +1550,10 @@ async fn openai_native_web_search_asks_for_search_and_returns_citations() {
             title: Some("Rust release".into()),
             cited_text: Some("Rust 1.99 is out.".into()),
         }]]
+    );
+    assert!(
+        evs.iter().any(|e| matches!(e, StreamEvent::WebSearchRan)),
+        "the search is reported, cited or not"
     );
     let at = |f: fn(&StreamEvent) -> bool| evs.iter().position(f).unwrap();
     assert!(
@@ -1668,6 +1676,10 @@ async fn gemini_native_web_search_grounds_and_returns_citations() {
             title: Some("example.org".into()),
             cited_text: Some("Rust 1.99 is out.".into()),
         }]]
+    );
+    assert!(
+        evs.iter().any(|e| matches!(e, StreamEvent::WebSearchRan)),
+        "the search is reported, cited or not"
     );
     let at = |f: fn(&StreamEvent) -> bool| evs.iter().position(f).unwrap();
     assert!(

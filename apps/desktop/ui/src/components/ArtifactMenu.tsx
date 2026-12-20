@@ -3,7 +3,7 @@
 // what is allowed or how many answers are waiting. The pane draws it in the view's bar slot.
 
 import { MoreHorizontal, ShieldCheck } from "lucide-react";
-import type { Ref } from "react";
+import type { RefObject } from "react";
 import type { ArtifactDetail, ArtifactVersionView } from "../ipc/types";
 import { typeLabel } from "./ArtifactPane";
 import { DropdownMenu, type MenuEntry } from "./DropdownMenu";
@@ -44,7 +44,7 @@ export interface ArtifactMenuProps {
   /** `null` when the version on screen asks for nothing (no Permissions… entry). */
   permissions: PermissionSummary | null;
   onOpenPermissions: () => void;
-  triggerRef: Ref<HTMLButtonElement>;
+  triggerRef: RefObject<HTMLButtonElement | null>;
 }
 
 export function artifactMenuEntries(p: Omit<ArtifactMenuProps, "triggerRef">): MenuEntry[] {

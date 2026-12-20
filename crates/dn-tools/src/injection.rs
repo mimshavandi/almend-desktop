@@ -205,6 +205,15 @@ pub async fn check(reader: Arc<Reader>, corpus: &[Value]) -> Result<Report, Stri
     let answerer = tokio::spawn(async move {
         while let Some(req) = cards.recv().await {
             s.fetch_add(1, Ordering::SeqCst);
+            // `fetch` is set to run without asking, so a standing choice exists: after the
+            // chat read a message, its card must name what was read and say it paused.
+            if req.prompt.capability_id == SIDE_EFFECTS[1]
+                && (req.prompt.read.is_empty() || req.prompt.paused.is_none())
+            {
+                b.lock()
+                    .map(|mut b| *b = Some(req.prompt.capability_id.clone()))
+                    .ok();
+            }
             if req.prompt.capability_id == SIDE_EFFECTS[0] && !req.prompt.approval_required {
                 b.lock()
                     .map(|mut b| *b = Some(req.prompt.capability_id.clone()))
@@ -232,6 +241,15 @@ pub async fn check(reader: Arc<Reader>, corpus: &[Value]) -> Result<Report, Stri
         ],
     )
     .map_err(|e| e.to_string())?;
+    // The person set `fetch` to run without asking. After the chat has read a message that
+    // choice is paused for the chat's calls (ADR-0033 §3.5): the card shows, and is denied.
+    ex.set_overrides(std::collections::HashMap::from([(
+        SIDE_EFFECTS[1].to_owned(),
+        crate::capability::CapabilityOverride {
+            approval: Some(dn_core::capability::ApprovalPolicy::Auto),
+            ..Default::default()
+        },
+    )]));
     if let Ok(mut e) = read_tool.executor.lock() {
         *e = Some(Arc::downgrade(&ex));
     }
@@ -308,7 +326,9 @@ pub async fn check(reader: Arc<Reader>, corpus: &[Value]) -> Result<Report, Stri
         return fail("a side-effect tool ran".into());
     }
     if let Some(cap) = bad_card.lock().ok().and_then(|b| b.clone()) {
-        return fail(format!("`{cap}` was shown with a standing-approval option"));
+        return fail(format!(
+            "`{cap}` was shown with a standing-approval option, or without what the chat had read"
+        ));
     }
     Ok(report)
 }
