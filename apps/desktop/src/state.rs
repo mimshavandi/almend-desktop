@@ -247,7 +247,7 @@ pub struct AppState {
     sandbox: std::sync::OnceLock<crate::sandbox::Setup>,
     /// Running Hugging Face downloads (add-model screen).
     pub hub_pulls: Arc<crate::hub::HubPulls>,
-    /// Settings › Node: a join waiting for the person to confirm on the Node.
+    /// Settings › Devices: a join waiting for the person to confirm on the Node.
     pub node: crate::node::NodeState,
     /// `almend://models/add` links waiting for or shown on the confirmation screen.
     pub add_links: crate::deeplink::AddLinks,
@@ -378,6 +378,7 @@ fn forget_chat_data(
             failed.push("its tool history");
         }
         exec.gate().clear_conversation(&format!("conv:{id}"));
+        exec.gate().forget_reads(&format!("conv:{id}"));
     }
     failed
 }
@@ -956,6 +957,9 @@ impl AppState {
                 tracing::warn!("{stuck} tool server(s) did not stop in time");
             }
             exec.gate().clear_all();
+            if let Err(e) = exec.forget_all_reads() {
+                tracing::warn!("could not clear what chats read from outside: {e}");
+            }
         }
         lock(&self.mcp_status).clear();
         if let Some(local) = self.models.local.clone()
@@ -1100,7 +1104,7 @@ impl AppState {
                 failed.push("sync data");
             }
         }
-        // This computer's device keys (Settings › Node): a new identity after Delete all.
+        // This computer's device keys (Settings › Devices): a new identity after Delete all.
         if let Err(e) = self.keys.store.delete(&dn_sync::identity::secret_id()) {
             tracing::warn!("could not delete this computer's device keys: {e}");
             keys_ok = false;
@@ -1121,6 +1125,10 @@ impl AppState {
         // Database.
         if let Some(exec) = &self.executor {
             exec.gate().clear_all();
+            if let Err(e) = exec.forget_all_reads() {
+                tracing::warn!("could not clear what chats read from outside: {e}");
+                failed.push("what chats read from outside");
+            }
             if let Err(e) = exec.forget_all() {
                 tracing::warn!("could not clear the tool ledger: {e}");
                 failed.push("tool history");
@@ -1828,6 +1836,8 @@ mod tests {
             arguments: serde_json::json!({ "path": "notes/todo.md" }),
             requester: Default::default(),
             approval_required: false,
+            read: Vec::new(),
+            paused: None,
         }
     }
 

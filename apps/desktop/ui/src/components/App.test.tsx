@@ -604,14 +604,19 @@ function fakeApi() {
     listMessages: async (cid) => [...(msgs.get(cid) ?? [])],
     getChatSummary: async (cid) => summaries.get(cid) ?? null,
     listSkills: async () => [
-      { name: "proofread", label: "Proofread", description: "Fixes spelling and grammar.", allowed_tools: [], source: "builtin" },
-      { name: "explain-code", label: "Explain code", description: "Explains code.", allowed_tools: [], source: "builtin" },
+      { name: "proofread", label: "Proofread", description: "Fixes spelling and grammar.", allowed_tools: [], tools: [], source: "builtin" },
+      { name: "explain-code", label: "Explain code", description: "Explains code.", allowed_tools: [], tools: [], source: "builtin" },
     ],
     getChatSkill: async (cid) => chatSkills.get(cid) ?? null,
     listAnswerSkills: async (cid) => answerSkills.filter((a) => msgs.get(cid)?.some((x) => x.id === a.message_id)),
     skillsOverview: async () => ({ skills: [], problems: [], folder: "/tmp/skills" }),
     reloadSkills: async () => ({ skills: [], problems: [], folder: "/tmp/skills" }),
     openSkillsFolder: async () => null,
+    cancelSkillImport: async () => null,
+    pickSkillFolder: async () => null,
+    importPickedSkill: async () => {
+      throw new Error("not used");
+    },
     setChatSkill: async (cid, skill) => {
       chatSkills.set(cid, skill);
       return null;
@@ -662,14 +667,14 @@ function fakeApi() {
     },
     listModels: async () => catalog(),
     checkKeys: async () => catalog(),
-    nodeOverview: async () => ({ paired: null, online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
+    nodeOverview: async () => ({ paired: null, this_computer: "MacBook Pro", online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
     nodeJoinBegin: async () => ({ numbers: ["0000", "0000", "0000"], address: "nas:7443" }),
-    nodeJoinWait: async () => ({ paired: null, online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
+    nodeJoinWait: async () => ({ paired: null, this_computer: "MacBook Pro", online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
     nodeJoinCancel: async () => null,
-    nodeRemoveDevice: async () => ({ paired: null, online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
-    nodeUnpair: async () => ({ paired: null, online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
-    nodeSyncNow: async () => ({ paired: null, online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
-    nodeForget: async () => ({ paired: null, online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
+    nodeRemoveDevice: async () => ({ paired: null, this_computer: "MacBook Pro", online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
+    nodeUnpair: async () => ({ paired: null, this_computer: "MacBook Pro", online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
+    nodeSyncNow: async () => ({ paired: null, this_computer: "MacBook Pro", online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
+    nodeForget: async () => ({ paired: null, this_computer: "MacBook Pro", online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
     setProviderKey: async () => catalog(),
     addRemoteServer: async () => catalog(),
     refreshRemoteServer: async () => catalog(),
@@ -1926,6 +1931,41 @@ describe("App", () => {
     const why = screen.getByTestId("approval-why");
     expect(why.textContent).toContain("This tool always asks, and each use is recorded.");
     expect(card.getAttribute("aria-describedby")).toBe(why.id);
+  });
+
+  it("after the chat read outside content the call asks again, says why and names the sources", async () => {
+    const f = fakeApi();
+    const c = await f.api.createConversation();
+    render(<App api={f.api} />);
+    await screen.findByRole("button", { name: "New chat" });
+    act(() =>
+      f.approve({
+        type: "requested",
+        prompt: {
+          request_id: "r-post",
+          scope: `conv:${c.id}`,
+          capability_id: "mcp.chat.post_message",
+          title: "Post to the team channel",
+          description: "",
+          risk: "external_write",
+          policy: "ask_once_per_conversation",
+          read: [{ kind: "tool_server", name: "Work mail" }],
+          paused: "chat_grant",
+          arguments: { text: "hi" },
+          requester: { kind: "model" },
+        },
+      }),
+    );
+    const card = await screen.findByTestId("approval-card");
+    expect(screen.queryByRole("button", { name: /Allow 8 hours/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /Allow once/ })).toBeTruthy();
+    const why = screen.getByTestId("approval-why");
+    expect(why.textContent).toContain("This chat has read content from outside, so it asks first.");
+    expect(why.textContent).toContain("paused for this call");
+    expect(card.getAttribute("aria-describedby")).toBe(why.id);
+    // The sources by name; nothing of what they said.
+    expect(screen.getByTestId("approval-read").textContent).toContain("Tool server · Work mail");
+    expect(why.textContent).toContain("“Allow 8 hours” for this tool is paused");
   });
 
   it("asks the user to resolve an unknown outcome", async () => {
@@ -3303,7 +3343,7 @@ describe("Settings sections (#174)", () => {
     await openSettings("General");
     const nav = screen.getByRole("navigation", { name: "Settings sections" });
     const items = within(nav).getAllByRole("button");
-    expect(items.map((b) => b.textContent)).toEqual(["General", "Models", "Voice", "Tools", "Skills", "Memory", "Node", "About"]);
+    expect(items.map((b) => b.textContent)).toEqual(["General", "Models", "Voice", "Tools", "Skills", "Memory", "Devices", "About"]);
     expect(items[0]!.getAttribute("aria-current")).toBe("page");
     // Roving focus: only the open section is in the Tab order.
     expect(items.map((b) => b.tabIndex)).toEqual([0, -1, -1, -1, -1, -1, -1, -1]);
@@ -3345,7 +3385,7 @@ describe("Settings sections (#174)", () => {
         "Tools",
         "Skills",
         "Memory",
-        "Node",
+        "Devices",
         "Add-ons",
         "About",
       ]),

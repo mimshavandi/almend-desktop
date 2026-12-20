@@ -242,6 +242,113 @@ pub async fn reload_skills(state: AppStateRef<'_>) -> IpcResult<crate::skills::S
     .map_err(|_| IpcError::new("internal", "Couldn't reload the skills."))
 }
 
+/// Settings › Skills › Add skill › Import: opens the folder picker and checks the pick. The
+/// app keeps the chosen path; the page never sends one, so it can't make the app copy a
+/// folder the person didn't choose. `None` when the picker is closed.
+#[tauri::command]
+pub async fn pick_skill_folder(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+    state: AppStateRef<'_>,
+) -> IpcResult<Option<crate::skill_import::PickedSkill>> {
+    use tauri_plugin_dialog::DialogExt;
+    state.skills.set_pending_import(None);
+    let user = state
+        .skills
+        .user_dir()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| IpcError::new("unavailable", "There is no skills folder in this build."))?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title("Choose a skill folder to import")
+        .set_parent(&window)
+        .pick_folder(move |picked| {
+            let _ = tx.send(picked);
+        });
+    let picked = rx.await.map_err(|_| {
+        IpcError::new(
+            "internal",
+            "The folder picker closed unexpectedly. Try again.",
+        )
+    })?;
+    let Some(picked) = picked else {
+        state.skills.set_pending_import(None);
+        return Ok(None);
+    };
+    let path = picked
+        .into_path()
+        .map_err(|_| IpcError::invalid("That isn't a folder on this computer."))?;
+    let st = Arc::clone(&*state);
+    let checked = tauri::async_runtime::spawn_blocking(move || {
+        let r = crate::skill_import::pick(&path, &user);
+        st.skills.set_pending_import(r.is_ok().then_some(path));
+        r
+    })
+    .await
+    .map_err(|_| IpcError::new("internal", "Couldn't check the folder."))?;
+    checked.map(Some).map_err(IpcError::invalid)
+}
+
+/// The person cancelled the replace question: forget the pick.
+#[tauri::command]
+pub async fn cancel_skill_import(state: AppStateRef<'_>) -> IpcResult<()> {
+    state.skills.set_pending_import(None);
+    Ok(())
+}
+
+/// What an import gave: the skill's name and the list as it is now.
+#[derive(serde::Serialize)]
+pub struct ImportedSkill {
+    pub name: String,
+    pub overview: crate::skills::SkillsOverview,
+}
+
+/// Copies the folder the person just picked into the skills folder and reads the folders
+/// again, so it loads (or is reported) exactly as a hand-placed skill is. A skill of the same
+/// name is replaced only with `replace: true`, which the page sends after asking.
+#[tauri::command]
+pub async fn import_picked_skill(
+    state: AppStateRef<'_>,
+    replace: bool,
+) -> IpcResult<ImportedSkill> {
+    let st = Arc::clone(&*state);
+    let user =
+        st.skills.user_dir().map(Path::to_path_buf).ok_or_else(|| {
+            IpcError::new("unavailable", "There is no skills folder in this build.")
+        })?;
+    let Some(src) = st.skills.take_pending_import() else {
+        return Err(IpcError::invalid("Choose a skill folder first."));
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        match crate::skill_import::import(&src, &user, replace, |p| {
+            crate::skills::check_staged(&st.skills, p)
+        }) {
+            Ok(name) => {
+                st.skills.reload();
+                Ok(ImportedSkill {
+                    name,
+                    overview: st.skills.overview(),
+                })
+            }
+            Err(crate::skill_import::Refused::Exists(name)) => {
+                // Asking again needs the pick; keep it.
+                st.skills.set_pending_import(Some(src));
+                Err(IpcError::new(
+                    "exists",
+                    format!("You already have a skill called \"{name}\"."),
+                ))
+            }
+            Err(crate::skill_import::Refused::Blocked(m)) => Err(IpcError::invalid(format!(
+                "{m} Nothing in your skills folder changed."
+            ))),
+            Err(crate::skill_import::Refused::Other(m)) => Err(IpcError::invalid(m)),
+        }
+    })
+    .await
+    .map_err(|_| IpcError::new("internal", "Couldn't import the skill."))?
+}
+
 /// Opens the user's skills folder in the file manager, creating it first. The path is the
 /// app's own; the webview can't pass one.
 #[tauri::command]
@@ -1880,7 +1987,7 @@ mod tests {
     }
 }
 
-// Settings › Node (ADR-0014): see crate::node.
+// Settings › Devices (ADR-0014): see crate::node.
 
 /// The paired Node's status and devices, asked now; `paired: null` when none.
 #[tauri::command]

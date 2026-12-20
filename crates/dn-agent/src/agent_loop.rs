@@ -158,6 +158,11 @@ pub enum AgentEvent {
         call_id: String,
         output: ToolOutput,
     },
+    /// The provider's own web search ran in this step: the model read content from outside
+    /// (its citations came back), before any tool call of the step runs.
+    WebSearched {
+        step: u32,
+    },
     StepFinished {
         step: u32,
         finish_reason: FinishReason,
@@ -215,7 +220,8 @@ pub fn observe_event(meter: &mut RunMeter, ev: &AgentEvent) {
         }),
         AgentEvent::ToolCallProgress { .. }
         | AgentEvent::ToolCallStarted { .. }
-        | AgentEvent::ToolCallFinished { .. } => {}
+        | AgentEvent::ToolCallFinished { .. }
+        | AgentEvent::WebSearched { .. } => {}
     }
 }
 
@@ -526,7 +532,13 @@ async fn run(
                     on_event(AgentEvent::ToolCallProgress { step, name, bytes });
                 }
                 Some(Ok(StreamEvent::ToolCall { call })) => calls.push(call),
+                Some(Ok(StreamEvent::WebSearchRan)) => {
+                    on_event(AgentEvent::WebSearched { step });
+                }
                 Some(Ok(StreamEvent::WebCitations { citations })) => {
+                    if !citations.is_empty() {
+                        on_event(AgentEvent::WebSearched { step });
+                    }
                     web_citations.extend(citations);
                 }
                 Some(Ok(StreamEvent::SearchSuggestions { html })) => {

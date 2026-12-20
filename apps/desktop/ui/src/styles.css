@@ -487,6 +487,8 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .approval-head h3, .approval-head h4 { font-size: var(--dn-text-base); line-height: var(--dn-leading-base); font-weight: var(--dn-weight-semibold); }
 .approval-actions { display: flex; flex-wrap: wrap; gap: var(--dn-space-2); }
 .approval-why { display: flex; align-items: center; gap: var(--dn-space-1); margin: 0; }
+.approval-read summary { cursor: pointer; width: fit-content; }
+.approval-read ul { margin: var(--dn-space-1) 0 0; padding-left: var(--dn-space-5); }
 .approval-actions kbd { color: inherit; opacity: 0.75; }
 .cloud-consent { display: grid; gap: var(--dn-space-3); }
 .cloud-consent p { margin: 0; }
@@ -618,6 +620,21 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .card h2 { font-size: var(--dn-text-base); line-height: var(--dn-leading-base); font-weight: var(--dn-weight-semibold); }
 .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--dn-space-2) var(--dn-space-4); padding: var(--dn-space-3) 0; border-top: 1px solid var(--dn-color-border); }
 .card h2 + .row, .card .dn-help + .row { border-top: 0; }
+/* Filter bar (Activity, Memory, Skills): every filter is a label above its control, in one even grid
+   that wraps whole label-plus-control units and never overflows its card. */
+.filter-bar { container-type: inline-size; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(var(--dn-space-16) * 2.5)), 1fr)); gap: var(--dn-space-3) var(--dn-space-4); padding: var(--dn-space-3) 0; }
+.filter-bar > * { min-width: 0; }
+.filter-bar .dn-select { width: 100%; }
+/* The search takes two columns where the bar is wide enough for more than two. */
+@container (min-width: 520px) { .filter-bar > .filter-wide { grid-column: span 2; } }
+/* The magnifier sits inside the input, at its start, centred on the input's height. */
+.skills-how { margin-top: var(--dn-space-1); }
+.skills-how summary { cursor: pointer; width: fit-content; color: var(--dn-color-text-muted); font-size: var(--dn-text-sm); }
+.skills-how p { margin-top: var(--dn-space-1); }
+.filter-search { position: relative; display: grid; }
+.filter-search > svg { position: absolute; left: var(--dn-space-3); bottom: var(--dn-space-2); color: var(--dn-color-text-subtle); pointer-events: none; }
+.filter-search input { padding-left: calc(var(--dn-space-3) + var(--dn-space-4) + var(--dn-space-2)); }
+.card-head .row-actions { padding-top: 0; }
 .row-form { align-items: flex-start; }
 .row-main { flex: 1 1 calc(var(--dn-space-16) * 4); min-width: 0; display: grid; gap: calc(var(--dn-space-1) / 2); }
 .row-title { font-weight: var(--dn-weight-medium); }
@@ -963,13 +980,14 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
   .dn-dialog-large, .dn-dialog-medium { inset: 0; transform: none; width: 100vw; height: 100vh; max-height: none; border-radius: 0; }
 }
 
-/* Settings › Node (design: NodeSettings, PairDevice). */
+/* Settings › Devices (design: NodeSettings, PairDevice). */
 .node-card h2 { display: flex; align-items: center; gap: var(--dn-space-2); }
 .node-facts { display: grid; grid-template-columns: max-content 1fr; gap: var(--dn-space-2) var(--dn-space-4); margin: var(--dn-space-2) 0 0; }
 .node-facts dt { color: var(--dn-color-text-muted); }
 .node-facts dd { margin: 0; }
 .node-devices { list-style: none; margin: 0; padding: 0; }
 .node-device { display: flex; flex-direction: row; gap: var(--dn-space-3); align-items: center; }
+.node-actions { display: flex; flex-wrap: wrap; gap: var(--dn-space-2); }
 .node-device > svg { color: var(--dn-color-text-muted); flex: none; }
 .pd-numbers { font-family: var(--dn-font-mono); font-size: var(--dn-text-xl); line-height: var(--dn-leading-xl); letter-spacing: 0.08em; text-align: center; padding: var(--dn-space-4); border-radius: var(--dn-radius-lg); background: var(--dn-color-surface-sunken); margin: 0; }
 .pd-live { color: var(--dn-color-text-muted); }
@@ -1019,10 +1037,6 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 @media (max-width: 560px) { .df-pair, .df-cond { grid-template-columns: 1fr; } }
 
 /* Settings › Memory (MemorySettings) */
-.memory-toolbar { display: flex; flex-wrap: wrap; gap: var(--dn-space-3); align-items: end; }
-.memory-toolbar > * { flex: 1 1 calc(var(--dn-space-16) * 2); min-width: 0; }
-.memory-search { display: flex; align-items: end; gap: var(--dn-space-2); flex-basis: calc(var(--dn-space-16) * 4); }
-.memory-search .dn-field { flex: 1; }
 .memory-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .memory-clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .memory-form { display: grid; gap: var(--dn-space-3); }
