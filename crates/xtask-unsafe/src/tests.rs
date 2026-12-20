@@ -333,6 +333,44 @@ fn winfile_is_exactly_the_approved_file() {
     ok(WINFILE, &real);
 }
 
+#[test]
+fn winjob_is_exactly_the_approved_file() {
+    let job = WINJOB_APPROVED;
+    ok(WINJOB, job);
+    ok(
+        WINJOB,
+        &job.replace(
+            "    let mut info",
+            "    // a comment\n    /* another */ let mut info",
+        ),
+    );
+    for (from, to) in [
+        ("JOB_OBJECT_LIMIT_JOB_MEMORY;", "0;"),
+        (
+            "TerminateJobObject(self.raw(), 1);",
+            "TerminateJobObject(null_mut(), 1);",
+        ),
+        ("PROCESS_SET_QUOTA | PROCESS_TERMINATE", "0x1FFFFF"),
+        (
+            "    fn raw(&self)",
+            "    #[allow(unsafe_code)]\n    fn extra(&self) { unsafe { core::ptr::null_mut::<u8>().write(0) } }\n    fn raw(&self)",
+        ),
+        ("use std::io;", "use std::io;\nmod m {}"),
+    ] {
+        assert!(job.contains(from), "test change not found: {from:?}");
+        bad(WINJOB, &job.replace(from, to));
+    }
+    bad(WINJOB, &format!("{job}\nfn extra() {{}}\n"));
+    // The same text anywhere else in dn-sandbox is refused: only that path is pinned.
+    bad("crates/dn-sandbox/src/other.rs", job);
+    // The file in the repository is the approved one.
+    let real = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../dn-sandbox/src/winjob.rs"),
+    )
+    .unwrap();
+    ok(WINJOB, &real);
+}
+
 const DENY: &str = "\n[lints.rust]\nunsafe_code = \"deny\"\n";
 const PKG: &str = "[package]\nname = \"x\"\nedition.workspace = true\n";
 

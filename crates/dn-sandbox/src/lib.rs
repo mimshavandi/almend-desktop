@@ -18,6 +18,8 @@
 pub mod egress;
 mod service;
 pub mod spec;
+#[cfg(windows)]
+mod winjob;
 
 pub use service::{NetHandoff, ServiceCommand, ServiceSpec};
 
@@ -638,14 +640,22 @@ pub enum MemoryCheck {
 
 /// Watches the memory of a program the caller started in its own process group (Unix) and
 /// of everything it started: its descendants and what stays in its group. A program that
-/// detaches into its own session is not counted; on Windows only descendants are.
+/// detaches into its own session is not counted. On Windows the program is put in a job object
+/// (limited to the same amount of committed memory), and what it starts from then on is
+/// in the job too; what it started before the first check is found by its parent ids, as on
+/// other systems.
 pub struct MemoryWatch {
     pid: u32,
     started: Option<u64>,
+    #[cfg(unix)]
     lister: GroupLister,
+    /// Windows: the job the program and everything it starts are in, made at the first check.
+    #[cfg(windows)]
+    job: Option<winjob::Job>,
 }
 
 /// Lists the ids in a process group.
+#[cfg(unix)]
 type GroupLister = Box<dyn Fn(u32) -> Result<Vec<u32>, String> + Send>;
 
 impl MemoryWatch {
@@ -653,7 +663,38 @@ impl MemoryWatch {
         Self {
             pid,
             started: None,
+            #[cfg(unix)]
             lister: Box::new(group_members),
+            #[cfg(windows)]
+            job: None,
+        }
+    }
+
+    /// Windows: the ids in the program's job, which is made (limited to `limit` bytes of
+    /// committed memory, the OS's own cap) the first time this is asked.
+    #[cfg(windows)]
+    fn job_members(&mut self, limit: u64) -> Result<Vec<u32>, String> {
+        if self.job.is_none() {
+            self.job = Some(
+                winjob::Job::around(self.pid, limit)
+                    .map_err(|e| format!("its job could not be set up: {e}"))?,
+            );
+        }
+        let job = self.job.as_ref().ok_or("no job")?;
+        let ids = job
+            .pids()
+            .map_err(|e| format!("its job could not be listed: {e}"))?;
+        if ids.is_empty() {
+            return Err("its job listed no processes".to_owned());
+        }
+        Ok(ids)
+    }
+
+    /// Ends what the job holds, when there is one.
+    fn end_job(&self) {
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            job.terminate();
         }
     }
 
@@ -687,9 +728,14 @@ impl MemoryWatch {
             Some(first) if first != started => return MemoryCheck::Gone,
             Some(_) => {}
         }
-        let members = match (self.lister)(self.pid) {
+        #[cfg(unix)]
+        let listed = (self.lister)(self.pid);
+        #[cfg(windows)]
+        let listed = self.job_members(limit);
+        let members = match listed {
             Ok(m) => m,
             Err(why) => {
+                self.end_job();
                 stop_tree(&sys, root, &[]);
                 return MemoryCheck::Unmeasurable(why);
             }
@@ -703,6 +749,7 @@ impl MemoryWatch {
         if used <= limit {
             return MemoryCheck::Within;
         }
+        self.end_job();
         stop_tree(&sys, root, &members);
         MemoryCheck::Stopped(used)
     }
@@ -802,11 +849,6 @@ fn group_members(pgid: u32) -> Result<Vec<u32>, String> {
         return Err("`ps` listed no members of the program's group".to_owned());
     }
     Ok(members)
-}
-
-#[cfg(not(unix))]
-fn group_members(_pgid: u32) -> Result<Vec<u32>, String> {
-    Ok(Vec::new())
 }
 
 type Watched = (std::process::ExitStatus, Option<Killed>, u64, u64);
@@ -1337,5 +1379,64 @@ mod memory_watch_tests {
             state.trim().is_empty() || state.trim().starts_with('Z'),
             "{state}"
         );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_memory_watch_tests {
+    use super::{MemoryCheck, MemoryWatch};
+
+    /// `cmd` starting `ping`, which waits about 30 s: a program with a descendant.
+    fn program_with_a_child() -> std::process::Child {
+        std::process::Command::new("cmd")
+            .args(["/C", "ping -n 30 127.0.0.1 > nul"])
+            .spawn()
+            .unwrap()
+    }
+
+    #[test]
+    fn the_job_holds_the_program_and_what_it_started_and_is_left_within_the_limit() {
+        let mut child = program_with_a_child();
+        let mut watch = MemoryWatch::new(child.id());
+        let limit = 1u64 << 40;
+        assert_eq!(watch.check(limit), MemoryCheck::Within);
+        let ids = watch.job_members(limit).unwrap();
+        assert!(ids.contains(&child.id()), "{ids:?}");
+        assert!(child.try_wait().unwrap().is_none(), "left running");
+        // Its child started a moment after it: wait until the job holds it too.
+        let mut both = ids.len() >= 2;
+        for _ in 0..50 {
+            if both {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            both = watch.job_members(limit).unwrap().len() >= 2;
+        }
+        assert!(both, "the program's child is in the job");
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &child.id().to_string()])
+            .output();
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn past_the_limit_the_job_is_stopped_with_everything_in_it() {
+        let mut child = program_with_a_child();
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+        let mut watch = MemoryWatch::new(child.id());
+        // With a limit of 1 byte the program is over it, or the OS refuses a limit under what
+        // the processes already hold: either way it is stopped, with its reason.
+        let seen = watch.check(1);
+        assert!(
+            matches!(seen, MemoryCheck::Stopped(_) | MemoryCheck::Unmeasurable(_)),
+            "{seen:?}"
+        );
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn an_id_that_isnt_a_running_program_is_gone() {
+        let mut watch = MemoryWatch::new(u32::MAX - 1);
+        assert_eq!(watch.check(1), MemoryCheck::Gone);
     }
 }

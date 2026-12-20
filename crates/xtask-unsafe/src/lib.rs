@@ -13,6 +13,8 @@
 //!
 //!   The launcher may not define, import or alias `rustix` or `UnshareFlags`, glob-import
 //!   from `dn_sandbox`, or use `extern crate` or `macro_rules!`.
+//! - **dn-sandbox, on Windows:** `src/winjob.rs` must be exactly the approved file (the job
+//!   object that limits a local server's memory, #1243), doc comments aside.
 //! - **dn-models:** `src/winfile.rs` must be exactly the approved file (#471), doc comments
 //!   aside.
 //!
@@ -61,6 +63,7 @@ pub const GUARDED: [&str; 3] = [MOBILE, SANDBOX, MODELS];
 pub const LAUNCHER: &str = "crates/dn-sandbox/src/bin/dn-sandbox-launch.rs";
 pub const PROBE: &str = "crates/dn-sandbox/src/bin/dn-sandbox-probe.rs";
 pub const WINFILE: &str = "crates/dn-models/src/winfile.rs";
+pub const WINJOB: &str = "crates/dn-sandbox/src/winjob.rs";
 const PROTECTED_CRATES: [&str; 2] = ["windows-sys", "rustix"];
 
 /// A crate name as Cargo compares them: `-` and `_` are the same.
@@ -99,6 +102,7 @@ const ALLOWED_DEPS: [(&str, &[&str]); 3] = [
             "sysinfo",
             "thiserror",
             "tokio",
+            "windows-sys",
         ],
     ),
     (
@@ -141,6 +145,11 @@ const PINNED_PULLS: [(&str, &[&str]); 2] = [
 /// The approved `src/winfile.rs` (#471, the owner's decision, 2026-11-30). Doc comments
 /// don't count; any other change must be approved and copied here.
 const WINFILE_APPROVED: &str = include_str!("approved/winfile.rs.txt");
+
+/// The approved `crates/dn-sandbox/src/winjob.rs` (the owner's decision, 2026-12-20, #1243):
+/// the Windows job object that limits a local server's memory. Doc comments don't count; any
+/// other change must be approved and copied here.
+const WINJOB_APPROVED: &str = include_str!("approved/winjob.rs.txt");
 
 /// The approved `unshare_user_and_net` (ADR-0021 A3), signature and body.
 const UNSHARE_APPROVED: &str = "fn unshare_user_and_net() -> ::rustix::io::Result<()> {
@@ -431,6 +440,14 @@ pub fn source_problems(rel: &str, text: &str) -> Vec<String> {
             )],
         };
     }
+    if rel == WINJOB {
+        return match TokenStream::from_str(WINJOB_APPROVED) {
+            Ok(approved) if same_tokens(ts.clone(), approved.clone()) => vec![],
+            _ => vec![format!(
+                "{rel}: differs from the approved Windows job (#1243); copy it to crates/xtask-unsafe/src/approved/winjob.rs.txt only with an approved change"
+            )],
+        };
+    }
     let mut found = vec![];
     if !t.lowering.is_empty() {
         found.push(format!(
@@ -488,7 +505,7 @@ pub fn source_problems(rel: &str, text: &str) -> Vec<String> {
     if t.unsafe_kw > 0 {
         let where_ = match krate {
             MOBILE => "dn-mobile (only UniFFI's generated code may use it)",
-            SANDBOX => "dn-sandbox outside the launcher's two approved functions",
+            SANDBOX => "dn-sandbox outside the launcher's two approved functions and src/winjob.rs",
             _ => "dn-models outside src/winfile.rs",
         };
         found.push(format!("{rel}: `unsafe` in {where_}"));
