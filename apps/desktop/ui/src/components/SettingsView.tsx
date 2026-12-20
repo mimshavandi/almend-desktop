@@ -1,4 +1,4 @@
-import { BookMarked, Blocks, Boxes, Cpu, ExternalLink, Info, KeyRound, Mic, Server, SlidersHorizontal, Sparkles, Trash2, Wrench } from "lucide-react";
+import { BookMarked, Blocks, Boxes, Cpu, ExternalLink, Info, KeyRound, Mic, MonitorSmartphone, SlidersHorizontal, Sparkles, Trash2, Wrench } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { Api } from "../ipc/commands";
 import { AlmendLockup } from "./AlmendLogo";
@@ -80,7 +80,7 @@ const SECTIONS: { id: SettingsSection; label: string; icon: typeof Cpu }[] = [
   { id: "tools", label: "Tools", icon: Wrench },
   { id: "skills", label: "Skills", icon: Sparkles },
   { id: "memory", label: "Memory", icon: BookMarked },
-  { id: "node", label: "Node", icon: Server },
+  { id: "node", label: "Devices", icon: MonitorSmartphone },
   // Only in a build with add-ons (ADR-0013); the regular build never shows it.
   { id: "addons", label: "Add-ons", icon: Blocks },
   { id: "about", label: "About", icon: Info },
