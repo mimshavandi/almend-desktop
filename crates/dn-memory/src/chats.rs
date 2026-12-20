@@ -449,6 +449,7 @@ mod tests {
                 model: None,
                 status: Status::Complete,
                 origins: Origins::new(),
+                error: None,
             }
             .with_origins(tag.clone()),
         )
