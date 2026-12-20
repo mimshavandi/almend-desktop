@@ -32,16 +32,28 @@ async fn a_token_in_a_write_is_not_in_the_ledger_or_the_unknown_list() {
     let text = format!("my key is {t}");
     let task = tokio::spawn(async move { ex2.execute(&ctx_in("c", run), &write(1, &text)).await });
     // The key in the arguments asks (#1244), and so may the result that echoes it.
-    rx.recv().await.unwrap().respond(ApprovalDecision::Approve);
     let mut task = task;
-    let done = tokio::select! {
-        r = &mut task => r,
-        req = rx.recv() => {
-            req.unwrap().respond(ApprovalDecision::Approve);
-            task.await
+    let mut cards = Vec::new();
+    let done = loop {
+        tokio::select! {
+            r = &mut task => break r,
+            req = rx.recv() => {
+                let req = req.unwrap();
+                cards.push(req.prompt.secret);
+                req.respond(ApprovalDecision::Approve);
+            }
         }
     };
     done.unwrap().unwrap();
+    // Exactly these cards, in this order.
+    assert_eq!(
+        cards,
+        vec![
+            Some(dn_tools::approval::SecretIn::Arguments),
+            Some(dn_tools::approval::SecretIn::Result)
+        ],
+        "{cards:?}"
+    );
     let (rows, leaked): (i64, i64) = db
         .lock()
         .unwrap()

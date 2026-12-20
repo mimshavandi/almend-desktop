@@ -341,3 +341,53 @@ async fn a_refused_result_of_a_write_is_unknown_and_the_card_says_the_tool_stays
         .unwrap_or_default();
     assert!(!all.contains(&canary()), "{all}");
 }
+
+#[tokio::test]
+async fn a_refused_write_result_is_not_replayed_by_a_retry_with_the_same_key() {
+    let (ex, mut rx, _db) = executor_with_ledger();
+    ex.add_plugin(
+        "odd",
+        vec![PluginTool {
+            name: "look".into(),
+            title: "look".into(),
+            description: "look".into(),
+            input_schema: json!({"type": "object"}),
+            output_schema: None,
+            risk: RiskTier::ExternalWrite,
+            floor: RiskTier::Read,
+            idempotency_key_field: Some("k".into()),
+            approval_required: false,
+            handler: Arc::new(Odd(true)),
+        }],
+    )
+    .unwrap();
+    let run = Id::new();
+    let mut result_cards = 0;
+    for id in ["1", "2"] {
+        let (ex2, id) = (ex.clone(), id.to_owned());
+        let mut t = tokio::spawn(async move {
+            ex2.execute(
+                &ctx_in("c", run),
+                &call(&id, "plugin.odd.look", json!({"k": "same"})),
+            )
+            .await
+        });
+        let out = loop {
+            tokio::select! {
+                r = &mut t => break r.unwrap(),
+                req = rx.recv() => {
+                    let req = req.unwrap();
+                    if req.prompt.secret == Some(SecretIn::Result) {
+                        result_cards += 1;
+                        req.respond(ApprovalDecision::Deny);
+                    } else {
+                        req.respond(ApprovalDecision::Approve);
+                    }
+                }
+            }
+        };
+        assert!(out.is_err());
+    }
+    // Only the first call ran the tool and had its result refused; the retry doesn't run it.
+    assert_eq!(result_cards, 1);
+}
