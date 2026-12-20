@@ -33,6 +33,7 @@ pub mod local;
 pub mod mcp;
 pub mod memory;
 pub mod memory_map;
+pub mod menu;
 pub mod models;
 pub mod node;
 pub mod node_activity;
@@ -53,6 +54,7 @@ pub mod secrets;
 pub mod settings;
 pub mod skills;
 pub mod state;
+pub mod stop_everything;
 pub mod support;
 pub mod titlebar;
 pub mod tool_probe;
@@ -307,6 +309,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
         .manage(updates::Updates::default())
         .manage(std::sync::Arc::new(artifact_bridge::Renders::default()))
         .manage(window_state::Tracker::default())
+        .manage(menu::StopRequests::default())
         .on_window_event(window_state::on_event)
         .setup(move |app| {
             use tauri::Manager;
@@ -358,6 +361,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             // Create the window hidden, fit it to the screen's work area (or put it back
             // where it was), then show it (#172, #195).
             window_state::open(app.handle(), &state)?;
+            menu::install(app)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -501,6 +505,9 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::edit_message,
             commands::choose_version,
             commands::stop_generation,
+            commands::stop_everything,
+            commands::stop_everything_running,
+            commands::stop_everything_watch,
             commands::get_settings,
             commands::update_settings,
             commands::model_context,

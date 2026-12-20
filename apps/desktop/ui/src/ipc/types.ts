@@ -279,6 +279,8 @@ export type ChatEvent =
       is_error: boolean;
       /** Why it failed, when `is_error` (absent from an older app: read as "failed"). */
       failure?: ToolFailure | null;
+      /** It asked first because the chat had read outside content, and wasn't allowed. */
+      after_read?: boolean;
       summary: string;
     }
   | {
@@ -287,7 +289,7 @@ export type ChatEvent =
       finish_reason: FinishReason;
       usage: Usage;
       /** Why the run ended; `step_limit` / `length` may be continued. */
-      stop?: "completed" | "length" | "step_limit" | "cancelled";
+      stop?: "completed" | "length" | "step_limit" | "cancelled" | "token_limit";
     }
   | { type: "error"; message_id: Id; message: string; recovery: RecoveryAction[] }
   /** The earlier messages are being summarised before the answer (ADR-0020 §3). */
@@ -338,6 +340,13 @@ export interface AnswerSkill {
 
 // ---- tools (dn-tools via the app)
 
+/** `dn_tools::ReadSource`: what kind of outside content a chat read, by our own name for it. */
+export interface ReadSource {
+  kind: "tool_server" | "addon" | "web_search";
+  /** The name the person gave the server, the add-on's id, or "web search". */
+  name: string;
+}
+
 /** `dn_tools::ApprovalPrompt`. */
 export interface ApprovalPrompt {
   request_id: Id;
@@ -350,6 +359,13 @@ export interface ApprovalPrompt {
   policy: ApprovalPolicy;
   /** The tool always needs a fresh approval (ADR-0013 §9.4): Allow once and Deny only. */
   approval_required?: boolean;
+  /**
+   * What the chat had read from outside (ADR-0033 §3.5). Not empty: the call always asks,
+   * and "Allow 8 hours" isn't offered.
+   */
+  read?: ReadSource[];
+  /** The standing choice paused for this call because of `read`. */
+  paused?: "chat_grant" | "run_without_asking" | null;
   /** Exactly what the tool will receive; always shown. */
   arguments: unknown;
   /** Who asked: the chat's model, or an add-on (ADR-0013). */
@@ -412,6 +428,40 @@ export interface Settings {
   remote_servers?: unknown[];
   /** Where the person said they are, for Gemini's free-tier terms (#854); never guessed. */
   gemini_region?: Region;
+  /** The most tokens one answer may add to the chat: what it writes plus what its tools return (#1252); missing = 200,000. */
+  answer_token_limit?: number;
+}
+
+/** The default of `Settings.answer_token_limit`. */
+export const DEFAULT_ANSWER_TOKEN_LIMIT = 200_000;
+
+/** What Stop everything would stop now (#1252). */
+export interface StopRunning {
+  answers: number;
+  jobs: number;
+  model_calls: number;
+}
+
+/** What happened on the paired Node when everything was stopped. */
+export type NodeStop = { state: "not_paired" } | { state: "paused"; resumable: boolean } | { state: "no_answer"; message: string };
+
+/** The result of Stop everything (#1252). */
+export interface StopSummary {
+  /** Nothing was running, so nothing was done. */
+  idle: boolean;
+  answers: number;
+  /** Of those, answers that had not ended in time. */
+  answers_left: number;
+  job_stopped: boolean;
+  /** A job was running and hadn't ended when the wait was over: it may still finish. */
+  job_left: boolean;
+  model_calls: number;
+  /** This computer's background jobs are paused. */
+  jobs_paused: boolean;
+  /** They were paused already, by the person: Resume jobs leaves them paused. */
+  jobs_were_paused: boolean;
+  jobs_error: string | null;
+  node: NodeStop;
 }
 
 /** Where the person said they are: the EEA, Switzerland or the UK, or elsewhere. */
@@ -762,7 +812,7 @@ export type McpSandboxView =
 
 /** The choice from the form. */
 export type McpSandboxInput =
-  | { mode: "unsandboxed" }
+  | { mode: "unsandboxed"; trusted: boolean }
   | { mode: "sandboxed"; allow: string[]; read: string[]; executables: string[] };
 
 /** Whether the sandbox can be used on this computer. */
@@ -788,7 +838,17 @@ export interface McpSandboxActivity {
 }
 
 export type McpTransportView =
-  | { type: "stdio"; command: string; args: string[]; env: McpValueView[]; sandbox: McpSandboxView }
+  | {
+      type: "stdio";
+      command: string;
+      args: string[];
+      env: McpValueView[];
+      sandbox: McpSandboxView;
+      /** The most memory it may use before it is stopped, in MB. */
+      memory_mb: number;
+      /** The most one call may take, in seconds. */
+      call_seconds: number;
+    }
   | {
       type: "streamable_http";
       url: string;
@@ -880,7 +940,7 @@ export interface McpValueInput {
 }
 
 export type McpTransportInput =
-  | { type: "stdio"; command: string; args: string[]; env: McpValueInput[]; sandbox?: McpSandboxInput }
+  | { type: "stdio"; command: string; args: string[]; env: McpValueInput[]; sandbox?: McpSandboxInput; limits?: { memory_mb: number | null; call_seconds: number | null } }
   | {
       type: "streamable_http";
       url: string;
@@ -1709,7 +1769,7 @@ export interface VoiceStatus {
 export type ActivityWho =
   | { kind: "chat"; id: string | null }
   | { kind: "addon"; id: string; name: string; job: string | null };
-export type ActivityApproval = "read" | "always" | "this_call" | "chat_grant" | "held";
+export type ActivityApproval = "read" | "always" | "this_call" | "chat_grant" | "held" | "after_read";
 export type ActivityResult = "done" | "refused" | "failed";
 
 export interface ActivityRow {

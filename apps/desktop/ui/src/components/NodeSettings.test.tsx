@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it } from "vitest";
 import type { Api } from "../ipc/commands";
 import type { JoinStarted, NodeOverview } from "../ipc/types";
-import { daysLeft, isolate, lastSyncedText, NodeSettings, PRO_URL, thisDeviceSyncText, whenText } from "./NodeSettings";
+import { LOST_COMPUTER_URL, daysLeft, isolate, lastSyncedText, NodeSettings, PRO_URL, thisDeviceSyncText, whenText } from "./NodeSettings";
 import { TooltipProvider } from "./primitives";
 import { ToastProvider } from "./toast";
 
@@ -243,6 +243,23 @@ describe("Settings › Devices (ADR-0014)", () => {
     const card = screen.getByRole("heading", { name: "Pair a new device" }).closest("section")!;
     expect((within(card).getByRole("button", { name: "Pair a device" }) as HTMLButtonElement).disabled).toBe(true);
     expect(within(card).getByText("Pairing is off while the Node's licence can't be used.")).toBeTruthy();
+  });
+
+  it("Paired devices links to the help for a lost or broken computer, and only when asked", async () => {
+    const opened: string[] = [];
+    show(
+      fake(paired, {
+        openLink: async (url: string) => {
+          opened.push(url);
+          return true;
+        },
+      }).api,
+    );
+    const list = (await screen.findByRole("heading", { name: "Paired devices" })).closest("section")!;
+    expect(opened).toEqual([]);
+    fireEvent.click(within(list).getByRole("button", { name: "Lost or broken computer?" }));
+    await waitFor(() => expect(opened).toEqual([LOST_COMPUTER_URL]));
+    expect(LOST_COMPUTER_URL.endsWith("/docs/user/node.md#lost-or-broken-computer")).toBe(true);
   });
 
   it("with no Node, this computer says so and there are no cards about other devices", async () => {

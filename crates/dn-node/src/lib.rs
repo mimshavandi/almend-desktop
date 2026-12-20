@@ -146,6 +146,7 @@ pub struct Node {
     data_dir: PathBuf,
     #[cfg(unix)]
     pairing: control::PairingState,
+    #[cfg(unix)]
     app_pairings: Arc<app_pairing::AppPairings>,
     #[cfg(unix)]
     control: tokio::net::UnixListener,
@@ -483,6 +484,7 @@ impl Node {
             data_dir: data_dir.to_owned(),
             #[cfg(unix)]
             pairing: Arc::new(tokio::sync::Mutex::new(None)),
+            #[cfg(unix)]
             app_pairings: Default::default(),
             #[cfg(unix)]
             control,
@@ -539,6 +541,7 @@ impl Node {
                 db: self.db.clone(),
                 base: base.clone(),
                 pairing: self.pairing.clone(),
+                #[cfg(unix)]
                 app_pairings: self.app_pairings.clone(),
                 secrets: self.secrets.clone(),
                 group: self.group.clone(),
@@ -597,6 +600,7 @@ impl Node {
                 base: base.clone(),
                 #[cfg(unix)]
                 pairing: self.pairing.clone(),
+                #[cfg(unix)]
                 app_pairings: self.app_pairings.clone(),
                 secrets: self.secrets.clone(),
                 group: self.group.clone(),
@@ -713,6 +717,7 @@ struct Shared {
     #[cfg(unix)]
     pairing: control::PairingState,
     /// The pairing a paired desktop opened, if one (protocol minor 11).
+    #[cfg(unix)]
     app_pairings: Arc<app_pairing::AppPairings>,
     secrets: Arc<dyn SecretStore>,
     group: Arc<Mutex<NodeGroup>>,
@@ -3693,6 +3698,7 @@ mod tests {
         let dir = TempDir::new("ckept");
         let (node, laptop, _, [twin, _]) = node_with_consents(&dir.0).await;
         let shared = |secrets: Arc<dyn SecretStore>| Shared {
+            #[cfg(unix)]
             app_pairings: Default::default(),
             keys: node.keys.clone(),
             db: node.db.clone(),
@@ -3733,6 +3739,7 @@ mod tests {
     /// What every connection uses, for a Node that isn't serving.
     fn shared_of(node: &Node) -> Shared {
         Shared {
+            #[cfg(unix)]
             app_pairings: Default::default(),
             keys: node.keys.clone(),
             db: node.db.clone(),

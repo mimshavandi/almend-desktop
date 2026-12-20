@@ -91,6 +91,9 @@ kbd { font-family: var(--dn-font-sans); font-size: var(--dn-text-xs); color: var
 .dn-btn-danger { background: var(--dn-color-danger); border-color: var(--dn-color-danger); color: var(--dn-color-text-on-danger); }
 .dn-btn-danger:hover, .dn-btn-danger:active { background: var(--dn-color-danger); filter: brightness(0.92); }
 .dn-btn-danger:disabled { filter: none; }
+/* Stop everything: a secondary button in the danger colour, not a filled one (#1252). */
+.dn-btn-stop { color: var(--dn-color-danger); border-color: var(--dn-color-danger); }
+.dn-btn-stop:disabled { color: var(--dn-color-text-muted); border-color: var(--dn-color-border-strong); }
 .dn-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .dn-btn.is-loading { cursor: progress; }
 /* A label is one line, always (Design System, Button > Labels). One that doesn't fit is a label to shorten.
@@ -484,6 +487,8 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .approval-head h3, .approval-head h4 { font-size: var(--dn-text-base); line-height: var(--dn-leading-base); font-weight: var(--dn-weight-semibold); }
 .approval-actions { display: flex; flex-wrap: wrap; gap: var(--dn-space-2); }
 .approval-why { display: flex; align-items: center; gap: var(--dn-space-1); margin: 0; }
+.approval-read summary { cursor: pointer; width: fit-content; }
+.approval-read ul { margin: var(--dn-space-1) 0 0; padding-left: var(--dn-space-5); }
 .approval-actions kbd { color: inherit; opacity: 0.75; }
 .cloud-consent { display: grid; gap: var(--dn-space-3); }
 .cloud-consent p { margin: 0; }
@@ -1154,3 +1159,8 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .model-picker-off { color: var(--dn-color-text-muted); }
 .model-picker-source { display: block; }
 .model-switch { text-align: center; font-size: var(--dn-text-sm); color: var(--dn-color-text-muted); margin: var(--dn-space-2) 0; }
+
+/* Stop everything keeps its icon and tooltip, and loses its words, in a narrow window (#1252). */
+@media (max-width: 760px) {
+  .stop-everything-label { display: none; }
+}

@@ -436,14 +436,11 @@ mod unix {
 }
 
 #[cfg(not(unix))]
-pub(crate) use other::{AppPairings, cancel_for, handle};
+pub(crate) use other::{cancel_for, handle};
 
 #[cfg(not(unix))]
 mod other {
     use super::*;
-
-    #[derive(Default)]
-    pub(crate) struct AppPairings;
 
     pub(crate) fn cancel_for(_: &crate::Shared, _: dn_sync::DeviceId) {}
 

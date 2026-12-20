@@ -210,6 +210,9 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
                         }],
                     ));
                 }
+                "response.output_item.done" if v["item"]["type"] == "web_search_call" => {
+                    emit(&tx, StreamEvent::WebSearchRan).await?;
+                }
                 "response.completed" => {
                     usage = usage_of(&v["response"]["usage"]);
                     finish = Some(FinishReason::Stop);
