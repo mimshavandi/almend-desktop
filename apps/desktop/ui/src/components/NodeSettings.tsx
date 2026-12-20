@@ -109,7 +109,7 @@ function licenceStoppedText(licence: NodeLicence): string {
   }
 }
 
-/** Settings › Node › Licence (#377; design: NodeSettings › Licence). */
+/** Settings › Devices › Licence (#377; design: NodeSettings › Licence). */
 function LicenceFact({ licence, onSeePro }: { licence: NodeLicence; onSeePro: () => void }) {
   const seePro = (
     <Button variant="ghost" size="sm" icon={<ExternalLink {...ICON} aria-hidden="true" />} onClick={onSeePro}>
@@ -157,8 +157,10 @@ function LicenceFact({ licence, onSeePro }: { licence: NodeLicence; onSeePro: ()
 type Load = { kind: "loading" } | { kind: "error"; message: string } | { kind: "ready"; view: NodeOverview };
 
 /**
- * Settings › Node (ADR-0014; design: NodeSettings): pair this computer with an Almend Node,
- * see the Node's status and the devices paired with it, remove a device, or unpair.
+ * Settings › Devices (ADR-0014; design: Devices page): four cards, each answering one
+ * question: what this computer is in the setup, whether the Node works, which other devices
+ * can reach the data, and how to add one. Pair this computer with an Almend Node, see the
+ * Node's status and the devices paired with it, remove a device, or unpair.
  * - The overview is asked of the Node when the page opens and on Retry. When the Node
  *   doesn't answer, the page says since when; it never shows a frozen "Online".
  * - Removing a device can't be undone (its key is dropped at once), so it asks first.
@@ -198,7 +200,7 @@ export function NodeSettings({ api }: { api: Api }) {
 
   if (load.kind === "loading") {
     return (
-      <section className="card" aria-busy="true" aria-label="Node">
+      <section className="card" aria-busy="true" aria-label="Devices">
         <Skeleton />
         <Skeleton />
       </section>
@@ -260,10 +262,34 @@ export function NodeSettings({ api }: { api: Api }) {
     }
   };
 
+  // A record that can't be read has no address at all (`paired_view` in `node.rs`): the Node's
+  // card says so and the cards about other devices don't show.
+  const unreadable = view.paired !== null && view.paired.address === "";
+  const thisComputer = (
+    <section className="card" aria-labelledby="node-this-h">
+      <h2 id="node-this-h">This computer</h2>
+      <div className="row-main node-device">
+        <Laptop {...ICON} aria-hidden="true" />
+        <div>
+          <span className="row-title">{view.this_computer}</span>
+          <div className="dn-help">
+            {view.paired === null
+              ? "This computer is not paired with a Node"
+              : unreadable
+                ? "This computer is paired with a Node"
+                : `This computer is paired with ${view.paired.name}`}
+          </div>
+          {view.paired !== null && !unreadable && <div className="dn-help">{thisDeviceSyncText(view.sync)}</div>}
+        </div>
+      </div>
+    </section>
+  );
+
   if (view.paired === null) {
     return (
       <>
-        <section className="card" aria-label="Node">
+        {thisComputer}
+        <section className="card" aria-label="Your Node">
           {view.problem !== null && <InlineMessage tone="warning">{view.problem}</InlineMessage>}
           <EmptyState
             title="No Node paired"
@@ -298,8 +324,13 @@ export function NodeSettings({ api }: { api: Api }) {
   const status = view.status;
   const licence = status?.licence;
   const blocked = view.online && licenceBlocks(licence);
+  // The Node answered and lists this computer: it can unpair here, as it could from its row.
+  const thisDevice = view.devices.find((d) => d.this_device);
+  // Everything but this computer and the Node, which have cards of their own.
+  const others = view.devices.filter((d) => !d.this_device && d.kind !== "node");
   return (
     <>
+      {thisComputer}
       <section className="card node-card" aria-labelledby="node-h">
         <h2 id="node-h">
           {paired.name}{" "}
@@ -408,88 +439,95 @@ export function NodeSettings({ api }: { api: Api }) {
           <dt>Phone wake-ups</dt>
           <dd>Off</dd>
         </dl>
-        {(!view.online || view.problem !== null) && (
-          <div>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                setError(null);
-                setForgetting(true);
-              }}
-            >
-              Forget this Node
-            </Button>
+        {(thisDevice !== undefined || !view.online || view.problem !== null) && (
+          <div className="node-actions">
+            {thisDevice !== undefined && (
+              <Button
+                variant="ghost"
+                size="sm"
+                icon={<Unlink {...ICON} aria-hidden="true" />}
+                onClick={() => {
+                  setError(null);
+                  setRemoving(thisDevice);
+                }}
+              >
+                Unpair this device
+              </Button>
+            )}
+            {(!view.online || view.problem !== null) && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setError(null);
+                  setForgetting(true);
+                }}
+              >
+                Forget this Node
+              </Button>
+            )}
           </div>
         )}
       </section>
 
-      <section className="card" aria-labelledby="node-devices-h">
-        <h2 id="node-devices-h">Devices</h2>
-        {view.devices.length === 0 ? (
-          <p className="dn-help">
-            {view.online ? "No devices listed." : "The device list shows when your Node answers."}
-          </p>
-        ) : (
-          <ul className="node-devices">
-            {view.devices.map((d) => {
-              const Icon = KIND_ICON[d.kind];
-              return (
-                <li key={d.id} className="row">
-                  <div className="row-main node-device">
-                    <Icon {...ICON} aria-hidden="true" />
-                    <div>
-                      <span className="row-title">{d.name}</span>{" "}
-                      {d.this_device && <Badge>This device</Badge>}
-                      {d.kind === "node" && <Badge>Node</Badge>}
-                      <div className="dn-help">
-                        {d.this_device ? thisDeviceSyncText(view.sync) : lastSyncedText(d.last_synced_at)}
+      {!unreadable && (
+        <>
+          <section className="card" aria-labelledby="node-devices-h">
+            <h2 id="node-devices-h">Paired devices</h2>
+            {others.length === 0 ? (
+              <p className="dn-help">
+                {view.online
+                  ? "No other devices paired yet."
+                  : "The device list shows when your Node answers."}
+              </p>
+            ) : (
+              <ul className="node-devices">
+                {others.map((d) => {
+                  const Icon = KIND_ICON[d.kind];
+                  return (
+                    <li key={d.id} className="row">
+                      <div className="row-main node-device">
+                        <Icon {...ICON} aria-hidden="true" />
+                        <div>
+                          <span className="row-title">{d.name}</span> <Badge>{d.kind === "phone" ? "Phone" : "Desktop"}</Badge>
+                          <div className="dn-help">{lastSyncedText(d.last_synced_at)}</div>
+                        </div>
                       </div>
-                    </div>
-                  </div>
-                  {d.kind !== "node" && (
-                    <div className="row-actions">
-                      <DropdownMenu
-                        label={`More for ${d.name}`}
-                        trigger={<MoreHorizontal {...ICON} aria-hidden="true" />}
-                        entries={[
-                          d.this_device
-                            ? {
-                                kind: "item",
-                                label: "Unpair this device",
-                                icon: <Unlink {...ICON} aria-hidden="true" />,
-                                danger: true,
-                                failure: "Couldn't unpair",
-                                run: () => {
-                                  setError(null);
-                                  setRemoving(d);
-                                },
-                              }
-                            : {
-                                kind: "item",
-                                label: "Remove device",
-                                icon: <Trash2 {...ICON} aria-hidden="true" />,
-                                danger: true,
-                                failure: "Couldn't remove the device",
-                                run: () => {
-                                  setError(null);
-                                  setRemoving(d);
-                                },
+                      <div className="row-actions">
+                        <DropdownMenu
+                          label={`More for ${d.name}`}
+                          trigger={<MoreHorizontal {...ICON} aria-hidden="true" />}
+                          entries={[
+                            {
+                              kind: "item",
+                              label: "Remove device",
+                              icon: <Trash2 {...ICON} aria-hidden="true" />,
+                              danger: true,
+                              failure: "Couldn't remove the device",
+                              run: () => {
+                                setError(null);
+                                setRemoving(d);
                               },
-                        ]}
-                      />
-                    </div>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-        <p className="dn-help">
-          To pair another device, run <code>dn node pair</code> on the Node and open its link on
-          the device.
-        </p>
-      </section>
+                            },
+                          ]}
+                        />
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+
+          <section className="card" aria-labelledby="node-pair-h">
+            <h2 id="node-pair-h">Pair a new device</h2>
+            <p className="dn-help">
+              To pair another device, run <code>dn node pair</code> on the Node and open its link on
+              the device.
+            </p>
+          </section>
+        </>
+      )}
 
       <ConfirmDialog
         open={removing !== null}
