@@ -55,8 +55,10 @@ CREATE TABLE sync_group_minor (
 CREATE TABLE sync_message_fork (
     after  TEXT NOT NULL,
     device TEXT NOT NULL,
+    chat   TEXT NOT NULL,
     PRIMARY KEY (after, device)
 );
+CREATE INDEX sync_message_fork_chat ON sync_message_fork (chat);
 ";
 
 /// On devices: keeps the members' minors from the Node's answer, replacing the last ones.
@@ -97,23 +99,27 @@ pub fn group_minors(conn: &Connection) -> Result<BTreeMap<String, u16>> {
     Ok(out)
 }
 
-/// On devices: the message `after` was continued on each of `devices` at the same time.
-pub(crate) fn note_fork(conn: &Connection, after: &str, devices: &[DeviceId]) -> Result<()> {
+/// On devices: the message `after`, in the chat `chat`, was continued on each of `devices` at
+/// the same time.
+pub fn note_fork(conn: &Connection, chat: &str, after: &str, devices: &[DeviceId]) -> Result<()> {
     for d in devices {
         conn.execute(
-            "INSERT OR IGNORE INTO sync_message_fork (after, device) VALUES (?1, ?2)",
-            params![after, d.to_hex()],
+            "INSERT OR IGNORE INTO sync_message_fork (after, device, chat) VALUES (?1, ?2, ?3)",
+            params![after, d.to_hex(), chat],
         )?;
     }
     Ok(())
 }
 
-/// On devices: the messages continued on two or more devices at the same time, each with
-/// those devices (hex ids, sorted).
-pub fn forks(conn: &Connection) -> Result<BTreeMap<String, Vec<String>>> {
-    let mut stmt =
-        conn.prepare("SELECT after, device FROM sync_message_fork ORDER BY after, device")?;
-    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+/// On devices: the messages of `chat` continued on two or more devices at the same time,
+/// each with those devices (hex ids, sorted).
+pub fn forks(conn: &Connection, chat: &str) -> Result<BTreeMap<String, Vec<String>>> {
+    let mut stmt = conn.prepare(
+        "SELECT after, device FROM sync_message_fork WHERE chat = ?1 ORDER BY after, device",
+    )?;
+    let rows = stmt.query_map([chat], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for row in rows {
         let (after, device) = row?;
@@ -129,10 +135,12 @@ pub const SHOWN_NAME_CHARS: usize = 40;
 /// included) left out, spaces collapsed, and at most [`SHOWN_NAME_CHARS`] characters.
 pub fn shown_name(name: &str) -> String {
     // Format characters that hide or turn text: soft hyphen, the Arabic letter mark,
-    // zero-width and joiner characters, direction marks and isolates, and interlinear marks.
+    // zero-width and joiner characters, direction marks and isolates, interlinear marks, tag
+    // characters and variation selectors, and characters that draw nothing (the Braille
+    // blank and the Hangul fillers).
     let clean: String = name
         .chars()
-        .filter(|c| !c.is_control() && !matches!(c, '\u{00ad}' | '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{206f}' | '\u{fff9}'..='\u{fffb}' | '\u{202a}'..='\u{202e}' | '\u{feff}'))
+        .filter(|c| !c.is_control() && !matches!(c, '\u{00ad}' | '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{206f}' | '\u{fff9}'..='\u{fffb}' | '\u{202a}'..='\u{202e}' | '\u{feff}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0000}'..='\u{e007f}' | '\u{e0100}'..='\u{e01ef}' | '\u{115f}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}'))
         .collect();
     let words: Vec<&str> = clean.split_whitespace().collect();
     let joined = words.join(" ");
@@ -146,6 +154,20 @@ pub fn shown_name(name: &str) -> String {
     let mut cut: String = joined.chars().take(SHOWN_NAME_CHARS - 1).collect();
     cut.push('…');
     cut
+}
+
+/// On devices: forgets the fork at `after`, once it no longer has two versions here.
+pub fn forget_fork(conn: &Connection, after: &str) -> Result<()> {
+    conn.execute("DELETE FROM sync_message_fork WHERE after = ?1", [after])?;
+    Ok(())
+}
+
+/// On devices: forgets the forks of chats deleted for good.
+pub fn forget_chat_forks(conn: &Connection, chats: &[String]) -> Result<()> {
+    for chat in chats {
+        conn.execute("DELETE FROM sync_message_fork WHERE chat = ?1", [chat])?;
+    }
+    Ok(())
 }
 
 /// On the Node: the minor `device` reported, now.

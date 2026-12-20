@@ -871,6 +871,27 @@ mod tests {
         );
     }
 
+    /// The siblings read for the fork check are bounded: at most 21, in the chat only,
+    /// whatever a peer sent.
+    #[test]
+    fn continuing_reads_at_most_one_more_than_the_versions_kept() {
+        let conn = crate::open_in_memory(&[]).unwrap();
+        let c = chat::create_conversation(&conn, "Plans").unwrap();
+        let other = chat::create_conversation(&conn, "Other").unwrap();
+        for _ in 0..25 {
+            chat::add_message(&conn, c.id, NewMessage::user_text("q")).unwrap();
+        }
+        chat::add_message(&conn, other.id, NewMessage::user_text("q")).unwrap();
+        conn.execute("UPDATE store_messages SET parent_id = ''", [])
+            .unwrap();
+        let held = continuing(&conn, &c.id.to_string(), "").unwrap();
+        assert_eq!(held.len(), chat::MAX_VERSIONS + 1);
+        assert_eq!(
+            continuing(&conn, &other.id.to_string(), "").unwrap().len(),
+            1
+        );
+    }
+
     fn db() -> Connection {
         let conn = crate::open_in_memory(&[]).unwrap();
         enable(&conn).unwrap();

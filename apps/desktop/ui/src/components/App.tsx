@@ -136,25 +136,31 @@ function Shell({ api }: { api: Api }) {
   // Message versions in the open chat (on or off, devices to update, forks), read again when
   // the chat changes and when an answer starts or ends.
   const [chatVersions, setChatVersions] = useState<ChatVersions | null>(null);
-  useEffect(() => {
+  const versionsFor = useRef<Id | null>(null);
+  const refreshVersions = useCallback(() => {
     const id = chat.conversationId;
+    versionsFor.current = id;
     if (id === null) {
       setChatVersions(null);
       return;
     }
-    let live = true;
     api.chatVersions(id).then(
       (v) => {
-        if (live) setChatVersions(v);
+        if (versionsFor.current === id) setChatVersions(v);
       },
       (e: unknown) => {
-        if (live) setError(errorMessage(e));
+        if (versionsFor.current === id) setError(errorMessage(e));
       },
     );
-    return () => {
-      live = false;
-    };
-  }, [api, chat.conversationId, chat.streamingId]);
+  }, [api, chat.conversationId]);
+  // Read again after an answer, and on the way back from Settings, where a device may have
+  // been removed or updated.
+  useEffect(() => refreshVersions(), [refreshVersions, chat.streamingId, view.kind]);
+  // Sync may have turned versions on or off while the window was in the background.
+  useEffect(() => {
+    window.addEventListener("focus", refreshVersions);
+    return () => window.removeEventListener("focus", refreshVersions);
+  }, [refreshVersions]);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // A cloud model was refused for a service's content: the chat offers to allow it (#478).
@@ -828,6 +834,8 @@ function Shell({ api }: { api: Api }) {
         const turn = await api.editMessage(id, messageId, text, onEvent);
         dispatch({ kind: "turn_started", conversationId: id, turn, at: Date.now(), edited: messageId });
         noteAnswerSkill(turn);
+        // What the edit did (a version, or a replacement) may differ from what was last read.
+        refreshVersions();
         // The new version's "n of m" comes from the store.
         void api.listMessages(id).then(
           (messages) => dispatch({ kind: "versions", conversationId: id, messages }),
@@ -839,7 +847,7 @@ function Shell({ api }: { api: Api }) {
         return errorMessage(e);
       }
     },
-    [api, chat.conversationId, onEvent, noteAnswerSkill],
+    [api, chat.conversationId, onEvent, noteAnswerSkill, refreshVersions],
   );
 
   /** Shows another version with its answers; its place once shown, or null. */
@@ -1398,6 +1406,7 @@ function Shell({ api }: { api: Api }) {
             onChooseVersion={chooseVersion}
             onRemoveDevice={(d) => setView({ kind: "settings", route: { section: "node", remove: d.id } })}
             onManageDevices={() => setView({ kind: "settings", route: { section: "node" } })}
+            onEditStart={refreshVersions}
             contextNeeded={contextNeeded}
             rateLimited={rateLimited}
             newChatFor={newChatFor}

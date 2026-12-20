@@ -91,15 +91,36 @@ describe("UserMessage (design UserMessageActions)", () => {
     expect(screen.queryByRole("textbox")).toBeNull();
   });
 
-  it("Esc and Cancel leave the message as it was", () => {
+  it("Esc and Cancel leave the message as it was, and focus goes back to Edit", () => {
     const calls = show();
     fireEvent.click(screen.getByRole("button", { name: "Edit message" }));
+    expect(document.activeElement).toBe(screen.getByRole("textbox"));
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "changed" } });
     fireEvent.keyDown(screen.getByRole("textbox"), { key: "Escape" });
     expect(screen.queryByRole("textbox")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Edit message" }));
     fireEvent.click(screen.getByRole("button", { name: "Edit message" }));
     expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Give me a checklist");
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Edit message" }));
+    expect(calls.onEdit).not.toHaveBeenCalled();
+  });
+
+  it("an edit that changes nothing sends nothing", async () => {
+    const calls = show();
+    fireEvent.click(screen.getByRole("button", { name: "Edit message" }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    });
+    expect(calls.onEdit).not.toHaveBeenCalled();
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  it("Enter while an input method is composing doesn't send", () => {
+    const calls = show();
+    fireEvent.click(screen.getByRole("button", { name: "Edit message" }));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "変更" } });
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter", keyCode: 229 });
     expect(calls.onEdit).not.toHaveBeenCalled();
   });
 
@@ -151,12 +172,35 @@ describe("UserMessage (design UserMessageActions)", () => {
     );
   });
 
-  it("switches between versions with the arrows", () => {
+  it("switches between versions with the arrows; the last one stays focusable", () => {
     const calls = show({ m: msg({ index: 2, count: 2, previous: "u1", next: null }) });
     expect(screen.getByText("2 of 2")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Next version" }).hasAttribute("disabled")).toBe(true);
+    const next = screen.getByRole("button", { name: "Next version" });
+    expect(next.getAttribute("aria-disabled")).toBe("true");
+    expect(next.hasAttribute("disabled")).toBe(false);
+    fireEvent.click(next);
+    expect(calls.onChoose).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Previous version" }));
-    expect(calls.onChoose).toHaveBeenCalledWith("u1");
+    expect(calls.onChoose).toHaveBeenCalledWith("u1", "previous");
+  });
+
+  it("the arrows wait for the answer to finish, and say so", () => {
+    show({ m: msg({ index: 2, count: 2, previous: "u1", next: null }), busy: true });
+    expect(screen.getByRole("button", { name: "Previous version" }).getAttribute("aria-description")).toBe(
+      "Available when the answer finishes",
+    );
+  });
+
+  it("once shown after a switch, focus is on the arrow used", () => {
+    const onFocused = vi.fn();
+    show({ m: msg({ index: 1, count: 2, previous: null, next: "u3" }), focus: "next", onFocused });
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Next version" }));
+    expect(onFocused).toHaveBeenCalled();
+  });
+
+  it("after Send, focus can go to the new message's Edit", () => {
+    show({ focus: "edit" });
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Edit message" }));
   });
 
   it("shows no arrows with versions off", () => {
@@ -178,5 +222,8 @@ describe("UserMessage (design UserMessageActions)", () => {
       "Versions turn on once Work laptop and 1 other device are updated.",
     );
     expect(forkText(["A", "B", "C"])).toBe("This chat was continued on A, B and C at the same time. All are kept.");
+    expect(forkText(["A", "B", "C", "D", "E"])).toBe(
+      "This chat was continued on A, B, C and 2 more at the same time. All are kept.",
+    );
   });
 });

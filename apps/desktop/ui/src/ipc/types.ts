@@ -358,6 +358,8 @@ export interface TurnStarted {
   skill: string | null;
   /** "Allow for this chat" answers were dropped: this turn uses another model or provider. */
   grants_reset: boolean;
+  /** For an edit: a new version, or (versions off) the message and what followed were replaced. */
+  edit?: "version" | "replaced";
 }
 
 /** An answer written with a skill (skills.rs `AnswerSkill`). */

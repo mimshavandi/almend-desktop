@@ -40,7 +40,7 @@ import { ModelBadge } from "./ModelBadge";
 import { Badge, Button, ICON, IconButton, InlineMessage, Select, Skeleton } from "./primitives";
 import { ApprovalCard, ToolCallCard, UnknownOutcomeCard } from "./ToolCards";
 import { useToast } from "./toast";
-import { UserMessage } from "./UserMessage";
+import { UserMessage, type MessageFocus } from "./UserMessage";
 
 type UserActions = Omit<Parameters<typeof UserMessage>[0], "m" | "text">;
 
@@ -75,6 +75,8 @@ interface Props {
   onRemoveDevice?: (d: BehindDevice) => void;
   /** Opens Settings at the device list. */
   onManageDevices?: () => void;
+  /** Edit was opened: versions are read again so the hint is current. */
+  onEditStart?: () => void;
   /** Failed answers whose model has no known context size: message id → model ref. */
   contextNeeded?: Record<Id, string>;
   /** Answers stopped by a provider's limit (#854), with when the error arrived. */
@@ -271,25 +273,53 @@ export function ChatView(p: Props) {
   }, [focusAfterRemove, fileCount]);
   const streaming = p.state.streamingId !== null;
   const lastId = p.state.messages[p.state.messages.length - 1]?.id;
-  const lastUserId = p.state.messages.filter((m) => m.role === "user").at(-1)?.id;
-  // Read out after a switch between versions (polite).
-  const [versionSaid, setVersionSaid] = useState("");
-  const forkOf = (id: Id) => p.versions?.forks.find((f) => f.messages.includes(id))?.devices;
-  const userActions = (m: StoredMessage): UserActions => ({
-    pinned: m.id === lastUserId,
-    busy: streaming || p.state.awaiting,
-    versions: p.versions ?? null,
-    fork: forkOf(m.id),
-    onEdit: (text) => p.onEditMessage?.(m.id, text) ?? Promise.resolve("Editing isn't available here."),
-    onChoose: (id) => {
-      void p.onChooseVersion?.(id).then((v) => {
-        if (v !== null) setVersionSaid(`Version ${v.index} of ${v.count}`);
-      });
-    },
-    onRemoveDevice: (d) => p.onRemoveDevice?.(d),
-    onManageDevices: () => p.onManageDevices?.(),
-  });
   const chatArtifactIds = new Set(Object.values(p.artifactCards).flatMap((cards) => cards.map((c) => c.id)));
+  // The last message the person sent that is shown (a repair the app asked for is folded away).
+  const lastUserId = p.state.messages
+    .filter((m) => {
+      if (m.role !== "user") return false;
+      const fix = parseFixMessage(messageText(m));
+      return fix === null || !chatArtifactIds.has(fix.artifactId);
+    })
+    .at(-1)?.id;
+  // Read out after a switch between versions (polite). Cleared first, so the same words are
+  // read again, and cleared when another chat opens.
+  const [versionSaid, setVersionSaid] = useState("");
+  useEffect(() => setVersionSaid(""), [p.state.conversationId]);
+  const say = (text: string) => {
+    setVersionSaid("");
+    window.setTimeout(() => setVersionSaid(text), 50);
+  };
+  // Where focus goes once a message is shown: the arrow used on the version switched to, or
+  // Edit on the message an edit just sent.
+  const [focusOn, setFocusOn] = useState<{ id: Id | "last-user"; what: MessageFocus } | null>(null);
+  const forkOf = (id: Id) => p.versions?.forks.find((f) => f.messages.includes(id))?.devices;
+  const userActions = (m: StoredMessage): UserActions => {
+    const target = focusOn !== null && (focusOn.id === m.id || (focusOn.id === "last-user" && m.id === lastUserId));
+    return {
+      pinned: m.id === lastUserId,
+      busy: streaming || p.state.awaiting,
+      versions: p.versions ?? null,
+      fork: forkOf(m.id),
+      focus: target ? focusOn.what : undefined,
+      onFocused: () => setFocusOn(null),
+      onEditStart: () => p.onEditStart?.(),
+      onEdit: async (text) => {
+        const why = (await p.onEditMessage?.(m.id, text)) ?? "Editing isn't available here.";
+        if (why === null) setFocusOn({ id: "last-user", what: "edit" });
+        return why;
+      },
+      onChoose: (id, via) => {
+        void p.onChooseVersion?.(id).then((v) => {
+          if (v === null) return;
+          setFocusOn({ id, what: via });
+          say(`Version ${v.index} of ${v.count}`);
+        });
+      },
+      onRemoveDevice: (d) => p.onRemoveDevice?.(d),
+      onManageDevices: () => p.onManageDevices?.(),
+    };
+  };
 
   // Follow the stream while the reader is near the bottom.
   useEffect(() => {

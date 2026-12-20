@@ -4,7 +4,7 @@
 
 import * as RTooltip from "@radix-ui/react-tooltip";
 import { ChevronLeft, ChevronRight, Copy, Pencil } from "lucide-react";
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { forwardRef, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { BehindDevice, ChatVersions, Id, StoredMessage } from "../ipc/types";
 import { Button, ICON, IconButton, InlineMessage } from "./primitives";
 import { useToast } from "./toast";
@@ -41,46 +41,61 @@ export function behindText(behind: BehindDevice[]): string {
   return `Versions turn on once ${first.name} and ${others} are updated.`;
 }
 
+/** The most device names the fork tooltip lists; the rest are counted. */
+const FORK_NAMES = 3;
+
 /** The tooltip of "Continued on two devices". */
 export function forkText(devices: string[]): string {
-  return `This chat was continued on ${andList(devices)} at the same time. ${devices.length > 2 ? "All" : "Both"} are kept.`;
+  const shown = devices.length > FORK_NAMES ? [...devices.slice(0, FORK_NAMES), `${devices.length - FORK_NAMES} more`] : devices;
+  return `This chat was continued on ${andList(shown)} at the same time. ${devices.length > 2 ? "All" : "Both"} are kept.`;
 }
 
-/** A button whose tooltip can say why it is unavailable; it stays focusable so the reason can be read. */
-function Action({
-  label,
-  why,
-  onClick,
-  children,
-}: {
-  label: string;
-  /** Why it is unavailable; absent when it can be used. */
-  why?: string | undefined;
-  onClick: () => void;
-  children: ReactNode;
-}) {
-  if (why === undefined) {
-    return (
-      <IconButton size="sm" label={label} onClick={onClick}>
-        {children}
-      </IconButton>
-    );
+/** Why the arrows can't be used while an answer is written (wording waits for the owner). */
+const ARROWS_BUSY = "Available when the answer finishes";
+
+/**
+ * An icon button that can be unavailable and stay focusable (aria-disabled), so focus isn't
+ * dropped and its tooltip can say why.
+ */
+const Action = forwardRef<
+  HTMLButtonElement,
+  {
+    label: string;
+    /** It can't be used now. */
+    unavailable?: boolean;
+    /** Why, shown instead of the label while it is unavailable. */
+    why?: string | undefined;
+    onClick: () => void;
+    children: ReactNode;
   }
+>(function Action({ label, unavailable = false, why, onClick, children }, ref) {
+  // One button whether or not it can be used, so a change doesn't remount it and drop focus.
   return (
     <RTooltip.Root>
       <RTooltip.Trigger asChild>
-        <button type="button" aria-label={label} aria-disabled="true" aria-description={why} className="dn-iconbtn dn-iconbtn-sm is-unavailable">
+        <button
+          ref={ref}
+          type="button"
+          aria-label={label}
+          aria-disabled={unavailable ? "true" : undefined}
+          aria-description={unavailable ? why : undefined}
+          className={`dn-iconbtn dn-iconbtn-sm${unavailable ? " is-unavailable" : ""}`}
+          onClick={unavailable ? undefined : onClick}
+        >
           {children}
         </button>
       </RTooltip.Trigger>
       <RTooltip.Portal>
         <RTooltip.Content className="dn-tooltip" sideOffset={6}>
-          {why}
+          {unavailable ? (why ?? label) : label}
         </RTooltip.Content>
       </RTooltip.Portal>
     </RTooltip.Root>
   );
-}
+});
+
+/** Where focus goes when a message is shown: after Send, its Edit; after a switch, the arrow used. */
+export type MessageFocus = "edit" | "previous" | "next";
 
 export function UserMessage({
   m,
@@ -93,7 +108,15 @@ export function UserMessage({
   onChoose,
   onRemoveDevice,
   onManageDevices,
+  focus,
+  onFocused,
+  onEditStart,
 }: {
+  /** Moves focus to this control once shown; `onFocused` says it's done. */
+  focus?: MessageFocus | undefined;
+  onFocused?: () => void;
+  /** Edit was opened: versions are read again, so the hint is current. */
+  onEditStart?: () => void;
   m: StoredMessage;
   text: string;
   /** The last message the person sent: its actions are always shown. */
@@ -105,7 +128,8 @@ export function UserMessage({
   fork?: string[] | undefined;
   /** Sends the edit; resolves to null once it started, or to why it couldn't be saved. */
   onEdit: (text: string) => Promise<string | null>;
-  onChoose: (id: Id) => void;
+  /** Shows another version; `via` is the arrow used, for focus. */
+  onChoose: (id: Id, via: "previous" | "next") => void;
   onRemoveDevice: (d: BehindDevice) => void;
   onManageDevices: () => void;
 }) {
@@ -115,7 +139,26 @@ export function UserMessage({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const field = useRef<HTMLTextAreaElement>(null);
+  const editRef = useRef<HTMLButtonElement>(null);
+  const previousRef = useRef<HTMLButtonElement>(null);
+  const nextRef = useRef<HTMLButtonElement>(null);
+  // After Cancel or Esc, focus goes back to Edit.
+  const [backToEdit, setBackToEdit] = useState(false);
   const hintId = useId();
+
+  useEffect(() => {
+    if (!editing && backToEdit) {
+      editRef.current?.focus();
+      setBackToEdit(false);
+    }
+  }, [editing, backToEdit]);
+
+  useEffect(() => {
+    if (focus === undefined || editing) return;
+    const target = focus === "edit" ? editRef : focus === "previous" ? previousRef : nextRef;
+    (target.current ?? editRef.current)?.focus();
+    onFocused?.();
+  }, [focus, editing, onFocused]);
 
   useEffect(() => {
     if (editing) {
@@ -139,9 +182,12 @@ export function UserMessage({
     setEditing(false);
     setDraft(text);
     setError(null);
+    setBackToEdit(true);
   };
   const send = async () => {
     if (saving || draft.trim() === "") return;
+    // Nothing changed: nothing to send.
+    if (draft === text) return cancel();
     setSaving(true);
     setError(null);
     const why = await onEdit(draft);
@@ -153,7 +199,7 @@ export function UserMessage({
     if (e.key === "Escape") {
       e.preventDefault();
       cancel();
-    } else if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+    } else if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
       e.preventDefault();
       void send();
     }
@@ -219,25 +265,27 @@ export function UserMessage({
       <footer className="msg-user-actions">
         {v !== undefined && v.count > 1 && (
           <span className="msg-versions">
-            <IconButton
-              size="sm"
+            <Action
+              ref={previousRef}
               label="Previous version"
-              disabled={v.previous === null || busy}
-              onClick={() => v.previous !== null && onChoose(v.previous)}
+              unavailable={v.previous === null || busy}
+              why={busy ? ARROWS_BUSY : undefined}
+              onClick={() => v.previous !== null && onChoose(v.previous, "previous")}
             >
               <ChevronLeft {...ICON} aria-hidden="true" />
-            </IconButton>
+            </Action>
             <span className="msg-versions-count">
               {v.index} of {v.count}
             </span>
-            <IconButton
-              size="sm"
+            <Action
+              ref={nextRef}
               label="Next version"
-              disabled={v.next === null || busy}
-              onClick={() => v.next !== null && onChoose(v.next)}
+              unavailable={v.next === null || busy}
+              why={busy ? ARROWS_BUSY : undefined}
+              onClick={() => v.next !== null && onChoose(v.next, "next")}
             >
               <ChevronRight {...ICON} aria-hidden="true" />
-            </IconButton>
+            </Action>
             {fork !== undefined && (
               <RTooltip.Root>
                 <RTooltip.Trigger asChild>
@@ -280,11 +328,14 @@ export function UserMessage({
           <Copy {...ICON} aria-hidden="true" />
         </IconButton>
         <Action
+          ref={editRef}
           label="Edit message"
+          unavailable={editWhy !== undefined}
           why={editWhy}
           onClick={() => {
             setDraft(text);
             setEditing(true);
+            onEditStart?.();
           }}
         >
           <Pencil {...ICON} aria-hidden="true" />

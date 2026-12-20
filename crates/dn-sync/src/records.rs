@@ -154,14 +154,14 @@ pub trait Collection: Sync {
     ) -> Result<bool> {
         Ok(true)
     }
-    /// For a new record that continues another (a message, after the one it follows): that
-    /// one, and the held records that continue it too, so sync can tell a fork made on two
-    /// devices at the same time ([`crate::versions::forks`]).
+    /// For a new record that continues another (a message, after the one it follows): its
+    /// chat, that one, and the held records that continue it too, so sync can tell a fork
+    /// made on two devices at the same time ([`crate::versions::forks`]).
     fn continuing(
         &self,
         _conn: &Connection,
         _fields: &Map<String, Value>,
-    ) -> Result<Option<(String, Vec<String>)>> {
+    ) -> Result<Option<(String, String, Vec<String>)>> {
         Ok(None)
     }
     /// Deletes the record for good.
@@ -434,7 +434,7 @@ impl Collection for Messages {
         &self,
         conn: &Connection,
         fields: &Map<String, Value>,
-    ) -> Result<Option<(String, Vec<String>)>> {
+    ) -> Result<Option<(String, String, Vec<String>)>> {
         let Some(parent) = fields
             .get("parent_id")
             .and_then(Value::as_str)
@@ -446,7 +446,7 @@ impl Collection for Messages {
             return Ok(None); // Fails in `write`, as before.
         };
         let held = sync_rows::continuing(conn, chat, parent).map_err(store)?;
-        Ok(Some((parent.to_owned(), held)))
+        Ok(Some((chat.to_owned(), parent.to_owned(), held)))
     }
     fn accepts_new(
         &self,
@@ -1148,7 +1148,7 @@ fn apply_counted(
                 // Before it's written: does it continue a message another device continued
                 // without knowing of this one? Advisory: the author chooses its `deps`, so a
                 // member could claim not to have seen a message; it only changes a hint.
-                if let Some((after, held)) = col.continuing(&tx, fields)? {
+                if let Some((chat, after, held)) = col.continuing(&tx, fields)? {
                     for other in held {
                         let by_other = match field_write(&tx, col.name(), &other, "")? {
                             None => Some(me), // Ours, not sent yet: nobody else knew of it.
@@ -1161,7 +1161,7 @@ fn apply_counted(
                             Some(_) => None,
                         };
                         if let Some(d) = by_other {
-                            crate::versions::note_fork(&tx, &after, &[change.author, d])?;
+                            crate::versions::note_fork(&tx, &chat, &after, &[change.author, d])?;
                         }
                     }
                 }
@@ -1626,7 +1626,11 @@ mod tests {
         // An edit on B after seeing q: q's versions, not a fork made at once.
         chat::edit_message(&b.conn, c.id, q.id, NewMessage::user_text("q2")).unwrap();
         a.take(&b.send(&key, NOW + 2), &key, &members, NOW + 3);
-        assert!(crate::versions::forks(&a.conn).unwrap().is_empty());
+        assert!(
+            crate::versions::forks(&a.conn, &c.id.to_string())
+                .unwrap()
+                .is_empty()
+        );
         // Both show q and its answer x again, and continue after x, neither knowing.
         chat::choose_version(&a.conn, c.id, q.id).unwrap();
         chat::choose_version(&b.conn, c.id, q.id).unwrap();
@@ -1639,7 +1643,13 @@ mod tests {
         let mut both = vec![a.keys.id().to_hex(), b.keys.id().to_hex()];
         both.sort();
         for dev in [&a, &b] {
-            let forks = crate::versions::forks(&dev.conn).unwrap();
+            let other = chat::create_conversation(&dev.conn, "Other").unwrap();
+            assert!(
+                crate::versions::forks(&dev.conn, &other.id.to_string())
+                    .unwrap()
+                    .is_empty()
+            );
+            let forks = crate::versions::forks(&dev.conn, &c.id.to_string()).unwrap();
             assert_eq!(forks.len(), 1);
             assert_eq!(forks[&x.id.to_string()], both);
         }

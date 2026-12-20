@@ -676,7 +676,6 @@ async fn fetch_snapshot<S: AsyncRead + AsyncWrite + Unpin>(
 /// can't be checked against `node`, so it goes the way of [`reset_unreadable`]: Forget must
 /// finish. Returns what that returns: `false` when some group keys may remain.
 pub fn reset(conn: &Connection, store: &dyn SecretStore, node: &PublicIdentity) -> Result<bool> {
-    crate::versions::forget_seen(conn)?;
     match crate::membership::load(conn, node) {
         Ok(Some(chain)) => {
             for epoch in 0..=chain.epoch() {
@@ -725,6 +724,7 @@ pub fn clear(conn: &Connection) -> Result<()> {
          DELETE FROM sync_outbox; DELETE FROM sync_notices; DELETE FROM sync_envelopes;
          DELETE FROM sync_membership;",
     )?;
+    crate::versions::forget_seen(conn)?;
     sp.release()?;
     Ok(())
 }
@@ -1902,6 +1902,11 @@ mod tests {
             crate::versions::shown_name("Pho\u{00ad}ne\u{061c}\u{2060}"),
             "Phone"
         );
+        assert_eq!(
+            crate::versions::shown_name("Ph\u{e0041}one\u{fe0f}"),
+            "Phone"
+        );
+        assert_eq!(crate::versions::shown_name("\u{2800}\u{3164}"), "a device");
         let long = crate::versions::shown_name(&"x".repeat(100));
         assert_eq!(long.chars().count(), crate::versions::SHOWN_NAME_CHARS);
         assert!(long.ends_with('…'));

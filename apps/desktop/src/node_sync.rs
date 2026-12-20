@@ -139,17 +139,16 @@ pub fn chat_versions(
     let on = dn_store::chat::versions_on(db).map_err(store)?;
     let behind = if on { Vec::new() } else { behind(db)? };
     let mut forks = Vec::new();
-    let all = dn_sync::versions::forks(db).map_err(|e| e.to_string())?;
-    if !all.is_empty() {
+    let chat = conversation_id.to_string();
+    let found = dn_sync::versions::forks(db, &chat).map_err(|e| e.to_string())?;
+    if !found.is_empty() {
         let chain = chain(db)?;
-        for (after, devices) in all {
-            let Some(after_id) = crate::search_suggestions::parse_id(&after) else {
+        for (after, devices) in found {
+            // Versions deleted since (removed, expired or purged): the fork is forgotten.
+            let held = dn_store::sync_rows::continuing(db, &chat, &after).map_err(store)?;
+            if held.len() < 2 {
+                dn_sync::versions::forget_fork(db, &after).map_err(|e| e.to_string())?;
                 continue;
-            };
-            match dn_store::chat::get_message(db, after_id) {
-                Ok(m) if m.conversation_id == conversation_id => {}
-                Ok(_) | Err(dn_store::StoreError::NotFound(_)) => continue,
-                Err(e) => return Err(e.to_string()),
             }
             let names: Vec<String> = devices
                 .iter()
@@ -165,12 +164,10 @@ pub fn chat_versions(
                 tracing::warn!("a fork names a device this device doesn't know; not shown");
                 continue;
             }
-            let messages =
-                dn_store::sync_rows::continuing(db, &conversation_id.to_string(), &after)
-                    .map_err(store)?
-                    .iter()
-                    .filter_map(|id| crate::search_suggestions::parse_id(id))
-                    .collect();
+            let messages = held
+                .iter()
+                .filter_map(|id| crate::search_suggestions::parse_id(id))
+                .collect();
             forks.push(ChatFork {
                 messages,
                 devices: names,
@@ -516,6 +513,103 @@ async fn after_purge(state: &Arc<AppState>, report: &Report) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A paired device names the members below minor 10 (a Node can't be removed), and the
+    /// forks of the open chat only, by device name; a fork whose versions are gone is
+    /// forgotten, and leaving the group clears both.
+    #[test]
+    fn a_chat_names_the_devices_behind_and_its_own_forks() {
+        use dn_store::chat::{self, NewMessage};
+        let state = Arc::new(AppState::in_memory().unwrap());
+        let node_keys = DeviceKeys::generate().unwrap();
+        let phone = DeviceKeys::generate().unwrap();
+        let (c, other) = {
+            let db = state.db().unwrap();
+            link::save(
+                &db,
+                &node_keys.public(),
+                "Home server",
+                link::Reach {
+                    address: Some("127.0.0.1:9"),
+                    relay_url: None,
+                },
+                5,
+            )
+            .unwrap();
+            let mut group =
+                dn_sync::membership::NodeChain::create(&node_keys, "Home server").unwrap();
+            group
+                .add(
+                    &node_keys,
+                    &phone.public(),
+                    "Work\u{2060} phone",
+                    dn_sync::devices::DeviceKind::Phone,
+                    None,
+                    &[],
+                )
+                .unwrap();
+            dn_sync::membership::save(&db, group.chain()).unwrap();
+            let node = node_keys.id();
+            dn_sync::versions::remember_minors(
+                &db,
+                node,
+                &std::collections::BTreeMap::from([(node.to_hex(), 10), (phone.id().to_hex(), 9)]),
+            )
+            .unwrap();
+            chat::set_versions_on(&db, true).unwrap();
+            let c = chat::create_conversation(&db, "Plans").unwrap();
+            let q = chat::add_message(&db, c.id, NewMessage::user_text("q")).unwrap();
+            chat::edit_message(&db, c.id, q.id, NewMessage::user_text("q2")).unwrap();
+            let other = chat::create_conversation(&db, "Other").unwrap();
+            dn_sync::versions::note_fork(&db, &c.id.to_string(), "", &[node, phone.id()]).unwrap();
+            // A fork whose versions are gone.
+            dn_sync::versions::note_fork(
+                &db,
+                &c.id.to_string(),
+                &q.id.to_string(),
+                &[node, phone.id()],
+            )
+            .unwrap();
+            chat::set_versions_on(&db, false).unwrap();
+            (c, other)
+        };
+        let db = state.db().unwrap();
+        let v = chat_versions(&db, c.id).unwrap();
+        assert_eq!(
+            v.behind,
+            [BehindDevice {
+                id: phone.id().to_hex(),
+                name: "Work phone".into(),
+                removable: true
+            }]
+        );
+        assert_eq!(v.forks.len(), 1);
+        let mut names = v.forks[0].devices.clone();
+        names.sort();
+        assert_eq!(names, ["Home server", "Work phone"]);
+        assert_eq!(v.forks[0].messages.len(), 2);
+        assert_eq!(
+            dn_sync::versions::forks(&db, &c.id.to_string())
+                .unwrap()
+                .len(),
+            1,
+            "the empty fork is forgotten"
+        );
+        assert!(chat_versions(&db, other.id).unwrap().forks.is_empty());
+        drop(db);
+        assert_eq!(
+            held_by(&state),
+            chat_versions(&state.db().unwrap(), c.id).unwrap().behind
+        );
+        leave(&state).unwrap();
+        let db = state.db().unwrap();
+        assert!(dn_sync::versions::group_minors(&db).unwrap().is_empty());
+        assert!(
+            dn_sync::versions::forks(&db, &c.id.to_string())
+                .unwrap()
+                .is_empty()
+        );
+    }
 
     /// With no Node paired, a chat's versions view is on, with nothing to update and no
     /// forks; with versions off and no sync yet, still nobody is named.
