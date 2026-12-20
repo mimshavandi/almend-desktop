@@ -350,7 +350,15 @@ impl McpClient {
     /// Stops a local server, and what it started, if it passes the memory limit the person
     /// set (1 GB unless changed), and says so where the server's diagnostics are shown.
     fn watch_memory(&self, pid: Option<u32>) -> Option<AbortOnDrop> {
-        let pid = pid?;
+        let Some(pid) = pid else {
+            // No process id to watch: said, not skipped.
+            if let Ok(mut t) = self.stderr_tail.lock() {
+                t.push_back(
+                    "[Almend can't check this program's memory limit: no process id]".into(),
+                );
+            }
+            return None;
+        };
         let limit = self.config.memory_limit_mb.saturating_mul(1024 * 1024);
         let (tail, mb) = (self.stderr_tail.clone(), self.config.memory_limit_mb);
         let task = tokio::spawn(async move {
@@ -360,14 +368,19 @@ impl McpClient {
                     dn_sandbox::stop_if_over_memory(pid, limit)
                 })
                 .await;
-                if let Ok(Some(used)) = over {
-                    if let Ok(mut t) = tail.lock() {
-                        t.push_back(format!(
-                            "[Almend stopped this program: it used {} MB, more than its limit of {mb} MB]",
-                            used / (1024 * 1024)
-                        ));
+                match over {
+                    Ok(dn_sandbox::MemoryCheck::Stopped(used)) => {
+                        if let Ok(mut t) = tail.lock() {
+                            t.push_back(format!(
+                                "[Almend stopped this program: it used {} MB, more than its limit of {mb} MB]",
+                                used / (1024 * 1024)
+                            ));
+                        }
+                        break;
                     }
-                    break;
+                    // The program has ended: nothing left to watch.
+                    Ok(dn_sandbox::MemoryCheck::Gone) => break,
+                    _ => {}
                 }
             }
         });

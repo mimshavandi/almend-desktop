@@ -623,9 +623,21 @@ fn drain<R: Read + Send + 'static>(
     })
 }
 
-/// Stops the process `pid` and every program it started if together they use more than
-/// `limit` bytes of memory. Returns the amount used when it did, for the message.
-pub fn stop_if_over_memory(pid: u32, limit: u64) -> Option<u64> {
+/// What [`stop_if_over_memory`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemoryCheck {
+    /// Within the limit; left alone.
+    Within,
+    /// Over the limit (this many bytes used); stopped.
+    Stopped(u64),
+    /// The process no longer exists.
+    Gone,
+}
+
+/// Stops the process `pid` and the programs it started (its descendants, and what shares its
+/// process group) if together they use more than `limit` bytes of memory. A program that detaches into its own session or group
+/// is not counted.
+pub fn stop_if_over_memory(pid: u32, limit: u64) -> MemoryCheck {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
     let mut sys = System::new();
     sys.refresh_processes_specifics(
@@ -634,14 +646,18 @@ pub fn stop_if_over_memory(pid: u32, limit: u64) -> Option<u64> {
         ProcessRefreshKind::nothing().with_memory(),
     );
     let root = Pid::from_u32(pid);
-    sys.process(root)?;
+    let Some(root_proc) = sys.process(root) else {
+        return MemoryCheck::Gone;
+    };
+    let group = root_proc.group_id().filter(|g| **g == pid);
     // The process and everything below it.
     let mut tree = vec![root];
     let mut i = 0;
     while i < tree.len() {
         let parent = tree[i];
         for (p, proc) in sys.processes() {
-            if proc.parent() == Some(parent) && !tree.contains(p) {
+            let same_group = group.is_some() && proc.group_id() == group;
+            if (proc.parent() == Some(parent) || same_group) && !tree.contains(p) {
                 tree.push(*p);
             }
         }
@@ -653,14 +669,14 @@ pub fn stop_if_over_memory(pid: u32, limit: u64) -> Option<u64> {
         .map(sysinfo::Process::memory)
         .sum();
     if used <= limit {
-        return None;
+        return MemoryCheck::Within;
     }
     for p in tree.iter().rev() {
         if let Some(proc) = sys.process(*p) {
             proc.kill();
         }
     }
-    Some(used)
+    MemoryCheck::Stopped(used)
 }
 
 type Watched = (std::process::ExitStatus, Option<Killed>, u64, u64);
@@ -1038,5 +1054,31 @@ mod tests {
         };
         assert!(matches!(sb.run(&spec), Err(Error::Limits(_))));
         assert!(!dir.exists(), "nothing was made");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod memory_watch_tests {
+    use super::{MemoryCheck, stop_if_over_memory};
+
+    #[test]
+    fn a_program_over_the_limit_is_stopped_within_it_is_left_and_a_gone_one_is_reported() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        // Within the limit: left alone.
+        assert_eq!(stop_if_over_memory(pid, u64::MAX), MemoryCheck::Within);
+        assert!(child.try_wait().unwrap().is_none());
+        // Over (1 byte): stopped, and really gone.
+        assert!(matches!(
+            stop_if_over_memory(pid, 1),
+            MemoryCheck::Stopped(_)
+        ));
+        child.wait().unwrap();
+        // A process that no longer exists is reported, not treated as within the limit.
+        assert_eq!(stop_if_over_memory(pid, 1), MemoryCheck::Gone);
     }
 }

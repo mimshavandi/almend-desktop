@@ -253,8 +253,10 @@ async fn a_server_over_its_memory_limit_is_stopped_and_says_so() {
         }
     }
     assert!(said, "{:?}", c.stderr_tail());
-    // The program is gone: the next call fails instead of running.
+    // The program is gone: the next call fails at once, long before the call time limit.
+    let started = std::time::Instant::now();
     assert!(c.call_tool("slow", serde_json::json!({})).await.is_err());
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
 }
 
 #[tokio::test]
