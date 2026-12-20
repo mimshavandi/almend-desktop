@@ -1,0 +1,138 @@
+//! Settings › Devices › Pair a device: this computer asks its Node to open a pairing, shows
+//! the code (as a QR code and as a link), then the check numbers, and answers them
+//! (ADR-0014 §2: "on an already paired device, the user starts pairing", and the device that
+//! started it confirms; protocol minor 10).
+//!
+//! Nothing here keeps the code: it is the Node's, held on the Node for ten minutes. This
+//! computer asks, shows what the Node answers, and sends the person's yes or no. Each call
+//! is one short connection as a member, as the rest of the Node settings are.
+
+use crate::error::{IpcError, IpcResult};
+use crate::node::member_channel;
+use crate::state::AppState;
+use dn_sync::SyncError;
+use dn_sync::transport::{self, PairProgress, PairStartOutcome};
+use serde::Serialize;
+use std::sync::Arc;
+
+/// The code to show.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PairOffer {
+    /// The link: the same thing the QR code holds (the person copies it for a computer).
+    pub link: String,
+    /// Unix seconds.
+    pub expires_at: u64,
+    /// The QR code, one string per row, `1` for a dark module.
+    pub qr: Vec<String>,
+}
+
+/// The QR code of `text`, as rows of `1` (dark) and `0` (light) modules.
+pub(crate) fn qr_rows(text: &str) -> Result<Vec<String>, String> {
+    use qrcode::{Color, EcLevel, QrCode};
+    let code = QrCode::with_error_correction_level(text.as_bytes(), EcLevel::M)
+        .map_err(|e| e.to_string())?;
+    let width = code.width();
+    let colors = code.to_colors();
+    Ok(colors
+        .chunks(width)
+        .map(|row| {
+            row.iter()
+                .map(|c| if *c == Color::Dark { '1' } else { '0' })
+                .collect()
+        })
+        .collect())
+}
+
+/// What a failure on the open connection says, for this screen.
+fn problem(e: SyncError, link: &dn_sync::link::NodeLink) -> IpcError {
+    match e {
+        SyncError::NodeTooOld { .. } => IpcError::new(
+            "node_version",
+            "Your Node is too old to pair a device from here. Update it, or run dn node pair \
+             on the Node.",
+        ),
+        e => crate::node::channel_problem(link, &e),
+    }
+}
+
+/// Asks the Node for a code. `node_pair_busy`, `node_pair_licence`, … carry the sentence to
+/// show; `node_pair_unavailable` is a Node that couldn't (its log says why).
+pub async fn start(state: &Arc<AppState>) -> IpcResult<PairOffer> {
+    let (_, link, mut ch) = member_channel(state).await?;
+    let address = link.address.clone();
+    let out = transport::send_pair_start(&mut ch, address, None)
+        .await
+        .map_err(|e| problem(e, &link))?;
+    let _ = ch.close().await;
+    match out {
+        PairStartOutcome::Offer { link, expires_at } => {
+            let qr = qr_rows(&link)
+                .map_err(|e| IpcError::new("node_pair_qr", format!("Couldn't draw the code. {e}")))?;
+            Ok(PairOffer {
+                link,
+                expires_at,
+                qr,
+            })
+        }
+        PairStartOutcome::Refused { reason, detail } => Err(match reason.as_str() {
+            transport::PAIR_BUSY => IpcError::new("node_pair_busy", detail.unwrap_or_default()),
+            transport::PAIR_LICENCE => {
+                IpcError::new("node_pair_licence", detail.unwrap_or_default())
+            }
+            transport::PAIR_KIND => IpcError::new("node_pair_kind", detail.unwrap_or_default()),
+            _ => IpcError::new(
+                "node_pair_unavailable",
+                detail.unwrap_or_else(|| "The Node couldn't open a pairing. Try again.".into()),
+            ),
+        }),
+    }
+}
+
+/// Where the pairing stands.
+pub async fn progress(state: &Arc<AppState>) -> IpcResult<PairProgress> {
+    let (_, link, mut ch) = member_channel(state).await?;
+    let p = transport::request_pair_progress(&mut ch)
+        .await
+        .map_err(|e| problem(e, &link))?;
+    let _ = ch.close().await;
+    Ok(p)
+}
+
+/// "They match" (`true`) or "They don't match" (`false`).
+pub async fn answer(state: &Arc<AppState>, accepted: bool) -> IpcResult<PairProgress> {
+    let (_, link, mut ch) = member_channel(state).await?;
+    let p = transport::send_pair_answer(&mut ch, accepted)
+        .await
+        .map_err(|e| problem(e, &link))?;
+    let _ = ch.close().await;
+    Ok(p)
+}
+
+/// Closing the dialog: the code stops working.
+pub async fn cancel(state: &Arc<AppState>) -> IpcResult<()> {
+    let (_, link, mut ch) = member_channel(state).await?;
+    transport::send_pair_cancel(&mut ch)
+        .await
+        .map_err(|e| problem(e, &link))?;
+    let _ = ch.close().await;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_qr_code_is_a_square_of_modules_that_a_scanner_can_read() {
+        let link = "almend://pair?v=2&a=192.168.1.20:7443&m=AAAA&n=BBBB&s=CCCC&e=1790000000";
+        let rows = qr_rows(link).unwrap();
+        assert!(rows.len() >= 21 && rows.iter().all(|r| r.len() == rows.len()));
+        assert!(rows.iter().all(|r| r.chars().all(|c| c == '0' || c == '1')));
+        // The three finder squares are in the corners: each starts with seven dark modules.
+        assert!(rows[0].starts_with("1111111"));
+        assert!(rows[0].ends_with("1111111"));
+        assert!(rows[rows.len() - 1].starts_with("1111111"));
+        // A different link is a different code.
+        assert_ne!(rows, qr_rows(&format!("{link}x")).unwrap());
+    }
+}
