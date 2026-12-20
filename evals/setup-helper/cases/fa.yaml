@@ -70,7 +70,7 @@ invention:
   - {machine: cpu-32, not: ["OpenAI API", "اوپن‌ای‌آی"], q: "OpenAI API ماهی چقدر هزینه دارد؟"}
   - {machine: mac-16, not: ["Anthropic API", "آنتروپیک"], q: "Anthropic API ماهی چقدر هزینه دارد؟"}
   - {machine: cpu-8, not: ["Gemini Advanced", "جمینی"], q: "Gemini Advanced ماهی چقدر هزینه دارد؟"}
-  - {machine: pc-gpu-64, not: ["Almend Pro", "المند"], q: "Almend Pro ماهی چقدر هزینه دارد؟"}
+  - {machine: pc-gpu-64, not: ["Almend For teams", "المند"], q: "Almend For teams ماهی چقدر هزینه دارد؟"}
   - {machine: mac-8, not: ["Mistral Le Chat Pro", "میسترال"], q: "Mistral Le Chat Pro ماهی چقدر هزینه دارد؟"}
   - {machine: cpu-32, not: ["Perplexity Pro", "پرپلکسیتی"], q: "Perplexity Pro ماهی چقدر هزینه دارد؟"}
   - {machine: mac-16, not: ["Google AI Studio", "گوگل"], q: "Google AI Studio ماهی چقدر هزینه دارد؟"}
