@@ -1602,6 +1602,8 @@ mod tests {
             arguments: serde_json::json!({}),
             requester: Default::default(),
             approval_required: false,
+            read: Vec::new(),
+            grant_paused: false,
         };
         let (_, req) = tokio::join!(exec.gate().check(prompt), rx.recv());
         let _ = req;
@@ -1723,6 +1725,8 @@ mod tests {
                 arguments: serde_json::json!({}),
                 requester: Default::default(),
                 approval_required: false,
+                read: Vec::new(),
+                grant_paused: false,
             };
             tokio::join!(exec.gate().check(prompt), async {
                 rx.recv()
@@ -1763,6 +1767,8 @@ mod tests {
             arguments: serde_json::json!({}),
             requester: Default::default(),
             approval_required: false,
+            read: Vec::new(),
+            grant_paused: false,
         };
         tokio::join!(exec.gate().check(prompt), async {
             rx.recv()

@@ -118,6 +118,9 @@ pub enum Approval {
     ChatGrant,
     /// The person answered a held call.
     Held,
+    /// The person answered a card because the chat had read content from outside, which
+    /// pauses "allow for this chat" (ADR-0033 §3.5).
+    AfterRead,
 }
 
 impl Approval {
@@ -128,6 +131,7 @@ impl Approval {
             Self::ThisCall => "this_call",
             Self::ChatGrant => "chat_grant",
             Self::Held => "held",
+            Self::AfterRead => "after_read",
         }
     }
 
@@ -138,6 +142,7 @@ impl Approval {
             "this_call" => Self::ThisCall,
             "chat_grant" => Self::ChatGrant,
             "held" => Self::Held,
+            "after_read" => Self::AfterRead,
             _ => return None,
         })
     }

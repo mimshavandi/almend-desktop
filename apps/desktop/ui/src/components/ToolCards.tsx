@@ -3,7 +3,7 @@
 // a badge, "Allow 8 hours" is hidden for destructive/sensitive tools, ⌘↵ allows,
 // Esc denies, and nothing ever auto-allows (an unanswered request is denied by the backend).
 
-import { Check, ChevronRight, CircleAlert, Lock, LoaderCircle, ShieldAlert, Wrench } from "lucide-react";
+import { Check, ChevronRight, CircleAlert, Eye, Lock, LoaderCircle, ShieldAlert, Wrench } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { ApprovalDecision, ApprovalPrompt, RiskTier, UnknownOutcome } from "../ipc/types";
 import { isMac, mod } from "../platform";
@@ -155,8 +155,13 @@ export function ApprovalCard({
   const mountedAt = useRef(Date.now());
   // A tool that sends, answers or pays always asks: no "Always allow", whatever its policy.
   const mustAsk = prompt.approval_required === true;
+  // The chat read from outside: this call asks again, and a standing choice is paused
+  // (ADR-0033 §3.5). A tool that always asks keeps its own line.
+  const read = prompt.read ?? [];
+  const afterRead = read.length > 0;
   const canRemember =
     !mustAsk &&
+    !afterRead &&
     prompt.policy === "ask_once_per_conversation" &&
     prompt.risk !== "destructive" &&
     prompt.risk !== "sensitive";
@@ -208,7 +213,7 @@ export function ApprovalCard({
       className="approval-card"
       role="group"
       aria-labelledby={titleId}
-      {...(mustAsk ? { "aria-describedby": whyId } : {})}
+      {...(mustAsk || afterRead ? { "aria-describedby": whyId } : {})}
       tabIndex={-1}
       onKeyDown={onKeyDown}
       data-testid="approval-card"
@@ -225,7 +230,26 @@ export function ApprovalCard({
       {mustAsk && (
         <p id={whyId} className="dn-help approval-why" data-testid="approval-why">
           <Lock {...SMALL} aria-hidden="true" /> This tool always asks, and each use is recorded.
+          {afterRead && " This chat has also read content from outside."}
         </p>
+      )}
+      {!mustAsk && afterRead && (
+        <p id={whyId} className="dn-help approval-why" data-testid="approval-why">
+          <Eye {...SMALL} aria-hidden="true" /> This chat has read content from outside, so it asks first.
+          {prompt.grant_paused === true && " Your “Allow 8 hours” for this tool is paused for this call."}
+        </p>
+      )}
+      {afterRead && (
+        <details className="approval-read" data-testid="approval-read">
+          <summary className="dn-help">What it read</summary>
+          <ul className="dn-help">
+            {read.map((r) => (
+              <li key={`${r.server_id}/${r.tool}`}>
+                {r.tool} · {r.server_id}
+              </li>
+            ))}
+          </ul>
+        </details>
       )}
       <div className="approval-actions">
         <Button
