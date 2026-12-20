@@ -138,6 +138,8 @@ describe("AddFromHub", () => {
     expect(f16!.textContent).toContain("No published checksum");
     expect((within(f16!).getByRole("button", { name: "Download" }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(/Licence: apache-2.0/)).toBeTruthy();
+    expect(screen.getByText("Not on Almend's list")).toBeTruthy();
+    expect(screen.getByText(/Almend hasn't tested this model. It comes from Hugging Face \(org\/Tiny-GGUF\)./)).toBeTruthy();
     expect(screen.getByText("huggingface.co/org/Tiny-GGUF")).toBeTruthy();
 
     fireEvent.click(within(q4!).getByRole("button", { name: "Download" }));
@@ -146,6 +148,17 @@ describe("AddFromHub", () => {
     ]);
     // The dialog doesn't download itself: the On this device list does.
     expect(f.calls.some((c) => c[0] === "pull")).toBe(false);
+  });
+
+  it("shows no label for a repo that has a catalogue model's file (#1248)", async () => {
+    const base = repoView();
+    const f = fake(repoView({ variants: [{ ...base.variants[0]!, recommended: true }, base.variants[1]!] }));
+    hubUi(f.api, []);
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    fireEvent.click(await screen.findByRole("button", { name: /org\/Tiny-GGUF/ }));
+    await screen.findAllByTestId("hub-variant");
+    expect(screen.queryByText("Not on Almend's list")).toBeNull();
   });
 
   it("a version already downloading says where to see it", async () => {

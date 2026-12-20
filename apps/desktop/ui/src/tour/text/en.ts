@@ -83,7 +83,7 @@ export const en: TourText = {
       label: "Your Node",
       title: "Your Node",
       text: "A Node is Almend running on a machine you own. It keeps your chats in sync across your devices and runs jobs while the app is closed. It's a Pro feature, with a 14-day trial. Almend works fully without it.",
-      where: "Show Node settings",
+      where: "Show device settings",
     },
   },
   chooseModel: {

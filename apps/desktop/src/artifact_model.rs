@@ -215,6 +215,8 @@ pub async fn complete(
     cfg.max_tokens = Some(max_tokens);
     cfg.reasoning = Reasoning::Auto;
     let cancel = CancelToken::new();
+    // Stop everything ends this call too (#1252).
+    let _listed = app.track_side_call(&cancel);
     // Checked once more right before the model is asked, then while it answers.
     let wanted = {
         let (app, alive) = (Arc::clone(&app), Arc::clone(&alive));
