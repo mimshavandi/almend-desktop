@@ -25,7 +25,7 @@ pub mod tool_search;
 
 pub use agent_loop::{
     AgentEvent, Built, LoopConfig, MODEL_FAILED_PREFIX, PassThrough, RequestBuilder, RunOutcome,
-    observe_event, run_loop, run_loop_with,
+    TOKEN_LIMIT_PREFIX, observe_event, run_loop, run_loop_with, token_limit_note,
 };
 pub use cancel::CancelToken;
 pub use chat_skill::ChatSkill;

@@ -70,6 +70,8 @@ import type {
   RemoteServerStatus,
   ServerAddress,
   Settings,
+  StopRunning,
+  StopSummary,
   TourState,
   StoredMessage,
   TurnStarted,
@@ -269,6 +271,9 @@ interface Commands {
   };
   regenerate: { args: { conversationId: Id; onEvent: Channel<ChatEvent> }; ret: TurnStarted };
   stop_generation: { args: { conversationId: Id }; ret: boolean };
+  stop_everything: { args: Record<string, never>; ret: StopSummary };
+  stop_everything_running: { args: Record<string, never>; ret: StopRunning };
+  stop_everything_watch: { args: { onRequest: Channel<null> }; ret: null };
   get_settings: { args: Record<string, never>; ret: Settings };
   update_settings: { args: { settings: Settings }; ret: Settings };
   get_tour: { args: Record<string, never>; ret: TourState };
@@ -608,6 +613,12 @@ export const api = {
   regenerate: (conversationId: Id, onEvent: (ev: ChatEvent) => void) =>
     call("regenerate", { conversationId, onEvent: channel(onEvent) }),
   stopGeneration: (conversationId: Id) => call("stop_generation", { conversationId }),
+  /** Stops every answer and background job and pauses the jobs (#1252). */
+  stopEverything: () => call("stop_everything", {}),
+  stopEverythingRunning: () => call("stop_everything_running", {}),
+  /** The Mac menu's Stop everything: `onRequest` runs when it is chosen. */
+  stopEverythingWatch: (onRequest: () => void) =>
+    call("stop_everything_watch", { onRequest: channel<null>(() => onRequest()) }),
   getSettings: () => call("get_settings", {}),
   updateSettings: (settings: Settings) => call("update_settings", { settings }),
   getTour: () => call("get_tour", {}),

@@ -311,6 +311,11 @@ impl Jobs {
         }
     }
 
+    /// Whether a background job is running now.
+    pub fn is_running(&self) -> bool {
+        self.scheduler().is_some_and(|s| s.is_running())
+    }
+
     /// Pause all background jobs.
     pub fn set_paused(&self, state: &AppState, paused: bool) -> Result<(), String> {
         match self.scheduler() {
