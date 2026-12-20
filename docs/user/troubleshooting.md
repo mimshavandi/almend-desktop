@@ -33,7 +33,7 @@ See ["Did this go through?"](tools-and-approvals.md#did-this-go-through).
 
 ## Remove one downloaded model
 
-There's no button for this in the app yet. Downloaded models are in the folder shown in **Settings → General → About**; you can delete a model's files there with the app closed. To remove all of them along with everything else, use **Delete all local data** (see [Privacy and your data](privacy.md)).
+There's no button for this in the app yet. Downloaded models are in the folder shown in **Settings → Models**; you can delete a model's files there with the app closed. To remove all of them along with everything else, use **Delete all local data** (see [Privacy and your data](privacy.md)).
 
 ## Still stuck
 

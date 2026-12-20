@@ -215,6 +215,8 @@ pub async fn complete(
     cfg.max_tokens = Some(max_tokens);
     cfg.reasoning = Reasoning::Auto;
     let cancel = CancelToken::new();
+    // Stop everything ends this call too (#1252).
+    let _listed = app.track_side_call(&cancel);
     // Checked once more right before the model is asked, then while it answers.
     let wanted = {
         let (app, alive) = (Arc::clone(&app), Arc::clone(&alive));
@@ -415,7 +417,11 @@ fn prepare(
     let settings = app
         .settings()
         .map_err(|_| err("unavailable", "Couldn't read your settings"))?;
-    let keys = crate::models::provider_keys(&app.keys);
+    // From the per-launch record: an artifact's model call doesn't ask the keychain each time.
+    let keys = crate::secrets::KeyCheck::recorded(
+        &app.keys,
+        crate::models::PROVIDERS.iter().map(|p| p.id),
+    );
     // Never another model in its place.
     let model = app
         .agent

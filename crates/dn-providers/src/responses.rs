@@ -66,7 +66,9 @@ pub(crate) fn body(model: &str, inner: &Inner, req: &ChatRequest) -> Value {
     if reasoning {
         let on = inner.cfg.reasoning.thinking(req);
         // gpt-5 can't search at `minimal` effort.
-        let effort = if on {
+        let effort = if on && inner.cfg.reasoning.low(req) {
+            "low"
+        } else if on {
             "medium"
         } else if model.starts_with("gpt-5") && req.native_web_search.is_none() {
             "minimal"
@@ -207,6 +209,9 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
                             after_seconds: None,
                         }],
                     ));
+                }
+                "response.output_item.done" if v["item"]["type"] == "web_search_call" => {
+                    emit(&tx, StreamEvent::WebSearchRan).await?;
                 }
                 "response.completed" => {
                     usage = usage_of(&v["response"]["usage"]);

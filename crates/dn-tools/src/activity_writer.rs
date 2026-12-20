@@ -101,6 +101,14 @@ impl Shared {
             .insert(conversation.to_owned());
     }
 
+    /// Whether this chat was deleted: nothing about it is recorded any more.
+    pub(crate) fn is_forgotten(&self, conversation: &str) -> bool {
+        self.forgotten
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(conversation)
+    }
+
     fn stale(&self, conversation: &Option<String>, epoch: u64) -> bool {
         self.epoch() != epoch
             || conversation.as_ref().is_some_and(|c| {

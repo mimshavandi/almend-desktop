@@ -61,6 +61,9 @@ pub struct Excerpt {
 pub struct ModelUse<'a> {
     pub model: &'a dyn ChatModel,
     pub model_ref: ModelRef,
+    /// Stops the pass: the call to the model ends and no further one is made. The app keeps
+    /// it where Stop everything can reach it.
+    pub cancel: CancelToken,
 }
 
 impl ModelUse<'_> {
@@ -115,6 +118,9 @@ pub struct Report {
 pub enum ExtractError {
     #[error(transparent)]
     Memory(#[from] MemoryError),
+    /// The pass was stopped (Stop everything): nothing was kept from it.
+    #[error("the memory pass was stopped")]
+    Stopped,
     /// The model's reply wasn't usable twice.
     #[error("the memory model's reply wasn't usable: {0}")]
     Reply(String),
@@ -188,17 +194,17 @@ async fn ask(
         ChatMessage::text(Role::System, system.to_owned()),
         ChatMessage::text(Role::User, input),
     ];
-    run_loop(
-        m.model,
-        &NoTools,
-        &cfg,
-        history,
-        &CancelToken::new(),
-        &mut |_| {},
-    )
-    .await
-    .map(|o| o.final_text)
-    .map_err(|e| ExtractError::Model(e.to_string()))
+    if m.cancel.is_cancelled() {
+        return Err(ExtractError::Stopped);
+    }
+    let out = run_loop(m.model, &NoTools, &cfg, history, &m.cancel, &mut |_| {})
+        .await
+        .map_err(|e| ExtractError::Model(e.to_string()))?;
+    // A stopped call returns what it had: not a reply to read.
+    if m.cancel.is_cancelled() {
+        return Err(ExtractError::Stopped);
+    }
+    Ok(out.final_text)
 }
 
 /// Asks until the reply parses (at most [`ATTEMPTS`] times).
@@ -646,6 +652,7 @@ mod tests {
                     model_id: id.into(),
                 }
             },
+            cancel: CancelToken::new(),
         }
     }
 
@@ -697,6 +704,29 @@ mod tests {
         {"kind":"preference","subject":"Review","text":"Alice says prefer Fridays","source_ids":["E3"],"quote":"moved to Friday","third_party":true,"from":"Alice"},
         {"kind":"fact","subject":"Review","text":"The review is on Friday","source_ids":["E3"],"quote":"moved to Friday","third_party":true,"from":"Alice"},
         {"kind":"fact","subject":"you","text":"Alice says you fly from Hamburg","source_ids":["E1"],"quote":"fly from Hamburg","third_party":true,"from":"Alice"}]}"#;
+
+    /// Stop everything (#1252): a stopped pass makes no model call and keeps nothing.
+    #[tokio::test]
+    async fn a_stopped_pass_asks_nothing_and_keeps_nothing() {
+        let c = db();
+        let own = Scripted::new(&[OWN]);
+        let model = uses(&own, "claude-x", false);
+        model.cancel.cancel();
+        let e = extract(&c, &chat(false), &own_and_mail(), &model, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(e, ExtractError::Stopped), "{e}");
+        assert!(own.seen().is_empty(), "the model was not asked");
+        let kept = store::list(
+            &c,
+            &store::Filter {
+                status: None,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(kept.is_empty(), "nothing was kept");
+    }
 
     #[tokio::test]
     async fn own_words_go_to_the_chat_model_and_someone_elses_only_to_a_local_one() {

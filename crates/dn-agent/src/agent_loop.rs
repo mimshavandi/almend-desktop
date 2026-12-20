@@ -31,6 +31,10 @@ pub struct LoopConfig {
     pub max_tokens: Option<u32>,
     pub temperature: Option<f32>,
     pub reasoning: Reasoning,
+    /// Once a step of this run has called a tool whose name starts with one of these, the
+    /// later steps ask for [`Reasoning::Low`]: what follows is writing, not deciding. Empty:
+    /// the level never changes.
+    pub low_after_tools: Vec<String>,
     pub conversation_id: Option<dn_core::Id>,
     /// Stop when the same tool call is asked for this many times in one run (#513).
     pub max_identical_calls: u32,
@@ -38,6 +42,12 @@ pub struct LoopConfig {
     pub max_tool_error_streak: u32,
     /// The run's wall-clock limit (#513); `None` for none.
     pub time_limit: Option<std::time::Duration>,
+    /// The most tokens the run may add to the chat (#1252): what it writes plus what its tools
+    /// return and the prompt grows by, summed over its steps. The conversation it was given
+    /// (the first step's prompt) is not counted, and a step's prompt is not counted again in
+    /// the next. `None` for no limit. A run that reaches it stops, keeps what it wrote, and
+    /// says so.
+    pub max_total_tokens: Option<u64>,
     /// The run belongs to an incognito chat (passed to tools, #510).
     pub incognito: bool,
     /// The provider's own web search, when the person chose it in Settings (#369).
@@ -50,6 +60,28 @@ pub const MAX_IDENTICAL_CALLS: u32 = 3;
 /// shows its Choose model and Try again buttons for a note that starts with it (design
 /// ToolCallCard, approved 2026-12-17).
 pub const MODEL_FAILED_PREFIX: &str = "This model couldn't finish after ";
+
+/// How the stop note of a run that used up its tokens starts. The UI shows **Change limit**
+/// for a message whose note starts with it (design StopEverything).
+pub const TOKEN_LIMIT_PREFIX: &str = "This answer stopped at its limit of ";
+
+/// The note for [`StopReason::TokenLimit`]: "This answer stopped at its limit of 200,000
+/// tokens."
+pub fn token_limit_note(limit: u64) -> String {
+    let digits = limit.to_string();
+    let mut grouped = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(c);
+    }
+    format!("{TOKEN_LIMIT_PREFIX}{grouped} tokens.")
+}
+
+/// What a streamed piece of text is counted as while its step has not reported its usage
+/// yet: one token for every four bytes.
+const BYTES_PER_TOKEN: u64 = 4;
 
 /// The default for [`LoopConfig::max_tool_error_streak`].
 pub const MAX_TOOL_ERROR_STREAK: u32 = 3;
@@ -64,10 +96,12 @@ impl LoopConfig {
             max_tokens: None,
             temperature: None,
             reasoning: Reasoning::Auto,
+            low_after_tools: Vec::new(),
             conversation_id: None,
             max_identical_calls: MAX_IDENTICAL_CALLS,
             max_tool_error_streak: MAX_TOOL_ERROR_STREAK,
             time_limit: None,
+            max_total_tokens: None,
             incognito: false,
             native_web_search: None,
         }
@@ -82,10 +116,12 @@ impl LoopConfig {
             max_tokens: m.policies.max_tokens,
             temperature: m.policies.temperature,
             reasoning: m.policies.reasoning,
+            low_after_tools: Vec::new(),
             conversation_id: None,
             max_identical_calls: MAX_IDENTICAL_CALLS,
             max_tool_error_streak: MAX_TOOL_ERROR_STREAK,
             time_limit: None,
+            max_total_tokens: None,
             incognito: false,
             native_web_search: None,
         }
@@ -106,6 +142,13 @@ pub enum AgentEvent {
         step: u32,
         text: String,
     },
+    /// A tool call is being written and hasn't closed: its name and the size of its
+    /// arguments so far, no text (ADR-0003 amendment B). Throttled by the backend.
+    ToolCallProgress {
+        step: u32,
+        name: String,
+        bytes: u32,
+    },
     ToolCallStarted {
         step: u32,
         call: ToolCall,
@@ -114,6 +157,11 @@ pub enum AgentEvent {
         step: u32,
         call_id: String,
         output: ToolOutput,
+    },
+    /// The provider's own web search ran in this step: the model read content from outside
+    /// (its citations came back), before any tool call of the step runs.
+    WebSearched {
+        step: u32,
     },
     StepFinished {
         step: u32,
@@ -138,6 +186,18 @@ pub struct RunOutcome {
     pub stop_note: Option<String>,
 }
 
+/// Why a step ended on the length limit, in plain words, and what the person can do. A
+/// call the model was still writing never runs (earlier steps may have changed things).
+pub fn length_note(dropped_call: bool) -> String {
+    let what = if dropped_call {
+        "The model ran out of room while it was still writing a tool call (an artifact, for \
+         example), so that call didn't run."
+    } else {
+        "The model ran out of room before it finished its answer."
+    };
+    format!("{what} Ask for a smaller piece (one section or one change at a time) and try again.")
+}
+
 /// Feeds a progress event into a [`RunMeter`]: a surface that needs a result for a run
 /// that ended in `Err` (where [`run_loop`] returns no outcome) meters its own events and
 /// finishes with [`StopReason::Failed`].
@@ -158,7 +218,10 @@ pub fn observe_event(meter: &mut RunMeter, ev: &AgentEvent) {
             finish_reason: *finish_reason,
             usage: *usage,
         }),
-        AgentEvent::ToolCallStarted { .. } | AgentEvent::ToolCallFinished { .. } => {}
+        AgentEvent::ToolCallProgress { .. }
+        | AgentEvent::ToolCallStarted { .. }
+        | AgentEvent::ToolCallFinished { .. }
+        | AgentEvent::WebSearched { .. } => {}
     }
 }
 
@@ -325,6 +388,14 @@ async fn run(
     let mut call_counts: std::collections::HashMap<(String, String), u32> =
         std::collections::HashMap::new();
     let mut error_streak = 0u32;
+    // Tokens the finished steps added to the chat (#1252): their output, and the prompt's
+    // growth since the step before (what the tools returned). `last_total` is the step
+    // before's input and output, which the next prompt contains.
+    let mut spent: u64 = 0;
+    let mut last_total: Option<u64> = None;
+    let token_limit = cfg.max_total_tokens;
+    // Set once a step of this run has called one of `cfg.low_after_tools`.
+    let mut low_now = false;
     // Every failed call of the current streak was one of the app's own tools.
     let mut streak_own = true;
 
@@ -343,6 +414,13 @@ async fn run(
             o.stop_note = Some(time_note());
             return Ok(o);
         }
+        if let Some(limit) = token_limit
+            && spent >= limit
+        {
+            let mut o = outcome(messages, meter, StopReason::TokenLimit, final_text, &last);
+            o.stop_note = Some(token_limit_note(limit));
+            return Ok(o);
+        }
         meter.step();
         on_event(AgentEvent::StepStarted { step });
         // Read at each step: a tool found by `search_tools` is offered from the next one.
@@ -354,7 +432,11 @@ async fn run(
             max_tokens: cfg.max_tokens,
             temperature: cfg.temperature,
             response_schema: None,
-            reasoning: cfg.reasoning,
+            reasoning: if low_now && cfg.reasoning != Reasoning::Off {
+                Reasoning::Low
+            } else {
+                cfg.reasoning
+            },
             caller: cfg.caller.clone(),
             cache_prefix: None,
             adapter: None,
@@ -389,6 +471,14 @@ async fn run(
         let mut got_done = false;
         let mut cancelled = false;
         let mut timed_out = false;
+        let mut over_limit = false;
+        // What this step has used before it reports its own usage: the prompt as built, and
+        // the bytes streamed so far (text, reasoning, tool calls being written) as tokens.
+        let step_input = last.0.map_or(0, |c| u64::from(c.used_tokens));
+        let grown = last_total.map_or(0, |t| step_input.saturating_sub(t));
+        let mut streamed: u64 = 0;
+        // The size of the tool call being written, and of the ones written before it.
+        let (mut calls_before, mut call_now) = (0u64, 0u64);
         loop {
             let ev = async {
                 tokio::select! {
@@ -424,14 +514,31 @@ async fn run(
                     return Err(e);
                 }
                 Some(Ok(StreamEvent::TextDelta { text: t })) => {
+                    streamed += t.len() as u64;
                     text.push_str(&t);
                     on_event(AgentEvent::TextDelta { step, text: t });
                 }
                 Some(Ok(StreamEvent::ReasoningDelta { text: t })) => {
+                    streamed += t.len() as u64;
                     on_event(AgentEvent::ReasoningDelta { step, text: t });
                 }
+                Some(Ok(StreamEvent::ToolCallProgress { name, bytes })) => {
+                    // The size of one call so far, not a chunk: a smaller number is the next call.
+                    let written = u64::from(bytes);
+                    if written < call_now {
+                        calls_before += call_now;
+                    }
+                    call_now = written;
+                    on_event(AgentEvent::ToolCallProgress { step, name, bytes });
+                }
                 Some(Ok(StreamEvent::ToolCall { call })) => calls.push(call),
+                Some(Ok(StreamEvent::WebSearchRan)) => {
+                    on_event(AgentEvent::WebSearched { step });
+                }
                 Some(Ok(StreamEvent::WebCitations { citations })) => {
+                    if !citations.is_empty() {
+                        on_event(AgentEvent::WebSearched { step });
+                    }
                     web_citations.extend(citations);
                 }
                 Some(Ok(StreamEvent::SearchSuggestions { html })) => {
@@ -453,6 +560,18 @@ async fn run(
                         }
                     }
                     builder.reported(u.input_tokens);
+                    let (input, output) = if u.input_tokens == 0 && u.output_tokens == 0 {
+                        // A server that reports no usage: what the step is known to have used,
+                        // so the limit still adds up over steps.
+                        (
+                            step_input,
+                            (streamed + calls_before + call_now) / BYTES_PER_TOKEN,
+                        )
+                    } else {
+                        (u64::from(u.input_tokens), u64::from(u.output_tokens))
+                    };
+                    spent += output + last_total.map_or(0, |t| input.saturating_sub(t));
+                    last_total = Some(input + output);
                     on_event(AgentEvent::StepFinished {
                         step,
                         finish_reason,
@@ -460,8 +579,26 @@ async fn run(
                     });
                 }
             }
+            // A step that is still writing counts what it has written, so a model stuck in a
+            // loop inside one answer is stopped without waiting for the step to end.
+            if !got_done
+                && let Some(limit) = token_limit
+                && spent + grown + (streamed + calls_before + call_now) / BYTES_PER_TOKEN > limit
+            {
+                over_limit = true;
+                break;
+            }
         }
         drop(stream); // cancels the model call if it is still running
+        if over_limit {
+            // Keep the partial answer, but not half-announced tool calls.
+            if !text.is_empty() {
+                messages.push(ChatMessage::text(Role::Assistant, text.clone()));
+            }
+            let mut o = outcome(messages, meter, StopReason::TokenLimit, text, &last);
+            o.stop_note = Some(token_limit_note(token_limit.unwrap_or_default()));
+            return Ok(o);
+        }
         if cancelled || timed_out {
             // Keep the partial answer, but not half-announced tool calls.
             if !text.is_empty() {
@@ -487,9 +624,11 @@ async fn run(
                 }],
             });
         }
+        let mut dropped_call = false;
         if finish == FinishReason::Length {
             // Out of tokens: tool calls may be half-formed, so they never run (and are not
             // kept, so history has no calls without results).
+            dropped_call = !calls.is_empty();
             calls.clear();
         }
         // Model-provided ids aren't unique (local models send "" or reuse `call_0`), and
@@ -528,8 +667,30 @@ async fn run(
             } else {
                 StopReason::Completed
             };
-            return Ok(outcome(messages, meter, stop, final_text, &last));
+            let mut o = outcome(messages, meter, stop, final_text, &last);
+            if stop == StopReason::Length {
+                o.stop_note = Some(length_note(dropped_call));
+            }
+            return Ok(o);
         }
+        if let Some(limit) = token_limit
+            && spent >= limit
+        {
+            // The step that used the rest of the allowance doesn't act: its calls don't run.
+            not_run(
+                &mut messages,
+                &calls,
+                "Not run: the answer reached its token limit.",
+            );
+            let mut o = outcome(messages, meter, StopReason::TokenLimit, final_text, &last);
+            o.stop_note = Some(token_limit_note(limit));
+            return Ok(o);
+        }
+        low_now |= calls.iter().any(|c| {
+            cfg.low_after_tools
+                .iter()
+                .any(|p| c.name.starts_with(p.as_str()))
+        });
         let ctx = ToolContext {
             agent_id: cfg.agent_id.clone(),
             caller: cfg.caller.clone(),
