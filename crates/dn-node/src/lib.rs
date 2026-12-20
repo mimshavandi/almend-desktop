@@ -938,6 +938,10 @@ fn remove_member(
                 DeviceList::remove(&tx, id, dn_store::now_ms())?;
                 let forgotten = dn_addons::store::forget_signer(&tx, &id.to_hex())?;
                 group.remove(&tx, &*shared.secrets, keys, id, by)?;
+                // Message versions switch on now if this was the last member below minor 10
+                // (dn-sync.md §6.3.1), in the same transaction as the removal.
+                dn_sync::versions::forget_member(&tx, id)?;
+                dn_sync::versions::check(&tx, group.chain(), dn_store::now_ms().max(0) as u64)?;
                 tx.commit()?;
                 Ok(forgotten)
             });
@@ -2452,6 +2456,7 @@ mod tests {
             chain_len: 0,
             vector: Default::default(),
             applied: Default::default(),
+            versions_on: false,
         }
     }
 
