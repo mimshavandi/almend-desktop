@@ -201,6 +201,7 @@ impl RunMeter {
             StreamEvent::ToolCall { .. }
             | StreamEvent::ToolCallProgress { .. }
             | StreamEvent::WebCitations { .. }
+            | StreamEvent::WebSearchRan
             | StreamEvent::SearchSuggestions { .. } => {}
         }
     }

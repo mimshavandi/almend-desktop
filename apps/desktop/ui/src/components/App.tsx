@@ -30,6 +30,7 @@ import {
   type UpdateCheck,
 } from "../ipc/types";
 import { markArtifact } from "../artifactMarks";
+import { autoRepairs, liveVersions } from "../autoRepair";
 import { onHubDownloadFinished } from "../hubDownloads";
 import { chatModel, chatModelReady, describeModel, modelName, providerName } from "../models";
 import { artifactFrameUrl, isMac, mod } from "../platform";
@@ -590,6 +591,7 @@ function Shell({ api }: { api: Api }) {
   const onEvent = useCallback(
     (event: ChatEvent) => {
       if (event.type === "artifact_changed") {
+        liveVersions.note(event.artifact_id, event.version);
         if (event.conversation_id === openIdRef.current) {
           void refreshArtifacts(event.conversation_id, event.artifact_id);
           announceRef.current?.(`Artifact ${event.title}, version ${event.version}`);
@@ -1318,7 +1320,10 @@ function Shell({ api }: { api: Api }) {
             onChooseLocal={() => goSettings({ section: "models", tab: "device" })}
             composerRef={composerRef}
             voiceApi={api}
-            onSend={send}
+            onSend={(text) => {
+              autoRepairs.reset(); // the person spoke: automatic artifact repairs count afresh
+              return send(text);
+            }}
             onStop={() => void stop()}
             onRegenerate={() => void regenerate()}
             contextNeeded={contextNeeded}
@@ -1497,6 +1502,8 @@ function Shell({ api }: { api: Api }) {
           onOpen={openArtifactById}
           onRestore={(aid, n) => void restoreArtifact(aid, n)}
           onFix={(prompt) => void send(prompt)}
+          busy={chat.awaiting || chat.streamingId !== null}
+          chatId={chat.conversationId}
           modelName={(ref) => modelName(ref, catalog)}
           modelLine={(ref) => {
             const info = describeModel(ref, catalog);
