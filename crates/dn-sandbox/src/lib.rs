@@ -657,8 +657,8 @@ impl MemoryWatch {
         }
     }
 
-    /// With another way to list a group (for tests).
-    #[cfg(test)]
+    /// With another way to list a group (for the Unix tests).
+    #[cfg(all(test, unix))]
     fn with_lister(pid: u32, lister: GroupLister) -> Self {
         Self {
             pid,
