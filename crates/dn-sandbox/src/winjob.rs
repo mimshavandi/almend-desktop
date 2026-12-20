@@ -13,14 +13,17 @@
 
 use std::io;
 use std::ptr::{null, null_mut};
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_JOB_MEMORY,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicProcessIdList,
-    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
-    TerminateJobObject,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation, QueryInformationJobObject,
+    SetInformationJobObject, TerminateJobObject,
 };
-use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE};
+use windows_sys::Win32::System::Threading::{
+    GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
+    PROCESS_TERMINATE,
+};
 
 /// The most processes one listing returns; a job with more is not measurable.
 const LISTED: usize = 1024;
@@ -39,10 +42,12 @@ pub(crate) struct Job {
 }
 
 impl Job {
-    /// A new job limited to `limit` bytes of committed memory, with process `pid` in it. What
-    /// `pid` starts afterwards joins the job too.
+    /// A new job limited to `limit` bytes of committed memory, with process `pid` in it, if
+    /// that process started at `started` (seconds since 1970, to within two seconds): an id
+    /// that now belongs to another program is refused. What `pid` starts afterwards joins the
+    /// job too, and everything in it ends when the job's handle is closed.
     #[allow(unsafe_code)]
-    pub(crate) fn around(pid: u32, limit: u64) -> io::Result<Job> {
+    pub(crate) fn around(pid: u32, limit: u64, started: u64) -> io::Result<Job> {
         // SAFETY: both arguments are null (no security attributes, no name); the call returns
         // a new handle or null, and null is checked before use.
         let raw = unsafe { CreateJobObjectW(null(), null()) };
@@ -54,7 +59,8 @@ impl Job {
             handle: raw as usize,
         };
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_JOB_MEMORY;
+        info.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_JOB_MEMORY | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         info.JobMemoryLimit = usize::try_from(limit).unwrap_or(usize::MAX);
         // SAFETY: `job.handle` is the open job handle; `info` is an initialised struct of
         // exactly the size passed, and it's the struct this information class takes.
@@ -69,17 +75,44 @@ impl Job {
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: the process handle returned is checked for null, used for the one assign
-        // call below and closed right after; `job.raw()` is the open job handle.
+        // SAFETY: the process handle returned is checked for null, used for the two calls
+        // below (`times` is a writable FILETIME of the size the call takes, and the other
+        // three out-pointers are FILETIMEs too) and closed right after; `job.raw()` is the
+        // open job handle.
         let assigned = unsafe {
-            let process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+            let process = OpenProcess(
+                PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                pid,
+            );
             if process.is_null() {
                 Err(io::Error::last_os_error())
             } else {
-                let done = AssignProcessToJobObject(job.raw(), process);
-                let err = io::Error::last_os_error();
+                let mut created = FILETIME::default();
+                let (mut exited, mut kernel, mut user) = (
+                    FILETIME::default(),
+                    FILETIME::default(),
+                    FILETIME::default(),
+                );
+                let timed =
+                    GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user);
+                let result = if timed == 0 {
+                    Err(io::Error::last_os_error())
+                } else {
+                    // 100 ns ticks since 1601 to seconds since 1970.
+                    let ticks = (u64::from(created.dwHighDateTime) << 32)
+                        | u64::from(created.dwLowDateTime);
+                    let began = (ticks / 10_000_000).saturating_sub(11_644_473_600);
+                    if began.abs_diff(started) > 2 {
+                        Err(io::Error::other("the id now belongs to another program"))
+                    } else if AssignProcessToJobObject(job.raw(), process) == 0 {
+                        Err(io::Error::last_os_error())
+                    } else {
+                        Ok(())
+                    }
+                };
                 CloseHandle(process);
-                if done == 0 { Err(err) } else { Ok(()) }
+                result
             }
         };
         assigned.map(|()| job)
@@ -118,6 +151,28 @@ impl Job {
             .iter()
             .map(|id| *id as u32)
             .collect())
+    }
+
+    /// The most committed memory the job has held, in bytes.
+    #[allow(unsafe_code)]
+    pub(crate) fn peak(&self) -> io::Result<u64> {
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        // SAFETY: `self.raw()` is the open job handle; `info` is an initialised, writable
+        // struct of exactly the size passed, and it's the struct this information class
+        // fills; the length pointer may be null.
+        let ok = unsafe {
+            QueryInformationJobObject(
+                self.raw(),
+                JobObjectExtendedLimitInformation,
+                (&raw mut info).cast(),
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(info.PeakJobMemoryUsed as u64)
     }
 
     /// Ends every process in the job.

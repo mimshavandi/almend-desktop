@@ -64,6 +64,20 @@ pub const LAUNCHER: &str = "crates/dn-sandbox/src/bin/dn-sandbox-launch.rs";
 pub const PROBE: &str = "crates/dn-sandbox/src/bin/dn-sandbox-probe.rs";
 pub const WINFILE: &str = "crates/dn-models/src/winfile.rs";
 pub const WINJOB: &str = "crates/dn-sandbox/src/winjob.rs";
+/// The only `windows-sys` features each guarded crate may enable, and that only under
+/// `[target.'cfg(windows)'.dependencies]` (a feature is more unsafe-free API surface to review).
+const WINDOWS_SYS_FEATURES: [(&str, &[&str]); 2] = [
+    (
+        SANDBOX,
+        &[
+            "Win32_Foundation",
+            "Win32_System_JobObjects",
+            "Win32_System_Threading",
+        ],
+    ),
+    (MODELS, &["Win32_Storage_FileSystem"]),
+];
+
 const PROTECTED_CRATES: [&str; 2] = ["windows-sys", "rustix"];
 
 /// A crate name as Cargo compares them: `-` and `_` are the same.
@@ -1072,6 +1086,25 @@ pub fn manifest_problems_in(rel: &str, text: &str, workspace: Option<&toml::Tabl
                     ));
                     continue;
                 };
+                if crate_name(name) == "windows-sys" {
+                    let mut got: Vec<&str> = resolved
+                        .get("features")
+                        .and_then(|f| f.as_array())
+                        .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+                        .unwrap_or_default();
+                    got.sort_unstable();
+                    let mut want: Vec<&str> = WINDOWS_SYS_FEATURES
+                        .iter()
+                        .find(|(c, _)| *c == rel)
+                        .map(|(_, f)| f.to_vec())
+                        .unwrap_or_default();
+                    want.sort_unstable();
+                    if where_ != "target.cfg(windows).dependencies" || got != want {
+                        found.push(format!(
+                            "{file}: [{where_}] {name}: only under [target.'cfg(windows)'.dependencies], with exactly the features {want:?} (found {got:?})"
+                        ));
+                    }
+                }
                 if let Some(t) = resolved.as_table() {
                     if let Some(pkg) = t.get("package").and_then(|v| v.as_str())
                         && crate_name(pkg) != crate_name(name)

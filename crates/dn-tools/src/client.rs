@@ -364,7 +364,6 @@ impl McpClient {
         let task = tokio::spawn(async move {
             let mut watch = dn_sandbox::MemoryWatch::new(pid);
             loop {
-                tokio::time::sleep(MEMORY_POLL).await;
                 let (back, checked) = tokio::task::spawn_blocking(move || {
                     let c = watch.check(limit);
                     (watch, c)
@@ -379,6 +378,7 @@ impl McpClient {
                 let why = match checked {
                     dn_sandbox::MemoryCheck::Within => {
                         watch = back.expect("a check that ran returns its watch");
+                        tokio::time::sleep(MEMORY_POLL).await;
                         continue;
                     }
                     // The program has ended: nothing left to watch.
