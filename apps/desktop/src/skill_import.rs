@@ -146,9 +146,9 @@ enum Kind {
     NotText,
 }
 
-/// What a file is, from its name and its first bytes: an extension that runs, a `#!` line, an
+/// What a file is, from its name and its bytes: an extension that runs, a `#!` line, an
 /// executable's signature (ELF, Windows PE, Mach-O), then whether it is text at all.
-fn classify(rel: &Path, head: &[u8], truncated: bool) -> Kind {
+fn classify(rel: &Path, head: &[u8]) -> Kind {
     let ext = rel
         .extension()
         .and_then(|e| e.to_str())
@@ -173,17 +173,9 @@ fn classify(rel: &Path, head: &[u8], truncated: bool) -> Kind {
     {
         return Kind::Program;
     }
-    let text = !head.contains(&0)
-        && match std::str::from_utf8(head) {
-            Ok(_) => true,
-            // A multi-byte character cut by the end of what was read is not a fault.
-            Err(e) => truncated && e.error_len().is_none(),
-        };
+    let text = !head.contains(&0) && std::str::from_utf8(head).is_ok();
     if text { Kind::Text } else { Kind::NotText }
 }
-
-/// How much of a file is read to tell what it is.
-const HEAD_BYTES: usize = 8192;
 
 /// Refuses a skill that holds a script, a program or a file that isn't text. `files` are the
 /// path inside the skill and where to read it.
@@ -191,14 +183,15 @@ fn check_kinds(files: &[(PathBuf, PathBuf)]) -> Result<(), Refusal> {
     let mut programs = Vec::new();
     let mut not_text = None;
     for (rel, from) in files {
-        let mut head = Vec::with_capacity(HEAD_BYTES);
+        // The whole file: the size limit has been checked before this, so at most 1 MB in all.
+        let mut head = Vec::new();
         open_plain(from)
-            .and_then(|f| Read::take(f, HEAD_BYTES as u64).read_to_end(&mut head))
+            .and_then(|f| Read::take(f, MAX_BYTES + 1).read_to_end(&mut head))
             .map_err(|_| Refusal::BadFormat {
                 message: unreadable(),
             })?;
         let shown = rel.display().to_string().replace('\\', "/");
-        match classify(rel, &head, head.len() == HEAD_BYTES) {
+        match classify(rel, &head) {
             Kind::Text => {}
             Kind::Script => programs.push(ProgramFile {
                 path: shown,
@@ -700,7 +693,7 @@ const MAX_ZIP_ENTRIES: usize = 500;
 /// longer than `RATIO_FLOOR`.
 const MAX_RATIO: u64 = 100;
 const RATIO_FLOOR: u64 = 64 * 1024;
-const ZIP_STAGING: &str = ".skills-import-zip-";
+const PICK_STAGING: &str = ".skills-import-pick-";
 
 fn bad(message: impl Into<String>) -> Refusal {
     Refusal::BadFormat {
@@ -713,16 +706,45 @@ fn io_bad(what: &str, e: io::Error) -> Refusal {
     bad(format!("Couldn't {what}."))
 }
 
-/// Removes the folder `extract_zip` made for a pick, if this path is inside one.
-pub fn discard_extracted(path: &Path) {
-    if let Some(parent) = path.parent()
-        && parent
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with(ZIP_STAGING))
-    {
-        let _ = fs::remove_dir_all(parent);
+/// A new holder for a pick, next to the skills folder, where `sweep_stale` finds it.
+fn pick_holder(user_dir: &Path) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    user_dir.with_file_name(format!("{PICK_STAGING}{}-{nanos}", std::process::id()))
+}
+
+/// Removes the holder a pick was put in (`extract_zip` and `stage_folder` make them), if this
+/// path is one: `<data>/.skills-import-pick-*/<name>`, in the same folder as the skills
+/// folder. Any other path, whatever its parent is called, is left alone.
+pub fn discard_extracted(path: &Path, user_dir: &Path) {
+    let Some(holder) = path.parent() else { return };
+    let named = holder
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with(PICK_STAGING));
+    if named && holder.parent().is_some() && holder.parent() == user_dir.parent() {
+        let _ = fs::remove_dir_all(holder);
     }
+}
+
+/// Copies a folder the person chose into a holder of the app's own, with the same checks as
+/// the review (links, special files, names, size, kinds), and returns the copy. The review
+/// and Add skill then both work on this copy, so what is added is exactly what was read and
+/// nothing in the original folder can change in between.
+pub fn stage_folder(src: &Path, user_dir: &Path) -> Result<PathBuf, Refusal> {
+    let inspected = inspect(src, user_dir).map_err(|message| Refusal::BadFormat { message })?;
+    limits_and_kinds(&inspected)?;
+    let holder = pick_holder(user_dir);
+    let root = holder.join(&inspected.name);
+    if let Err(e) = copy_into(&root, &inspected) {
+        let _ = fs::remove_dir_all(&holder);
+        return Err(bad(match e {
+            Refused::Exists(m) | Refused::Blocked(m) | Refused::Other(m) => m,
+        }));
+    }
+    Ok(root)
 }
 
 /// Reads a skill's .zip into a folder next to the skills folder and returns that folder
@@ -886,11 +908,7 @@ pub fn extract_zip(zip: &Path, user_dir: &Path) -> Result<PathBuf, Refusal> {
             "The skill's name uses lowercase letters, numbers and single hyphens, for example \"meeting-notes\".",
         ));
     }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or_default();
-    let holder = user_dir.with_file_name(format!("{ZIP_STAGING}{}-{nanos}", std::process::id()));
+    let holder = pick_holder(user_dir);
     let root = holder.join(&name);
     let result = (|| -> Result<(), Refusal> {
         fs::create_dir_all(&root).map_err(|e| io_bad("unpack the zip", e))?;
@@ -1475,11 +1493,18 @@ mod tests {
                 path: "pic.dat".into()
             })
         );
-        // A long text with a multi-byte character cut at the 8 KB read is still text.
+        // Text that goes bad after the first 8 KB is still refused: the whole file is read.
+        let src = skill(&t.0.join("e"), "late-bytes");
+        let mut late = vec![b'a'; 20_000];
+        late.push(0xff);
+        put(&src, "notes/late.md", &late);
+        assert!(matches!(
+            review(&src, &user, |_| false),
+            Err(Refusal::NotText { path }) if path == "notes/late.md"
+        ));
+        // A long text with multi-byte characters is text.
         let src = skill(&t.0.join("e"), "long-text");
-        let mut s = "a".repeat(HEAD_BYTES - 1);
-        s.push('é'); // two bytes, the second past the read
-        put(&src, "notes/long.md", s.as_bytes());
+        put(&src, "notes/long.md", "é".repeat(20_000).as_bytes());
         assert!(review(&src, &user, |_| false).is_ok());
     }
 
@@ -1704,7 +1729,7 @@ mod tests {
                     .iter()
                     .all(|f| !f.path.contains("MACOSX") && !f.path.contains("DS_Store"))
             );
-            discard_extracted(&root);
+            discard_extracted(&root, &user);
             assert!(leftovers(&t).is_empty(), "{:?}", leftovers(&t));
         }
     }
@@ -1819,5 +1844,162 @@ mod tests {
             extract_zip(&t.0.join("n.zip"), &user),
             Err(Refusal::BadFormat { .. })
         ));
+    }
+
+    #[test]
+    fn only_a_holder_the_app_made_next_to_the_skills_folder_is_ever_deleted() {
+        let t = Tmp::new("discard");
+        let user = user_dir(&t);
+        let data = user.parent().unwrap();
+        // A folder the person chose that happens to sit in a directory with the holder's name.
+        let theirs = t.0.join(".skills-import-pick-mine/notes");
+        fs::create_dir_all(&theirs).unwrap();
+        fs::write(theirs.join("keep.md"), "mine").unwrap();
+        discard_extracted(&theirs, &user);
+        assert!(theirs.join("keep.md").exists());
+        // Same name, but beside the skills folder: that is the app's own place.
+        let own = data.join(".skills-import-pick-1-1/some-skill");
+        fs::create_dir_all(&own).unwrap();
+        // A path with no such parent, and the skills folder's own children, are left alone.
+        fs::create_dir_all(user.join("haiku")).unwrap();
+        discard_extracted(&user.join("haiku"), &user);
+        discard_extracted(Path::new("/"), &user);
+        assert!(user.join("haiku").exists());
+        discard_extracted(&own, &user);
+        assert!(!data.join(".skills-import-pick-1-1").exists());
+    }
+
+    #[test]
+    fn a_picked_folder_is_copied_at_review_time_so_a_later_change_to_it_isnt_added() {
+        let t = Tmp::new("stage");
+        let user = user_dir(&t);
+        let src = skill(&t.0.join("e"), "meeting-notes");
+        let lib = library(&user); // loading sweeps old holders, so it comes first
+        let root = stage_folder(&src, &user).unwrap();
+        assert_eq!(root.file_name().unwrap(), "meeting-notes");
+        let r = review(&root, &user, |_| false).unwrap();
+        // The person reads this; then the original changes (a script appears, SKILL.md changes).
+        put(&src, "run.sh", b"echo hi\n");
+        fs::write(src.join("SKILL.md"), "changed").unwrap();
+        assert_eq!(
+            import(&root, &user, false, |p| crate::skills::check_staged(
+                &lib, p
+            )),
+            Ok("meeting-notes".to_string())
+        );
+        // What was added is the reviewed copy.
+        assert!(!user.join("meeting-notes/run.sh").exists());
+        assert_eq!(
+            fs::read_to_string(user.join("meeting-notes/SKILL.md")).unwrap(),
+            fs::read_to_string(root.join("SKILL.md")).unwrap()
+        );
+        assert_ne!(
+            fs::read_to_string(user.join("meeting-notes/SKILL.md")).unwrap(),
+            "changed"
+        );
+        assert_eq!(r.name, "meeting-notes");
+        discard_extracted(&root, &user);
+        assert!(leftovers(&t).is_empty());
+        // A folder that fails the checks leaves no holder.
+        let bad_src = skill(&t.0.join("e"), "has-script");
+        put(&bad_src, "x.sh", b"echo\n");
+        assert!(matches!(
+            stage_folder(&bad_src, &user),
+            Err(Refusal::Programs { .. })
+        ));
+        assert!(leftovers(&t).is_empty());
+    }
+
+    /// Writes `n` bytes of `a` as one deflated entry after SKILL.md, then rewrites every size
+    /// field of that entry (local header and central directory) to `lie`.
+    fn zip_with_understated_size(t: &Tmp, n: usize, lie: u32) -> PathBuf {
+        use std::io::Write as _;
+        let path = t.0.join("z.zip");
+        let mut w = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        let o = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        w.start_file("SKILL.md", o).unwrap();
+        w.write_all(MD).unwrap();
+        w.start_file("notes/big.md", o).unwrap();
+        // Not all one byte, so the packing ratio doesn't give it away first.
+        let body: Vec<u8> = (0..n)
+            .map(|i| b'a' + ((i * 7 + i / 13) % 26) as u8)
+            .collect();
+        w.write_all(&body).unwrap();
+        w.finish().unwrap();
+        let mut bytes = fs::read(&path).unwrap();
+        // Central directory entries: "PK\x01\x02", uncompressed size at +24. The last one is big.md.
+        let cd: Vec<usize> = bytes
+            .windows(4)
+            .enumerate()
+            .filter(|(_, w)| *w == b"PK\x01\x02")
+            .map(|(i, _)| i)
+            .collect();
+        let at = *cd.last().unwrap();
+        bytes[at + 24..at + 28].copy_from_slice(&lie.to_le_bytes());
+        let lh: Vec<usize> = bytes
+            .windows(4)
+            .enumerate()
+            .filter(|(_, w)| *w == b"PK\x03\x04")
+            .map(|(i, _)| i)
+            .collect();
+        let at = *lh.last().unwrap();
+        bytes[at + 22..at + 26].copy_from_slice(&lie.to_le_bytes());
+        fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_zip_whose_header_understates_the_size_is_still_stopped_at_one_megabyte() {
+        let t = Tmp::new("ziplie");
+        let user = user_dir(&t);
+        let zip = zip_with_understated_size(&t, 3 * 1024 * 1024, 100);
+        let r = extract_zip(&zip, &user);
+        assert!(r.is_err(), "{r:?}");
+        assert!(hidden_leftovers(&t).is_empty());
+        // Nothing bigger than the limit was written anywhere under the data folder.
+        fn biggest(dir: &Path) -> u64 {
+            fs::read_dir(dir)
+                .map(|rd| {
+                    rd.flatten()
+                        .map(|e| match e.metadata() {
+                            Ok(m) if m.is_dir() => biggest(&e.path()),
+                            Ok(m) => m.len(),
+                            Err(_) => 0,
+                        })
+                        .max()
+                        .unwrap_or(0)
+                })
+                .unwrap_or(0)
+        }
+        assert!(biggest(&t.0.join("data")) <= MAX_BYTES);
+    }
+
+    #[test]
+    fn an_encrypted_entry_and_a_name_with_a_nul_byte_are_refused() {
+        let t = Tmp::new("zipenc");
+        let user = user_dir(&t);
+        let zip = make_zip(&t, &[("SKILL.md", MD), ("notes/secret.md", b"data")]);
+        let mut bytes = fs::read(&zip).unwrap();
+        // Set the "encrypted" bit (flag bit 0) in the central directory entry of secret.md.
+        let cd: Vec<usize> = bytes
+            .windows(4)
+            .enumerate()
+            .filter(|(_, w)| *w == b"PK\x01\x02")
+            .map(|(i, _)| i)
+            .collect();
+        bytes[*cd.last().unwrap() + 8] |= 1;
+        fs::write(&zip, bytes).unwrap();
+        let err = extract_zip(&zip, &user).unwrap_err();
+        assert!(
+            matches!(&err, Refusal::BadFormat { message } if message.contains("password")),
+            "{err:?}"
+        );
+        let zip = make_zip(&t, &[("SKILL.md", MD), ("notes/a\0b.md", b"x")]);
+        assert!(matches!(
+            extract_zip(&zip, &user),
+            Err(Refusal::BadFormat { .. })
+        ));
+        assert!(hidden_leftovers(&t).is_empty());
     }
 }
