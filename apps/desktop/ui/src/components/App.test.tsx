@@ -642,6 +642,7 @@ function fakeApi() {
       answers_left: 0,
       job_stopped: false,
       model_calls: 0,
+      job_left: false,
       jobs_paused: false,
       jobs_were_paused: false,
       jobs_error: null,
@@ -969,6 +970,7 @@ describe("App", () => {
         answers_left: 0,
         job_stopped: true,
         model_calls: 0,
+        job_left: false,
         jobs_paused: true,
         jobs_were_paused: false,
         jobs_error: null,
@@ -990,11 +992,20 @@ describe("App", () => {
     expect(stopEverything).toHaveBeenCalledTimes(1);
     // Gone again once nothing runs.
     await waitFor(() => expect(screen.queryByRole("button", { name: "Stop everything" })).toBeNull());
-    // The keyboard and the Mac menu reach the same command.
+    // The keyboard and the Mac menu reach the same command, a moment apart.
+    await new Promise((r) => setTimeout(r, 600));
     fireEvent.keyDown(window, { key: ">", code: "Period", ctrlKey: true, shiftKey: true });
     await waitFor(() => expect(stopEverything).toHaveBeenCalledTimes(2));
+    await new Promise((r) => setTimeout(r, 600));
     await act(async () => menu());
     await waitFor(() => expect(stopEverything).toHaveBeenCalledTimes(3));
+    // On a Mac the menu and the key can both report one press: it runs once.
+    await new Promise((r) => setTimeout(r, 600));
+    fireEvent.keyDown(window, { key: ">", code: "Period", metaKey: true, shiftKey: true });
+    await act(async () => menu());
+    await waitFor(() => expect(stopEverything).toHaveBeenCalledTimes(4));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(stopEverything).toHaveBeenCalledTimes(4);
   });
 
   it("discloses AI answers: first-run notice, composer line, labelled answers", async () => {

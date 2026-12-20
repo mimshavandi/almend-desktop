@@ -15,6 +15,7 @@ const summary = (over: Partial<StopSummary> = {}): StopSummary => ({
   answers_left: 0,
   job_stopped: false,
   model_calls: 0,
+  job_left: false,
   jobs_paused: true,
   jobs_were_paused: false,
   jobs_error: null,
@@ -68,7 +69,7 @@ describe("what Stop everything says (design StopEverything)", () => {
 
   it("resumes the Node's jobs too when it paused them", () => {
     const resume = vi.fn();
-    summaryToast(summary({ node: { state: "paused" } }), resume).action?.onAction();
+    summaryToast(summary({ node: { state: "paused", resumable: true } }), resume).action?.onAction();
     expect(resume).toHaveBeenCalledWith(true, true);
   });
 });
@@ -154,6 +155,21 @@ describe("the Stop everything button", () => {
     expect(api.stopEverything).toHaveBeenCalledTimes(1);
     await act(async () => release(summary()));
     expect(await screen.findByText("Stopped 2 answers and paused background jobs.")).toBeTruthy();
+  });
+
+  it("leaves a Node pause the person set alone: no Resume jobs for it", () => {
+    const t = summaryToast(
+      summary({ jobs_were_paused: true, node: { state: "paused", resumable: false } }),
+      vi.fn(),
+    );
+    expect(t.action).toBeUndefined();
+  });
+
+  it("says a job that hadn't ended in time may still finish, and doesn't call it stopped", () => {
+    const t = summaryToast(summary({ job_left: true, job_stopped: false, answers: 0 }), vi.fn());
+    expect(t.tone).toBe("warning");
+    expect(t.title).toContain("A background job didn't end in time and may still finish.");
+    expect(t.title).not.toContain("Stopped a background job");
   });
 
   it("leaves a pause the person set alone: no Resume jobs for it", () => {

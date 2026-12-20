@@ -218,6 +218,9 @@ pub struct AppState {
     side_calls: Mutex<HashMap<u64, CancelToken>>,
     /// Set while Stop everything runs, so a second one is refused (#1252).
     pub(crate) stopping: std::sync::atomic::AtomicBool,
+    /// Set while Stop everything stops what runs here: no answer starts and no model call of no
+    /// chat keeps running meanwhile (#1252), so nothing slips in between the look and the stop.
+    pub(crate) refusing: std::sync::atomic::AtomicBool,
     /// Per chat, the model its "allow for this chat" answers were given under (#878). Kept
     /// here, not read from the chat, whose model can also change by sync.
     pub grants_model: Mutex<HashMap<Id, String>>,
@@ -401,6 +404,7 @@ impl AppState {
             running: Mutex::new(HashMap::new()),
             side_calls: Mutex::new(HashMap::new()),
             stopping: std::sync::atomic::AtomicBool::new(false),
+            refusing: std::sync::atomic::AtomicBool::new(false),
             grants_model: Mutex::new(HashMap::new()),
             live: Mutex::new(HashMap::new()),
             removed_keys: Mutex::new(HashMap::new()),
@@ -725,6 +729,14 @@ impl AppState {
     /// Reserves the conversation's single generation slot *before* anything is written.
     pub fn reserve(self: &Arc<Self>, conversation_id: Id) -> IpcResult<Reservation> {
         let mut running = lock(&self.running);
+        // Checked under the lock Stop everything takes its list under: an answer is either in
+        // that list or refused here, never missed.
+        if self.refusing.load(Ordering::SeqCst) {
+            return Err(IpcError::new(
+                "stopping",
+                "Almend is stopping everything. Try again in a moment.",
+            ));
+        }
         if running.contains_key(&conversation_id) {
             return Err(IpcError::new(
                 "busy",
@@ -834,6 +846,10 @@ impl AppState {
     pub fn track_side_call(self: &Arc<Self>, cancel: &CancelToken) -> SideCall {
         let id = self.next_token.fetch_add(1, Ordering::Relaxed);
         lock(&self.side_calls).insert(id, cancel.clone());
+        // One that starts while Stop everything stops the rest is stopped with them.
+        if self.refusing.load(Ordering::SeqCst) {
+            cancel.cancel();
+        }
         SideCall {
             state: Arc::clone(self),
             id,

@@ -1494,6 +1494,7 @@ export function createMockApi(): Api {
         answers_left: 0,
         job_stopped: false,
         model_calls: 0,
+        job_left: false,
         jobs_paused: answers > 0,
         jobs_were_paused: false,
         jobs_error: null,

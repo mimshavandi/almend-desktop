@@ -412,7 +412,7 @@ export interface Settings {
   remote_servers?: unknown[];
   /** Where the person said they are, for Gemini's free-tier terms (#854); never guessed. */
   gemini_region?: Region;
-  /** The most tokens one answer may use, input and output of all its steps (#1252); missing = 200,000. */
+  /** The most tokens one answer may add to the chat: what it writes plus what its tools return (#1252); missing = 200,000. */
   answer_token_limit?: number;
 }
 
@@ -427,7 +427,7 @@ export interface StopRunning {
 }
 
 /** What happened on the paired Node when everything was stopped. */
-export type NodeStop = { state: "not_paired" } | { state: "paused" } | { state: "no_answer"; message: string };
+export type NodeStop = { state: "not_paired" } | { state: "paused"; resumable: boolean } | { state: "no_answer"; message: string };
 
 /** The result of Stop everything (#1252). */
 export interface StopSummary {
@@ -437,6 +437,8 @@ export interface StopSummary {
   /** Of those, answers that had not ended in time. */
   answers_left: number;
   job_stopped: boolean;
+  /** A job was running and hadn't ended when the wait was over: it may still finish. */
+  job_left: boolean;
   model_calls: number;
   /** This computer's background jobs are paused. */
   jobs_paused: boolean;

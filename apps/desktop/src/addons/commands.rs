@@ -265,6 +265,23 @@ pub async fn node_addons_set_paused(state: AppStateRef<'_>, paused: bool) -> Ipc
     set_node_paused(state.inner(), paused, ANSWER_SECS).await
 }
 
+/// Whether the paired Node holds its jobs paused now, as it reports; `None` when it can't be
+/// asked in `answer_secs`. Stop everything (#1252) reads it before pausing, so that **Resume
+/// jobs** never lifts a pause the person set.
+pub(crate) async fn node_jobs_paused(
+    state: &std::sync::Arc<crate::state::AppState>,
+    answer_secs: u64,
+) -> Option<bool> {
+    let (_, _, mut ch) = crate::node::member_channel(state).await.ok()?;
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(answer_secs),
+        dn_sync::transport::request_addon_list(&mut ch),
+    )
+    .await;
+    let _ = ch.close().await;
+    answer.ok()?.ok().map(|l| l.jobs_paused)
+}
+
 /// [`node_addons_set_paused`], waiting `answer_secs` for the Node's answer; Stop everything
 /// (#1252) waits less than the add-ons screen does.
 pub(crate) async fn set_node_paused(

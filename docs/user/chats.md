@@ -26,7 +26,7 @@ If an answer stops early, a note says why: it hit the length limit, it reached t
 
 ## The limit for one answer
 
-An answer may use up to **200,000 tokens**, counting everything sent to the model and everything it wrote, over all its steps. An answer that reaches the limit stops, keeps what it wrote, and says "This answer stopped at its limit of 200,000 tokens." with **Change limit**. Change it in **Settings › General › Limits**: type a whole number of tokens from 1,024 to 10,000,000 (the line under the field says about how many words that is) or choose **Reset to default**. A new limit applies from the next answer. An answer also stops after 10 minutes, or after 8 steps of using tools.
+An answer may add up to **200,000 tokens** to the chat: what it writes plus what its tools return, over all its steps. The chat it started from is not counted. An answer that reaches the limit stops, keeps what it wrote, and says "This answer stopped at its limit of 200,000 tokens." with **Change limit**. Change it in **Settings › General › Limits**: type a whole number of tokens from 1,024 to 10,000,000 (the line under the field says about how many words that is) or choose **Reset to default**. A new limit applies from the next answer. An answer also stops after 10 minutes, or after 8 steps of using tools.
 
 ## Your chats
 

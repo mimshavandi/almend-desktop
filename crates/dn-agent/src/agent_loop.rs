@@ -42,8 +42,11 @@ pub struct LoopConfig {
     pub max_tool_error_streak: u32,
     /// The run's wall-clock limit (#513); `None` for none.
     pub time_limit: Option<std::time::Duration>,
-    /// The most tokens the run may use, input and output of every step summed (#1252); `None`
-    /// for no limit. A run that reaches it stops, keeps what it wrote, and says so.
+    /// The most tokens the run may add to the chat (#1252): what it writes plus what its tools
+    /// return and the prompt grows by, summed over its steps. The conversation it was given
+    /// (the first step's prompt) is not counted, and a step's prompt is not counted again in
+    /// the next. `None` for no limit. A run that reaches it stops, keeps what it wrote, and
+    /// says so.
     pub max_total_tokens: Option<u64>,
     /// The run belongs to an incognito chat (passed to tools, #510).
     pub incognito: bool,
@@ -59,7 +62,7 @@ pub const MAX_IDENTICAL_CALLS: u32 = 3;
 pub const MODEL_FAILED_PREFIX: &str = "This model couldn't finish after ";
 
 /// How the stop note of a run that used up its tokens starts. The UI shows **Change limit**
-/// for a message whose note starts with it (design StopEverything, approved 2026-12-20).
+/// for a message whose note starts with it (design StopEverything).
 pub const TOKEN_LIMIT_PREFIX: &str = "This answer stopped at its limit of ";
 
 /// The note for [`StopReason::TokenLimit`]: "This answer stopped at its limit of 200,000
@@ -379,8 +382,11 @@ async fn run(
     let mut call_counts: std::collections::HashMap<(String, String), u32> =
         std::collections::HashMap::new();
     let mut error_streak = 0u32;
-    // Tokens the finished steps used, input and output (#1252).
+    // Tokens the finished steps added to the chat (#1252): their output, and the prompt's
+    // growth since the step before (what the tools returned). `last_total` is the step
+    // before's input and output, which the next prompt contains.
     let mut spent: u64 = 0;
+    let mut last_total: Option<u64> = None;
     let token_limit = cfg.max_total_tokens;
     // Set once a step of this run has called one of `cfg.low_after_tools`.
     let mut low_now = false;
@@ -463,6 +469,7 @@ async fn run(
         // What this step has used before it reports its own usage: the prompt as built, and
         // the bytes streamed so far (text, reasoning, tool calls being written) as tokens.
         let step_input = last.0.map_or(0, |c| u64::from(c.used_tokens));
+        let grown = last_total.map_or(0, |t| step_input.saturating_sub(t));
         let mut streamed: u64 = 0;
         // The size of the tool call being written, and of the ones written before it.
         let (mut calls_before, mut call_now) = (0u64, 0u64);
@@ -541,13 +548,18 @@ async fn run(
                         }
                     }
                     builder.reported(u.input_tokens);
-                    spent += if u.input_tokens == 0 && u.output_tokens == 0 {
+                    let (input, output) = if u.input_tokens == 0 && u.output_tokens == 0 {
                         // A server that reports no usage: what the step is known to have used,
                         // so the limit still adds up over steps.
-                        step_input + (streamed + calls_before + call_now) / BYTES_PER_TOKEN
+                        (
+                            step_input,
+                            (streamed + calls_before + call_now) / BYTES_PER_TOKEN,
+                        )
                     } else {
-                        u64::from(u.input_tokens) + u64::from(u.output_tokens)
+                        (u64::from(u.input_tokens), u64::from(u.output_tokens))
                     };
+                    spent += output + last_total.map_or(0, |t| input.saturating_sub(t));
+                    last_total = Some(input + output);
                     on_event(AgentEvent::StepFinished {
                         step,
                         finish_reason,
@@ -559,8 +571,7 @@ async fn run(
             // loop inside one answer is stopped without waiting for the step to end.
             if !got_done
                 && let Some(limit) = token_limit
-                && spent + step_input + (streamed + calls_before + call_now) / BYTES_PER_TOKEN
-                    > limit
+                && spent + grown + (streamed + calls_before + call_now) / BYTES_PER_TOKEN > limit
             {
                 over_limit = true;
                 break;

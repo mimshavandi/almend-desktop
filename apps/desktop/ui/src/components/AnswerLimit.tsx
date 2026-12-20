@@ -1,6 +1,6 @@
-// Settings › General › Limits (#1252; design StopEverything, approved 2026-12-20): the most
-// tokens one answer may use, input and output of all its steps together. It applies to the
-// next answer; an answer that reaches it stops and keeps what it wrote.
+// Settings › General › Limits (#1252; design StopEverything): the most tokens one answer may
+// add to the chat, what it writes plus what its tools return. It applies to the next answer;
+// an answer that reaches it stops and keeps what it wrote.
 
 import { useEffect, useId, useState } from "react";
 import type { Api } from "../ipc/commands";

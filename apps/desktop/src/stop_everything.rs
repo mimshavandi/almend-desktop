@@ -31,6 +31,7 @@ const ANSWER_WAIT: Duration = if cfg!(test) {
 /// How long the paired Node gets to answer once reached, and how long the whole attempt (the
 /// connection included) may take: the person is waiting for the result.
 const NODE_ANSWER_SECS: u64 = 10;
+const NODE_LOOK_SECS: u64 = 3;
 const NODE_TOTAL: Duration = Duration::from_secs(15);
 
 /// What is running now, for the toolbar button and its tooltip.
@@ -64,8 +65,10 @@ pub fn running(state: &AppState) -> Running {
 pub enum NodeStop {
     /// This computer has no Node.
     NotPaired,
-    /// The Node paused its jobs and said so.
-    Paused,
+    /// The Node paused its jobs and said so. `resumable`: they were running before, so
+    /// **Resume jobs** may start them again; a pause the person set (or one the Node
+    /// couldn't say) is left as it is.
+    Paused { resumable: bool },
     /// The Node didn't confirm; its jobs may still be running.
     NoAnswer { message: String },
 }
@@ -79,8 +82,10 @@ pub struct Summary {
     pub answers: u32,
     /// Of those, answers that had not ended in time: they may still store their text.
     pub answers_left: u32,
-    /// A job was running and was stopped.
+    /// A job was running and has ended.
     pub job_stopped: bool,
+    /// A job was running and had not ended when the wait was over: it may still finish.
+    pub job_left: bool,
     /// Model calls of no chat that were cancelled.
     pub model_calls: u32,
     /// This computer's background jobs are paused.
@@ -105,6 +110,7 @@ pub async fn run(state: &Arc<AppState>) -> IpcResult<Summary> {
 struct ClearOnDrop(Arc<AppState>);
 impl Drop for ClearOnDrop {
     fn drop(&mut self) {
+        self.0.refusing.store(false, Ordering::SeqCst);
         self.0.stopping.store(false, Ordering::SeqCst);
     }
 }
@@ -117,6 +123,7 @@ async fn stop(state: &Arc<AppState>) -> IpcResult<Summary> {
             answers: 0,
             answers_left: 0,
             job_stopped: false,
+            job_left: false,
             model_calls: 0,
             jobs_paused: false,
             jobs_were_paused: false,
@@ -124,6 +131,9 @@ async fn stop(state: &Arc<AppState>) -> IpcResult<Summary> {
             node: NodeStop::NotPaired,
         });
     }
+    // From here until the Node is asked: no new answer starts (so none is missed between the
+    // look and the stop), and a model call that starts is stopped with the others.
+    state.refusing.store(true, Ordering::SeqCst);
     // 1. Answers.
     let (answers, answers_left) = state.stop_answers(ANSWER_WAIT).await;
     // 2. Jobs here, which pausing stops. Their model calls end with them.
@@ -135,17 +145,33 @@ async fn stop(state: &Arc<AppState>) -> IpcResult<Summary> {
             .await
             .map_err(|e| IpcError::new("stop", e.to_string()))?
     };
+    // The job ends with its cancel, a little later: it is reported as stopped once it has.
+    let mut job_left = job_running && paused.is_ok();
+    let until = std::time::Instant::now() + ANSWER_WAIT;
+    while job_left && std::time::Instant::now() < until {
+        if !state.addons.jobs.is_running() {
+            job_left = false;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     // 3. Model calls of no chat.
     let model_calls = state.stop_side_calls();
+    // What runs here is stopped: answers may start again, though jobs stay paused.
+    state.refusing.store(false, Ordering::SeqCst);
     // The Node last: it may take its whole wait, and everything here is already stopped.
-    let node = match tokio::time::timeout(
-        NODE_TOTAL,
-        crate::addons::commands::set_node_paused(state, true, NODE_ANSWER_SECS),
-    )
+    let node = match tokio::time::timeout(NODE_TOTAL, async {
+        let was = crate::addons::commands::node_jobs_paused(state, NODE_LOOK_SECS).await;
+        crate::addons::commands::set_node_paused(state, true, NODE_ANSWER_SECS)
+            .await
+            .map(|paused| (paused, was))
+    })
     .await
     {
-        Ok(Ok(true)) => NodeStop::Paused,
-        Ok(Ok(false)) => NodeStop::NoAnswer {
+        Ok(Ok((true, was))) => NodeStop::Paused {
+            resumable: was == Some(false),
+        },
+        Ok(Ok((false, _))) => NodeStop::NoAnswer {
             message: "The Node didn't pause its jobs.".into(),
         },
         Ok(Err(e)) if e.code == "node_not_paired" => NodeStop::NotPaired,
@@ -158,7 +184,8 @@ async fn stop(state: &Arc<AppState>) -> IpcResult<Summary> {
         idle: false,
         answers: answers as u32,
         answers_left: answers_left as u32,
-        job_stopped: job_running && paused.is_ok(),
+        job_stopped: job_running && paused.is_ok() && !job_left,
+        job_left,
         model_calls: model_calls as u32,
         jobs_paused: paused.is_ok(),
         jobs_were_paused,
@@ -231,32 +258,30 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn an_answer_started_in_the_same_chat_meanwhile_is_left_alone() {
+    async fn a_chat_whose_answer_ends_in_the_stop_cant_start_the_next_until_it_is_over() {
         let st = test_state();
         let c = st.create_conversation().unwrap();
         let (token, cancel) = st.reserve(c.id).unwrap().into_parts();
-        let newer = Arc::new(std::sync::Mutex::new(None));
+        let refused = Arc::new(std::sync::Mutex::new(None));
         {
-            let (st, newer) = (Arc::clone(&st), Arc::clone(&newer));
+            let (st, refused) = (Arc::clone(&st), Arc::clone(&refused));
             tokio::spawn(async move {
                 cancel.cancelled().await;
                 // The first answer ends, and the person sends the next one at once.
                 st.release(c.id, token);
-                *newer.lock().unwrap() = Some(st.reserve(c.id).unwrap().into_parts());
+                *refused.lock().unwrap() = Some(st.reserve(c.id).err().map(|e| e.code));
             });
         }
         let s = run(&st).await.unwrap();
         assert_eq!((s.answers, s.answers_left), (1, 0));
-        let (_, newer_cancel) = newer
-            .lock()
-            .unwrap()
-            .take()
-            .expect("the next answer started");
-        assert!(
-            !newer_cancel.is_cancelled(),
-            "the new answer was not stopped"
+        assert_eq!(
+            refused.lock().unwrap().take().unwrap(),
+            Some("stopping"),
+            "the next answer waits for the stop to end"
         );
-        assert_eq!(running(&st).answers, 1);
+        // Once it is over the chat is free again.
+        assert_eq!(running(&st).answers, 0);
+        assert!(st.reserve(c.id).is_ok());
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -270,6 +295,70 @@ mod tests {
         assert!(cancel.is_cancelled());
         drop(guard);
         assert_eq!(running(&st).model_calls, 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn no_answer_starts_while_it_stops_and_none_is_missed() {
+        let st = test_state();
+        let c = st.create_conversation().unwrap();
+        st.refusing.store(true, Ordering::SeqCst);
+        assert_eq!(st.reserve(c.id).err().unwrap().code, "stopping");
+        let late = st.track_side_call(&dn_agent::CancelToken::new());
+        drop(late);
+        st.refusing.store(false, Ordering::SeqCst);
+        assert!(st.reserve(c.id).is_ok());
+    }
+
+    /// Chats that start while a stop runs are either stopped with it or refused, never left
+    /// running: tried from several threads with a stop pressed in the middle.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_answer_that_starts_as_it_stops_is_stopped_or_refused() {
+        for _ in 0..25 {
+            let st = test_state();
+            let first = st.create_conversation().unwrap();
+            let (token, cancel) = st.reserve(first.id).unwrap().into_parts();
+            {
+                // Ends when it is stopped, as an answer does.
+                let st = Arc::clone(&st);
+                tokio::spawn(async move {
+                    cancel.cancelled().await;
+                    st.release(first.id, token);
+                });
+            }
+            let chats: Vec<_> = (0..8)
+                .map(|_| st.create_conversation().unwrap().id)
+                .collect();
+            let go = Arc::new(std::sync::Barrier::new(2));
+            let starter = {
+                let (st, go, rt) = (
+                    Arc::clone(&st),
+                    Arc::clone(&go),
+                    tokio::runtime::Handle::current(),
+                );
+                std::thread::spawn(move || {
+                    go.wait();
+                    let mut started = Vec::new();
+                    for c in chats {
+                        if let Ok(r) = st.reserve(c) {
+                            let (token, cancel) = r.into_parts();
+                            // Each ends when it is stopped, as an answer does.
+                            let (st, waits) = (Arc::clone(&st), cancel.clone());
+                            rt.spawn(async move {
+                                waits.cancelled().await;
+                                st.release(c, token);
+                            });
+                            started.push(cancel);
+                        }
+                    }
+                    started
+                })
+            };
+            go.wait();
+            run(&st).await.unwrap();
+            for cancel in starter.join().unwrap() {
+                assert!(cancel.is_cancelled(), "an answer that started was missed");
+            }
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

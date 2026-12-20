@@ -199,8 +199,8 @@ pub struct Settings {
     /// guessed; `None` until answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gemini_region: Option<dn_providers::presets::Region>,
-    /// Settings › General › Limits: the most tokens one answer may use, input and output of
-    /// all its steps together (#1252). `None`: [`DEFAULT_ANSWER_TOKEN_LIMIT`]. Read when an
+    /// Settings › General › Limits: the most tokens one answer may add to the chat: what it
+    /// writes plus what its tools return (#1252), not the chat it was given. `None`: [`DEFAULT_ANSWER_TOKEN_LIMIT`]. Read when an
     /// answer starts, so a change applies to the next answer only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer_token_limit: Option<u32>,

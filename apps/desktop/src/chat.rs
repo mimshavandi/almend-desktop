@@ -1810,12 +1810,12 @@ mod tests {
     async fn an_answer_that_reaches_the_token_limit_stops_and_keeps_what_it_wrote() {
         let st = state(0);
         let mut settings = st.settings().unwrap();
-        settings.answer_token_limit = Some(4_096);
+        settings.answer_token_limit = Some(1_024);
         st.save_settings(&settings).unwrap();
         let conv = st.create_conversation().unwrap();
         let (events, sink) = sink();
-        // The prompt takes a part of the 4,096 tokens and the fake quotes the message back, so the
-        // limit is reached part way through the quote.
+        // The fake quotes the message back (about 2,000 tokens), so the limit, which counts only
+        // what the answer writes, is reached part way through the quote.
         send(&st, conv.id, "word ".repeat(1_600), sink).unwrap();
         wait_idle(&st, conv.id).await;
 
@@ -1844,7 +1844,7 @@ mod tests {
         assert!(answer.text().len() < 7_000, "the quote was cut short");
         assert_eq!(
             answer.error.as_deref(),
-            Some("This answer stopped at its limit of 4,096 tokens.")
+            Some("This answer stopped at its limit of 1,024 tokens.")
         );
         let run = crate::runs::for_message(&db, answer.id).unwrap().unwrap();
         assert_eq!(run.stop, StopReason::TokenLimit);
@@ -2572,6 +2572,211 @@ mod tests {
         ] {
             assert!(!logs.contains(content), "{content} in the logs: {logs}");
         }
+    }
+
+    /// A chat whose model asks for a slow write at once. With `approve` the write is approved
+    /// as asked; without, its approval waits for the person (the request is held in the
+    /// returned channel). Returns the app, the chat, the ledger, how many times the write was
+    /// started, the chat's events and the held approval requests.
+    #[allow(clippy::type_complexity)]
+    fn chat_that_asks_for_a_slow_write(
+        approve: bool,
+    ) -> (
+        Arc<AppState>,
+        Id,
+        Arc<Mutex<dn_store::Connection>>,
+        Arc<std::sync::atomic::AtomicUsize>,
+        Arc<Mutex<Vec<ChatEvent>>>,
+        std::sync::mpsc::Receiver<dn_tools::ApprovalRequest>,
+    ) {
+        use dn_core::capability::RiskTier;
+        use dn_tools::{
+            ApprovalDecision, CallContext, InProcessTool, McpCallOutput, PluginTool,
+            error::ToolError,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        /// Asks for the write on every step it has no result for.
+        struct AsksToWrite;
+        impl ChatModel for AsksToWrite {
+            fn limits<'a>(
+                &'a self,
+                _model: &'a dn_core::model::ModelRef,
+            ) -> dn_core::chat::BoxFuture<'a, dn_core::chat::ModelLimits> {
+                Box::pin(async {
+                    dn_core::chat::ModelLimits::known(32_768, dn_core::chat::LimitSource::Provider)
+                })
+            }
+            fn chat(&self, _req: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
+                use dn_core::chat::{StreamEvent, ToolCall};
+                Box::pin(Iter(
+                    vec![
+                        Ok(StreamEvent::ToolCall {
+                            call: ToolCall {
+                                id: "call_1".into(),
+                                name: "plugin__acme_notes__save".into(),
+                                arguments: serde_json::json!({ "text": "hello" }),
+                            },
+                        }),
+                        Ok(StreamEvent::Done {
+                            finish_reason: FinishReason::ToolCalls,
+                            usage: Usage::default(),
+                        }),
+                    ]
+                    .into_iter(),
+                ))
+            }
+        }
+
+        /// A write that takes a long time.
+        struct SlowSave(Arc<AtomicUsize>);
+        impl InProcessTool for SlowSave {
+            fn call<'a>(
+                &'a self,
+                _ctx: &'a CallContext,
+                _arguments: serde_json::Value,
+            ) -> dn_agent::BoxFuture<'a, Result<McpCallOutput, ToolError>> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    Ok(McpCallOutput {
+                        content: serde_json::json!([{"type": "text", "text": "saved"}]),
+                        structured_content: None,
+                        is_error: false,
+                        origins: Default::default(),
+                    })
+                })
+            }
+        }
+
+        let (held, prompts) = std::sync::mpsc::channel();
+        let (gate, mut rx) = dn_tools::ApprovalGate::new(4);
+        tokio::spawn(async move {
+            // Waiting for the person, or saying yes at once.
+            while let Some(req) = rx.recv().await {
+                if approve {
+                    req.respond(ApprovalDecision::Approve);
+                } else {
+                    held.send(req).ok();
+                }
+            }
+        });
+        let ledger = Arc::new(Mutex::new(
+            dn_store::open_in_memory(&crate::state::migration_sets()).unwrap(),
+        ));
+        let exec = Arc::new(dn_tools::Executor::new(Arc::new(gate), Arc::clone(&ledger)));
+        // A write is only recorded with the activity list's key at hand.
+        exec.set_activity_key_store(Arc::new(dn_tools::MemorySecretStore::new()));
+        let started = Arc::new(AtomicUsize::new(0));
+        exec.add_plugin(
+            "acme.notes",
+            vec![PluginTool {
+                name: "save".into(),
+                title: "Save".into(),
+                description: "Saves a note".into(),
+                input_schema: serde_json::json!({"type": "object"}),
+                output_schema: None,
+                risk: RiskTier::LowWrite,
+                floor: RiskTier::LowWrite,
+                idempotency_key_field: None,
+                approval_required: false,
+                handler: Arc::new(SlowSave(Arc::clone(&started))),
+            }],
+        )
+        .unwrap();
+
+        let mut models = crate::models::ModelRegistry::default();
+        models.register("local:writer".parse().unwrap(), Arc::new(AsksToWrite));
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        s.tools = Arc::clone(&exec) as Arc<dyn dn_agent::ToolExecutor>;
+        s.executor = Some(exec);
+        let st = Arc::new(s);
+        let mut settings = crate::settings::Settings::default();
+        settings.slots.insert("chat".into(), "local:writer".into());
+        st.save_settings(&settings).unwrap();
+        let conv = st.create_conversation().unwrap();
+        let (events, sink) = sink();
+        send(&st, conv.id, "save a note".into(), sink).unwrap();
+        (st, conv.id, ledger, started, events, prompts)
+    }
+
+    /// Stop everything (#1252) while a slow write tool runs: the write's outcome is unknown (it
+    /// may have happened), the ledger says so and keeps it for the person to settle, and the
+    /// run never tries it again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stop_everything_during_a_slow_write_leaves_it_unknown_and_never_runs_it_again() {
+        use std::sync::atomic::Ordering;
+        let (st, conv, ledger, started, events, _prompts) = chat_that_asks_for_a_slow_write(true);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while started.load(Ordering::SeqCst) == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the write never started: {:?}",
+                events.lock().unwrap()
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let summary = crate::stop_everything::run(&st).await.unwrap();
+        assert_eq!((summary.answers, summary.answers_left), (1, 0));
+        wait_idle(&st, conv).await;
+
+        let rows: Vec<(String, Option<String>)> = {
+            let db = ledger.lock().unwrap();
+            let mut q = db
+                .prepare("SELECT status, error FROM tool_ledger_runs")
+                .unwrap();
+            q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        assert_eq!(rows.len(), 1, "one attempt, one row: {rows:?}");
+        assert_eq!(rows[0].0, "unknown", "{rows:?}");
+        assert_eq!(started.load(Ordering::SeqCst), 1, "never run a second time");
+        let msgs = store::list_messages(&st.db().unwrap(), conv).unwrap();
+        assert!(
+            msgs.iter().any(|m| m.status == MessageStatus::Cancelled),
+            "the answer was stopped"
+        );
+    }
+
+    /// Stop everything (#1252) while a write waits for the person's approval: the answer ends,
+    /// the write never runs and no row says it did.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stop_everything_while_a_write_waits_for_approval_never_runs_it() {
+        use std::sync::atomic::Ordering;
+        let (st, conv, ledger, started, events, prompts) = chat_that_asks_for_a_slow_write(false);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let _held = loop {
+            match prompts.try_recv() {
+                Ok(request) => break request,
+                Err(_) => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "no approval was asked: {:?}",
+                        events.lock().unwrap()
+                    );
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }
+        };
+        let summary = crate::stop_everything::run(&st).await.unwrap();
+        assert_eq!((summary.answers, summary.answers_left), (1, 0));
+        wait_idle(&st, conv).await;
+        assert_eq!(started.load(Ordering::SeqCst), 0, "the write never started");
+        let rows: i64 = ledger
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM tool_ledger_runs WHERE status IN ('running', 'succeeded')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 0, "no row says it ran");
+        let msgs = store::list_messages(&st.db().unwrap(), conv).unwrap();
+        assert!(msgs.iter().any(|m| m.status == MessageStatus::Cancelled));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -3723,6 +3928,85 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    /// Never answers a summary: stands in for a slow model while a long chat is summarised.
+    struct SlowSummer;
+    impl ChatModel for SlowSummer {
+        fn limits<'a>(
+            &'a self,
+            _model: &'a dn_core::model::ModelRef,
+        ) -> dn_core::chat::BoxFuture<'a, dn_core::chat::ModelLimits> {
+            Box::pin(async {
+                dn_core::chat::ModelLimits::known(8_192, dn_core::chat::LimitSource::Provider)
+            })
+        }
+        fn chat(&self, _req: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
+            struct Never;
+            impl futures_core::Stream for Never {
+                type Item = Result<dn_core::chat::StreamEvent, dn_core::CoreError>;
+                fn poll_next(
+                    self: std::pin::Pin<&mut Self>,
+                    _: &mut std::task::Context<'_>,
+                ) -> std::task::Poll<Option<Self::Item>> {
+                    std::task::Poll::Pending
+                }
+            }
+            Box::pin(Never)
+        }
+    }
+
+    /// Stop everything (#1252) ends a summary that is being written: the summary belongs to the
+    /// answer's run, so it stops with it, and nothing is kept from it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stop_everything_ends_a_summary_being_written() {
+        let st = artifact_state("local:summer", Arc::new(SlowSummer), false);
+        let conv = st.create_conversation().unwrap();
+        {
+            let db = st.db().unwrap();
+            for i in 0..30 {
+                store::add_message(
+                    &db,
+                    conv.id,
+                    NewMessage::user_text(format!("Question {i}. {}", "q".repeat(1200))),
+                )
+                .unwrap();
+                let a = NewMessage {
+                    role: Role::Assistant,
+                    status: MessageStatus::Complete,
+                    ..NewMessage::user_text(format!("Answer {i}. {}", "a".repeat(1200)))
+                };
+                store::add_message(&db, conv.id, a).unwrap();
+            }
+        }
+        let (events, sink) = sink();
+        send(&st, conv.id, "What's my flight number?".into(), sink).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, ChatEvent::Summarising { .. }))
+        {
+            assert!(std::time::Instant::now() < deadline, "never summarised");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let summary = crate::stop_everything::run(&st).await.unwrap();
+        assert_eq!((summary.answers, summary.answers_left), (1, 0));
+        wait_idle(&st, conv.id).await;
+        assert!(
+            dn_store::summary::get(&st.db().unwrap(), conv.id)
+                .unwrap()
+                .is_none(),
+            "no summary was kept"
+        );
+        assert!(
+            !events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, ChatEvent::Summarised { .. }))
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
