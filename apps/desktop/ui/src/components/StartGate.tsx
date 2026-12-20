@@ -22,7 +22,7 @@ export function StartGate({
     api.watchStart((p) => {
       if (live) setPhase(p);
     }).catch((e: unknown) => {
-      if (live) setPhase({ kind: "failed", details: errorMessage(e) });
+      if (live) setPhase({ kind: "failed", details: errorMessage(e), opened: false });
     });
     return () => {
       live = false;
@@ -36,7 +36,7 @@ export function StartGate({
     case "encrypting":
       return <Encrypting />;
     case "failed":
-      return <CannotStart api={api} details={phase.details} />;
+      return <CannotStart api={api} details={phase.details} opened={phase.opened} />;
     case "ready":
       return <>{children(phase.notice)}</>;
   }
@@ -57,15 +57,17 @@ function Encrypting() {
   );
 }
 
-function CannotStart({ api, details }: { api: StartApi; details: string }) {
+function CannotStart({ api, details, opened }: { api: StartApi; details: string; opened: boolean }) {
   return (
     <main className="start" data-testid="start-failed">
       <div className="start-drag" data-tauri-drag-region />
       <div className="start-body">
-        <h1>Almend can't open your data</h1>
+        <h1>{opened ? "Almend couldn't finish starting" : "Almend can't open your data"}</h1>
         <InlineMessage tone="error" action={<StartActions api={api} details={details} />}>
-          Almend couldn't start. Your data hasn't been changed. Try again, and if it keeps happening, copy the details
-          and report a problem.
+          {opened
+            ? "Almend opened your data but couldn't finish starting."
+            : "Almend couldn't start. Your data is still in its folder."}{" "}
+          Try again, and if it keeps happening, copy the details and report a problem.
         </InlineMessage>
       </div>
     </main>
@@ -82,7 +84,7 @@ export function StartActions({
   details: string;
   children?: ReactNode;
 }) {
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<"yes" | "no" | null>(null);
   return (
     <span className="start-actions">
       <Button size="sm" onClick={() => void api.restartApp()}>
@@ -92,10 +94,13 @@ export function StartActions({
         size="sm"
         variant="ghost"
         onClick={() => {
-          void navigator.clipboard?.writeText(details).then(() => setCopied(true));
+          // The clipboard can refuse: it is said, not left looking like nothing happened.
+          const write = navigator.clipboard?.writeText(details);
+          if (write === undefined) setCopied("no");
+          else write.then(() => setCopied("yes"), () => setCopied("no"));
         }}
       >
-        {copied ? "Copied" : "Copy details"}
+        {copied === "yes" ? "Copied" : copied === "no" ? "Couldn't copy" : "Copy details"}
       </Button>
       {children}
     </span>

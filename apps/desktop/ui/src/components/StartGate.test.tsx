@@ -45,15 +45,37 @@ describe("The start (ADR-0038)", () => {
     const copied = vi.fn(async () => {});
     Object.defineProperty(navigator, "clipboard", { value: { writeText: copied }, configurable: true });
     render(<StartGate api={s.api}>{() => <p>the app</p>}</StartGate>);
-    await s.send({ kind: "failed", details: "could not open the local database: disk gone" });
+    await s.send({ kind: "failed", details: "could not open the local database: disk gone", opened: false });
 
     expect(screen.getByRole("heading", { name: "Almend can't open your data" })).toBeTruthy();
+    expect(screen.getByText(/Your data is still in its folder\./)).toBeTruthy();
     expect(screen.queryByText("the app")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Copy details" }));
     await waitFor(() => expect(copied).toHaveBeenCalledWith("could not open the local database: disk gone"));
     expect(await screen.findByRole("button", { name: "Copied" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(s.restartApp).toHaveBeenCalledOnce();
+  });
+
+  it("says it by case: the data opened and a later step failed", async () => {
+    const s = starting();
+    render(<StartGate api={s.api}>{() => <p>the app</p>}</StartGate>);
+    await s.send({ kind: "failed", details: "could not finish starting: no menu", opened: true });
+    expect(screen.getByRole("heading", { name: "Almend couldn't finish starting" })).toBeTruthy();
+    expect(screen.getByText(/Almend opened your data but couldn't finish starting\./)).toBeTruthy();
+    expect(screen.queryByText(/still in its folder/)).toBeNull();
+  });
+
+  it("says Couldn't copy when the clipboard refuses", async () => {
+    const s = starting();
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: async () => Promise.reject(new Error("no")) },
+      configurable: true,
+    });
+    render(<StartGate api={s.api}>{() => <p>the app</p>}</StartGate>);
+    await s.send({ kind: "failed", details: "x", opened: false });
+    fireEvent.click(screen.getByRole("button", { name: "Copy details" }));
+    expect(await screen.findByRole("button", { name: "Couldn't copy" })).toBeTruthy();
   });
 
   it("fails clearly when the start can't be followed at all", async () => {

@@ -820,7 +820,7 @@ export type StartPhase =
   | { kind: "opening" }
   | { kind: "encrypting" }
   | { kind: "ready"; notice: StartNotice | null }
-  | { kind: "failed"; details: string };
+  | { kind: "failed"; details: string; opened: boolean };
 
 export interface AppInfo {
   version: string;
