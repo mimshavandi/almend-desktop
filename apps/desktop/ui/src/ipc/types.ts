@@ -783,7 +783,7 @@ export type McpSandboxView =
 
 /** The choice from the form. */
 export type McpSandboxInput =
-  | { mode: "unsandboxed" }
+  | { mode: "unsandboxed"; trusted: boolean }
   | { mode: "sandboxed"; allow: string[]; read: string[]; executables: string[] };
 
 /** Whether the sandbox can be used on this computer. */
@@ -809,7 +809,17 @@ export interface McpSandboxActivity {
 }
 
 export type McpTransportView =
-  | { type: "stdio"; command: string; args: string[]; env: McpValueView[]; sandbox: McpSandboxView }
+  | {
+      type: "stdio";
+      command: string;
+      args: string[];
+      env: McpValueView[];
+      sandbox: McpSandboxView;
+      /** The most memory it may use before it is stopped, in MB. */
+      memory_mb: number;
+      /** The most one call may take, in seconds. */
+      call_seconds: number;
+    }
   | {
       type: "streamable_http";
       url: string;
@@ -901,7 +911,7 @@ export interface McpValueInput {
 }
 
 export type McpTransportInput =
-  | { type: "stdio"; command: string; args: string[]; env: McpValueInput[]; sandbox?: McpSandboxInput }
+  | { type: "stdio"; command: string; args: string[]; env: McpValueInput[]; sandbox?: McpSandboxInput; limits?: { memory_mb: number | null; call_seconds: number | null } }
   | {
       type: "streamable_http";
       url: string;

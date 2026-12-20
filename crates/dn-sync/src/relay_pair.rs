@@ -416,14 +416,19 @@ impl RelayOffer {
         let added = match answer {
             PersonAnswer::Confirmed { by } => {
                 let r = &join.request;
-                Some(DeviceList::add(
-                    &lock_db(db),
-                    &r.identity,
-                    &r.name,
-                    r.kind,
-                    by,
-                    now_ms,
-                ))
+                let conn = lock_db(db);
+                // Listed as not seen at minor 10 yet: a request through the Relay carries no
+                // protocol minor (and can't: older Nodes refuse unknown fields in it). Until it
+                // syncs at 10 it keeps message versions off, and once they're on, a device
+                // below 10 is refused at its first sync (dn-sync.md §6.3.1).
+                Some(
+                    DeviceList::add(&conn, &r.identity, &r.name, r.kind, by, now_ms).and_then(
+                        |d| {
+                            crate::versions::record_minor(&conn, d.id, 0, now_ms.max(0) as u64)?;
+                            Ok(d)
+                        },
+                    ),
+                )
             }
             PersonAnswer::Declined => None,
         };
@@ -757,6 +762,18 @@ mod tests {
         assert_eq!(pending.answer(&s.relay, &s.phone).await.unwrap(), Some(()));
         let members = DeviceList::members(&s.db.lock().unwrap()).unwrap();
         assert_eq!(members.len(), 1);
+        // Recorded as not seen at minor 10 yet, so it keeps message versions off until it
+        // syncs.
+        let minor: i64 =
+            s.db.lock()
+                .unwrap()
+                .query_row(
+                    "SELECT minor FROM sync_member_minor WHERE device = ?1",
+                    [device.id.to_hex()],
+                    |r| r.get(0),
+                )
+                .unwrap();
+        assert_eq!(minor, 0);
     }
 
     #[tokio::test]
