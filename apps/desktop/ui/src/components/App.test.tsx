@@ -114,7 +114,7 @@ Element.prototype.releasePointerCapture ??= () => {};
 Element.prototype.scrollIntoView ??= () => {};
 
 /** Opens Settings on a section through the section list (#174). */
-async function openSettings(section: "General" | "Models" | "Tools" | "Skills") {
+async function openSettings(section: "General" | "Models" | "Tools" | "Skills" | "About") {
   fireEvent.click(await screen.findByRole("button", { name: /^Settings/ }));
   const nav = await screen.findByRole("navigation", { name: "Settings sections" });
   fireEvent.click(within(nav).getByRole("button", { name: section }));
@@ -1625,8 +1625,15 @@ describe("App", () => {
     expect(await screen.findByText("Paste the key first.")).toBeTruthy();
     expect(key.getAttribute("aria-invalid")).toBe("true");
 
+    // Privacy is on About, not General (the owner asked for About to be its own tab).
     settingsSection("General");
     expect(await screen.findByRole("heading", { level: 1, name: "General" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Privacy" })).toBeNull();
+    expect(screen.queryByText("Where your data goes")).toBeNull();
+    expect(screen.queryByRole("heading", { level: 2, name: "Version" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Check for updates/ })).toBeNull();
+    settingsSection("About");
+    expect(await screen.findByRole("heading", { level: 1, name: "About" })).toBeTruthy();
     expect(screen.getByText(/Read-only tools run without asking/)).toBeTruthy();
     // No inert telemetry switch; a plain statement instead (T-STORE-11).
     expect(await screen.findByText(/Almend collects no usage data/)).toBeTruthy();
@@ -1651,7 +1658,7 @@ describe("App", () => {
     const { api, launch } = fakeApi();
     launch.mode = "self_update"; // the GitHub row shows only in a build that updates itself
     render(<App api={api} />);
-    await openSettings("General");
+    await openSettings("About");
     const list = await screen.findByRole("list", { name: "Where your data goes" });
     const rows = [...list.querySelectorAll(".row-title")].map((t) => t.textContent);
     expect(rows).toEqual(titles);
@@ -1730,6 +1737,32 @@ describe("App", () => {
     await waitFor(() => expect(confirm.disabled).toBe(false));
   });
 
+  it("opens on About when About was the page open last", async () => {
+    try {
+      localStorage.setItem("dn.settings", JSON.stringify({ section: "about" }));
+      const { api } = fakeApi();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: /^Settings/ }));
+      expect(await screen.findByRole("heading", { level: 1, name: "About" })).toBeTruthy();
+      expect(screen.getByRole("heading", { level: 2, name: "Version" })).toBeTruthy();
+      expect(screen.getByRole("heading", { level: 2, name: "Privacy" })).toBeTruthy();
+    } finally {
+      localStorage.removeItem("dn.settings");
+    }
+  });
+
+  it("opens on General when the saved Settings page is unknown", async () => {
+    try {
+      localStorage.setItem("dn.settings", JSON.stringify({ section: "no-such-page" }));
+      const { api } = fakeApi();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: /^Settings/ }));
+      expect(await screen.findByRole("heading", { level: 1, name: "General" })).toBeTruthy();
+    } finally {
+      localStorage.removeItem("dn.settings");
+    }
+  });
+
   it("shows the build channel and commit on the About screen", async () => {
     const { api } = fakeApi();
     api.appInfo = async () => ({
@@ -1742,7 +1775,7 @@ describe("App", () => {
       updates: "off",
     });
     render(<App api={api} />);
-    await openSettings("General");
+    await openSettings("About");
     expect(await screen.findByText("Preview build (unsigned), commit 1a2b3c4")).toBeTruthy();
   });
 
@@ -2197,6 +2230,7 @@ describe("Launch update check (#95)", () => {
     const notice = await screen.findByTestId("update-notice");
     expect(notice.textContent).toContain("Almend 0.2.0 is available.");
     fireEvent.click(screen.getByRole("button", { name: "View update" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "About" })).toBeTruthy();
     expect(await screen.findByText(/Version 0.2.0 is available/)).toBeTruthy();
     expect(screen.queryByTestId("update-notice")).toBeNull();
     expect(installs).toBe(0);
@@ -3209,16 +3243,16 @@ describe("Settings sections (#174)", () => {
     await openSettings("General");
     const nav = screen.getByRole("navigation", { name: "Settings sections" });
     const items = within(nav).getAllByRole("button");
-    expect(items.map((b) => b.textContent)).toEqual(["General", "Models", "Voice", "Tools", "Skills", "Memory", "Node"]);
+    expect(items.map((b) => b.textContent)).toEqual(["General", "Models", "Voice", "Tools", "Skills", "Memory", "Node", "About"]);
     expect(items[0]!.getAttribute("aria-current")).toBe("page");
     // Roving focus: only the open section is in the Tab order.
-    expect(items.map((b) => b.tabIndex)).toEqual([0, -1, -1, -1, -1, -1, -1]);
+    expect(items.map((b) => b.tabIndex)).toEqual([0, -1, -1, -1, -1, -1, -1, -1]);
     items[0]!.focus();
     fireEvent.keyDown(items[0]!, { key: "ArrowDown" });
     expect(await screen.findByRole("heading", { level: 1, name: "Models" })).toBeTruthy();
     await waitFor(() => expect(document.activeElement?.textContent).toBe("Models"));
     fireEvent.keyDown(document.activeElement!, { key: "End" });
-    expect(await screen.findByRole("heading", { level: 1, name: "Node" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { level: 1, name: "About" })).toBeTruthy();
     fireEvent.keyDown(document.activeElement!, { key: "Home" });
     expect(await screen.findByRole("heading", { level: 1, name: "General" })).toBeTruthy();
   });
@@ -3253,6 +3287,7 @@ describe("Settings sections (#174)", () => {
         "Memory",
         "Node",
         "Add-ons",
+        "About",
       ]),
     );
   });

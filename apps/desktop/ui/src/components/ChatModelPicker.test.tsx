@@ -58,3 +58,36 @@ describe("ChatModelPicker long names (#1049)", () => {
     expect(rule).toMatch(/overflow-wrap:\s*anywhere/);
   });
 });
+
+describe("ChatModelPicker: models not in Almend's list (#1248)", () => {
+  it("labels the one that isn't in the catalogue, with the full text as its name, and not the other", async () => {
+    const c = catalog() as unknown as { local_models: unknown[] };
+    c.local_models = [
+      { id: "short", origin: "catalog", model_ref: "local:short", repo: "", quant: "Q4_K_M" },
+      { id: "long", origin: "hub", model_ref: "local:long", repo: "org/long-GGUF", quant: "IQ4_NL" },
+    ];
+    render(
+      <TooltipProvider>
+        <ChatModelPicker
+          catalog={c as unknown as ModelCatalog}
+          presets={null}
+          model="local:short"
+          defaultModel={null}
+          streaming={false}
+          limited={{}}
+          open
+          onOpenChange={() => {}}
+          onPick={() => {}}
+          onSetUp={() => {}}
+        />
+      </TooltipProvider>,
+    );
+    const menu = await screen.findByRole("menu");
+    const long = within(menu).getByRole("menuitemradio", { name: new RegExp(LONG) });
+    expect(long.textContent).toContain("Not on list");
+    expect(long.textContent).toContain("(not on almend's list)");
+    const short = within(menu).getByRole("menuitemradio", { name: /Phi-4-mini/ });
+    expect(short.textContent).not.toContain("Not on list");
+    fireEvent.keyDown(menu, { key: "Escape" });
+  });
+});
