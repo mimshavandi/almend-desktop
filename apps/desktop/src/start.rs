@@ -101,10 +101,11 @@ pub async fn watch_start(start: State<'_, Start>, on_event: Channel<Phase>) -> I
 }
 
 /// "Try again": the start runs again from the top, which is what a failed encryption or an
-/// unavailable password store needs.
+/// unavailable password store needs. Through the normal exit, so what a running app stops
+/// at exit (tool servers, downloads, the window's place) is stopped.
 #[tauri::command]
 pub fn restart_app(app: tauri::AppHandle) {
-    app.restart();
+    app.request_restart();
 }
 
 #[cfg(test)]
