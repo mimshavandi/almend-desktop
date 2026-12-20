@@ -116,16 +116,36 @@ pub struct Library {
     bundled: Option<PathBuf>,
     user: Option<PathBuf>,
     loaded: RwLock<Arc<Loaded>>,
+    /// The folder the person picked for Import, until they confirm or the next pick.
+    pending_import: std::sync::Mutex<Option<PathBuf>>,
 }
 
 impl Library {
+    pub fn set_pending_import(&self, p: Option<PathBuf>) {
+        *self
+            .pending_import
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = p;
+    }
+
+    pub fn take_pending_import(&self) -> Option<PathBuf> {
+        self.pending_import
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+
     /// Loads `<skills>/library` and the user's folder. A file that doesn't load is left
     /// out; the rest still load. Problems in the user's folder are kept for Settings.
     pub fn load(skills: Option<&Path>, user: Option<PathBuf>) -> Self {
+        if let Some(u) = user.as_deref() {
+            crate::skill_import::sweep_stale(u);
+        }
         let lib = Self {
             bundled: skills.map(|d| d.join(LIBRARY_DIR)),
             user,
             loaded: Default::default(),
+            pending_import: Default::default(),
         };
         lib.reload();
         lib
@@ -195,35 +215,15 @@ impl Library {
             let ruleset = dn_skillscan::Ruleset::builtin(&dn_skillscan::Limits::default());
             for s in skills {
                 let file = format!("{}/{}", s.name, dn_agent::chat_skill::SKILL_FILE);
-                if s.name == dn_artifacts::protocol::GUIDE_DOC {
+                if let Some(message) = name_refusal(
+                    &s.name,
+                    out.skills.iter().any(|b| b.skill.name == s.name),
+                    taken,
+                ) {
                     out.problems.push(SkillProblem {
                         file,
                         source: SkillSource::User,
-                        message: format!(
-                            "\"{}\" is a built-in guide's name. Rename the folder and the name \
-                             in the file.",
-                            s.name
-                        ),
-                    });
-                    continue;
-                }
-                if out.skills.iter().any(|b| b.skill.name == s.name) {
-                    out.problems.push(SkillProblem {
-                        file,
-                        source: SkillSource::User,
-                        message: format!(
-                            "A built-in skill is already called \"{}\". Rename the folder and \
-                             the name in the file.",
-                            s.name
-                        ),
-                    });
-                    continue;
-                }
-                if taken == MAX_USER_SKILLS {
-                    out.problems.push(SkillProblem {
-                        file,
-                        source: SkillSource::User,
-                        message: format!("Only {MAX_USER_SKILLS} of your skills can load."),
+                        message,
                     });
                     continue;
                 }
@@ -237,14 +237,7 @@ impl Library {
                         continue;
                     }
                 };
-                let mut texts = vec![
-                    ("SKILL.md description", s.description.as_str()),
-                    ("SKILL.md", s.instructions.as_str()),
-                ];
-                if let Some(l) = &local {
-                    texts.push(("SKILL.local.md", l.as_str()));
-                }
-                if let Err(message) = scan_blocks(&ruleset, &folder, &texts) {
+                if let Err(message) = scan_skill(&ruleset, &folder, &s, local.as_deref()) {
                     out.problems.push(SkillProblem {
                         file,
                         source: SkillSource::User,
@@ -393,6 +386,75 @@ fn scan_blocks(
         "The skill scanner stopped it from loading: {}.",
         why.join("; ")
     ))
+}
+
+/// Scans a person's skill the way `reload` does: its folder, and the exact texts that will be served.
+fn scan_skill(
+    ruleset: &std::result::Result<dn_skillscan::Ruleset, dn_skillscan::RuleError>,
+    folder: &Path,
+    s: &ChatSkill,
+    local: Option<&str>,
+) -> std::result::Result<(), String> {
+    let mut texts = vec![
+        ("SKILL.md description", s.description.as_str()),
+        ("SKILL.md", s.instructions.as_str()),
+    ];
+    if let Some(l) = local {
+        texts.push(("SKILL.local.md", l));
+    }
+    scan_blocks(ruleset, folder, &texts)
+}
+
+/// Why a person's skill of this name can't load, apart from what is in its files: a built-in
+/// guide's name, a built-in skill's name, or the cap on their skills (`taken` already load).
+fn name_refusal(name: &str, is_builtin: bool, taken: usize) -> Option<String> {
+    if name == dn_artifacts::protocol::GUIDE_DOC {
+        return Some(format!(
+            "\"{name}\" is a built-in guide's name. Rename the folder and the name in the file."
+        ));
+    }
+    if is_builtin {
+        return Some(format!(
+            "A built-in skill is already called \"{name}\". Rename the folder and the name in the file."
+        ));
+    }
+    (taken >= MAX_USER_SKILLS).then(|| format!("Only {MAX_USER_SKILLS} of your skills can load."))
+}
+
+/// Whether a folder that is about to become one of the person's skills would load: the same
+/// format check, allowlist check and scanner as `reload`. `Err` is the reason, for Settings.
+/// The folder's own name must be the skill's name, as for any skill. `lib` is what is loaded now.
+pub fn check_staged(lib: &Library, folder: &Path) -> std::result::Result<(), String> {
+    let first = |e: &ManifestError| {
+        e.problems
+            .iter()
+            .map(|p| match p.path.trim_start_matches('/') {
+                "" => p.message.clone(),
+                field => format!("{field}: {}", p.message),
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    let s = dn_agent::chat_skill::load(&folder.join(dn_agent::chat_skill::SKILL_FILE))
+        .map_err(|e| first(&e))?;
+    // The same name rules as `reload`. A skill that replaces one of the same name adds none.
+    let now = lib.current();
+    let taken = now
+        .skills
+        .iter()
+        .filter(|k| k.source == SkillSource::User && k.skill.name != s.name)
+        .count();
+    let builtin = now
+        .skills
+        .iter()
+        .any(|k| k.source == SkillSource::Builtin && k.skill.name == s.name);
+    if let Some(message) = name_refusal(&s.name, builtin, taken) {
+        return Err(message);
+    }
+    ToolAllowlist::new(&s.allowed_tools)?;
+    let local = dn_agent::chat_skill::load_local(folder, &s).map_err(|e| first(&e))?;
+    let ruleset = dn_skillscan::Ruleset::builtin(&dn_skillscan::Limits::default());
+    scan_skill(&ruleset, folder, &s, local.as_deref())
 }
 
 /// A load error as Settings shows it: the file relative to the folder, and each problem

@@ -809,6 +809,7 @@ async fn run(a: RunArgs) -> Result<(), String> {
             // `dn run` never asks for the provider's own search; a call's progress is for a UI.
             StreamEvent::ToolCallProgress { .. }
             | StreamEvent::WebCitations { .. }
+            | StreamEvent::WebSearchRan
             | StreamEvent::SearchSuggestions { .. } => {}
             StreamEvent::Done {
                 finish_reason,

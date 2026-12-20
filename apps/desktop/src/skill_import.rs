@@ -1,0 +1,947 @@
+//! Settings › Skills › Add skill › Import a skill folder.
+//!
+//! The person picks a folder in the system picker; the app, not the page, holds the pick, so
+//! the page can't make it copy a path of its own choosing. The folder is checked, copied to a
+//! staging folder next to the skills folder, **checked again as a skill** (the same format
+//! check and skill scanner `Library::reload` uses, ADR-0023), and only then renamed into
+//! place. A skill the scanner blocks is never put in the skills folder, and a skill it
+//! replaces is kept. There is no other way in. Files are copied as they are, so a script in the folder comes across too; the loader and scanner decide whether the skill loads.
+//!
+//! The copy refuses what a person wouldn't expect a skill folder to hold: links of any kind
+//! (they could point at files outside the folder), device files and the like, names Windows
+//! reserves, and folders past the scanner's own limits. Each file is opened and compared
+//! with what was recorded when the folder was checked.
+
+use serde::Serialize;
+use std::fs;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+
+use dn_skillscan::Limits;
+
+/// What the person picked: the skill's folder name, and whether they already have one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PickedSkill {
+    pub name: String,
+    pub exists: bool,
+}
+
+/// Names Windows keeps for devices, with or without an extension, in any case.
+fn reserved(n: &str) -> bool {
+    // Windows drops a trailing dot or space, so such a name can't be created as written.
+    if n.ends_with('.') || n.ends_with(' ') || n.contains([':', '*', '?', '<', '>', '|', '"']) {
+        return true;
+    }
+    let stem = n.split('.').next().unwrap_or(n).to_ascii_lowercase();
+    matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
+        || ["com", "lpt"].iter().any(|p| {
+            stem.strip_prefix(p)
+                .is_some_and(|d| matches!(d.as_bytes(), [b'1'..=b'9']))
+        })
+}
+
+/// A folder name a skill can have: what the skill format allows for `name`, which the folder
+/// name must match.
+fn valid_folder_name(n: &str) -> bool {
+    !reserved(n)
+        && !n.is_empty()
+        && n.len() <= 64
+        && !n.starts_with('-')
+        && !n.ends_with('-')
+        && !n.contains("--")
+        && n.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+fn within(a: &Path, b: &Path) -> bool {
+    a == b || a.starts_with(b)
+}
+
+/// Which file on which volume, where the platform tells us without extra crates.
+fn identity(m: &fs::Metadata) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = m;
+        None
+    }
+}
+
+/// How many names the file has; more than one is a hard link.
+fn nlink(m: &fs::Metadata) -> u64 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        m.nlink()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = m;
+        1
+    }
+}
+
+struct FileEntry {
+    from: PathBuf,
+    rel: PathBuf,
+    /// Size and identity when the folder was checked.
+    len: u64,
+    id: Option<(u64, u64)>,
+}
+
+struct Inspected {
+    name: String,
+    files: Vec<FileEntry>,
+    dirs: Vec<PathBuf>,
+}
+
+fn unreadable() -> String {
+    "Couldn't read a file or folder inside the skill.".into()
+}
+
+/// Checks a picked folder without writing anything: it is a folder with a `SKILL.md`, a name
+/// a skill can have, no links, special files or reserved names, and within the scanner's
+/// limits. Records each file's size and identity for the copy.
+fn inspect(src: &Path, user_dir: &Path) -> Result<Inspected, String> {
+    let meta = fs::symlink_metadata(src).map_err(|_| "Couldn't read that folder.".to_string())?;
+    if !meta.is_dir() {
+        return Err("Choose a folder, not a file or a link.".into());
+    }
+    let src = fs::canonicalize(src).map_err(|_| "Couldn't read that folder.".to_string())?;
+    let name = src
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| valid_folder_name(n))
+        .ok_or_else(|| {
+            "A skill's folder name uses lowercase letters, numbers and single hyphens, for example \"meeting-notes\". Rename the folder and try again.".to_string()
+        })?
+        .to_owned();
+    if let Ok(dest_dir) = fs::canonicalize(user_dir)
+        && (within(&dest_dir, &src) || within(&src, &dest_dir))
+    {
+        return Err(
+            "That folder is, or contains, your skills folder. Choose the skill's own folder."
+                .into(),
+        );
+    }
+    match fs::symlink_metadata(src.join("SKILL.md")) {
+        Ok(m) if m.is_file() => {}
+        _ => return Err("That folder has no SKILL.md file, so it isn't a skill.".into()),
+    }
+    let limits = Limits::default();
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    let mut stack = vec![(src.clone(), PathBuf::new(), 0usize)];
+    let (mut entries, mut bytes) = (0usize, 0u64);
+    while let Some((abs, rel, depth)) = stack.pop() {
+        for e in fs::read_dir(&abs).map_err(|_| unreadable())? {
+            let e = e.map_err(|_| unreadable())?;
+            let (abs_e, rel_e) = (e.path(), rel.join(e.file_name()));
+            entries += 1;
+            if entries > limits.max_entries {
+                return Err(format!(
+                    "That folder has more than {} files and folders, which is too many for a skill.",
+                    limits.max_entries
+                ));
+            }
+            let m = fs::symlink_metadata(&abs_e).map_err(|_| unreadable())?;
+            let shown = rel_e.display();
+            if e.file_name().to_str().is_none_or(reserved) {
+                return Err(format!(
+                    "\"{shown}\" has a name that can't be used on every system (a device name, a character like : * ? < > | \", or a trailing dot or space). Rename it and try again."
+                ));
+            }
+            if m.is_dir() {
+                if depth + 1 > limits.max_depth {
+                    return Err("That folder nests deeper than a skill can.".into());
+                }
+                dirs.push(rel_e.clone());
+                stack.push((abs_e, rel_e, depth + 1));
+            } else if m.is_file() {
+                if nlink(&m) > 1 {
+                    return Err(format!(
+                        "\"{shown}\" is a hard link (the same file under another name). A skill folder can only hold plain files and folders."
+                    ));
+                }
+                bytes += m.len();
+                if bytes > limits.max_total_bytes {
+                    return Err(format!(
+                        "That folder is larger than {} MB, which is too big for a skill.",
+                        limits.max_total_bytes / (1024 * 1024)
+                    ));
+                }
+                files.push(FileEntry {
+                    from: abs_e,
+                    rel: rel_e,
+                    len: m.len(),
+                    id: identity(&m),
+                });
+            } else {
+                return Err(format!(
+                    "\"{shown}\" is a link or a special file. A skill folder can only hold plain files and folders."
+                ));
+            }
+        }
+    }
+    dirs.sort();
+    files.sort_by(|a, b| a.rel.cmp(&b.rel));
+    Ok(Inspected { name, files, dirs })
+}
+
+/// The name the person picked and whether a skill of that name is already in the skills folder.
+pub fn pick(src: &Path, user_dir: &Path) -> Result<PickedSkill, String> {
+    let name = inspect(src, user_dir)?.name;
+    let exists = fs::symlink_metadata(user_dir.join(&name)).is_ok();
+    Ok(PickedSkill { name, exists })
+}
+
+/// Why an import didn't happen.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// A skill of that name is already there and the person hasn't agreed to replace it.
+    Exists(String),
+    /// The copy wouldn't load as a skill (format or scanner). Nothing was changed.
+    Blocked(String),
+    Other(String),
+}
+
+const STAGING_PREFIXES: [&str; 2] = [".skills-import-", ".skills-replaced-"];
+
+fn staging(user_dir: &Path, replaced: bool) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let prefix = STAGING_PREFIXES[usize::from(replaced)];
+    user_dir.with_file_name(format!("{prefix}{}-{nanos}", std::process::id()))
+}
+
+/// Cleans up what an import that was cut short left next to the skills folder (hidden folders
+/// this module made). At start. A half-done import is deleted. A skill that was being replaced
+/// is put back if its place is empty (the app died between the two renames, so the old copy
+/// is the only one); a copy that can't be put back is kept and reported, never deleted.
+pub fn sweep_stale(user_dir: &Path) {
+    let Some(parent) = user_dir.parent() else {
+        return;
+    };
+    let Ok(rd) = fs::read_dir(parent) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !STAGING_PREFIXES.iter().any(|p| name.starts_with(p))
+            || !e.file_type().is_ok_and(|t| t.is_dir())
+        {
+            continue;
+        }
+        if name.starts_with(STAGING_PREFIXES[1]) && !restore_replaced(&e.path(), user_dir) {
+            continue;
+        }
+        let _ = fs::remove_dir_all(e.path());
+    }
+}
+
+/// Puts the skill kept in a `.skills-replaced-*` folder back if nothing is at its place.
+/// False when it should have been put back and wasn't (the folder must stay).
+fn restore_replaced(folder: &Path, user_dir: &Path) -> bool {
+    let Ok(rd) = fs::read_dir(folder) else {
+        return false;
+    };
+    let mut all = true;
+    for e in rd.flatten() {
+        let dest = user_dir.join(e.file_name());
+        if fs::symlink_metadata(&dest).is_ok() {
+            continue; // the new copy is in place; the old one can go
+        }
+        if let Err(err) = fs::create_dir_all(user_dir).and_then(|()| fs::rename(e.path(), &dest)) {
+            tracing::warn!(
+                "skill import: couldn't put back {:?}: {err}; it is kept in {}",
+                e.file_name(),
+                folder.display()
+            );
+            all = false;
+        }
+    }
+    all
+}
+
+fn io_msg(what: &str, e: io::Error) -> Refused {
+    tracing::warn!("skill import: {what}: {e}");
+    Refused::Other(format!("Couldn't {what}."))
+}
+
+fn changed() -> Refused {
+    Refused::Other("A file in the folder changed while it was being copied. Try again.".into())
+}
+
+/// Opens a file for reading without waiting on it: a FIFO swapped in after the check opens at
+/// once and is then refused for not being a plain file, instead of hanging the copy.
+fn open_plain(path: &Path) -> io::Result<fs::File> {
+    let mut o = fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(0x800); // O_NONBLOCK
+    }
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd"
+    ))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(0x4); // O_NONBLOCK
+    }
+    o.open(path)
+}
+
+fn copy_into(stage_skill: &Path, i: &Inspected) -> Result<(), Refused> {
+    fs::create_dir_all(stage_skill).map_err(|e| io_msg("copy the folder", e))?;
+    for d in &i.dirs {
+        fs::create_dir(stage_skill.join(d)).map_err(|e| io_msg("copy the folder", e))?;
+    }
+    for f in &i.files {
+        // The folder was checked a moment ago. What is opened now must be the file that was
+        // checked (same size and, where the platform says, the same file and volume), a plain
+        // file, and no longer than it was: a parent folder swapped for a link, a file swapped
+        // or grown since then is refused.
+        let mut input = open_plain(&f.from).map_err(|e| io_msg("read a file in the folder", e))?;
+        let opened = input
+            .metadata()
+            .map_err(|e| io_msg("read a file in the folder", e))?;
+        if !opened.is_file()
+            || opened.len() != f.len
+            || (f.id.is_some() && identity(&opened) != f.id)
+        {
+            return Err(changed());
+        }
+        // `create_new` and a plain copy: no permissions come across, so a skill's files are
+        // never executable because the source's were.
+        let mut out = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(stage_skill.join(&f.rel))
+            .map_err(|e| io_msg("copy the folder", e))?;
+        let copied = io::copy(&mut Read::take(&mut input, f.len + 1), &mut out)
+            .map_err(|e| io_msg("copy the folder", e))?;
+        if copied != f.len {
+            return Err(changed());
+        }
+    }
+    Ok(())
+}
+
+/// Copies the folder to `user_dir/<name>` once `check` (the loader and scanner) accepts the
+/// copy. The caller reloads the library afterwards.
+pub fn import(
+    src: &Path,
+    user_dir: &Path,
+    replace: bool,
+    check: impl Fn(&Path) -> Result<(), String>,
+) -> Result<String, Refused> {
+    let inspected = inspect(src, user_dir).map_err(Refused::Other)?;
+    let name = inspected.name.clone();
+    let dest = user_dir.join(&name);
+    let exists = fs::symlink_metadata(&dest).is_ok();
+    if exists && !replace {
+        return Err(Refused::Exists(name));
+    }
+    fs::create_dir_all(user_dir).map_err(|e| io_msg("create the skills folder", e))?;
+    // The staged skill sits in a folder of its own name inside the staging folder, so the
+    // check sees it as it will be named.
+    let stage = staging(user_dir, false);
+    let staged = stage.join(&name);
+    let ready =
+        copy_into(&staged, &inspected).and_then(|()| check(&staged).map_err(Refused::Blocked));
+    if let Err(e) = ready {
+        let _ = fs::remove_dir_all(&stage);
+        return Err(e);
+    }
+    let old = if exists {
+        // The old skill goes into a folder of its own, under its own name, so a sweep after a
+        // crash knows where to put it back.
+        let old = staging(user_dir, true);
+        if let Err(e) = fs::create_dir_all(&old).and_then(|()| fs::rename(&dest, old.join(&name))) {
+            let _ = fs::remove_dir_all(&stage);
+            let _ = fs::remove_dir(&old);
+            return Err(io_msg("replace the skill", e));
+        }
+        Some(old)
+    } else {
+        None
+    };
+    if let Err(e) = fs::rename(&staged, &dest) {
+        let _ = fs::remove_dir_all(&stage);
+        if let Some(old) = &old {
+            if let Err(r) = fs::rename(old.join(&name), &dest) {
+                tracing::warn!("skill import: couldn't restore {name}: {r}");
+                return Err(Refused::Other(format!(
+                    "Couldn't put the new skill in place, and couldn't put the old \"{name}\" back. The old copy is in {}.",
+                    old.display()
+                )));
+            }
+            let _ = fs::remove_dir(old);
+        }
+        return Err(io_msg("put the skill in place", e));
+    }
+    let _ = fs::remove_dir_all(&stage);
+    if let Some(old) = old {
+        let _ = fs::remove_dir_all(old);
+    }
+    Ok(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Tmp(PathBuf);
+    impl Tmp {
+        fn new(tag: &str) -> Self {
+            let p =
+                std::env::temp_dir().join(format!("dn-skill-import-{tag}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&p);
+            fs::create_dir_all(&p).unwrap();
+            Tmp(fs::canonicalize(&p).unwrap())
+        }
+    }
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn skill(root: &Path, name: &str) -> PathBuf {
+        let d = root.join(name);
+        fs::create_dir_all(d.join("notes")).unwrap();
+        fs::write(
+            d.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: Test.\nallowed-tools: []\n---\nBe brief.\n"),
+        )
+        .unwrap();
+        fs::write(d.join("notes/extra.md"), "more").unwrap();
+        d
+    }
+
+    fn user_dir(t: &Tmp) -> PathBuf {
+        t.0.join("data/skills")
+    }
+
+    fn accept(_: &Path) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn hidden_leftovers(t: &Tmp) -> Vec<String> {
+        fs::read_dir(t.0.join("data"))
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| n != "skills")
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The library as it is now: the bundled skills and what is in `user`.
+    fn library(user: &Path) -> crate::skills::Library {
+        let bundled = crate::agent::skills_dir(None).expect("repo skills/");
+        crate::skills::Library::load(Some(&bundled), Some(user.to_path_buf()))
+    }
+
+    #[test]
+    fn a_skill_folder_is_copied_with_its_files_and_loads() {
+        let t = Tmp::new("ok");
+        let src = skill(&t.0.join("elsewhere"), "meeting-notes");
+        let user = user_dir(&t);
+        let lib = library(&user);
+        assert_eq!(
+            pick(&src, &user).unwrap(),
+            PickedSkill {
+                name: "meeting-notes".into(),
+                exists: false
+            }
+        );
+        assert_eq!(
+            import(&src, &user, false, |p| crate::skills::check_staged(&lib, p)),
+            Ok("meeting-notes".into())
+        );
+        assert_eq!(
+            fs::read_to_string(user.join("meeting-notes/notes/extra.md")).unwrap(),
+            "more"
+        );
+        let lib = crate::skills::Library::load(None, Some(user.clone()));
+        assert!(lib.list().iter().any(|s| s.name == "meeting-notes"));
+        assert!(
+            hidden_leftovers(&t).is_empty(),
+            "{:?}",
+            hidden_leftovers(&t)
+        );
+    }
+
+    #[test]
+    fn the_same_name_asks_first_and_replacing_swaps_the_files() {
+        let t = Tmp::new("replace");
+        let src = skill(&t.0.join("elsewhere"), "haiku");
+        let user = user_dir(&t);
+        import(&src, &user, false, accept).unwrap();
+        assert!(pick(&src, &user).unwrap().exists);
+        assert_eq!(
+            import(&src, &user, false, accept),
+            Err(Refused::Exists("haiku".into()))
+        );
+        fs::remove_file(src.join("notes/extra.md")).unwrap();
+        fs::write(src.join("added.md"), "newer").unwrap();
+        import(&src, &user, true, accept).unwrap();
+        assert!(user.join("haiku/added.md").is_file());
+        assert!(!user.join("haiku/notes/extra.md").exists());
+        assert!(hidden_leftovers(&t).is_empty());
+    }
+
+    #[test]
+    fn a_copy_the_scanner_blocks_is_not_put_in_place_and_the_old_skill_stays() {
+        let t = Tmp::new("blocked");
+        let user = user_dir(&t);
+        let lib = library(&user);
+        let src = skill(&t.0.join("in"), "keeper");
+        import(&src, &user, false, |p| crate::skills::check_staged(&lib, p)).unwrap();
+        // A file over the scanner's per-file limit can't be read in full, so the skill is blocked.
+        let big = vec![b'a'; Limits::default().max_file_bytes as usize + 1];
+        fs::write(src.join("notes/huge.md"), big).unwrap();
+        let err = import(&src, &user, true, |p| crate::skills::check_staged(&lib, p)).unwrap_err();
+        assert!(
+            matches!(&err, Refused::Blocked(m) if m.contains("scanner")),
+            "{err:?}"
+        );
+        assert!(
+            user.join("keeper/notes/extra.md").is_file(),
+            "the working skill is kept"
+        );
+        assert!(!user.join("keeper/notes/huge.md").exists());
+        assert!(hidden_leftovers(&t).is_empty());
+        // The same copy as a new name is not left in the folder either.
+        let other = t.0.join("in2");
+        let moved = other.join("fresh");
+        fs::create_dir_all(&other).unwrap();
+        fs::rename(&src, &moved).unwrap();
+        fs::write(
+            moved.join("SKILL.md"),
+            "---\nname: fresh\ndescription: Test.\nallowed-tools: []\n---\nBe brief.\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            import(&moved, &user, false, |p| crate::skills::check_staged(
+                &lib, p
+            )),
+            Err(Refused::Blocked(_))
+        ));
+        assert!(!user.join("fresh").exists());
+    }
+
+    #[test]
+    fn a_skill_whose_name_doesnt_match_its_folder_is_blocked_before_it_is_copied_in() {
+        let t = Tmp::new("mismatch");
+        let user = user_dir(&t);
+        let lib = library(&user);
+        let src = skill(&t.0.join("in"), "one-name");
+        fs::write(
+            src.join("SKILL.md"),
+            "---\nname: other-name\ndescription: Test.\nallowed-tools: []\n---\nBe brief.\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            import(&src, &user, false, |p| crate::skills::check_staged(&lib, p)),
+            Err(Refused::Blocked(_))
+        ));
+        assert!(!user.join("one-name").exists());
+    }
+
+    #[test]
+    fn staging_is_cleaned_up_when_the_copy_fails() {
+        let t = Tmp::new("cleanup");
+        let user = user_dir(&t);
+        let src = skill(&t.0.join("in"), "tidy");
+        let err = import(&src, &user, false, |_| Err("no".into())).unwrap_err();
+        assert_eq!(err, Refused::Blocked("no".into()));
+        assert!(hidden_leftovers(&t).is_empty());
+        assert!(!user.join("tidy").exists());
+    }
+
+    #[test]
+    fn a_replace_that_cant_be_put_in_place_restores_the_old_skill() {
+        let t = Tmp::new("restore");
+        let user = user_dir(&t);
+        let src = skill(&t.0.join("in"), "steady");
+        import(&src, &user, false, accept).unwrap();
+        // The check removes the staged copy, so the final rename fails after the old skill was moved aside.
+        let err = import(&src, &user, true, |staged| {
+            fs::remove_dir_all(staged).map_err(|e| e.to_string())
+        })
+        .unwrap_err();
+        assert!(matches!(err, Refused::Other(_)), "{err:?}");
+        assert!(
+            user.join("steady/SKILL.md").is_file(),
+            "the old skill is back"
+        );
+        assert!(hidden_leftovers(&t).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacing_when_the_target_is_a_link_replaces_the_link_and_leaves_what_it_pointed_at() {
+        let t = Tmp::new("targetlink");
+        let user = user_dir(&t);
+        fs::create_dir_all(&user).unwrap();
+        let outside = t.0.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("keep.txt"), "mine").unwrap();
+        std::os::unix::fs::symlink(&outside, user.join("linked-skill")).unwrap();
+        let src = skill(&t.0.join("in"), "linked-skill");
+        assert!(pick(&src, &user).unwrap().exists);
+        import(&src, &user, true, accept).unwrap();
+        assert_eq!(
+            fs::read_to_string(outside.join("keep.txt")).unwrap(),
+            "mine"
+        );
+        assert!(user.join("linked-skill/SKILL.md").is_file());
+        assert!(
+            !fs::symlink_metadata(user.join("linked-skill"))
+                .unwrap()
+                .is_symlink()
+        );
+    }
+
+    #[test]
+    fn a_folder_without_skill_md_or_with_a_bad_name_is_refused() {
+        let t = Tmp::new("bad");
+        let user = user_dir(&t);
+        let empty = t.0.join("in/empty-one");
+        fs::create_dir_all(&empty).unwrap();
+        assert!(pick(&empty, &user).unwrap_err().contains("no SKILL.md"));
+        let odd = skill(&t.0.join("in"), "x");
+        let renamed = t.0.join("in/Meeting Notes");
+        fs::rename(&odd, &renamed).unwrap();
+        assert!(pick(&renamed, &user).unwrap_err().contains("lowercase"));
+        let file = t.0.join("in/a-file");
+        fs::write(&file, "x").unwrap();
+        assert!(pick(&file, &user).is_err());
+        assert!(!user.exists(), "a refused pick writes nothing");
+    }
+
+    #[test]
+    fn names_windows_reserves_are_refused_for_the_folder_and_for_files_inside() {
+        for n in [
+            "con", "nul", "aux", "prn", "com1", "com9", "lpt1", "lpt9", "CON.txt", "nul.md",
+        ] {
+            assert!(reserved(n), "{n}");
+        }
+        for n in [
+            "com0",
+            "com10",
+            "console",
+            "lpt",
+            "meeting-notes",
+            "notes.md",
+        ] {
+            assert!(!reserved(n), "{n}");
+        }
+        let t = Tmp::new("reserved");
+        let user = user_dir(&t);
+        let by_name = skill(&t.0.join("in"), "x");
+        let com = t.0.join("in/com3");
+        fs::rename(&by_name, &com).unwrap();
+        assert!(pick(&com, &user).unwrap_err().contains("lowercase"));
+        let src = skill(&t.0.join("in2"), "has-device-file");
+        fs::write(src.join("notes/NUL.txt"), "x").unwrap();
+        assert!(pick(&src, &user).unwrap_err().contains("NUL.txt"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_anywhere_in_the_folder_is_refused_and_nothing_is_copied() {
+        let t = Tmp::new("link");
+        let user = user_dir(&t);
+        let secret = t.0.join("secret.txt");
+        fs::write(&secret, "private").unwrap();
+        let src = skill(&t.0.join("in"), "linked");
+        std::os::unix::fs::symlink(&secret, src.join("notes/leak.md")).unwrap();
+        let err = import(&src, &user, false, accept).unwrap_err();
+        assert!(
+            matches!(&err, Refused::Other(m) if m.contains("leak.md") && m.contains("link")),
+            "{err:?}"
+        );
+        assert!(!user.join("linked").exists());
+        let real = skill(&t.0.join("in"), "real-one");
+        let via = t.0.join("in/via-link");
+        std::os::unix::fs::symlink(&real, &via).unwrap();
+        assert!(pick(&via, &user).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_swapped_for_a_link_after_the_check_is_caught_by_the_identity_check() {
+        let t = Tmp::new("swap");
+        let user = user_dir(&t);
+        let src = skill(&t.0.join("in"), "swapped");
+        let inspected = inspect(&src, &user).unwrap();
+        // After the check: `notes` becomes a link to a folder holding a same-sized file.
+        let other = t.0.join("other-notes");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("extra.md"), "evil").unwrap();
+        fs::remove_dir_all(src.join("notes")).unwrap();
+        std::os::unix::fs::symlink(&other, src.join("notes")).unwrap();
+        let err = copy_into(&t.0.join("stage/swapped"), &inspected).unwrap_err();
+        assert_eq!(err, changed());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_swapped_for_a_fifo_after_the_check_doesnt_hang_the_copy() {
+        let t = Tmp::new("fifo");
+        let user = user_dir(&t);
+        let src = skill(&t.0.join("in"), "fifoed");
+        let inspected = inspect(&src, &user).unwrap();
+        let path = src.join("notes/extra.md");
+        fs::remove_file(&path).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&path).status();
+        if made.is_ok_and(|s| s.success()) {
+            let err = copy_into(&t.0.join("stage/fifoed"), &inspected).unwrap_err();
+            assert_eq!(err, changed());
+        }
+    }
+
+    #[test]
+    fn a_file_that_grew_after_the_check_is_refused() {
+        let t = Tmp::new("grew");
+        let user = user_dir(&t);
+        let src = skill(&t.0.join("in"), "grown");
+        let inspected = inspect(&src, &user).unwrap();
+        fs::write(src.join("notes/extra.md"), "much more than before").unwrap();
+        assert_eq!(
+            copy_into(&t.0.join("stage/grown"), &inspected).unwrap_err(),
+            changed()
+        );
+    }
+
+    #[test]
+    fn the_skills_folder_itself_or_its_parent_is_not_a_skill() {
+        let t = Tmp::new("self");
+        let user = user_dir(&t);
+        let inside = skill(&user, "already-here");
+        assert!(pick(&user, &user).unwrap_err().contains("skills folder"));
+        assert!(
+            pick(&t.0.join("data"), &user)
+                .unwrap_err()
+                .contains("skills folder")
+        );
+        // A folder inside the skills folder is a skill that's already there: it is its own copy.
+        assert!(pick(&inside, &user).unwrap_err().contains("skills folder"));
+        // The picker can return a link to the skills folder; it is refused as a link.
+        #[cfg(unix)]
+        {
+            let via = t.0.join("via-skills");
+            std::os::unix::fs::symlink(&user, &via).unwrap();
+            assert!(pick(&via, &user).is_err());
+        }
+    }
+
+    #[test]
+    fn the_limits_on_entries_depth_and_total_size_refuse_before_any_copy() {
+        let limits = Limits::default();
+        let t = Tmp::new("limits");
+        let user = user_dir(&t);
+
+        let many = skill(&t.0.join("a"), "crowded");
+        for i in 0..=limits.max_entries {
+            fs::write(many.join(format!("f{i}")), "").unwrap();
+        }
+        assert!(import(&many, &user, false, accept).unwrap_err() != Refused::Exists(String::new()));
+        assert!(
+            matches!(import(&many, &user, false, accept), Err(Refused::Other(m)) if m.contains("too many"))
+        );
+
+        let deep = skill(&t.0.join("b"), "nested");
+        let mut d = deep.clone();
+        for i in 0..=limits.max_depth {
+            d = d.join(format!("d{}", i % 10));
+        }
+        fs::create_dir_all(&d).unwrap();
+        assert!(
+            matches!(import(&deep, &user, false, accept), Err(Refused::Other(m)) if m.contains("deeper"))
+        );
+
+        let heavy = skill(&t.0.join("c"), "heavy");
+        let file = fs::File::create(heavy.join("big.bin")).unwrap();
+        file.set_len(limits.max_total_bytes + 1).unwrap(); // sparse
+        assert!(
+            matches!(import(&heavy, &user, false, accept), Err(Refused::Other(m)) if m.contains("too big"))
+        );
+        assert!(!user.exists(), "nothing was written");
+    }
+
+    #[test]
+    fn stale_staging_folders_are_swept_and_other_folders_are_left() {
+        let t = Tmp::new("sweep");
+        let user = user_dir(&t);
+        fs::create_dir_all(&user).unwrap();
+        let data = t.0.join("data");
+        for n in [".skills-import-1-2", ".skills-replaced-3-4", "other"] {
+            fs::create_dir_all(data.join(n)).unwrap();
+        }
+        sweep_stale(&user);
+        assert!(!data.join(".skills-import-1-2").exists());
+        assert!(!data.join(".skills-replaced-3-4").exists());
+        assert!(data.join("other").exists());
+        assert!(user.exists());
+    }
+
+    #[test]
+    fn a_built_in_skills_name_is_refused_and_nothing_is_left_behind() {
+        let t = Tmp::new("builtin");
+        let user = user_dir(&t);
+        let lib = library(&user);
+        let name = lib
+            .list()
+            .into_iter()
+            .find(|s| s.source == crate::skills::SkillSource::Builtin)
+            .expect("a built-in skill")
+            .name;
+        let src = skill(&t.0.join("in"), &name);
+        let err = import(&src, &user, false, |p| crate::skills::check_staged(&lib, p)).unwrap_err();
+        assert!(
+            matches!(&err, Refused::Blocked(m) if m.contains("built-in skill")),
+            "{err:?}"
+        );
+        assert!(!user.join(&name).exists());
+        assert!(hidden_leftovers(&t).is_empty());
+        // The guide's name is reserved too.
+        let guide = skill(&t.0.join("in2"), dn_artifacts::protocol::GUIDE_DOC);
+        let err = import(&guide, &user, false, |p| {
+            crate::skills::check_staged(&lib, p)
+        })
+        .unwrap_err();
+        assert!(
+            matches!(&err, Refused::Blocked(m) if m.contains("guide")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn the_cap_on_the_persons_skills_is_refused_but_a_replace_adds_none() {
+        let t = Tmp::new("cap");
+        let user = user_dir(&t);
+        for i in 0..crate::skills::MAX_USER_SKILLS {
+            skill(&user, &format!("skill-{i}"));
+        }
+        let lib = library(&user);
+        let src = skill(&t.0.join("in"), "one-too-many");
+        let err = import(&src, &user, false, |p| crate::skills::check_staged(&lib, p)).unwrap_err();
+        assert!(
+            matches!(&err, Refused::Blocked(m) if m.contains("Only 100")),
+            "{err:?}"
+        );
+        assert!(!user.join("one-too-many").exists());
+        let again = skill(&t.0.join("in"), "skill-7");
+        assert_eq!(
+            import(&again, &user, true, |p| crate::skills::check_staged(
+                &lib, p
+            )),
+            Ok("skill-7".into())
+        );
+    }
+
+    #[test]
+    fn trailing_dots_and_spaces_are_refused_in_names_inside_the_skill() {
+        assert!(reserved("notes.") && reserved("notes "));
+        assert!(!reserved("notes.md"));
+    }
+
+    #[test]
+    fn a_kill_between_the_two_renames_leaves_the_old_skill_to_be_put_back_at_next_start() {
+        let t = Tmp::new("kill");
+        let user = user_dir(&t);
+        fs::create_dir_all(user.join("haiku")).unwrap();
+        fs::write(user.join("haiku/SKILL.md"), "old").unwrap();
+        // The state a kill leaves: the old skill moved into its replaced folder, nothing at
+        // its place, the new one still staged.
+        let data = user.parent().unwrap();
+        let old = data.join(".skills-replaced-1-2");
+        fs::create_dir_all(&old).unwrap();
+        fs::rename(user.join("haiku"), old.join("haiku")).unwrap();
+        fs::create_dir_all(data.join(".skills-import-1-3/haiku")).unwrap();
+        sweep_stale(&user);
+        assert_eq!(
+            fs::read_to_string(user.join("haiku/SKILL.md")).unwrap(),
+            "old"
+        );
+        assert!(hidden_leftovers(&t).is_empty());
+    }
+
+    #[test]
+    fn a_sweep_never_replaces_a_skill_that_is_in_place_and_keeps_an_old_copy_it_cant_restore() {
+        let t = Tmp::new("sweep2");
+        let user = user_dir(&t);
+        let data = user.parent().unwrap();
+        // The new skill is in place: the old copy goes.
+        fs::create_dir_all(user.join("a")).unwrap();
+        fs::write(user.join("a/SKILL.md"), "new").unwrap();
+        fs::create_dir_all(data.join(".skills-replaced-1-1/a")).unwrap();
+        sweep_stale(&user);
+        assert_eq!(fs::read_to_string(user.join("a/SKILL.md")).unwrap(), "new");
+        assert!(!data.join(".skills-replaced-1-1").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hard_link_inside_the_folder_is_refused() {
+        let t = Tmp::new("hard");
+        let user = user_dir(&t);
+        let src = skill(&t.0.join("e"), "linked");
+        fs::write(t.0.join("outside.md"), "x").unwrap();
+        fs::hard_link(t.0.join("outside.md"), src.join("alias.md")).unwrap();
+        let err = pick(&src, &user).unwrap_err();
+        assert!(
+            err.contains("alias.md") && err.contains("hard link"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn characters_windows_forbids_in_a_file_name_are_refused() {
+        let t = Tmp::new("chars");
+        let user = user_dir(&t);
+        for bad in [
+            "a:b.md", "a*b.md", "a?b.md", "a<b.md", "a>b.md", "a|b.md", "a\"b.md",
+        ] {
+            let src = skill(&t.0.join("e"), "odd-name");
+            if fs::write(src.join(bad), "x").is_err() {
+                continue; // this system can't hold the name at all
+            }
+            assert!(pick(&src, &user).is_err(), "{bad}");
+            fs::remove_dir_all(&src).unwrap();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_inside_the_folder_is_refused() {
+        let t = Tmp::new("junction");
+        let user = user_dir(&t);
+        let src = skill(&t.0.join("e"), "has-junction");
+        let target = t.0.join("target");
+        fs::create_dir_all(&target).unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(src.join("j"))
+            .arg(&target)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        assert!(pick(&src, &user).is_err());
+    }
+}
