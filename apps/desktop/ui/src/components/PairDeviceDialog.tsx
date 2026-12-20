@@ -183,12 +183,14 @@ export function PairDeviceDialog({
 
   // After "Try again" or "Show a new code" the button is gone: focus follows to the status
   // line, which stays on screen from "Making a code…" through "Waiting for your device to
-  // connect…", or to the new button if it fails again.
+  // connect…", or to the new button if it fails again. Focused again on reaching "Waiting":
+  // anything that took focus while the code was being made (#1327) doesn't keep it.
   useEffect(() => {
     if (!refocus.current) return;
     if (code.kind === "making") return statusRef.current?.focus();
     refocus.current = false;
-    if (code.kind === "error" || code.kind === "ended") againRef.current?.focus();
+    if (code.kind === "offer") statusRef.current?.focus();
+    else if (code.kind === "error" || code.kind === "ended") againRef.current?.focus();
   }, [code.kind]);
 
   const again = () => {
