@@ -1478,6 +1478,22 @@ export function createMockApi(): Api {
       stops.set(cid, stream(cid, a, list[lastUser] ? (list[lastUser].content[0] as { text: string }).text : "", onEvent));
       return structuredClone({ user_message: null, assistant_message: a, title: null, skill: null, grants_reset: false });
     },
+    // Versions are off in the dev mock: an edit replaces the message and what came after it.
+    editMessage: async (cid, of, text, onEvent) => {
+      const list = msgs.get(cid) ?? [];
+      const at = list.findIndex((m) => m.id === of);
+      if (at === -1) throw { code: "invalid_input", message: "Only a message you sent, and that is shown, can be edited." };
+      list.splice(at);
+      const u = message(cid, "user", text, "complete");
+      const a = message(cid, "assistant", "", "streaming");
+      list.push(u, a);
+      stops.set(cid, stream(cid, a, text, onEvent));
+      return structuredClone({ user_message: u, assistant_message: a, title: null, skill: null, grants_reset: false });
+    },
+    chooseVersion: async () => {
+      throw { code: "invalid_input", message: "message versions are off" };
+    },
+    chatVersions: async () => ({ on: false, max: 20, behind: [], forks: [] }),
     stopGeneration: async (cid) => {
       const s = stops.get(cid);
       stops.delete(cid);

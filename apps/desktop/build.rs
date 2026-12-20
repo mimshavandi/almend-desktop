@@ -114,6 +114,7 @@ const COMMANDS: &[&str] = &[
     "regenerate",
     "edit_message",
     "choose_version",
+    "chat_versions",
     "stop_generation",
     "stop_everything",
     "stop_everything_running",
