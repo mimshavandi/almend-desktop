@@ -374,10 +374,16 @@ impl Collection for Messages {
         conn: &Connection,
         id: &str,
         fields: &Map<String, Value>,
-        _written: &[Written<'_>],
+        written: &[Written<'_>],
     ) -> Result<()> {
         let row: MessageRow = merged(None, id, fields)?;
-        sync_rows::insert_message(conn, &row)
+        // The change that first carried it (`""`) bounds its time, the same on every device.
+        let hlc_ms = written
+            .iter()
+            .find(|w| w.field.is_empty())
+            .or(written.first())
+            .and_then(|w| i64::try_from(w.hlc.millis()).ok());
+        sync_rows::insert_message(conn, &row, hlc_ms)
             .map_err(store)
             .map(|_| ())
     }
@@ -1370,6 +1376,97 @@ mod tests {
         assert!(got[0].redacted && !got[0].text().contains("secret"));
         assert!(a.send(&key, NOW + 3).is_empty(), "sent once");
         assert!(b.send(&key, NOW + 3).is_empty(), "not sent back");
+    }
+
+    /// Message versions' one switch, forced on for a test (nothing turns it on yet).
+    fn versions_on(conn: &Connection) {
+        conn.execute("UPDATE store_message_versions SET versions_on = 1", [])
+            .unwrap();
+    }
+
+    /// The shown path with each message's "n of m", for comparing devices.
+    fn shown(conn: &Connection, chat_id: dn_core::Id) -> Vec<(String, Option<(u32, u32)>)> {
+        chat::list_messages(conn, chat_id)
+            .unwrap()
+            .into_iter()
+            .map(|m| (m.id.to_string(), m.versions.map(|v| (v.index, v.count))))
+            .collect()
+    }
+
+    /// Two devices that get the same changes in different orders build the same tree: two
+    /// replies to one message from two devices at once, and a row with no parent (as a
+    /// device below minor 10 writes) dated before them.
+    #[test]
+    fn devices_that_apply_the_same_rows_in_different_orders_agree() {
+        let (mut a, mut b, key, _) = pair();
+        let (mut d, mut e) = (Dev::new(), Dev::new());
+        let members = vec![
+            a.keys.public(),
+            b.keys.public(),
+            d.keys.public(),
+            e.keys.public(),
+        ];
+        let c = chat::create_conversation(&a.conn, "Plans").unwrap();
+        let q = chat::add_message(&a.conn, c.id, NewMessage::user_text("q")).unwrap();
+        let a1 = a.send(&key, NOW);
+        b.take(&a1, &key, &members, NOW);
+        // At the same time: B replies, and A replies and also writes a parentless row.
+        chat::add_message(&b.conn, c.id, NewMessage::user_text("from b")).unwrap();
+        chat::add_message(&a.conn, c.id, NewMessage::user_text("from a")).unwrap();
+        a.conn
+            .execute(
+                "INSERT INTO store_messages (id, conversation_id, role, content, status, created_at,
+                     updated_at, parent_id)
+                 VALUES (?1, ?2, 'user', '[]', 'complete', ?3, ?3, NULL)",
+                rusqlite::params![dn_core::Id::new().to_string(), c.id.to_string(), q.created_at],
+            )
+            .unwrap();
+        let b1 = b.send(&key, NOW + 1);
+        let a2 = a.send(&key, NOW + 1);
+        d.take(
+            &[a1.clone(), a2.clone(), b1.clone()].concat(),
+            &key,
+            &members,
+            NOW + 2,
+        );
+        e.take(&[a1, b1, a2].concat(), &key, &members, NOW + 2);
+        for dev in [&a, &b, &d, &e] {
+            versions_on(&dev.conn);
+        }
+        assert_eq!(shown(&d.conn, c.id), shown(&e.conn, c.id));
+        assert!(
+            shown(&d.conn, c.id).iter().any(|(_, v)| v.is_some()),
+            "the two replies are versions of one turn"
+        );
+        assert_eq!(
+            chat::list_all_messages(&d.conn, c.id).unwrap().len(),
+            4,
+            "nothing lost"
+        );
+    }
+
+    /// A message dated far ahead in a change with a sane HLC applies at once, clamped, and
+    /// that author's later changes still apply.
+    #[test]
+    fn a_far_future_message_applies_clamped_and_blocks_nothing() {
+        let (mut a, mut b, key, members) = pair();
+        let c = chat::create_conversation(&a.conn, "Plans").unwrap();
+        let far = chat::add_message(&a.conn, c.id, NewMessage::user_text("ahead")).unwrap();
+        a.conn
+            .execute(
+                "UPDATE store_messages SET created_at = ?2 WHERE id = ?1",
+                rusqlite::params![far.id.to_string(), (NOW + 365 * 86_400_000) as i64],
+            )
+            .unwrap();
+        let e1 = a.send(&key, NOW);
+        let next = chat::add_message(&a.conn, c.id, NewMessage::user_text("next")).unwrap();
+        let e2 = a.send(&key, NOW + 1);
+        b.take(&[e1, e2].concat(), &key, &members, NOW + 2);
+        let got = chat::list_all_messages(&b.conn, c.id).unwrap();
+        assert_eq!(got.len(), 2, "the later change applied too");
+        let at = got.iter().find(|m| m.id == far.id).unwrap().created_at;
+        assert!(at <= NOW as i64 + 10 * 60 * 1000 + 1, "clamped: {at}");
+        assert!(got.iter().any(|m| m.id == next.id));
     }
 
     #[test]
