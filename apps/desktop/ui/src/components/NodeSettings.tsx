@@ -12,7 +12,7 @@ import {
   Trash2,
   Unlink,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { Api } from "../ipc/commands";
 import {
   errorMessage,
@@ -69,9 +69,18 @@ function stoppedText(error: string | null): string {
   return `Sync stopped: ${error.charAt(0).toLowerCase()}${error.slice(1)}`;
 }
 
+/**
+ * A device's name inside a sentence or a label: isolated, so a name with direction marks (set
+ * by the device that paired, not by this person) can't reorder the words around it. In
+ * markup use `<bdi>` for the same.
+ */
+export function isolate(name: string): string {
+  return `\u2068${name}\u2069`;
+}
+
 const KIND_ICON = { desktop: Laptop, node: Server, phone: Smartphone } as const;
 
-/** Where to get Pro; opened in the browser only when the person asks. */
+/** Where to get a licence for the Node; opened in the browser only when the person asks. */
 export const PRO_URL = "https://demios.io/pro";
 
 const DAY_MS = 86_400_000;
@@ -87,7 +96,7 @@ export function daysLeft(unixSeconds: number, now = Date.now()): number {
 }
 
 function kindName(kind: LicenceKind): string {
-  return kind === "pro" ? "Pro" : kind === "founding" ? "Founding" : kind === "alpha" ? "Alpha" : "Trial";
+  return kind === "pro" ? "For teams" : kind === "founding" ? "Founding" : kind === "alpha" ? "Alpha" : "Trial";
 }
 
 /** True when the licence stops sync, jobs and pairing on the Node. */
@@ -99,7 +108,7 @@ export function licenceBlocks(licence: NodeLicence | undefined): boolean {
 function licenceStoppedText(licence: NodeLicence): string {
   switch (licence.state) {
     case "ended":
-      return `Your Node's ${kindName(licence.kind)} licence ended on ${dateText(licence.ended_at)}. Sync and jobs on the Node have stopped. Everything stays on the Node and on your devices, and nothing was deleted.`;
+      return `Your Node's licence ended on ${dateText(licence.ended_at)}. Sync and jobs on the Node have stopped. Everything stays on the Node and on your devices, and nothing was deleted.`;
     case "unusable":
       return `Your Node's licence can't be used: ${licence.reason}. Sync and jobs on the Node have stopped. Nothing was deleted.`;
     case "missing":
@@ -113,12 +122,12 @@ function licenceStoppedText(licence: NodeLicence): string {
 function LicenceFact({ licence, onSeePro }: { licence: NodeLicence; onSeePro: () => void }) {
   const seePro = (
     <Button variant="ghost" size="sm" icon={<ExternalLink {...ICON} aria-hidden="true" />} onClick={onSeePro}>
-      See Pro
+      See licences
     </Button>
   );
   if (licence.state === "valid" && licence.kind === "trial" && licence.expires_at !== null) {
     const left = daysLeft(licence.expires_at);
-    const help = `Ends ${dateText(licence.expires_at).replace(/ \d{4}$/, "")}. Get Pro to keep the Node running after that.`;
+    const help = `Ends ${dateText(licence.expires_at).replace(/ \d{4}$/, "")}. Get a licence to keep the Node running after that.`;
     return (
       <dd>
         {left <= 3 ? (
@@ -137,8 +146,8 @@ function LicenceFact({ licence, onSeePro }: { licence: NodeLicence; onSeePro: ()
     return (
       <dd>
         {licence.expires_at === null
-          ? kindName(licence.kind)
-          : `${kindName(licence.kind)} until ${dateText(licence.expires_at)}`}
+          ? `${kindName(licence.kind)} licence`
+          : `${kindName(licence.kind)} licence until ${dateText(licence.expires_at)}`}
         <div className="dn-help">Licensed to {licence.licensee}</div>
       </dd>
     );
@@ -146,7 +155,7 @@ function LicenceFact({ licence, onSeePro }: { licence: NodeLicence; onSeePro: ()
   if (licence.state === "ended") {
     return (
       <dd>
-        {kindName(licence.kind)}, ended {dateText(licence.ended_at)}
+        {kindName(licence.kind)} licence, ended {dateText(licence.ended_at)}
         <div className="dn-help">Licensed to {licence.licensee}</div>
       </dd>
     );
@@ -184,6 +193,15 @@ export function NodeSettings({ api }: { api: Api }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const pairRef = useRef<HTMLButtonElement>(null);
+  const focusAfter = useRef("node-devices-h");
+  const afterRemove = useMemo<RefObject<HTMLElement | null>>(
+    () => ({
+      get current() {
+        return document.getElementById(focusAfter.current);
+      },
+    }),
+    [],
+  );
 
   const refresh = useCallback(async () => {
     setLoad({ kind: "loading" });
@@ -217,6 +235,7 @@ export function NodeSettings({ api }: { api: Api }) {
 
   const confirmRemove = async () => {
     if (removing === null) return;
+    const after = removing.this_device ? "node-this-h" : "node-devices-h";
     setBusy(true);
     setError(null);
     try {
@@ -226,8 +245,10 @@ export function NodeSettings({ api }: { api: Api }) {
         tone: "success",
         title: removing.this_device
           ? "This computer is unpaired. Your data stays here."
-          : `${removing.name} removed. It can't connect or sync again.`,
+          : `${isolate(removing.name)} removed. It can't connect or sync again.`,
       });
+      // The row (or the button) that opened the dialog is gone: focus goes to the card's heading.
+      focusAfter.current = after;
       setRemoving(null);
     } catch (e) {
       setError(errorMessage(e));
@@ -267,17 +288,21 @@ export function NodeSettings({ api }: { api: Api }) {
   const unreadable = view.paired !== null && view.paired.address === "";
   const thisComputer = (
     <section className="card" aria-labelledby="node-this-h">
-      <h2 id="node-this-h">This computer</h2>
+      <h2 id="node-this-h" tabIndex={-1}>
+        This computer
+      </h2>
       <div className="row-main node-device">
         <Laptop {...ICON} aria-hidden="true" />
         <div>
-          <span className="row-title">{view.this_computer}</span>
+          <span className="row-title">
+            <bdi>{view.this_computer}</bdi>
+          </span>
           <div className="dn-help">
             {view.paired === null
               ? "This computer is not paired with a Node"
               : unreadable
                 ? "This computer is paired with a Node"
-                : `This computer is paired with ${view.paired.name}`}
+                : `This computer is paired with ${isolate(view.paired.name)}`}
           </div>
           {view.paired !== null && !unreadable && <div className="dn-help">{thisDeviceSyncText(view.sync)}</div>}
         </div>
@@ -333,7 +358,7 @@ export function NodeSettings({ api }: { api: Api }) {
       {thisComputer}
       <section className="card node-card" aria-labelledby="node-h">
         <h2 id="node-h">
-          {paired.name}{" "}
+          <bdi>{paired.name}</bdi>{" "}
           {blocked ? (
             <Badge tone="warning" icon={<BadgeAlert size={12} strokeWidth={1.5} aria-hidden="true" />}>
               {licence?.state === "ended" ? "Licence ended" : "Licence can't be used"}
@@ -366,7 +391,7 @@ export function NodeSettings({ api }: { api: Api }) {
             tone="error"
             action={
               <Button size="sm" onClick={() => void openPro()}>
-                See Pro
+                See licences
               </Button>
             }
           >
@@ -468,12 +493,20 @@ export function NodeSettings({ api }: { api: Api }) {
             )}
           </div>
         )}
+        {thisDevice === undefined && !view.online && (
+          <p className="dn-help">
+            Unpair needs your Node to answer. Until it does, you can forget it here; the Node keeps
+            listing this computer until you remove it there.
+          </p>
+        )}
       </section>
 
       {!unreadable && (
         <>
           <section className="card" aria-labelledby="node-devices-h">
-            <h2 id="node-devices-h">Paired devices</h2>
+            <h2 id="node-devices-h" tabIndex={-1}>
+              Paired devices
+            </h2>
             {others.length === 0 ? (
               <p className="dn-help">
                 {view.online
@@ -489,13 +522,16 @@ export function NodeSettings({ api }: { api: Api }) {
                       <div className="row-main node-device">
                         <Icon {...ICON} aria-hidden="true" />
                         <div>
-                          <span className="row-title">{d.name}</span> <Badge>{d.kind === "phone" ? "Phone" : "Desktop"}</Badge>
+                          <span className="row-title">
+                            <bdi>{d.name}</bdi>
+                          </span>{" "}
+                          <Badge>{d.kind === "phone" ? "Phone" : "Desktop"}</Badge>
                           <div className="dn-help">{lastSyncedText(d.last_synced_at)}</div>
                         </div>
                       </div>
                       <div className="row-actions">
                         <DropdownMenu
-                          label={`More for ${d.name}`}
+                          label={`More for ${isolate(d.name)}`}
                           trigger={<MoreHorizontal {...ICON} aria-hidden="true" />}
                           entries={[
                             {
@@ -534,10 +570,11 @@ export function NodeSettings({ api }: { api: Api }) {
         onOpenChange={(o) => {
           if (!o) setRemoving(null);
         }}
-        title={removing?.this_device ? "Unpair this device?" : `Remove ${removing?.name ?? "device"}?`}
+        title={removing?.this_device ? "Unpair this device?" : `Remove ${removing ? isolate(removing.name) : "device"}?`}
         confirmLabel={removing?.this_device ? "Unpair this device" : "Remove device"}
         busy={busy}
         error={error}
+        returnFocusTo={afterRemove}
         onConfirm={() => void confirmRemove()}
       >
         <p>
@@ -549,7 +586,7 @@ export function NodeSettings({ api }: { api: Api }) {
       <ConfirmDialog
         open={forgetting}
         onOpenChange={setForgetting}
-        title={`Forget ${paired.name}?`}
+        title={`Forget ${isolate(paired.name)}?`}
         confirmLabel="Forget this Node"
         busy={busy}
         error={error}

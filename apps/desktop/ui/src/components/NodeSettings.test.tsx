@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it } from "vitest";
 import type { Api } from "../ipc/commands";
 import type { JoinStarted, NodeOverview } from "../ipc/types";
-import { daysLeft, lastSyncedText, NodeSettings, PRO_URL, thisDeviceSyncText, whenText } from "./NodeSettings";
+import { daysLeft, isolate, lastSyncedText, NodeSettings, PRO_URL, thisDeviceSyncText, whenText } from "./NodeSettings";
 import { TooltipProvider } from "./primitives";
 import { ToastProvider } from "./toast";
 
@@ -189,7 +189,7 @@ describe("Settings › Devices (ADR-0014)", () => {
     // This computer: its name, where it stands, and how sync is.
     const mine = screen.getByRole("heading", { name: "This computer" }).closest("section")!;
     expect(within(mine).getByText("MacBook Pro")).toBeTruthy();
-    expect(within(mine).getByText("This computer is paired with Home server")).toBeTruthy();
+    expect(within(mine).getByText(`This computer is paired with ${isolate("Home server")}`)).toBeTruthy();
     expect(within(mine).getByText(/Up to date · synced/)).toBeTruthy();
     // The Node: its facts.
     expect(screen.getByText("1.4.0")).toBeTruthy();
@@ -203,9 +203,9 @@ describe("Settings › Devices (ADR-0014)", () => {
     expect(within(list).getByText("Work phone")).toBeTruthy();
     expect(within(list).getByText("Phone")).toBeTruthy();
     expect(within(list).getByText("Last synced 5 min ago")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "More for Home server" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "More for MacBook Pro" })).toBeNull();
-    expect(screen.getByRole("button", { name: "More for Work phone" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: `More for ${isolate("Home server")}` })).toBeNull();
+    expect(screen.queryByRole("button", { name: `More for ${isolate("MacBook Pro")}` })).toBeNull();
+    expect(screen.getByRole("button", { name: `More for ${isolate("Work phone")}` })).toBeTruthy();
   });
 
   it("with no Node, this computer says so and there are no cards about other devices", async () => {
@@ -224,6 +224,8 @@ describe("Settings › Devices (ADR-0014)", () => {
     expect(within(mine).getByText("MacBook Pro")).toBeTruthy();
     expect(screen.getByText("The device list shows when your Node answers.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Unpair this device" })).toBeNull();
+    // It says why Unpair is missing, and what can be done instead.
+    expect(screen.getByText(/Unpair needs your Node to answer/)).toBeTruthy();
   });
 
   it("without an entry for this computer on the Node's list, there is no Unpair button", async () => {
@@ -280,7 +282,7 @@ describe("Settings › Devices (ADR-0014)", () => {
 
   const SECS = Math.floor(NOW / 1000);
 
-  it("licence: Pro shows who it's for, with no reminder", async () => {
+  it("licence: a for-teams licence shows who it's for, with no reminder", async () => {
     show(
       fake({
         ...paired,
@@ -288,9 +290,9 @@ describe("Settings › Devices (ADR-0014)", () => {
       }).api,
     );
     expect(await screen.findByText("Licence")).toBeTruthy();
-    expect(screen.getByText("Pro")).toBeTruthy();
+    expect(screen.getByText("For teams licence")).toBeTruthy();
     expect(screen.getByText("Licensed to Jo Rivera")).toBeTruthy();
-    expect(screen.queryByText("See Pro")).toBeNull();
+    expect(screen.queryByText("See licences")).toBeNull();
     expect(screen.getByText("Online")).toBeTruthy();
   });
 
@@ -304,7 +306,7 @@ describe("Settings › Devices (ADR-0014)", () => {
     });
     show(fake(trial(9)).api);
     expect(await screen.findByText("Trial, 9 days left")).toBeTruthy();
-    expect(screen.getByText(/Get Pro to keep the Node running after that/)).toBeTruthy();
+    expect(screen.getByText(/Get a licence to keep the Node running after that/)).toBeTruthy();
     cleanup();
     const opened: string[] = [];
     show(
@@ -316,7 +318,7 @@ describe("Settings › Devices (ADR-0014)", () => {
       }).api,
     );
     expect(await screen.findByText("Trial ends in 2 days")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "See Pro" }));
+    fireEvent.click(screen.getByRole("button", { name: "See licences" }));
     await waitFor(() => expect(opened).toEqual([PRO_URL]));
   });
 
@@ -431,16 +433,52 @@ describe("Settings › Devices (ADR-0014)", () => {
   it("removing a device asks first, then removes it", async () => {
     const f = fake(paired);
     show(f.api);
-    fireEvent.pointerDown(await screen.findByRole("button", { name: "More for Work phone" }), { button: 0 });
+    fireEvent.pointerDown(await screen.findByRole("button", { name: `More for ${isolate("Work phone")}` }), { button: 0 });
     fireEvent.click(await screen.findByRole("menuitem", { name: "Remove device" }));
     const confirm = await screen.findByRole("alertdialog");
-    expect(within(confirm).getByText("Remove Work phone?")).toBeTruthy();
+    expect(within(confirm).getByText(`Remove ${isolate("Work phone")}?`)).toBeTruthy();
     expect(within(confirm).getByText(/Its copy of your data stays on it/)).toBeTruthy();
     const button = within(confirm).getByRole("button", { name: "Remove device" }) as HTMLButtonElement;
     await waitFor(() => expect(button.disabled).toBe(false));
     fireEvent.click(button);
     await waitFor(() => expect(f.calls).toContainEqual(["remove", "p1"]));
     await waitFor(() => expect(screen.queryByText("Work phone")).toBeNull());
+    // The row that had focus is gone: focus goes to the card's heading, not to the page.
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Paired devices" })));
+  });
+
+  it("a Remove that fails says why inside the dialog, which stays open", async () => {
+    const f = fake(paired, {
+      nodeRemoveDevice: async () => {
+        throw { code: "node_unreachable", message: "Couldn't reach 192.168.1.20:7443." };
+      },
+    });
+    show(f.api);
+    fireEvent.pointerDown(await screen.findByRole("button", { name: `More for ${isolate("Work phone")}` }), { button: 0 });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Remove device" }));
+    const confirm = await screen.findByRole("alertdialog");
+    const button = within(confirm).getByRole("button", { name: "Remove device" }) as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    fireEvent.click(button);
+    expect(await within(confirm).findByText("Couldn't reach 192.168.1.20:7443.")).toBeTruthy();
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
+    expect(screen.getByText("Work phone")).toBeTruthy();
+  });
+
+  it("a device name with direction marks can't reorder the words around it", async () => {
+    const evil = "Evil\u202Epot";
+    show(
+      fake({
+        ...paired,
+        devices: [...paired.devices, { id: "p2", name: evil, kind: "phone", last_synced_at: NOW, this_device: false }],
+      }).api,
+    );
+    const row = (await screen.findByText(/Evil/)).closest("li")!;
+    // In the row the name is in its own isolate, so it can't leak into the badge beside it.
+    expect(row.querySelector("bdi")?.textContent).toBe(evil);
+    // In a label or a title it is wrapped in direction isolates.
+    const more = screen.getByRole("button", { name: `More for ${isolate(evil)}` });
+    expect(more.getAttribute("aria-label")).toBe(`More for \u2068${evil}\u2069`);
   });
 
   it("the Node's card offers to unpair this computer, after a confirmation", async () => {
