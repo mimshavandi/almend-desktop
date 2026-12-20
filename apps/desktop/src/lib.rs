@@ -40,6 +40,7 @@ pub mod node;
 pub mod node_activity;
 pub mod node_activity_run;
 pub mod node_connect;
+pub mod node_pair;
 pub mod node_role;
 pub mod node_sync;
 pub mod origins;
@@ -509,6 +510,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::regenerate,
             commands::edit_message,
             commands::choose_version,
+            commands::chat_versions,
             commands::stop_generation,
             commands::stop_everything,
             commands::stop_everything_running,
@@ -531,6 +533,10 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::node_unpair,
             commands::node_forget,
             commands::node_sync_now,
+            commands::node_pair_start,
+            commands::node_pair_progress,
+            commands::node_pair_answer,
+            commands::node_pair_cancel,
             commands::get_tour,
             commands::set_tour,
             commands::node_role,
