@@ -1,0 +1,202 @@
+# ADR-0038: Encrypting Almend's own local data: what it would protect against, and what we would build
+
+**Status:** Proposed. No code changes with this document. · **Date:** 2026-12-20 · **Deciders:** project owner, lead · **Relates to:** [ADR-0007](0007-local-storage-and-secrets.md) (local storage and secrets), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md) (add-on databases), [ADR-0014](0014-demios-node.md) §7 (secrets on a Node), [ADR-0022](0022-data-origin-and-retention.md), [ADR-0025](0025-node-is-a-role.md), [ADR-0027](0027-storage-housekeeping-and-retention-limits.md) (what is stored), [ADR-0035](0035-shared-spaces.md), `docs/design/dn-sync.md` §9.5
+
+The owner asked whether Almend should encrypt its own data on the computer, "if it makes us safer". This ADR answers that question first, then lists what could be built, what each choice protects and what it doesn't, and what it would cost. It adds no dependency. The ones each option would need are listed for the owner to decide.
+
+## The short answer
+
+**Yes, a little, and only against some threats. It is not a replacement for disk encryption.**
+
+- **It helps** when a copy of Almend's data folder leaves the computer without the system keychain next to it: a backup tool that copies the folder, a cloud folder the person moved the data into, a disk image sent for repair or support. It also helps when a laptop without disk encryption is stolen, but only as much as the login password protects the keychain. And it gives **Delete all** a stronger meaning on solid-state disks: destroying the key makes the data unreadable even where old blocks stay on the disk.
+- **It doesn't help** against malware or another program running as the same person (it can usually ask the keychain for the key, or read Almend's memory), against a computer that is unlocked, asleep or running when it is taken, or against someone who knows the login password.
+- **A stolen laptop with FileVault, BitLocker or LUKS turned on** is already protected by the system. Our own encryption adds almost nothing there.
+- **It has a cost the person can feel:** if the key is lost, the data can't be read. That needs a recovery plan before anything is built.
+
+**Recommendation (details in §6):** tell people to turn on disk encryption first, because that is the largest real protection. Then encrypt the main database with SQLCipher and a random key in the system keychain, the same way add-on databases already work. Don't build a passphrase mode, Secure Enclave or TPM binding, or file-by-file encryption now. Leave the Node as it is.
+
+## 1. Context: what is stored, and where
+
+Sources: the code on `main`, ADR-0027 §1, `docs/user/privacy.md` and `docs/user/node.md`. Things I could not confirm from the code are in §8.
+
+### 1.1 On the person's computer
+
+The data folder is `~/Library/Application Support/<app id>` on a Mac, `%LOCALAPPDATA%\<app id>` on Windows (the local folder, not the roaming one), and `$XDG_DATA_HOME/<app id>` or `~/.local/share/<app id>` on Linux. `ALMEND_DATA_DIR` overrides it.
+
+| What | Where | Protected today |
+|---|---|---|
+| **The main database** (`almend.sqlite3`, plus its `-wal` and `-shm` files): chats and messages, summaries, projects and their instructions, **memory**, **artifacts** and every version, artifact storage, the **search index** (the text of indexed files and chats, and their embeddings), the tool ledger and full tool results, the activity list, run records, background jobs and held approvals, the sync log, and the synced copy of shared spaces | the data folder | A plain SQLite file. Deleted text is overwritten (`secure_delete`). Nothing else. |
+| **Files** the person adds to a project or attaches to a chat (copies) | the data folder | Plain files. On Linux and macOS a project's folder is `0700` and its files `0600`. On Windows they inherit the folder's permissions. (I didn't check the database file's own mode.) |
+| **Add-on databases**, one per add-on | the data folder | **Encrypted** with SQLCipher. Each has its own random 256-bit key in the keychain (`device/addon-db.<id>`). A file whose key is missing is an error; a new key is never made in its place. |
+| **Models and speech models** | the models folder | Public weights. Not secret. (An adapter trained on a person's own data would be: none is made today.) |
+| **Logs** | nowhere | Standard error only, nothing is kept, and a model-run line holds counts and timings, never content (ADR-0027 §1.4). A future log file is bound by ADR-0022 §5. |
+| **Exports** the person asks for (for example the memory export) | where they choose | `0600` on Linux and macOS. It is their file once written. |
+| **Secrets** | the system keychain (`keyring`: macOS Keychain, Windows Credential Manager, Linux Secret Service) | provider keys, tool-server tokens, this device's identity and group keys, a Node's records keys, add-on database keys, the licence. Never in the database or in logs. |
+| **The phone app** | one small database | iOS "complete file protection", keys in the Keychain. It holds no chats. |
+
+### 1.2 On a Node
+
+A Node runs the same engine and keeps the same kind of folder. Two things are different:
+
+- **Its records are already sealed.** The synced chats, projects and messages it keeps for new devices are stored encrypted (AES-256-GCM) under a **records key** in its secret store, so a copy of the database without that key doesn't show their content (`dn-sync` §9.5). What stays readable: record ids, which message belongs to which chat, sizes, times, and the device list.
+- **Its secret store is chosen by the person who runs it:** the system keychain, an encrypted file keyed from a systemd credential (which can be sealed to a TPM), a container secret, or a key file on another disk. `insecure-plaintext` exists for tests and every client marks it **Unprotected**.
+- ADR-0014 §7 says "the database is encrypted at rest with SQLCipher". **That is not what was built.** The records are sealed; the rest of the database is a plain SQLite file. This ADR doesn't rewrite that sentence (accepted ADRs are superseded, not edited), and §6 proposes how to settle it.
+
+### 1.3 What already exists that we can reuse
+
+- SQLCipher and a vendored OpenSSL are **already built into every Almend binary**. `dn-addons` turns on `rusqlite`'s `bundled-sqlcipher-vendored-openssl`, and Cargo builds one SQLite for the whole program, so every database we open already links SQLCipher. Databases opened without a key stay plain files. The owner approved this on 2026-12-02 "for add-on databases only" (`docs/dependencies.md`), so using it for the main database is a change of scope for the owner to confirm.
+- A key-in-the-keychain pattern with the right failure rules (`dn-addons`): make the key only when there is no file, never replace a missing key.
+- AES-256-GCM through `aws-lc-rs`, already used for the Node's records (`dn-sync`).
+- `secure_delete`, `VACUUM` after **Delete all**, and the rule that a purged chat must not be recoverable from the file (T-STORE-11).
+
+## 2. Threat model
+
+For each threat: what the attacker gets, what protects the data today, and what our own encryption would add. "Key in the keychain" means a random key kept the way add-on database keys are.
+
+| Threat | What they get | Today | What our encryption adds |
+|---|---|---|---|
+| **A. Lost or stolen laptop, disk encryption on** (FileVault, BitLocker, LUKS), computer off or locked | Nothing readable | The system's disk encryption | **Almost nothing.** The system already protects every file, including swap and hibernation files, which ours can't. |
+| **B. Lost or stolen laptop, no disk encryption** | Every file on the disk, including the data folder, and the keychain file | Only file permissions, which a person with the disk ignores | **A key in the keychain** makes the attacker also get past the keychain, which is locked by the login password. That is as strong as the password: a short password, a computer that logs in on its own (common on Linux), or a keychain with an empty password gives no protection. **A passphrase we ask for** is as strong as the passphrase. |
+| **C. Other programs or malware running as the same person** | Everything the person can read, while they are logged in | Nothing. On a Mac another program asking for the keychain item gets a prompt, but the person can click through, and malware can often avoid it. Windows Credential Manager and Linux Secret Service give a program of the same user no real barrier. | **Very little** with a key in the keychain: the malware reads the key as well. A passphrase doesn't help once Almend is open, because the key is then in its memory. A **sandboxed build** (a store build) puts the data in a folder other programs can't read, which helps more than any of our own options. |
+| **D. Backups and cloud copies of the data folder** (Time Machine, iCloud Drive, OneDrive, Backblaze, a copied folder) | The database and the files, in whatever form we wrote them | Nothing. By default the data folder is not in iCloud Drive or OneDrive's synced folders (Library on a Mac, the local app data folder on Windows), but backup tools copy it, and a person who sets `ALMEND_DATA_DIR` to a synced folder puts it there. A Time Machine backup is only encrypted if the person turned that on. | **Helps** when the copy doesn't include the keychain: a tool that copies only the data folder, a cloud folder, a copy sent for support. **Helps less** when the tool copies the whole home folder, because it takes the keychain file too (still locked by the login password, as in B). |
+| **E. A forensic copy of the disk** | As in B | As in B | As in B. |
+| **F. A forensic copy of a running or sleeping computer** (memory, hibernation file, swap) | The keys and the decrypted data | Nothing | **Nothing.** The key is in memory while Almend is open. Only disk encryption covers hibernation and swap. |
+| **G. Deleting data for good** | The old blocks of a deleted chat on a solid-state disk, which can keep them after we overwrite them | `secure_delete`, then `VACUUM` on Delete all, which don't reach worn-out or remapped blocks | **Helps.** If the database is encrypted, destroying the key makes every old block unreadable at once. |
+| **H. The Node's data folder** | As in B, D and E, for a machine we don't control | Records sealed under the records key. The rest is a plain database. The secret store options of ADR-0014 §7 | **Small.** The content is already sealed. Encrypting the whole file would also hide the structure (ids, sizes, times, which message is in which chat, the device list). The records key and any new key sit in the same secret store, so someone who has both the disk and the store gets everything either way. |
+| **I. A person with the login password, or an administrator** | Everything | Nothing, by design | **Nothing.** |
+
+What this adds up to: our own encryption is useful against **copies of the data that travel without the keychain** and against a **stolen computer with a strong login password and no disk encryption**. It does almost nothing in the cases where someone is already inside the person's session, and it duplicates disk encryption where that is on.
+
+## 3. What would be encrypted
+
+Nearly everything we hold about a person is in one place: the main database. Encrypting that file covers chats, messages, memory, artifacts and their versions, the search index (which holds the text of indexed files twice, and embeddings that can leak content), the tool ledger and full tool results, the activity list and the synced copy of shared spaces. SQLCipher also encrypts the write-ahead log, which a plain-file approach would leave out.
+
+| Store | In scope? | How |
+|---|---|---|
+| Main database and its write-ahead log | **Yes** | SQLCipher, one key |
+| Add-on databases | Already | Unchanged |
+| Files added to projects and chats | **Later, if at all** | They are copies of files the person has elsewhere, in the clear. Encrypting them would protect little that isn't already exposed at the original. If we do it, AES-256-GCM with a key derived from the database key for each file, using `aws-lc-rs`. |
+| Artifacts | **Yes**, they are in the database | |
+| Memory | **Yes**, it is in the database. A memory export is a file the person asked for, so it stays theirs. | |
+| Logs | **Nothing to encrypt:** none are kept. A future log file holds no content (ADR-0022 §5), so it needs no key. | |
+| Secrets | **Already** in the keychain | |
+| Models | **No.** Public weights. | |
+| SQLite's temporary files | **Set `temp_store` to memory** for the main database. A plain temporary file written during a big sort could hold content outside the encrypted file. The add-on database code already notes that temporary data isn't encrypted. | |
+
+## 4. Options
+
+Each option lists what it protects against, what it doesn't, the cost, how existing data moves, how a lost key is handled, and the dependencies. "Same-user malware" means threat C.
+
+### A. Do nothing in the app; tell people to turn on disk encryption
+
+- **Protects:** nothing new. It points at the protection that covers A, B, E and part of F.
+- **Doesn't:** D and G.
+- **Cost:** a documentation page and a line in Settings that says whether disk encryption is on, where the system will tell us (macOS can; Windows needs more rights; Linux has no single answer). It informs and never blocks.
+- **Migration / recovery / dependencies:** none.
+
+### B. SQLCipher for the main database, a random key in the keychain
+
+- **Protects:** B (to the strength of the login password), D when the keychain isn't copied, E the same, G. 
+- **Doesn't:** C, F, I. A person without a working keychain gets no protection (see failure below).
+- **Performance:** every page is encrypted and checked as it is written and read. The cost is expected to be small next to the model and the network, but I haven't measured it. The first step of the work measures it on a real, large database, including the search index. With a random key there is no slow key stretching at open; only a passphrase needs it.
+- **Migration:** a one-time copy of the whole database into a new encrypted file (`sqlcipher_export`), then an integrity check and a count of rows per table, then the old file is replaced. The old file stays until the new one is checked, so a crash at any point leaves a working database. Needs room for a second copy. Shows progress for a big database. A plain file overwritten on a solid-state disk may still leave blocks behind: say so in the docs, and note that disk encryption is what covers old blocks. The paired Node and any other device are unaffected: they sync records, not the file.
+- **When the keychain isn't there** (Linux without a Secret Service, a locked keychain at start, a keychain the person reset): the app **doesn't open the database and says why**, and never makes a new key in place of a missing one (the rule already used for add-on databases). The project's rule on reduced modes applies (allowed only if useful and labelled in the app): where there is no usable keychain on first start, the app says so and keeps the database as it is, labelled **Not encrypted** in Settings, until the keychain works. That is a labelled mode, not a quiet fallback.
+- **Recovery if the key is lost:** the key is lost when the keychain entry is deleted, the computer is replaced and only the data folder is restored, or the keychain is reset. **The data can't be read.** Mitigations, which the owner should choose among: (1) a **recovery key** shown once when encryption turns on, to write down, like the recovery code of ADR-0025 §4.7; (2) for a paired person, chats and projects sync back from the Node after a fresh start, while memory, artifacts, settings and files don't (`docs/user/node.md`, "What syncs"). I recommend (1) and (2) together.
+- **Dependencies:** **none new.** `rusqlite` with `bundled-sqlcipher-vendored-openssl` is already built in. What changes is the scope of the 2026-12-02 approval, and every place that opens the database (`dn_store::open`, `open_connection`, and the `dn` command line, which links `dn-store`) must set the key. The `dn` Node binary needs a decision too (§5).
+- **Effort:** medium. The opening code is small. The migration, the recovery key screen and the "no keychain" state are most of the work.
+
+### C. Encrypt files one by one with a key in the keychain
+
+- **Protects:** the same threats as B, for files. 
+- **Why not for the database:** SQLite needs random access to pages. Encrypting the file as a whole means decrypting it to memory or to a temporary file while it is open, which brings back the leak this is meant to prevent, and makes every write expensive. SQLCipher already does this per page, correctly.
+- **For files added to projects:** possible with AES-256-GCM through `aws-lc-rs` (already used for the Node's records), a random per-file key wrapped by a key derived from the database key. **No new dependency.** Low value (see §3), so it follows B only if wanted.
+
+### D. An optional passphrase
+
+- **Protects:** B, D, E more strongly: the key isn't on the disk or in the keychain, so a copy of the data folder and the keychain still can't be opened without the passphrase. 
+- **Doesn't:** C (the key is in memory while the app is open), F, I.
+- **Cost:** the person types it at every start. **No background jobs, no scheduled runs, and no Node role on that computer while it is locked.** A forgotten passphrase loses the data unless a recovery key exists. A weak passphrase gives weak protection however strong the cipher is.
+- **Migration:** as B, with the key derived from the passphrase.
+- **Dependencies:** SQLCipher can derive a key from a passphrase itself (PBKDF2) with **no new dependency**, but that is weaker against graphics cards than Argon2. **Argon2id would be a new crate (`argon2`)**, the owner's call. It isn't in the tree now (`Cargo.lock` has no `argon2`, `scrypt` or `pbkdf2`).
+- **Recommendation:** not now. Offer it later, as an opt-in on top of B, if people ask.
+
+### E. Bind the key to the hardware: Secure Enclave, TPM
+
+- **Protects:** B and E more strongly: the key can't be copied off the computer, so a disk image or a stolen disk moved to another computer can't be opened even with the login password. On a Mac, a key in the Secure Enclave that only our signed app may use also makes **same-user malware** (C) much harder, which no other option does well.
+- **Doesn't:** F, I, and not a malware that is running inside our own process.
+- **Cost:** three platforms, three implementations: Secure Enclave on macOS (needs a signed build with the right entitlement, and doesn't work in an unsigned development build), TPM through CNG on Windows, a TPM through `systemd-creds` or TPM2 tools on Linux, where support varies by machine. A new motherboard, a reinstall or a restore on a new computer makes the key **permanently unreadable**, so a recovery key becomes mandatory. A backup can't be restored to another computer by design.
+- **Dependencies:** on macOS, `security-framework` is already in the tree through `keyring`, but Secure Enclave keys need more of its API and probably a small amount of platform code. On Windows, the `windows` crate (present transitively; a direct use is a dependency decision). On Linux there is no common crate.
+- **Recommendation:** not now. Revisit when the macOS and Windows builds are signed and shipped and the recovery key exists, and then macOS first.
+
+### F. Encrypt individual records or columns in the database
+
+- **Protects:** the same as B, for the columns chosen.
+- **Why not:** it breaks the search index and any query on those columns, adds a key-management step to every read and write, and doesn't cover the index, the ledger or the sync log, where the same text lives. SQLCipher gets the same effect for the whole file without touching a query.
+
+### G. Ask the operating system to encrypt our folder
+
+- Windows EFS (not on every Windows edition), Linux `fscrypt` (needs setup by an administrator), nothing equivalent for a folder on macOS. Behaviour differs by platform and the person must set it up, which is what option A already asks of them with a better tool. **Not recommended.**
+
+### Comparison
+
+| | Protects against | Not against | New dependency | Needs recovery key | Effort |
+|---|---|---|---|---|---|
+| **A.** Disk encryption advice | A, B, E, part of F (the system's own) | D, G | none | no | low |
+| **B.** SQLCipher + keychain key | B (login password), D, E, G | C, F, I | none (scope of an approval changes) | yes, strongly advised | medium |
+| **C.** File by file | as B, for files | C, F, I | none | yes | medium |
+| **D.** + passphrase | B, D, E strongly | C, F, I | none (PBKDF2) or `argon2` | yes | medium on top of B |
+| **E.** + hardware | B, D, E strongly; C on a signed Mac | F, I | per platform | mandatory | high |
+| **F.** Per column | as B, partly | search, index, log | none | yes | high, and breaks features |
+| **G.** OS folder encryption | varies | varies | none | no | low, but uneven |
+
+## 5. The Node
+
+- The Node's content is already sealed, and the machine's owner chooses the secret store. An encrypted whole-file database would hide the structure, but the key is in the same secret store as the records key, so it adds little against the threats a Node faces (ADR-0014 §7: someone with the disk but not the store).
+- **ADR-0014 §7's sentence about SQLCipher doesn't match what was built.** Settle it one of two ways, and I recommend the first: (1) a short amendment to ADR-0014 saying that the Node seals its records and that whole-file encryption follows only if option B proves out on the desktop; (2) build whole-file encryption for the Node too, with the key in the Node's secret store, using the same code as the desktop.
+- Whatever is decided, the Node docs keep recommending full-disk encryption on its machine, as they do.
+
+## 6. Recommendation
+
+1. **Do option A now.** Write a short page ("Turn on disk encryption") and add a line to Settings that says whether the computer's disk is encrypted, where the system can say. It never blocks. This covers the largest real risk (a lost laptop) at the lowest cost, and every other option assumes it.
+2. **Build option B**, in this order, each step reviewed on its own:
+   1. A measurement on the maintainer's real database: open time, read and write speed, size, the search index.
+   2. The key and the open path, a recovery key shown once, and the "no keychain" state, labelled in Settings.
+   3. The one-time migration with the checks described in §4. Existing data is migrated with a clear message, and new installs start encrypted. **Delete all** destroys the key as well as the data.
+   4. Set `temp_store` to memory for the main database.
+3. **Don't build** D, E, F or G now. Revisit D (passphrase) on demand and E (hardware) after signed builds and the recovery key exist.
+4. **Leave project and chat file copies** as they are, and name them in the docs as not covered, until there is a reason to do C.
+5. **The Node:** amend ADR-0014 §7 as in §5, option 1.
+6. **Never promise more than this ADR says.** The words in the app and docs are "protects a copy of your data folder and a computer that is stolen without disk encryption. It doesn't protect against a program running as you, or against a computer that is on and unlocked." No "military grade", no "fully encrypted".
+
+## 7. Questions for the owner
+
+1. **Scope of SQLCipher.** The 2026-12-02 approval says "for add-on databases only". Is it extended to the main database? (No new package. The change is the approval.)
+2. **Default.** New installs encrypted from the first start, and existing data migrated automatically with a message? Or an opt-in switch in Settings at first?
+3. **Recovery.** A recovery key shown once, a paired Node as the only way back, or both? (I recommend both.)
+4. **Computers without a usable keychain.** Keep the database plain and labelled **Not encrypted**, as proposed, or refuse to start?
+5. **A passphrase later:** if it is built, SQLCipher's own key stretching (no dependency, weaker) or `argon2` (a new dependency)?
+6. **The Node:** amend ADR-0014 §7 only, or encrypt the Node's database too?
+
+## 8. What I haven't checked
+
+- **How each platform's keychain behaves toward other programs and offline copies.** Whether another unsigned program gets a prompt on a Mac, how Windows Credential Manager and Linux Secret Service behave when the login password is short or the computer logs in on its own, and how much a login password protects a copied keychain file. The table in §2 describes the usual behaviour and should be tested on each system before any claim goes in the product or the docs.
+- **What a stolen Mac without FileVault exposes**, with its internal storage (always encrypted by the hardware, but unlocked at start when FileVault is off).
+- **Whether SQLite's temporary files are written for the main database** in normal use, and how often.
+- **The cost of SQLCipher on our database**, and whether the search index's full-text tables behave the same under SQLCipher (they should; the add-on databases don't use them).
+- **Whether a store build's sandbox applies** to Almend's folder on each store.
+- **That the default data folder is outside iCloud Drive and OneDrive's synced folders**, as the folder locations suggest (Library on a Mac, the local app data folder on Windows), and which backup tools copy it.
+- **That `secure_delete` plus `VACUUM` is all we do** to remove deleted content (I read the store code and ADR-0027, not every writer).
+
+## Consequences
+
+If B is accepted: a copy of the data folder is unreadable without the keychain entry; the person can lose their data by losing the key, so the recovery key and the Node copy matter; every opener of the database needs the key; and the build keeps SQLCipher and the vendored OpenSSL, which it already carries. If nothing but A is accepted: no code, a documentation page and one Settings line, and the answer to "is my data encrypted?" is "by your computer, if you turned it on".
+
+## Action items
+
+To be filed as issues if the owner accepts, not before:
+
+- A page "Turn on disk encryption" and a Settings line for it (option A).
+- The measurement of SQLCipher on a real database.
+- The key, open path, recovery key, "no keychain" state and migration (option B), with the answers to §7.
+- An amendment to ADR-0014 §7 for the Node.
+- If the owner extends the SQLCipher approval: a row in `docs/dependencies.md` for the new scope.
