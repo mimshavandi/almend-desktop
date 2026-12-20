@@ -129,6 +129,25 @@ describe("ActivityLog", () => {
     await waitFor(() => expect(screen.queryByText("No activity matches.")).toBeNull());
   });
 
+  it("the three filters share one pattern, a label above the control, and Delete sits in the header", async () => {
+    const { container } = render(<ActivityLog api={api({})} />);
+    await screen.findByText("When a tool runs, it shows up here.");
+    const filters = container.querySelector(".filter-bar")!;
+    const fields = [...filters.children];
+    expect(fields).toHaveLength(3);
+    for (const [i, label] of ["Search tools and chats", "Who asked", "Result"].entries()) {
+      // The search sits in a wrapper that also holds the magnifier, inside the input's box.
+      const field = i === 0 ? fields[0]!.querySelector(".dn-field")! : fields[i]!;
+      expect(field.classList.contains("dn-field")).toBe(true);
+      // The label is the field's first child, so it is drawn above the control.
+      expect(field.firstElementChild?.tagName).toBe("LABEL");
+      expect(field.firstElementChild?.textContent).toBe(label);
+    }
+    const del = screen.getByRole("button", { name: "Delete activity" });
+    expect(filters.contains(del)).toBe(false);
+    expect(del.closest(".card-head")).not.toBeNull();
+  });
+
   it("warns when calls couldn't be recorded, with the count, and hides it at zero", async () => {
     const { unmount } = render(<ActivityLog api={api({ unrecorded: 3 })} />);
     expect(

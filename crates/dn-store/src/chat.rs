@@ -3,11 +3,13 @@
 //! (ADR-0008). Message content is stored as `dn_core::chat::ContentPart` JSON so the
 //! store never lags behind the contract.
 
+use crate::tree::{Node, ROOT, Tree};
 use crate::{Result, StoreError, now_ms};
 use dn_core::Id;
 use dn_core::chat::{ChatMessage, ContentPart, FinishReason, Role, ToolCall, WebCitation};
 use dn_core::origin::Origins;
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -68,7 +70,37 @@ DELETE FROM store_conversations WHERE purged_at IS NOT NULL;
     "ALTER TABLE store_messages ADD COLUMN search_suggestions TEXT;",
     // #1141: pinned projects and chats, kept on this computer.
     crate::pin::MIGRATION,
+    // Message versions (ADR-0007 Amendment A).
+    VERSIONS_MIGRATION,
 ];
+
+/// A message names the one before it (`parent_id`: `''` for a chat's first message, NULL
+/// for one written before this change, whose parent is derived when read). The version
+/// shown at each fork is chosen on this device and doesn't sync. Versions start off, and
+/// Edit replaces as before until they are turned on ([`set_versions_on`]).
+/// Only columns and tables are added: no row changes, so nothing is re-sent.
+const VERSIONS_MIGRATION: &str = "
+ALTER TABLE store_messages ADD COLUMN parent_id TEXT;
+CREATE INDEX store_messages_parent ON store_messages (conversation_id, parent_id);
+CREATE TABLE store_message_choice (
+    conversation_id TEXT NOT NULL REFERENCES store_conversations (id) ON DELETE CASCADE,
+    parent_key      TEXT NOT NULL,
+    chosen_id       TEXT NOT NULL,
+    PRIMARY KEY (conversation_id, parent_key)
+);
+CREATE TABLE store_message_versions (
+    id          INTEGER PRIMARY KEY CHECK (id = 1),
+    versions_on INTEGER NOT NULL,
+    clock_floor INTEGER NOT NULL
+);
+INSERT INTO store_message_versions (id, versions_on, clock_floor) VALUES (1, 0, 0);
+";
+
+/// The most versions one turn keeps when this device adds one (sync never refuses more).
+pub const MAX_VERSIONS: usize = 20;
+
+/// How far past this device's clock a new message may be dated (ADR-0007 Amendment A).
+const AHEAD_MS: i64 = 10 * 60 * 1000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Conversation {
@@ -144,6 +176,20 @@ pub struct StoredMessage {
         skip_deserializing
     )]
     pub search_suggestions: Option<String>,
+    /// Where it sits among the versions of its turn, on the shown path; `None` when the turn
+    /// has one version or versions are off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub versions: Option<Versions>,
+}
+
+/// A message's place among the versions of its turn ("2 of 3"), with its neighbours.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Versions {
+    /// 1-based.
+    pub index: u32,
+    pub count: u32,
+    pub previous: Option<Id>,
+    pub next: Option<Id>,
 }
 
 fn is_some<S: serde::Serializer>(v: &Option<String>, s: S) -> std::result::Result<S::Ok, S::Error> {
@@ -591,37 +637,466 @@ pub fn delete_all(conn: &Connection) -> Result<()> {
 }
 
 pub fn add_message(conn: &Connection, conversation_id: Id, m: NewMessage) -> Result<StoredMessage> {
-    insert_message(conn, conversation_id, m, None)
+    insert_message(conn, conversation_id, m, Place::End)
 }
 
 /// Adds `m` right after the message `after` in its chat (#484: content put back after
 /// the marker it replaces), rather than at the end.
+///
+/// `m` takes `after`'s time and the id `after.id + 1`, so no row can sort between them, and
+/// what followed `after` now follows `m` (ADR-0007 Amendment A). It fails, writing nothing,
+/// if that id is taken or the addition would change the id's version or variant bits.
 pub fn add_message_after(conn: &Connection, after: Id, m: NewMessage) -> Result<StoredMessage> {
-    let (conversation_id, at): (String, i64) = conn
+    let conversation_id: String = conn
         .query_row(
-            "SELECT conversation_id, created_at FROM store_messages WHERE id = ?1",
+            "SELECT conversation_id FROM store_messages WHERE id = ?1",
             [after.to_string()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| r.get(0),
         )
         .optional()?
         .ok_or_else(|| StoreError::NotFound(format!("message {after}")))?;
-    insert_message(conn, parse_id(&conversation_id)?, m, Some(at + 1))
+    insert_message(conn, parse_id(&conversation_id)?, m, Place::After(after))
+}
+
+/// Adds `m` as a new version of `of`, a message on the shown path: it follows the same
+/// message `of` follows, and is shown from now on. Refused while versions are off, while an
+/// answer is streaming, and past [`MAX_VERSIONS`].
+pub fn edit_message(
+    conn: &Connection,
+    conversation_id: Id,
+    of: Id,
+    m: NewMessage,
+) -> Result<StoredMessage> {
+    insert_message(conn, conversation_id, m, Place::VersionOf(of))
+}
+
+/// Shows `id` and the answers below it: the choice is kept on this device only. Refused
+/// while versions are off (a choice row would mean this device holds versions) and while an
+/// answer is being written.
+pub fn choose_version(conn: &Connection, conversation_id: Id, id: Id) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    if !versions_on(&tx)? {
+        return Err(StoreError::Invalid("message versions are off".into()));
+    }
+    refuse_while_streaming(&tx, conversation_id)?;
+    let view = View::load(&tx, conversation_id)?;
+    let key = view
+        .tree
+        .parent_of(&id.to_string())
+        .ok_or_else(|| {
+            StoreError::NotFound(format!("message {id} in conversation {conversation_id}"))
+        })?
+        .to_owned();
+    set_choice(&tx, conversation_id, &key, &id.to_string())?;
+    drop_summary_off_path(&tx, conversation_id)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Whether Edit keeps versions on this device (ADR-0007 Amendment A, point 3).
+pub fn versions_on(conn: &Connection) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT versions_on FROM store_message_versions WHERE id = 1",
+        [],
+        |r| r.get::<_, i64>(0),
+    )? != 0)
+}
+
+/// Turns versions on or off: the one switch. They start off; the app turns them on when this
+/// device is in no sync group, and sync turns them on once its group has them on
+/// (`dn_sync::versions`), or off while it doesn't and this device holds none.
+pub fn set_versions_on(conn: &Connection, on: bool) -> Result<()> {
+    conn.execute(
+        "UPDATE store_message_versions SET versions_on = ?1 WHERE id = 1",
+        [i64::from(on)],
+    )?;
+    Ok(())
+}
+
+/// Turns versions on, and leaves them on if they are.
+pub fn turn_versions_on(conn: &Connection) -> Result<()> {
+    set_versions_on(conn, true)
+}
+
+/// Whether this device keeps message versions: a turn with more than one version, or a
+/// version chosen here. Such a device doesn't join a group where versions are off.
+pub fn holds_versions(conn: &Connection) -> Result<bool> {
+    let held: Option<i64> = conn
+        .query_row(
+            "SELECT 1 WHERE EXISTS (SELECT 1 FROM store_message_choice)
+                OR EXISTS (SELECT 1 FROM store_messages WHERE parent_id IS NOT NULL
+                           GROUP BY conversation_id, parent_id HAVING count(*) > 1)",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(held.is_some())
+}
+
+/// Raises the clock the bound on a new message's time counts from: sync's local HLC time,
+/// which is at least the HLC of every change applied here. It never goes back, and the row
+/// is written only when the value moves.
+pub fn raise_clock_floor(conn: &Connection, hlc_ms: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE store_message_versions SET clock_floor = ?1 WHERE id = 1 AND clock_floor < ?1",
+        [hlc_ms],
+    )?;
+    Ok(())
+}
+
+fn refuse_while_streaming(conn: &Connection, conversation_id: Id) -> Result<()> {
+    let streaming: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM store_messages WHERE conversation_id = ?1 AND status = 'streaming'",
+            [conversation_id.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match streaming {
+        Some(_) => Err(StoreError::Invalid(
+            "an answer is still being written".into(),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The latest time a new message may have: this device's clock (or its HLC, if that is
+/// ahead) plus ten minutes and one millisecond.
+fn time_bound(conn: &Connection, now: i64) -> Result<i64> {
+    let floor: i64 = conn.query_row(
+        "SELECT clock_floor FROM store_message_versions WHERE id = 1",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(now.max(floor) + AHEAD_MS + 1)
+}
+
+/// This device's messages dated past the bound on a new message's time (`now`, or the
+/// latest clock seen in sync if later, + 10 minutes + 1 ms), oldest first: written while its
+/// clock was wrong. A put-back (dated as the message it follows) isn't one of them: its time
+/// is defined by that message. Sync re-dates those it hasn't sent with [`redate`].
+pub fn dated_past_bound(conn: &Connection, now: i64) -> Result<Vec<String>> {
+    let bound = time_bound(conn, now)?;
+    let mut stmt = conn.prepare(
+        "SELECT m.id FROM store_messages m
+         LEFT JOIN store_messages p ON p.id = m.parent_id
+         WHERE m.created_at > ?1 AND m.incognito = 0
+           AND (p.id IS NULL OR p.created_at <> m.created_at)
+         ORDER BY m.created_at, m.id",
+    )?;
+    let rows = stmt.query_map([bound], |r| r.get::<_, String>(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The put-backs (`add_message_after`) that follow `ids`, as (put-back, the message it
+/// follows): dated as that message, so they move with it when it is re-dated.
+pub fn put_backs_of(conn: &Connection, ids: &[String]) -> Result<Vec<(String, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT m.id, p.id FROM store_messages m JOIN store_messages p ON p.id = m.parent_id
+         WHERE p.id = ?1 AND m.created_at = p.created_at AND m.id <> p.id",
+    )?;
+    let mut out = Vec::new();
+    for id in ids {
+        for row in stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))? {
+            out.push(row?);
+        }
+    }
+    Ok(out)
+}
+
+/// Re-dates `ids` (from [`dated_past_bound`], in its order), parents first: each gets
+/// `min(max(now, its parent's time + 1), bound)`, so a parent still sorts before its
+/// children. A put-back in `put_backs` (from [`put_backs_of`]) takes the new time of the
+/// message it follows, as it did the old one, so it still sorts right after it. Returns how
+/// many changed.
+pub fn redate(
+    conn: &Connection,
+    ids: &[String],
+    put_backs: &[(String, String)],
+    now: i64,
+) -> Result<usize> {
+    let tx = conn.unchecked_transaction()?;
+    let mut n = 0;
+    for id in ids {
+        let parent_at: Option<i64> = tx
+            .query_row(
+                "SELECT p.created_at FROM store_messages m
+                 JOIN store_messages p ON p.id = m.parent_id
+                 WHERE m.id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let at = writer_time(&tx, now, parent_at)?;
+        let moved = tx.execute(
+            "UPDATE store_messages SET created_at = ?2 WHERE id = ?1 AND created_at > ?2",
+            params![id, at],
+        )?;
+        n += moved;
+        if moved > 0 {
+            for (put_back, _) in put_backs.iter().filter(|(_, after)| after == id) {
+                n += tx.execute(
+                    "UPDATE store_messages SET created_at = ?2 WHERE id = ?1",
+                    params![put_back, at],
+                )?;
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(n)
+}
+
+/// The time of a new message that follows a message dated `parent_at`: after its parent,
+/// within the bound.
+fn writer_time(conn: &Connection, now: i64, parent_at: Option<i64>) -> Result<i64> {
+    let wanted = parent_at.map_or(now, |p| now.max(p.saturating_add(1)));
+    Ok(wanted.min(time_bound(conn, now)?))
+}
+
+/// Where a new message goes.
+enum Place {
+    /// After the end of the shown path.
+    End,
+    /// Right after this message (#484).
+    After(Id),
+    /// As a new version of this message.
+    VersionOf(Id),
+}
+
+/// The tree of one chat, the choices made on this device, and whether versions are on.
+struct View {
+    tree: Tree,
+    choices: HashMap<String, String>,
+    on: bool,
+}
+
+impl View {
+    fn load(conn: &Connection, conversation_id: Id) -> Result<Self> {
+        let mut stmt = conn.prepare(
+            "SELECT id, created_at, parent_id FROM store_messages WHERE conversation_id = ?1",
+        )?;
+        let nodes = stmt
+            .query_map([conversation_id.to_string()], |r| {
+                Ok(Node {
+                    id: r.get(0)?,
+                    created_at: r.get(1)?,
+                    parent_id: r.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut stmt = conn.prepare(
+            "SELECT parent_key, chosen_id FROM store_message_choice WHERE conversation_id = ?1",
+        )?;
+        let choices = stmt
+            .query_map([conversation_id.to_string()], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<rusqlite::Result<HashMap<String, String>>>()?;
+        Ok(Self {
+            tree: Tree::new(nodes),
+            choices,
+            on: versions_on(conn)?,
+        })
+    }
+
+    fn path(&self) -> Vec<&str> {
+        self.tree.shown_path(&self.choices, self.on)
+    }
+
+    fn versions_of(&self, id: &str) -> Option<Versions> {
+        if !self.on {
+            return None;
+        }
+        let all = self.tree.siblings(id);
+        if all.len() < 2 {
+            return None;
+        }
+        let i = all.iter().position(|s| *s == id)?;
+        let at = |k: Option<usize>| k.and_then(|k| all.get(k)).and_then(|s| parse_id(s).ok());
+        Some(Versions {
+            index: u32::try_from(i + 1).unwrap_or(u32::MAX),
+            count: u32::try_from(all.len()).unwrap_or(u32::MAX),
+            previous: at(i.checked_sub(1)),
+            next: at(Some(i + 1)),
+        })
+    }
+}
+
+fn set_choice(conn: &Connection, conversation_id: Id, key: &str, chosen: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO store_message_choice (conversation_id, parent_key, chosen_id)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT (conversation_id, parent_key) DO UPDATE SET chosen_id = excluded.chosen_id",
+        params![conversation_id.to_string(), key, chosen],
+    )?;
+    Ok(())
+}
+
+/// Before `id` is deleted: if it is on the shown path and other versions of its turn stay,
+/// the fork keeps naming it, so no hidden version is promoted in its place.
+pub(crate) fn keep_place(conn: &Connection, conversation_id: Id, id: &str) -> Result<()> {
+    if !versions_on(conn)? {
+        return Ok(());
+    }
+    let view = View::load(conn, conversation_id)?;
+    if !view.path().contains(&id) || view.tree.siblings(id).len() < 2 {
+        return Ok(());
+    }
+    let key = view.tree.parent_of(id).unwrap_or(ROOT);
+    conn.execute(
+        "INSERT OR IGNORE INTO store_message_choice (conversation_id, parent_key, chosen_id)
+         VALUES (?1, ?2, ?3)",
+        params![conversation_id.to_string(), key, id],
+    )?;
+    Ok(())
+}
+
+/// A running summary whose first verbatim message isn't on the shown path no longer matches
+/// the chat (#510): it goes now, not at the next turn.
+pub(crate) fn drop_summary_off_path(conn: &Connection, conversation_id: Id) -> Result<()> {
+    if !versions_on(conn)? {
+        // Every message is shown: the summary goes only if its first message is gone.
+        conn.execute(
+            "DELETE FROM store_summaries WHERE conversation_id = ?1 AND first_verbatim NOT IN
+                 (SELECT id FROM store_messages WHERE conversation_id = ?1)",
+            [conversation_id.to_string()],
+        )?;
+        return Ok(());
+    }
+    let view = View::load(conn, conversation_id)?;
+    let path: HashSet<&str> = view.path().into_iter().collect();
+    let first: Option<String> = conn
+        .query_row(
+            "SELECT first_verbatim FROM store_summaries WHERE conversation_id = ?1",
+            [conversation_id.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if first.is_some_and(|f| !path.contains(f.as_str())) {
+        conn.execute(
+            "DELETE FROM store_summaries WHERE conversation_id = ?1",
+            [conversation_id.to_string()],
+        )?;
+    }
+    Ok(())
+}
+
+/// The id right after `id`: one more as a 128-bit value, with the same version and variant.
+fn next_id(id: Id) -> Result<Id> {
+    let next = id
+        .0
+        .as_u128()
+        .checked_add(1)
+        .map(uuid::Uuid::from_u128)
+        .filter(|n| {
+            n.get_version_num() == id.0.get_version_num() && n.get_variant() == id.0.get_variant()
+        });
+    next.map(Id)
+        .ok_or_else(|| StoreError::Invalid(format!("no id is free right after message {id}")))
+}
+
+fn created_at_of(conn: &Connection, id: &str) -> Result<i64> {
+    conn.query_row(
+        "SELECT created_at FROM store_messages WHERE id = ?1",
+        [id],
+        |r| r.get(0),
+    )
+    .optional()?
+    .ok_or_else(|| StoreError::NotFound(format!("message {id}")))
 }
 
 fn insert_message(
     conn: &Connection,
     conversation_id: Id,
     m: NewMessage,
-    created_at: Option<i64>,
+    place: Place,
 ) -> Result<StoredMessage> {
     let tx = conn.unchecked_transaction()?;
     // Fail with NotFound rather than a foreign-key error.
     get_conversation(&tx, conversation_id)?;
     crate::retention::check_writable(&tx, &m.origins)?;
     let now = now_ms();
-    let created = created_at.unwrap_or(now);
+    let on = versions_on(&tx)?;
+    // The new row's id, the message it follows ('' for the first; None derives it), and
+    // its time. With versions off no tree is built: the end is the last row, as before.
+    let (id, parent, created): (Id, Option<String>, i64) = match place {
+        Place::End if !on => {
+            let last: Option<(String, i64)> = tx
+                .query_row(
+                    "SELECT id, created_at FROM store_messages WHERE conversation_id = ?1
+                     ORDER BY created_at DESC, id DESC LIMIT 1",
+                    [conversation_id.to_string()],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let parent_at = last.as_ref().map(|(_, at)| *at);
+            let parent = last.map_or(String::new(), |(id, _)| id);
+            (Id::new(), Some(parent), writer_time(&tx, now, parent_at)?)
+        }
+        Place::End => {
+            let view = View::load(&tx, conversation_id)?;
+            let parent = view
+                .path()
+                .last()
+                .map_or(String::new(), |p| (*p).to_owned());
+            let parent_at = (!parent.is_empty())
+                .then(|| created_at_of(&tx, &parent))
+                .transpose()?;
+            (Id::new(), Some(parent), writer_time(&tx, now, parent_at)?)
+        }
+        // As before: right after `after` in time, with a new id. Its parent is derived; the
+        // adjacent-id put-back that keeps a tree in place comes with versions.
+        Place::After(after) if !on => {
+            (Id::new(), None, created_at_of(&tx, &after.to_string())? + 1)
+        }
+        Place::After(after) => {
+            let key = after.to_string();
+            let at = created_at_of(&tx, &key)?;
+            let id = next_id(after)?;
+            let taken: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM store_messages WHERE id = ?1",
+                    [id.to_string()],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            // Every row that followed `after` must sort after `m`; with adjacent ids, only a
+            // row with `m`'s own id could not.
+            if taken.is_some() {
+                return Err(StoreError::Invalid(format!(
+                    "no id is free right after message {after}"
+                )));
+            }
+            (id, Some(key), at)
+        }
+        Place::VersionOf(_) if !on => {
+            return Err(StoreError::Invalid(
+                "versions are off: editing replaces the message instead".into(),
+            ));
+        }
+        Place::VersionOf(of) => {
+            let key = of.to_string();
+            let view = View::load(&tx, conversation_id)?;
+            if !view.path().contains(&key.as_str()) {
+                return Err(StoreError::Invalid(
+                    "only a message that is shown can be edited".into(),
+                ));
+            }
+            refuse_while_streaming(&tx, conversation_id)?;
+            if view.tree.siblings(&key).len() >= MAX_VERSIONS {
+                return Err(StoreError::Invalid(format!(
+                    "this message has {MAX_VERSIONS} versions, the most it can keep"
+                )));
+            }
+            let parent = view.tree.parent_of(&key).unwrap_or(ROOT).to_owned();
+            let parent_at = (!parent.is_empty())
+                .then(|| created_at_of(&tx, &parent))
+                .transpose()?;
+            (Id::new(), Some(parent), writer_time(&tx, now, parent_at)?)
+        }
+    };
     let msg = StoredMessage {
-        id: Id::new(),
+        id,
         conversation_id,
         role: m.role,
         content: m.content,
@@ -637,13 +1112,14 @@ fn insert_message(
         redacted: false,
         web_citations: vec![],
         search_suggestions: None,
+        versions: None,
     };
     let inserted = tx.execute(
         // `incognito` is copied from the chat (a trigger checks it matches).
         "INSERT INTO store_messages
            (id, conversation_id, role, content, tool_calls, tool_call_id, model, status,
-            finish_reason, error, created_at, updated_at, incognito, origins)
-         SELECT ?1, ?2, ?3, ?4, '[]', ?5, ?6, ?7, NULL, ?11, ?10, ?8, incognito, ?9
+            finish_reason, error, created_at, updated_at, incognito, origins, parent_id)
+         SELECT ?1, ?2, ?3, ?4, '[]', ?5, ?6, ?7, NULL, ?11, ?10, ?8, incognito, ?9, ?12
          FROM store_conversations WHERE id = ?2",
         params![
             msg.id.to_string(),
@@ -657,6 +1133,7 @@ fn insert_message(
             msg.origins.to_json(),
             created,
             msg.error,
+            parent,
         ],
     )?;
     // The INSERT … SELECT writes nothing for a missing chat: never report that as done.
@@ -664,6 +1141,35 @@ fn insert_message(
         return Err(StoreError::NotFound(format!(
             "conversation {conversation_id}"
         )));
+    }
+    match place {
+        Place::After(_) | Place::End if !on => {}
+        Place::After(after) => {
+            // What followed `after` by its stored parent now follows `m`; a row whose parent
+            // is derived already does, as `m` sorts right after `after`.
+            tx.execute(
+                "UPDATE store_messages SET parent_id = ?3
+                 WHERE conversation_id = ?1 AND parent_id = ?2 AND id <> ?3",
+                params![
+                    conversation_id.to_string(),
+                    after.to_string(),
+                    msg.id.to_string()
+                ],
+            )?;
+        }
+        Place::VersionOf(_) => {
+            let key = parent.as_deref().unwrap_or(ROOT);
+            set_choice(&tx, conversation_id, key, &msg.id.to_string())?;
+            drop_summary_off_path(&tx, conversation_id)?;
+        }
+        Place::End => {
+            // A version chosen here earlier must not hide what is written now.
+            tx.execute(
+                "UPDATE store_message_choice SET chosen_id = ?3
+                 WHERE conversation_id = ?1 AND parent_key = ?2",
+                params![conversation_id.to_string(), parent, msg.id.to_string()],
+            )?;
+        }
     }
     bump_conversation(&tx, conversation_id, now)?;
     tx.commit()?;
@@ -775,58 +1281,84 @@ fn bump_conversation(conn: &Connection, id: Id, now: i64) -> Result<()> {
     Ok(())
 }
 
-/// Messages of a conversation in order (UUIDv7 ids sort by creation time).
-/// One stored message by id (any conversation that is not purged).
-pub fn get_message(conn: &Connection, message_id: Id) -> Result<StoredMessage> {
-    let conversation: Option<String> = conn
-        .query_row(
-            "SELECT conversation_id FROM store_messages WHERE id = ?1",
-            [message_id.to_string()],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let conversation =
-        conversation.ok_or_else(|| StoreError::NotFound(format!("message {message_id}")))?;
-    list_messages(conn, parse_id(&conversation)?)?
-        .into_iter()
-        .find(|m| m.id == message_id)
-        .ok_or_else(|| StoreError::NotFound(format!("message {message_id}")))
+const MESSAGE_COLS: &str = "id, conversation_id, role, content, tool_calls, tool_call_id, model,
+    status, finish_reason, error, created_at, updated_at, origins, redacted_at, web_citations,
+    search_suggestions";
+
+fn message_from_row(r: &Row<'_>) -> Result<StoredMessage> {
+    let role: String = r.get(2)?;
+    let content: String = r.get(3)?;
+    let tool_calls: String = r.get(4)?;
+    let status: String = r.get(7)?;
+    let finish: Option<String> = r.get(8)?;
+    Ok(StoredMessage {
+        id: parse_id(&r.get::<_, String>(0)?)?,
+        conversation_id: parse_id(&r.get::<_, String>(1)?)?,
+        role: enum_from(&role)?,
+        content: serde_json::from_str(&content)?,
+        tool_calls: serde_json::from_str(&tool_calls)?,
+        tool_call_id: r.get(5)?,
+        model: r.get(6)?,
+        status: enum_from(&status)?,
+        finish_reason: finish.as_deref().map(enum_from).transpose()?,
+        error: r.get(9)?,
+        created_at: r.get(10)?,
+        updated_at: r.get(11)?,
+        origins: Origins::from_json(r.get::<_, Option<String>>(12)?.as_deref())
+            .map_err(|e| StoreError::Invalid(e.to_string()))?,
+        redacted: r.get::<_, Option<i64>>(13)?.is_some(),
+        web_citations: serde_json::from_str(&r.get::<_, String>(14)?)?,
+        search_suggestions: r.get(15)?,
+        versions: None,
+    })
 }
 
-pub fn list_messages(conn: &Connection, conversation_id: Id) -> Result<Vec<StoredMessage>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, conversation_id, role, content, tool_calls, tool_call_id, model, status,
-                finish_reason, error, created_at, updated_at, origins, redacted_at, web_citations,
-                search_suggestions
-         FROM store_messages WHERE conversation_id = ?1 ORDER BY created_at, id",
-    )?;
+/// One stored message by id, shown or not (redaction, sync, retention and the report need
+/// hidden versions too).
+pub fn get_message(conn: &Connection, message_id: Id) -> Result<StoredMessage> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {MESSAGE_COLS} FROM store_messages WHERE id = ?1"
+    ))?;
+    let mut rows = stmt.query([message_id.to_string()])?;
+    match rows.next()? {
+        Some(r) => message_from_row(r),
+        None => Err(StoreError::NotFound(format!("message {message_id}"))),
+    }
+}
+
+/// Every message of a conversation, hidden versions included, in `(created_at, id)` order:
+/// for sync, retention, purge, expiry and redaction (ADR-0007 Amendment A, point 5).
+pub fn list_all_messages(conn: &Connection, conversation_id: Id) -> Result<Vec<StoredMessage>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {MESSAGE_COLS} FROM store_messages WHERE conversation_id = ?1
+         ORDER BY created_at, id"
+    ))?;
     let mut rows = stmt.query([conversation_id.to_string()])?;
     let mut out = vec![];
     while let Some(r) = rows.next()? {
-        let role: String = r.get(2)?;
-        let content: String = r.get(3)?;
-        let tool_calls: String = r.get(4)?;
-        let status: String = r.get(7)?;
-        let finish: Option<String> = r.get(8)?;
-        out.push(StoredMessage {
-            id: parse_id(&r.get::<_, String>(0)?)?,
-            conversation_id: parse_id(&r.get::<_, String>(1)?)?,
-            role: enum_from(&role)?,
-            content: serde_json::from_str(&content)?,
-            tool_calls: serde_json::from_str(&tool_calls)?,
-            tool_call_id: r.get(5)?,
-            model: r.get(6)?,
-            status: enum_from(&status)?,
-            finish_reason: finish.as_deref().map(enum_from).transpose()?,
-            error: r.get(9)?,
-            created_at: r.get(10)?,
-            updated_at: r.get(11)?,
-            origins: Origins::from_json(r.get::<_, Option<String>>(12)?.as_deref())
-                .map_err(|e| StoreError::Invalid(e.to_string()))?,
-            redacted: r.get::<_, Option<i64>>(13)?.is_some(),
-            web_citations: serde_json::from_str(&r.get::<_, String>(14)?)?,
-            search_suggestions: r.get(15)?,
-        });
+        out.push(message_from_row(r)?);
+    }
+    Ok(out)
+}
+
+/// The messages of a conversation that are shown, in order: at each fork, the version
+/// chosen on this device, or the newest. Hidden versions never reach a model, the search
+/// index, memory or an export. With versions off, every message in order, as before.
+pub fn list_messages(conn: &Connection, conversation_id: Id) -> Result<Vec<StoredMessage>> {
+    if !versions_on(conn)? {
+        return list_all_messages(conn, conversation_id);
+    }
+    let view = View::load(conn, conversation_id)?;
+    let mut by_id: HashMap<String, StoredMessage> = list_all_messages(conn, conversation_id)?
+        .into_iter()
+        .map(|m| (m.id.to_string(), m))
+        .collect();
+    let mut out = vec![];
+    for id in view.path() {
+        if let Some(mut m) = by_id.remove(id) {
+            m.versions = view.versions_of(id);
+            out.push(m);
+        }
     }
     Ok(out)
 }
@@ -886,35 +1418,59 @@ pub fn add_message_origins(conn: &Connection, message_id: Id, origins: &Origins)
     }
 }
 
-/// Deletes `from` and every later message in its conversation (used by regenerate and
-/// edit-and-resend). Returns how many rows were removed.
+/// Deletes `from` and what follows it (used by regenerate, and by edit while versions are
+/// off). With versions off, every later message, as before; with them on, only `from`'s
+/// own branch, and other versions stay. Returns how many rows were removed.
 pub fn truncate_from(conn: &Connection, conversation_id: Id, from: Id) -> Result<usize> {
     let tx = conn.unchecked_transaction()?;
-    let pos: Option<(i64, String)> = tx
+    let here: Option<i64> = tx
         .query_row(
-            "SELECT created_at, id FROM store_messages WHERE id = ?1 AND conversation_id = ?2",
+            "SELECT 1 FROM store_messages WHERE id = ?1 AND conversation_id = ?2",
             params![from.to_string(), conversation_id.to_string()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| r.get(0),
         )
         .optional()?;
-    let (created_at, id) = pos.ok_or_else(|| {
-        StoreError::NotFound(format!("message {from} in conversation {conversation_id}"))
-    })?;
-    let n = tx.execute(
-        "DELETE FROM store_messages
-         WHERE conversation_id = ?1 AND (created_at, id) >= (?2, ?3)",
-        params![conversation_id.to_string(), created_at, id],
-    )?;
-    // A running summary whose first verbatim message went with them no longer matches
-    // the chat (#510): it goes now, not at the next turn.
-    tx.execute(
-        "DELETE FROM store_summaries WHERE conversation_id = ?1 AND first_verbatim NOT IN
-             (SELECT id FROM store_messages WHERE conversation_id = ?1)",
-        [conversation_id.to_string()],
-    )?;
+    if here.is_none() {
+        return Err(StoreError::NotFound(format!(
+            "message {from} in conversation {conversation_id}"
+        )));
+    }
+    if !versions_on(&tx)? {
+        // The chat is one list, as before: `from` and every later message go.
+        let (created_at, id): (i64, String) = tx.query_row(
+            "SELECT created_at, id FROM store_messages WHERE id = ?1",
+            [from.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let n = tx.execute(
+            "DELETE FROM store_messages
+             WHERE conversation_id = ?1 AND (created_at, id) >= (?2, ?3)",
+            params![conversation_id.to_string(), created_at, id],
+        )?;
+        drop_summary_off_path(&tx, conversation_id)?;
+        bump_conversation(&tx, conversation_id, now_ms())?;
+        tx.commit()?;
+        return Ok(n);
+    }
+    // `from` and what follows it on its own branch, never another version (ADR-0007
+    // Amendment A, point 6).
+    let doomed: Vec<String> = View::load(&tx, conversation_id)?
+        .tree
+        .descendants(&from.to_string())
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    keep_place(&tx, conversation_id, &from.to_string())?;
+    for id in &doomed {
+        tx.execute(
+            "DELETE FROM store_messages WHERE id = ?1 AND conversation_id = ?2",
+            params![id, conversation_id.to_string()],
+        )?;
+    }
+    drop_summary_off_path(&tx, conversation_id)?;
     bump_conversation(&tx, conversation_id, now_ms())?;
     tx.commit()?;
-    Ok(n)
+    Ok(doomed.len())
 }
 
 /// Marks assistant messages left `streaming` by a crash or forced quit as cancelled.
@@ -937,6 +1493,358 @@ mod tests {
         vec![ContentPart::Text { text: t.into() }]
     }
 
+    /// A chat with versions on.
+    fn versioned() -> (Connection, Id) {
+        let c = crate::open_in_memory(&[]).unwrap();
+        set_versions_on(&c, true).unwrap();
+        let conv = create_conversation(&c, "t").unwrap().id;
+        (c, conv)
+    }
+
+    fn shown(c: &Connection, conv: Id) -> Vec<String> {
+        list_messages(c, conv)
+            .unwrap()
+            .iter()
+            .map(|m| m.text())
+            .collect()
+    }
+
+    fn stored_parent(c: &Connection, id: Id) -> Option<String> {
+        c.query_row(
+            "SELECT parent_id FROM store_messages WHERE id = ?1",
+            [id.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    /// A row written straight to the table, at a chosen time, with a chosen stored parent.
+    fn raw(c: &Connection, conv: Id, id: &str, at: i64, parent: Option<&str>, t: &str) {
+        c.execute(
+            "INSERT INTO store_messages (id, conversation_id, role, content, status, created_at,
+                 updated_at, parent_id)
+             VALUES (?1, ?2, 'user', ?3, 'complete', ?4, ?4, ?5)",
+            params![
+                id,
+                conv.to_string(),
+                serde_json::to_string(&text(t)).unwrap(),
+                at,
+                parent
+            ],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_new_message_names_the_one_before_it() {
+        let (c, conv) = versioned();
+        let a = add_message(&c, conv, NewMessage::user_text("one")).unwrap();
+        let b = add_message(&c, conv, NewMessage::user_text("two")).unwrap();
+        assert_eq!(stored_parent(&c, a.id).as_deref(), Some(""));
+        assert_eq!(stored_parent(&c, b.id), Some(a.id.to_string()));
+        assert!(b.created_at > a.created_at);
+    }
+
+    #[test]
+    fn an_edit_keeps_the_old_version_and_its_answer() {
+        let (c, conv) = versioned();
+        add_message(&c, conv, NewMessage::user_text("q1")).unwrap();
+        add_message(&c, conv, NewMessage::user_text("a1")).unwrap();
+        let q2 = add_message(&c, conv, NewMessage::user_text("q2")).unwrap();
+        add_message(&c, conv, NewMessage::user_text("a2")).unwrap();
+        let q2b = edit_message(&c, conv, q2.id, NewMessage::user_text("q2b")).unwrap();
+        assert_eq!(shown(&c, conv), ["q1", "a1", "q2b"]);
+        add_message(&c, conv, NewMessage::user_text("a2b")).unwrap();
+        assert_eq!(shown(&c, conv), ["q1", "a1", "q2b", "a2b"]);
+        let path = list_messages(&c, conv).unwrap();
+        let v = path[2].versions.clone().unwrap();
+        assert_eq!(
+            (v.index, v.count, v.previous, v.next),
+            (2, 2, Some(q2.id), None)
+        );
+        assert_eq!(path[0].versions, None);
+        // Switching back shows the old version with its own answer; nothing is lost.
+        choose_version(&c, conv, q2.id).unwrap();
+        assert_eq!(shown(&c, conv), ["q1", "a1", "q2", "a2"]);
+        assert_eq!(list_all_messages(&c, conv).unwrap().len(), 6);
+        choose_version(&c, conv, q2b.id).unwrap();
+        assert_eq!(shown(&c, conv), ["q1", "a1", "q2b", "a2b"]);
+    }
+
+    #[test]
+    fn edit_is_refused_while_versions_are_off_streaming_or_past_the_cap() {
+        let c = crate::open_in_memory(&[]).unwrap();
+        let conv = create_conversation(&c, "t").unwrap().id;
+        let q = add_message(&c, conv, NewMessage::user_text("q")).unwrap();
+        assert!(edit_message(&c, conv, q.id, NewMessage::user_text("x")).is_err());
+        set_versions_on(&c, true).unwrap();
+        add_message(&c, conv, NewMessage::assistant_placeholder(None)).unwrap();
+        assert!(edit_message(&c, conv, q.id, NewMessage::user_text("x")).is_err());
+        c.execute("UPDATE store_messages SET status = 'complete'", [])
+            .unwrap();
+        let mut last = q.id;
+        for i in 1..MAX_VERSIONS {
+            last = edit_message(&c, conv, last, NewMessage::user_text(format!("v{i}")))
+                .unwrap()
+                .id;
+        }
+        let err = edit_message(&c, conv, last, NewMessage::user_text("one too many")).unwrap_err();
+        assert!(err.to_string().contains("20 versions"), "{err}");
+    }
+
+    #[test]
+    fn regenerate_deletes_only_its_own_branch() {
+        let (c, conv) = versioned();
+        add_message(&c, conv, NewMessage::user_text("q1")).unwrap();
+        let q2 = add_message(&c, conv, NewMessage::user_text("q2")).unwrap();
+        let a2 = add_message(&c, conv, NewMessage::user_text("a2")).unwrap();
+        edit_message(&c, conv, q2.id, NewMessage::user_text("q2b")).unwrap();
+        let a2b = add_message(&c, conv, NewMessage::user_text("a2b")).unwrap();
+        assert_eq!(truncate_from(&c, conv, a2b.id).unwrap(), 1);
+        assert!(
+            get_message(&c, a2.id).is_ok(),
+            "the other version's answer stays"
+        );
+        add_message(&c, conv, NewMessage::user_text("a2c")).unwrap();
+        assert_eq!(shown(&c, conv), ["q1", "q2b", "a2c"]);
+    }
+
+    #[test]
+    fn deleting_a_shown_version_promotes_no_hidden_one_and_a_new_message_shows() {
+        let (c, conv) = versioned();
+        add_message(&c, conv, NewMessage::user_text("q1")).unwrap();
+        let q2 = add_message(&c, conv, NewMessage::user_text("q2")).unwrap();
+        let q2b = edit_message(&c, conv, q2.id, NewMessage::user_text("q2b")).unwrap();
+        truncate_from(&c, conv, q2b.id).unwrap();
+        assert_eq!(shown(&c, conv), ["q1"], "q2 isn't promoted");
+        // The arrows still offer q2.
+        choose_version(&c, conv, q2.id).unwrap();
+        assert_eq!(shown(&c, conv), ["q1", "q2"]);
+        truncate_from(&c, conv, q2.id).unwrap();
+        add_message(&c, conv, NewMessage::user_text("q2c")).unwrap();
+        assert_eq!(shown(&c, conv), ["q1", "q2c"]);
+    }
+
+    /// With versions off, a row that names an early parent (from a hostile device) still
+    /// goes when what came before it is regenerated: the chat is one list, as before.
+    #[test]
+    fn with_versions_off_truncate_deletes_every_later_message() {
+        let c = crate::open_in_memory(&[]).unwrap();
+        let conv = create_conversation(&c, "t").unwrap().id;
+        let q = add_message(&c, conv, NewMessage::user_text("q")).unwrap();
+        let a = add_message(&c, conv, NewMessage::user_text("a")).unwrap();
+        raw(
+            &c,
+            conv,
+            "0190a000-0000-7000-8000-0000000000ff",
+            a.created_at + 5,
+            Some(""),
+            "planted",
+        );
+        truncate_from(&c, conv, a.id).unwrap();
+        let left: Vec<Id> = list_all_messages(&c, conv)
+            .unwrap()
+            .iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(left, [q.id]);
+    }
+
+    #[test]
+    fn get_message_finds_a_hidden_version() {
+        let (c, conv) = versioned();
+        let q = add_message(&c, conv, NewMessage::user_text("q")).unwrap();
+        edit_message(&c, conv, q.id, NewMessage::user_text("q2")).unwrap();
+        assert_eq!(get_message(&c, q.id).unwrap().text(), "q");
+    }
+
+    #[test]
+    fn a_reply_to_a_parent_dated_ahead_sorts_after_it_within_the_bound() {
+        let (c, conv) = versioned();
+        let now = now_ms();
+        // Five minutes ahead (a peer's clock): the reply still sorts after it.
+        raw(
+            &c,
+            conv,
+            "0190a000-0000-7000-8000-000000000001",
+            now + 300_000,
+            Some(""),
+            "p",
+        );
+        let r = add_message(&c, conv, NewMessage::user_text("r")).unwrap();
+        assert_eq!(r.created_at, now + 300_001);
+        // A parent far ahead can't push its reply past the bound.
+        raw(
+            &c,
+            conv,
+            "0190a000-0000-7000-8000-000000000002",
+            now + 86_400_000,
+            None,
+            "far",
+        );
+        let r2 = add_message(&c, conv, NewMessage::user_text("r2")).unwrap();
+        assert!(r2.created_at <= now_ms() + AHEAD_MS + 1);
+        // Its stored parent doesn't sort first, so it is derived instead; no cycle.
+        assert_eq!(shown(&c, conv).len(), 4);
+    }
+
+    /// Messages written while the clock ran far ahead are re-dated parent first, within the
+    /// bound; a put-back keeps its time.
+    #[test]
+    fn messages_dated_past_the_bound_are_re_dated_parent_first() {
+        let (c, conv) = versioned();
+        let q = add_message(&c, conv, NewMessage::user_text("q")).unwrap();
+        let r = add_message(&c, conv, NewMessage::user_text("r")).unwrap();
+        let ahead = now_ms() + 365 * 86_400_000;
+        for (id, at) in [(q.id, ahead), (r.id, ahead + 1)] {
+            c.execute(
+                "UPDATE store_messages SET created_at = ?2 WHERE id = ?1",
+                params![id.to_string(), at],
+            )
+            .unwrap();
+        }
+        let back = add_message_after(&c, r.id, NewMessage::user_text("back")).unwrap();
+        let now = now_ms();
+        let ids = dated_past_bound(&c, now).unwrap();
+        assert_eq!(
+            ids,
+            [q.id.to_string(), r.id.to_string()],
+            "the put-back is exempt"
+        );
+        // Without its put-backs, the put-back keeps its time…
+        let c2 = {
+            let at = |id: Id| get_message(&c, id).unwrap().created_at;
+            (at(q.id), at(r.id))
+        };
+        let put_backs = put_backs_of(&c, &ids).unwrap();
+        assert_eq!(put_backs, [(back.id.to_string(), r.id.to_string())]);
+        // …with them, it moves with the message it follows.
+        assert_eq!(redate(&c, &ids, &put_backs, now).unwrap(), 3);
+        let at = |id: Id| get_message(&c, id).unwrap().created_at;
+        assert!(at(q.id) <= now + AHEAD_MS + 1 && at(q.id) < c2.0);
+        assert!(at(q.id) < at(r.id), "a parent still sorts first");
+        assert_eq!(
+            at(back.id),
+            at(r.id),
+            "the put-back is dated as what it follows"
+        );
+        assert!(dated_past_bound(&c, now).unwrap().is_empty());
+    }
+
+    /// The put-back's place holds with rows at `A` and `A + 1` below `after`, and a row at `A`
+    /// that isn't below `after` keeps its parent.
+    #[test]
+    fn a_put_back_sorts_before_everything_that_followed_it() {
+        let (c, conv) = versioned();
+        let after = "0190a000-0000-7000-8000-000000000010";
+        raw(&c, conv, after, 1000, Some(""), "after");
+        // A child at A (stored parent), one at A + 1, and a row at A above `after`'s id that
+        // follows another message.
+        raw(
+            &c,
+            conv,
+            "0190a000-0000-7000-8000-000000000020",
+            1000,
+            Some(after),
+            "child at A",
+        );
+        raw(
+            &c,
+            conv,
+            "0190a000-0000-7000-8000-000000000030",
+            1001,
+            Some(after),
+            "child at A+1",
+        );
+        raw(
+            &c,
+            conv,
+            "0190a000-0000-7000-8000-000000000025",
+            1000,
+            Some("0190a000-0000-7000-8000-000000000020"),
+            "other at A",
+        );
+        let m = add_message_after(
+            &c,
+            parse_id(after).unwrap(),
+            NewMessage::user_text("put back"),
+        )
+        .unwrap();
+        assert_eq!(m.created_at, 1000);
+        for child in [
+            "0190a000-0000-7000-8000-000000000020",
+            "0190a000-0000-7000-8000-000000000030",
+        ] {
+            assert_eq!(
+                stored_parent(&c, parse_id(child).unwrap()),
+                Some(m.id.to_string())
+            );
+        }
+        assert_eq!(
+            stored_parent(
+                &c,
+                parse_id("0190a000-0000-7000-8000-000000000025").unwrap()
+            )
+            .as_deref(),
+            Some("0190a000-0000-7000-8000-000000000020")
+        );
+        let view = View::load(&c, conv).unwrap();
+        assert_eq!(
+            view.tree.parent_of("0190a000-0000-7000-8000-000000000020"),
+            Some(m.id.to_string().as_str())
+        );
+        assert_eq!(
+            view.tree.parent_of("0190a000-0000-7000-8000-000000000030"),
+            Some(m.id.to_string().as_str())
+        );
+        // A second put-back after the same message has no free id: it fails, writing nothing.
+        let before = list_all_messages(&c, conv).unwrap().len();
+        assert!(
+            add_message_after(&c, parse_id(after).unwrap(), NewMessage::user_text("again"))
+                .is_err()
+        );
+        assert_eq!(list_all_messages(&c, conv).unwrap().len(), before);
+    }
+
+    /// The put-back's id is `after + 1` only while that keeps the UUID's version and variant;
+    /// otherwise it fails, writing nothing.
+    #[test]
+    fn a_put_back_id_that_would_change_the_variant_fails() {
+        // The 62 random bits after the variant are all ones: one more carries into it.
+        let edge = Id(uuid::Uuid::from_u128(
+            0x0190a000_0000_7000_bfff_ffffffffffff,
+        ));
+        assert!(next_id(edge).is_err());
+        let fine = Id(uuid::Uuid::from_u128(
+            0x0190a000_0000_7000_8000_000000000001,
+        ));
+        assert_eq!(next_id(fine).unwrap().0.as_u128(), fine.0.as_u128() + 1);
+        let (c, conv) = versioned();
+        raw(&c, conv, &edge.to_string(), 1, Some(""), "after");
+        let before = list_all_messages(&c, conv).unwrap().len();
+        assert!(add_message_after(&c, edge, NewMessage::user_text("put back")).is_err());
+        assert_eq!(list_all_messages(&c, conv).unwrap().len(), before);
+    }
+
+    #[test]
+    fn leaving_the_shown_path_drops_the_summary() {
+        let (c, conv) = versioned();
+        let q1 = add_message(&c, conv, NewMessage::user_text("q1")).unwrap();
+        let q2 = add_message(&c, conv, NewMessage::user_text("q2")).unwrap();
+        c.execute(
+            "INSERT INTO store_summaries (conversation_id, first_verbatim, text, origins, model, updated_at)
+             VALUES (?1, ?2, 's', NULL, 'm', 0)",
+            params![conv.to_string(), q2.id.to_string()],
+        )
+        .unwrap();
+        let _ = q1;
+        edit_message(&c, conv, q2.id, NewMessage::user_text("q2b")).unwrap();
+        let n: i64 = c
+            .query_row("SELECT count(*) FROM store_summaries", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
+    }
+
     /// #484: content put back goes right after the message it replaces, not at the end.
     #[test]
     fn a_message_added_after_another_sits_right_after_it() {
@@ -946,6 +1854,8 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(5));
         add_message(&c, conv, NewMessage::user_text("three")).unwrap();
         let put = add_message_after(&c, first.id, NewMessage::user_text("two")).unwrap();
+        // With versions off, as before: right after `first` in time, with a new id, and no
+        // other row is touched.
         assert_eq!(put.created_at, first.created_at + 1);
         let texts: Vec<String> = list_messages(&c, conv)
             .unwrap()

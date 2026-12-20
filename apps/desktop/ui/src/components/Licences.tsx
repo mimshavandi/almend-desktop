@@ -34,7 +34,7 @@ export async function loadLicences(
 }
 
 /**
- * Settings › About › Open-source licences: a searchable list of every shipped dependency
+ * Settings › General › Help and legal › Open-source licences: a searchable list of every shipped dependency
  * (Rust crates, npm packages, bundled C/C++) with its full licence text.
  */
 export function Licences({ load = loadLicences }: { load?: () => Promise<LicenceData | null> }) {

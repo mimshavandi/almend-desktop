@@ -1,4 +1,4 @@
-**Preview build, unsigned.** Almend Desktop {{VERSION}}, from commit {{COMMIT}}. Settings › General › About shows "Preview build (unsigned), commit {{SHORT}}".
+**Preview build, unsigned.** Almend Desktop {{VERSION}}, from commit {{COMMIT}}. Settings › About shows "Preview build (unsigned), commit {{SHORT}}".
 
 These installers are for trying the app early. Please know that:
 - **They are not signed or notarized.** Your operating system will warn you before the first launch; see "Opening the app" below.
