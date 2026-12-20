@@ -33,7 +33,7 @@ pub use adapter::{
 };
 pub use dn_core::CoreError;
 pub use endpoint::{UrlRejected, check_server_url, is_local_host, same_origin_redirects};
-pub use policy::ReasoningPolicy;
+pub use policy::{Effort, ReasoningPolicy};
 pub use resolver::{ModelResolver, Resolved, ResolvedFrom, SourceEntry};
 pub use util::{BoxFuture, next_event};
 
