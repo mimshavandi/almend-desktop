@@ -860,6 +860,9 @@ impl AppState {
                 tracing::warn!("{stuck} tool server(s) did not stop in time");
             }
             exec.gate().clear_all();
+            if let Err(e) = exec.forget_all_reads() {
+                tracing::warn!("could not clear what chats read from outside: {e}");
+            }
         }
         lock(&self.mcp_status).clear();
         if let Some(local) = self.models.local.clone()
@@ -1025,6 +1028,10 @@ impl AppState {
         // Database.
         if let Some(exec) = &self.executor {
             exec.gate().clear_all();
+            if let Err(e) = exec.forget_all_reads() {
+                tracing::warn!("could not clear what chats read from outside: {e}");
+                failed.push("what chats read from outside");
+            }
             if let Err(e) = exec.forget_all() {
                 tracing::warn!("could not clear the tool ledger: {e}");
                 failed.push("tool history");
@@ -1733,7 +1740,7 @@ mod tests {
             requester: Default::default(),
             approval_required: false,
             read: Vec::new(),
-            grant_paused: false,
+            paused: None,
             secret: None,
         }
     }

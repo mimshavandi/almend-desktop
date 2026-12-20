@@ -271,7 +271,9 @@ fn map_error(e: ToolError) -> Result<ToolOutput, CoreError> {
         Some(m) => format!("{}\n{m}", e.user_message()),
         None => e.user_message(),
     };
-    Ok(ToolOutput::failure(text, failure_of(e.kind)))
+    let mut out = ToolOutput::failure(text, failure_of(e.kind));
+    out.after_read = e.after_read;
+    Ok(out)
 }
 
 /// What the person sees about a failed call: declined, refused (nothing ran), unreachable or
@@ -354,12 +356,21 @@ pub fn to_tool_output(out: &McpCallOutput) -> ToolOutput {
         // The server says its tool failed: it ran.
         failure: out.is_error.then_some(dn_agent::ToolFailure::Failed),
         origins: dn_core::origin::Origins::new(),
+        after_read: false,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_asked_first_mark_reaches_the_output() {
+        let e = ToolError::new("mcp.s.t", ToolErrorKind::Denied, "no").after_read();
+        assert!(map_error(e).unwrap().after_read);
+        let e = ToolError::new("mcp.s.t", ToolErrorKind::Denied, "no");
+        assert!(!map_error(e).unwrap().after_read);
+    }
 
     #[test]
     fn a_failed_call_carries_why() {

@@ -1603,7 +1603,7 @@ mod tests {
             requester: Default::default(),
             approval_required: false,
             read: Vec::new(),
-            grant_paused: false,
+            paused: None,
             secret: None,
         };
         let (_, req) = tokio::join!(exec.gate().check(prompt), rx.recv());
@@ -1727,7 +1727,7 @@ mod tests {
                 requester: Default::default(),
                 approval_required: false,
                 read: Vec::new(),
-                grant_paused: false,
+                paused: None,
                 secret: None,
             };
             tokio::join!(exec.gate().check(prompt), async {
@@ -1770,7 +1770,7 @@ mod tests {
             requester: Default::default(),
             approval_required: false,
             read: Vec::new(),
-            grant_paused: false,
+            paused: None,
             secret: None,
         };
         tokio::join!(exec.gate().check(prompt), async {
