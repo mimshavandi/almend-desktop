@@ -17,6 +17,8 @@ import type {
   ChatSummary,
   JoinStarted,
   NodeOverview,
+  PairOffer,
+  PairProgress,
   ConnectView,
   OwnAppInput,
   KnowledgeStatus,
@@ -34,6 +36,7 @@ import type {
   ToolSnapshot,
   UnknownOutcome,
   ChatEvent,
+  ChatVersions,
   Conversation,
   AnswerSkill,
   SkillInfo,
@@ -274,6 +277,9 @@ interface Commands {
     ret: TurnStarted;
   };
   regenerate: { args: { conversationId: Id; onEvent: Channel<ChatEvent> }; ret: TurnStarted };
+  edit_message: { args: { conversationId: Id; messageId: Id; text: string; onEvent: Channel<ChatEvent> }; ret: TurnStarted };
+  choose_version: { args: { conversationId: Id; messageId: Id }; ret: null };
+  chat_versions: { args: { conversationId: Id }; ret: ChatVersions };
   stop_generation: { args: { conversationId: Id }; ret: boolean };
   stop_everything: { args: Record<string, never>; ret: StopSummary };
   stop_everything_running: { args: Record<string, never>; ret: StopRunning };
@@ -295,6 +301,10 @@ interface Commands {
   node_unpair: { args: Record<string, never>; ret: NodeOverview };
   node_forget: { args: Record<string, never>; ret: NodeOverview };
   node_sync_now: { args: Record<string, never>; ret: NodeOverview };
+  node_pair_start: { args: Record<string, never>; ret: PairOffer };
+  node_pair_progress: { args: Record<string, never>; ret: PairProgress };
+  node_pair_answer: { args: { accepted: boolean; attempt: string; numbers: string }; ret: PairProgress };
+  node_pair_cancel: { args: Record<string, never>; ret: null };
   set_provider_key: { args: { providerId: string; apiKey: string }; ret: ModelCatalog };
   delete_provider_key: { args: { providerId: string }; ret: ModelCatalog };
   add_remote_server: {
@@ -620,6 +630,12 @@ export const api = {
     call("send_message", { conversationId, text, onEvent: channel(onEvent) }),
   regenerate: (conversationId: Id, onEvent: (ev: ChatEvent) => void) =>
     call("regenerate", { conversationId, onEvent: channel(onEvent) }),
+  /** Edits a sent message and answers it again: a new version with versions on, a replacement with them off. */
+  editMessage: (conversationId: Id, messageId: Id, text: string, onEvent: (ev: ChatEvent) => void) =>
+    call("edit_message", { conversationId, messageId, text, onEvent: channel(onEvent) }),
+  /** Shows another version of a message, with its answers (kept on this device). */
+  chooseVersion: (conversationId: Id, messageId: Id) => call("choose_version", { conversationId, messageId }),
+  chatVersions: (conversationId: Id) => call("chat_versions", { conversationId }),
   stopGeneration: (conversationId: Id) => call("stop_generation", { conversationId }),
   /** Stops every answer and background job and pauses the jobs (#1252). */
   stopEverything: () => call("stop_everything", {}),
@@ -651,6 +667,15 @@ export const api = {
   nodeForget: () => call("node_forget", {}),
   /** A sync round at once; after sync stopped, it starts again. */
   nodeSyncNow: () => call("node_sync_now", {}),
+  /** Asks the Node for a code that pairs another device (it holds it for 10 minutes). */
+  nodePairStart: () => call("node_pair_start", {}),
+  /** Where that pairing stands: waiting, the check numbers, or how it ended. */
+  nodePairProgress: () => call("node_pair_progress", {}),
+  /** "They match" (true) or "They don't match" (false), for the attempt and numbers on screen. */
+  nodePairAnswer: (accepted: boolean, attempt: string, numbers: string) =>
+    call("node_pair_answer", { accepted, attempt, numbers }),
+  /** Closing the dialog: the code stops working. */
+  nodePairCancel: () => call("node_pair_cancel", {}),
   setProviderKey: (providerId: string, apiKey: string) =>
     call("set_provider_key", { providerId, apiKey }),
   deleteProviderKey: (providerId: string) => call("delete_provider_key", { providerId }),

@@ -12,6 +12,8 @@ import {
   type ArtifactDetail,
   type ArtifactSummary,
   type ChatEvent,
+  type ChatVersions,
+  type MessageVersions,
   type Conversation,
   type SkillInfo,
   type TurnStarted,
@@ -143,6 +145,34 @@ function Shell({ api }: { api: Api }) {
   const [addonViews, setAddonViews] = useState<AddonViewSummary[]>([]);
   const [viewTicks, setViewTicks] = useState<Record<string, number>>({});
   const [chat, dispatch] = useReducer(chatReducer, initialChat);
+  // Message versions in the open chat (on or off, devices to update, forks), read again when
+  // the chat changes and when an answer starts or ends.
+  const [chatVersions, setChatVersions] = useState<ChatVersions | null>(null);
+  const versionsFor = useRef<Id | null>(null);
+  const refreshVersions = useCallback(() => {
+    const id = chat.conversationId;
+    versionsFor.current = id;
+    if (id === null) {
+      setChatVersions(null);
+      return;
+    }
+    api.chatVersions(id).then(
+      (v) => {
+        if (versionsFor.current === id) setChatVersions(v);
+      },
+      (e: unknown) => {
+        if (versionsFor.current === id) setError(errorMessage(e));
+      },
+    );
+  }, [api, chat.conversationId]);
+  // Read again after an answer, and on the way back from Settings, where a device may have
+  // been removed or updated.
+  useEffect(() => refreshVersions(), [refreshVersions, chat.streamingId, view.kind]);
+  // Sync may have turned versions on or off while the window was in the background.
+  useEffect(() => {
+    window.addEventListener("focus", refreshVersions);
+    return () => window.removeEventListener("focus", refreshVersions);
+  }, [refreshVersions]);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // A cloud model was refused for a service's content: the chat offers to allow it (#478).
@@ -808,6 +838,51 @@ function Shell({ api }: { api: Api }) {
     }
   }, [api, chat.conversationId, onEvent, noteAnswerSkill]);
 
+  /** Edits a sent message and answers it; null once started, or why it couldn't be saved. */
+  const editMessage = useCallback(
+    async (messageId: Id, text: string): Promise<string | null> => {
+      const id = chat.conversationId;
+      if (id === null) return "The chat isn't open.";
+      setError(null);
+      dispatch({ kind: "sending" });
+      try {
+        const turn = await api.editMessage(id, messageId, text, onEvent);
+        dispatch({ kind: "turn_started", conversationId: id, turn, at: Date.now(), edited: messageId });
+        noteAnswerSkill(turn);
+        // What the edit did (a version, or a replacement) may differ from what was last read.
+        refreshVersions();
+        // The new version's "n of m" comes from the store.
+        void api.listMessages(id).then(
+          (messages) => dispatch({ kind: "versions", conversationId: id, messages }),
+          () => undefined, // The reload after the answer shows them too.
+        );
+        return null;
+      } catch (e) {
+        dispatch({ kind: "turn_failed" });
+        return errorMessage(e);
+      }
+    },
+    [api, chat.conversationId, onEvent, noteAnswerSkill, refreshVersions],
+  );
+
+  /** Shows another version with its answers; its place once shown, or null. */
+  const chooseVersion = useCallback(
+    async (messageId: Id): Promise<MessageVersions | null> => {
+      const id = chat.conversationId;
+      if (id === null) return null;
+      try {
+        await api.chooseVersion(id, messageId);
+        const messages = await api.listMessages(id);
+        dispatch({ kind: "open", conversationId: id, messages, summary: chat.summary });
+        return messages.find((m) => m.id === messageId)?.versions ?? null;
+      } catch (e) {
+        toast({ tone: "error", title: errorMessage(e) });
+        return null;
+      }
+    },
+    [api, chat.conversationId, chat.summary, toast],
+  );
+
   // Stop everything (#1252): the toolbar button, ⇧⌘. / Ctrl+Shift+. and the Mac menu item.
   const stopAll = useStopEverything(api, chat.streamingId, stoppingAll);
   // After Stop everything the button is gone: focus goes back to the message box when it
@@ -1419,6 +1494,12 @@ function Shell({ api }: { api: Api }) {
             }}
             onStop={() => void stop()}
             onRegenerate={() => void regenerate()}
+            versions={chatVersions}
+            onEditMessage={editMessage}
+            onChooseVersion={chooseVersion}
+            onRemoveDevice={(d) => setView({ kind: "settings", route: { section: "node", remove: d.id } })}
+            onManageDevices={() => setView({ kind: "settings", route: { section: "node" } })}
+            onEditStart={refreshVersions}
             contextNeeded={contextNeeded}
             rateLimited={rateLimited}
             newChatFor={newChatFor}

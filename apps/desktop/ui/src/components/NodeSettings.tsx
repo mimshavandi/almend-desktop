@@ -24,10 +24,14 @@ import {
   type SyncStatus,
 } from "../ipc/types";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { isolate } from "./isolate";
+import { PairDeviceDialog } from "./PairDeviceDialog";
 import { Dialog } from "./Dialog";
 import { DropdownMenu } from "./DropdownMenu";
 import { Badge, Button, EmptyState, ICON, InlineMessage, Skeleton, TextField } from "./primitives";
 import { useToast } from "./toast";
+
+export { isolate };
 
 /** "03:12" today, otherwise "26 Nov, 03:12". */
 export function whenText(ms: number, now = Date.now()): string {
@@ -67,15 +71,6 @@ export function thisDeviceSyncText(sync: SyncStatus, now = Date.now()): string {
 function stoppedText(error: string | null): string {
   if (error === null) return "Sync stopped.";
   return `Sync stopped: ${error.charAt(0).toLowerCase()}${error.slice(1)}`;
-}
-
-/**
- * A device's name inside a sentence or a label: isolated, so a name with direction marks (set
- * by the device that paired, not by this person) can't reorder the words around it. In
- * markup use `<bdi>` for the same.
- */
-export function isolate(name: string): string {
-  return `\u2068${name}\u2069`;
 }
 
 const KIND_ICON = { desktop: Laptop, node: Server, phone: Smartphone } as const;
@@ -180,7 +175,7 @@ type Load = { kind: "loading" } | { kind: "error"; message: string } | { kind: "
  * - Who can connect (#308): the Node's own network by default, or a warning when it was set
  *   up to be reachable from outside. An older Node doesn't say, and the row isn't shown.
  */
-export function NodeSettings({ api }: { api: Api }) {
+export function NodeSettings({ api, remove }: { api: Api; remove?: string | undefined }) {
   const toast = useToast();
   const [load, setLoad] = useState<Load>({ kind: "loading" });
   // Through the same native "Open link?" confirm as other links; nothing is sent by Demios.
@@ -199,8 +194,12 @@ export function NodeSettings({ api }: { api: Api }) {
     }
   };
   const [joining, setJoining] = useState(false);
+  const [pairingDevice, setPairingDevice] = useState(false);
+  const pairDeviceRef = useRef<HTMLButtonElement>(null);
   const [removing, setRemoving] = useState<NodeDevice | null>(null);
   const [forgetting, setForgetting] = useState(false);
+  // "Keep paired" closed the out-of-date-device notice for this device; sync stays paused.
+  const [keptFor, setKeptFor] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const pairRef = useRef<HTMLButtonElement>(null);
@@ -226,6 +225,15 @@ export function NodeSettings({ api }: { api: Api }) {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  // Opened from a chat's "Remove Work laptop…": the confirmation opens once the list is in.
+  const asked = useRef(false);
+  useEffect(() => {
+    if (remove === undefined || asked.current || load.kind !== "ready") return;
+    asked.current = true;
+    const d = load.view.devices.find((x) => x.id === remove && !x.this_device);
+    if (d !== undefined) setRemoving(d);
+  }, [remove, load]);
 
   if (load.kind === "loading") {
     return (
@@ -360,6 +368,9 @@ export function NodeSettings({ api }: { api: Api }) {
   const status = view.status;
   const licence = status?.licence;
   const blocked = view.online && licenceBlocks(licence);
+  // Sync stopped because this device keeps message versions and a device can't show them.
+  const held = view.sync.held_by?.[0];
+  const heldDevice = held?.removable === true ? view.devices.find((d) => d.id === held.id && !d.this_device) : undefined;
   // The Node answered and lists this computer: it can unpair here, as it could from its row.
   const thisDevice = view.devices.find((d) => d.this_device);
   // Everything but this computer and the Node, which have cards of their own.
@@ -415,7 +426,47 @@ export function NodeSettings({ api }: { api: Api }) {
         {!blocked && view.sync.state === "retrying" && view.sync.error !== null && (
           <InlineMessage tone="warning">{view.sync.error} Trying again soon.</InlineMessage>
         )}
-        {!blocked && view.sync.state === "stopped" && (
+        {!blocked && view.sync.state === "stopped" && held !== undefined && keptFor === held.id && (
+          <InlineMessage
+            tone="warning"
+            action={
+              <Button size="sm" disabled={busy} onClick={() => void syncNow()}>
+                Sync now
+              </Button>
+            }
+          >
+            Sync is paused until {held.name} is updated.
+          </InlineMessage>
+        )}
+        {!blocked && view.sync.state === "stopped" && held !== undefined && keptFor !== held.id && (
+          <InlineMessage
+            tone="error"
+            action={
+              <>
+                <Button size="sm" variant="primary" disabled={busy} onClick={() => setKeptFor(held.id)}>
+                  Keep paired
+                </Button>
+                {heldDevice !== undefined && (
+                  <Button size="sm" disabled={busy} onClick={() => setRemoving(heldDevice)}>
+                    Remove {held.name}…
+                  </Button>
+                )}
+                <Button size="sm" disabled={busy} onClick={() => void syncNow()}>
+                  Sync now
+                </Button>
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => setForgetting(true)}>
+                  Forget this Node…
+                </Button>
+              </>
+            }
+          >
+            Update {held.name}, or remove it, first.
+            <div className="dn-help">
+              This device keeps message versions, and {held.name} can't show them yet.
+            </div>
+          </InlineMessage>
+        )}
+        {!blocked && view.sync.state === "stopped" && held === undefined && (
           <InlineMessage
             tone="error"
             action={
@@ -521,7 +572,7 @@ export function NodeSettings({ api }: { api: Api }) {
             {others.length === 0 ? (
               <p className="dn-help">
                 {view.online
-                  ? "No other devices paired yet."
+                  ? "No other devices paired yet. Choose Pair a device to add a phone or another computer."
                   : "The device list shows when your Node answers."}
               </p>
             ) : (
@@ -579,10 +630,37 @@ export function NodeSettings({ api }: { api: Api }) {
           <section className="card" aria-labelledby="node-pair-h">
             <h2 id="node-pair-h">Pair a new device</h2>
             <p className="dn-help">
-              To pair another device, run <code>dn node pair</code> on the Node and open its link on
-              the device.
+              {!view.online
+                ? "Pairing needs your Node to answer."
+                : blocked
+                  ? "Pairing is off while the Node's licence can't be used."
+                  : "Add a phone or another computer. You confirm the numbers on both devices."}
+            </p>
+            <div className="node-actions">
+              <Button
+                ref={pairDeviceRef}
+                variant="primary"
+                disabled={!view.online || blocked}
+                onClick={() => setPairingDevice(true)}
+              >
+                Pair a device
+              </Button>
+            </div>
+            <p className="dn-help">
+              Or run <code>dn node pair</code> on the Node and open its link on the device.
             </p>
           </section>
+          <PairDeviceDialog
+            api={api}
+            open={pairingDevice}
+            onOpenChange={setPairingDevice}
+            returnFocusTo={pairDeviceRef}
+            onPaired={(name) => {
+              setPairingDevice(false);
+              toast({ tone: "success", title: `${isolate(name)} was added.` });
+              void refresh();
+            }}
+          />
         </>
       )}
 
@@ -614,9 +692,9 @@ export function NodeSettings({ api }: { api: Api }) {
         onConfirm={() => void confirmForget()}
       >
         <p>
-          This computer stops syncing with it. Your data stays here. The Node still lists this
-          computer until you run <code>dn node remove-device</code> on the Node, or remove it from
-          another paired device.
+          This computer stops syncing with it, and your data stays here. The Node keeps its copy of
+          your data, and still lists this computer until you run <code>dn node remove-device</code>{" "}
+          on the Node, or remove it from another paired device.
         </p>
       </ConfirmDialog>
     </>

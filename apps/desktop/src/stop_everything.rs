@@ -309,11 +309,82 @@ mod tests {
         assert!(st.reserve(c.id).is_ok());
     }
 
-    /// Chats that start while a stop runs are either stopped with it or refused, never left
-    /// running: tried from several threads with a stop pressed in the middle.
+    /// Starts up to eight answers from another thread, after `delay`, and ends each one when
+    /// it is stopped, as an answer does. Stops at the first refusal. Returns what started and
+    /// whether a refusal was seen.
+    fn start_answers(
+        st: &Arc<AppState>,
+        chats: Vec<dn_core::Id>,
+        go: Arc<std::sync::Barrier>,
+        delay: std::time::Duration,
+    ) -> std::thread::JoinHandle<(Vec<dn_agent::CancelToken>, bool)> {
+        let (st, rt) = (Arc::clone(st), tokio::runtime::Handle::current());
+        std::thread::spawn(move || {
+            go.wait();
+            std::thread::sleep(delay);
+            let mut started = Vec::new();
+            for c in chats {
+                match st.reserve(c) {
+                    Ok(r) => {
+                        let (token, cancel) = r.into_parts();
+                        let (st, waits) = (Arc::clone(&st), cancel.clone());
+                        rt.spawn(async move {
+                            waits.cancelled().await;
+                            st.release(c, token);
+                        });
+                        started.push(cancel);
+                    }
+                    Err(e) => {
+                        assert_eq!(e.code, "stopping");
+                        return (started, true);
+                    }
+                }
+            }
+            (started, false)
+        })
+    }
+
+    /// The gate itself, with no timing to lean on: while `refusing` is set an answer that tries
+    /// to start is refused, and one that started before it was set is in the list the stop
+    /// takes, so it is cancelled. The gate stays up until every starter is done, so a thread
+    /// that is slow to run (a busy CI machine) is refused, not left running. Delays of a few
+    /// hundred microseconds put the start before, during and after the stop.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_gate_stops_or_refuses_every_answer_that_starts_as_it_stops() {
+        for i in 0..80u64 {
+            let st = test_state();
+            let chats: Vec<_> = (0..8)
+                .map(|_| st.create_conversation().unwrap().id)
+                .collect();
+            let go = Arc::new(std::sync::Barrier::new(2));
+            let starter = start_answers(
+                &st,
+                chats.clone(),
+                Arc::clone(&go),
+                std::time::Duration::from_micros(i * 19 % 300),
+            );
+            go.wait();
+            st.refusing.store(true, Ordering::SeqCst);
+            st.stop_answers(Duration::from_secs(1)).await;
+            let (started, refused) = starter.join().unwrap();
+            // Every answer that got in was stopped; the rest were refused.
+            assert!(
+                started.iter().all(|c| c.is_cancelled()),
+                "an answer that started was missed (iteration {i})"
+            );
+            assert!(started.len() == chats.len() || refused);
+            st.refusing.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// The same through the whole command, which lifts the gate when it is done. A chat that
+    /// starts after that is a new answer, not a missed one, so the check covers only what
+    /// started before the first refusal: those were all in the list the stop took. (A starter
+    /// that never sees a refusal started before the stop looked or after it ended; the gate
+    /// test above covers the first, and the second is allowed.)
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn an_answer_that_starts_as_it_stops_is_stopped_or_refused() {
-        for _ in 0..25 {
+        for i in 0..25u64 {
             let st = test_state();
             let first = st.create_conversation().unwrap();
             let (token, cancel) = st.reserve(first.id).unwrap().into_parts();
@@ -329,34 +400,19 @@ mod tests {
                 .map(|_| st.create_conversation().unwrap().id)
                 .collect();
             let go = Arc::new(std::sync::Barrier::new(2));
-            let starter = {
-                let (st, go, rt) = (
-                    Arc::clone(&st),
-                    Arc::clone(&go),
-                    tokio::runtime::Handle::current(),
-                );
-                std::thread::spawn(move || {
-                    go.wait();
-                    let mut started = Vec::new();
-                    for c in chats {
-                        if let Ok(r) = st.reserve(c) {
-                            let (token, cancel) = r.into_parts();
-                            // Each ends when it is stopped, as an answer does.
-                            let (st, waits) = (Arc::clone(&st), cancel.clone());
-                            rt.spawn(async move {
-                                waits.cancelled().await;
-                                st.release(c, token);
-                            });
-                            started.push(cancel);
-                        }
-                    }
-                    started
-                })
-            };
+            let starter = start_answers(
+                &st,
+                chats,
+                Arc::clone(&go),
+                std::time::Duration::from_micros(i * 400),
+            );
             go.wait();
             run(&st).await.unwrap();
-            for cancel in starter.join().unwrap() {
-                assert!(cancel.is_cancelled(), "an answer that started was missed");
+            let (started, refused) = starter.join().unwrap();
+            if refused {
+                for cancel in started {
+                    assert!(cancel.is_cancelled(), "an answer that started was missed");
+                }
             }
         }
     }

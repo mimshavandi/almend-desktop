@@ -60,6 +60,14 @@ export type MenuEntry =
       options: MenuOption[];
       failure: string;
       onChoose: (value: string) => void | Promise<void>;
+      /** Shows the chosen option's label on the right of the entry (not for `hideValue`). */
+      showValue?: boolean;
+      /** A value whose label isn't shown on the entry, e.g. "No project". */
+      hideValue?: string;
+      /** The group's accessible description, e.g. what choosing does. */
+      description?: string;
+      /** An action after the choices and a separator, e.g. "New project…". */
+      extra?: { label: string; icon?: ReactNode; failure: string; run: () => void | Promise<void> } | undefined;
     }
   | { kind: "separator" };
 
