@@ -509,6 +509,13 @@ async fn holds_secret_blocking(v: serde_json::Value) -> bool {
         .unwrap_or(true)
 }
 
+/// The same for a call's arguments: a clearly secret key counts too.
+async fn arguments_hold_secret(v: serde_json::Value) -> bool {
+    tokio::task::spawn_blocking(move || crate::redact::holds_secret_in_arguments(&v))
+        .await
+        .unwrap_or(true)
+}
+
 impl Executor {
     /// The connection the executor keeps (the ledger's), for the kept full results of
     /// `agent.rs` (#510).
@@ -1893,7 +1900,7 @@ impl Executor {
         cancel: std::pin::Pin<&mut (impl std::future::Future<Output = ()> + Send)>,
     ) -> Result<GateOutcome, ToolError> {
         let id = &cap.spec.id;
-        let secret = holds_secret_blocking(call.arguments.clone())
+        let secret = arguments_hold_secret(call.arguments.clone())
             .await
             .then_some(SecretIn::Arguments);
         let read = self.read_before(ctx, cap.spec.risk);
@@ -1995,7 +2002,7 @@ impl Executor {
         let required = cap.spec.approval_required;
         // A key, token or password in what the model wants to send: the person is asked
         // first, whatever the tool's policy, risk and grants say (#1244).
-        let secret_args = holds_secret_blocking(call.arguments.clone())
+        let secret_args = arguments_hold_secret(call.arguments.clone())
             .await
             .then_some(SecretIn::Arguments);
         let approved_already = if required {

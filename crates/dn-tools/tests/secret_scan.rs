@@ -391,3 +391,30 @@ async fn a_refused_write_result_is_not_replayed_by_a_retry_with_the_same_key() {
     // Only the first call ran the tool and had its result refused; the retry doesn't run it.
     assert_eq!(result_cards, 1);
 }
+
+#[tokio::test]
+async fn a_password_argument_asks_and_is_masked_deep_in_the_card_and_plain_text_does_not_ask() {
+    let (ex, mut rx, ran) = setup("ok".to_owned());
+    let run = Id::new();
+    let pw = "hunter2hunter2";
+    let args = json!({
+        "user": "me",
+        "login": {"password": pw, "list": [{"api_key": pw}, "fine"]},
+    });
+    let (ex2, a2) = (ex.clone(), args);
+    let t = tokio::spawn(async move { ex2.execute(&ctx_in("c", run), &call("1", LOOK, a2)).await });
+    let req = rx.recv().await.expect("a password asks");
+    assert_eq!(req.prompt.secret, Some(SecretIn::Arguments));
+    let shown = serde_json::to_string(&req.prompt).unwrap();
+    assert!(!shown.contains(pw), "{shown}");
+    assert!(shown.contains("fine") && shown.contains("me"), "{shown}");
+    req.respond(ApprovalDecision::Deny);
+    assert!(t.await.unwrap().is_err());
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+    // Text that only talks about a token, a generic name, or an empty password, doesn't ask.
+    let plain = json!({"content": "type Config = { token: string; password: string }", "key": "k1", "session": "s", "password": ""});
+    ex.execute(&ctx_in("c", run), &call("2", LOOK, plain))
+        .await
+        .unwrap();
+    assert!(rx.try_recv().is_err(), "no card");
+}
