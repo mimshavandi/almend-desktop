@@ -114,7 +114,7 @@ Element.prototype.releasePointerCapture ??= () => {};
 Element.prototype.scrollIntoView ??= () => {};
 
 /** Opens Settings on a section through the section list (#174). */
-async function openSettings(section: "General" | "Models" | "Tools" | "Skills") {
+async function openSettings(section: "General" | "Models" | "Tools" | "Skills" | "About") {
   fireEvent.click(await screen.findByRole("button", { name: /^Settings/ }));
   const nav = await screen.findByRole("navigation", { name: "Settings sections" });
   fireEvent.click(within(nav).getByRole("button", { name: section }));
@@ -604,14 +604,19 @@ function fakeApi() {
     listMessages: async (cid) => [...(msgs.get(cid) ?? [])],
     getChatSummary: async (cid) => summaries.get(cid) ?? null,
     listSkills: async () => [
-      { name: "proofread", label: "Proofread", description: "Fixes spelling and grammar.", allowed_tools: [], source: "builtin" },
-      { name: "explain-code", label: "Explain code", description: "Explains code.", allowed_tools: [], source: "builtin" },
+      { name: "proofread", label: "Proofread", description: "Fixes spelling and grammar.", allowed_tools: [], tools: [], source: "builtin" },
+      { name: "explain-code", label: "Explain code", description: "Explains code.", allowed_tools: [], tools: [], source: "builtin" },
     ],
     getChatSkill: async (cid) => chatSkills.get(cid) ?? null,
     listAnswerSkills: async (cid) => answerSkills.filter((a) => msgs.get(cid)?.some((x) => x.id === a.message_id)),
     skillsOverview: async () => ({ skills: [], problems: [], folder: "/tmp/skills" }),
     reloadSkills: async () => ({ skills: [], problems: [], folder: "/tmp/skills" }),
     openSkillsFolder: async () => null,
+    cancelSkillImport: async () => null,
+    pickSkillFolder: async () => null,
+    importPickedSkill: async () => {
+      throw new Error("not used");
+    },
     setChatSkill: async (cid, skill) => {
       chatSkills.set(cid, skill);
       return null;
@@ -636,6 +641,20 @@ function fakeApi() {
       throw { code: "invalid_input", message: "Nothing to regenerate." };
     },
     stopGeneration: async () => true,
+    stopEverything: async () => ({
+      idle: true,
+      answers: 0,
+      answers_left: 0,
+      job_stopped: false,
+      model_calls: 0,
+      job_left: false,
+      jobs_paused: false,
+      jobs_were_paused: false,
+      jobs_error: null,
+      node: { state: "not_paired" },
+    }),
+    stopEverythingRunning: async () => ({ answers: 0, jobs: 0, model_calls: 0 }),
+    stopEverythingWatch: async () => null,
     getSettings: async () => settings,
     getTour: async () => tourState,
     setTour: async (t) => {
@@ -648,14 +667,14 @@ function fakeApi() {
     },
     listModels: async () => catalog(),
     checkKeys: async () => catalog(),
-    nodeOverview: async () => ({ paired: null, online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
+    nodeOverview: async () => ({ paired: null, this_computer: "MacBook Pro", online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
     nodeJoinBegin: async () => ({ numbers: ["0000", "0000", "0000"], address: "nas:7443" }),
-    nodeJoinWait: async () => ({ paired: null, online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
+    nodeJoinWait: async () => ({ paired: null, this_computer: "MacBook Pro", online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
     nodeJoinCancel: async () => null,
-    nodeRemoveDevice: async () => ({ paired: null, online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
-    nodeUnpair: async () => ({ paired: null, online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
-    nodeSyncNow: async () => ({ paired: null, online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
-    nodeForget: async () => ({ paired: null, online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
+    nodeRemoveDevice: async () => ({ paired: null, this_computer: "MacBook Pro", online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
+    nodeUnpair: async () => ({ paired: null, this_computer: "MacBook Pro", online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
+    nodeSyncNow: async () => ({ paired: null, this_computer: "MacBook Pro", online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
+    nodeForget: async () => ({ paired: null, this_computer: "MacBook Pro", online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
     setProviderKey: async () => catalog(),
     addRemoteServer: async () => catalog(),
     refreshRemoteServer: async () => catalog(),
@@ -800,7 +819,7 @@ describe("App", () => {
     act(() => {
       emit({ type: "artifact_changed", message_id: assistantId, conversation_id: conv, artifact_id: "art-1", title: "Fake artifact", version: 1 });
       emit({ type: "text_delta", message_id: assistantId, offset: 0, text: "Made it." });
-      emit({ type: "done", message_id: assistantId, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 2, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0 } });
+      emit({ type: "done", message_id: assistantId, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 2, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
     });
     const card = await screen.findByTestId("artifact-card");
     expect(card.textContent).toContain("Fake artifact");
@@ -858,7 +877,7 @@ describe("App", () => {
     });
     expect((await screen.findByText("there")).tagName).toBe("STRONG");
     act(() => {
-      emit({ type: "done", message_id: assistantId, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 2, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0 } });
+      emit({ type: "done", message_id: assistantId, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 2, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
     });
     expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
     await waitFor(() => expect(screen.getByRole("button", { name: "Hello" })).toBeTruthy());
@@ -944,6 +963,56 @@ describe("App", () => {
     await waitFor(() => expect(chatSkills.get("id-1")).toBeNull());
   });
 
+  it("stops everything from the title bar, with Ctrl+Shift+., and the Mac menu's request", async () => {
+    const { api } = fakeApi();
+    let running = { answers: 1, jobs: 1, model_calls: 0 };
+    api.stopEverythingRunning = async () => running;
+    const stopEverything = vi.fn(async () => {
+      running = { answers: 0, jobs: 0, model_calls: 0 };
+      return {
+        idle: false,
+        answers: 1,
+        answers_left: 0,
+        job_stopped: true,
+        model_calls: 0,
+        job_left: false,
+        jobs_paused: true,
+        jobs_were_paused: false,
+        jobs_error: null,
+        node: { state: "not_paired" as const },
+      };
+    });
+    api.stopEverything = stopEverything;
+    let menu: () => void = () => {};
+    api.stopEverythingWatch = async (f) => {
+      menu = f;
+      return null;
+    };
+    render(<App api={api} />);
+    // Shown while something runs, in the title bar, with what it would stop.
+    const button = await screen.findByRole("button", { name: "Stop everything" });
+    expect(button.closest(".titlebar")).not.toBeNull();
+    fireEvent.click(button);
+    expect(await screen.findByText("Stopped 1 answer and a background job, and paused background jobs.")).toBeTruthy();
+    expect(stopEverything).toHaveBeenCalledTimes(1);
+    // Gone again once nothing runs.
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Stop everything" })).toBeNull());
+    // The keyboard and the Mac menu reach the same command, a moment apart.
+    await new Promise((r) => setTimeout(r, 600));
+    fireEvent.keyDown(window, { key: ">", code: "Period", ctrlKey: true, shiftKey: true });
+    await waitFor(() => expect(stopEverything).toHaveBeenCalledTimes(2));
+    await new Promise((r) => setTimeout(r, 600));
+    await act(async () => menu());
+    await waitFor(() => expect(stopEverything).toHaveBeenCalledTimes(3));
+    // On a Mac the menu and the key can both report one press: it runs once.
+    await new Promise((r) => setTimeout(r, 600));
+    fireEvent.keyDown(window, { key: ">", code: "Period", metaKey: true, shiftKey: true });
+    await act(async () => menu());
+    await waitFor(() => expect(stopEverything).toHaveBeenCalledTimes(4));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(stopEverything).toHaveBeenCalledTimes(4);
+  });
+
   it("discloses AI answers: first-run notice, composer line, labelled answers", async () => {
     const { api, emit } = fakeApi();
     let saved: Settings | null = null;
@@ -971,7 +1040,7 @@ describe("App", () => {
     await screen.findByRole("button", { name: "Stop answer" });
     act(() => {
       emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "Hi" });
-      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0 } });
+      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
     });
     const answer = await screen.findByTestId("message-assistant");
     expect(answer.getAttribute("data-ai-generated")).toBe("true");
@@ -1011,7 +1080,7 @@ describe("App", () => {
     }
     act(() => {
       emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "an answer" });
-      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0 } });
+      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
     });
     // Wait until the chat has settled (the list reloads after the answer ends).
     await waitFor(() => expect(screen.getByRole("button", { name: "private question" })).toBeTruthy());
@@ -1132,7 +1201,7 @@ describe("App", () => {
     }
     act(() => {
       emit({ type: "text_delta", message_id: "id-3", offset: 0, text });
-      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0 } });
+      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
     });
     await waitFor(() => expect(screen.getByRole("button", { name: "Where?" })).toBeTruthy());
     const before = window.location.href;
@@ -1625,8 +1694,15 @@ describe("App", () => {
     expect(await screen.findByText("Paste the key first.")).toBeTruthy();
     expect(key.getAttribute("aria-invalid")).toBe("true");
 
+    // Privacy is on About, not General (the owner asked for About to be its own tab).
     settingsSection("General");
     expect(await screen.findByRole("heading", { level: 1, name: "General" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Privacy" })).toBeNull();
+    expect(screen.queryByText("Where your data goes")).toBeNull();
+    expect(screen.queryByRole("heading", { level: 2, name: "Version" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Check for updates/ })).toBeNull();
+    settingsSection("About");
+    expect(await screen.findByRole("heading", { level: 1, name: "About" })).toBeTruthy();
     expect(screen.getByText(/Read-only tools run without asking/)).toBeTruthy();
     // No inert telemetry switch; a plain statement instead (T-STORE-11).
     expect(await screen.findByText(/Almend collects no usage data/)).toBeTruthy();
@@ -1651,7 +1727,7 @@ describe("App", () => {
     const { api, launch } = fakeApi();
     launch.mode = "self_update"; // the GitHub row shows only in a build that updates itself
     render(<App api={api} />);
-    await openSettings("General");
+    await openSettings("About");
     const list = await screen.findByRole("list", { name: "Where your data goes" });
     const rows = [...list.querySelectorAll(".row-title")].map((t) => t.textContent);
     expect(rows).toEqual(titles);
@@ -1730,6 +1806,32 @@ describe("App", () => {
     await waitFor(() => expect(confirm.disabled).toBe(false));
   });
 
+  it("opens on About when About was the page open last", async () => {
+    try {
+      localStorage.setItem("dn.settings", JSON.stringify({ section: "about" }));
+      const { api } = fakeApi();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: /^Settings/ }));
+      expect(await screen.findByRole("heading", { level: 1, name: "About" })).toBeTruthy();
+      expect(screen.getByRole("heading", { level: 2, name: "Version" })).toBeTruthy();
+      expect(screen.getByRole("heading", { level: 2, name: "Privacy" })).toBeTruthy();
+    } finally {
+      localStorage.removeItem("dn.settings");
+    }
+  });
+
+  it("opens on General when the saved Settings page is unknown", async () => {
+    try {
+      localStorage.setItem("dn.settings", JSON.stringify({ section: "no-such-page" }));
+      const { api } = fakeApi();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: /^Settings/ }));
+      expect(await screen.findByRole("heading", { level: 1, name: "General" })).toBeTruthy();
+    } finally {
+      localStorage.removeItem("dn.settings");
+    }
+  });
+
   it("shows the build channel and commit on the About screen", async () => {
     const { api } = fakeApi();
     api.appInfo = async () => ({
@@ -1742,7 +1844,7 @@ describe("App", () => {
       updates: "off",
     });
     render(<App api={api} />);
-    await openSettings("General");
+    await openSettings("About");
     expect(await screen.findByText("Preview build (unsigned), commit 1a2b3c4")).toBeTruthy();
   });
 
@@ -1829,6 +1931,41 @@ describe("App", () => {
     const why = screen.getByTestId("approval-why");
     expect(why.textContent).toContain("This tool always asks, and each use is recorded.");
     expect(card.getAttribute("aria-describedby")).toBe(why.id);
+  });
+
+  it("after the chat read outside content the call asks again, says why and names the sources", async () => {
+    const f = fakeApi();
+    const c = await f.api.createConversation();
+    render(<App api={f.api} />);
+    await screen.findByRole("button", { name: "New chat" });
+    act(() =>
+      f.approve({
+        type: "requested",
+        prompt: {
+          request_id: "r-post",
+          scope: `conv:${c.id}`,
+          capability_id: "mcp.chat.post_message",
+          title: "Post to the team channel",
+          description: "",
+          risk: "external_write",
+          policy: "ask_once_per_conversation",
+          read: [{ kind: "tool_server", name: "Work mail" }],
+          paused: "chat_grant",
+          arguments: { text: "hi" },
+          requester: { kind: "model" },
+        },
+      }),
+    );
+    const card = await screen.findByTestId("approval-card");
+    expect(screen.queryByRole("button", { name: /Allow 8 hours/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /Allow once/ })).toBeTruthy();
+    const why = screen.getByTestId("approval-why");
+    expect(why.textContent).toContain("This chat has read content from outside, so it asks first.");
+    expect(why.textContent).toContain("paused for this call");
+    expect(card.getAttribute("aria-describedby")).toBe(why.id);
+    // The sources by name; nothing of what they said.
+    expect(screen.getByTestId("approval-read").textContent).toContain("Tool server · Work mail");
+    expect(why.textContent).toContain("“Allow 8 hours” for this tool is paused");
   });
 
   it("asks the user to resolve an unknown outcome", async () => {
@@ -1918,6 +2055,37 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: /write_file/ }));
     expect(await screen.findByText("Wrote 1 file.")).toBeTruthy();
     expect(screen.getByText("Saved.")).toBeTruthy();
+  });
+
+  it("shows the token-limit note of a run that ended on tool results, with Change limit (#1252)", async () => {
+    const f = fakeApi();
+    const c = await f.api.createConversation();
+    const base = {
+      conversation_id: c.id,
+      tool_call_id: null,
+      model: "byok:anthropic:claude-sonnet-5-5",
+      status: "complete" as const,
+      error: null,
+      created_at: 1,
+      updated_at: 1,
+    };
+    f.msgs.set(c.id, [
+      { ...base, id: "u", role: "user", content: [{ type: "text", text: "dig" }], tool_calls: [], finish_reason: null },
+      {
+        ...base,
+        id: "a1",
+        role: "assistant",
+        content: [{ type: "text", text: "Looking." }],
+        tool_calls: [{ id: "call_1", name: "mcp__files__read_file", arguments: { path: "x.md" } }],
+        finish_reason: "length",
+        error: "This answer stopped at its limit of 200,000 tokens.",
+      },
+      { ...base, id: "t", role: "tool", tool_call_id: "call_1", content: [{ type: "text", text: "Not run." }], tool_calls: [], finish_reason: null },
+    ]);
+    render(<App api={f.api} />);
+    expect(await screen.findByText("This answer stopped at its limit of 200,000 tokens.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Change limit" }));
+    expect(await screen.findByLabelText("Tokens for one answer")).toBeTruthy();
   });
 
   it("never approves when the user is typing in the composer as a card appears", async () => {
@@ -2162,6 +2330,7 @@ describe("Launch update check (#95)", () => {
     const notice = await screen.findByTestId("update-notice");
     expect(notice.textContent).toContain("Almend 0.2.0 is available.");
     fireEvent.click(screen.getByRole("button", { name: "View update" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "About" })).toBeTruthy();
     expect(await screen.findByText(/Version 0.2.0 is available/)).toBeTruthy();
     expect(screen.queryByTestId("update-notice")).toBeNull();
     expect(installs).toBe(0);
@@ -3140,7 +3309,7 @@ describe("No silent fallbacks (#141)", () => {
     api.listMessages = async () => fail();
     act(() => {
       emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "Hi" });
-      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0 } });
+      emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
     });
     expect(await screen.findByText(/Couldn't load the saved answer/)).toBeTruthy();
   });
@@ -3174,16 +3343,16 @@ describe("Settings sections (#174)", () => {
     await openSettings("General");
     const nav = screen.getByRole("navigation", { name: "Settings sections" });
     const items = within(nav).getAllByRole("button");
-    expect(items.map((b) => b.textContent)).toEqual(["General", "Models", "Voice", "Tools", "Skills", "Memory", "Node"]);
+    expect(items.map((b) => b.textContent)).toEqual(["General", "Models", "Voice", "Tools", "Skills", "Memory", "Devices", "About"]);
     expect(items[0]!.getAttribute("aria-current")).toBe("page");
     // Roving focus: only the open section is in the Tab order.
-    expect(items.map((b) => b.tabIndex)).toEqual([0, -1, -1, -1, -1, -1, -1]);
+    expect(items.map((b) => b.tabIndex)).toEqual([0, -1, -1, -1, -1, -1, -1, -1]);
     items[0]!.focus();
     fireEvent.keyDown(items[0]!, { key: "ArrowDown" });
     expect(await screen.findByRole("heading", { level: 1, name: "Models" })).toBeTruthy();
     await waitFor(() => expect(document.activeElement?.textContent).toBe("Models"));
     fireEvent.keyDown(document.activeElement!, { key: "End" });
-    expect(await screen.findByRole("heading", { level: 1, name: "Node" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { level: 1, name: "About" })).toBeTruthy();
     fireEvent.keyDown(document.activeElement!, { key: "Home" });
     expect(await screen.findByRole("heading", { level: 1, name: "General" })).toBeTruthy();
   });
@@ -3216,8 +3385,9 @@ describe("Settings sections (#174)", () => {
         "Tools",
         "Skills",
         "Memory",
-        "Node",
+        "Devices",
         "Add-ons",
+        "About",
       ]),
     );
   });

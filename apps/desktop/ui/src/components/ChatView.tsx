@@ -1,4 +1,4 @@
-import { ArrowUp, Copy, Flag, FoldVertical, RotateCcw, Square } from "lucide-react";
+import { ArrowUp, Copy, Flag, FoldVertical, RotateCcw, Square, Wrench } from "lucide-react";
 import { Fragment, useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import {
   messageText,
@@ -16,6 +16,7 @@ import {
   type UnknownOutcome,
 } from "../ipc/types";
 import { AI_DISCLOSURE, AI_FIRST_RUN_NOTICE } from "../ai";
+import { parseFixMessage, type FixMessage } from "../fixMessage";
 import { StartCard } from "../tour/StartCard";
 import { useTour } from "../tour/TourProvider";
 import { chatModelsAvailable, describeModel } from "../models";
@@ -36,6 +37,9 @@ import { ModelBadge } from "./ModelBadge";
 import { Badge, Button, ICON, IconButton, InlineMessage, Select, Skeleton } from "./primitives";
 import { ApprovalCard, ToolCallCard, UnknownOutcomeCard } from "./ToolCards";
 import { useToast } from "./toast";
+
+/** How the note of an answer that stopped at its limit starts (`dn_agent::TOKEN_LIMIT_PREFIX`). */
+const TOKEN_LIMIT_PREFIX = "This answer stopped at its limit of ";
 
 interface Props {
   state: ChatState;
@@ -88,6 +92,8 @@ interface Props {
   onOpenArtifact: (id: Id) => void;
   /** Opens Settings → Tools (a tool card's Reconnect). */
   onOpenToolSettings?: () => void;
+  /** Opens Settings › General › Limits, from an answer that stopped at its limit (#1252). */
+  onChangeLimit?: () => void;
   /** Show the first-run AI notice (T-STORE-09). */
   aiNotice?: boolean;
   onDismissAiNotice?: () => void;
@@ -253,7 +259,10 @@ export function ChatView(p: Props) {
     setFocusAfterRemove(null);
   }, [focusAfterRemove, fileCount]);
   const streaming = p.state.streamingId !== null;
-  const lastId = p.state.messages[p.state.messages.length - 1]?.id;
+  // The last answer shown: a run can end with tool rows, which aren't, and its note (the step
+  // limit, the token limit) belongs on the answer above them.
+  const lastId = p.state.messages.filter((m) => m.role !== "tool" && m.role !== "system").at(-1)?.id;
+  const chatArtifactIds = new Set(Object.values(p.artifactCards).flatMap((cards) => cards.map((c) => c.id)));
 
   // Follow the stream while the reader is near the bottom.
   useEffect(() => {
@@ -432,9 +441,11 @@ export function ChatView(p: Props) {
                   live={p.state.tools[m.id] ?? []}
                   results={results}
                   artifacts={p.artifactCards[m.id] ?? []}
+                  chatArtifactIds={chatArtifactIds}
                   skill={p.answerSkills?.[m.id]}
                   onOpenArtifact={p.onOpenArtifact}
                   onOpenToolSettings={p.onOpenToolSettings}
+                  onChangeLimit={p.onChangeLimit}
                   summarising={p.state.summarising === m.id}
                   activity={m.id === p.state.streamingId ? p.state.activity : null}
                   newChat={p.newChatFor?.includes(m.id) ? p.onNewChat : undefined}
@@ -695,7 +706,9 @@ export function Message({
   results,
   artifacts,
   onOpenArtifact,
+  chatArtifactIds,
   onOpenToolSettings,
+  onChangeLimit,
   skill,
   rateLimited,
   onChooseModel,
@@ -729,8 +742,11 @@ export function Message({
   results: Map<string, ToolResult>;
   artifacts: ArtifactCardInfo[];
   onOpenArtifact: (id: Id) => void;
+  /** Ids of this chat's artifacts: a repair row is shown only for one of them. */
+  chatArtifactIds?: ReadonlySet<Id> | undefined;
   /** Opens Settings → Tools, where a connected server can be reconnected. */
   onOpenToolSettings?: (() => void) | undefined;
+  onChangeLimit?: (() => void) | undefined;
 }) {
   const toast = useToast();
   const raw = messageText(m);
@@ -751,6 +767,8 @@ export function Message({
   // Artifact tool calls that worked are shown as artifact cards instead of tool cards.
   const cards = orderCards(calls, artifacts);
   const text = raw;
+  const fix = m.role === "user" ? parseFixMessage(text) : null;
+  if (fix !== null && chatArtifactIds?.has(fix.artifactId) === true) return <FixRow fix={fix} />;
   if (m.role === "user") {
     return (
       <article className="msg msg-user" aria-label="You" data-testid="message-user">
@@ -805,13 +823,25 @@ export function Message({
             result={c.call.summary}
             tries={c.tries.map((t) => ({ args: t.arguments, result: t.summary }))}
             failure={c.call.status === "error" ? (c.call.failure ?? "failed") : undefined}
+            afterRead={c.call.afterRead}
             onRetry={retry && !streaming ? onRetry : undefined}
             onReconnect={onOpenToolSettings}
           />
         ),
       )}
       {m.status === "complete" && m.finish_reason === "length" && isLast && (
-        <InlineMessage tone="info">{m.error ?? "The answer hit the length limit."}</InlineMessage>
+        <InlineMessage
+          tone="info"
+          action={
+            m.error?.startsWith(TOKEN_LIMIT_PREFIX) === true && onChangeLimit !== undefined ? (
+              <Button size="sm" onClick={onChangeLimit}>
+                Change limit
+              </Button>
+            ) : undefined
+          }
+        >
+          {m.error ?? "The answer hit the length limit."}
+        </InlineMessage>
       )}
       {m.status === "complete" && m.finish_reason === "tool_calls" && isLast && (
         <InlineMessage tone="info">Stopped after the maximum number of tool steps.</InlineMessage>
@@ -1047,4 +1077,29 @@ function switchedSince(messages: StoredMessage[], model: string | null): boolean
 function SwitchLine({ model, catalog }: { model: string | null; catalog: ModelCatalog | null }) {
   const name = describeModel(model, catalog)?.text ?? model ?? "";
   return <p className="model-switch">Switched this chat to {name}.</p>;
+}
+
+/**
+ * A message the app sent to have the model repair an artifact: one line, with the report folded
+ * away. The report is the artifact's own text and stays untrusted; it is shown as plain text.
+ */
+function FixRow({ fix }: { fix: FixMessage }) {
+  const label =
+    fix.auto !== null
+      ? `Fixing ${fix.what} error (${fix.auto.n} of ${fix.auto.of})…`
+      : `Asked to fix ${fix.what} error`;
+  return (
+    <article className="msg msg-user" aria-label="You" data-testid="message-user">
+      <div className="fixrow" data-testid="fix-row">
+        <div className="fixrow-line">
+          <Wrench {...ICON} aria-hidden="true" />
+          <span>{label}</span>
+        </div>
+        <details className="fixrow-details">
+          <summary>Details</summary>
+          <pre>{fix.report}</pre>
+        </details>
+      </div>
+    </article>
+  );
 }
