@@ -257,6 +257,10 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
         if n_calls > 0 && finish == FinishReason::Stop {
             finish = FinishReason::ToolCalls;
         }
+        // A grounded answer used Google Search, with or without sources it cites.
+        if grounding.as_object().is_some_and(|o| !o.is_empty()) {
+            emit(&tx, StreamEvent::WebSearchRan).await?;
+        }
         citations(&grounding).send(&tx).await?;
         // Google's Search Suggestions, unchanged: its terms require showing them with the
         // grounded answer (#707). The app checks the size and where they came from.

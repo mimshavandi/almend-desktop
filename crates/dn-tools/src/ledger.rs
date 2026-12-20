@@ -701,7 +701,11 @@ pub fn reads_of(
     for row in rows {
         let (kind, name) = row?;
         let kind = crate::approval::ReadKind::parse(&kind)
-            .ok_or_else(|| LedgerError::Corrupt(format!("unknown read kind `{kind}`")))?;
+            .ok_or_else(|| {
+                LedgerError::Corrupt(format!(
+                    "what this chat read was saved by a newer version of the app (unknown kind `{kind}`); update the app"
+                ))
+            })?;
         out.push(crate::approval::ReadSource { kind, name });
     }
     Ok(out)

@@ -1657,11 +1657,18 @@ impl Executor {
     /// Records, in memory and on disk, that `scope` read from `source`. A failed write is a
     /// diagnostic: the chat still asks for the rest of this run, and the person is told.
     fn note_read(&self, scope: &str, source: ReadSource) {
+        // A call that finishes while its chat is being deleted doesn't bring the record back.
+        if scope
+            .strip_prefix("conv:")
+            .is_some_and(|c| self.activity.is_forgotten(c))
+        {
+            return;
+        }
         if self.gate.note_read(scope, source.clone()) {
-            let scope = scope.to_owned();
-            if let Err(e) =
-                self.with_ledger("reads", move |c| ledger::note_read(c, &scope, &source))
-            {
+            let (s, src) = (scope.to_owned(), source.clone());
+            if let Err(e) = self.with_ledger("reads", move |c| ledger::note_read(c, &s, &src)) {
+                // Not kept in memory alone: the next read of it tries to save it again.
+                self.gate.unnote_read(scope, &source);
                 self.record_diagnostic(&e);
             }
         }
