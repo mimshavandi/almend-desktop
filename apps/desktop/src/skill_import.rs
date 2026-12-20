@@ -806,7 +806,7 @@ pub fn extract_zip(zip: &Path, user_dir: &Path) -> Result<PathBuf, Refusal> {
         let dir = e.is_dir();
         if !dir {
             files += 1;
-            declared += e.size();
+            declared = declared.saturating_add(e.size());
             if e.size() > RATIO_FLOOR && e.size() / e.compressed_size().max(1) > MAX_RATIO {
                 return Err(bad(format!(
                     "\"{raw}\" is packed far smaller than it really is, which is how a zip bomb looks."
