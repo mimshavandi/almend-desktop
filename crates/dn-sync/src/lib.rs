@@ -43,6 +43,7 @@ pub mod session;
 pub mod signed;
 pub mod snapshot;
 pub mod transport;
+pub mod versions;
 
 pub use devices::{Device, DeviceKind, DeviceList};
 pub use identity::{DeviceId, DeviceKeys, PublicIdentity};
@@ -64,6 +65,7 @@ pub fn migrations() -> &'static [&'static str] {
         pause::MIGRATION,
         node_call::MIGRATION,
         records::MIGRATION_REMOVALS,
+        versions::MIGRATION,
     ]
 }
 
@@ -114,6 +116,10 @@ pub enum SyncError {
     Equivocation(DeviceId),
     #[error("the Node refused the sync: {0}")]
     Refused(String),
+    /// This device keeps message versions and its group can't yet: it sends nothing until the
+    /// named device is updated or removed (dn-sync.md §6.3.1).
+    #[error("Update {0}, or remove it, first.")]
+    VersionsHeld(String),
     /// The Node's protocol minor is below the one a request needs; nothing was sent.
     #[error(
         "the Node runs an older version (protocol {major}.{minor}). Update it to manage its \

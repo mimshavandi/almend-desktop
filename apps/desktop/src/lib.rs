@@ -330,6 +330,13 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             })?;
             install_add_links(app.handle(), &state);
             knowledge::start(&state);
+            if let Err(e) = state
+                .db()
+                .map_err(|e| e.message)
+                .and_then(|db| node_sync::versions_when_unpaired(&db))
+            {
+                tracing::warn!("couldn't settle message versions: {e}");
+            }
             node_sync::start(&state);
             node_activity_run::start(&state);
             addons::Addons::install(&state, addons);
