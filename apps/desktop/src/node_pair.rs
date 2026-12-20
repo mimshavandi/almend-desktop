@@ -16,7 +16,7 @@ use serde::Serialize;
 use std::sync::Arc;
 
 /// The code to show.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct PairOffer {
     /// The link: the same thing the QR code holds (the person copies it for a computer).
     pub link: String,
@@ -24,6 +24,17 @@ pub struct PairOffer {
     pub expires_at: u64,
     /// The QR code, one string per row, `1` for a dark module.
     pub qr: Vec<String>,
+}
+
+/// `Debug` hides the link: it is a live one-time secret, and so is the QR code made from it.
+impl std::fmt::Debug for PairOffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PairOffer")
+            .field("link", &"***")
+            .field("expires_at", &self.expires_at)
+            .field("qr", &"***")
+            .finish()
+    }
 }
 
 /// The QR code of `text`, as rows of `1` (dark) and `0` (light) modules.
@@ -66,6 +77,7 @@ pub async fn start(state: &Arc<AppState>) -> IpcResult<PairOffer> {
     let _ = ch.close().await;
     match out {
         PairStartOutcome::Offer { link, expires_at } => {
+            let link = link.into_string();
             let qr = qr_rows(&link).map_err(|e| {
                 IpcError::new("node_pair_qr", format!("Couldn't draw the code. {e}"))
             })?;
@@ -128,6 +140,32 @@ pub async fn cancel(state: &Arc<AppState>) -> IpcResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The code a real Node makes (a `PairingLink`'s own text, with its 22-character secret
+    /// and the Node's keys) fits a QR code a scanner reads, and the offer's `Debug` hides it.
+    #[test]
+    fn a_real_pairing_links_qr_code_is_drawn_and_its_offer_hides_the_link() {
+        let node = dn_sync::DeviceKeys::generate().unwrap().public();
+        let offer = dn_sync::PairingOffer::new("192.168.1.20:7443", node, 1_790_000_000).unwrap();
+        let link = offer.link().to_url().to_string();
+        assert!(link.starts_with("almend://pair?"), "{link}");
+        let rows = qr_rows(&link).unwrap();
+        assert!(rows.len() >= 21 && rows.iter().all(|r| r.len() == rows.len()));
+        assert!(rows[0].starts_with("1111111") && rows[0].ends_with("1111111"));
+        let shown = format!(
+            "{:?}",
+            PairOffer {
+                link: link.clone(),
+                expires_at: 5,
+                qr: rows,
+            }
+        );
+        assert!(
+            !shown.contains("almend://") && !shown.contains("1111111"),
+            "{shown}"
+        );
+        assert!(shown.contains("expires_at: 5"), "{shown}");
+    }
 
     #[test]
     fn the_qr_code_is_a_square_of_modules_that_a_scanner_can_read() {

@@ -24,7 +24,7 @@
 
 use crate::devices::{Device, DeviceKind, DeviceList};
 use crate::identity::{DeviceKeys, PublicIdentity};
-use crate::pairing::{CheckNumbers, PairingLink, PairingOffer, join_proof};
+use crate::pairing::{CheckNumbers, LinkText, PairingLink, PairingOffer, join_proof};
 use crate::{Result, SyncError, VersionMismatch, b64};
 use rusqlite::Connection;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -483,7 +483,7 @@ pub enum Message {
     },
     /// The pairing is open: the link (also the QR payload) and when it expires (Unix seconds).
     PairOffer {
-        link: String,
+        link: LinkText,
         expires_at: u64,
     },
     /// The device that opened the pairing asks where it stands. Answered `PairProgress`.
@@ -1178,7 +1178,7 @@ pub async fn send_activity_drop<S: AsyncRead + AsyncWrite + Unpin>(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PairStartOutcome {
     Offer {
-        link: String,
+        link: LinkText,
         expires_at: u64,
     },
     /// Refused, nothing opened: the code, and the sentence (none for [`UNAVAILABLE`]).
@@ -1795,6 +1795,31 @@ mod tests {
 
     fn pipe() -> (DuplexStream, DuplexStream) {
         duplex(256 * 1024)
+    }
+
+    /// The pairing link is a live one-time secret: no `{:?}` of a message or an outcome that
+    /// holds it (a log line, a panic, an error) shows it, and on the wire it is the plain string.
+    #[test]
+    fn a_pairing_link_is_hidden_from_debug_and_plain_on_the_wire() {
+        let secret = "almend://pair?v=1&a=192.168.1.20:7443&s=SECRETSECRET";
+        let message = Message::PairOffer {
+            link: LinkText::new(secret),
+            expires_at: NOW,
+        };
+        let outcome = PairStartOutcome::Offer {
+            link: LinkText::new(secret),
+            expires_at: NOW,
+        };
+        for shown in [format!("{message:?}"), format!("{outcome:?}")] {
+            assert!(
+                !shown.contains("SECRETSECRET") && !shown.contains("almend://"),
+                "{shown}"
+            );
+            assert!(shown.contains(&NOW.to_string()), "{shown}");
+        }
+        let wire = serde_json::to_string(&message).unwrap();
+        assert!(wire.contains(&format!("\"link\":\"{secret}\"")), "{wire}");
+        assert_eq!(serde_json::from_str::<Message>(&wire).unwrap(), message);
     }
 
     #[tokio::test]

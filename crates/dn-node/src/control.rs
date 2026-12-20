@@ -89,15 +89,20 @@ pub trait NodeOps: Send + Sync {
     fn undo_pairing(&self, id: dn_sync::DeviceId);
 }
 
+/// What `dn node pair` says for [`Reply::PairingOpen`].
+pub const PAIRING_OPEN: &str = "a pairing is already open; finish or close it first";
+
 /// From the Node to `dn node pair`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Reply {
     /// The code to show: the link (also the QR payload) and when it expires (Unix seconds).
     Offer {
-        link: String,
+        link: dn_sync::LinkText,
         expires_at: u64,
     },
+    /// A pairing is already open here, so none was started (shown as [`PAIRING_OPEN`]).
+    PairingOpen,
     /// A device proved it has the code; compare the numbers.
     Joining {
         name: String,
@@ -386,13 +391,7 @@ mod unix {
         let expires_at = {
             let mut slot = pairing.lock().await;
             if slot.is_some() {
-                return write_line(
-                    &mut write,
-                    &Reply::Error {
-                        message: "a pairing is already open; finish or close it first".into(),
-                    },
-                )
-                .await;
+                return write_line(&mut write, &Reply::PairingOpen).await;
             }
             let offer = match PairingOffer::new(&address, node, now_secs() as u64) {
                 Ok(o) => o,
@@ -406,7 +405,7 @@ mod unix {
                     .await;
                 }
             };
-            let link = offer.link().to_url().to_string();
+            let link = dn_sync::LinkText::new(offer.link().to_url().to_string());
             let expires_at = offer.link().expires_at;
             *slot = Some(OpenPairing {
                 id: next_pairing_id(),
@@ -455,11 +454,7 @@ mod unix {
         {
             let mut slot = pairing.lock().await;
             if slot.is_some() {
-                return write_line(
-                    write,
-                    &error("a pairing is already open; finish or close it first".into()),
-                )
-                .await;
+                return write_line(write, &Reply::PairingOpen).await;
             }
             // Holds the place only: a device on the direct port finds no offer to answer.
             let (joining, _unused) = mpsc::channel(1);
@@ -510,7 +505,7 @@ mod unix {
         write_line(
             write,
             &Reply::Offer {
-                link: offer.link().to_url().to_string(),
+                link: dn_sync::LinkText::new(offer.link().to_url().to_string()),
                 expires_at: offer.link().expires_at,
             },
         )
@@ -687,6 +682,7 @@ mod unix {
         write_line(&mut write, request).await?;
         match read_line::<Reply>(&mut reader).await? {
             Some(Reply::Error { message }) => Err(message),
+            Some(Reply::PairingOpen) => Err(PAIRING_OPEN.into()),
             Some(reply) => Ok(reply),
             None => Err("the Node closed the connection".into()),
         }
@@ -767,7 +763,8 @@ mod unix {
                     let minutes = expires_at.saturating_sub(now_secs() as u64).div_ceil(60);
                     show(&format!(
                         "Open this link on the device you're pairing, or paste it there. \
-                         It works once, for {minutes} minutes:\n\n  {link}\n\nWaiting for the device…"
+                         It works once, for {minutes} minutes:\n\n  {}\n\nWaiting for the device…",
+                        link.as_str()
                     ));
                 }
                 Reply::Joining {
@@ -783,6 +780,7 @@ mod unix {
                     return Err("Pairing stopped. Nothing was added.".into());
                 }
                 Reply::Error { message } => return Err(message),
+                Reply::PairingOpen => return Err(PAIRING_OPEN.into()),
                 Reply::Devices { .. }
                 | Reply::Removed { .. }
                 | Reply::Resealing { .. }
@@ -797,6 +795,21 @@ mod unix {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// The code `dn node pair` shows is a live one-time secret: a `{:?}` of the reply
+        /// (a log line, a panic) doesn't show it, and on the line it is the plain string.
+        #[test]
+        fn the_offer_reply_hides_its_link_from_debug() {
+            let reply = Reply::Offer {
+                link: dn_sync::LinkText::new("almend://pair?v=1&s=SECRETSECRET"),
+                expires_at: 7,
+            };
+            let shown = format!("{reply:?}");
+            assert!(!shown.contains("SECRETSECRET"), "{shown}");
+            let line = serde_json::to_string(&reply).unwrap();
+            assert!(line.contains("almend://pair?v=1&s=SECRETSECRET"), "{line}");
+            assert_eq!(serde_json::from_str::<Reply>(&line).unwrap(), reply);
+        }
         use dn_relay::client::HttpRelay;
         use dn_relay::limits::Limits;
         use dn_relay::server::{AppState, serve as serve_relay};
@@ -899,7 +912,7 @@ mod unix {
                     panic!("an offer first");
                 };
                 // The Node has no address: the link has none either.
-                let link = PairingLink::parse(&link, now_secs() as u64).unwrap();
+                let link = PairingLink::parse(link.as_str(), now_secs() as u64).unwrap();
                 assert_eq!(link.address, None);
                 let pending = join_through_relay(
                     &relay,
@@ -1010,7 +1023,7 @@ mod unix {
                 let Some(Reply::Offer { link, .. }) = read_line(&mut creader).await.unwrap() else {
                     panic!("an offer first");
                 };
-                let link = PairingLink::parse(&link, now_secs() as u64).unwrap();
+                let link = PairingLink::parse(link.as_str(), now_secs() as u64).unwrap();
                 join_through_relay(
                     &relay,
                     &phone,

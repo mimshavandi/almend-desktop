@@ -163,6 +163,26 @@ describe("Pair a device", () => {
     await waitFor(() => expect(paired).toEqual(["Work phone"]), { timeout: 4000 });
   });
 
+  it("the check numbers are a labelled group, read digit by digit in the groups shown", async () => {
+    const { api, set } = fake();
+    show(api);
+    await screen.findByRole("img");
+    set({ state: "joining", name: "Work phone", kind: "phone", numbers: "4821 0937 5512", attempt: "a1" });
+    const group = await screen.findByRole("group", { name: "Check numbers" }, { timeout: 4000 });
+    expect(group.textContent).toContain("4 8 2 1, 0 9 3 7, 5 5 1 2");
+    // The shown digits are not read a second time as numbers.
+    expect(screen.getByTestId("check-numbers").getAttribute("aria-hidden")).toBe("true");
+  });
+
+  it("a Node that joins is called a Node, a phone a phone", async () => {
+    const { api, set } = fake();
+    show(api);
+    await screen.findByRole("img");
+    set({ state: "joining", name: "Office Node", kind: "node", numbers: "1111 2222 3333", attempt: "a2" });
+    expect(await screen.findByText(/Check that your Node shows the same numbers/, {}, { timeout: 4000 })).toBeTruthy();
+    expect(screen.queryByText(/your computer shows/)).toBeNull();
+  });
+
   it("a licence refusal shows the Node's sentence and no Try again", async () => {
     const { api } = fake({
       nodePairStart: async () => {
@@ -172,6 +192,58 @@ describe("Pair a device", () => {
     show(api);
     expect(await screen.findByText("Pairing is off while the Node's licence can't be used.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("an old Node can't pair from here, says so and offers no Try again", async () => {
+    const { api } = fake({
+      nodePairStart: async () => {
+        throw { code: "node_version", message: "Your Node is too old to pair a device from here." };
+      },
+    });
+    show(api);
+    expect(await screen.findByText("Your Node is too old to pair a device from here.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.queryByText(/Couldn't make a code/)).toBeNull();
+  });
+
+  it("after Try again, focus goes to the status line, not to the page", async () => {
+    let n = 0;
+    const { api } = fake({
+      nodePairStart: async () => {
+        if (n++ === 0) throw { code: "node_pair_unavailable", message: "The Node couldn't open a pairing." };
+        return offer();
+      },
+    });
+    show(api);
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    retry.focus();
+    fireEvent.click(retry);
+    const status = await screen.findByText("Waiting for your device to connect…");
+    expect(document.activeElement).toBe(status);
+  });
+
+  it("when Try again fails again, focus goes to the new Try again button", async () => {
+    const { api } = fake({
+      nodePairStart: async () => {
+        throw { code: "node_pair_unavailable", message: "The Node couldn't open a pairing." };
+      },
+    });
+    show(api);
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Try again" })));
+  });
+
+  it("after Show a new code, focus goes to the status line", async () => {
+    const { api, set } = fake();
+    show(api);
+    await screen.findByRole("img");
+    set({ state: "locked" });
+    const again = await screen.findByRole("button", { name: "Show a new code" }, { timeout: 4000 });
+    again.focus();
+    set({ state: "waiting", expires_at: 0 });
+    fireEvent.click(again);
+    const status = await screen.findByText("Waiting for your device to connect…");
+    await waitFor(() => expect(document.activeElement).toBe(status));
   });
 
   it("a code that was tried wrongly too often says so and offers a new one", async () => {

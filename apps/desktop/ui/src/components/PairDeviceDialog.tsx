@@ -79,6 +79,11 @@ export function PairDeviceDialog({
   const live = useRef(0);
   const opened = useRef(false);
   const stepRef = useRef<HTMLHeadingElement>(null);
+  // The status line: where focus goes when the person asks for a code again, because the
+  // button they pressed is gone by then.
+  const statusRef = useRef<HTMLParagraphElement>(null);
+  const refocus = useRef(false);
+  const againRef = useRef<HTMLButtonElement>(null);
   const radioName = useId();
   const onPairedRef = useRef(onPaired);
   onPairedRef.current = onPaired;
@@ -176,6 +181,21 @@ export function PairDeviceDialog({
     if (code.kind === "numbers") stepRef.current?.focus();
   }, [code.kind]);
 
+  // After "Try again" or "Show a new code" the button is gone: focus follows to the status
+  // line, which stays on screen from "Making a code…" through "Waiting for your device to
+  // connect…", or to the new button if it fails again.
+  useEffect(() => {
+    if (!refocus.current) return;
+    if (code.kind === "making") return statusRef.current?.focus();
+    refocus.current = false;
+    if (code.kind === "error" || code.kind === "ended") againRef.current?.focus();
+  }, [code.kind]);
+
+  const again = () => {
+    refocus.current = true;
+    void make();
+  };
+
   const answer = async (accepted: boolean, shown: { attempt: string; numbers: string }) => {
     const token = live.current;
     setAnswering(true);
@@ -225,11 +245,20 @@ export function PairDeviceDialog({
             <h3 ref={stepRef} tabIndex={-1} className="pd-step">
               <bdi>{numbers.name}</bdi> wants to join
             </h3>
-            <p className="pd-numbers" aria-label={numbers.numbers.split(" ").join(", ")} data-testid="check-numbers" dir="ltr">
-              {numbers.numbers}
-            </p>
+            <div role="group" aria-label="Check numbers">
+              <p className="pd-numbers" aria-hidden="true" data-testid="check-numbers" dir="ltr">
+                {numbers.numbers}
+              </p>
+              {/* Read digit by digit, in the groups they are shown in. */}
+              <span className="pd-sr">
+                {numbers.numbers
+                  .split(" ")
+                  .map((group) => group.split("").join(" "))
+                  .join(", ")}
+              </span>
+            </div>
             <p>
-              Check that your {numbers.device === "phone" ? "phone" : "computer"} shows the same
+              Check that your {deviceWord(numbers.device)} shows the same
               numbers. If they match, the device is added and can reach your chats, files and
               memory. If not, stop: someone may be between it and your Node.
             </p>
@@ -268,23 +297,23 @@ export function PairDeviceDialog({
               ))}
             </fieldset>
 
-            {code.kind === "making" && (
-              <p className="dn-help" role="status">
-                Making a code…
-              </p>
-            )}
             {code.kind === "error" && (
               <InlineMessage
                 tone="error"
                 action={
-                  code.code === "node_pair_licence" || code.code === "node_pair_kind" ? undefined : (
-                    <Button size="sm" onClick={() => void make()}>
+                  code.code === "node_pair_licence" ||
+                  code.code === "node_pair_kind" ||
+                  code.code === "node_version" ? undefined : (
+                    <Button ref={againRef} size="sm" onClick={again}>
                       Try again
                     </Button>
                   )
                 }
               >
-                {code.code === "node_pair_busy" || code.code === "node_pair_licence" || code.code === "node_pair_kind"
+                {code.code === "node_pair_busy" ||
+                code.code === "node_pair_licence" ||
+                code.code === "node_pair_kind" ||
+                code.code === "node_version"
                   ? code.message
                   : `Couldn't make a code. ${code.message}`}
               </InlineMessage>
@@ -293,7 +322,7 @@ export function PairDeviceDialog({
               <InlineMessage
                 tone="warning"
                 action={
-                  <Button size="sm" onClick={() => void make()}>
+                  <Button ref={againRef} size="sm" onClick={again}>
                     Show a new code
                   </Button>
                 }
@@ -326,9 +355,6 @@ export function PairDeviceDialog({
                     </Button>
                   </div>
                 )}
-                <p className="pd-live" role="status">
-                  Waiting for your device to connect…
-                </p>
               </>
             )}
             {code.kind === "offer" && device === "computer" && (
@@ -346,11 +372,15 @@ export function PairDeviceDialog({
                   On a Node with no app, run <code>dn node pair</code> there instead. The link works
                   once and expires in 10 minutes. {timeLeftText(left)} left.
                 </p>
-                <p className="pd-live" role="status">
-                  Waiting for your device to connect…
-                </p>
               </>
             )}
+            <p ref={statusRef} tabIndex={-1} className="pd-live" role="status">
+              {code.kind === "making"
+                ? "Making a code…"
+                : code.kind === "offer"
+                  ? "Waiting for your device to connect…"
+                  : ""}
+            </p>
           </>
         )}
         {numbers === null && (
@@ -363,6 +393,11 @@ export function PairDeviceDialog({
       </div>
     </Dialog>
   );
+}
+
+/** What the joining device is called in "Check that your … shows the same numbers". */
+function deviceWord(kind: string): string {
+  return kind === "phone" ? "phone" : kind === "node" ? "Node" : "computer";
 }
 
 /** What the Node's answer changes on screen. */

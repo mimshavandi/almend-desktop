@@ -4605,7 +4605,7 @@ mod tests {
                 panic!("expected a code: {offer:?}");
             };
             assert!(expires_at > now_secs() as u64);
-            PairingLink::parse(&link, now_secs() as u64).unwrap()
+            PairingLink::parse(link.as_str(), now_secs() as u64).unwrap()
         }
 
         /// ADR-0014 §2: a paired desktop opens the pairing, a phone joins with the code, and
@@ -4831,6 +4831,64 @@ mod tests {
             node.stop().await;
         }
 
+        /// A phone, or another Node, can't open a pairing: only a computer can.
+        #[tokio::test]
+        async fn a_node_cant_open_a_pairing_either() {
+            let dir = TempDir::new("ap-node-kind");
+            init(&dir.0, SecretsConfig::InsecurePlaintext);
+            let other_node = DeviceKeys::generate().unwrap();
+            let (addr, node_key, _, node) =
+                serving_with(&dir.0, &[(&other_node, "Second Node", DeviceKind::Node)]).await;
+            let refused = open(addr, &other_node, &node_key).await;
+            assert!(
+                matches!(&refused, transport::PairStartOutcome::Refused { reason, detail }
+                    if reason == transport::PAIR_KIND && detail.is_some()),
+                "{refused:?}"
+            );
+            // Nothing was opened for it to see.
+            assert_eq!(
+                progress(addr, &other_node, &node_key).await,
+                transport::PairProgress::None
+            );
+            node.stop().await;
+        }
+
+        /// While the Node's licence has ended it refuses to open a pairing, says so with the
+        /// licence code and a sentence, and opens nothing.
+        #[tokio::test]
+        async fn an_ended_licence_refuses_a_pairing_from_the_app() {
+            let dir = TempDir::new("ap-licence");
+            init(&dir.0, SecretsConfig::InsecurePlaintext);
+            let node_key = {
+                let node = started(&dir.0).await;
+                let conn = lock(&node.db);
+                DeviceList::members(&conn).unwrap()[0].keys.ed25519
+            };
+            let laptop = DeviceKeys::generate().unwrap();
+            add_device(&dir.0, &laptop.public(), "MacBook Pro");
+            add_licence(&dir.0, &SecretsConfig::InsecurePlaintext, &ended_licence());
+            let node = started(&dir.0).await;
+            let addr = node.local_addr().unwrap();
+            let stop = Arc::new(Notify::new());
+            let serving = tokio::spawn(node.serve(stop.clone()));
+
+            let refused = open(addr, &laptop, &node_key).await;
+            let transport::PairStartOutcome::Refused { reason, detail } = refused else {
+                panic!("expected a refusal: {refused:?}");
+            };
+            assert_eq!(reason, transport::PAIR_LICENCE);
+            assert_eq!(
+                detail.as_deref(),
+                Some("Pairing is off while the Node's licence can't be used.")
+            );
+            assert_eq!(
+                progress(addr, &laptop, &node_key).await,
+                transport::PairProgress::None
+            );
+            stop.notify_waiters();
+            serving.await.unwrap().unwrap();
+        }
+
         #[tokio::test]
         async fn only_the_desktop_that_opened_a_pairing_sees_it_and_only_one_is_open() {
             let dir = TempDir::new("ap-own");
@@ -4912,7 +4970,7 @@ mod tests {
             let (addr, node_key, _, node) =
                 serving_with(&dir.0, &[(&laptop, "MacBook Pro", DeviceKind::Desktop)]).await;
             let text = |o: transport::PairStartOutcome| match o {
-                transport::PairStartOutcome::Offer { link, .. } => link,
+                transport::PairStartOutcome::Offer { link, .. } => link.into_string(),
                 other => panic!("expected a code: {other:?}"),
             };
             let first = text(open(addr, &laptop, &node_key).await);
@@ -4984,6 +5042,7 @@ mod tests {
             else {
                 panic!("expected a code");
             };
+            let link = link.into_string();
             // The same link with another secret: every try has a wrong proof.
             let forged = link
                 .split('&')

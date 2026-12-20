@@ -265,13 +265,10 @@ mod unix {
         let first = tokio::time::timeout(OPEN_LIMIT, receive(&mut reader)).await;
         let (link, expires_at) = match first {
             Ok(Ok(Some(Reply::Offer { link, expires_at }))) => (link, expires_at),
+            Ok(Ok(Some(Reply::PairingOpen))) => return busy(),
             Ok(Ok(Some(Reply::Error { message }))) => {
-                return if message.contains("already open") {
-                    busy()
-                } else {
-                    eprintln!("dn node: couldn't open a pairing for a desktop: {message}");
-                    refused("failed", &message)
-                };
+                eprintln!("dn node: couldn't open a pairing for a desktop: {message}");
+                return refused("failed", &message);
             }
             other => {
                 eprintln!("dn node: couldn't open a pairing for a desktop: {other:?}");
