@@ -742,12 +742,16 @@ function ServerForm({
   const [allow, setAllow] = useState(was?.mode === "sandboxed" ? was.allow.join("\n") : "");
   const [read, setRead] = useState<string[]>(was?.mode === "sandboxed" ? was.read : []);
   const [execs, setExecs] = useState(was?.mode === "sandboxed" ? was.executables.join("\n") : "");
+  // Full access needs this tick every time it is saved. Limits: 1 GB and 2 minutes unless changed.
+  const [trusted, setTrusted] = useState(false);
+  const [memoryMb, setMemoryMb] = useState(String(t?.type === "stdio" ? t.memory_mb : 1024));
+  const [callSeconds, setCallSeconds] = useState(String(t?.type === "stdio" ? t.call_seconds : 120));
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const initial = useRef<string | null>(null);
-  const snapshot = JSON.stringify([kind, name, id, command, args, env, url, headers, oauth, scopes, clientId, how, allow, read, execs]);
+  const snapshot = JSON.stringify([kind, name, id, command, args, env, url, headers, oauth, scopes, clientId, how, allow, read, execs, trusted, memoryMb, callSeconds]);
   if (initial.current === null) initial.current = snapshot;
   const dirty = snapshot !== initial.current;
   // Saved secrets aren't reused for a new address or program (including new arguments:
@@ -802,7 +806,21 @@ function ServerForm({
       }
       sandbox = { mode: "sandboxed", allow: lines(allow), read, executables: lines(execs) };
     } else if (kind === "stdio") {
-      sandbox = { mode: "unsandboxed" };
+      if (!trusted) {
+        setError("To run this program with your full access, tick “I trust this program”.");
+        return;
+      }
+      sandbox = { mode: "unsandboxed", trusted };
+    }
+    const mb = Number(memoryMb);
+    const secs = Number(callSeconds);
+    if (kind === "stdio" && (!Number.isInteger(mb) || mb < 1 || mb > 65536)) {
+      setError("The memory limit is a whole number of MB, from 1 to 65536.");
+      return;
+    }
+    if (kind === "stdio" && (!Number.isInteger(secs) || secs < 1 || secs > 3600)) {
+      setError("The time limit for a call is a whole number of seconds, from 1 to 3600.");
+      return;
     }
     const finalId = server?.id ?? (id.trim() || suggestedId);
     if (finalId === "") {
@@ -820,6 +838,7 @@ function ServerForm({
               args: argList,
               env: values(env),
               ...(sandbox === undefined ? {} : { sandbox }),
+              limits: { memory_mb: mb, call_seconds: secs },
             }
           : {
               type: "streamable_http",
@@ -1006,10 +1025,19 @@ function ServerForm({
               Run without sandbox <span className="mcp-warn-note">Runs with your full access</span>
             </label>
             {how === "unsandboxed" && (
-              <InlineMessage tone="warning">
-                This program can read your files and reach the internet, like any program you start yourself. Choose this
-                only for a program you trust.
-              </InlineMessage>
+              <div className="mcp-full-access" data-testid="full-access-confirm">
+                <InlineMessage tone="warning">
+                  This program can read and change your files and reach the internet, like any program you start
+                  yourself. Choose this only for a program you trust.
+                </InlineMessage>
+                <p className="dn-help">
+                  It will run: <span className="mcp-mono">{[command.trim() || "‹command›", ...argList].join(" ")}</span>
+                </p>
+                <label>
+                  <input type="checkbox" checked={trusted} onChange={(e) => setTrusted(e.target.checked)} />I trust this
+                  program
+                </label>
+              </div>
             )}
             {how === null && (
               <span id="mcp-how-error" className="dn-field-error">
@@ -1029,6 +1057,20 @@ function ServerForm({
             spellCheck={false}
             onChange={(e) => setCommand(e.target.value)}
           />
+          <div className="dn-field" data-testid="server-limits">
+            <label htmlFor="mcp-memory">Memory limit (MB)</label>
+            <input id="mcp-memory" inputMode="numeric" value={memoryMb} onChange={(e) => setMemoryMb(e.target.value)} />
+            <label htmlFor="mcp-call-seconds">Longest a call may take (seconds)</label>
+            <input
+              id="mcp-call-seconds"
+              inputMode="numeric"
+              value={callSeconds}
+              onChange={(e) => setCallSeconds(e.target.value)}
+            />
+            <p className="dn-help">
+              The program is stopped if it uses more memory than this, and a call that takes longer is cancelled.
+            </p>
+          </div>
           <div className="dn-field">
             <label htmlFor="mcp-args">Arguments</label>
             <textarea
