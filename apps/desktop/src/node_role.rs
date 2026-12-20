@@ -22,7 +22,7 @@ use dn_sync::identity::DeviceId;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
-/// What Settings › Node shows about the role.
+/// What Settings › Devices shows about the role.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "role", rename_all = "snake_case")]
 pub enum RoleView {
