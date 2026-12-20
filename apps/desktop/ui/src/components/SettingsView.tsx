@@ -35,6 +35,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { AddonsPage } from "./Addons";
 import { Licences } from "./Licences";
 import { ActivityLog } from "./ActivityLog";
+import { AnswerLimit } from "./AnswerLimit";
 import { ConnectCard } from "./Connect";
 import { McpServersCard } from "./McpServers";
 import { SandboxPermissionCard } from "./SandboxPermission";
@@ -1032,6 +1033,7 @@ function GeneralPage({ api, info }: { api: Api; info: AppInfo | null }) {
 
   return (
     <>
+      <AnswerLimit api={api} />
       <ActivityLog api={api} />
 
       <section className="card" aria-labelledby="help-h">

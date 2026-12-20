@@ -643,6 +643,20 @@ function fakeApi() {
     },
     chatVersions: async () => ({ on: true, max: 20, behind: [], forks: [] }),
     stopGeneration: async () => true,
+    stopEverything: async () => ({
+      idle: true,
+      answers: 0,
+      answers_left: 0,
+      job_stopped: false,
+      model_calls: 0,
+      job_left: false,
+      jobs_paused: false,
+      jobs_were_paused: false,
+      jobs_error: null,
+      node: { state: "not_paired" },
+    }),
+    stopEverythingRunning: async () => ({ answers: 0, jobs: 0, model_calls: 0 }),
+    stopEverythingWatch: async () => null,
     getSettings: async () => settings,
     getTour: async () => tourState,
     setTour: async (t) => {
@@ -1018,6 +1032,56 @@ describe("App", () => {
     fireEvent.keyDown(screen.getByRole("combobox", { name: "Skill" }), { key: "ArrowDown" });
     fireEvent.click(await screen.findByRole("option", { name: "No skill" }));
     await waitFor(() => expect(chatSkills.get("id-1")).toBeNull());
+  });
+
+  it("stops everything from the title bar, with Ctrl+Shift+., and the Mac menu's request", async () => {
+    const { api } = fakeApi();
+    let running = { answers: 1, jobs: 1, model_calls: 0 };
+    api.stopEverythingRunning = async () => running;
+    const stopEverything = vi.fn(async () => {
+      running = { answers: 0, jobs: 0, model_calls: 0 };
+      return {
+        idle: false,
+        answers: 1,
+        answers_left: 0,
+        job_stopped: true,
+        model_calls: 0,
+        job_left: false,
+        jobs_paused: true,
+        jobs_were_paused: false,
+        jobs_error: null,
+        node: { state: "not_paired" as const },
+      };
+    });
+    api.stopEverything = stopEverything;
+    let menu: () => void = () => {};
+    api.stopEverythingWatch = async (f) => {
+      menu = f;
+      return null;
+    };
+    render(<App api={api} />);
+    // Shown while something runs, in the title bar, with what it would stop.
+    const button = await screen.findByRole("button", { name: "Stop everything" });
+    expect(button.closest(".titlebar")).not.toBeNull();
+    fireEvent.click(button);
+    expect(await screen.findByText("Stopped 1 answer and a background job, and paused background jobs.")).toBeTruthy();
+    expect(stopEverything).toHaveBeenCalledTimes(1);
+    // Gone again once nothing runs.
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Stop everything" })).toBeNull());
+    // The keyboard and the Mac menu reach the same command, a moment apart.
+    await new Promise((r) => setTimeout(r, 600));
+    fireEvent.keyDown(window, { key: ">", code: "Period", ctrlKey: true, shiftKey: true });
+    await waitFor(() => expect(stopEverything).toHaveBeenCalledTimes(2));
+    await new Promise((r) => setTimeout(r, 600));
+    await act(async () => menu());
+    await waitFor(() => expect(stopEverything).toHaveBeenCalledTimes(3));
+    // On a Mac the menu and the key can both report one press: it runs once.
+    await new Promise((r) => setTimeout(r, 600));
+    fireEvent.keyDown(window, { key: ">", code: "Period", metaKey: true, shiftKey: true });
+    await act(async () => menu());
+    await waitFor(() => expect(stopEverything).toHaveBeenCalledTimes(4));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(stopEverything).toHaveBeenCalledTimes(4);
   });
 
   it("discloses AI answers: first-run notice, composer line, labelled answers", async () => {
@@ -2027,6 +2091,37 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: /write_file/ }));
     expect(await screen.findByText("Wrote 1 file.")).toBeTruthy();
     expect(screen.getByText("Saved.")).toBeTruthy();
+  });
+
+  it("shows the token-limit note of a run that ended on tool results, with Change limit (#1252)", async () => {
+    const f = fakeApi();
+    const c = await f.api.createConversation();
+    const base = {
+      conversation_id: c.id,
+      tool_call_id: null,
+      model: "byok:anthropic:claude-sonnet-5-5",
+      status: "complete" as const,
+      error: null,
+      created_at: 1,
+      updated_at: 1,
+    };
+    f.msgs.set(c.id, [
+      { ...base, id: "u", role: "user", content: [{ type: "text", text: "dig" }], tool_calls: [], finish_reason: null },
+      {
+        ...base,
+        id: "a1",
+        role: "assistant",
+        content: [{ type: "text", text: "Looking." }],
+        tool_calls: [{ id: "call_1", name: "mcp__files__read_file", arguments: { path: "x.md" } }],
+        finish_reason: "length",
+        error: "This answer stopped at its limit of 200,000 tokens.",
+      },
+      { ...base, id: "t", role: "tool", tool_call_id: "call_1", content: [{ type: "text", text: "Not run." }], tool_calls: [], finish_reason: null },
+    ]);
+    render(<App api={f.api} />);
+    expect(await screen.findByText("This answer stopped at its limit of 200,000 tokens.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Change limit" }));
+    expect(await screen.findByLabelText("Tokens for one answer")).toBeTruthy();
   });
 
   it("never approves when the user is typing in the composer as a card appears", async () => {
