@@ -19,11 +19,231 @@ use std::path::{Path, PathBuf};
 
 use dn_skillscan::Limits;
 
-/// What the person picked: the skill's folder name, and whether they already have one.
+/// The most files an imported skill may hold, and the most bytes in all of them (the
+/// scanner's own limits are looser; a skill is a short set of instructions).
+pub const MAX_FILES: usize = 50;
+pub const MAX_BYTES: u64 = 1024 * 1024;
+
+/// A file of the skill, as the review lists it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct PickedSkill {
+pub struct ReviewFile {
+    pub path: String,
+    pub bytes: u64,
+}
+
+/// What the person reads before anything is saved: the skill as its files say it is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Review {
     pub name: String,
+    pub description: String,
+    /// The tool patterns the skill may use (it can only narrow, never widen).
+    pub tools: Vec<String>,
+    /// SKILL.md first, then the rest by path.
+    pub files: Vec<ReviewFile>,
+    /// The SKILL.md text after its header: what the assistant would be told.
+    pub instructions: String,
+    /// The person already has a skill of this name.
     pub exists: bool,
+}
+
+/// A file that would run, which a skill never holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProgramFile {
+    pub path: String,
+    /// `"script"` or `"program"`.
+    pub what: &'static str,
+}
+
+/// Why a skill can't be imported, in the cases the screen words each its own way.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Refusal {
+    /// Not a skill the app can read: the folder, the name or the SKILL.md header.
+    BadFormat { message: String },
+    /// Scripts or programs.
+    Programs { files: Vec<ProgramFile> },
+    /// A file that isn't text.
+    NotText { path: String },
+    TooLarge {
+        files: usize,
+        bytes: u64,
+        max_files: usize,
+        max_bytes: u64,
+    },
+    /// A built-in skill or guide has this name.
+    BuiltinName { name: String },
+}
+
+impl Refusal {
+    /// The reason in a sentence (the screen words it itself for each kind).
+    pub fn message(&self) -> String {
+        match self {
+            Refusal::BadFormat { message } => message.clone(),
+            Refusal::Programs { files } => format!(
+                "This skill contains scripts or programs ({}). Skills are instructions only.",
+                files
+                    .iter()
+                    .map(|f| f.path.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Refusal::NotText { path } => {
+                format!("\"{path}\" isn't a text file. A skill holds text only.")
+            }
+            Refusal::TooLarge {
+                files,
+                bytes,
+                max_files,
+                max_bytes,
+            } => format!(
+                "This skill has {files} files and {bytes} bytes. The most is {max_files} files and {max_bytes} bytes."
+            ),
+            Refusal::BuiltinName { name } => {
+                format!("A built-in skill is already called \"{name}\".")
+            }
+        }
+    }
+}
+
+const SCRIPT_EXT: &[&str] = &[
+    "sh",
+    "bash",
+    "zsh",
+    "fish",
+    "ksh",
+    "csh",
+    "bat",
+    "cmd",
+    "ps1",
+    "psm1",
+    "vbs",
+    "vbe",
+    "wsf",
+    "py",
+    "pyw",
+    "js",
+    "mjs",
+    "cjs",
+    "ts",
+    "rb",
+    "pl",
+    "pm",
+    "php",
+    "lua",
+    "applescript",
+    "scpt",
+    "command",
+];
+const PROGRAM_EXT: &[&str] = &[
+    "exe", "dll", "so", "dylib", "bin", "com", "msi", "scr", "app", "dmg", "pkg", "jar", "class",
+    "wasm", "o", "a", "apk", "deb", "rpm",
+];
+
+enum Kind {
+    Text,
+    Script,
+    Program,
+    NotText,
+}
+
+/// What a file is, from its name and its first bytes: an extension that runs, a `#!` line, an
+/// executable's signature (ELF, Windows PE, Mach-O), then whether it is text at all.
+fn classify(rel: &Path, head: &[u8], truncated: bool) -> Kind {
+    let ext = rel
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if SCRIPT_EXT.contains(&ext.as_str()) || head.starts_with(b"#!") {
+        return Kind::Script;
+    }
+    let sig = |s: &[u8]| head.starts_with(s);
+    if PROGRAM_EXT.contains(&ext.as_str())
+        || sig(&[0x7f, b'E', b'L', b'F'])
+        || sig(b"MZ")
+        || [
+            [0xca, 0xfe, 0xba, 0xbe],
+            [0xfe, 0xed, 0xfa, 0xce],
+            [0xfe, 0xed, 0xfa, 0xcf],
+            [0xce, 0xfa, 0xed, 0xfe],
+            [0xcf, 0xfa, 0xed, 0xfe],
+        ]
+        .iter()
+        .any(|m| sig(m))
+    {
+        return Kind::Program;
+    }
+    let text = !head.contains(&0)
+        && match std::str::from_utf8(head) {
+            Ok(_) => true,
+            // A multi-byte character cut by the end of what was read is not a fault.
+            Err(e) => truncated && e.error_len().is_none(),
+        };
+    if text { Kind::Text } else { Kind::NotText }
+}
+
+/// How much of a file is read to tell what it is.
+const HEAD_BYTES: usize = 8192;
+
+/// Refuses a skill that holds a script, a program or a file that isn't text. `files` are the
+/// path inside the skill and where to read it.
+fn check_kinds(files: &[(PathBuf, PathBuf)]) -> Result<(), Refusal> {
+    let mut programs = Vec::new();
+    let mut not_text = None;
+    for (rel, from) in files {
+        let mut head = Vec::with_capacity(HEAD_BYTES);
+        open_plain(from)
+            .and_then(|f| Read::take(f, HEAD_BYTES as u64).read_to_end(&mut head))
+            .map_err(|_| Refusal::BadFormat {
+                message: unreadable(),
+            })?;
+        let shown = rel.display().to_string().replace('\\', "/");
+        match classify(rel, &head, head.len() == HEAD_BYTES) {
+            Kind::Text => {}
+            Kind::Script => programs.push(ProgramFile {
+                path: shown,
+                what: "script",
+            }),
+            Kind::Program => programs.push(ProgramFile {
+                path: shown,
+                what: "program",
+            }),
+            Kind::NotText => {
+                not_text.get_or_insert(shown);
+            }
+        }
+    }
+    if !programs.is_empty() {
+        return Err(Refusal::Programs { files: programs });
+    }
+    match not_text {
+        Some(path) => Err(Refusal::NotText { path }),
+        None => Ok(()),
+    }
+}
+
+/// The count and size limits of an imported skill.
+fn check_size(i: &Inspected) -> Result<(), Refusal> {
+    let bytes: u64 = i.files.iter().map(|f| f.len).sum();
+    if i.files.len() > MAX_FILES || bytes > MAX_BYTES {
+        return Err(Refusal::TooLarge {
+            files: i.files.len(),
+            bytes,
+            max_files: MAX_FILES,
+            max_bytes: MAX_BYTES,
+        });
+    }
+    Ok(())
+}
+
+fn limits_and_kinds(i: &Inspected) -> Result<(), Refusal> {
+    check_size(i)?;
+    let files: Vec<(PathBuf, PathBuf)> = i
+        .files
+        .iter()
+        .map(|f| (f.rel.clone(), f.from.clone()))
+        .collect();
+    check_kinds(&files)
 }
 
 /// Names Windows keeps for devices, with or without an extension, in any case.
@@ -173,11 +393,76 @@ fn inspect(src: &Path, user_dir: &Path) -> Result<Inspected, String> {
     Ok(Inspected { name, files, dirs })
 }
 
-/// The name the person picked and whether a skill of that name is already in the skills folder.
-pub fn pick(src: &Path, user_dir: &Path) -> Result<PickedSkill, String> {
-    let name = inspect(src, user_dir)?.name;
+/// Everything the person reads before saving, and the refusals, without writing anything: the
+/// folder checks of `inspect`, the size and file-kind limits, the SKILL.md header and the
+/// built-in names. `is_builtin` says whether a built-in skill or guide has the name.
+pub fn review(
+    src: &Path,
+    user_dir: &Path,
+    is_builtin: impl Fn(&str) -> bool,
+) -> Result<Review, Refusal> {
+    let inspected = inspect(src, user_dir).map_err(|message| Refusal::BadFormat { message })?;
+    limits_and_kinds(&inspected)?;
+    let name = inspected.name.clone();
+    let skill_md = inspected
+        .files
+        .iter()
+        .find(|f| f.rel == Path::new("SKILL.md"))
+        .ok_or_else(|| Refusal::BadFormat {
+            message: "That folder has no SKILL.md file, so it isn't a skill.".into(),
+        })?;
+    let text = read_text(&skill_md.from, dn_agent::chat_skill::MAX_FILE_BYTES)?;
+    let skill = dn_agent::chat_skill::parse(&skill_md.from, &text, Some(&name)).map_err(|e| {
+        Refusal::BadFormat {
+            message: e
+                .problems
+                .iter()
+                .map(|p| match p.path.trim_start_matches('/') {
+                    "" => p.message.clone(),
+                    field => format!("{field}: {}", p.message),
+                })
+                .collect::<Vec<_>>()
+                .join("; "),
+        }
+    })?;
+    if is_builtin(&skill.name) {
+        return Err(Refusal::BuiltinName { name: skill.name });
+    }
+    let mut files: Vec<ReviewFile> = inspected
+        .files
+        .iter()
+        .map(|f| ReviewFile {
+            path: f.rel.display().to_string().replace('\\', "/"),
+            bytes: f.len,
+        })
+        .collect();
+    files.sort_by(|a, b| {
+        (a.path != "SKILL.md")
+            .cmp(&(b.path != "SKILL.md"))
+            .then_with(|| a.path.cmp(&b.path))
+    });
     let exists = fs::symlink_metadata(user_dir.join(&name)).is_ok();
-    Ok(PickedSkill { name, exists })
+    Ok(Review {
+        name,
+        description: skill.description,
+        tools: skill.allowed_tools,
+        files,
+        instructions: skill.instructions,
+        exists,
+    })
+}
+
+/// A text file read whole, up to `max` bytes (a longer one is a bad format, not truncated).
+fn read_text(path: &Path, max: u64) -> Result<String, Refusal> {
+    let bad = |message: String| Refusal::BadFormat { message };
+    let mut buf = Vec::new();
+    open_plain(path)
+        .and_then(|f| Read::take(f, max + 1).read_to_end(&mut buf))
+        .map_err(|_| bad(unreadable()))?;
+    if buf.len() as u64 > max {
+        return Err(bad(format!("SKILL.md is longer than {max} bytes.")));
+    }
+    String::from_utf8(buf).map_err(|_| bad("SKILL.md isn't text.".into()))
 }
 
 /// Why an import didn't happen.
@@ -297,6 +582,7 @@ pub fn import(
     check: impl Fn(&Path) -> Result<(), String>,
 ) -> Result<String, Refused> {
     let inspected = inspect(src, user_dir).map_err(Refused::Other)?;
+    limits_and_kinds(&inspected).map_err(|r| Refused::Other(r.message()))?;
     let name = inspected.name.clone();
     let dest = user_dir.join(&name);
     let exists = fs::symlink_metadata(&dest).is_ok();
@@ -308,8 +594,18 @@ pub fn import(
     // check sees it as it will be named.
     let stage = staging(user_dir, false);
     let staged = stage.join(&name);
-    let ready =
-        copy_into(&staged, &inspected).and_then(|()| check(&staged).map_err(Refused::Blocked));
+    // What was copied is read again for its kind: the check above was on the source.
+    let copied_kinds = |staged: &Path| {
+        let files: Vec<(PathBuf, PathBuf)> = inspected
+            .files
+            .iter()
+            .map(|f| (f.rel.clone(), staged.join(&f.rel)))
+            .collect();
+        check_kinds(&files).map_err(|r| Refused::Other(r.message()))
+    };
+    let ready = copy_into(&staged, &inspected)
+        .and_then(|()| copied_kinds(&staged))
+        .and_then(|()| check(&staged).map_err(Refused::Blocked));
     if let Err(e) = ready {
         let _ = fs::remove_dir_all(&stage);
         return Err(e);
@@ -374,6 +670,11 @@ mod tests {
         t.0.join("data/skills")
     }
 
+    /// `review` as the older tests read it: the name and whether it exists, or the reason.
+    fn pick(src: &Path, user: &Path) -> Result<Review, String> {
+        review(src, user, |_| false).map_err(|r| r.message())
+    }
+
     fn accept(_: &Path) -> Result<(), String> {
         Ok(())
     }
@@ -401,13 +702,25 @@ mod tests {
         let src = skill(&t.0.join("elsewhere"), "meeting-notes");
         let user = user_dir(&t);
         let lib = library(&user);
+        let r = pick(&src, &user).unwrap();
+        assert_eq!((r.name.as_str(), r.exists), ("meeting-notes", false));
+        assert_eq!(r.description, "Test.");
+        assert!(r.tools.is_empty());
+        // SKILL.md first, then the rest by path, each with its size.
         assert_eq!(
-            pick(&src, &user).unwrap(),
-            PickedSkill {
-                name: "meeting-notes".into(),
-                exists: false
-            }
+            r.files,
+            vec![
+                ReviewFile {
+                    path: "SKILL.md".into(),
+                    bytes: fs::metadata(src.join("SKILL.md")).unwrap().len()
+                },
+                ReviewFile {
+                    path: "notes/extra.md".into(),
+                    bytes: 4
+                },
+            ]
         );
+        assert_eq!(r.instructions.trim(), "Be brief.");
         assert_eq!(
             import(&src, &user, false, |p| crate::skills::check_staged(&lib, p)),
             Ok("meeting-notes".into())
@@ -800,5 +1113,135 @@ mod tests {
     fn trailing_dots_and_spaces_are_refused_in_names_inside_the_skill() {
         assert!(reserved("notes.") && reserved("notes "));
         assert!(!reserved("notes.md"));
+    }
+
+    fn put(dir: &Path, rel: &str, bytes: &[u8]) {
+        let p = dir.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, bytes).unwrap();
+    }
+
+    #[test]
+    fn scripts_and_programs_are_refused_by_name_and_by_what_they_start_with() {
+        let t = Tmp::new("progs");
+        let user = user_dir(&t);
+        let src = skill(&t.0.join("e"), "has-scripts");
+        put(&src, "scripts/run.sh", b"echo hi\n");
+        put(&src, "bin/convert.exe", b"MZ\x90\x00");
+        put(&src, "tools/helper", b"#!/usr/bin/env python3\nprint(1)\n");
+        put(&src, "tools/elf", b"\x7fELF\x02\x01");
+        put(&src, "notes/ok.md", b"fine");
+        let Err(Refusal::Programs { files }) = review(&src, &user, |_| false) else {
+            panic!("not refused");
+        };
+        let got: Vec<(&str, &str)> = files.iter().map(|f| (f.path.as_str(), f.what)).collect();
+        for want in [
+            ("scripts/run.sh", "script"),
+            ("bin/convert.exe", "program"),
+            ("tools/helper", "script"),
+            ("tools/elf", "program"),
+        ] {
+            assert!(got.contains(&want), "{want:?} in {got:?}");
+        }
+        assert!(!got.iter().any(|(p, _)| p.ends_with("ok.md")));
+        // Import refuses it too, and copies nothing.
+        let err = import(&src, &user, false, accept).unwrap_err();
+        assert!(matches!(err, Refused::Other(m) if m.contains("scripts or programs")));
+        assert!(!user.join("has-scripts").exists());
+        assert!(hidden_leftovers(&t).is_empty());
+    }
+
+    #[test]
+    fn a_file_that_isnt_text_is_refused_with_its_name() {
+        let t = Tmp::new("nottext");
+        let user = user_dir(&t);
+        let src = skill(&t.0.join("e"), "has-image");
+        put(&src, "pic.dat", &[0x89, b'P', b'N', b'G', 0, 1, 2]);
+        assert_eq!(
+            review(&src, &user, |_| false),
+            Err(Refusal::NotText {
+                path: "pic.dat".into()
+            })
+        );
+        // A long text with a multi-byte character cut at the 8 KB read is still text.
+        let src = skill(&t.0.join("e"), "long-text");
+        let mut s = "a".repeat(HEAD_BYTES - 1);
+        s.push('é'); // two bytes, the second past the read
+        put(&src, "notes/long.md", s.as_bytes());
+        assert!(review(&src, &user, |_| false).is_ok());
+    }
+
+    #[test]
+    fn more_than_fifty_files_or_one_megabyte_is_too_large_and_says_by_how_much() {
+        let t = Tmp::new("big");
+        let user = user_dir(&t);
+        let src = skill(&t.0.join("e"), "many-files");
+        for i in 0..MAX_FILES {
+            put(&src, &format!("notes/n{i}.md"), b"x");
+        }
+        let Err(Refusal::TooLarge {
+            files, max_files, ..
+        }) = review(&src, &user, |_| false)
+        else {
+            panic!("not refused");
+        };
+        assert_eq!((files, max_files), (MAX_FILES + 2, MAX_FILES));
+        let src = skill(&t.0.join("e"), "heavy");
+        put(&src, "notes/big.md", &vec![b'a'; MAX_BYTES as usize]);
+        assert!(matches!(
+            review(&src, &user, |_| false),
+            Err(Refusal::TooLarge { max_bytes, .. }) if max_bytes == MAX_BYTES
+        ));
+        // Exactly at the limits is fine.
+        let src = skill(&t.0.join("e"), "just-fits");
+        for i in 0..MAX_FILES - 2 {
+            put(&src, &format!("notes/n{i}.md"), b"x");
+        }
+        assert!(review(&src, &user, |_| false).is_ok());
+    }
+
+    #[test]
+    fn a_built_in_name_is_refused_in_the_review_and_a_bad_header_says_what_is_wrong() {
+        let t = Tmp::new("names");
+        let user = user_dir(&t);
+        let src = skill(&t.0.join("e"), "code-review");
+        assert_eq!(
+            review(&src, &user, |n| n == "code-review"),
+            Err(Refusal::BuiltinName {
+                name: "code-review".into()
+            })
+        );
+        let bad = t.0.join("e/mismatch");
+        put(
+            &bad,
+            "SKILL.md",
+            b"---\nname: other-name\ndescription: x\nallowed-tools: []\n---\nBe brief.\n",
+        );
+        let Err(Refusal::BadFormat { message }) = review(&bad, &user, |_| false) else {
+            panic!("not refused");
+        };
+        assert!(message.contains("name"), "{message}");
+        let noheader = t.0.join("e/no-header");
+        put(&noheader, "SKILL.md", b"Be brief.\n");
+        assert!(matches!(
+            review(&noheader, &user, |_| false),
+            Err(Refusal::BadFormat { .. })
+        ));
+    }
+
+    #[test]
+    fn the_review_shows_the_tools_the_skill_names_and_that_the_person_already_has_it() {
+        let t = Tmp::new("tools");
+        let user = user_dir(&t);
+        let src = t.0.join("e/uses-tools");
+        put(&src, "SKILL.md", b"---\nname: uses-tools\ndescription: Uses tools.\nallowed-tools: [artifact.*, contrast.check]\n---\nBe brief.\n");
+        let r = review(&src, &user, |_| false).unwrap();
+        assert_eq!(
+            r.tools,
+            vec!["artifact.*".to_string(), "contrast.check".to_string()]
+        );
+        assert!(!r.exists);
+        fs::create_dir_all(user.join("uses-tools")).unwrap();
+        assert!(review(&src, &user, |_| false).unwrap().exists);
     }
 }
