@@ -4,7 +4,7 @@
 //! [`Executor::tool_specs`] and [`Executor::execute_with_cancel`].
 
 use crate::activity;
-use crate::approval::{ApprovalGate, ApprovalPrompt, GateOutcome};
+use crate::approval::{ApprovalGate, ApprovalPrompt, GateOutcome, ReadSource};
 use crate::capability::{CapabilityOverride, McpCapability, preflight, with_hash_suffix};
 use crate::client::{McpCallOutput, McpClient};
 use crate::error::{ToolError, ToolErrorKind};
@@ -1633,6 +1633,43 @@ impl Executor {
             .unwrap_or_default()
     }
 
+    /// Records, for a chat that already ran before this process started, the reading tools
+    /// its stored calls named (ADR-0033 §3.5). A tool that no longer resolves counts as read
+    /// from an unknown source: the chat asks, never guesses. Calling it again changes nothing.
+    pub fn seed_reads<'a>(&self, scope: &str, called: impl IntoIterator<Item = &'a str>) {
+        for name in called {
+            match self.resolve(name) {
+                Some(cap) if cap.spec.risk != RiskTier::Read => {}
+                Some(cap) => self.gate.note_read(
+                    scope,
+                    ReadSource {
+                        server_id: cap.server_id.clone(),
+                        tool: cap.title.clone().unwrap_or_else(|| cap.tool_name.clone()),
+                    },
+                ),
+                None => self.gate.note_read(
+                    scope,
+                    ReadSource {
+                        // The model's own stored name isn't shown: it may be injected text.
+                        server_id: "unknown".into(),
+                        tool: "unknown tool".into(),
+                    },
+                ),
+            }
+        }
+    }
+
+    /// What the chat read from outside before this call, when that makes a call of `risk`
+    /// ask again: a chat's own call above `LowWrite` (ADR-0033 §3.5). An add-on's call has
+    /// its own scope and its own rules (ADR-0013).
+    fn read_before(&self, ctx: &CallContext, risk: RiskTier) -> Vec<ReadSource> {
+        if ctx.origin == CallOrigin::Chat && risk > RiskTier::LowWrite {
+            self.gate.reads(&ctx.scope())
+        } else {
+            Vec::new()
+        }
+    }
+
     /// Shows the approval card when the policy needs it, and waits for the answer. A tool
     /// that always needs a fresh approval always asks, and only Allow once approves it.
     async fn ask(
@@ -1645,6 +1682,7 @@ impl Executor {
         cancel: std::pin::Pin<&mut (impl std::future::Future<Output = ()> + Send)>,
     ) -> Result<GateOutcome, ToolError> {
         let id = &cap.spec.id;
+        let read = self.read_before(ctx, cap.spec.risk);
         let approval = self.gate.check(ApprovalPrompt {
             request_id: Id::new(),
             scope: ctx.scope(),
@@ -1656,6 +1694,11 @@ impl Executor {
             arguments: call.arguments.clone(),
             requester: ctx.requester(),
             approval_required,
+            grant_paused: !read.is_empty()
+                && self
+                    .gate
+                    .is_satisfied(&ctx.scope(), id, policy, cap.spec.risk),
+            read,
         });
         let outcome = tokio::select! {
             o = approval => o,
@@ -1723,9 +1766,10 @@ impl Executor {
             ctx.approval.is_some()
         } else {
             job_auto
-                || self
-                    .gate
-                    .is_satisfied(&scope, &id, cap.approval, cap.spec.risk)
+                || (self.read_before(ctx, cap.spec.risk).is_empty()
+                    && self
+                        .gate
+                        .is_satisfied(&scope, &id, cap.approval, cap.spec.risk))
         };
         let status = match &target {
             Target::Mcp(c) => c.status(),
@@ -1873,10 +1917,15 @@ impl Executor {
                 Some(t.clone())
             }
             (_, required) => {
+                // Read before the card opens: what the chat read while it was open doesn't
+                // change why this call was asked.
+                let asked_after_read =
+                    !required && !self.read_before(ctx, cap.spec.risk).is_empty();
                 let outcome = self
                     .ask(ctx, &cap, call, policy, required, cancel.as_mut())
                     .await?;
                 trace.approval = Some(match (policy, outcome) {
+                    (_, GateOutcome::Approved) if asked_after_read => activity::Approval::AfterRead,
                     (ApprovalPolicy::Auto, _) if cap.spec.risk == RiskTier::Read => {
                         activity::Approval::Read
                     }
@@ -2094,6 +2143,22 @@ impl Executor {
             self.record_result_blocking(&id, key, write).await?;
         }
 
+        // What a reading tool returned is someone else's text: this chat has now read from
+        // outside, for the rest of the chat (ADR-0033 §3.5). So does a server's error text,
+        // which reaches the model too. A write's own "done" doesn't count.
+        if result.as_ref().map_or_else(
+            |e| e.kind == ToolErrorKind::ToolFailed,
+            |_| cap.spec.risk == RiskTier::Read,
+        ) && ctx.origin == CallOrigin::Chat
+        {
+            self.gate.note_read(
+                &scope,
+                ReadSource {
+                    server_id: cap.server_id.clone(),
+                    tool: cap.title.clone().unwrap_or_else(|| cap.tool_name.clone()),
+                },
+            );
+        }
         result.map(|output| ToolOutcome {
             capability_id: id,
             output,

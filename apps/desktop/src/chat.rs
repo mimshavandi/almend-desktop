@@ -590,6 +590,17 @@ fn turn_parts(
 ) -> IpcResult<TurnInput> {
     let project = crate::projects::instructions_for(db, conversation_id)?;
     let messages = store::list_messages(db, conversation_id)?;
+    // A chat that read from outside before this app started has still read from outside
+    // (ADR-0033 §3.5): its stored tool calls say with what.
+    if let Some(exec) = &state.executor {
+        exec.seed_reads(
+            &format!("conv:{conversation_id}"),
+            messages
+                .iter()
+                .flat_map(|m| m.tool_calls.iter())
+                .map(|c| c.name.as_str()),
+        );
+    }
     let question = messages
         .iter()
         .rev()
@@ -1498,6 +1509,8 @@ mod tests {
             arguments: serde_json::json!({}),
             requester: ApprovalRequester::Model,
             approval_required: false,
+            read: Vec::new(),
+            grant_paused: false,
         };
         tokio::join!(gate.check(prompt), async {
             let req = rx.recv().await.unwrap();
