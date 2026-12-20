@@ -446,20 +446,20 @@ export function createMockApi(): Api {
         command: "/usr/local/bin/mcp-server-files",
         args: ["--root", "~/projects"],
         env: [{ name: "LOG_LEVEL", secret: false, value: "info", stored: false }],
-        sandbox: { mode: "sandboxed", allow: ["api.example.com:443"], read: ["/Users/you/projects/notes"], executables: [] },
+        sandbox: { mode: "sandboxed", allow: ["api.example.com:443"], read: ["/Users/you/projects/notes"], executables: [] }, memory_mb: 1024, call_seconds: 120,
       },
     },
     {
       id: "scripts",
       name: "Local scripts",
       status: null,
-      transport: { type: "stdio", command: "/usr/local/bin/mcp-scripts", args: [], env: [], sandbox: { mode: "unsandboxed" } },
+      transport: { type: "stdio", command: "/usr/local/bin/mcp-scripts", args: [], env: [], sandbox: { mode: "unsandboxed" }, memory_mb: 1024, call_seconds: 120 },
     },
     {
       id: "notes",
       name: "Notes folder",
       status: null,
-      transport: { type: "stdio", command: "/usr/local/bin/mcp-notes", args: [], env: [], sandbox: { mode: "missing" } },
+      transport: { type: "stdio", command: "/usr/local/bin/mcp-notes", args: [], env: [], sandbox: { mode: "missing" }, memory_mb: 1024, call_seconds: 120 },
     },
     {
       id: "tracker",
@@ -1791,6 +1791,8 @@ export function createMockApi(): Api {
                 args: input.transport.args,
                 env: vals(input.transport.env, prev),
                 sandbox: input.transport.sandbox ?? { mode: "missing" },
+                memory_mb: input.transport.limits?.memory_mb ?? 1024,
+                call_seconds: input.transport.limits?.call_seconds ?? 120,
               }
             : {
                 type: "streamable_http",
