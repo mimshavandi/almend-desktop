@@ -154,7 +154,12 @@ pub fn index_project(state: &AppState, project_id: Id) -> Result<(), String> {
         dn_store::project::list_files(&db, project_id).map_err(err)?
     };
     let (sources, held) = read_files(state, &files);
-    // The map holds plain names: a panic elsewhere doesn't make it wrong.
+    let db = state.db().map_err(|e| e.message)?;
+    let report = Index::new(&db)
+        .sync_source(&project_id.to_string(), &sources, None)
+        .map_err(err)?;
+    // Only once the index holds what the list says. The map holds plain names: a panic
+    // elsewhere doesn't make it wrong.
     let mut m = held_back().lock().unwrap_or_else(|p| p.into_inner());
     if held.is_empty() {
         m.remove(&project_id);
@@ -162,10 +167,6 @@ pub fn index_project(state: &AppState, project_id: Id) -> Result<(), String> {
         m.insert(project_id, held);
     }
     drop(m);
-    let db = state.db().map_err(|e| e.message)?;
-    let report = Index::new(&db)
-        .sync_source(&project_id.to_string(), &sources, None)
-        .map_err(err)?;
     if !report.skipped.is_empty() {
         tracing::info!(
             "knowledge index: {} file(s) of a project are not searchable (not text, or empty)",

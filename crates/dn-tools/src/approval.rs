@@ -304,15 +304,6 @@ impl ApprovalGate {
         }
     }
 
-    /// Takes back one source whose record couldn't be saved, so the next read tries again.
-    pub fn unnote_read(&self, scope: &str, source: &ReadSource) {
-        if let Ok(mut r) = self.reads.lock()
-            && let Some(list) = r.get_mut(scope)
-        {
-            list.retain(|s| s != source);
-        }
-    }
-
     /// Forgets what `scope` read: only for a chat that was deleted.
     pub fn forget_reads(&self, scope: &str) {
         if let Ok(mut r) = self.reads.lock() {

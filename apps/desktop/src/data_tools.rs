@@ -683,4 +683,35 @@ mod tests {
             false
         ));
     }
+
+    /// A data tool's result that holds a key shows the "Let the result through?" card, never
+    /// the rows, and a "no" withholds it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_flagged_data_result_shows_the_card_and_a_no_withholds_it() {
+        // Built at run time, so no secret-shaped text sits in the source.
+        let key = format!("ghp_{}", "a1B2".repeat(9));
+        let csv = format!("region,{key}\nNorth,10\n");
+        let (st, project, dir) = state_with(&[("keys.csv", csv.as_bytes())]);
+        let tools = DataTools {
+            state: Arc::clone(&st),
+            project_id: Some(project),
+            conversation_id: None,
+        };
+        let call = call(serde_json::json!({"file": "keys.csv"}));
+        let run = tokio::spawn(async move { tools.execute(&call).await });
+        let prompt = loop {
+            if let Some(p) = st.pending_approvals().into_iter().next() {
+                break p;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        assert_eq!(prompt.secret, Some(dn_tools::SecretIn::Result));
+        assert!(!serde_json::to_string(&prompt).unwrap().contains(&key));
+        st.respond_approval(prompt.request_id, dn_tools::ApprovalDecision::Deny)
+            .unwrap();
+        let out = run.await.unwrap();
+        assert!(out.is_error);
+        assert!(!format!("{:?}", out.content).contains(&key));
+        std::fs::remove_dir_all(dir).ok();
+    }
 }
