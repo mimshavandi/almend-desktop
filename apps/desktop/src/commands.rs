@@ -340,7 +340,7 @@ pub async fn import_picked_skill(
                 ))
             }
             Err(crate::skill_import::Refused::Blocked(m)) => Err(IpcError::invalid(format!(
-                "It wasn't imported: {m} Nothing in your skills folder changed."
+                "{m} Nothing in your skills folder changed."
             ))),
             Err(crate::skill_import::Refused::Other(m)) => Err(IpcError::invalid(m)),
         }

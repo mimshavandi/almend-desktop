@@ -87,8 +87,19 @@ export function SkillsCard({ api, onChanged }: { api: Api; onChanged?: () => voi
         setReplacing(picked);
         return;
       }
-      const r = await api.importPickedSkill(false);
-      imported(r.name, r.overview);
+      try {
+        const r = await api.importPickedSkill(false);
+        imported(r.name, r.overview);
+      } catch (e) {
+        // A skill of that name appeared since the pick: ask about replacing it. The app kept
+        // the pick for that question; Cancel releases it.
+        if (typeof e === "object" && e !== null && (e as { code?: string }).code === "exists") {
+          setReplaceName(picked.name);
+          setReplacing(picked);
+          return;
+        }
+        throw e;
+      }
     } finally {
       setImporting(false);
     }
