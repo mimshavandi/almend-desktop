@@ -500,6 +500,8 @@ export const api = {
   moveConversation: (conversationId: Id, projectId: Id | null) =>
     call("move_conversation", { conversationId, projectId }),
   listProjectFiles: (projectId: Id) => call("list_project_files", { projectId }),
+  /** Names of a project's files left out of search because they hold a key, token or password. */
+  listUnsearchableFiles: (projectId: Id) => call("list_unsearchable_files", { projectId }),
   listPins: () => call("list_pins", {}),
   /** Pins or unpins a project or a chat; a pin stays on this computer. */
   setPinned: (kind: PinKind, id: Id, pinned: boolean) => call("set_pinned", { kind, id, pinned }),

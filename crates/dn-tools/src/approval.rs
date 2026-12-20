@@ -38,6 +38,16 @@ pub struct ReadSource {
     pub tool: String,
 }
 
+/// Where a secret was found that makes a call ask (#1244).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretIn {
+    /// In the arguments the model wants to send to the tool.
+    Arguments,
+    /// In what the tool returned: asked before it goes to the model or is stored.
+    Result,
+}
+
 /// How many distinct sources a chat's record keeps; the rest still count as read.
 const MAX_READ_SOURCES: usize = 20;
 /// The longest server or tool name kept for a source.
@@ -75,12 +85,19 @@ pub struct ApprovalPrompt {
     /// because of `read`. The card says so.
     #[serde(default)]
     pub grant_paused: bool,
+    /// A key, token or password was found in the arguments, or in the result (then this is
+    /// the question "let this result through?"). The call always asks, whatever its policy,
+    /// risk and grants say (#1244).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<SecretIn>,
 }
 
 impl ApprovalPrompt {
     /// The call asks again whatever the policy and grants say.
     pub fn asks_fresh(&self) -> bool {
-        self.approval_required || (!self.read.is_empty() && self.risk > RiskTier::LowWrite)
+        self.approval_required
+            || self.secret.is_some()
+            || (!self.read.is_empty() && self.risk > RiskTier::LowWrite)
     }
 }
 
@@ -498,6 +515,7 @@ mod tests {
             approval_required: false,
             read: Vec::new(),
             grant_paused: false,
+            secret: None,
         }
     }
 

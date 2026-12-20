@@ -4,7 +4,7 @@
 //! [`Executor::tool_specs`] and [`Executor::execute_with_cancel`].
 
 use crate::activity;
-use crate::approval::{ApprovalGate, ApprovalPrompt, GateOutcome, ReadSource};
+use crate::approval::{ApprovalGate, ApprovalPrompt, GateOutcome, ReadSource, SecretIn};
 use crate::capability::{CapabilityOverride, McpCapability, preflight, with_hash_suffix};
 use crate::client::{McpCallOutput, McpClient};
 use crate::error::{ToolError, ToolErrorKind};
@@ -1670,6 +1670,53 @@ impl Executor {
         }
     }
 
+    /// The question "let this result through?" for a result that holds a secret (#1244). The
+    /// card shows the tool, never the result. Only a plain Allow once lets it through.
+    async fn ask_result(
+        &self,
+        ctx: &CallContext,
+        cap: &McpCapability,
+        cancel: std::pin::Pin<&mut (impl std::future::Future<Output = ()> + Send)>,
+    ) -> Result<(), ToolError> {
+        let id = &cap.spec.id;
+        let title = cap.title.clone().unwrap_or_else(|| cap.tool_name.clone());
+        let withheld = |why: &str| {
+            ToolError::new(id, ToolErrorKind::Denied, why).with_model_message(
+                "The result held what looks like a secret, and the user didn't allow it to be \
+                 used. It was withheld.",
+            )
+        };
+        let approval = self.gate.check(ApprovalPrompt {
+            request_id: Id::new(),
+            scope: ctx.scope(),
+            capability_id: id.clone(),
+            title: format!("Let the result of {title} through?"),
+            description: String::new(),
+            risk: cap.spec.risk,
+            policy: ApprovalPolicy::AlwaysAsk,
+            arguments: serde_json::json!({ "tool": title }),
+            requester: ctx.requester(),
+            approval_required: false,
+            secret: Some(SecretIn::Result),
+            read: Vec::new(),
+            grant_paused: false,
+        });
+        let outcome = tokio::select! {
+            o = approval => o,
+            () = cancel => return Err(ToolError::new(
+                id,
+                ToolErrorKind::Cancelled,
+                "cancelled while waiting for approval",
+            )),
+        };
+        match outcome {
+            GateOutcome::Approved => Ok(()),
+            _ => Err(withheld(
+                "the user didn't allow a result that holds a secret",
+            )),
+        }
+    }
+
     /// Shows the approval card when the policy needs it, and waits for the answer. A tool
     /// that always needs a fresh approval always asks, and only Allow once approves it.
     async fn ask(
@@ -1679,6 +1726,7 @@ impl Executor {
         call: &ToolCall,
         policy: ApprovalPolicy,
         approval_required: bool,
+        secret: Option<SecretIn>,
         cancel: std::pin::Pin<&mut (impl std::future::Future<Output = ()> + Send)>,
     ) -> Result<GateOutcome, ToolError> {
         let id = &cap.spec.id;
@@ -1694,6 +1742,7 @@ impl Executor {
             arguments: call.arguments.clone(),
             requester: ctx.requester(),
             approval_required,
+            secret,
             grant_paused: !read.is_empty()
                 && self
                     .gate
@@ -1762,6 +1811,10 @@ impl Executor {
         let target = self.target(&cap)?;
 
         let required = cap.spec.approval_required;
+        // A key, token or password in what the model wants to send: the person is asked
+        // first, whatever the tool's policy, risk and grants say (#1244).
+        let secret_args =
+            crate::redact::holds_secret(&call.arguments, true).then_some(SecretIn::Arguments);
         let approved_already = if required {
             ctx.approval.is_some()
         } else {
@@ -1922,7 +1975,15 @@ impl Executor {
                 let asked_after_read =
                     !required && !self.read_before(ctx, cap.spec.risk).is_empty();
                 let outcome = self
-                    .ask(ctx, &cap, call, policy, required, cancel.as_mut())
+                    .ask(
+                        ctx,
+                        &cap,
+                        call,
+                        policy,
+                        required,
+                        secret_args,
+                        cancel.as_mut(),
+                    )
                     .await?;
                 trace.approval = Some(match (policy, outcome) {
                     (_, GateOutcome::Approved) if asked_after_read => activity::Approval::AfterRead,
@@ -2142,6 +2203,20 @@ impl Executor {
             };
             self.record_result_blocking(&id, key, write).await?;
         }
+
+        // A key, token or password in what came back: the person is asked before it goes to
+        // the model or is kept (the ledger and activity copies are redacted regardless).
+        let result = match result {
+            Ok(out)
+                if serde_json::to_value(&out)
+                    .map_or(true, |v| crate::redact::holds_secret(&v, false)) =>
+            {
+                self.ask_result(ctx, &cap, cancel.as_mut())
+                    .await
+                    .map(|()| out)
+            }
+            other => other,
+        };
 
         // What a reading tool returned is someone else's text: this chat has now read from
         // outside, for the rest of the chat (ADR-0033 §3.5). So does a server's error text,

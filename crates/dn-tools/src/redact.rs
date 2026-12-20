@@ -225,6 +225,18 @@ pub fn redact_tokens(mut v: Value) -> Option<Value> {
     Some(v)
 }
 
+/// Whether `v` holds something [`redact`] (`names`: true) or [`redact_tokens`] would remove:
+/// a key, a token or a password. A value that can't be scanned counts as holding one, so the
+/// caller asks (ADR-0033 §3.5 style: fail closed, never guess).
+pub fn holds_secret(v: &Value, names: bool) -> bool {
+    let cleaned = if names {
+        redact(v.clone())
+    } else {
+        redact_tokens(v.clone())
+    };
+    cleaned.is_none_or(|c| &c != v)
+}
+
 // ---- text a Node already cut
 
 /// Which characters may follow a token's prefix.
