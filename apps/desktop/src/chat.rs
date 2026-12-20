@@ -863,6 +863,15 @@ impl dn_runtime::Compactor for ChatCompactor {
     }
 }
 
+/// The level lowered to Low, never raised: thinking that is off stays off.
+fn lowered(r: dn_core::chat::Reasoning) -> dn_core::chat::Reasoning {
+    use dn_core::chat::Reasoning::{Auto, Low, Off, On};
+    match r {
+        Auto | On | Low => Low,
+        Off => Off,
+    }
+}
+
 /// Whether the chat has an artifact. A chat that can't be read has none.
 fn chat_has_artifact(db: &rusqlite::Connection, conversation_id: Id) -> bool {
     dn_artifacts::ArtifactStore::new(db)
@@ -933,7 +942,7 @@ fn start(
             .ok()
             .is_some_and(|db| chat_has_artifact(&db, conversation_id))
         {
-            cfg.reasoning = dn_core::chat::Reasoning::Low;
+            cfg.reasoning = lowered(cfg.reasoning);
         }
     }
     // Artifacts only through tool calls (ADR-0004): a model without tool calling gets none.
@@ -1634,6 +1643,12 @@ pub(crate) fn measured_context(state: &AppState, model: &ModelRef) -> Option<u32
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lowering_the_level_never_turns_thinking_on() {
+        use dn_core::chat::Reasoning::{Auto, Low, Off, On};
+        assert_eq!([Auto, On, Low, Off].map(lowered), [Low, Low, Low, Off]);
+    }
+
     #[test]
     fn a_chat_with_an_artifact_is_told_apart_from_one_without() {
         let dir = std::env::temp_dir().join(format!("dn-chat-art-{}", Id::new()));
