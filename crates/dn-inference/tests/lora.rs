@@ -97,7 +97,9 @@ async fn run(
             }
             StreamEvent::Done { usage: u, .. } => usage = Some(u),
             StreamEvent::ToolCall { .. }
+            | StreamEvent::ToolCallProgress { .. }
             | StreamEvent::WebCitations { .. }
+            | StreamEvent::WebSearchRan
             | StreamEvent::SearchSuggestions { .. } => {}
         }
     }

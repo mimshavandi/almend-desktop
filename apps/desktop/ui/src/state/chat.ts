@@ -3,7 +3,7 @@
 // that announces the assistant message; while a send is in flight those are buffered in
 // `pending`. Events for messages of other (closed) conversations are dropped.
 
-import type { ChatEvent, ChatSummary, Id, StoredMessage, TurnStarted } from "../ipc/types";
+import type { ChatEvent, ChatSummary, Id, StoredMessage, ToolFailure, TurnStarted } from "../ipc/types";
 
 /** A tool call seen on the stream (before the run's messages are stored). */
 export interface LiveToolCall {
@@ -12,6 +12,23 @@ export interface LiveToolCall {
   arguments: unknown;
   status: "running" | "done" | "error";
   summary: string;
+  /** Why it failed, once it has (see `ToolFailure`). */
+  failure?: ToolFailure | undefined;
+  /** It asked first because the chat had read outside content, and wasn't allowed. */
+  afterRead?: boolean | undefined;
+}
+
+/**
+ * What the stream has shown for the answer being written: when it started, when something
+ * last arrived, and how much reasoning came through (the UI doesn't show it). The times
+ * are the ones the actions carry (`at`, in ms).
+ */
+export interface RunActivity {
+  id: Id;
+  since: number;
+  lastAt: number;
+  /** Characters of reasoning received so far. */
+  reasoning: number;
 }
 
 export interface ChatState {
@@ -28,13 +45,15 @@ export interface ChatState {
   summary: ChatSummary | null;
   /** The answer that is waiting while the earlier messages are summarised. */
   summarising: Id | null;
+  /** The answer being written, for the progress line; null when none is. */
+  activity: RunActivity | null;
 }
 
 export type ChatAction =
   | { kind: "open"; conversationId: Id | null; messages: StoredMessage[]; summary?: ChatSummary | null }
   | { kind: "sending" }
-  | { kind: "turn_started"; conversationId: Id; turn: TurnStarted }
-  | { kind: "event"; event: ChatEvent }
+  | { kind: "turn_started"; conversationId: Id; turn: TurnStarted; at: number }
+  | { kind: "event"; event: ChatEvent; at: number }
   | { kind: "turn_failed" };
 
 export const initialChat: ChatState = {
@@ -46,7 +65,21 @@ export const initialChat: ChatState = {
   tools: {},
   summary: null,
   summarising: null,
+  activity: null,
 };
+
+/**
+ * The progress record after `ev` (arriving `at`). It is made when the turn starts and never
+ * here: a chat opened while an answer is already streaming has no start time to show.
+ */
+function applyActivity(a: RunActivity, ev: ChatEvent, at: number): RunActivity | null {
+  if (isTerminal(ev)) return null;
+  return {
+    ...a,
+    lastAt: at,
+    reasoning: ev.type === "reasoning_delta" ? a.reasoning + [...ev.text].length : a.reasoning,
+  };
+}
 
 function applyEvent(m: StoredMessage, ev: ChatEvent): StoredMessage {
   switch (ev.type) {
@@ -59,6 +92,7 @@ function applyEvent(m: StoredMessage, ev: ChatEvent): StoredMessage {
       return { ...m, content: [{ type: "text", text }, ...m.content.slice(1)] };
     }
     case "reasoning_delta":
+    case "tool_call_progress":
     case "tool_call_started":
     case "tool_call_finished":
       return m;
@@ -110,7 +144,13 @@ function applyTools(tools: Record<Id, LiveToolCall[]>, ev: ChatEvent): Record<Id
   if (ev.type === "tool_call_finished") {
     const list = (tools[ev.message_id] ?? []).map((c) =>
       c.call_id === ev.call_id
-        ? { ...c, status: ev.is_error ? ("error" as const) : ("done" as const), summary: ev.summary }
+        ? {
+            ...c,
+            status: ev.is_error ? ("error" as const) : ("done" as const),
+            summary: ev.summary,
+            failure: ev.is_error ? (ev.failure ?? "failed") : undefined,
+            afterRead: ev.after_read === true,
+          }
         : c,
     );
     return { ...tools, [ev.message_id]: list };
@@ -135,6 +175,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         tools: {},
         summary: action.summary ?? null,
         summarising: null,
+        activity: null,
       };
     }
     case "sending":
@@ -154,10 +195,12 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       const buffered = state.pending[assistant.id] ?? [];
       let tools = state.tools;
       let sum: Pick<ChatState, "summary" | "summarising"> = state;
+      let activity: RunActivity | null = { id: assistant.id, since: action.at, lastAt: action.at, reasoning: 0 };
       for (const ev of buffered) {
         assistant = applyEvent(assistant, ev);
         tools = applyTools(tools, ev);
         sum = applySummary({ ...state, ...sum }, ev);
+        activity = activity === null ? null : applyActivity(activity, ev, action.at);
       }
       const { [assistant.id]: _drop, ...pending } = state.pending;
       return {
@@ -169,6 +212,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         tools,
         summary: sum.summary,
         summarising: sum.summarising,
+        activity,
       };
     }
     case "event": {
@@ -191,10 +235,14 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         streamingId,
         tools: applyTools(state.tools, ev),
         ...applySummary(state, ev),
+        activity:
+          state.activity !== null && state.activity.id === ev.message_id
+            ? applyActivity(state.activity, ev, action.at)
+            : state.activity,
       };
     }
     case "turn_failed":
-      return { ...state, streamingId: null, awaiting: false, pending: {}, summarising: null };
+      return { ...state, streamingId: null, awaiting: false, pending: {}, summarising: null, activity: null };
   }
 }
 
