@@ -277,6 +277,10 @@ pub enum StreamEvent {
     WebCitations {
         citations: Vec<WebCitation>,
     },
+    /// The provider's own search ran for this answer, whether or not it cited anything (an
+    /// adapter sends it as soon as it sees the search happen). The chat has then read
+    /// content from outside (ADR-0033 §3.5).
+    WebSearchRan,
     /// Google's Search Suggestions for a grounded Gemini answer (#707): see
     /// [`ChatMessage::search_suggestions`].
     SearchSuggestions {
