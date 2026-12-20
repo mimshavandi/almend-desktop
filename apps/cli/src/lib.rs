@@ -806,8 +806,11 @@ async fn run(a: RunArgs) -> Result<(), String> {
             StreamEvent::ToolCall { call } => {
                 let _ = writeln!(out, "\n[tool call] {} {}", call.name, call.arguments);
             }
-            // `dn run` never asks for the provider's own search.
-            StreamEvent::WebCitations { .. } | StreamEvent::SearchSuggestions { .. } => {}
+            // `dn run` never asks for the provider's own search; a call's progress is for a UI.
+            StreamEvent::ToolCallProgress { .. }
+            | StreamEvent::WebCitations { .. }
+            | StreamEvent::WebSearchRan
+            | StreamEvent::SearchSuggestions { .. } => {}
             StreamEvent::Done {
                 finish_reason,
                 usage,

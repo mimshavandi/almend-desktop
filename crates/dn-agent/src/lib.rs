@@ -25,12 +25,12 @@ pub mod tool_search;
 
 pub use agent_loop::{
     AgentEvent, Built, LoopConfig, MODEL_FAILED_PREFIX, PassThrough, RequestBuilder, RunOutcome,
-    observe_event, run_loop, run_loop_with,
+    TOKEN_LIMIT_PREFIX, observe_event, run_loop, run_loop_with, token_limit_note,
 };
 pub use cancel::CancelToken;
 pub use chat_skill::ChatSkill;
 pub use dn_core::run::{RunMeter, RunResult, StopReason};
 pub use manifest::{AgentManifest, ManifestError, SkillKind, SkillManifest, tool_name};
 pub use prompt::{Prompt, PromptError, PromptRegistry};
-pub use tool::{BoxFuture, NoTools, ToolContext, ToolExecutor, ToolOutput};
+pub use tool::{BoxFuture, NoTools, ToolContext, ToolExecutor, ToolFailure, ToolOutput};
 pub use tool_search::{SEARCH_TOOL, SearchingTools};

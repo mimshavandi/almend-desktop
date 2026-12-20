@@ -19,7 +19,7 @@ Go to **Settings → Tools** and select **Add tool server**. Give it a name; the
 
 Mark a variable or header as secret, such as an API token, and its value goes into your system keychain. It is never shown again; leave a saved one empty to keep it. Names that look like secrets are marked secret for you.
 
-**How it runs.** Under **How it runs**, **Sandboxed** is selected for a new server. A sandboxed server can read only the folders you list (and its own program's folder), write only in its own folder, and reach only the hosts you list; with none, it has no internet. The other choice, **Run without sandbox**, is labelled "Runs with your full access": the program can read and change your files and reach the internet, like any program you start yourself. Choose it only for a program you trust, and it's never chosen for you. A server added in an earlier version, before the sandbox existed, asks you to choose before it can start.
+**How it runs.** Under **How it runs**, **Sandboxed** is selected for a new server. A sandboxed server can read only the folders you list (and its own program's folder), write only in its own folder, and reach only the hosts you list; with none, it has no internet. The other choice, **Run without sandbox**, is labelled "Runs with your full access": the program can read and change your files and reach the internet, like any program you start yourself. Choose it only for a program you trust: it shows the command that will run and asks you to tick "I trust this program", and it's never chosen for you. Every local server also has a **memory limit** (1 GB unless you change it) and a longest time one call may take (2 minutes); a program that passes its memory limit is stopped, and a call that takes too long is cancelled. A server added in an earlier version, before the sandbox existed, asks you to choose before it can start.
 
 - **macOS and Linux:** the sandbox works on macOS, and on Linux with kernel 6.2 or later (Landlock ABI 3) with Landlock switched on. On an older kernel, or one with Landlock off or not built in, it says so and doesn't start the server.
 - **Windows:** there is no sandbox yet, so a sandboxed server doesn't start there. Remote servers work as before.
@@ -59,6 +59,18 @@ Each server's row has a **More actions** menu (the … button):
 - **Edit** changes a server's settings. If its address or program changes, type its secrets again.
 - **Reconnect** tries again after a server failed.
 - **Remove** stops the server and deletes its settings, the secrets and sign-in saved for it in your keychain, its tool choices, and the "Allow for this chat" approvals for its tools. For 10 seconds, **Undo** on the message that appears puts it all back and connects the server again. Chats that used its tools keep their history.
+
+### When a tool call doesn't work
+
+A tool's card in the chat says why:
+
+- **Not approved**: you declined it.
+- **Didn't run**: it was stopped before it ran, for example because the tool is off or its server is changing its tools.
+- **Failed**: it ran and something went wrong.
+
+When the same tool fails and the model tries it again, the tries share one card. A call you declined, or one that didn't run, always keeps its own card.
+
+Open a failed card to see more. **Retry** answers again. If a connected server couldn't be reached, **Reconnect** opens **Settings → Tools**, where you can reconnect it.
 
 ## What asks first
 

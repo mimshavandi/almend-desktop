@@ -532,6 +532,14 @@ impl Scheduler {
             .map(|(_, c)| c.clone())
     }
 
+    /// Whether a job is running now.
+    pub fn is_running(&self) -> bool {
+        self.current
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some()
+    }
+
     /// Cancels the running job, if any (pause-all, "Delete all", shutdown).
     pub fn cancel_current(&self) {
         if let Some((_, c)) = self

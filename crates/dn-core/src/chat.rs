@@ -141,6 +141,9 @@ pub enum Reasoning {
     #[default]
     Auto,
     On,
+    /// Think, but briefly: the work is mostly writing a long artifact, and reasoning shares
+    /// the output limit with it. A backend with effort levels asks for its lowest.
+    Low,
     Off,
 }
 
@@ -229,6 +232,10 @@ pub struct Usage {
     /// Of `draft_tokens`, those the model accepted.
     #[serde(default)]
     pub draft_accepted_tokens: u32,
+    /// Of `output_tokens`, those the model spent reasoning (a local model's thinking or
+    /// analysis channel). 0 when there was none, or when the backend doesn't report it.
+    #[serde(default)]
+    pub reasoning_tokens: u32,
 }
 
 impl Usage {
@@ -240,6 +247,7 @@ impl Usage {
         self.cache_write_tokens += o.cache_write_tokens;
         self.draft_tokens += o.draft_tokens;
         self.draft_accepted_tokens += o.draft_accepted_tokens;
+        self.reasoning_tokens += o.reasoning_tokens;
     }
 }
 
@@ -257,11 +265,22 @@ pub enum StreamEvent {
     ToolCall {
         call: ToolCall,
     },
+    /// The model is writing a tool call that hasn't closed yet: `bytes` of its arguments so
+    /// far. Names and sizes only, never argument text (ADR-0003 amendment B). A backend that
+    /// reads a call whole doesn't send it; it is for showing that a long call is under way.
+    ToolCallProgress {
+        name: String,
+        bytes: u32,
+    },
     /// Pages the provider's own search cited (#369); an adapter sends them when it has them
     /// (with the text, or at the end). Collected onto the assistant message.
     WebCitations {
         citations: Vec<WebCitation>,
     },
+    /// The provider's own search ran for this answer, whether or not it cited anything (an
+    /// adapter sends it as soon as it sees the search happen). The chat has then read
+    /// content from outside (ADR-0033 §3.5).
+    WebSearchRan,
     /// Google's Search Suggestions for a grounded Gemini answer (#707): see
     /// [`ChatMessage::search_suggestions`].
     SearchSuggestions {

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-import-picked-skill"
+description = "Enables the import_picked_skill command without any pre-configured scope."
+commands.allow = ["import_picked_skill"]
+
+[[permission]]
+identifier = "deny-import-picked-skill"
+description = "Denies the import_picked_skill command without any pre-configured scope."
+commands.deny = ["import_picked_skill"]
