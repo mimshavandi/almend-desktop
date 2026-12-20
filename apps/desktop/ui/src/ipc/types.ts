@@ -336,6 +336,14 @@ export interface AnswerSkill {
 
 // ---- tools (dn-tools via the app)
 
+/** `dn_tools::ReadSource`: where outside content a chat read came from. Names only. */
+export interface ReadSource {
+  /** `mcp:<id>` or `plugin:<id>`. */
+  server_id: string;
+  /** The tool's title. */
+  tool: string;
+}
+
 /** `dn_tools::ApprovalPrompt`. */
 export interface ApprovalPrompt {
   request_id: Id;
@@ -348,6 +356,13 @@ export interface ApprovalPrompt {
   policy: ApprovalPolicy;
   /** The tool always needs a fresh approval (ADR-0013 §9.4): Allow once and Deny only. */
   approval_required?: boolean;
+  /**
+   * What the chat had read from outside (ADR-0033 §3.5). Not empty: the call always asks,
+   * and "Allow 8 hours" isn't offered.
+   */
+  read?: ReadSource[];
+  /** The tool was allowed for this chat, and that choice is paused for this call. */
+  grant_paused?: boolean;
   /** Exactly what the tool will receive; always shown. */
   arguments: unknown;
   /** Who asked: the chat's model, or an add-on (ADR-0013). */
@@ -1685,7 +1700,7 @@ export interface VoiceStatus {
 export type ActivityWho =
   | { kind: "chat"; id: string | null }
   | { kind: "addon"; id: string; name: string; job: string | null };
-export type ActivityApproval = "read" | "always" | "this_call" | "chat_grant" | "held";
+export type ActivityApproval = "read" | "always" | "this_call" | "chat_grant" | "held" | "after_read";
 export type ActivityResult = "done" | "refused" | "failed";
 
 export interface ActivityRow {

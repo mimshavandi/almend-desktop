@@ -359,6 +359,7 @@ fn forget_chat_data(
             failed.push("its tool history");
         }
         exec.gate().clear_conversation(&format!("conv:{id}"));
+        exec.gate().forget_reads(&format!("conv:{id}"));
     }
     failed
 }
@@ -1731,6 +1732,8 @@ mod tests {
             arguments: serde_json::json!({ "path": "notes/todo.md" }),
             requester: Default::default(),
             approval_required: false,
+            read: Vec::new(),
+            grant_paused: false,
         }
     }
 

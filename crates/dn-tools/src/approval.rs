@@ -28,6 +28,21 @@ pub enum ApprovalDecision {
     Deny,
 }
 
+/// Where outside content a chat read came from: the tool server or add-on, and the tool.
+/// Names only, never the content (ADR-0033 §3.5).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadSource {
+    /// `mcp:<id>` or `plugin:<id>`, as the capability's server id.
+    pub server_id: String,
+    /// The tool's title, for the card's "What it read".
+    pub tool: String,
+}
+
+/// How many distinct sources a chat's record keeps; the rest still count as read.
+const MAX_READ_SOURCES: usize = 20;
+/// The longest server or tool name kept for a source.
+const MAX_SOURCE_NAME: usize = 80;
+
 /// Serializable part of a request, for the UI (Tauri event payload).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ApprovalPrompt {
@@ -51,6 +66,22 @@ pub struct ApprovalPrompt {
     /// and Deny only. "Always allow in this chat" isn't offered, and isn't accepted.
     #[serde(default)]
     pub approval_required: bool,
+    /// What the chat had read from outside when this call was made (ADR-0033 §3.5). When
+    /// it is not empty and the call is above `LowWrite`, the call always asks: a chat grant
+    /// is paused for it and "Always allow in this chat" isn't offered or accepted.
+    #[serde(default)]
+    pub read: Vec<ReadSource>,
+    /// The tool was allowed for this chat, and that choice was paused for this call
+    /// because of `read`. The card says so.
+    #[serde(default)]
+    pub grant_paused: bool,
+}
+
+impl ApprovalPrompt {
+    /// The call asks again whatever the policy and grants say.
+    pub fn asks_fresh(&self) -> bool {
+        self.approval_required || (!self.read.is_empty() && self.risk > RiskTier::LowWrite)
+    }
 }
 
 /// A pending approval. Dropping it without answering counts as `Deny`.
@@ -150,6 +181,10 @@ impl HeldGrant {
 pub struct ApprovalGate {
     tx: mpsc::Sender<ApprovalRequest>,
     grants: Mutex<HashMap<(String, String), Grant>>,
+    /// What each scope has read from outside, for the rest of the chat (ADR-0033 §3.5).
+    /// Not cleared by [`Self::clear_conversation`]: resetting "allow for this chat" doesn't
+    /// make a chat's earlier reading go away.
+    reads: Mutex<HashMap<String, Vec<ReadSource>>>,
     /// How many times each scope's grants were reset by [`Self::clear_conversation`].
     epochs: Mutex<HashMap<String, u64>>,
     /// How many times every scope was reset at once ([`Self::clear_all`]).
@@ -167,6 +202,7 @@ impl ApprovalGate {
             Self {
                 tx,
                 grants: Mutex::new(HashMap::new()),
+                reads: Mutex::new(HashMap::new()),
                 epochs: Mutex::new(HashMap::new()),
                 all_epoch: Mutex::new(0),
                 grant_lifetime: DEFAULT_GRANT_LIFETIME,
@@ -175,6 +211,39 @@ impl ApprovalGate {
             },
             rx,
         )
+    }
+
+    /// Records that `scope` has read outside content from `source`. From now on its calls
+    /// above `LowWrite` ask again (ADR-0033 §3.5). A source is kept once.
+    pub fn note_read(&self, scope: &str, mut source: ReadSource) {
+        // Names come from servers: keep them short for the card.
+        source.server_id.truncate(MAX_SOURCE_NAME);
+        source.tool = source.tool.chars().take(MAX_SOURCE_NAME).collect();
+        if let Ok(mut r) = self.reads.lock() {
+            let list = r.entry(scope.to_owned()).or_default();
+            if list.len() < MAX_READ_SOURCES && !list.contains(&source) {
+                list.push(source);
+            }
+        }
+    }
+
+    /// What `scope` has read from outside, oldest first. A poisoned lock reads as "read
+    /// something", so the call asks rather than runs on a standing choice.
+    pub fn reads(&self, scope: &str) -> Vec<ReadSource> {
+        match self.reads.lock() {
+            Ok(r) => r.get(scope).cloned().unwrap_or_default(),
+            Err(_) => vec![ReadSource {
+                server_id: "unknown".into(),
+                tool: "unknown".into(),
+            }],
+        }
+    }
+
+    /// Forgets what `scope` read: only for a chat that was deleted.
+    pub fn forget_reads(&self, scope: &str) {
+        if let Ok(mut r) = self.reads.lock() {
+            r.remove(scope);
+        }
     }
 
     /// Deny when the user doesn't answer in time. Default: [`DEFAULT_APPROVAL_TIMEOUT`].
@@ -328,7 +397,7 @@ impl ApprovalGate {
     /// `approval_required` always asks, whatever its policy and grants say, and only a plain
     /// Allow once approves it.
     pub async fn check(&self, prompt: ApprovalPrompt) -> GateOutcome {
-        let required = prompt.approval_required;
+        let required = prompt.asks_fresh();
         if !required
             && self.is_satisfied(
                 &prompt.scope,
@@ -427,6 +496,8 @@ mod tests {
             arguments: serde_json::json!({}),
             requester: ApprovalRequester::Model,
             approval_required: false,
+            read: Vec::new(),
+            grant_paused: false,
         }
     }
 
