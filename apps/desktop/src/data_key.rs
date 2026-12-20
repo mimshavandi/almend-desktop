@@ -26,6 +26,8 @@ use dn_store::{Connection, DbKey, MigrationSet, StoreError};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+use crate::recovery_key::RecoveryKey;
+
 /// The wrapped keys, beside the database.
 pub const KEYS_FILE: &str = "almend.keys";
 
@@ -191,6 +193,28 @@ struct KeysFile {
     state: Option<KeysState>,
     /// The data key wrapped by the keychain key: nonce, ciphertext and tag, base64.
     keychain: String,
+    /// The data key wrapped by a key derived from the recovery key, once one was made. Almend
+    /// keeps nothing else of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recovery: Option<RecoveryFile>,
+    /// The recovery key's dialog was offered once (after the first encrypted start or the
+    /// migration), so it doesn't open by itself again. Only the page's convenience.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    recovery_offered: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct RecoveryFile {
+    /// Base64: nonce, ciphertext and tag.
+    wrapped: String,
+    /// When the key was made, in seconds since 1970.
+    made_at: i64,
+}
+
+/// The recovery wrapping: the data key under the recovery key's derived key.
+struct RecoveryWrap {
+    wrapped: Vec<u8>,
+    made_at: i64,
 }
 
 fn random_key() -> Result<DbKey, OpenError> {
@@ -272,6 +296,8 @@ struct Wrapping {
     wrapped: Vec<u8>,
     /// `None` if the file has none (or an unknown one).
     state: Option<KeysState>,
+    recovery: Option<RecoveryWrap>,
+    recovery_offered: bool,
 }
 
 impl Wrapping {
@@ -283,6 +309,18 @@ impl Wrapping {
             Self::PURPOSE,
             Self::VERSION,
             self.state,
+            &self.keychain_id,
+            &self.database_id,
+        )
+    }
+
+    /// What the recovery wrapping is bound to: this database and its keys file's ids (not the
+    /// state, which changes while the keychain wrapping is made).
+    fn recovery_aad(&self) -> Vec<u8> {
+        aad(
+            "recovery",
+            Self::VERSION,
+            None,
             &self.keychain_id,
             &self.database_id,
         )
@@ -300,6 +338,11 @@ fn write_keys(path: &Path, w: &Wrapping) -> Result<(), OpenError> {
         database_id: w.database_id.clone(),
         state: w.state,
         keychain: base64::engine::general_purpose::STANDARD.encode(&w.wrapped),
+        recovery: w.recovery.as_ref().map(|r| RecoveryFile {
+            wrapped: base64::engine::general_purpose::STANDARD.encode(&r.wrapped),
+            made_at: r.made_at,
+        }),
+        recovery_offered: w.recovery_offered,
     };
     let json = serde_json::to_vec_pretty(&file).map_err(StoreError::from)?;
     let fail = |e| OpenError::KeysFile(path.to_path_buf(), e);
@@ -342,11 +385,26 @@ fn read_keys(path: &Path) -> Option<Wrapping> {
     let wrapped = base64::engine::general_purpose::STANDARD
         .decode(file.keychain)
         .ok()?;
+    let recovery = file.recovery.and_then(|r| {
+        let wrapped = base64::engine::general_purpose::STANDARD
+            .decode(r.wrapped)
+            .ok();
+        if wrapped.is_none() {
+            // Said as "not made": the person can make a new one.
+            tracing::warn!("the recovery wrapping in the keys file is damaged");
+        }
+        Some(RecoveryWrap {
+            wrapped: wrapped?,
+            made_at: r.made_at,
+        })
+    });
     Some(Wrapping {
         keychain_id: file.keychain_id,
         database_id: file.database_id,
         wrapped,
         state: file.state,
+        recovery,
+        recovery_offered: file.recovery_offered,
     })
 }
 
@@ -484,6 +542,8 @@ fn make_keys(
         database_id,
         wrapped: Vec::new(),
         state: Some(state),
+        recovery: None,
+        recovery_offered: false,
     };
     w.wrapped = wrap(&kek, &dek, &w.aad())?;
     Ok(Ok((w, kek, dek)))
@@ -845,6 +905,65 @@ fn mark_ready(keys: &Path, w: &mut Wrapping, kek: &DbKey, dek: &DbKey) -> Result
     w.state = Some(KeysState::Ready);
     w.wrapped = wrap(kek, dek, &w.aad())?;
     write_keys(keys, w)
+}
+
+/// When the recovery key was made (seconds since 1970), or `None` if there isn't one.
+pub fn recovery_made_at(db: &Path) -> Option<i64> {
+    read_keys(&keys_path(db))?.recovery.map(|r| r.made_at)
+}
+
+/// Whether the recovery key's dialog should open by itself: the data is encrypted and ready,
+/// there is no recovery key, and it wasn't offered before.
+pub fn recovery_offer_due(db: &Path) -> bool {
+    read_keys(&keys_path(db)).is_some_and(|w| {
+        w.state == Some(KeysState::Ready) && w.recovery.is_none() && !w.recovery_offered
+    })
+}
+
+/// Remembers that the dialog was offered, so it opens by itself once.
+pub fn mark_recovery_offered(db: &Path) -> Result<(), OpenError> {
+    let keys = keys_path(db);
+    let mut w = read_keys(&keys).ok_or(DataKeyError::KeyMissing(
+        "the keys file is missing or damaged",
+    ))?;
+    w.recovery_offered = true;
+    write_keys(&keys, &w)
+}
+
+/// Makes `key` a way to the data key, replacing any earlier recovery key (which stops
+/// working). The data key is read again from the password store's wrapping and goes nowhere
+/// else. Returns when it was made.
+pub fn add_recovery(
+    db: &Path,
+    store: &dyn SecretStore,
+    key: &RecoveryKey,
+) -> Result<i64, OpenError> {
+    let keys = keys_path(db);
+    let mut w = read_keys(&keys).ok_or(DataKeyError::KeyMissing(
+        "the keys file is missing or damaged",
+    ))?;
+    if w.state != Some(KeysState::Ready) {
+        return Err(DataKeyError::KeyMissing("the data isn't encrypted yet").into());
+    }
+    let entry = store
+        .get(&keychain_id(&w.keychain_id))
+        .map_err(|e| DataKeyError::KeychainUnavailable(e.to_string()))?
+        .ok_or(DataKeyError::KeyMissing(
+            "the password store has no key for it",
+        ))?;
+    let kek = DbKey::from_hex(entry.expose()).ok_or(DataKeyError::KeyMissing(
+        "the password store's key is damaged",
+    ))?;
+    let dek = unwrap(&kek, &w.wrapped, &w.aad()).ok_or(DataKeyError::KeyMissing(
+        "the password store's key doesn't open the wrapped key",
+    ))?;
+    let wrapped = wrap(&key.wrapping_key(&w.database_id), &dek, &w.recovery_aad())?;
+    let made_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+    w.recovery = Some(RecoveryWrap { wrapped, made_at });
+    write_keys(&keys, &w)?;
+    Ok(made_at)
 }
 
 /// Another connection to the database [`open_main`] opened, with the same key.
@@ -1378,6 +1497,117 @@ mod tests {
         ));
         assert_eq!(std::fs::read(dir.0.join(KEYS_FILE)).unwrap(), keys);
         assert!(backup(&dir).exists());
+    }
+
+    /// The data key the recovery wrapping gives for `key`, if it opens.
+    fn through_recovery(dir: &TempDir, key: &RecoveryKey) -> Option<DbKey> {
+        let w = read_keys(&dir.0.join(KEYS_FILE))?;
+        let aad = w.recovery_aad();
+        unwrap(
+            &key.wrapping_key(&w.database_id),
+            &w.recovery.as_ref()?.wrapped,
+            &aad,
+        )
+    }
+
+    #[test]
+    fn a_recovery_key_opens_the_same_data_key_and_the_old_one_stops_when_a_new_one_is_made() {
+        let dir = TempDir::new();
+        let store = MemoryStore::new();
+        let opened = open_main(&dir.db(), &store, &[]).unwrap();
+        put(&opened.conn, "kept");
+        let dek = opened.key.as_ref().unwrap().hex().to_string();
+        drop(opened);
+        assert_eq!(recovery_made_at(&dir.db()), None);
+        let (first, second) = (
+            RecoveryKey::generate().unwrap(),
+            RecoveryKey::generate().unwrap(),
+        );
+        let made = add_recovery(&dir.db(), &store, &first).unwrap();
+        assert_eq!(recovery_made_at(&dir.db()), Some(made));
+        assert_eq!(
+            through_recovery(&dir, &first).unwrap().hex().to_string(),
+            dek
+        );
+        // The key is nowhere in the file, and the password store's way in still works.
+        let file = std::fs::read_to_string(dir.0.join(KEYS_FILE)).unwrap();
+        for part in first.to_text().split('-') {
+            assert!(!file.contains(part), "{part} is in the keys file");
+        }
+        assert_eq!(
+            titles(&open_main(&dir.db(), &store, &[]).unwrap().conn),
+            ["kept"]
+        );
+        // A new key replaces it: the old one no longer opens anything.
+        add_recovery(&dir.db(), &store, &second).unwrap();
+        assert!(through_recovery(&dir, &first).is_none());
+        assert_eq!(
+            through_recovery(&dir, &second).unwrap().hex().to_string(),
+            dek
+        );
+        // The wrapping is for this database only: derived for another, it doesn't open.
+        let w = read_keys(&dir.0.join(KEYS_FILE)).unwrap();
+        let wrapped = w.recovery.as_ref().unwrap().wrapped.clone();
+        assert!(
+            unwrap(
+                &second.wrapping_key("another database"),
+                &wrapped,
+                &w.recovery_aad()
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn a_recovery_key_is_made_only_for_ready_encrypted_data_with_its_password_store_key() {
+        let dir = TempDir::new();
+        let key = RecoveryKey::generate().unwrap();
+        // No keys file at all (nothing encrypted).
+        assert!(add_recovery(&dir.db(), &MemoryStore::new(), &key).is_err());
+        let store = Recording::default();
+        drop(open_main(&dir.db(), &store, &[]).unwrap());
+        // A store that has lost the key, and one that can't be reached.
+        let entry = dir.id();
+        store.inner.delete(&entry).unwrap();
+        let err = add_recovery(&dir.db(), &store, &key).err().unwrap();
+        assert!(
+            matches!(err, OpenError::Key(DataKeyError::KeyMissing(_))),
+            "{err}"
+        );
+        let err = add_recovery(&dir.db(), &Refusing, &key).err().unwrap();
+        assert!(
+            matches!(err, OpenError::Key(DataKeyError::KeychainUnavailable(_))),
+            "{err}"
+        );
+        assert_eq!(recovery_made_at(&dir.db()), None);
+        // Data that isn't ready yet.
+        let other = TempDir::new();
+        let store2 = MemoryStore::new();
+        drop(open_main(&other.db(), &store2, &[]).unwrap());
+        reseal(&other, &store2, KeysState::Creating);
+        assert!(add_recovery(&other.db(), &store2, &key).is_err());
+        assert_eq!(recovery_made_at(&other.db()), None);
+    }
+
+    #[test]
+    fn the_dialog_is_offered_once_and_not_when_a_key_exists() {
+        let dir = TempDir::new();
+        let store = MemoryStore::new();
+        assert!(!recovery_offer_due(&dir.db()));
+        drop(open_main(&dir.db(), &store, &[]).unwrap());
+        assert!(recovery_offer_due(&dir.db()));
+        mark_recovery_offered(&dir.db()).unwrap();
+        assert!(!recovery_offer_due(&dir.db()));
+        // Opening again keeps what the file says, and a made key stays with it.
+        drop(open_main(&dir.db(), &store, &[]).unwrap());
+        assert!(!recovery_offer_due(&dir.db()));
+        add_recovery(&dir.db(), &store, &RecoveryKey::generate().unwrap()).unwrap();
+        drop(open_main(&dir.db(), &store, &[]).unwrap());
+        assert!(recovery_made_at(&dir.db()).is_some());
+        let other = TempDir::new();
+        drop(open_main(&other.db(), &store, &[]).unwrap());
+        add_recovery(&other.db(), &store, &RecoveryKey::generate().unwrap()).unwrap();
+        assert!(!recovery_offer_due(&other.db()), "a key already exists");
     }
 
     #[test]

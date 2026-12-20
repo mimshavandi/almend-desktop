@@ -272,6 +272,9 @@ pub struct AppState {
     pub(crate) protection: crate::data_key::Protection,
     /// This start encrypted a database that was plain (for the message once it is open).
     pub(crate) encrypted_now: bool,
+    /// A recovery key that was made for the person to save and isn't stored until they say
+    /// they did (`recovery_key_confirm`); never written anywhere.
+    pub(crate) recovery_pending: Mutex<Option<crate::recovery_key::RecoveryKey>>,
 }
 
 /// [`AppState::keychain_entries`]: what was found, and why the list may be incomplete.
@@ -404,6 +407,7 @@ impl AppState {
             keys,
             key_checks: Default::default(),
             encrypted_now: false,
+            recovery_pending: Mutex::new(None),
             agent: Agent::empty(),
             skills: Default::default(),
             tools: Arc::new(NoTools),
@@ -639,6 +643,13 @@ impl AppState {
         self.sandbox.get_or_init(|| {
             crate::sandbox::open(self.sandbox_launcher.as_deref(), self.data_dir.as_deref())
         })
+    }
+
+    /// The main database's file, if this state was opened from one.
+    pub(crate) fn main_db_path(&self) -> Option<std::path::PathBuf> {
+        self.data_dir
+            .as_ref()
+            .map(|d| d.join(dn_store::paths::DB_FILE))
     }
 
     /// What a sandboxed server may never be given to read (home, the data folder, the disk).

@@ -24,7 +24,7 @@ if (import.meta.env.DEV && (theme === "light" || theme === "dark")) {
 void pickApi().then((chosen) => {
   createRoot(root).render(
     <StrictMode>
-      <StartGate api={chosen}>{(notice) => <App api={chosen} startNotice={notice} />}</StartGate>
+      <StartGate api={chosen}>{(notice, offerRecovery) => <App api={chosen} startNotice={notice} offerRecovery={offerRecovery} />}</StartGate>
     </StrictMode>,
   );
 });

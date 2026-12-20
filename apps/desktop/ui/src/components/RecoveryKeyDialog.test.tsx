@@ -1,0 +1,214 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createMockApi } from "../ipc/mock";
+import type { Api } from "../ipc/commands";
+import type { RecoveryStatus } from "../ipc/types";
+import { RecoveryKeyDialog, keyLines, keySpoken } from "./RecoveryKeyDialog";
+import { StoredOnThisComputer, madeOn } from "./StoredOnThisComputer";
+import { TooltipProvider } from "./primitives";
+import { ToastProvider } from "./toast";
+
+afterEach(cleanup);
+
+const KEY = "K7QM-2XD9-HTR4-WB6N-3FPA-Y8CE-V5ZJ-4GLU-H2SD-9XTQ-MN7R-KB3W-E6PA-C8YF";
+
+function Host({ api, onMade }: { api: Api; onMade?: (s: RecoveryStatus) => void }) {
+  const [open, setOpen] = useState(true);
+  return (
+    <TooltipProvider>
+      <RecoveryKeyDialog api={api} open={open} onOpenChange={setOpen} onMade={onMade ?? (() => {})} />
+      <p>{open ? "dialog open" : "dialog closed"}</p>
+    </TooltipProvider>
+  );
+}
+
+function apiWith(over: Partial<Api> = {}): Api {
+  return { ...createMockApi(), recoveryKeyMake: async () => KEY, ...over };
+}
+
+describe("The text of the key", () => {
+  it("is two lines of seven groups, read group by group", () => {
+    expect(keyLines(KEY)).toEqual([
+      "K7QM-2XD9-HTR4-WB6N-3FPA-Y8CE-V5ZJ",
+      "4GLU-H2SD-9XTQ-MN7R-KB3W-E6PA-C8YF",
+    ]);
+    expect(keySpoken(KEY).startsWith("K 7 Q M, 2 X D 9, H T R 4")).toBe(true);
+  });
+});
+
+describe("Save your recovery key", () => {
+  it("shows the key once, as text, with what the person can do with it", async () => {
+    const make = vi.fn(async () => KEY);
+    render(<Host api={apiWith({ recoveryKeyMake: make })} />);
+    const key = await screen.findByTestId("recovery-key");
+    await waitFor(() => expect(key.textContent).toContain("K7QM-2XD9"));
+    expect(key.textContent).toContain("4GLU-H2SD-9XTQ");
+    expect(key.getAttribute("aria-label")).toContain("K 7 Q M, 2 X D 9");
+    expect(screen.getByText("Save your recovery key")).toBeTruthy();
+    expect(screen.getByText(/Almend doesn't keep it and can't show it again/)).toBeTruthy();
+    for (const name of ["Copy", "Save as a file…", "Print…", "Not now", "I saved it"]) {
+      expect(screen.getByRole("button", { name })).toBeTruthy();
+    }
+    // One key for one opening.
+    expect(make).toHaveBeenCalledOnce();
+  });
+
+  it("copies the key and says so for three seconds", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    render(<Host api={apiWith()} />);
+    await waitFor(() => expect((screen.getByRole("button", { name: "Copy" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(KEY));
+    expect(await screen.findByRole("button", { name: "Copied" })).toBeTruthy();
+    expect(within(screen.getByRole("dialog")).getAllByRole("status").some((s) => s.textContent === "Copied")).toBe(true);
+  });
+
+  it("says what failed and keeps the key on screen when saving or printing fails", async () => {
+    const api = apiWith({
+      recoveryKeySave: async () => {
+        throw { code: "io", message: "disk full" };
+      },
+      recoveryKeyPrint: async () => {
+        throw { code: "io", message: "no printer" };
+      },
+    });
+    render(<Host api={api} />);
+    await waitFor(() => expect((screen.getByRole("button", { name: "Print…" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "Save as a file…" }));
+    expect(await screen.findByText("Couldn't save the file. Try Copy instead.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Print…" }));
+    expect(await screen.findByText("Couldn't print. Try Copy instead.")).toBeTruthy();
+    expect(screen.getByTestId("recovery-key").textContent).toContain("K7QM");
+  });
+
+  it("stores the key only when the person says they saved it", async () => {
+    const confirm = vi.fn(async () => ({ available: true, made_at: 1_766_200_000 }));
+    const discard = vi.fn(async () => null);
+    const onMade = vi.fn();
+    render(<Host api={apiWith({ recoveryKeyConfirm: confirm, recoveryKeyDiscard: discard })} onMade={onMade} />);
+    await waitFor(() => expect((screen.getByRole("button", { name: "I saved it" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "I saved it" }));
+    await waitFor(() => expect(screen.getByText("dialog closed")).toBeTruthy());
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(onMade).toHaveBeenCalledWith({ available: true, made_at: 1_766_200_000 });
+    expect(discard).not.toHaveBeenCalled();
+  });
+
+  it("forgets the key on Not now and on Esc, and stores nothing", async () => {
+    for (const how of ["button", "escape"] as const) {
+      const confirm = vi.fn(async () => ({ available: true, made_at: 1 }));
+      const discard = vi.fn(async () => null);
+      render(<Host api={apiWith({ recoveryKeyConfirm: confirm, recoveryKeyDiscard: discard })} />);
+      await screen.findByTestId("recovery-key");
+      if (how === "button") fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+      else {
+        // Focus starts on the Close button, whose tooltip is open: the first Esc closes that.
+        fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+        if (screen.queryByRole("dialog") !== null) {
+          fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+        }
+      }
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(screen.getByText("dialog closed")).toBeTruthy();
+      expect(discard).toHaveBeenCalledOnce();
+      expect(confirm).not.toHaveBeenCalled();
+      cleanup();
+    }
+  });
+
+  it("stays open with the reason when the key can't be stored, and can try again", async () => {
+    let fail = true;
+    const confirm = vi.fn(async () => {
+      if (fail) throw { code: "recovery_key", message: "the password store can't be reached" };
+      return { available: true, made_at: 2 };
+    });
+    render(<Host api={apiWith({ recoveryKeyConfirm: confirm })} />);
+    await waitFor(() => expect((screen.getByRole("button", { name: "I saved it" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "I saved it" }));
+    expect(await screen.findByText(/Couldn't store the recovery key. the password store can't be reached/)).toBeTruthy();
+    expect(screen.getByText("dialog open")).toBeTruthy();
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: "I saved it" }));
+    await waitFor(() => expect(screen.getByText("dialog closed")).toBeTruthy());
+  });
+
+  it("says when a key couldn't be made, and tries again", async () => {
+    let fail = true;
+    const make = vi.fn(async () => {
+      if (fail) throw { code: "internal", message: "no randomness" };
+      return KEY;
+    });
+    render(<Host api={apiWith({ recoveryKeyMake: make })} />);
+    expect(await screen.findByText(/Couldn't make a recovery key. no randomness/)).toBeTruthy();
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect((await screen.findByTestId("recovery-key")).textContent).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId("recovery-key").textContent).toContain("K7QM"));
+  });
+});
+
+describe("Settings › Stored on this computer › Recovery key", () => {
+  function card(api: Api) {
+    return render(
+      <TooltipProvider>
+        <ToastProvider>
+          <StoredOnThisComputer api={api} />
+        </ToastProvider>
+      </TooltipProvider>,
+    );
+  }
+
+  it("says Not made until a key is made, then when, and offers a new one", async () => {
+    let made: number | null = null;
+    const api = apiWith({
+      recoveryKeyStatus: async () => ({ available: true, made_at: made }),
+      recoveryKeyConfirm: async () => {
+        made = 1_766_200_000;
+        return { available: true, made_at: made };
+      },
+    });
+    card(api);
+    const row = await screen.findByTestId("recovery-row");
+    expect(within(row).getByText("Not made")).toBeTruthy();
+    expect(within(row).getByText(/A recovery key opens your data again if this computer's password store loses/)).toBeTruthy();
+    fireEvent.click(within(row).getByRole("button", { name: "Make a recovery key" }));
+    await waitFor(() => expect((screen.getByRole("button", { name: "I saved it" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "I saved it" }));
+    await waitFor(() => expect(within(row).queryByText("Not made")).toBeNull());
+    expect(within(row).getByText(new RegExp(`Made on ${madeOn(1_766_200_000)}. Making a new one stops the old one working.`))).toBeTruthy();
+    expect(within(row).getByRole("button", { name: "Make a new recovery key" })).toBeTruthy();
+    expect(madeOn(1_766_200_000)).toMatch(/^\d{1,2} \w{3} 2025$/);
+  });
+
+  it("is not there when the data isn't encrypted, and has its own error with Retry", async () => {
+    card(apiWith({ recoveryKeyStatus: async () => ({ available: false, made_at: null }) }));
+    await waitFor(() => expect(screen.queryByText("Recovery key")).toBeNull());
+    cleanup();
+    let fail = true;
+    card(
+      apiWith({
+        recoveryKeyStatus: async () => {
+          if (fail) throw { code: "internal", message: "nope" };
+          return { available: true, made_at: null };
+        },
+      }),
+    );
+    expect(await screen.findByText(/Couldn't check the recovery key. nope/)).toBeTruthy();
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByTestId("recovery-row")).toBeTruthy();
+  });
+});
+
+describe("The start offers the dialog once", () => {
+  it("opens by itself when the start says so, and not otherwise", async () => {
+    const { App } = await import("./App");
+    render(<App api={apiWith()} offerRecovery startNotice={{ kind: "encrypted" }} />);
+    expect(await screen.findByRole("dialog", { name: "Save your recovery key" })).toBeTruthy();
+    cleanup();
+    render(<App api={apiWith()} />);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Save your recovery key" })).toBeNull());
+  });
+});

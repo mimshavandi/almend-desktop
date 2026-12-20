@@ -35,7 +35,7 @@ describe("The start (ADR-0038)", () => {
     // No Cancel: the work is a copy, not a change.
     expect(screen.queryByRole("button")).toBeNull();
 
-    await s.send({ kind: "ready", notice: null });
+    await s.send({ kind: "ready", notice: null, offer_recovery: false });
     expect(screen.getByText("the app")).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Encrypting your data" })).toBeNull();
   });

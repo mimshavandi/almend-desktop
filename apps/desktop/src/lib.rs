@@ -46,6 +46,7 @@ pub mod node_role;
 pub mod node_sync;
 pub mod origins;
 pub mod projects;
+pub mod recovery_key;
 pub mod remote;
 pub mod removed;
 pub mod runs;
@@ -298,8 +299,23 @@ fn finish_start(
     window_state::open(app, Some(state))?;
     menu::install(app)?;
     let notice = start::Notice::of(&state.protection, state.encrypted_now);
-    app.state::<start::Start>()
-        .set(start::Phase::Ready { notice });
+    // The recovery key's dialog opens by itself once, after the first encrypted start or the
+    // migration. Remembering that is the page's convenience: a failure only means it may
+    // open again.
+    let offer_recovery = matches!(state.protection, data_key::Protection::Encrypted)
+        && state
+            .main_db_path()
+            .is_some_and(|db| data_key::recovery_offer_due(&db));
+    if offer_recovery
+        && let Some(db) = state.main_db_path()
+        && let Err(e) = data_key::mark_recovery_offered(&db)
+    {
+        tracing::warn!("couldn't remember that the recovery key was offered: {e}");
+    }
+    app.state::<start::Start>().set(start::Phase::Ready {
+        notice,
+        offer_recovery,
+    });
     Ok(())
 }
 
@@ -516,6 +532,12 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::watch_add_links,
             start::watch_start,
             start::restart_app,
+            recovery_key::recovery_key_status,
+            recovery_key::recovery_key_make,
+            recovery_key::recovery_key_confirm,
+            recovery_key::recovery_key_discard,
+            recovery_key::recovery_key_save,
+            recovery_key::recovery_key_print,
             commands::add_link_done,
             commands::hub_resolve_link,
             commands::hf_token_status,

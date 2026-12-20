@@ -18,8 +18,10 @@ pub enum Phase {
     /// The database is being copied into an encrypted one.
     Encrypting,
     /// The app is open. `notice` is said once, over the app.
+    /// `offer_recovery`: the recovery key's dialog opens by itself, once.
     Ready {
         notice: Option<Notice>,
+        offer_recovery: bool,
     },
     /// The app can't open its data; `details` are the reason in its own words.
     Failed {
@@ -146,9 +148,18 @@ mod tests {
     fn a_window_that_comes_late_gets_the_phase_the_start_is_in() {
         let start = Start::default();
         start.set(Phase::Encrypting);
-        start.set(Phase::Ready { notice: None });
+        start.set(Phase::Ready {
+            notice: None,
+            offer_recovery: false,
+        });
         let rx = start.0.subscribe();
-        assert_eq!(*rx.borrow(), Phase::Ready { notice: None });
+        assert_eq!(
+            *rx.borrow(),
+            Phase::Ready {
+                notice: None,
+                offer_recovery: false
+            }
+        );
     }
 
     #[test]
@@ -157,9 +168,10 @@ mod tests {
         assert_eq!(json(&Phase::Encrypting), r#"{"kind":"encrypting"}"#);
         assert_eq!(
             json(&Phase::Ready {
-                notice: Some(Notice::Encrypted)
+                notice: Some(Notice::Encrypted),
+                offer_recovery: true
             }),
-            r#"{"kind":"ready","notice":{"kind":"encrypted"}}"#
+            r#"{"kind":"ready","notice":{"kind":"encrypted"},"offer_recovery":true}"#
         );
         assert_eq!(
             json(&Phase::Failed {

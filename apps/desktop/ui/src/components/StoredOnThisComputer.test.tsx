@@ -10,6 +10,7 @@ afterEach(cleanup);
 function mount(answer: () => Promise<DiskEncryption>, opened: string[] = []) {
   const api = {
     diskEncryption: answer,
+    recoveryKeyStatus: async () => ({ available: false, made_at: null }),
     openLink: async (url: string) => {
       opened.push(url);
       return null;

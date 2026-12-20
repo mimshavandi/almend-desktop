@@ -128,6 +128,7 @@ export function createMockApi(): Api {
   const convs: Conversation[] = [];
   const projects: (Project & { deleted_at: number | null })[] = [];
   const pins: { kind: PinKind; id: Id }[] = [];
+  let recoveryMadeAt: number | null = null;
   const projectFiles: (ProjectFile & { deleted: boolean })[] = [];
   const chatFiles: (ChatFile & { deleted: boolean })[] = [];
   // Data definitions per project, and the columns of a sample orders file.
@@ -1780,10 +1781,19 @@ export function createMockApi(): Api {
     hubPullStatus: async () => ({}),
     // Browser preview: the app is always open at once.
     watchStart: async (onEvent) => {
-      onEvent({ kind: "ready", notice: null });
+      onEvent({ kind: "ready", notice: null, offer_recovery: false });
       return null;
     },
     restartApp: async () => null,
+    recoveryKeyStatus: async () => ({ available: true, made_at: recoveryMadeAt }),
+    recoveryKeyMake: async () => "K7QM-2XD9-HTR4-WB6N-3FPA-Y8CE-V5ZJ-4GLU-H2SD-9XTQ-MN7R-KB3W-E6PA-C8YF",
+    recoveryKeyConfirm: async () => {
+      recoveryMadeAt = Math.floor(Date.now() / 1000);
+      return { available: true, made_at: recoveryMadeAt };
+    },
+    recoveryKeyDiscard: async () => null,
+    recoveryKeySave: async () => true,
+    recoveryKeyPrint: async () => null,
     // Browser preview: `window.demiosMockAddLink("almend://models/add?repo=…&quant=…")`.
     watchAddLinks: async (onEvent) => {
       (window as unknown as { demiosMockAddLink: (url: string) => void }).demiosMockAddLink = (url: string) => {

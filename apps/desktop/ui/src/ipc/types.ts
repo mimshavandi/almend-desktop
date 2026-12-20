@@ -819,8 +819,15 @@ export type StartNotice =
 export type StartPhase =
   | { kind: "opening" }
   | { kind: "encrypting" }
-  | { kind: "ready"; notice: StartNotice | null }
+  | { kind: "ready"; notice: StartNotice | null; offer_recovery: boolean }
   | { kind: "failed"; details: string };
+
+/** Settings › About › Recovery key: whether there is a key to protect, and when one was made. */
+export interface RecoveryStatus {
+  available: boolean;
+  /** Seconds since 1970. */
+  made_at: number | null;
+}
 
 export interface AppInfo {
   version: string;
