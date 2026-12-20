@@ -44,7 +44,8 @@ export function pickerGroups(catalog: ModelCatalog, presets: FreePlanPreset[] | 
     let modelUse: DataUse | null = null;
     let note: string | null = null;
     let source: string | null = null;
-    const unlisted = catalog.local_models.some((r) => r.model_ref === m.model_ref && r.origin !== "catalog");
+    const local = catalog.local_models.find((r) => r.model_ref === m.model_ref);
+    const unlisted = local !== undefined && local.origin !== "catalog";
     let label = describeModel(m.model_ref, catalog)?.text.split(" · ").slice(1).join(" · ") ?? m.label;
     const found = catalog.local_models.find((r) => r.origin === "hf_cache" && r.model_ref === m.model_ref);
     if (found !== undefined) {

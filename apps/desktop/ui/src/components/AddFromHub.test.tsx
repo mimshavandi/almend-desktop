@@ -150,6 +150,17 @@ describe("AddFromHub", () => {
     expect(f.calls.some((c) => c[0] === "pull")).toBe(false);
   });
 
+  it("shows no label for a repo that has a catalogue model's file (#1248)", async () => {
+    const base = repoView();
+    const f = fake(repoView({ variants: [{ ...base.variants[0]!, recommended: true }, base.variants[1]!] }));
+    hubUi(f.api, []);
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    fireEvent.click(await screen.findByRole("button", { name: /org\/Tiny-GGUF/ }));
+    await screen.findAllByTestId("hub-variant");
+    expect(screen.queryByText("Not on Almend's list")).toBeNull();
+  });
+
   it("a version already downloading says where to see it", async () => {
     const view = repoView();
     view.variants[0] = { ...view.variants[0]!, progress: { part: 0, parts: 1, done_bytes: 100e6, total_bytes: 1e9 } };

@@ -425,17 +425,19 @@ function LocalModelRowView({
           )}
         </span>
         {row.origin !== "catalog" && (
-          <span className="dn-help local-origin">
-            {row.origin === "hub" ? "From Hugging Face" : `${uploadLine(row.repo)}, used where it is`}
-            {row.location !== null ? (
-              <>
-                {" · "}
-                <code>{row.origin === "hf_cache" ? row.location.split(/[\\/]/).pop() : row.location}</code>
-              </>
-            ) : null}
-          </span>
+          <>
+            <span className="dn-help local-origin">
+              {row.origin === "hub" ? "From Hugging Face" : `${uploadLine(row.repo)}, used where it is`}
+              {row.location !== null ? (
+                <>
+                  {" · "}
+                  <code>{row.origin === "hf_cache" ? row.location.split(/[\\/]/).pop() : row.location}</code>
+                </>
+              ) : null}
+            </span>
+            <span className="dn-help">{notOnListNote(row.repo)}</span>
+          </>
         )}
-        {row.origin !== "catalog" && <span className="dn-help">{notOnListNote(row.repo)}</span>}
         <span className="local-meta">
           {s.state === "ready" && !removing && (
             <Badge tone="local" icon={<Cpu {...SMALL} aria-hidden="true" />}>

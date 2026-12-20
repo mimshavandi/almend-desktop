@@ -280,6 +280,10 @@ describe("On this device: files found on this computer (#1049)", () => {
     expect(await screen.findByText("Not on Almend's list")).toBeTruthy();
     expect(screen.getByText("Almend hasn't tested this model. It comes from Hugging Face (owner/x-GGUF).")).toBeTruthy();
     cleanup();
+    const hub = row({ state: "ready" }, { id: "hub/org/y", origin: "hub", repo: "org/y-GGUF", name: "y" });
+    ui(fake(hub).api, hub);
+    expect(await screen.findByText("Not on Almend's list")).toBeTruthy();
+    cleanup();
     const listed = row({ state: "ready" }, { id: "qwen3-8b", origin: "catalog", name: "Qwen3 8B" });
     ui(fake(listed).api, listed);
     await screen.findByText("Qwen3 8B");
