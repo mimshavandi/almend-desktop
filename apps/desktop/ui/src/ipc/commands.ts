@@ -22,6 +22,7 @@ import type {
   KnowledgeStatus,
   MessageSources,
   AppInfo,
+  DiskEncryption,
   ApprovalDecision,
   ArtifactCapability,
   ArtifactDetail,
@@ -144,6 +145,7 @@ interface Commands {
   addon_answer_question: { args: { id: string; job: string; runNow: boolean }; ret: null };
   addon_answer_held: { args: { heldId: Id; approve: boolean; argumentsSha256: string }; ret: null };
   app_info: { args: Record<string, never>; ret: AppInfo };
+  disk_encryption: { args: Record<string, never>; ret: DiskEncryption };
   check_for_update: { args: Record<string, never>; ret: UpdateCheck };
   install_update: { args: { version: string; onProgress: Channel<UpdateProgress> }; ret: null };
   launch_update_check: { args: Record<string, never>; ret: UpdateCheck | null };
@@ -407,6 +409,8 @@ export const api = {
   /** "Download" (true) or "Not now" (false); remembered. */
   knowledgeOffer: (accept: boolean) => call("knowledge_offer", { accept }),
   appInfo: () => call("app_info", {}),
+  /** Whether the disk the data folder is on is encrypted, as the system says (read only). */
+  diskEncryption: () => call("disk_encryption", {}),
   /** Asks GitHub Releases for a newer version; downloads nothing. */
   checkForUpdate: () => call("check_for_update", {}),
   /**

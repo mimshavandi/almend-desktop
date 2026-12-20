@@ -22,6 +22,7 @@ pub mod connect;
 pub mod data_tools;
 pub mod deeplink;
 pub mod definitions;
+pub mod disk_encryption;
 pub mod distribution;
 pub mod error;
 #[cfg(any(fake_model, test))]
@@ -402,6 +403,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             addons::commands::addon_answer_question,
             addons::commands::addon_answer_held,
             commands::app_info,
+            disk_encryption::disk_encryption,
             commands::delete_all_local_data,
             commands::local_data_summary,
             commands::report_problem,
