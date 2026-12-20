@@ -423,6 +423,11 @@ pub struct MessageRow {
     /// row, and from a device that doesn't send them (a missing field means none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_citations: Option<String>,
+    /// The message it follows (ADR-0007 Amendment A): `''` for a chat's first message;
+    /// absent or null for one whose parent is derived when read (written before message
+    /// versions, or by a device below protocol minor 10). `''` and null are never confused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
 }
 
 /// The most citations, and the longest address and text, a synced row may carry: what the
@@ -479,7 +484,8 @@ pub fn message(conn: &Connection, id: &str) -> Result<Option<MessageRow>> {
         .query_row(
             "SELECT id, conversation_id, role, content, tool_calls, tool_call_id, model, status,
                     finish_reason, error, created_at, updated_at, origins, redacted_at,
-                    CASE WHEN redacted_at IS NULL AND web_citations <> '[]' THEN web_citations END
+                    CASE WHEN redacted_at IS NULL AND web_citations <> '[]' THEN web_citations END,
+                    parent_id
              FROM store_messages WHERE id = ?1 AND status <> 'streaming' AND incognito = 0",
             [id],
             |r| {
@@ -499,6 +505,7 @@ pub fn message(conn: &Connection, id: &str) -> Result<Option<MessageRow>> {
                     origins: r.get(12)?,
                     redacted_at: r.get(13)?,
                     web_citations: r.get(14)?,
+                    parent_id: r.get(15)?,
                 })
             },
         )
@@ -519,6 +526,11 @@ pub fn check_message(row: &MessageRow) -> Result<Id> {
     }
     serde_json::from_str::<Vec<dn_core::chat::ContentPart>>(&row.content)?;
     serde_json::from_str::<Vec<dn_core::chat::ToolCall>>(&row.tool_calls)?;
+    if let Some(p) = row.parent_id.as_deref()
+        && !p.is_empty()
+    {
+        canonical_id(p)?;
+    }
     if row.status == "streaming" {
         return Err(StoreError::Invalid(
             "a streaming message isn't synced".into(),
@@ -597,7 +609,13 @@ pub fn removal_of(
 /// Writes a finished message from another device. Its chat must exist; a message already
 /// here is left as it is (messages never change once finished), except that a redaction
 /// wins over content (ADR-0022). Content of a revoked origin generation isn't stored.
-pub fn insert_message(conn: &Connection, row: &MessageRow) -> Result<bool> {
+///
+/// `hlc_ms` is the physical time of the change that carried it: a new message's
+/// `created_at` is stored as at most ten minutes past it, so a far-future time is bounded
+/// the same way on every device, and the store's clock floor rises to it, so a reply here is
+/// never dated before what it answers. Its `parent_id` is set here, when it is first written,
+/// and a later record never changes it (ADR-0007 Amendment A).
+pub fn insert_message(conn: &Connection, row: &MessageRow, hlc_ms: Option<i64>) -> Result<bool> {
     let chat = check_message(row)?;
     let cleaned = row
         .web_citations
@@ -646,8 +664,9 @@ pub fn insert_message(conn: &Connection, row: &MessageRow) -> Result<bool> {
     let n = conn.execute(
         "INSERT OR IGNORE INTO store_messages
            (id, conversation_id, role, content, tool_calls, tool_call_id, model, status,
-            finish_reason, error, created_at, updated_at, origins, redacted_at, web_citations)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            finish_reason, error, created_at, updated_at, origins, redacted_at, web_citations,
+            parent_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         params![
             row.id,
             row.conversation_id,
@@ -659,18 +678,38 @@ pub fn insert_message(conn: &Connection, row: &MessageRow) -> Result<bool> {
             row.status,
             row.finish_reason,
             row.error,
-            row.created_at,
+            hlc_ms.map_or(row.created_at, |h| row
+                .created_at
+                .min(h.saturating_add(CREATED_AHEAD_MS))),
             row.updated_at,
             origins.to_json(),
             row.redacted_at,
-            cleaned.as_deref().unwrap_or("[]")
+            cleaned.as_deref().unwrap_or("[]"),
+            row.parent_id,
         ],
     )?;
+    if let Some(h) = hlc_ms {
+        crate::chat::raise_clock_floor(conn, h)?;
+    }
     Ok(n == 1)
 }
 
-/// Removes a message, from another device (an answer regenerated there).
+/// How far past the carrying change's HLC a synced message may be dated.
+const CREATED_AHEAD_MS: i64 = 10 * 60 * 1000;
+
+/// Removes a message, from another device (an answer regenerated there). If it is shown here
+/// and other versions of its turn stay, none of them is promoted in its place.
 pub fn delete_message(conn: &Connection, id: &str) -> Result<()> {
+    let chat: Option<String> = conn
+        .query_row(
+            "SELECT conversation_id FROM store_messages WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(chat) = chat {
+        crate::chat::keep_place(conn, parse_id(&chat)?, id)?;
+    }
     conn.execute("DELETE FROM store_messages WHERE id = ?1", [id])?;
     Ok(())
 }
@@ -857,10 +896,11 @@ mod tests {
             origins: None,
             redacted_at: None,
             web_citations: None,
+            parent_id: None,
         };
-        assert!(insert_message(&conn, &m).unwrap());
+        assert!(insert_message(&conn, &m, None).unwrap());
         assert!(
-            !insert_message(&conn, &m).unwrap(),
+            !insert_message(&conn, &m, None).unwrap(),
             "a message never changes"
         );
         assert_eq!(message(&conn, &m.id).unwrap().unwrap(), m);
@@ -869,7 +909,7 @@ mod tests {
         assert!(message(&conn, &m.id).unwrap().is_none());
         assert!(chat::is_purged(&conn, &c.id).unwrap());
         // A message for a chat that isn't here is refused.
-        assert!(insert_message(&conn, &m).is_err());
+        assert!(insert_message(&conn, &m, None).is_err());
         purge_project(&conn, &p.id, 10).unwrap();
         assert!(project(&conn, &p.id).unwrap().is_none());
     }
@@ -914,6 +954,7 @@ mod tests {
             origins: None,
             redacted_at: None,
             web_citations: None,
+            parent_id: None,
         };
         for bad in [
             MessageRow {
@@ -937,9 +978,9 @@ mod tests {
                 ..ok.clone()
             },
         ] {
-            assert!(insert_message(&conn, &bad).is_err(), "{bad:?}");
+            assert!(insert_message(&conn, &bad, None).is_err(), "{bad:?}");
         }
-        assert!(insert_message(&conn, &ok).unwrap());
+        assert!(insert_message(&conn, &ok, None).unwrap());
     }
 
     #[test]
@@ -1086,8 +1127,9 @@ mod tests {
             origins: None,
             redacted_at: None,
             web_citations: None,
+            parent_id: None,
         };
-        assert!(insert_message(&conn, &row).is_err());
+        assert!(insert_message(&conn, &row, None).is_err());
     }
 
     #[test]
@@ -1133,11 +1175,160 @@ mod tests {
             origins: None,
             redacted_at: None,
             web_citations: citations.map(str::to_owned),
+            parent_id: None,
         }
     }
 
     const CITED: &str =
         r#"[{"url":"https://example.com/a","title":"A","cited_text":"the passage"}]"#;
+
+    /// `''` (a chat's first message) and null (derive the parent) arrive as they left,
+    /// through the record's JSON, and are stored apart.
+    #[test]
+    fn a_root_parent_and_a_missing_one_travel_unchanged() {
+        let from = db();
+        let to = db();
+        let mut root = cited_row(&from, "root", None);
+        root.parent_id = Some(String::new());
+        let mut old = root.clone();
+        old.id = Id::new().to_string();
+        old.parent_id = None;
+        old.created_at = 3;
+        for r in [&root, &old] {
+            assert!(insert_message(&from, r, None).unwrap());
+        }
+        let chat = ChatRow {
+            id: root.conversation_id.clone(),
+            title: "t".into(),
+            model: None,
+            project_id: None,
+            deleted_at: None,
+            created_at: 1,
+            updated_at: 1,
+            title_origins: None,
+        };
+        put_chat(&to, &chat).unwrap();
+        for r in [&root, &old] {
+            let read = message(&from, &r.id).unwrap().unwrap();
+            let json = serde_json::to_string(&read).unwrap();
+            let back: MessageRow = serde_json::from_str(&json).unwrap();
+            assert_eq!(back.parent_id, r.parent_id, "{json}");
+            assert!(insert_message(&to, &back, None).unwrap());
+            assert_eq!(message(&to, &r.id).unwrap().unwrap().parent_id, r.parent_id);
+        }
+        // A record from an older device has no field at all: that reads as null.
+        let mut v = serde_json::to_value(&root).unwrap();
+        v.as_object_mut().unwrap().remove("parent_id");
+        assert_eq!(
+            serde_json::from_value::<MessageRow>(v).unwrap().parent_id,
+            None
+        );
+    }
+
+    /// A device below minor 10 decodes a record that carries `parent_id`: its row type has no
+    /// such field and refuses no unknown ones, so the field is ignored.
+    #[test]
+    fn a_minor_nine_device_reads_a_record_with_a_parent() {
+        /// `MessageRow` as a minor-9 device has it.
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        struct MinorNine {
+            id: String,
+            conversation_id: String,
+            role: String,
+            content: String,
+            tool_calls: String,
+            tool_call_id: Option<String>,
+            model: Option<String>,
+            status: String,
+            finish_reason: Option<String>,
+            error: Option<String>,
+            created_at: i64,
+            updated_at: i64,
+            #[serde(default)]
+            origins: Option<String>,
+            #[serde(default)]
+            redacted_at: Option<i64>,
+            #[serde(default)]
+            web_citations: Option<String>,
+        }
+        let conn = db();
+        let mut row = cited_row(&conn, "hi", None);
+        row.parent_id = Some(Id::new().to_string());
+        let json = serde_json::to_string(&row).unwrap();
+        assert!(json.contains("parent_id"));
+        let old: MinorNine = serde_json::from_str(&json).unwrap();
+        assert_eq!(old.id, row.id);
+    }
+
+    /// A redaction from a device below minor 10 carries no `parent_id`: the stored one stays.
+    #[test]
+    fn a_later_record_never_changes_a_stored_parent() {
+        let conn = db();
+        let g = dn_core::origin::OriginId::new("mcp:gmail").unwrap();
+        let stamp = crate::retention::stamp(&conn, &g).unwrap();
+        let mut row = cited_row(&conn, "tagged", None);
+        row.origins = dn_core::origin::Origins::one(g, stamp).to_json();
+        row.parent_id = Some(String::new());
+        assert!(insert_message(&conn, &row, None).unwrap());
+        let mut removal = row.clone();
+        removal.content =
+            serde_json::json!([{ "type": "text", "text": dn_core::origin::MARKER_REVOKED }])
+                .to_string();
+        removal.redacted_at = Some(9);
+        removal.parent_id = None;
+        insert_message(&conn, &removal, None).unwrap();
+        let now = message(&conn, &row.id).unwrap().unwrap();
+        assert!(now.redacted_at.is_some());
+        assert_eq!(now.parent_id.as_deref(), Some(""));
+        // Nor does a record naming another parent.
+        let mut other = row.clone();
+        other.parent_id = Some(Id::new().to_string());
+        insert_message(&conn, &other, None).unwrap();
+        assert_eq!(
+            message(&conn, &row.id)
+                .unwrap()
+                .unwrap()
+                .parent_id
+                .as_deref(),
+            Some("")
+        );
+    }
+
+    /// A far-future `created_at` is stored as ten minutes past the change's HLC, the same on
+    /// every device.
+    #[test]
+    fn a_far_future_time_is_clamped_to_the_change() {
+        let conn = db();
+        let mut row = cited_row(&conn, "ahead", None);
+        row.created_at = 10_000_000_000_000;
+        assert!(insert_message(&conn, &row, Some(1_000)).unwrap());
+        assert_eq!(
+            message(&conn, &row.id).unwrap().unwrap().created_at,
+            1_000 + 10 * 60 * 1000
+        );
+    }
+
+    #[test]
+    fn a_parent_that_isnt_an_id_is_refused() {
+        let conn = db();
+        let mut row = cited_row(&conn, "x", None);
+        row.parent_id = Some("NOT-AN-ID".into());
+        assert!(insert_message(&conn, &row, None).is_err());
+    }
+
+    /// A shown version deleted by another device: the other version isn't promoted.
+    #[test]
+    fn a_delete_from_another_device_promotes_no_hidden_version() {
+        let conn = db();
+        chat::set_versions_on(&conn, true).unwrap();
+        let c = chat::create_conversation(&conn, "t").unwrap().id;
+        let q = chat::add_message(&conn, c, chat::NewMessage::user_text("q")).unwrap();
+        let q2 = chat::edit_message(&conn, c, q.id, chat::NewMessage::user_text("q2")).unwrap();
+        delete_message(&conn, &q2.id.to_string()).unwrap();
+        assert!(chat::list_messages(&conn, c).unwrap().is_empty());
+        assert_eq!(chat::list_all_messages(&conn, c).unwrap().len(), 1);
+    }
 
     /// An answer's web sources go with its row to another store, as plain text.
     #[test]
@@ -1145,14 +1336,14 @@ mod tests {
         let from = db();
         let to = db();
         let row = cited_row(&from, "answer", Some(CITED));
-        assert!(insert_message(&from, &row).unwrap());
+        assert!(insert_message(&from, &row, None).unwrap());
         let sent = message(&from, &row.id).unwrap().unwrap();
         assert_eq!(sent.web_citations.as_deref(), Some(CITED));
         // The other device has the chat, then applies the row.
         let chat_row = chat(&from, &row.conversation_id).unwrap().unwrap();
         put_chat(&to, &chat_row).unwrap();
         check_message(&sent).unwrap();
-        assert!(insert_message(&to, &sent).unwrap());
+        assert!(insert_message(&to, &sent, None).unwrap());
         let got = crate::chat::list_messages(&to, id(&row.conversation_id).unwrap()).unwrap();
         assert_eq!(got[0].web_citations.len(), 1);
         assert_eq!(got[0].web_citations[0].url, "https://example.com/a");
@@ -1170,7 +1361,7 @@ mod tests {
         assert!(json.get("web_citations").is_none(), "nothing is sent");
         let back: MessageRow = serde_json::from_value(json).unwrap();
         assert_eq!(back.web_citations, None);
-        assert!(insert_message(&conn, &back).unwrap());
+        assert!(insert_message(&conn, &back, None).unwrap());
         assert_eq!(
             message(&conn, &row.id).unwrap().unwrap().web_citations,
             None
@@ -1186,7 +1377,7 @@ mod tests {
     fn a_redaction_clears_citations_whichever_comes_first() {
         let conn = db();
         let row = cited_row(&conn, "answer", Some(CITED));
-        insert_message(&conn, &row).unwrap();
+        insert_message(&conn, &row, None).unwrap();
         tagged(&conn, &row);
         let redacted = MessageRow {
             content: marker_json(),
@@ -1195,13 +1386,13 @@ mod tests {
             web_citations: None,
             ..row.clone()
         };
-        insert_message(&conn, &redacted).unwrap();
+        insert_message(&conn, &redacted, None).unwrap();
         assert_eq!(
             message(&conn, &row.id).unwrap().unwrap().web_citations,
             None
         );
         // The unredacted row arriving afterwards changes nothing.
-        assert!(!insert_message(&conn, &row).unwrap());
+        assert!(!insert_message(&conn, &row, None).unwrap());
         let n: String = conn
             .query_row(
                 "SELECT web_citations FROM store_messages WHERE id = ?1",
@@ -1268,7 +1459,7 @@ mod tests {
         let hostile = format!(r#"[{{"url":"https://a.example/","x":"{big}"}}]"#);
         let row = cited_row(&from, "a", Some(&hostile));
         check_message(&row).unwrap();
-        assert!(insert_message(&from, &row).unwrap());
+        assert!(insert_message(&from, &row, None).unwrap());
         let stored: String = from
             .query_row(
                 "SELECT web_citations FROM store_messages WHERE id = ?1",
@@ -1309,7 +1500,7 @@ mod tests {
             tool_calls: calls.into(),
             ..cited_row(&conn, "the answer", None)
         };
-        insert_message(&conn, &row).unwrap();
+        insert_message(&conn, &row, None).unwrap();
         tagged(&conn, &row);
         let ok = MessageRow {
             content: marker_json(),
@@ -1337,14 +1528,14 @@ mod tests {
             ..ok.clone()
         };
         for bad in [forged, calls_back, with_error, with_cites] {
-            assert!(insert_message(&conn, &bad).is_err());
+            assert!(insert_message(&conn, &bad, None).is_err());
         }
         assert_eq!(
             message(&conn, &row.id).unwrap().unwrap().content,
             row.content
         );
         // The real thing: kept as this app writes it (the sender's extra field is gone).
-        insert_message(&conn, &ok).unwrap();
+        insert_message(&conn, &ok, None).unwrap();
         let got = message(&conn, &row.id).unwrap().unwrap();
         assert_eq!(got.content, marker_json());
         assert_eq!(
@@ -1354,12 +1545,12 @@ mod tests {
         assert_eq!(got.redacted_at, Some(9));
         // A message with no origin can't be removed this way at all.
         let plain = cited_row(&conn, "plain", None);
-        insert_message(&conn, &plain).unwrap();
+        insert_message(&conn, &plain, None).unwrap();
         let fake = MessageRow {
             content: marker_json(),
             redacted_at: Some(9),
             ..plain.clone()
         };
-        assert!(insert_message(&conn, &fake).is_err());
+        assert!(insert_message(&conn, &fake, None).is_err());
     }
 }
