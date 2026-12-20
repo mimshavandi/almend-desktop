@@ -4,7 +4,9 @@
 //! [`Executor::tool_specs`] and [`Executor::execute_with_cancel`].
 
 use crate::activity;
-use crate::approval::{ApprovalGate, ApprovalPrompt, GateOutcome, ReadSource, SecretIn};
+use crate::approval::{
+    ApprovalGate, ApprovalPrompt, GateOutcome, PausedChoice, ReadKind, ReadSource, SecretIn,
+};
 use crate::capability::{CapabilityOverride, McpCapability, preflight, with_hash_suffix};
 use crate::client::{McpCallOutput, McpClient};
 use crate::error::{ToolError, ToolErrorKind};
@@ -1633,30 +1635,64 @@ impl Executor {
             .unwrap_or_default()
     }
 
-    /// Records, for a chat that already ran before this process started, the reading tools
-    /// its stored calls named (ADR-0033 §3.5). A tool that no longer resolves counts as read
-    /// from an unknown source: the chat asks, never guesses. Calling it again changes nothing.
-    pub fn seed_reads<'a>(&self, scope: &str, called: impl IntoIterator<Item = &'a str>) {
-        for name in called {
-            match self.resolve(name) {
-                Some(cap) if cap.spec.risk != RiskTier::Read => {}
-                Some(cap) => self.gate.note_read(
-                    scope,
-                    ReadSource {
-                        server_id: cap.server_id.clone(),
-                        tool: cap.title.clone().unwrap_or_else(|| cap.tool_name.clone()),
-                    },
-                ),
-                None => self.gate.note_read(
-                    scope,
-                    ReadSource {
-                        // The model's own stored name isn't shown: it may be injected text.
-                        server_id: "unknown".into(),
-                        tool: "unknown tool".into(),
-                    },
-                ),
+    /// Our record of where `cap`'s content comes from: the name the person gave a tool
+    /// server, or an add-on's id. Never a name or text the server supplied.
+    fn read_source_of(&self, cap: &McpCapability) -> ReadSource {
+        match cap.server_id.strip_prefix("plugin:") {
+            Some(id) => ReadSource {
+                kind: ReadKind::Addon,
+                name: id.to_owned(),
+            },
+            None => ReadSource {
+                kind: ReadKind::ToolServer,
+                name: self
+                    .rd(&self.clients)
+                    .and_then(|c| c.get(&cap.server_id).cloned())
+                    .and_then(|c| c.config().display_name.clone())
+                    .unwrap_or_else(|| cap.server_id.clone()),
+            },
+        }
+    }
+
+    /// Records, in memory and on disk, that `scope` read from `source`. A failed write is a
+    /// diagnostic: the chat still asks for the rest of this run, and the person is told.
+    fn note_read(&self, scope: &str, source: ReadSource) {
+        if self.gate.note_read(scope, source.clone()) {
+            let scope = scope.to_owned();
+            if let Err(e) =
+                self.with_ledger("reads", move |c| ledger::note_read(c, &scope, &source))
+            {
+                self.record_diagnostic(&e);
             }
         }
+    }
+
+    /// The chat read from the provider's own web search (the model's native search): its
+    /// later calls ask like after any outside content.
+    pub fn note_native_read(&self, scope: &str) {
+        self.note_read(
+            scope,
+            ReadSource {
+                kind: ReadKind::WebSearch,
+                name: "web search".into(),
+            },
+        );
+    }
+
+    /// Loads what `scope` read before this process started (ADR-0033 §3.5). An unreadable
+    /// record is an error: the caller must not run the chat's calls on standing choices.
+    pub fn load_reads(&self, scope: &str) -> Result<(), CoreError> {
+        let s = scope.to_owned();
+        for source in self.with_ledger("reads", move |c| ledger::reads_of(c, &s))? {
+            self.gate.note_read(scope, source);
+        }
+        Ok(())
+    }
+
+    /// Forgets what every chat read ("Delete all local data").
+    pub fn forget_all_reads(&self) -> Result<(), CoreError> {
+        self.gate.forget_all_reads();
+        Ok(self.with_ledger("reads", |c| ledger::forget_reads(c, None))?)
     }
 
     /// What the chat read from outside before this call, when that makes a call of `risk`
@@ -1699,7 +1735,7 @@ impl Executor {
             approval_required: false,
             secret: Some(SecretIn::Result),
             read: Vec::new(),
-            grant_paused: false,
+            paused: None,
         });
         let outcome = tokio::select! {
             o = approval => o,
@@ -1731,6 +1767,7 @@ impl Executor {
     ) -> Result<GateOutcome, ToolError> {
         let id = &cap.spec.id;
         let read = self.read_before(ctx, cap.spec.risk);
+        let asked_after_read = !read.is_empty();
         let approval = self.gate.check(ApprovalPrompt {
             request_id: Id::new(),
             scope: ctx.scope(),
@@ -1743,10 +1780,18 @@ impl Executor {
             requester: ctx.requester(),
             approval_required,
             secret,
-            grant_paused: !read.is_empty()
-                && self
-                    .gate
-                    .is_satisfied(&ctx.scope(), id, policy, cap.spec.risk),
+            paused: if read.is_empty() {
+                None
+            } else if policy == ApprovalPolicy::Auto {
+                Some(PausedChoice::RunWithoutAsking)
+            } else if self
+                .gate
+                .is_satisfied(&ctx.scope(), id, policy, cap.spec.risk)
+            {
+                Some(PausedChoice::ChatGrant)
+            } else {
+                None
+            },
             read,
         });
         let outcome = tokio::select! {
@@ -1759,7 +1804,7 @@ impl Executor {
                 ));
             }
         };
-        match outcome {
+        let result = match outcome {
             GateOutcome::AutoAllowed | GateOutcome::Approved => Ok(outcome),
             GateOutcome::Denied => Err(ToolError::new(id, ToolErrorKind::Denied, "user denied")),
             GateOutcome::Unanswered => Err(ToolError::new(
@@ -1776,7 +1821,9 @@ impl Executor {
                 "This tool needs the user's approval every time, so \"always allow\" doesn't \
                  apply. It wasn't run.",
             )),
-        }
+        };
+        // A call that wasn't allowed, after the chat read outside content: the row says why.
+        result.map_err(|e| if asked_after_read { e.after_read() } else { e })
     }
 
     async fn execute_inner(
@@ -1972,8 +2019,7 @@ impl Executor {
             (_, required) => {
                 // Read before the card opens: what the chat read while it was open doesn't
                 // change why this call was asked.
-                let asked_after_read =
-                    !required && !self.read_before(ctx, cap.spec.risk).is_empty();
+                let asked_after_read = !self.read_before(ctx, cap.spec.risk).is_empty();
                 let outcome = self
                     .ask(
                         ctx,
@@ -2209,7 +2255,8 @@ impl Executor {
         let result = match result {
             Ok(out)
                 if serde_json::to_value(&out)
-                    .map_or(true, |v| crate::redact::holds_secret(&v, false)) =>
+                    .map(|v| crate::redact::holds_secret(&v, false))
+                    .unwrap_or(true) =>
             {
                 self.ask_result(ctx, &cap, cancel.as_mut())
                     .await
@@ -2218,21 +2265,17 @@ impl Executor {
             other => other,
         };
 
-        // What a reading tool returned is someone else's text: this chat has now read from
-        // outside, for the rest of the chat (ADR-0033 §3.5). So does a server's error text,
-        // which reaches the model too. A write's own "done" doesn't count.
-        if result.as_ref().map_or_else(
-            |e| e.kind == ToolErrorKind::ToolFailed,
-            |_| cap.spec.risk == RiskTier::Read,
-        ) && ctx.origin == CallOrigin::Chat
+        // What a tool returned is someone else's text: this chat has now read from outside,
+        // for the rest of the chat (ADR-0033 §3.5). A server's error text reaches the model
+        // too. A call that returned nothing doesn't count.
+        if ctx.origin == CallOrigin::Chat
+            && result.as_ref().map_or_else(
+                |e| e.kind == ToolErrorKind::ToolFailed,
+                |o| !o.text().is_empty() || o.structured_content.is_some(),
+            )
         {
-            self.gate.note_read(
-                &scope,
-                ReadSource {
-                    server_id: cap.server_id.clone(),
-                    tool: cap.title.clone().unwrap_or_else(|| cap.tool_name.clone()),
-                },
-            );
+            let source = self.read_source_of(&cap);
+            self.note_read(&scope, source);
         }
         result.map(|output| ToolOutcome {
             capability_id: id,
@@ -2257,7 +2300,15 @@ impl Executor {
         // From now no row naming this chat is written, even by a call still running.
         self.activity.forget_conversation(conversation_id);
         let scope = format!("conv:{conversation_id}");
+        self.gate.forget_reads(&scope);
+        let reads = self.with_ledger("reads", {
+            let scope = scope.clone();
+            move |c| ledger::forget_reads(c, Some(&scope))
+        });
         let n = self.with_ledger("ledger", |c| ledger::delete_scope(c, &scope));
+        if let Err(e) = &reads {
+            self.record_diagnostic(e);
+        }
         // The chat's activity rows go with it, even when the ledger delete failed.
         let rows = self.with_ledger("activity", |c| {
             activity::delete_for_conversation(c, conversation_id)
@@ -2269,6 +2320,7 @@ impl Executor {
         }
         let n = n?;
         rows?;
+        reads?;
         Ok(n)
     }
 

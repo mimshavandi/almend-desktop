@@ -55,6 +55,9 @@ pub enum ChatEvent {
         is_error: bool,
         /// Why it failed (declined, refused, unreachable, failed), when `is_error`.
         failure: Option<dn_agent::ToolFailure>,
+        /// The call asked first because the chat had read outside content, and wasn't
+        /// allowed (ADR-0033 §3.5): the row says so.
+        after_read: bool,
         /// First part of the result text, for the collapsed card.
         summary: String,
     },
@@ -592,16 +595,13 @@ fn turn_parts(
 ) -> IpcResult<TurnInput> {
     let project = crate::projects::instructions_for(db, conversation_id)?;
     let messages = store::list_messages(db, conversation_id)?;
-    // A chat that read from outside before this app started has still read from outside
-    // (ADR-0033 §3.5): its stored tool calls say with what.
+    // What the chat read from outside before this app started (ADR-0033 §3.5). If the record
+    // can't be read, the turn doesn't start: its calls must not run on standing choices.
     if let Some(exec) = &state.executor {
-        exec.seed_reads(
-            &format!("conv:{conversation_id}"),
-            messages
-                .iter()
-                .flat_map(|m| m.tool_calls.iter())
-                .map(|c| c.name.as_str()),
-        );
+        exec.load_reads(&format!("conv:{conversation_id}"))
+            .map_err(|e| {
+                IpcError::new("tools", format!("Couldn't read what this chat read: {e}"))
+            })?;
     }
     let question = messages
         .iter()
@@ -817,6 +817,12 @@ fn start(
         .db()
         .ok()
         .is_some_and(|db| crate::chat_files::has_data_files(&db, conversation_id));
+    // Once the model has called an artifact tool, the later steps of the run think at the
+    // lowest level: reasoning shares the output limit with the file it is writing. The first
+    // step can't be told apart from a plain question before the model answers.
+    if mode == ArtifactMode::Tools {
+        cfg.low_after_tools.push("artifact_".into());
+    }
     // Artifacts only through tool calls (ADR-0004): a model without tool calling gets none.
     let contrast = crate::artifacts::contrast_offered(&state, mode, skill.as_deref());
     // What the run reads (ADR-0022): the chat's stored content to start with, then every
@@ -990,7 +996,10 @@ async fn run(
 ) -> (Result<RunOutcome, CoreError>, CallLog, RunResult) {
     // Tool calls that came back as errors (their stored result rows say so), and the
     // origins of each call's result.
-    let mut failed = CallLog::default();
+    let mut failed = CallLog {
+        scope: cfg.conversation_id.map(|c| format!("conv:{c}")),
+        ..CallLog::default()
+    };
     // A run that ends in Err returns no outcome: its result comes from the events.
     let mut meter = RunMeter::start(Id::new(), cfg.caller.clone(), cfg.model.clone());
     // Citation markers with no source behind them are dropped as the text streams (#531).
@@ -1034,6 +1043,8 @@ struct CallLog {
     base: dn_core::origin::Origins,
     /// The core profile's labels (`M<n>` → memory item id), for its citations (#346).
     profile_labels: Vec<(String, String)>,
+    /// The chat's scope in the approval gate, to record that the model's own web search ran.
+    scope: Option<String>,
 }
 
 /// While storing a run: its calls, and what it had read up to the message being stored.
@@ -1100,8 +1111,15 @@ fn on_agent_event(
                 call_id,
                 is_error: output.is_error,
                 failure,
+                after_read: output.after_read,
                 summary: summary(&output.content),
             })
+        }
+        AgentEvent::WebSearched { .. } => {
+            // The model read the web: its later calls above `LowWrite` ask (ADR-0033 §3.5).
+            if let (Some(exec), Some(scope)) = (&state.executor, &failed.scope) {
+                exec.note_native_read(scope);
+            }
         }
         AgentEvent::StepStarted { .. } | AgentEvent::StepFinished { .. } => {}
     }
@@ -1519,7 +1537,7 @@ mod tests {
             requester: ApprovalRequester::Model,
             approval_required: false,
             read: Vec::new(),
-            grant_paused: false,
+            paused: None,
             secret: None,
         };
         tokio::join!(gate.check(prompt), async {

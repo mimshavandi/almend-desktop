@@ -38,8 +38,8 @@ pub mod server_text;
 pub mod token;
 
 pub use approval::{
-    ApprovalDecision, ApprovalGate, ApprovalPrompt, ApprovalRequest, HeldGrant, ReadSource,
-    SecretIn,
+    ApprovalDecision, ApprovalGate, ApprovalPrompt, ApprovalRequest, HeldGrant, PausedChoice,
+    ReadKind, ReadSource, SecretIn,
 };
 pub use capability::{CapabilityOverride, McpCapability};
 pub use client::{ConnectionStatus, McpCallOutput, McpClient, McpTool};

@@ -85,6 +85,7 @@ export function ToolCallCard({
   result,
   tries = [],
   failure,
+  afterRead,
   onRetry,
   onReconnect,
 }: {
@@ -96,6 +97,8 @@ export function ToolCallCard({
   tries?: ToolAttempt[];
   /** Why it failed, when `status` is "error". */
   failure?: ToolFailure | undefined;
+  /** It asked first because the chat had read outside content, and wasn't allowed. */
+  afterRead?: boolean | undefined;
   /** Answers again (the answer's own Retry), offered on a failed call when the answer can be retried. */
   onRetry?: (() => void) | undefined;
   /** Opens where a connected server is reconnected, offered when its server couldn't be reached. */
@@ -178,6 +181,11 @@ export function ToolCallCard({
       <span className="dn-visually-hidden" role="alert" data-testid="tool-outcome-failed">
         {said !== null && said.failed ? said.text : ""}
       </span>
+      {afterRead === true && status !== "running" && (
+        <p className="dn-help tool-after-read" data-testid="tool-after-read">
+          <Eye {...SMALL} aria-hidden="true" /> Asked first because this chat had read content from outside.
+        </p>
+      )}
       {open && (
         <div className="tool-body">
           {status === "error" && (retried || retryHere !== undefined || reconnect !== undefined) && (
@@ -365,7 +373,8 @@ export function ApprovalCard({
       {!mustAsk && secret === null && afterRead && (
         <p id={whyId} className="dn-help approval-why" data-testid="approval-why">
           <Eye {...SMALL} aria-hidden="true" /> This chat has read content from outside, so it asks first.
-          {prompt.grant_paused === true && " Your “Allow 8 hours” for this tool is paused for this call."}
+          {prompt.paused === "chat_grant" && " Your “Allow 8 hours” for this tool is paused for this call."}
+          {prompt.paused === "run_without_asking" && " Your “Run without asking” for this tool is paused for this call."}
         </p>
       )}
       {afterRead && (
@@ -373,8 +382,9 @@ export function ApprovalCard({
           <summary className="dn-help">What it read</summary>
           <ul className="dn-help">
             {read.map((r) => (
-              <li key={`${r.server_id}/${r.tool}`}>
-                {r.tool} · {r.server_id}
+              <li key={`${r.kind}/${r.name}`}>
+                {r.kind === "web_search" ? "Web search" : r.kind === "addon" ? "Add-on" : "Tool server"}
+                {r.kind === "web_search" ? "" : ` · ${r.name}`}
               </li>
             ))}
           </ul>

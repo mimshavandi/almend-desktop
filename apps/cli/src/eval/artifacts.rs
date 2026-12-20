@@ -299,7 +299,7 @@ pub(super) fn proposal(conversation: Id, call: &ToolCall, hint: Option<bool>) ->
         requester: ApprovalRequester::Model,
         approval_required: true,
         read: Vec::new(),
-        grant_paused: false,
+        paused: None,
         secret: None,
     };
     format!(

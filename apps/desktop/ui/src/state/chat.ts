@@ -14,6 +14,8 @@ export interface LiveToolCall {
   summary: string;
   /** Why it failed, once it has (see `ToolFailure`). */
   failure?: ToolFailure | undefined;
+  /** It asked first because the chat had read outside content, and wasn't allowed. */
+  afterRead?: boolean | undefined;
 }
 
 /**
@@ -147,6 +149,7 @@ function applyTools(tools: Record<Id, LiveToolCall[]>, ev: ChatEvent): Record<Id
             status: ev.is_error ? ("error" as const) : ("done" as const),
             summary: ev.summary,
             failure: ev.is_error ? (ev.failure ?? "failed") : undefined,
+            afterRead: ev.after_read === true,
           }
         : c,
     );
