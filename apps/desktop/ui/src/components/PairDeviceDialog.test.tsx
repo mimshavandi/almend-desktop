@@ -1,0 +1,182 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import type { Api } from "../ipc/commands";
+import type { PairOffer, PairProgress } from "../ipc/types";
+import { PairDeviceDialog, timeLeftText } from "./PairDeviceDialog";
+import { TooltipProvider } from "./primitives";
+import { ToastProvider } from "./toast";
+
+afterEach(cleanup);
+
+globalThis.ResizeObserver ??= class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+} as unknown as typeof ResizeObserver;
+
+const LINK = "almend://pair?v=2&a=192.168.1.20:7443&s=SECRET";
+const offer = (): PairOffer => ({
+  link: LINK,
+  expires_at: Math.floor(Date.now() / 1000) + 600,
+  qr: ["1010", "0101", "1010", "0101"],
+});
+
+function fake(over: Partial<Record<keyof Api, unknown>> = {}) {
+  const calls: unknown[][] = [];
+  let progress: PairProgress = { state: "waiting", expires_at: 0 };
+  const api = {
+    nodePairStart: async () => {
+      calls.push(["start"]);
+      return offer();
+    },
+    nodePairProgress: async () => progress,
+    nodePairAnswer: async (accepted: boolean) => {
+      calls.push(["answer", accepted]);
+      return accepted ? ({ state: "paired", name: "Work phone" } as const) : ({ state: "declined" } as const);
+    },
+    nodePairCancel: async () => {
+      calls.push(["cancel"]);
+      return null;
+    },
+    ...over,
+  } as unknown as Api;
+  return {
+    api,
+    calls,
+    set: (p: PairProgress) => {
+      progress = p;
+    },
+  };
+}
+
+function show(api: Api, extra: { onOpenChange?: (o: boolean) => void; onPaired?: (n: string) => void } = {}) {
+  return render(
+    <TooltipProvider>
+      <ToastProvider>
+        <PairDeviceDialog
+          api={api}
+          open
+          onOpenChange={extra.onOpenChange ?? (() => {})}
+          onPaired={extra.onPaired ?? (() => {})}
+        />
+      </ToastProvider>
+    </TooltipProvider>,
+  );
+}
+
+describe("Pair a device", () => {
+  it("makes a code, shows a QR code for a phone with the link hidden and not copyable", async () => {
+    const { api } = fake();
+    show(api);
+    expect(screen.getByText("Making a code…")).toBeTruthy();
+    const qr = await screen.findByRole("img", {
+      name: "Pairing code for your phone; the link is available under Can't scan?",
+    });
+    expect(qr.getAttribute("width")).toBe("200");
+    expect(screen.getByText(/expires in 10 minutes/)).toBeTruthy();
+    expect(screen.getByText("Waiting for your device to connect…")).toBeTruthy();
+    expect(screen.queryByText(LINK)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy link" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Can't scan? Show the link" }));
+    expect(screen.getByText(LINK)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Copy link" })).toBeNull();
+  });
+
+  it("for a computer, shows the link with Copy link and the command", async () => {
+    const { api } = fake();
+    show(api);
+    await screen.findByRole("img");
+    fireEvent.click(screen.getByRole("radio", { name: "Computer" }));
+    expect(screen.getByText(LINK)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy link" })).toBeTruthy();
+    expect(screen.getByText("dn node pair")).toBeTruthy();
+    expect(screen.queryByRole("img")).toBeNull();
+  });
+
+  it("says why no code could be made and tries again", async () => {
+    let n = 0;
+    const { api } = fake({
+      nodePairStart: async () => {
+        if (n++ === 0) throw { code: "node_pair_unavailable", message: "The Node couldn't open a pairing." };
+        return offer();
+      },
+    });
+    show(api);
+    expect(await screen.findByText(/Couldn't make a code\. The Node couldn't open a pairing\./)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("img")).toBeTruthy();
+  });
+
+  it("says when the Node is busy with another pairing", async () => {
+    const { api } = fake({
+      nodePairStart: async () => {
+        throw { code: "node_pair_busy", message: "Your Node is busy with another pairing. Wait a moment, then try again." };
+      },
+    });
+    show(api);
+    expect(await screen.findByText(/Your Node is busy with another pairing/)).toBeTruthy();
+    expect(screen.queryByText(/Couldn't make a code/)).toBeNull();
+  });
+
+  it("shows the check numbers when a device joins, and adds it on They match", async () => {
+    const { api, set, calls } = fake();
+    const paired: string[] = [];
+    show(api, { onPaired: (n) => paired.push(n) });
+    await screen.findByRole("img");
+    set({ state: "joining", name: "Work phone", kind: "phone", numbers: "4821 0937 5512" });
+    const numbers = await screen.findByTestId("check-numbers", {}, { timeout: 4000 });
+    expect(numbers.textContent).toBe("4821 0937 5512");
+    expect(screen.getByRole("heading", { name: "Work phone wants to join" })).toBeTruthy();
+    // Focus lands on the step's heading, never on the button that answers.
+    await waitFor(() => expect(document.activeElement?.tagName).toBe("H3"));
+    fireEvent.click(screen.getByRole("button", { name: "They match" }));
+    await waitFor(() => expect(paired).toEqual(["Work phone"]));
+    expect(calls).toContainEqual(["answer", true]);
+  });
+
+  it("They don't match stops it, adds nothing and offers a new code", async () => {
+    const { api, set, calls } = fake();
+    const paired: string[] = [];
+    show(api, { onPaired: (n) => paired.push(n) });
+    await screen.findByRole("img");
+    set({ state: "joining", name: "Work phone", kind: "phone", numbers: "4821 0937 5512" });
+    await screen.findByTestId("check-numbers", {}, { timeout: 4000 });
+    fireEvent.click(screen.getByRole("button", { name: "They don't match" }));
+    expect(await screen.findByText("Pairing stopped. Nothing was shared. Start again with a new code.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Show a new code" })).toBeTruthy();
+    expect(paired).toEqual([]);
+    expect(calls).toContainEqual(["answer", false]);
+  });
+
+  it("a code that was tried wrongly too often says so and offers a new one", async () => {
+    const { api, set, calls } = fake();
+    show(api);
+    await screen.findByRole("img");
+    set({ state: "locked" });
+    expect(await screen.findByText(/Too many wrong attempts/, {}, { timeout: 4000 })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show a new code" }));
+    await waitFor(() => expect(calls.filter((c) => c[0] === "start")).toHaveLength(2));
+  });
+
+  it("a code that ran out says so", async () => {
+    const { api, set } = fake();
+    show(api);
+    await screen.findByRole("img");
+    set({ state: "expired" });
+    expect(await screen.findByText("This code expired.", {}, { timeout: 4000 })).toBeTruthy();
+  });
+
+  it("closing the dialog closes the code on the Node", async () => {
+    const { api, calls } = fake();
+    const view = show(api);
+    await screen.findByRole("img");
+    view.unmount();
+    await waitFor(() => expect(calls).toContainEqual(["cancel"]));
+  });
+
+  it("counts the time left as minutes and seconds", () => {
+    expect(timeLeftText(545)).toBe("9:05");
+    expect(timeLeftText(42)).toBe("0:42");
+    expect(timeLeftText(-3)).toBe("0:00");
+  });
+});

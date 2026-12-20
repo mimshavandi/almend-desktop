@@ -66,8 +66,9 @@ pub async fn start(state: &Arc<AppState>) -> IpcResult<PairOffer> {
     let _ = ch.close().await;
     match out {
         PairStartOutcome::Offer { link, expires_at } => {
-            let qr = qr_rows(&link)
-                .map_err(|e| IpcError::new("node_pair_qr", format!("Couldn't draw the code. {e}")))?;
+            let qr = qr_rows(&link).map_err(|e| {
+                IpcError::new("node_pair_qr", format!("Couldn't draw the code. {e}"))
+            })?;
             Ok(PairOffer {
                 link,
                 expires_at,

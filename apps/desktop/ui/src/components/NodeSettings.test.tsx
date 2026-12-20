@@ -208,6 +208,43 @@ describe("Settings › Devices (ADR-0014)", () => {
     expect(screen.getByRole("button", { name: "More for Work phone" })).toBeTruthy();
   });
 
+  it("Pair a device asks the Node for a code and shows it in a dialog", async () => {
+    const f = fake(paired, {
+      nodePairStart: async () => ({ link: "almend://pair?x", expires_at: SECS + 600, qr: ["10", "01"] }),
+      nodePairProgress: async () => ({ state: "waiting", expires_at: SECS + 600 }),
+      nodePairCancel: async () => null,
+    } as Partial<Api>);
+    show(f.api);
+    await screen.findByText("Online");
+    fireEvent.click(screen.getByRole("button", { name: "Pair a device" }));
+    expect(await screen.findByRole("dialog", { name: "Pair a device" })).toBeTruthy();
+    expect(await screen.findByRole("img", { name: /Pairing code for your phone/ })).toBeTruthy();
+  });
+
+  it("Pair a device waits for the Node to answer, and says why", async () => {
+    show(fake({ ...paired, online: false, status: null, devices: [] }).api);
+    await screen.findByText("Offline");
+    const card = screen.getByRole("heading", { name: "Pair a new device" }).closest("section")!;
+    expect((within(card).getByRole("button", { name: "Pair a device" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(card).getByText("Pairing needs your Node to answer.")).toBeTruthy();
+  });
+
+  it("Pair a device is off while the Node's licence can't be used, and says why", async () => {
+    show(
+      fake({
+        ...paired,
+        status: {
+          ...paired.status!,
+          licence: { state: "ended", kind: "pro", licensee: "Jo Rivera", ended_at: SECS - 86_400 },
+        },
+      }).api,
+    );
+    await screen.findByText("Licence ended");
+    const card = screen.getByRole("heading", { name: "Pair a new device" }).closest("section")!;
+    expect((within(card).getByRole("button", { name: "Pair a device" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(card).getByText("Pairing is off while the Node's licence can't be used.")).toBeTruthy();
+  });
+
   it("with no Node, this computer says so and there are no cards about other devices", async () => {
     show(fake(none).api);
     await screen.findByRole("heading", { name: "No Node paired" });

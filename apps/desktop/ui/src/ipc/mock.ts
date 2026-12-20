@@ -1543,6 +1543,17 @@ export function createMockApi(): Api {
       return nodeView;
     },
     nodeSyncNow: async () => nodeView,
+    nodePairStart: async () => ({
+      link: "almend://pair?v=2&a=192.168.1.20:7443&m=example&n=example&s=example&e=0",
+      expires_at: Math.floor(Date.now() / 1000) + 600,
+      // A pattern, not a real code: the mock never pairs anything.
+      qr: Array.from({ length: 29 }, (_, y) =>
+        Array.from({ length: 29 }, (_, x) => ((x * 7 + y * 13 + x * y) % 5 < 2 ? "1" : "0")).join(""),
+      ),
+    }),
+    nodePairProgress: async () => ({ state: "waiting" as const, expires_at: Math.floor(Date.now() / 1000) + 600 }),
+    nodePairAnswer: async () => ({ state: "declined" as const }),
+    nodePairCancel: async () => null,
     setProviderKey: async (p) => {
       keys.add(p);
       return catalog();

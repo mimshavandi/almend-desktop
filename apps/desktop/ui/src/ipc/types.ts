@@ -969,6 +969,26 @@ export interface NodeOverview {
   sync: SyncStatus;
 }
 
+/** The code the Node made for another device to pair with (Settings › Devices › Pair a device). */
+export interface PairOffer {
+  link: string;
+  /** Unix seconds. */
+  expires_at: number;
+  /** The QR code of the link, one string per row, `1` for a dark module. */
+  qr: string[];
+}
+
+/** Where a pairing this computer opened on its Node stands. */
+export type PairProgress =
+  | { state: "none" }
+  | { state: "waiting"; expires_at: number }
+  | { state: "joining"; name: string; kind: string; numbers: string }
+  | { state: "paired"; name: string }
+  | { state: "declined" }
+  | { state: "expired" }
+  | { state: "locked" }
+  | { state: "failed"; message: string };
+
 export interface JoinStarted {
   numbers: [string, string, string];
   address: string;

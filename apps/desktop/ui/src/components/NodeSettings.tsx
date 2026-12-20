@@ -24,6 +24,7 @@ import {
   type SyncStatus,
 } from "../ipc/types";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { PairDeviceDialog } from "./PairDeviceDialog";
 import { Dialog } from "./Dialog";
 import { DropdownMenu } from "./DropdownMenu";
 import { Badge, Button, EmptyState, ICON, InlineMessage, Skeleton, TextField } from "./primitives";
@@ -179,6 +180,8 @@ export function NodeSettings({ api }: { api: Api }) {
     }
   };
   const [joining, setJoining] = useState(false);
+  const [pairingDevice, setPairingDevice] = useState(false);
+  const pairDeviceRef = useRef<HTMLButtonElement>(null);
   const [removing, setRemoving] = useState<NodeDevice | null>(null);
   const [forgetting, setForgetting] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -477,7 +480,7 @@ export function NodeSettings({ api }: { api: Api }) {
             {others.length === 0 ? (
               <p className="dn-help">
                 {view.online
-                  ? "No other devices paired yet."
+                  ? "No other devices paired yet. Choose Pair a device to add a phone or another computer."
                   : "The device list shows when your Node answers."}
               </p>
             ) : (
@@ -522,10 +525,37 @@ export function NodeSettings({ api }: { api: Api }) {
           <section className="card" aria-labelledby="node-pair-h">
             <h2 id="node-pair-h">Pair a new device</h2>
             <p className="dn-help">
-              To pair another device, run <code>dn node pair</code> on the Node and open its link on
-              the device.
+              {!view.online
+                ? "Pairing needs your Node to answer."
+                : blocked
+                  ? "Pairing is off while the Node's licence can't be used."
+                  : "Add a phone or another computer. You confirm the numbers on both devices."}
+            </p>
+            <div className="node-actions">
+              <Button
+                ref={pairDeviceRef}
+                variant="primary"
+                disabled={!view.online || blocked}
+                onClick={() => setPairingDevice(true)}
+              >
+                Pair a device
+              </Button>
+            </div>
+            <p className="dn-help">
+              Or run <code>dn node pair</code> on the Node and open its link on the device.
             </p>
           </section>
+          <PairDeviceDialog
+            api={api}
+            open={pairingDevice}
+            onOpenChange={setPairingDevice}
+            returnFocusTo={pairDeviceRef}
+            onPaired={(name) => {
+              setPairingDevice(false);
+              toast({ tone: "success", title: `${name} was added.` });
+              void refresh();
+            }}
+          />
         </>
       )}
 
