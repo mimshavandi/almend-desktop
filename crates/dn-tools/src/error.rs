@@ -20,6 +20,9 @@ pub struct ToolError {
     /// kind does (a sign-in the service refused, with its reason). The app shows it instead
     /// of a generic message.
     pub person_message: Option<String>,
+    /// The call asked first because the chat had read content from outside, and wasn't
+    /// allowed (ADR-0033 §3.5). The chat row says so.
+    pub after_read: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +87,7 @@ impl ToolError {
             maybe_executed: false,
             model_message: None,
             person_message: None,
+            after_read: false,
         }
     }
 
@@ -96,6 +100,12 @@ impl ToolError {
     /// Attach text the model may see (see [`Self::model_message`]).
     pub fn with_model_message(mut self, msg: impl Into<String>) -> Self {
         self.model_message = Some(msg.into());
+        self
+    }
+
+    /// Mark that the call asked first because the chat had read outside content.
+    pub fn after_read(mut self) -> Self {
+        self.after_read = true;
         self
     }
 

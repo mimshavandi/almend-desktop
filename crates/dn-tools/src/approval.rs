@@ -28,14 +28,54 @@ pub enum ApprovalDecision {
     Deny,
 }
 
-/// Where outside content a chat read came from: the tool server or add-on, and the tool.
-/// Names only, never the content (ADR-0033 §3.5).
+/// What kind of outside content a chat read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadKind {
+    /// A tool server the person added or connected.
+    ToolServer,
+    /// An add-on.
+    Addon,
+    /// The model provider's own web search.
+    WebSearch,
+}
+
+impl ReadKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ToolServer => "tool_server",
+            Self::Addon => "addon",
+            Self::WebSearch => "web_search",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "tool_server" => Self::ToolServer,
+            "addon" => Self::Addon,
+            "web_search" => Self::WebSearch,
+            _ => return None,
+        })
+    }
+}
+
+/// Where outside content a chat read came from: the kind, and our own record of the name
+/// (the name the person gave the server, or the add-on's id), never text a server supplied
+/// and never what was read (ADR-0033 §3.5).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadSource {
-    /// `mcp:<id>` or `plugin:<id>`, as the capability's server id.
-    pub server_id: String,
-    /// The tool's title, for the card's "What it read".
-    pub tool: String,
+    pub kind: ReadKind,
+    pub name: String,
+}
+
+/// Which standing choice was paused for a call because the chat read from outside.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PausedChoice {
+    /// "Allow 8 hours": the person allowed the tool for this chat.
+    ChatGrant,
+    /// The tool is set to run without asking.
+    RunWithoutAsking,
 }
 
 /// How many distinct sources a chat's record keeps; the rest still count as read.
@@ -71,10 +111,9 @@ pub struct ApprovalPrompt {
     /// is paused for it and "Always allow in this chat" isn't offered or accepted.
     #[serde(default)]
     pub read: Vec<ReadSource>,
-    /// The tool was allowed for this chat, and that choice was paused for this call
-    /// because of `read`. The card says so.
+    /// The standing choice that was paused for this call because of `read`. The card names it.
     #[serde(default)]
-    pub grant_paused: bool,
+    pub paused: Option<PausedChoice>,
 }
 
 impl ApprovalPrompt {
@@ -215,16 +254,18 @@ impl ApprovalGate {
 
     /// Records that `scope` has read outside content from `source`. From now on its calls
     /// above `LowWrite` ask again (ADR-0033 §3.5). A source is kept once.
-    pub fn note_read(&self, scope: &str, mut source: ReadSource) {
-        // Names come from servers: keep them short for the card.
-        source.server_id.truncate(MAX_SOURCE_NAME);
-        source.tool = source.tool.chars().take(MAX_SOURCE_NAME).collect();
-        if let Ok(mut r) = self.reads.lock() {
-            let list = r.entry(scope.to_owned()).or_default();
-            if list.len() < MAX_READ_SOURCES && !list.contains(&source) {
-                list.push(source);
-            }
+    pub fn note_read(&self, scope: &str, mut source: ReadSource) -> bool {
+        // Names are kept short for the card (by characters, not bytes).
+        source.name = source.name.chars().take(MAX_SOURCE_NAME).collect();
+        let Ok(mut r) = self.reads.lock() else {
+            return false;
+        };
+        let list = r.entry(scope.to_owned()).or_default();
+        if list.len() < MAX_READ_SOURCES && !list.contains(&source) {
+            list.push(source);
+            return true;
         }
+        false
     }
 
     /// What `scope` has read from outside, oldest first. A poisoned lock reads as "read
@@ -233,9 +274,16 @@ impl ApprovalGate {
         match self.reads.lock() {
             Ok(r) => r.get(scope).cloned().unwrap_or_default(),
             Err(_) => vec![ReadSource {
-                server_id: "unknown".into(),
-                tool: "unknown".into(),
+                kind: ReadKind::ToolServer,
+                name: "unknown".into(),
             }],
+        }
+    }
+
+    /// Forgets everything every chat read ("Delete all local data").
+    pub fn forget_all_reads(&self) {
+        if let Ok(mut r) = self.reads.lock() {
+            r.clear();
         }
     }
 
@@ -497,7 +545,7 @@ mod tests {
             requester: ApprovalRequester::Model,
             approval_required: false,
             read: Vec::new(),
-            grant_paused: false,
+            paused: None,
         }
     }
 
