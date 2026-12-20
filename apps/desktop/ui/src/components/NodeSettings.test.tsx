@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it } from "vitest";
 import type { Api } from "../ipc/commands";
 import type { JoinStarted, NodeOverview } from "../ipc/types";
-import { daysLeft, lastSyncedText, NodeSettings, PRO_URL, thisDeviceSyncText, whenText } from "./NodeSettings";
+import { daysLeft, lastSyncedText, NodeSettings, FOR_TEAMS_URL, thisDeviceSyncText, whenText } from "./NodeSettings";
 import { TooltipProvider } from "./primitives";
 import { ToastProvider } from "./toast";
 
@@ -219,7 +219,7 @@ describe("Settings › Node (ADR-0014)", () => {
 
   const SECS = Math.floor(NOW / 1000);
 
-  it("licence: Pro shows who it's for, with no reminder", async () => {
+  it("licence: For teams shows who it's for, with no reminder", async () => {
     show(
       fake({
         ...paired,
@@ -227,9 +227,9 @@ describe("Settings › Node (ADR-0014)", () => {
       }).api,
     );
     expect(await screen.findByText("Licence")).toBeTruthy();
-    expect(screen.getByText("Pro")).toBeTruthy();
+    expect(screen.getByText("For teams")).toBeTruthy();
     expect(screen.getByText("Licensed to Jo Rivera")).toBeTruthy();
-    expect(screen.queryByText("See Pro")).toBeNull();
+    expect(screen.queryByText("See For teams")).toBeNull();
     expect(screen.getByText("Online")).toBeTruthy();
   });
 
@@ -243,7 +243,7 @@ describe("Settings › Node (ADR-0014)", () => {
     });
     show(fake(trial(9)).api);
     expect(await screen.findByText("Trial, 9 days left")).toBeTruthy();
-    expect(screen.getByText(/Get Pro to keep the Node running after that/)).toBeTruthy();
+    expect(screen.getByText(/Choose For teams to keep the Node running after that/)).toBeTruthy();
     cleanup();
     const opened: string[] = [];
     show(
@@ -255,8 +255,8 @@ describe("Settings › Node (ADR-0014)", () => {
       }).api,
     );
     expect(await screen.findByText("Trial ends in 2 days")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "See Pro" }));
-    await waitFor(() => expect(opened).toEqual([PRO_URL]));
+    fireEvent.click(screen.getByRole("button", { name: "See For teams" }));
+    await waitFor(() => expect(opened).toEqual([FOR_TEAMS_URL]));
   });
 
   it("licence ended: says sync and jobs stopped, nothing deleted, and how to add one", async () => {

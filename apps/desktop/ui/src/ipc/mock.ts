@@ -74,7 +74,7 @@ function noNode(): NodeOverview {
  */
 /**
  * The licence a mock Node reports: "trial" in the link gives a trial with 9 days left,
- * "trialend" one with 2 days left, "ended" a licence that ended (#377); otherwise Pro.
+ * "trialend" one with 2 days left, "ended" a licence that ended (#377); otherwise For teams.
  */
 function mockLicence(link: string): NodeLicence {
   const secs = Math.floor(Date.now() / 1000);

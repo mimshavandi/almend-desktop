@@ -44,7 +44,7 @@ The first time Almend opens, a card says what Almend is and offers a short tour 
 The tour points at a real control and waits for you to use it. Almend never picks a model, sends a message or starts a download for you, and nothing is sent anywhere. **Getting started** in the sidebar lists the steps:
 
 - **Essentials:** get a model, choose it for chat, send your first message, open the artifact it makes.
-- **Explore:** chats and projects, tools and approvals, memory, skills, dictation, and your Node (a Pro feature; Almend works fully without it). A tool's approval shows up in the list the first time one asks.
+- **Explore:** chats and projects, tools and approvals, memory, skills, dictation, and your Node (part of For teams; Almend works fully without it). A tool's approval shows up in the list the first time one asks.
 
 A step that needs a model waits until you have one. A download keeps running in the background, and the list shows its progress. Press Esc or select the × on a step to stop the tour; the checklist stays. Use the arrow in **Getting started** to collapse it and the × to hide it. Almend remembers how far you got, on this computer only.
 

@@ -71,8 +71,8 @@ function stoppedText(error: string | null): string {
 
 const KIND_ICON = { desktop: Laptop, node: Server, phone: Smartphone } as const;
 
-/** Where to get Pro; opened in the browser only when the person asks. */
-export const PRO_URL = "https://demios.io/pro";
+/** Where to read about For teams; opened in the browser only when the person asks. */
+export const FOR_TEAMS_URL = "https://almend.ai";
 
 const DAY_MS = 86_400_000;
 
@@ -87,7 +87,7 @@ export function daysLeft(unixSeconds: number, now = Date.now()): number {
 }
 
 function kindName(kind: LicenceKind): string {
-  return kind === "pro" ? "Pro" : kind === "founding" ? "Founding" : kind === "alpha" ? "Alpha" : "Trial";
+  return kind === "pro" ? "For teams" : kind === "founding" ? "Founding" : kind === "alpha" ? "Alpha" : "Trial";
 }
 
 /** True when the licence stops sync, jobs and pairing on the Node. */
@@ -110,15 +110,15 @@ function licenceStoppedText(licence: NodeLicence): string {
 }
 
 /** Settings › Node › Licence (#377; design: NodeSettings › Licence). */
-function LicenceFact({ licence, onSeePro }: { licence: NodeLicence; onSeePro: () => void }) {
-  const seePro = (
-    <Button variant="ghost" size="sm" icon={<ExternalLink {...ICON} aria-hidden="true" />} onClick={onSeePro}>
-      See Pro
+function LicenceFact({ licence, onSeeTeams }: { licence: NodeLicence; onSeeTeams: () => void }) {
+  const seeTeams = (
+    <Button variant="ghost" size="sm" icon={<ExternalLink {...ICON} aria-hidden="true" />} onClick={onSeeTeams}>
+      See For teams
     </Button>
   );
   if (licence.state === "valid" && licence.kind === "trial" && licence.expires_at !== null) {
     const left = daysLeft(licence.expires_at);
-    const help = `Ends ${dateText(licence.expires_at).replace(/ \d{4}$/, "")}. Get Pro to keep the Node running after that.`;
+    const help = `Ends ${dateText(licence.expires_at).replace(/ \d{4}$/, "")}. Choose For teams to keep the Node running after that.`;
     return (
       <dd>
         {left <= 3 ? (
@@ -129,7 +129,7 @@ function LicenceFact({ licence, onSeePro }: { licence: NodeLicence; onSeePro: ()
           `Trial, ${left} days left`
         )}
         <div className="dn-help">{help}</div>
-        {seePro}
+        {seeTeams}
       </dd>
     );
   }
@@ -169,9 +169,9 @@ export function NodeSettings({ api }: { api: Api }) {
   const toast = useToast();
   const [load, setLoad] = useState<Load>({ kind: "loading" });
   // Through the same native "Open link?" confirm as other links; nothing is sent by Demios.
-  const openPro = async () => {
+  const openTeams = async () => {
     try {
-      await api.openLink(PRO_URL);
+      await api.openLink(FOR_TEAMS_URL);
     } catch (e) {
       toast({ tone: "error", title: `Couldn't open the page. ${errorMessage(e)}` });
     }
@@ -334,8 +334,8 @@ export function NodeSettings({ api }: { api: Api }) {
           <InlineMessage
             tone="error"
             action={
-              <Button size="sm" onClick={() => void openPro()}>
-                See Pro
+              <Button size="sm" onClick={() => void openTeams()}>
+                See For teams
               </Button>
             }
           >
@@ -370,7 +370,7 @@ export function NodeSettings({ api }: { api: Api }) {
           {licence !== undefined && (
             <>
               <dt>Licence</dt>
-              <LicenceFact licence={licence} onSeePro={() => void openPro()} />
+              <LicenceFact licence={licence} onSeeTeams={() => void openTeams()} />
             </>
           )}
           <dt>Reached through</dt>

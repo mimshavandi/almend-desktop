@@ -4,7 +4,7 @@ import type { TourText } from "./types";
 // فارسی، شما (محترمانه). Right to left. Translated from the approved English in `en.ts`; for the
 // native-speaker review. Numbers are written in Persian digits. Words are joined with the
 // zero-width non-joiner (U+200C) as Persian writes them (می‌شود, مدل‌ها).
-// Product and control names (Almend, Node, Pro, Hugging Face, Enter) stay as they are written on screen.
+// Product and control names (Almend, Node, Hugging Face, Enter) stay as they are written on screen.
 export const fa: TourText = {
   // The app's own labels: nothing outside the tour is translated yet.
   controls: en.controls,
@@ -76,7 +76,7 @@ export const fa: TourText = {
     node: {
       label: "Node شما",
       title: "Node شما",
-      text: "Node یعنی Almend که روی دستگاهی که مال خودتان است اجرا می‌شود. گفتگوهای شما را بین دستگاه‌هایتان همگام نگه می‌دارد و وقتی برنامه بسته است کارها را اجرا می‌کند. این یک ویژگی Pro است، با دورهٔ آزمایشی ۱۴ روزه. Almend بدون آن هم کاملاً کار می‌کند.",
+      text: "Node یعنی Almend که روی دستگاهی که مال خودتان است اجرا می‌شود. گفتگوهای شما را بین دستگاه‌هایتان همگام نگه می‌دارد و وقتی برنامه بسته است کارها را اجرا می‌کند. این بخشی از «برای تیم‌ها» است، با دورهٔ آزمایشی ۱۴ روزه. Almend بدون آن هم کاملاً کار می‌کند.",
       where: "نمایش تنظیمات Node",
     },
   },
@@ -107,7 +107,7 @@ export const fa: TourText = {
     later: (reason) => `بعداً: ${reason}`,
     downloading: "در حال دانلود",
     downloadingPercent: (percent) => `در حال دانلود · ${percent}٪`,
-    pro: "Pro",
+    forTeams: "برای تیم‌ها",
     reasons: { needsModel: "به یک مدل نیاز دارد", needsArtifact: "به یک آرتیفکت نیاز دارد", whenToolAsks: "وقتی ابزاری بپرسد" },
   },
   coach: {

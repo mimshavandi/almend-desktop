@@ -2468,7 +2468,7 @@ mod tests {
         let Err(e) = Node::start(&dir.0, Vec::new(), &no_env).await else {
             panic!("expected a refusal");
         };
-        assert!(e.starts_with("The Node is part of Almend Pro"), "{e}");
+        assert!(e.starts_with("The Node is part of For teams"), "{e}");
         assert!(e.contains("dn node licence add"), "{e}");
         let store =
             server::open(&SecretsConfig::InsecurePlaintext.choice(), &dir.0, &no_env).unwrap();

@@ -73,7 +73,7 @@ export const de: TourText = {
     node: {
       label: "Ihr Node",
       title: "Ihr Node",
-      text: "Ein Node ist Almend, das auf einem Rechner läuft, der Ihnen gehört. Er hält Ihre Chats auf Ihren Geräten synchron und führt Aufgaben aus, während die App geschlossen ist. Er ist eine Pro-Funktion mit 14 Tagen Testzeit. Almend funktioniert auch ohne ihn vollständig.",
+      text: "Ein Node ist Almend, das auf einem Rechner läuft, der Ihnen gehört. Er hält Ihre Chats auf Ihren Geräten synchron und führt Aufgaben aus, während die App geschlossen ist. Er ist Teil von „Für Teams“, mit 14 Tagen Testzeit. Almend funktioniert auch ohne ihn vollständig.",
       where: "Node-Einstellungen anzeigen",
     },
   },
@@ -104,7 +104,7 @@ export const de: TourText = {
     later: (reason) => `Später: ${reason}`,
     downloading: "Wird heruntergeladen",
     downloadingPercent: (percent) => `Wird heruntergeladen · ${percent} %`,
-    pro: "Pro",
+    forTeams: "Für Teams",
     reasons: { needsModel: "braucht ein Modell", needsArtifact: "braucht ein Artefakt", whenToolAsks: "wenn ein Tool nachfragt" },
   },
   coach: {
