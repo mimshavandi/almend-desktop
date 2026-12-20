@@ -440,6 +440,20 @@ pub async fn choose_version(
     .await
 }
 
+/// What a chat shows about message versions: on or off, the devices to update first, and
+/// the forks made on two devices at the same time.
+#[tauri::command]
+pub async fn chat_versions(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+) -> IpcResult<crate::node_sync::ChatVersions> {
+    blocking(&state, move |s| {
+        crate::node_sync::chat_versions(&*s.db()?, conversation_id)
+            .map_err(|e| IpcError::new("storage", e))
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn stop_generation(state: AppStateRef<'_>, conversation_id: Id) -> IpcResult<bool> {
     Ok(chat::stop(&state, conversation_id))

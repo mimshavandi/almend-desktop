@@ -12,6 +12,8 @@ import {
   type ArtifactDetail,
   type ArtifactSummary,
   type ChatEvent,
+  type ChatVersions,
+  type MessageVersions,
   type Conversation,
   type SkillInfo,
   type TurnStarted,
@@ -131,6 +133,28 @@ function Shell({ api }: { api: Api }) {
   const [addonViews, setAddonViews] = useState<AddonViewSummary[]>([]);
   const [viewTicks, setViewTicks] = useState<Record<string, number>>({});
   const [chat, dispatch] = useReducer(chatReducer, initialChat);
+  // Message versions in the open chat (on or off, devices to update, forks), read again when
+  // the chat changes and when an answer starts or ends.
+  const [chatVersions, setChatVersions] = useState<ChatVersions | null>(null);
+  useEffect(() => {
+    const id = chat.conversationId;
+    if (id === null) {
+      setChatVersions(null);
+      return;
+    }
+    let live = true;
+    api.chatVersions(id).then(
+      (v) => {
+        if (live) setChatVersions(v);
+      },
+      (e: unknown) => {
+        if (live) setError(errorMessage(e));
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [api, chat.conversationId, chat.streamingId]);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // A cloud model was refused for a service's content: the chat offers to allow it (#478).
@@ -793,6 +817,49 @@ function Shell({ api }: { api: Api }) {
     }
   }, [api, chat.conversationId, onEvent, noteAnswerSkill]);
 
+  /** Edits a sent message and answers it; null once started, or why it couldn't be saved. */
+  const editMessage = useCallback(
+    async (messageId: Id, text: string): Promise<string | null> => {
+      const id = chat.conversationId;
+      if (id === null) return "The chat isn't open.";
+      setError(null);
+      dispatch({ kind: "sending" });
+      try {
+        const turn = await api.editMessage(id, messageId, text, onEvent);
+        dispatch({ kind: "turn_started", conversationId: id, turn, at: Date.now(), edited: messageId });
+        noteAnswerSkill(turn);
+        // The new version's "n of m" comes from the store.
+        void api.listMessages(id).then(
+          (messages) => dispatch({ kind: "versions", conversationId: id, messages }),
+          () => undefined, // The reload after the answer shows them too.
+        );
+        return null;
+      } catch (e) {
+        dispatch({ kind: "turn_failed" });
+        return errorMessage(e);
+      }
+    },
+    [api, chat.conversationId, onEvent, noteAnswerSkill],
+  );
+
+  /** Shows another version with its answers; its place once shown, or null. */
+  const chooseVersion = useCallback(
+    async (messageId: Id): Promise<MessageVersions | null> => {
+      const id = chat.conversationId;
+      if (id === null) return null;
+      try {
+        await api.chooseVersion(id, messageId);
+        const messages = await api.listMessages(id);
+        dispatch({ kind: "open", conversationId: id, messages, summary: chat.summary });
+        return messages.find((m) => m.id === messageId)?.versions ?? null;
+      } catch (e) {
+        toast({ tone: "error", title: errorMessage(e) });
+        return null;
+      }
+    },
+    [api, chat.conversationId, chat.summary, toast],
+  );
+
   // Stop by conversation, so ⌘. also works between Send and the reply that names the
   // assistant message.
   const stop = useCallback(async () => {
@@ -1326,6 +1393,11 @@ function Shell({ api }: { api: Api }) {
             }}
             onStop={() => void stop()}
             onRegenerate={() => void regenerate()}
+            versions={chatVersions}
+            onEditMessage={editMessage}
+            onChooseVersion={chooseVersion}
+            onRemoveDevice={(d) => setView({ kind: "settings", route: { section: "node", remove: d.id } })}
+            onManageDevices={() => setView({ kind: "settings", route: { section: "node" } })}
             contextNeeded={contextNeeded}
             rateLimited={rateLimited}
             newChatFor={newChatFor}

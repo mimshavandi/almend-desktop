@@ -449,4 +449,49 @@ describe("sync", () => {
     expect(await screen.findByText("Syncing now")).toBeTruthy();
     expect(screen.queryByText(/Sync stopped/)).toBeNull();
   });
+
+  it("names the device to update when this device keeps versions, and offers to remove it", async () => {
+    const { api, calls } = fake({
+      ...paired,
+      sync: {
+        ...paired.sync,
+        state: "stopped",
+        error: "Update Work phone, or remove it, first.",
+        held_by: [{ id: "p1", name: "Work phone", removable: true }],
+      },
+    });
+    show(api);
+    expect(await screen.findByText("Update Work phone, or remove it, first.")).toBeTruthy();
+    expect(screen.getByText("This device keeps message versions, and Work phone can't show them yet.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Remove Work phone…" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText("Remove Work phone?")).toBeTruthy();
+    const button = within(dialog).getByRole("button", { name: "Remove device" }) as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    fireEvent.click(button);
+    await waitFor(() => expect(calls).toContainEqual(["remove", "p1"]));
+  });
+
+  it("a Node that holds versions back can't be removed: only Sync now and Cancel", async () => {
+    const { api } = fake({
+      ...paired,
+      sync: { ...paired.sync, state: "stopped", error: "x", held_by: [{ id: "n1", name: "Home server", removable: false }] },
+    });
+    show(api);
+    expect(await screen.findByText("Update Home server, or remove it, first.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Remove Home server…" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(within(await screen.findByRole("alertdialog")).getByText("Forget Home server?")).toBeTruthy();
+  });
+
+  it("opened from a chat's Remove, asks to remove that device", async () => {
+    render(
+      <TooltipProvider>
+        <ToastProvider>
+          <NodeSettings api={fake(paired).api} remove="p1" />
+        </ToastProvider>
+      </TooltipProvider>,
+    );
+    expect(within(await screen.findByRole("alertdialog")).getByText("Remove Work phone?")).toBeTruthy();
+  });
 });

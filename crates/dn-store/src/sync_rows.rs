@@ -606,6 +606,23 @@ pub fn removal_of(
     })
 }
 
+/// The ids of the held messages of `conversation_id` that follow `parent` (its versions,
+/// once it has more than one), at most [`crate::chat::MAX_VERSIONS`] + 1: for sync, to tell a
+/// fork made on two devices at the same time. The chat lets it use the parent index.
+pub fn continuing(conn: &Connection, conversation_id: &str, parent: &str) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT id FROM store_messages WHERE conversation_id = ?1 AND parent_id = ?2
+         ORDER BY id LIMIT ?3",
+    )?;
+    let limit = crate::chat::MAX_VERSIONS as i64 + 1;
+    let ids = stmt
+        .query_map(rusqlite::params![conversation_id, parent, limit], |r| {
+            r.get(0)
+        })?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    Ok(ids)
+}
+
 /// Checks a synced message's stored parent against what is here: never itself, and a parent
 /// that is here is in the same chat. `''` (the chat's first) and a parent not here yet pass.
 pub fn check_parent(conn: &Connection, row: &MessageRow) -> Result<()> {

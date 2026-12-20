@@ -29,7 +29,7 @@ pub fn is_path(path: &str) -> bool {
 }
 
 /// A canonical message id (lowercase hyphenated UUID) and nothing else.
-fn parse_id(s: &str) -> Option<Id> {
+pub(crate) fn parse_id(s: &str) -> Option<Id> {
     let id: Id = serde_json::from_value(serde_json::Value::String(s.into())).ok()?;
     (id.to_string() == s).then_some(id)
 }

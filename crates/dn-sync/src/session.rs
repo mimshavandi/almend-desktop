@@ -424,6 +424,7 @@ fn versions_for_group(
     now_ms: u64,
 ) -> Result<()> {
     let store = |e: dn_store::StoreError| SyncError::Store(e.to_string());
+    crate::versions::remember_minors(conn, group.chain().node().id(), minors)?;
     if versions_on {
         return crate::versions::mark_seen(conn, now_ms);
     }
@@ -441,34 +442,10 @@ fn versions_for_group(
         .filter(|(id, _)| {
             minors.get(&id.to_hex()).copied().unwrap_or(0) < crate::versions::VERSIONS_MINOR
         })
-        .map(|(_, m)| shown_name(&m.name))
+        .map(|(_, m)| crate::versions::shown_name(&m.name))
         .min()
         .unwrap_or_else(|| "your Node".into());
     Err(SyncError::VersionsHeld(behind))
-}
-
-/// The most characters of a device name the refusal shows.
-const SHOWN_NAME_CHARS: usize = 40;
-
-/// A device name as the refusal shows it: control and format characters (direction marks
-/// included) left out, spaces collapsed, and at most [`SHOWN_NAME_CHARS`] characters.
-fn shown_name(name: &str) -> String {
-    let clean: String = name
-        .chars()
-        .filter(|c| !c.is_control() && !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}'))
-        .collect();
-    let words: Vec<&str> = clean.split_whitespace().collect();
-    let joined = words.join(" ");
-    if joined.chars().count() <= SHOWN_NAME_CHARS {
-        return if joined.is_empty() {
-            "a device".into()
-        } else {
-            joined
-        };
-    }
-    let mut cut: String = joined.chars().take(SHOWN_NAME_CHARS - 1).collect();
-    cut.push('…');
-    cut
 }
 
 /// One sync round with the Node on `ch` (connected with [`crate::transport::connect`]).
@@ -1904,6 +1881,13 @@ mod tests {
         }
         a.sync(&node).await.unwrap();
         assert!(!store_versions(&a), "the listed device is at 9");
+        // A keeps the minors for the hint "Versions turn on once … is updated".
+        let kept = crate::versions::group_minors(&a.db.lock().unwrap()).unwrap();
+        assert_eq!(kept[&late.id().to_hex()], 9);
+        assert_eq!(
+            kept[&a.keys.id().to_hex()],
+            crate::transport::PROTOCOL_MINOR
+        );
         crate::devices::DeviceList::remove(&node.db.lock().unwrap(), late.id(), 2).unwrap();
         a.sync(&node).await.unwrap();
         assert!(store_versions(&a));
@@ -1911,11 +1895,15 @@ mod tests {
 
     #[test]
     fn a_device_name_is_shown_clean_and_short() {
-        assert_eq!(shown_name("Work  laptop"), "Work laptop");
-        assert_eq!(shown_name("Evil\u{202e}pot\n"), "Evilpot");
-        assert_eq!(shown_name("\u{200b}"), "a device");
-        let long = shown_name(&"x".repeat(100));
-        assert_eq!(long.chars().count(), SHOWN_NAME_CHARS);
+        assert_eq!(crate::versions::shown_name("Work  laptop"), "Work laptop");
+        assert_eq!(crate::versions::shown_name("Evil\u{202e}pot\n"), "Evilpot");
+        assert_eq!(crate::versions::shown_name("\u{200b}"), "a device");
+        assert_eq!(
+            crate::versions::shown_name("Pho\u{00ad}ne\u{061c}\u{2060}"),
+            "Phone"
+        );
+        let long = crate::versions::shown_name(&"x".repeat(100));
+        assert_eq!(long.chars().count(), crate::versions::SHOWN_NAME_CHARS);
         assert!(long.ends_with('…'));
     }
 

@@ -58,6 +58,131 @@ pub struct SyncStatus {
     pub error: Option<String>,
     /// Changes from other devices applied in the last round that worked.
     pub applied: usize,
+    /// When sync stopped because this device keeps message versions: the devices to update
+    /// or remove first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub held_by: Vec<BehindDevice>,
+}
+
+/// A device the group waits for before message versions turn on: it was last seen below
+/// protocol minor 10.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct BehindDevice {
+    /// Its device id (hex), for Remove.
+    pub id: String,
+    /// As versions notices show it (`dn_sync::versions::shown_name`).
+    pub name: String,
+    /// It can be removed from the group: any member but the Node.
+    pub removable: bool,
+}
+
+/// A message continued on two or more devices at the same time: the versions that continue
+/// it, and those devices' names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ChatFork {
+    pub messages: Vec<dn_core::Id>,
+    pub devices: Vec<String>,
+}
+
+/// What a chat shows about message versions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ChatVersions {
+    /// Edit keeps versions on this device.
+    pub on: bool,
+    /// The most versions a message keeps.
+    pub max: usize,
+    /// With versions off: the devices to update before they turn on, by name. Empty before
+    /// the first sync, and with no Node.
+    pub behind: Vec<BehindDevice>,
+    pub forks: Vec<ChatFork>,
+}
+
+/// The group's chain as this device holds it, if a Node is paired.
+fn chain(db: &rusqlite::Connection) -> Result<Option<dn_sync::membership::Chain>, String> {
+    let Some(l) = link::get(db).map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    dn_sync::membership::load(db, &l.node.keys).map_err(|e| e.to_string())
+}
+
+/// The members last seen below minor 10, by name. This device is at this build's minor, so
+/// it is never one of them.
+pub fn behind(db: &rusqlite::Connection) -> Result<Vec<BehindDevice>, String> {
+    let Some(chain) = chain(db)? else {
+        return Ok(Vec::new());
+    };
+    let minors = dn_sync::versions::group_minors(db).map_err(|e| e.to_string())?;
+    if minors.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out: Vec<BehindDevice> = chain
+        .current_members()
+        .filter(|(id, _)| {
+            minors.get(&id.to_hex()).copied().unwrap_or(0) < dn_sync::versions::VERSIONS_MINOR
+        })
+        .map(|(id, m)| BehindDevice {
+            id: id.to_hex(),
+            name: dn_sync::versions::shown_name(&m.name),
+            removable: m.kind != dn_sync::devices::DeviceKind::Node,
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+    Ok(out)
+}
+
+/// What the chat `conversation_id` shows about versions.
+pub fn chat_versions(
+    db: &rusqlite::Connection,
+    conversation_id: dn_core::Id,
+) -> Result<ChatVersions, String> {
+    let store = |e: dn_store::StoreError| e.to_string();
+    let on = dn_store::chat::versions_on(db).map_err(store)?;
+    let behind = if on { Vec::new() } else { behind(db)? };
+    let mut forks = Vec::new();
+    let all = dn_sync::versions::forks(db).map_err(|e| e.to_string())?;
+    if !all.is_empty() {
+        let chain = chain(db)?;
+        for (after, devices) in all {
+            let Some(after_id) = crate::search_suggestions::parse_id(&after) else {
+                continue;
+            };
+            match dn_store::chat::get_message(db, after_id) {
+                Ok(m) if m.conversation_id == conversation_id => {}
+                Ok(_) | Err(dn_store::StoreError::NotFound(_)) => continue,
+                Err(e) => return Err(e.to_string()),
+            }
+            let names: Vec<String> = devices
+                .iter()
+                .filter_map(|d| dn_sync::identity::DeviceId::from_hex(d))
+                .filter_map(|d| {
+                    chain
+                        .as_ref()?
+                        .member(d)
+                        .map(|m| dn_sync::versions::shown_name(&m.name))
+                })
+                .collect();
+            if names.len() < devices.len() {
+                tracing::warn!("a fork names a device this device doesn't know; not shown");
+                continue;
+            }
+            let messages =
+                dn_store::sync_rows::continuing(db, &conversation_id.to_string(), &after)
+                    .map_err(store)?
+                    .iter()
+                    .filter_map(|id| crate::search_suggestions::parse_id(id))
+                    .collect();
+            forks.push(ChatFork {
+                messages,
+                devices: names,
+            });
+        }
+    }
+    Ok(ChatVersions {
+        on,
+        max: dn_store::chat::MAX_VERSIONS,
+        behind,
+        forks,
+    })
 }
 
 /// The background task and its status.
@@ -196,6 +321,21 @@ pub fn leave(state: &AppState) -> Result<bool, String> {
     Ok(all_keys)
 }
 
+/// The devices to update or remove before this device, which keeps versions, can sync.
+fn held_by(state: &Arc<AppState>) -> Vec<BehindDevice> {
+    let found = state
+        .db()
+        .map_err(|e| e.message.clone())
+        .and_then(|db| behind(&db));
+    match found {
+        Ok(list) => list,
+        Err(e) => {
+            tracing::warn!("couldn't list the devices holding message versions back: {e}");
+            Vec::new()
+        }
+    }
+}
+
 /// Whether waiting won't help: sync stops at once.
 fn lasting(e: &SyncError) -> bool {
     matches!(
@@ -255,6 +395,7 @@ async fn run_loop(state: Arc<AppState>, generation: u64) {
                         failures: 0,
                         error: None,
                         applied: report.applied,
+                        held_by: Vec::new(),
                     }
                 });
                 after_purge(&state, &report).await;
@@ -267,6 +408,10 @@ async fn run_loop(state: Arc<AppState>, generation: u64) {
                     s.failures += 1;
                     failures = s.failures;
                     s.error = Some(message(&e));
+                    s.held_by = match &e {
+                        SyncError::VersionsHeld(_) => held_by(&state),
+                        _ => Vec::new(),
+                    };
                     s.state = if lasting(&e) || s.failures >= MAX_FAILURES {
                         SyncState::Stopped
                     } else {
@@ -371,6 +516,23 @@ async fn after_purge(state: &Arc<AppState>, report: &Report) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With no Node paired, a chat's versions view is on, with nothing to update and no
+    /// forks; with versions off and no sync yet, still nobody is named.
+    #[test]
+    fn a_chat_without_a_node_names_no_device() {
+        let state = AppState::in_memory().unwrap();
+        let db = state.db().unwrap();
+        let c = dn_store::chat::create_conversation(&db, "Plans").unwrap();
+        dn_store::chat::set_versions_on(&db, true).unwrap();
+        let v = chat_versions(&db, c.id).unwrap();
+        assert!(v.on);
+        assert_eq!(v.max, dn_store::chat::MAX_VERSIONS);
+        assert!(v.behind.is_empty() && v.forks.is_empty());
+        dn_store::chat::set_versions_on(&db, false).unwrap();
+        let v = chat_versions(&db, c.id).unwrap();
+        assert!(!v.on && v.behind.is_empty());
+    }
 
     /// A round's blocking step that started before sync ended writes nothing after it:
     /// no change logging switched back on, no device keys made.

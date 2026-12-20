@@ -165,7 +165,7 @@ type Load = { kind: "loading" } | { kind: "error"; message: string } | { kind: "
  * - Who can connect (#308): the Node's own network by default, or a warning when it was set
  *   up to be reachable from outside. An older Node doesn't say, and the row isn't shown.
  */
-export function NodeSettings({ api }: { api: Api }) {
+export function NodeSettings({ api, remove }: { api: Api; remove?: string | undefined }) {
   const toast = useToast();
   const [load, setLoad] = useState<Load>({ kind: "loading" });
   // Through the same native "Open link?" confirm as other links; nothing is sent by Demios.
@@ -195,6 +195,15 @@ export function NodeSettings({ api }: { api: Api }) {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  // Opened from a chat's "Remove Work laptop…": the confirmation opens once the list is in.
+  const asked = useRef(false);
+  useEffect(() => {
+    if (remove === undefined || asked.current || load.kind !== "ready") return;
+    asked.current = true;
+    const d = load.view.devices.find((x) => x.id === remove && !x.this_device);
+    if (d !== undefined) setRemoving(d);
+  }, [remove, load]);
 
   if (load.kind === "loading") {
     return (
@@ -298,6 +307,9 @@ export function NodeSettings({ api }: { api: Api }) {
   const status = view.status;
   const licence = status?.licence;
   const blocked = view.online && licenceBlocks(licence);
+  // Sync stopped because this device keeps message versions and a device can't show them.
+  const held = view.sync.held_by?.[0];
+  const heldDevice = held?.removable === true ? view.devices.find((d) => d.id === held.id && !d.this_device) : undefined;
   return (
     <>
       <section className="card node-card" aria-labelledby="node-h">
@@ -348,7 +360,32 @@ export function NodeSettings({ api }: { api: Api }) {
         {!blocked && view.sync.state === "retrying" && view.sync.error !== null && (
           <InlineMessage tone="warning">{view.sync.error} Trying again soon.</InlineMessage>
         )}
-        {!blocked && view.sync.state === "stopped" && (
+        {!blocked && view.sync.state === "stopped" && held !== undefined && (
+          <InlineMessage
+            tone="error"
+            action={
+              <>
+                {heldDevice !== undefined && (
+                  <Button size="sm" disabled={busy} onClick={() => setRemoving(heldDevice)}>
+                    Remove {held.name}…
+                  </Button>
+                )}
+                <Button size="sm" disabled={busy} onClick={() => void syncNow()}>
+                  Sync now
+                </Button>
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => setForgetting(true)}>
+                  Cancel
+                </Button>
+              </>
+            }
+          >
+            Update {held.name}, or remove it, first.
+            <div className="dn-help">
+              This device keeps message versions, and {held.name} can't show them yet.
+            </div>
+          </InlineMessage>
+        )}
+        {!blocked && view.sync.state === "stopped" && held === undefined && (
           <InlineMessage
             tone="error"
             action={

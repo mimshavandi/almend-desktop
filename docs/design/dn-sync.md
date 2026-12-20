@@ -133,6 +133,8 @@ Fields marked as text are chat titles, project names and instructions, add-on me
 ### 6.3 Messages
 Messages are append records, so two devices that add to one chat at the same time both keep their messages. They are shown in order of (HLC, id). Both devices then show the same order, even if it interleaves two conversations. The chat shows a one-line notice where that happens: "Messages from two devices at the same time."
 
+With message versions on, a message continues the one it follows (its stored parent). When two devices continue the same message without knowing of each other's message, each device notes that **fork** as it applies the other's message: the other device's change doesn't include the message already held there (by its `deps`), or that message is this device's own and not sent yet. A version made after seeing the other (an edit) isn't one. The chat marks such versions "Continued on two devices" and names the devices. Each device also keeps the protocol minor of every member from the Node's `SyncState`, so a chat with versions off can say which device to update.
+
 ### 6.4 Artifact versions
 Today a version is numbered `n` inside its artifact, so two devices that each add a version would both create the same `n`. Before artifacts sync, `dn-artifacts` needs a migration:
 - each version gets its own UUIDv7 id and names its parent version by id;

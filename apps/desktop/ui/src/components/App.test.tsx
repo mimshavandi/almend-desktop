@@ -635,6 +635,13 @@ function fakeApi() {
     regenerate: async () => {
       throw { code: "invalid_input", message: "Nothing to regenerate." };
     },
+    editMessage: async () => {
+      throw { code: "invalid_input", message: "Only a message you sent, and that is shown, can be edited." };
+    },
+    chooseVersion: async () => {
+      throw { code: "invalid_input", message: "message versions are off" };
+    },
+    chatVersions: async () => ({ on: true, max: 20, behind: [], forks: [] }),
     stopGeneration: async () => true,
     getSettings: async () => settings,
     getTour: async () => tourState,
@@ -896,7 +903,7 @@ describe("App", () => {
     expect(show.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByText("The person's flight is LH 2024.")).toBeTruthy();
     // Every message stays on screen.
-    expect(screen.getByTestId("message-user").textContent).toBe("Where was I?");
+    expect(screen.getByTestId("message-user").querySelector(".bubble")?.textContent).toBe("Where was I?");
 
     // A chat still too long: the error offers a new chat; the message is kept.
     const failed =

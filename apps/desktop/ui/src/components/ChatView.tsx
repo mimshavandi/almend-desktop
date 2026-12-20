@@ -7,6 +7,9 @@ import {
   type ApprovalDecision,
   type ApprovalPrompt,
   type ArtifactType,
+  type BehindDevice,
+  type ChatVersions,
+  type MessageVersions,
   type ChatFile,
   type Id,
   type ModelCatalog,
@@ -37,6 +40,9 @@ import { ModelBadge } from "./ModelBadge";
 import { Badge, Button, ICON, IconButton, InlineMessage, Select, Skeleton } from "./primitives";
 import { ApprovalCard, ToolCallCard, UnknownOutcomeCard } from "./ToolCards";
 import { useToast } from "./toast";
+import { UserMessage } from "./UserMessage";
+
+type UserActions = Omit<Parameters<typeof UserMessage>[0], "m" | "text">;
 
 interface Props {
   state: ChatState;
@@ -59,6 +65,16 @@ interface Props {
   onSend: (text: string) => Promise<boolean>;
   onStop: () => void;
   onRegenerate: () => void;
+  /** Message versions in this chat: on or off, the devices to update, forks made on two devices. */
+  versions?: ChatVersions | null;
+  /** Edits a sent message; resolves to null once the answer started, or to why it couldn't be saved. */
+  onEditMessage?: (id: Id, text: string) => Promise<string | null>;
+  /** Shows another version; resolves to its place ("1 of 2") once shown, or null if it wasn't. */
+  onChooseVersion?: (id: Id) => Promise<MessageVersions | null>;
+  /** Opens the Remove device confirmation for a device that holds versions back. */
+  onRemoveDevice?: (d: BehindDevice) => void;
+  /** Opens Settings at the device list. */
+  onManageDevices?: () => void;
   /** Failed answers whose model has no known context size: message id → model ref. */
   contextNeeded?: Record<Id, string>;
   /** Answers stopped by a provider's limit (#854), with when the error arrived. */
@@ -255,6 +271,24 @@ export function ChatView(p: Props) {
   }, [focusAfterRemove, fileCount]);
   const streaming = p.state.streamingId !== null;
   const lastId = p.state.messages[p.state.messages.length - 1]?.id;
+  const lastUserId = p.state.messages.filter((m) => m.role === "user").at(-1)?.id;
+  // Read out after a switch between versions (polite).
+  const [versionSaid, setVersionSaid] = useState("");
+  const forkOf = (id: Id) => p.versions?.forks.find((f) => f.messages.includes(id))?.devices;
+  const userActions = (m: StoredMessage): UserActions => ({
+    pinned: m.id === lastUserId,
+    busy: streaming || p.state.awaiting,
+    versions: p.versions ?? null,
+    fork: forkOf(m.id),
+    onEdit: (text) => p.onEditMessage?.(m.id, text) ?? Promise.resolve("Editing isn't available here."),
+    onChoose: (id) => {
+      void p.onChooseVersion?.(id).then((v) => {
+        if (v !== null) setVersionSaid(`Version ${v.index} of ${v.count}`);
+      });
+    },
+    onRemoveDevice: (d) => p.onRemoveDevice?.(d),
+    onManageDevices: () => p.onManageDevices?.(),
+  });
   const chatArtifactIds = new Set(Object.values(p.artifactCards).flatMap((cards) => cards.map((c) => c.id)));
 
   // Follow the stream while the reader is near the bottom.
@@ -444,9 +478,13 @@ export function ChatView(p: Props) {
                   rateLimited={p.rateLimited?.[m.id]}
                   onChooseModel={p.onChooseModel}
                   switched={m.model != null && p.model !== null && m.model !== p.model}
+                  user={m.role === "user" ? userActions(m) : undefined}
                 />
                 </Fragment>
               ))}
+          <div className="sr-only" role="status" aria-live="polite">
+            {versionSaid}
+          </div>
           {!p.loading && switchedSince(p.state.messages, p.model) && <SwitchLine model={p.model} catalog={p.catalog} />}
           {p.approvals.map((a) => (
             <ApprovalCard
@@ -704,7 +742,10 @@ export function Message({
   rateLimited,
   onChooseModel,
   switched = false,
+  user,
 }: {
+  /** For a message the person sent: its actions (time, Copy, Edit, versions). */
+  user?: UserActions | undefined;
   /** Label of the skill this answer was written with. */
   skill?: string | undefined;
   m: StoredMessage;
@@ -760,6 +801,7 @@ export function Message({
   const fix = m.role === "user" ? parseFixMessage(text) : null;
   if (fix !== null && chatArtifactIds?.has(fix.artifactId) === true) return <FixRow fix={fix} />;
   if (m.role === "user") {
+    if (user !== undefined) return <UserMessage m={m} text={text} {...user} />;
     return (
       <article className="msg msg-user" aria-label="You" data-testid="message-user">
         <div className="bubble">{text}</div>

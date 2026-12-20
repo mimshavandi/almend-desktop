@@ -50,7 +50,10 @@ export interface ChatState {
 export type ChatAction =
   | { kind: "open"; conversationId: Id | null; messages: StoredMessage[]; summary?: ChatSummary | null }
   | { kind: "sending" }
-  | { kind: "turn_started"; conversationId: Id; turn: TurnStarted; at: number }
+  /** `edited`: the turn answers an edit of that message, which it replaces on screen with what followed it. */
+  | { kind: "turn_started"; conversationId: Id; turn: TurnStarted; at: number; edited?: Id }
+  /** Versions read again after an edit: each message's "n of m", by id. */
+  | { kind: "versions"; conversationId: Id; messages: StoredMessage[] }
   | { kind: "event"; event: ChatEvent; at: number }
   | { kind: "turn_failed" };
 
@@ -180,9 +183,13 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "turn_started": {
       if (action.conversationId !== state.conversationId) return state.awaiting ? { ...state, awaiting: false } : state;
       const { user_message, assistant_message } = action.turn;
-      // Regenerate replaces everything after the last user message.
+      // Regenerate replaces everything after the last user message; an edit, the edited
+      // message and everything after it (kept behind the arrows with versions on).
       let base = state.messages;
-      if (user_message === null) {
+      const editedAt = action.edited === undefined ? -1 : base.findIndex((m) => m.id === action.edited);
+      if (editedAt !== -1 && user_message !== null) {
+        base = [...base.slice(0, editedAt), user_message];
+      } else if (user_message === null) {
         const lastUser = base.map((m) => m.role).lastIndexOf("user");
         base = base.slice(0, lastUser + 1);
       } else {
@@ -240,6 +247,20 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     }
     case "turn_failed":
       return { ...state, streamingId: null, awaiting: false, pending: {}, summarising: null, activity: null };
+    case "versions": {
+      if (action.conversationId !== state.conversationId) return state;
+      const byId = new Map(action.messages.map((m) => [m.id, m.versions]));
+      const messages = state.messages.map((m) => {
+        if (!byId.has(m.id)) return m;
+        const v = byId.get(m.id);
+        if (v === undefined) {
+          const { versions: _drop, ...rest } = m;
+          return rest;
+        }
+        return { ...m, versions: v };
+      });
+      return { ...state, messages };
+    }
   }
 }
 
