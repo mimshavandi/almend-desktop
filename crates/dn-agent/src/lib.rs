@@ -32,5 +32,5 @@ pub use chat_skill::ChatSkill;
 pub use dn_core::run::{RunMeter, RunResult, StopReason};
 pub use manifest::{AgentManifest, ManifestError, SkillKind, SkillManifest, tool_name};
 pub use prompt::{Prompt, PromptError, PromptRegistry};
-pub use tool::{BoxFuture, NoTools, ToolContext, ToolExecutor, ToolOutput};
+pub use tool::{BoxFuture, NoTools, ToolContext, ToolExecutor, ToolFailure, ToolOutput};
 pub use tool_search::{SEARCH_TOOL, SearchingTools};
