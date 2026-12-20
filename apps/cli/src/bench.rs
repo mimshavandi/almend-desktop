@@ -220,6 +220,7 @@ async fn chat_once(
             StreamEvent::ToolCall { .. }
             | StreamEvent::ToolCallProgress { .. }
             | StreamEvent::WebCitations { .. }
+            | StreamEvent::WebSearchRan
             | StreamEvent::SearchSuggestions { .. } => {}
         }
     }

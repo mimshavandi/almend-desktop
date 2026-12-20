@@ -823,6 +823,7 @@ export function Message({
             result={c.call.summary}
             tries={c.tries.map((t) => ({ args: t.arguments, result: t.summary }))}
             failure={c.call.status === "error" ? (c.call.failure ?? "failed") : undefined}
+            afterRead={c.call.afterRead}
             onRetry={retry && !streaming ? onRetry : undefined}
             onReconnect={onOpenToolSettings}
           />
