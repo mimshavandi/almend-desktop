@@ -299,6 +299,22 @@ pub fn build(
     Ok((vector, sealed))
 }
 
+/// For tests: a snapshot opened, changed by `f` and sealed again by the Node, as a Node
+/// that sends something odd would.
+#[cfg(test)]
+pub(crate) fn rewritten(
+    sealed: &[u8],
+    key: &GroupKey,
+    node: &DeviceKeys,
+    group: GroupId,
+    f: impl FnOnce(&mut Value),
+) -> Vec<u8> {
+    let bytes = open_blob(LABEL, sealed, key, &node.public()).unwrap();
+    let mut v: Value = serde_json::from_slice(&bytes).unwrap();
+    f(&mut v);
+    seal_blob(LABEL, &group, &serde_json::to_vec(&v).unwrap(), node, key).unwrap()
+}
+
 /// The Node's snapshot of its current state: the stored one if the state hasn't moved on
 /// since, otherwise a new one, stored in its place. Returns its vector and size.
 pub fn current(
@@ -456,11 +472,12 @@ pub fn install(
     // its versions replace this device's.
     tx.execute("DELETE FROM sync_conflicts", [])?;
     // Every change it covers counts as applied here: the latest moves the clock the bound on
-    // a new message counts from (dn-sync.md §6.3.1).
+    // a new message counts from (dn-sync.md §6.3.1). No write counts as later than the Node's
+    // own clock, which this device has just accepted.
     if let Some(latest) = body
         .records
         .iter()
-        .flat_map(|r| r.writes.iter().map(|w| Hlc(w.hlc).millis()))
+        .flat_map(|r| r.writes.iter().map(|w| Hlc(w.hlc.min(body.hlc)).millis()))
         .max()
     {
         let hlc_ms =

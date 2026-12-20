@@ -84,27 +84,65 @@ pub fn switch_on(conn: &Connection, now_ms: u64) -> Result<()> {
     Ok(())
 }
 
-/// On the Node: the minor of each current member of `chain`, the Node at this build's. A
-/// member with no row reads as 0: not seen since it updated.
+/// On the Node: the minor of each current member, the Node at this build's: every member of
+/// `chain`, and every device on the list (`sync_devices`) that isn't removed, so a device paired
+/// but not yet added to the chain counts too. A member with no row reads as 0: not seen since
+/// it updated.
 pub fn minors(conn: &Connection, chain: &Chain) -> Result<BTreeMap<String, u16>> {
     let me = chain.node().id();
+    let mut ids: Vec<String> = chain.current_members().map(|(d, _)| d.to_hex()).collect();
+    {
+        let mut stmt = conn.prepare("SELECT id FROM sync_devices WHERE removed_at IS NULL")?;
+        for id in stmt.query_map([], |r| r.get::<_, String>(0))? {
+            ids.push(id?);
+        }
+    }
     let mut out = BTreeMap::new();
-    for (device, _) in chain.current_members() {
-        let minor = if device == me {
+    for device in ids {
+        let minor = if device == me.to_hex() {
             crate::transport::PROTOCOL_MINOR
         } else {
             conn.query_row(
                 "SELECT minor FROM sync_member_minor WHERE device = ?1",
-                [device.to_hex()],
+                [&device],
                 |r| r.get::<_, i64>(0),
             )
             .optional()?
             .and_then(|m| u16::try_from(m).ok())
             .unwrap_or(0)
         };
-        out.insert(device.to_hex(), minor);
+        out.insert(device, minor);
     }
     Ok(out)
+}
+
+/// On the Node: whether a device's claim that versions were on (`SyncStart.versions_on`) is
+/// taken. Only from a device at [`VERSIONS_MINOR`] or later, and never while a current member
+/// was last seen below it: such a member's device can't show versions. The claim is for a Node
+/// restored from a backup, whose `sync_member_minor` starts empty: until it sees each member
+/// again, nobody is recorded below 10, so the claim of a device that has seen versions on is
+/// taken, and a device below 10 is then refused at its next sync.
+pub fn honors_claim(conn: &Connection, chain: &Chain, peer_minor: u16) -> Result<bool> {
+    if peer_minor < VERSIONS_MINOR {
+        return Ok(false);
+    }
+    let me = chain.node().id().to_hex();
+    for (device, minor) in minors(conn, chain)? {
+        if device == me {
+            continue;
+        }
+        let recorded: Option<i64> = conn
+            .query_row(
+                "SELECT minor FROM sync_member_minor WHERE device = ?1",
+                [&device],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if recorded.is_some() && minor < VERSIONS_MINOR {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// On the Node: switches versions on if every current member of `chain` is at

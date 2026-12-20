@@ -147,7 +147,8 @@ pub trait Collection: Sync {
     fn purge(&self, conn: &Connection, id: &str, at_ms: i64) -> Result<()>;
     /// Sees the physical time (`hlc_ms`) of a change applied here, any change: the bound on
     /// a new message's time counts from the latest one (dn-sync.md §6.3.1). Only the device's
-    /// messages keep it; the Node writes no messages of its own.
+    /// messages keep it: the Node writes no messages of its own, so the bound never applies
+    /// there.
     fn observe_clock(&self, _conn: &Connection, _hlc_ms: i64) -> Result<()> {
         Ok(())
     }
@@ -814,7 +815,14 @@ pub fn scan(
         }
     }
     if !unsent.is_empty() {
-        dn_store::chat::redate(conn, &unsent, now).map_err(store)?;
+        // A put-back of one of them moves with it, if it isn't sent yet either.
+        let mut put_backs = Vec::new();
+        for (m, after) in dn_store::chat::put_backs_of(conn, &unsent).map_err(store)? {
+            if field_write(conn, "message", &m, "")?.is_none() {
+                put_backs.push((m, after));
+            }
+        }
+        dn_store::chat::redate(conn, &unsent, &put_backs, now).map_err(store)?;
     }
     let tx = conn.unchecked_transaction()?;
     let since = scan_rev(&tx)?;
@@ -1629,6 +1637,131 @@ mod tests {
         assert_eq!(shown(&a.conn, c.id), shown(&b.conn, c.id));
         // Sent once: nothing more goes out.
         assert!(a.send(&key, NOW + 4).is_empty());
+    }
+
+    /// A move record built by hand from `fields`, by `author`, at `hlc`.
+    fn move_change(
+        author: DeviceId,
+        seq: u64,
+        hlc: Hlc,
+        id: &str,
+        fields: Map<String, Value>,
+    ) -> Change {
+        Change {
+            group: GROUP,
+            epoch: 0,
+            author,
+            seq,
+            deps: crate::change::Vector::default(),
+            hlc,
+            ops: vec![Op::Append {
+                collection: "message".into(),
+                id: id.to_owned(),
+                value: Value::Object(fields),
+            }],
+        }
+    }
+
+    /// A move naming another chat is skipped and not recorded, so a later genuine move still
+    /// applies; and an older move loses to a newer one.
+    #[test]
+    fn a_bogus_move_is_skipped_unrecorded_and_an_older_move_loses() {
+        let (mut a, mut b, key, members) = pair();
+        versions_on(&a.conn);
+        let c = chat::create_conversation(&a.conn, "Plans").unwrap();
+        let other = chat::create_conversation(&a.conn, "Other").unwrap();
+        let q = chat::add_message(&a.conn, c.id, NewMessage::user_text("q")).unwrap();
+        let r = chat::add_message(&a.conn, c.id, NewMessage::user_text("r")).unwrap();
+        let next = chat::add_message(&a.conn, c.id, NewMessage::user_text("next")).unwrap();
+        let x = chat::add_message(&a.conn, other.id, NewMessage::user_text("x")).unwrap();
+        b.take(&a.send(&key, NOW), &key, &members, NOW + 1);
+        let id = next.id.to_string();
+        let mut fields = Messages.read(&b.conn, &id).unwrap().unwrap();
+        // Changes from A in order, built by hand so their times can go backwards.
+        let seq0 = inbox::vector(&b.conn).unwrap().get(a.keys.id());
+        // Into another chat, at a later time: skipped, nothing recorded.
+        let mut bogus = fields.clone();
+        bogus.insert("conversation_id".into(), other.id.to_string().into());
+        bogus.insert("parent_id".into(), x.id.to_string().into());
+        let far = Hlc::from_parts(NOW + 20, 0);
+        apply(
+            &b.conn,
+            &store_collections(),
+            &move_change(a.keys.id(), seq0 + 1, far, &id, bogus),
+            b.keys.id(),
+            NOW + 2,
+        )
+        .unwrap();
+        assert_eq!(stored_parent_of(&b.conn, next.id), Some(r.id.to_string()));
+        assert!(
+            field_write(&b.conn, "message", &id, PARENT)
+                .unwrap()
+                .unwrap()
+                .hlc
+                < far
+        );
+        // A genuine move at an earlier time than the bogus one still applies: it was never
+        // recorded.
+        fields.insert("parent_id".into(), q.id.to_string().into());
+        let newer = Hlc::from_parts(NOW + 15, 0);
+        apply(
+            &b.conn,
+            &store_collections(),
+            &move_change(a.keys.id(), seq0 + 2, newer, &id, fields.clone()),
+            b.keys.id(),
+            NOW + 3,
+        )
+        .unwrap();
+        assert_eq!(stored_parent_of(&b.conn, next.id), Some(q.id.to_string()));
+        // An older move loses.
+        fields.insert("parent_id".into(), r.id.to_string().into());
+        let older = Hlc::from_parts(NOW + 12, 0);
+        apply(
+            &b.conn,
+            &store_collections(),
+            &move_change(a.keys.id(), seq0 + 3, older, &id, fields),
+            b.keys.id(),
+            NOW + 4,
+        )
+        .unwrap();
+        assert_eq!(stored_parent_of(&b.conn, next.id), Some(q.id.to_string()));
+    }
+
+    /// A message written with no change behind it fails, rather than going unclamped.
+    #[test]
+    fn a_message_written_without_its_change_fails() {
+        let (a, _b, _key, _members) = pair();
+        let c = chat::create_conversation(&a.conn, "Plans").unwrap();
+        let m = chat::add_message(&a.conn, c.id, NewMessage::user_text("q")).unwrap();
+        let fields = Messages.read(&a.conn, &m.id.to_string()).unwrap().unwrap();
+        let fresh = dn_core::Id::new().to_string();
+        assert!(matches!(
+            Messages.write(&a.conn, &fresh, &fields, &[]),
+            Err(SyncError::Protocol(_))
+        ));
+    }
+
+    /// A change that carries only a move raises the clock floor too.
+    #[test]
+    fn a_move_raises_the_clock_floor() {
+        let (mut a, mut b, key, members) = pair();
+        versions_on(&a.conn);
+        let c = chat::create_conversation(&a.conn, "Plans").unwrap();
+        let q = chat::add_message(&a.conn, c.id, NewMessage::user_text("q")).unwrap();
+        let next = chat::add_message(&a.conn, c.id, NewMessage::user_text("next")).unwrap();
+        b.take(&a.send(&key, NOW), &key, &members, NOW + 1);
+        chat::add_message_after(&a.conn, q.id, NewMessage::user_text("back")).unwrap();
+        let _ = next;
+        b.take(&a.send(&key, NOW + 600_000), &key, &members, NOW + 600_001);
+        let floor: i64 = b
+            .conn
+            .query_row(
+                "SELECT clock_floor FROM store_message_versions WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(floor >= (NOW + 600_000) as i64, "{floor}");
     }
 
     /// A record that moves a message into another chat, or under itself, is skipped.

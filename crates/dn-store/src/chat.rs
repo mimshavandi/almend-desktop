@@ -788,10 +788,33 @@ pub fn dated_past_bound(conn: &Connection, now: i64) -> Result<Vec<String>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// The put-backs (`add_message_after`) that follow `ids`, as (put-back, the message it
+/// follows): dated as that message, so they move with it when it is re-dated.
+pub fn put_backs_of(conn: &Connection, ids: &[String]) -> Result<Vec<(String, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT m.id, p.id FROM store_messages m JOIN store_messages p ON p.id = m.parent_id
+         WHERE p.id = ?1 AND m.created_at = p.created_at AND m.id <> p.id",
+    )?;
+    let mut out = Vec::new();
+    for id in ids {
+        for row in stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))? {
+            out.push(row?);
+        }
+    }
+    Ok(out)
+}
+
 /// Re-dates `ids` (from [`dated_past_bound`], in its order), parents first: each gets
 /// `min(max(now, its parent's time + 1), bound)`, so a parent still sorts before its
-/// children. Returns how many changed.
-pub fn redate(conn: &Connection, ids: &[String], now: i64) -> Result<usize> {
+/// children. A put-back in `put_backs` (from [`put_backs_of`]) takes the new time of the
+/// message it follows, as it did the old one, so it still sorts right after it. Returns how
+/// many changed.
+pub fn redate(
+    conn: &Connection,
+    ids: &[String],
+    put_backs: &[(String, String)],
+    now: i64,
+) -> Result<usize> {
     let tx = conn.unchecked_transaction()?;
     let mut n = 0;
     for id in ids {
@@ -805,10 +828,19 @@ pub fn redate(conn: &Connection, ids: &[String], now: i64) -> Result<usize> {
             )
             .optional()?;
         let at = writer_time(&tx, now, parent_at)?;
-        n += tx.execute(
+        let moved = tx.execute(
             "UPDATE store_messages SET created_at = ?2 WHERE id = ?1 AND created_at > ?2",
             params![id, at],
         )?;
+        n += moved;
+        if moved > 0 {
+            for (put_back, _) in put_backs.iter().filter(|(_, after)| after == id) {
+                n += tx.execute(
+                    "UPDATE store_messages SET created_at = ?2 WHERE id = ?1",
+                    params![put_back, at],
+                )?;
+            }
+        }
     }
     tx.commit()?;
     Ok(n)
@@ -1679,11 +1711,24 @@ mod tests {
             [q.id.to_string(), r.id.to_string()],
             "the put-back is exempt"
         );
-        assert_eq!(redate(&c, &ids, now).unwrap(), 2);
+        // Without its put-backs, the put-back keeps its time…
+        let c2 = {
+            let at = |id: Id| get_message(&c, id).unwrap().created_at;
+            (at(q.id), at(r.id))
+        };
+        let put_backs = put_backs_of(&c, &ids).unwrap();
+        assert_eq!(put_backs, [(back.id.to_string(), r.id.to_string())]);
+        // …with them, it moves with the message it follows.
+        assert_eq!(redate(&c, &ids, &put_backs, now).unwrap(), 3);
         let at = |id: Id| get_message(&c, id).unwrap().created_at;
-        assert!(at(q.id) <= now + AHEAD_MS + 1);
+        assert!(at(q.id) <= now + AHEAD_MS + 1 && at(q.id) < c2.0);
         assert!(at(q.id) < at(r.id), "a parent still sorts first");
-        assert_eq!(at(back.id), ahead + 1);
+        assert_eq!(
+            at(back.id),
+            at(r.id),
+            "the put-back is dated as what it follows"
+        );
+        assert!(dated_past_bound(&c, now).unwrap().is_empty());
     }
 
     /// The put-back's place holds with rows at `A` and `A + 1` below `after`, and a row at `A`

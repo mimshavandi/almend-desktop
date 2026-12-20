@@ -606,28 +606,16 @@ pub fn removal_of(
     })
 }
 
-/// Writes a finished message from another device. Its chat must exist; a message already
-/// here is left as it is (messages never change once finished), except that a redaction
-/// wins over content (ADR-0022). Content of a revoked origin generation isn't stored.
-///
-/// `hlc_ms` is the physical time of the change that carried it: a new message's
-/// `created_at` is stored as at most ten minutes past it, so a far-future time is bounded
-/// the same way on every device, and the store's clock floor rises to it, so a reply here is
-/// never dated before what it answers. Its `parent_id` is set here, when it is first written,
-/// and a later record never changes it (ADR-0007 Amendment A).
-/// Moves a held message under the parent another device gave it with a put-back
-/// (`add_message_after`, dn-sync.md §6.3.1): the one change to a stored parent. The new parent
-/// is a message id other than its own (never the chat's start), and the message stays in its
-/// chat. Returns whether a row changed.
-pub fn move_message(conn: &Connection, row: &MessageRow) -> Result<bool> {
+/// Checks a synced message's stored parent against what is here: never itself, and a parent
+/// that is here is in the same chat. `''` (the chat's first) and a parent not here yet pass.
+fn check_parent(conn: &Connection, row: &MessageRow) -> Result<()> {
     let Some(parent) = row.parent_id.as_deref().filter(|p| !p.is_empty()) else {
-        return Err(StoreError::Invalid("a move needs a parent message".into()));
+        return Ok(());
     };
     canonical_id(parent)?;
     if parent == row.id {
         return Err(StoreError::Invalid("a message can't follow itself".into()));
     }
-    // A parent already here is in the same chat.
     let elsewhere: Option<i64> = conn
         .query_row(
             "SELECT 1 FROM store_messages WHERE id = ?1 AND conversation_id <> ?2",
@@ -638,16 +626,52 @@ pub fn move_message(conn: &Connection, row: &MessageRow) -> Result<bool> {
     if elsewhere.is_some() {
         return Err(StoreError::Invalid("a parent in another chat".into()));
     }
+    Ok(())
+}
+
+/// Moves a held message under the parent another device gave it with a put-back
+/// (`add_message_after`, dn-sync.md §6.3.1): the one change to a stored parent. The new parent
+/// is a message id other than its own (never the chat's start), in the same chat if it is
+/// here, and the message is held here in the chat the record names. Anything else is refused,
+/// so sync skips the record and doesn't record the move. Returns whether the row changed.
+pub fn move_message(conn: &Connection, row: &MessageRow) -> Result<bool> {
+    if row.parent_id.as_deref().is_none_or(str::is_empty) {
+        return Err(StoreError::Invalid("a move needs a parent message".into()));
+    }
+    check_parent(conn, row)?;
+    let held: Option<String> = conn
+        .query_row(
+            "SELECT conversation_id FROM store_messages WHERE id = ?1",
+            [&row.id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match held {
+        None => return Err(StoreError::NotFound(format!("message {}", row.id))),
+        Some(chat) if chat != row.conversation_id => {
+            return Err(StoreError::Invalid("a move into another chat".into()));
+        }
+        Some(_) => {}
+    }
     let n = conn.execute(
-        "UPDATE store_messages SET parent_id = ?2
-         WHERE id = ?1 AND conversation_id = ?3 AND parent_id IS NOT ?2",
-        params![row.id, parent, row.conversation_id],
+        "UPDATE store_messages SET parent_id = ?2 WHERE id = ?1 AND parent_id IS NOT ?2",
+        params![row.id, row.parent_id],
     )?;
     Ok(n > 0)
 }
 
+/// Writes a finished message from another device. Its chat must exist; a message already
+/// here is left as it is (messages never change once finished), except that a redaction
+/// wins over content (ADR-0022). Content of a revoked origin generation isn't stored.
+///
+/// `hlc_ms` is the physical time of the change that carried it: a new message's
+/// `created_at` is stored as at most ten minutes past it, so a far-future time is bounded
+/// the same way on every device. Its `parent_id` is set here, when it is first written (never
+/// itself, and in the same chat when that parent is here), and a later record never changes
+/// it except through [`move_message`] (ADR-0007 Amendment A).
 pub fn insert_message(conn: &Connection, row: &MessageRow, hlc_ms: Option<i64>) -> Result<bool> {
     let chat = check_message(row)?;
+    check_parent(conn, row)?;
     let cleaned = row
         .web_citations
         .as_deref()

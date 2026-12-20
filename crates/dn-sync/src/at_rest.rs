@@ -697,6 +697,24 @@ impl Sealed {
         Ok(())
     }
 
+    /// A message's parent is never itself, and is in the message's chat if the Node holds it.
+    fn check_parent(conn: &Connection, id: &str, parent: &str, chat: &str) -> Result<()> {
+        if parent == id {
+            return Err(SyncError::Protocol("a message can't follow itself"));
+        }
+        let parent_chat: Option<String> = conn
+            .query_row(
+                "SELECT parent FROM sync_node_records WHERE collection = 'message' AND id = ?1",
+                [parent],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if parent_chat.is_some_and(|p| p != chat) {
+            return Err(SyncError::Protocol("a parent in another chat"));
+        }
+        Ok(())
+    }
+
     fn ids_with_parent(conn: &Connection, collection: &str, parent: &str) -> Result<Vec<String>> {
         let mut stmt = conn.prepare(
             "SELECT id FROM sync_node_records WHERE collection = ?1 AND parent = ?2 ORDER BY id",
@@ -808,17 +826,7 @@ impl Collection for Sealed {
                         if chat != row.conversation_id {
                             return Err(SyncError::Protocol("a move into another chat"));
                         }
-                        let parent_chat: Option<String> = conn
-                            .query_row(
-                                "SELECT parent FROM sync_node_records
-                                 WHERE collection = 'message' AND id = ?1",
-                                [parent],
-                                |r| r.get(0),
-                            )
-                            .optional()?;
-                        if parent_chat.is_some_and(|p| p != chat) {
-                            return Err(SyncError::Protocol("a parent in another chat"));
-                        }
+                        Self::check_parent(conn, id, parent, &chat)?;
                         have.insert(records::PARENT.into(), Value::String(parent.to_owned()));
                         return self.put(conn, id, Some(&chat), &have, written);
                     }
@@ -844,6 +852,11 @@ impl Collection for Sealed {
                     }
                     // Sealed again either way, so the bookkeeping written with it still opens.
                     return self.put(conn, id, Some(&row.conversation_id), &have, written);
+                }
+                // A new message's stored parent: never itself, and in its chat if held here.
+                if let Some(parent) = row.parent_id.as_deref().filter(|p| !p.is_empty()) {
+                    sync_rows::canonical_id(parent).map_err(store_err)?;
+                    Self::check_parent(conn, id, parent, &row.conversation_id)?;
                 }
                 self.put(conn, id, Some(&row.conversation_id), &m, written)
             }
@@ -1326,6 +1339,107 @@ mod tests {
             |r| r.get(0),
         )
         .unwrap()
+    }
+
+    /// The Node doesn't move the clock floor: it writes no messages of its own, so the bound
+    /// on a new message's time never applies there. It applies changes (moves included) all the
+    /// same.
+    #[test]
+    fn the_node_applies_changes_with_no_clock_floor() {
+        let (mut a, node, key, members) = device_and_node();
+        a.conn
+            .execute("UPDATE store_message_versions SET versions_on = 1", [])
+            .unwrap();
+        let c = chat::create_conversation(&a.conn, "Plans").unwrap();
+        let q = chat::add_message(&a.conn, c.id, NewMessage::user_text("q")).unwrap();
+        let next = chat::add_message(&a.conn, c.id, NewMessage::user_text("next")).unwrap();
+        node.take(&a.send(&key, NOW), &key, &members, NOW);
+        let m = chat::add_message_after(&a.conn, q.id, NewMessage::user_text("back")).unwrap();
+        node.take(&a.send(&key, NOW + 1), &key, &members, NOW + 1);
+        let floor: i64 = node
+            .conn
+            .query_row(
+                "SELECT clock_floor FROM store_message_versions WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(floor, 0);
+        assert_eq!(
+            node.read(MESSAGES, next.id).unwrap()["parent_id"],
+            Value::String(m.id.to_string())
+        );
+    }
+
+    /// A snapshot that moves a held message into another chat, with a later write, installs:
+    /// that move is skipped and not recorded, the rest goes on; and no write counts as later
+    /// than the snapshot's own clock for the clock floor.
+    #[test]
+    fn a_snapshot_with_a_bogus_move_installs_without_it() {
+        let (mut a, node, key, members) = device_and_node();
+        let c = chat::create_conversation(&a.conn, "Plans").unwrap();
+        let other = chat::create_conversation(&a.conn, "Other").unwrap();
+        let q = chat::add_message(&a.conn, c.id, NewMessage::user_text("q")).unwrap();
+        let next = chat::add_message(&a.conn, c.id, NewMessage::user_text("next")).unwrap();
+        let x = chat::add_message(&a.conn, other.id, NewMessage::user_text("x")).unwrap();
+        node.take(&a.send(&key, NOW), &key, &members, NOW);
+        let cols = node.records.collections();
+        let (_, sealed) =
+            crate::snapshot::build(&node.conn, &cols, &node.keys, GROUP, &key).unwrap();
+        let b = Dev::new();
+        crate::snapshot::install(
+            &b.conn,
+            &store_collections(),
+            &sealed,
+            &key,
+            &node.keys.public(),
+            GROUP,
+            NOW + 1,
+        )
+        .unwrap();
+        let id = next.id.to_string();
+        let author = a.keys.id().to_hex();
+        let far = crate::hlc::Hlc::from_parts(NOW + 9_000_000, 0).0;
+        let bad = crate::snapshot::rewritten(&sealed, &key, &node.keys, GROUP, |v| {
+            for r in v["records"].as_array_mut().unwrap() {
+                if r["id"] == id.as_str() {
+                    r["fields"]["conversation_id"] = other.id.to_string().into();
+                    r["fields"]["parent_id"] = x.id.to_string().into();
+                    r["writes"].as_array_mut().unwrap().push(serde_json::json!({
+                        "field": "parent_id", "author": author, "seq": 1, "hlc": far
+                    }));
+                }
+            }
+        });
+        crate::snapshot::install(
+            &b.conn,
+            &store_collections(),
+            &bad,
+            &key,
+            &node.keys.public(),
+            GROUP,
+            NOW + 2,
+        )
+        .unwrap();
+        assert_eq!(parent_of(&b.conn, next.id), Some(q.id.to_string()));
+        let w =
+            crate::records::field_write(&b.conn, "message", &id, crate::records::PARENT).unwrap();
+        assert!(
+            w.is_none_or(|w| w.hlc.0 < far),
+            "the bogus move isn't recorded"
+        );
+        let floor: i64 = b
+            .conn
+            .query_row(
+                "SELECT clock_floor FROM store_message_versions WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            floor < (NOW + 9_000_000) as i64,
+            "bounded by the snapshot's clock: {floor}"
+        );
     }
 
     /// A chat's first message (`''`) and a message with no stored parent (NULL) reach the
