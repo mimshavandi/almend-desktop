@@ -488,9 +488,14 @@ pub enum Message {
     },
     /// The device that opened the pairing asks where it stands. Answered `PairProgress`.
     PairStatus,
-    /// The device that opened the pairing answers the check numbers. Answered `PairProgress`.
+    /// The device that opened the pairing answers the check numbers it was shown. `attempt`
+    /// and `numbers` are the ones from [`PairProgress::Joining`]: the Node acts only on an
+    /// answer for the exact attempt and numbers it is waiting on, so a stale or replayed
+    /// answer can't confirm another one. Answered `PairProgress`.
     PairAnswer {
         accepted: bool,
+        attempt: String,
+        numbers: String,
     },
     /// The device that opened the pairing closes it. Answered `Done`.
     PairCancel,
@@ -642,6 +647,8 @@ pub enum PairProgress {
         name: String,
         kind: String,
         numbers: String,
+        /// Names this joining device's attempt; an answer must carry it with the numbers.
+        attempt: String,
     },
     /// The device was added to the group.
     Paired { name: String },
@@ -1228,13 +1235,23 @@ pub async fn request_pair_progress<S: AsyncRead + AsyncWrite + Unpin>(
     pair_progress_answer(channel).await
 }
 
-/// The desktop that opened the pairing answers the check numbers.
+/// The desktop that opened the pairing answers the check numbers it was shown: `attempt` and
+/// `numbers` are the ones the Node reported in [`PairProgress::Joining`]. An answer for any
+/// other attempt or numbers is ignored by the Node, which returns where the pairing stands.
 pub async fn send_pair_answer<S: AsyncRead + AsyncWrite + Unpin>(
     channel: &mut Channel<S>,
     accepted: bool,
+    attempt: &str,
+    numbers: &str,
 ) -> Result<PairProgress> {
     pair_supported(channel)?;
-    channel.send(&Message::PairAnswer { accepted }).await?;
+    channel
+        .send(&Message::PairAnswer {
+            accepted,
+            attempt: attempt.to_owned(),
+            numbers: numbers.to_owned(),
+        })
+        .await?;
     pair_progress_answer(channel).await
 }
 
@@ -2123,11 +2140,12 @@ mod tests {
             name: "Phone".into(),
             kind: "phone".into(),
             numbers: "4821 0937 5512".into(),
+            attempt: "a1".into(),
         });
         let text = serde_json::to_string(&joining).unwrap();
         assert_eq!(
             text,
-            r#"{"type":"pair_progress","state":"joining","name":"Phone","kind":"phone","numbers":"4821 0937 5512"}"#
+            r#"{"type":"pair_progress","state":"joining","name":"Phone","kind":"phone","numbers":"4821 0937 5512","attempt":"a1"}"#
         );
         assert_eq!(serde_json::from_str::<Message>(&text).unwrap(), joining);
         assert_eq!(
@@ -2135,8 +2153,13 @@ mod tests {
             r#"{"type":"pair_progress","state":"none"}"#
         );
         assert_eq!(
-            serde_json::to_string(&Message::PairAnswer { accepted: true }).unwrap(),
-            r#"{"type":"pair_answer","accepted":true}"#
+            serde_json::to_string(&Message::PairAnswer {
+                accepted: true,
+                attempt: "a1".into(),
+                numbers: "4821 0937 5512".into(),
+            })
+            .unwrap(),
+            r#"{"type":"pair_answer","accepted":true,"attempt":"a1","numbers":"4821 0937 5512"}"#
         );
     }
 
@@ -2222,7 +2245,7 @@ mod tests {
     /// pairing: minor 11 includes everything at 10, and 10 is turned away with nothing sent.
     #[tokio::test]
     async fn a_node_without_the_pairing_messages_is_not_asked() {
-        assert!(PAIR_MINOR > 10 && PROTOCOL_MINOR >= PAIR_MINOR);
+        const { assert!(PAIR_MINOR > 10 && PROTOCOL_MINOR >= PAIR_MINOR) };
         let node = DeviceKeys::generate().unwrap();
         let node_key = node.public().ed25519;
         let laptop = DeviceKeys::generate().unwrap();
@@ -2249,7 +2272,9 @@ mod tests {
                 .await
                 .unwrap_err();
             let looked = request_pair_progress(&mut ch).await.unwrap_err();
-            let answered = send_pair_answer(&mut ch, true).await.unwrap_err();
+            let answered = send_pair_answer(&mut ch, true, "a", "1 2 3")
+                .await
+                .unwrap_err();
             let cancelled = send_pair_cancel(&mut ch).await.unwrap_err();
             ch.close().await.unwrap();
             [started, looked, answered, cancelled]

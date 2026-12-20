@@ -99,10 +99,16 @@ pub async fn progress(state: &Arc<AppState>) -> IpcResult<PairProgress> {
     Ok(p)
 }
 
-/// "They match" (`true`) or "They don't match" (`false`).
-pub async fn answer(state: &Arc<AppState>, accepted: bool) -> IpcResult<PairProgress> {
+/// "They match" (`true`) or "They don't match" (`false`) for the attempt and numbers the
+/// person was shown; the Node ignores an answer for any other.
+pub async fn answer(
+    state: &Arc<AppState>,
+    accepted: bool,
+    attempt: &str,
+    numbers: &str,
+) -> IpcResult<PairProgress> {
     let (_, link, mut ch) = member_channel(state).await?;
-    let p = transport::send_pair_answer(&mut ch, accepted)
+    let p = transport::send_pair_answer(&mut ch, accepted, attempt, numbers)
         .await
         .map_err(|e| problem(e, &link))?;
     let _ = ch.close().await;

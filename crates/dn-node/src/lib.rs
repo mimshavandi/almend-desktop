@@ -4646,6 +4646,7 @@ mod tests {
                 name,
                 kind,
                 numbers,
+                attempt,
             } = seen
             else {
                 unreachable!()
@@ -4653,7 +4654,9 @@ mod tests {
             assert_eq!((name.as_str(), kind.as_str()), ("Work phone", "phone"));
             assert_eq!(numbers, want, "the desktop shows what the phone shows");
             let mut ch = member(addr, &laptop, &node_key).await;
-            let done = transport::send_pair_answer(&mut ch, true).await.unwrap();
+            let done = transport::send_pair_answer(&mut ch, true, &attempt, &numbers)
+                .await
+                .unwrap();
             assert_eq!(
                 done,
                 transport::PairProgress::Paired {
@@ -4688,17 +4691,105 @@ mod tests {
                     pending.answer().await.map(|_| ())
                 }
             });
-            progress_until(addr, &laptop, &node_key, |p| {
+            let transport::PairProgress::Joining {
+                numbers, attempt, ..
+            } = progress_until(addr, &laptop, &node_key, |p| {
                 matches!(p, transport::PairProgress::Joining { .. })
             })
-            .await;
+            .await
+            else {
+                unreachable!()
+            };
             let mut ch = member(addr, &laptop, &node_key).await;
             assert_eq!(
-                transport::send_pair_answer(&mut ch, false).await.unwrap(),
+                transport::send_pair_answer(&mut ch, false, &attempt, &numbers)
+                    .await
+                    .unwrap(),
                 transport::PairProgress::Declined
             );
             assert!(joining.await.unwrap().is_err());
             assert_eq!(DeviceList::members(&lock(&node.db)).unwrap().len(), 2);
+            node.stop().await;
+        }
+
+        /// The answer is for the attempt and numbers on screen: a "yes" from an earlier attempt,
+        /// even for the very same device and numbers, or for other numbers, confirms nothing.
+        #[tokio::test]
+        async fn an_answer_for_an_earlier_attempt_or_other_numbers_is_refused() {
+            let dir = TempDir::new("ap-stale");
+            init(&dir.0, SecretsConfig::InsecurePlaintext);
+            let laptop = DeviceKeys::generate().unwrap();
+            let phone = Arc::new(DeviceKeys::generate().unwrap());
+            let (addr, node_key, _, node) =
+                serving_with(&dir.0, &[(&laptop, "MacBook Pro", DeviceKind::Desktop)]).await;
+            let joiner = |link: PairingLink| {
+                let phone = phone.clone();
+                tokio::spawn(async move {
+                    let stream = TcpStream::connect(addr).await.unwrap();
+                    let pending =
+                        transport::join(stream, &phone, &link, "Work phone", DeviceKind::Phone)
+                            .await?;
+                    pending.answer().await.map(|_| ())
+                })
+            };
+            let joining =
+                |p: &transport::PairProgress| matches!(p, transport::PairProgress::Joining { .. });
+            let wanted = |p: transport::PairProgress| match p {
+                transport::PairProgress::Joining {
+                    numbers, attempt, ..
+                } => (attempt, numbers),
+                other => panic!("expected numbers to compare: {other:?}"),
+            };
+
+            // First attempt: shown, then answered "no" (so it is over).
+            let first = joiner(link_of(open(addr, &laptop, &node_key).await));
+            let (old_attempt, old_numbers) =
+                wanted(progress_until(addr, &laptop, &node_key, joining).await);
+            let mut ch = member(addr, &laptop, &node_key).await;
+            transport::send_pair_answer(&mut ch, false, &old_attempt, &old_numbers)
+                .await
+                .unwrap();
+            assert!(first.await.unwrap().is_err());
+
+            // Second attempt, by the same device (so the same numbers).
+            let second = joiner(link_of(open(addr, &laptop, &node_key).await));
+            let (attempt, numbers) =
+                wanted(progress_until(addr, &laptop, &node_key, joining).await);
+            assert_eq!(
+                numbers, old_numbers,
+                "the same device shows the same numbers"
+            );
+            assert_ne!(attempt, old_attempt);
+
+            // The earlier attempt's "yes" changes nothing: still waiting on the same numbers.
+            let mut ch = member(addr, &laptop, &node_key).await;
+            let stale = transport::send_pair_answer(&mut ch, true, &old_attempt, &numbers)
+                .await
+                .unwrap();
+            assert!(
+                matches!(stale, transport::PairProgress::Joining { .. }),
+                "{stale:?}"
+            );
+            // So does a "yes" for other numbers on the current attempt.
+            let other = transport::send_pair_answer(&mut ch, true, &attempt, "0000 0000 0000")
+                .await
+                .unwrap();
+            assert!(
+                matches!(other, transport::PairProgress::Joining { .. }),
+                "{other:?}"
+            );
+            assert_eq!(DeviceList::members(&lock(&node.db)).unwrap().len(), 2);
+            // The answer for this attempt and these numbers is acted on.
+            let done = transport::send_pair_answer(&mut ch, true, &attempt, &numbers)
+                .await
+                .unwrap();
+            assert_eq!(
+                done,
+                transport::PairProgress::Paired {
+                    name: "Work phone".into()
+                }
+            );
+            second.await.unwrap().unwrap();
             node.stop().await;
         }
 
@@ -4776,7 +4867,9 @@ mod tests {
             );
             let mut ch = member(addr, &other, &node_key).await;
             assert_eq!(
-                transport::send_pair_answer(&mut ch, true).await.unwrap(),
+                transport::send_pair_answer(&mut ch, true, "a", "1 2 3")
+                    .await
+                    .unwrap(),
                 transport::PairProgress::None
             );
             transport::send_pair_cancel(&mut ch).await.unwrap();
@@ -4806,6 +4899,32 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             assert!(reopened, "the Node's pairing slot is free again");
+            node.stop().await;
+        }
+
+        /// A screen that lost track of its code asks again: the desktop's own open pairing is
+        /// closed for the new one, and a cancel frees the Node's slot before it answers.
+        #[tokio::test]
+        async fn a_desktop_can_ask_again_while_its_own_pairing_is_open() {
+            let dir = TempDir::new("ap-again");
+            init(&dir.0, SecretsConfig::InsecurePlaintext);
+            let laptop = DeviceKeys::generate().unwrap();
+            let (addr, node_key, _, node) =
+                serving_with(&dir.0, &[(&laptop, "MacBook Pro", DeviceKind::Desktop)]).await;
+            let text = |o: transport::PairStartOutcome| match o {
+                transport::PairStartOutcome::Offer { link, .. } => link,
+                other => panic!("expected a code: {other:?}"),
+            };
+            let first = text(open(addr, &laptop, &node_key).await);
+            let second = text(open(addr, &laptop, &node_key).await);
+            assert_ne!(first, second, "a new code, the old one closed");
+            let mut ch = member(addr, &laptop, &node_key).await;
+            transport::send_pair_cancel(&mut ch).await.unwrap();
+            // No waiting: the slot is free when the cancel is answered.
+            assert!(matches!(
+                open(addr, &laptop, &node_key).await,
+                transport::PairStartOutcome::Offer { .. }
+            ));
             node.stop().await;
         }
 

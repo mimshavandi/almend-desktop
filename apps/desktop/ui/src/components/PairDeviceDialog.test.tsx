@@ -30,8 +30,8 @@ function fake(over: Partial<Record<keyof Api, unknown>> = {}) {
       return offer();
     },
     nodePairProgress: async () => progress,
-    nodePairAnswer: async (accepted: boolean) => {
-      calls.push(["answer", accepted]);
+    nodePairAnswer: async (accepted: boolean, attempt: string, numbers: string) => {
+      calls.push(["answer", accepted, attempt, numbers]);
       return accepted ? ({ state: "paired", name: "Work phone" } as const) : ({ state: "declined" } as const);
     },
     nodePairCancel: async () => {
@@ -123,7 +123,7 @@ describe("Pair a device", () => {
     const paired: string[] = [];
     show(api, { onPaired: (n) => paired.push(n) });
     await screen.findByRole("img");
-    set({ state: "joining", name: "Work phone", kind: "phone", numbers: "4821 0937 5512" });
+    set({ state: "joining", name: "Work phone", kind: "phone", numbers: "4821 0937 5512", attempt: "a1" });
     const numbers = await screen.findByTestId("check-numbers", {}, { timeout: 4000 });
     expect(numbers.textContent).toBe("4821 0937 5512");
     expect(screen.getByRole("heading", { name: "Work phone wants to join" })).toBeTruthy();
@@ -131,7 +131,7 @@ describe("Pair a device", () => {
     await waitFor(() => expect(document.activeElement?.tagName).toBe("H3"));
     fireEvent.click(screen.getByRole("button", { name: "They match" }));
     await waitFor(() => expect(paired).toEqual(["Work phone"]));
-    expect(calls).toContainEqual(["answer", true]);
+    expect(calls).toContainEqual(["answer", true, "a1", "4821 0937 5512"]);
   });
 
   it("They don't match stops it, adds nothing and offers a new code", async () => {
@@ -139,13 +139,39 @@ describe("Pair a device", () => {
     const paired: string[] = [];
     show(api, { onPaired: (n) => paired.push(n) });
     await screen.findByRole("img");
-    set({ state: "joining", name: "Work phone", kind: "phone", numbers: "4821 0937 5512" });
+    set({ state: "joining", name: "Work phone", kind: "phone", numbers: "4821 0937 5512", attempt: "a1" });
     await screen.findByTestId("check-numbers", {}, { timeout: 4000 });
     fireEvent.click(screen.getByRole("button", { name: "They don't match" }));
     expect(await screen.findByText("Pairing stopped. Nothing was shared. Start again with a new code.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Show a new code" })).toBeTruthy();
     expect(paired).toEqual([]);
-    expect(calls).toContainEqual(["answer", false]);
+    expect(calls).toContainEqual(["answer", false, "a1", "4821 0937 5512"]);
+  });
+
+  it("a pairing that finished while the answer was on its way still adds the device", async () => {
+    const { api, set } = fake({
+      nodePairAnswer: async () => {
+        throw { code: "node", message: "Couldn't reach your Node." };
+      },
+    });
+    const paired: string[] = [];
+    show(api, { onPaired: (n) => paired.push(n) });
+    await screen.findByRole("img");
+    set({ state: "joining", name: "Work phone", kind: "phone", numbers: "4821 0937 5512", attempt: "a1" });
+    await screen.findByTestId("check-numbers", {}, { timeout: 4000 });
+    set({ state: "paired", name: "Work phone" });
+    await waitFor(() => expect(paired).toEqual(["Work phone"]), { timeout: 4000 });
+  });
+
+  it("a licence refusal shows the Node's sentence and no Try again", async () => {
+    const { api } = fake({
+      nodePairStart: async () => {
+        throw { code: "node_pair_licence", message: "Pairing is off while the Node's licence can't be used." };
+      },
+    });
+    show(api);
+    expect(await screen.findByText("Pairing is off while the Node's licence can't be used.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
   it("a code that was tried wrongly too often says so and offers a new one", async () => {

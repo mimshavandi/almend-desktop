@@ -982,7 +982,7 @@ export interface PairOffer {
 export type PairProgress =
   | { state: "none" }
   | { state: "waiting"; expires_at: number }
-  | { state: "joining"; name: string; kind: string; numbers: string }
+  | { state: "joining"; name: string; kind: string; numbers: string; attempt: string }
   | { state: "paired"; name: string }
   | { state: "declined" }
   | { state: "expired" }

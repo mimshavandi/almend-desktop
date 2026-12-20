@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type RefObject } from "react";
 import type { Api } from "../ipc/commands";
-import { errorMessage, type PairOffer, type PairProgress } from "../ipc/types";
+import { errorCode, errorMessage, type PairOffer, type PairProgress } from "../ipc/types";
 import { Dialog } from "./Dialog";
 import { Button, InlineMessage } from "./primitives";
 import { useToast } from "./toast";
@@ -16,9 +16,9 @@ export function timeLeftText(seconds: number): string {
 
 type Code =
   | { kind: "making" }
-  | { kind: "error"; message: string }
+  | { kind: "error"; message: string; code: string | null }
   | { kind: "offer"; offer: PairOffer }
-  | { kind: "numbers"; offer: PairOffer; name: string; device: string; numbers: string }
+  | { kind: "numbers"; offer: PairOffer; name: string; device: string; numbers: string; attempt: string }
   | { kind: "ended"; message: string };
 
 /** The code as an image: black on white with a quiet zone in both themes, which a scanner needs (so no theme tokens). */
@@ -79,6 +79,8 @@ export function PairDeviceDialog({
   const opened = useRef(false);
   const stepRef = useRef<HTMLHeadingElement>(null);
   const radioName = useId();
+  const onPairedRef = useRef(onPaired);
+  onPairedRef.current = onPaired;
 
   const make = useCallback(async () => {
     const token = ++live.current;
@@ -96,7 +98,7 @@ export function PairDeviceDialog({
       setCode({ kind: "offer", offer });
     } catch (e) {
       if (token !== live.current) return;
-      setCode({ kind: "error", message: errorMessage(e) });
+      setCode({ kind: "error", message: errorMessage(e), code: errorCode(e) });
     }
   }, [api]);
 
@@ -128,6 +130,13 @@ export function PairDeviceDialog({
       try {
         const p: PairProgress = await api.nodePairProgress();
         if (token !== live.current) return;
+        if (p.state === "paired") {
+          // Seen here before the answer call came back (or when it failed): the same end.
+          live.current += 1;
+          opened.current = false;
+          onPairedRef.current(p.name);
+          return;
+        }
         setCode((current) => next(current, p));
       } catch (e) {
         if (token !== live.current) return;
@@ -166,11 +175,11 @@ export function PairDeviceDialog({
     if (code.kind === "numbers") stepRef.current?.focus();
   }, [code.kind]);
 
-  const answer = async (accepted: boolean) => {
+  const answer = async (accepted: boolean, shown: { attempt: string; numbers: string }) => {
     const token = live.current;
     setAnswering(true);
     try {
-      const p = await api.nodePairAnswer(accepted);
+      const p = await api.nodePairAnswer(accepted, shown.attempt, shown.numbers);
       if (token !== live.current) return;
       if (p.state === "paired") {
         opened.current = false;
@@ -224,10 +233,10 @@ export function PairDeviceDialog({
               memory. If not, stop: someone may be between it and your Node.
             </p>
             <div className="dn-dialog-actions">
-              <Button disabled={answering} onClick={() => void answer(false)}>
+              <Button disabled={answering} onClick={() => void answer(false, numbers)}>
                 They don't match
               </Button>
-              <Button variant="primary" disabled={answering} onClick={() => void answer(true)}>
+              <Button variant="primary" disabled={answering} onClick={() => void answer(true, numbers)}>
                 They match
               </Button>
             </div>
@@ -267,12 +276,16 @@ export function PairDeviceDialog({
               <InlineMessage
                 tone="error"
                 action={
-                  <Button size="sm" onClick={() => void make()}>
-                    Try again
-                  </Button>
+                  code.code === "node_pair_licence" || code.code === "node_pair_kind" ? undefined : (
+                    <Button size="sm" onClick={() => void make()}>
+                      Try again
+                    </Button>
+                  )
                 }
               >
-                {code.message.startsWith("Your Node is busy") ? code.message : `Couldn't make a code. ${code.message}`}
+                {code.code === "node_pair_busy" || code.code === "node_pair_licence" || code.code === "node_pair_kind"
+                  ? code.message
+                  : `Couldn't make a code. ${code.message}`}
               </InlineMessage>
             )}
             {code.kind === "ended" && (
@@ -359,7 +372,7 @@ function next(current: Code, p: PairProgress): Code {
     case "waiting":
       return current.kind === "numbers" ? { kind: "offer", offer } : current;
     case "joining":
-      return { kind: "numbers", offer, name: p.name, device: p.kind, numbers: p.numbers };
+      return { kind: "numbers", offer, name: p.name, device: p.kind, numbers: p.numbers, attempt: p.attempt };
     case "declined":
       return { kind: "ended", message: "Pairing stopped. Nothing was shared. Start again with a new code." };
     case "expired":

@@ -67,6 +67,16 @@ mod unix {
         active: Mutex<Option<Active>>,
     }
 
+    /// A name for one joining device's attempt, never used twice by this Node run.
+    fn next_attempt() -> String {
+        static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        format!("{t:x}-{n}")
+    }
+
     fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         m.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -89,9 +99,14 @@ mod unix {
         match message {
             Message::PairStart { address, relay } => start(shared, from, address, relay).await,
             Message::PairStatus => Message::PairProgress(progress(shared, from.id)),
-            Message::PairAnswer { accepted } => answer(shared, from.id, accepted).await,
+            Message::PairAnswer {
+                accepted,
+                attempt,
+                numbers,
+            } => answer(shared, from.id, accepted, &attempt, &numbers).await,
             Message::PairCancel => {
                 cancel(shared, from.id);
+                free_slot(shared).await;
                 Message::Done
             }
             _ => Message::Refused {
@@ -122,7 +137,16 @@ mod unix {
         }
     }
 
-    async fn answer(shared: &Shared, owner: DeviceId, accepted: bool) -> Message {
+    /// Acts only on an answer for the attempt and numbers being waited on: anything else (an
+    /// answer for an earlier attempt, a replay, other numbers) changes nothing and gets the
+    /// current progress back.
+    async fn answer(
+        shared: &Shared,
+        owner: DeviceId,
+        accepted: bool,
+        attempt: &str,
+        numbers: &str,
+    ) -> Message {
         let state = {
             let slot = lock(&shared.app_pairings.active);
             match slot.as_ref() {
@@ -130,7 +154,18 @@ mod unix {
                 _ => return Message::PairProgress(PairProgress::None),
             }
         };
-        let sent = lock(&state).answer.take().map(|tx| tx.send(accepted));
+        let sent = {
+            let mut s = lock(&state);
+            let current = matches!(
+                &s.progress,
+                PairProgress::Joining { attempt: a, numbers: n, .. } if a == attempt && n == numbers
+            );
+            if current {
+                s.answer.take().map(|tx| tx.send(accepted))
+            } else {
+                None
+            }
+        };
         if sent.is_some() {
             // The driver turns the answer into the Node adding (or declining) the device;
             // report where that ended.
@@ -143,6 +178,17 @@ mod unix {
         }
         let p = lock(&state).progress.clone();
         Message::PairProgress(p)
+    }
+
+    /// Waits (a moment) until the Node's one pairing slot is free: a cancelled pairing leaves
+    /// it when its driver drops the pipe, a little after the cancel.
+    async fn free_slot(shared: &Shared) {
+        for _ in 0..100 {
+            if shared.pairing.lock().await.is_none() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     async fn start(
@@ -163,6 +209,17 @@ mod unix {
                 transport::PAIR_LICENCE,
                 "Pairing is off while the Node's licence can't be used.",
             );
+        }
+        // A pairing this desktop has open is closed for the new one (a screen that lost track
+        // of it asks again); one that is another desktop's is not.
+        let mine = {
+            let slot = lock(&shared.app_pairings.active);
+            slot.as_ref()
+                .is_some_and(|a| a.owner == from.id && !finished(&lock(&a.state).progress))
+        };
+        if mine {
+            cancel(shared, from.id);
+            free_slot(shared).await;
         }
         // A pairing this desktop finished is replaced; one in progress (anyone's) is not.
         {
@@ -330,6 +387,7 @@ mod unix {
                             name,
                             kind,
                             numbers,
+                            attempt: next_attempt(),
                         };
                         s.answer = Some(tx);
                     }
