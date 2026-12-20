@@ -23,13 +23,15 @@ use std::time::Duration;
 
 /// How long an answer gets to store what it wrote before it is reported as not stopped.
 const ANSWER_WAIT: Duration = if cfg!(test) {
-    Duration::from_millis(300)
+    Duration::from_secs(1)
 } else {
     Duration::from_secs(5)
 };
 
-/// How long the paired Node gets to answer: the person is waiting for the result.
+/// How long the paired Node gets to answer once reached, and how long the whole attempt (the
+/// connection included) may take: the person is waiting for the result.
 const NODE_ANSWER_SECS: u64 = 10;
+const NODE_TOTAL: Duration = Duration::from_secs(15);
 
 /// What is running now, for the toolbar button and its tooltip.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -83,6 +85,9 @@ pub struct Summary {
     pub model_calls: u32,
     /// This computer's background jobs are paused.
     pub jobs_paused: bool,
+    /// They were already paused (by the person) before this ran, so **Resume jobs** leaves
+    /// them alone.
+    pub jobs_were_paused: bool,
     /// Why they could not be paused, when `jobs_paused` is false.
     pub jobs_error: Option<String>,
     pub node: NodeStop,
@@ -114,6 +119,7 @@ async fn stop(state: &Arc<AppState>) -> IpcResult<Summary> {
             job_stopped: false,
             model_calls: 0,
             jobs_paused: false,
+            jobs_were_paused: false,
             jobs_error: None,
             node: NodeStop::NotPaired,
         });
@@ -121,7 +127,8 @@ async fn stop(state: &Arc<AppState>) -> IpcResult<Summary> {
     // 1. Answers.
     let (answers, answers_left) = state.stop_answers(ANSWER_WAIT).await;
     // 2. Jobs here, which pausing stops. Their model calls end with them.
-    let job_stopped = state.addons.jobs.is_running();
+    let job_running = state.addons.jobs.is_running();
+    let jobs_were_paused = state.addons.jobs.paused(state).unwrap_or(false);
     let paused = {
         let st = Arc::clone(state);
         tauri::async_runtime::spawn_blocking(move || st.addons.jobs.set_paused(&st, true))
@@ -131,18 +138,30 @@ async fn stop(state: &Arc<AppState>) -> IpcResult<Summary> {
     // 3. Model calls of no chat.
     let model_calls = state.stop_side_calls();
     // The Node last: it may take its whole wait, and everything here is already stopped.
-    let node = match crate::addons::commands::set_node_paused(state, true, NODE_ANSWER_SECS).await {
-        Ok(_) => NodeStop::Paused,
-        Err(e) if e.code == "node_not_paired" => NodeStop::NotPaired,
-        Err(e) => NodeStop::NoAnswer { message: e.message },
+    let node = match tokio::time::timeout(
+        NODE_TOTAL,
+        crate::addons::commands::set_node_paused(state, true, NODE_ANSWER_SECS),
+    )
+    .await
+    {
+        Ok(Ok(true)) => NodeStop::Paused,
+        Ok(Ok(false)) => NodeStop::NoAnswer {
+            message: "The Node didn't pause its jobs.".into(),
+        },
+        Ok(Err(e)) if e.code == "node_not_paired" => NodeStop::NotPaired,
+        Ok(Err(e)) => NodeStop::NoAnswer { message: e.message },
+        Err(_) => NodeStop::NoAnswer {
+            message: "The Node didn't answer in time.".into(),
+        },
     };
     Ok(Summary {
         idle: false,
         answers: answers as u32,
         answers_left: answers_left as u32,
-        job_stopped,
+        job_stopped: job_running && paused.is_ok(),
         model_calls: model_calls as u32,
         jobs_paused: paused.is_ok(),
+        jobs_were_paused,
         jobs_error: paused.err(),
         node,
     })
@@ -209,6 +228,35 @@ mod tests {
         assert!(cancel.is_cancelled(), "it was told to stop");
         // The chat can be written to again, as after Stop.
         assert!(st.reserve(c.id).is_ok());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_answer_started_in_the_same_chat_meanwhile_is_left_alone() {
+        let st = test_state();
+        let c = st.create_conversation().unwrap();
+        let (token, cancel) = st.reserve(c.id).unwrap().into_parts();
+        let newer = Arc::new(std::sync::Mutex::new(None));
+        {
+            let (st, newer) = (Arc::clone(&st), Arc::clone(&newer));
+            tokio::spawn(async move {
+                cancel.cancelled().await;
+                // The first answer ends, and the person sends the next one at once.
+                st.release(c.id, token);
+                *newer.lock().unwrap() = Some(st.reserve(c.id).unwrap().into_parts());
+            });
+        }
+        let s = run(&st).await.unwrap();
+        assert_eq!((s.answers, s.answers_left), (1, 0));
+        let (_, newer_cancel) = newer
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the next answer started");
+        assert!(
+            !newer_cancel.is_cancelled(),
+            "the new answer was not stopped"
+        );
+        assert_eq!(running(&st).answers, 1);
     }
 
     #[tokio::test(flavor = "multi_thread")]

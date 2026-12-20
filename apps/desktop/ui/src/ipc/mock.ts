@@ -1495,6 +1495,7 @@ export function createMockApi(): Api {
         job_stopped: false,
         model_calls: 0,
         jobs_paused: answers > 0,
+        jobs_were_paused: false,
         jobs_error: null,
         node: { state: "not_paired" as const },
       };

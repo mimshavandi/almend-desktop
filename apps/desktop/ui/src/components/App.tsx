@@ -167,6 +167,8 @@ function Shell({ api }: { api: Api }) {
   const [sidebarOpen, setSidebarOpen] = useState(() => readPref("dn.sidebar", true));
   const [artifactsOpen, setArtifactsOpen] = useState(artifactPaneAtLaunch);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  // Set while Stop everything runs (#1252).
+  const stoppingAll = useRef(false);
   const [approvals, setApprovals] = useState<ApprovalPrompt[]>([]);
   const [unknowns, setUnknowns] = useState<UnknownOutcome[]>([]);
   const [servers, setServers] = useState<McpServerStatus[]>([]);
@@ -622,9 +624,10 @@ function Shell({ api }: { api: Api }) {
             : event.finish_reason === "cancelled"
               ? "Answer stopped"
               : "Answer complete";
-        // Clear first so the same words are announced again for the next answer.
+        // Clear first so the same words are announced again for the next answer. Stop
+        // everything announces its own result, once.
         setAnnounce("");
-        window.setTimeout(() => setAnnounce(msg), 50);
+        if (!stoppingAll.current) window.setTimeout(() => setAnnounce(msg), 50);
         void refreshConversations();
         // The run's tool calls and results are stored now; show them as saved.
         const id = openIdRef.current;
@@ -795,9 +798,16 @@ function Shell({ api }: { api: Api }) {
   }, [api, chat.conversationId, onEvent, noteAnswerSkill]);
 
   // Stop everything (#1252): the toolbar button, ⇧⌘. / Ctrl+Shift+. and the Mac menu item.
-  const stopAll = useStopEverything(api, chat.streamingId);
-  const stopAllRef = useRef(stopAll.stop);
-  stopAllRef.current = stopAll.stop;
+  const stopAll = useStopEverything(api, chat.streamingId, stoppingAll);
+  // After Stop everything the button is gone: focus goes back to the message box when it
+  // was on the button.
+  const stopAllAndFocus = useCallback(async () => {
+    const onButton = document.activeElement?.closest(".stop-everything") != null;
+    await stopAll.stop();
+    if (onButton) composerRef.current?.focus();
+  }, [stopAll.stop]);
+  const stopAllRef = useRef(stopAllAndFocus);
+  stopAllRef.current = stopAllAndFocus;
   useEffect(() => {
     api.stopEverythingWatch(() => void stopAllRef.current()).catch(() => {
       // Without it only the Mac menu item is lost; the button and the keys still work.
@@ -1171,14 +1181,12 @@ function Shell({ api }: { api: Api }) {
             {title}
           </div>
           <div className="titlebar-chip">
-            {view.kind === "chat" && (
-              <StopEverythingButton
-                running={stopAll.running}
-                stopping={stopAll.stopping}
-                onStop={() => void stopAll.stop()}
-                shortcut={isMac ? "⇧⌘." : "Ctrl+Shift+."}
-              />
-            )}
+            <StopEverythingButton
+              running={stopAll.running}
+              stopping={stopAll.stopping}
+              onStop={() => void stopAllAndFocus()}
+              shortcut={isMac ? "⇧⌘." : "Ctrl+Shift+."}
+            />
             {view.kind === "chat" && (
               <ChatModelPicker
                 catalog={catalog}

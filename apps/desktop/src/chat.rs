@@ -1810,12 +1810,13 @@ mod tests {
     async fn an_answer_that_reaches_the_token_limit_stops_and_keeps_what_it_wrote() {
         let st = state(0);
         let mut settings = st.settings().unwrap();
-        settings.answer_token_limit = Some(1_024);
+        settings.answer_token_limit = Some(4_096);
         st.save_settings(&settings).unwrap();
         let conv = st.create_conversation().unwrap();
         let (events, sink) = sink();
-        // The fake quotes the message back: well over 1,024 tokens once it has written it.
-        send(&st, conv.id, "word ".repeat(2_000), sink).unwrap();
+        // The prompt takes a part of the 4,096 tokens and the fake quotes the message back, so the
+        // limit is reached part way through the quote.
+        send(&st, conv.id, "word ".repeat(1_600), sink).unwrap();
         wait_idle(&st, conv.id).await;
 
         let evs = events.lock().unwrap().clone();
@@ -1840,10 +1841,10 @@ mod tests {
             answer.text().starts_with("**Dev fake model**"),
             "what was written is kept"
         );
-        assert!(answer.text().len() < 10_000, "the quote was cut short");
+        assert!(answer.text().len() < 7_000, "the quote was cut short");
         assert_eq!(
             answer.error.as_deref(),
-            Some("This answer stopped at its limit of 1,024 tokens.")
+            Some("This answer stopped at its limit of 4,096 tokens.")
         );
         let run = crate::runs::for_message(&db, answer.id).unwrap().unwrap();
         assert_eq!(run.stop, StopReason::TokenLimit);

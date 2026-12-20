@@ -991,7 +991,7 @@ async fn the_time_limit_is_checked_between_tool_calls_never_cutting_one_off() {
 #[tokio::test]
 async fn the_token_limit_stops_a_run_whose_steps_add_up_to_it_and_keeps_its_work() {
     // Two steps of 60 tokens each (input and output together) against a limit of 100: the
-    // second step's tools ran, the third step never starts.
+    // second step passes it, so its tool calls don't run and the third step never starts.
     let model = ScriptedModel::new(vec![
         vec![
             call("a", "search", json!({"q": "one"})),
@@ -1018,6 +1018,11 @@ async fn the_token_limit_stops_a_run_whose_steps_add_up_to_it_and_keeps_its_work
     .unwrap();
     assert_eq!(out.result.stop, StopReason::TokenLimit);
     assert_eq!(model.requests().len(), 2, "no third model call");
+    assert_eq!(
+        tools.calls.lock().unwrap().len(),
+        1,
+        "the second step's call didn't run"
+    );
     assert!(consistent(&out.messages), "every call has its result");
     let note = out.stop_note.unwrap();
     assert_eq!(note, "This answer stopped at its limit of 100 tokens.");
@@ -1044,7 +1049,6 @@ async fn the_token_limit_stops_a_step_that_never_ends_and_keeps_what_it_wrote() 
     .await
     .unwrap();
     assert_eq!(out.result.stop, StopReason::TokenLimit);
-    assert!(out.final_text.is_empty() || out.final_text.len() < 100 * 15);
     let kept = last_text(out.messages.last().unwrap());
     assert!(
         kept.starts_with("loop loop"),
@@ -1052,6 +1056,34 @@ async fn the_token_limit_stops_a_step_that_never_ends_and_keeps_what_it_wrote() 
     );
     assert!(kept.len() < 100 * 15, "the rest was never written");
     assert!(out.stop_note.unwrap().contains("limit of 50 tokens"));
+}
+
+#[tokio::test]
+async fn a_server_that_reports_no_usage_is_still_counted_from_what_it_wrote() {
+    // 4,000 bytes a step is 1,000 tokens; with no usage reported, two steps reach 2,000.
+    let big = "x".repeat(4_000);
+    let step = |id: &str| {
+        vec![
+            text(&big),
+            call(id, "search", json!({"q": id})),
+            done(FinishReason::ToolCalls, 0, 0),
+        ]
+    };
+    let model = ScriptedModel::new(vec![step("a"), step("b"), step("c")]);
+    let mut c = cfg();
+    c.max_total_tokens = Some(2_000);
+    let out = run_loop(
+        &model,
+        &NotesTools::default(),
+        &c,
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.result.stop, StopReason::TokenLimit);
+    assert_eq!(model.requests().len(), 2);
 }
 
 #[tokio::test]

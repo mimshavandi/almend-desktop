@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Api } from "../ipc/commands";
 import type { StopRunning, StopSummary } from "../ipc/types";
@@ -15,6 +16,7 @@ const summary = (over: Partial<StopSummary> = {}): StopSummary => ({
   job_stopped: false,
   model_calls: 0,
   jobs_paused: true,
+  jobs_were_paused: false,
   jobs_error: null,
   node: { state: "not_paired" },
   ...over,
@@ -36,7 +38,7 @@ describe("what Stop everything says (design StopEverything)", () => {
     expect(t.title).toBe("Stopped 2 answers and paused background jobs.");
     expect(t.action?.label).toBe("Resume jobs");
     t.action?.onAction();
-    expect(resume).toHaveBeenCalledWith(false);
+    expect(resume).toHaveBeenCalledWith(true, false);
   });
 
   it("says a job that was stopped, and when only the jobs were", () => {
@@ -67,7 +69,7 @@ describe("what Stop everything says (design StopEverything)", () => {
   it("resumes the Node's jobs too when it paused them", () => {
     const resume = vi.fn();
     summaryToast(summary({ node: { state: "paused" } }), resume).action?.onAction();
-    expect(resume).toHaveBeenCalledWith(true);
+    expect(resume).toHaveBeenCalledWith(true, true);
   });
 });
 
@@ -92,8 +94,12 @@ function fake(running: StopRunning, result: StopSummary = summary()) {
   return { api: api as unknown as Api & typeof api, calls };
 }
 
+let harness: { stop: () => Promise<void> } = { stop: async () => {} };
+
 function Harness({ api }: { api: Api }) {
-  const s = useStopEverything(api, null);
+  const busy = useRef(false);
+  const s = useStopEverything(api, null, busy);
+  harness = s;
   return (
     <StopEverythingButton running={s.running} stopping={s.stopping} onStop={() => void s.stop()} shortcut="Ctrl+Shift+." />
   );
@@ -132,7 +138,7 @@ describe("the Stop everything button", () => {
     expect(await screen.findByText("Background jobs resumed.")).toBeTruthy();
   });
 
-  it("is disabled and says Stopping… while it works, and a second press does nothing", async () => {
+  it("is disabled and says Stopping… while it works, and a second request does nothing", async () => {
     const { api } = fake({ answers: 1, jobs: 1, model_calls: 0 });
     let release: (s: StopSummary) => void = () => {};
     api.stopEverything.mockImplementationOnce(() => new Promise<StopSummary>((r) => (release = r)));
@@ -141,10 +147,19 @@ describe("the Stop everything button", () => {
     fireEvent.click(button);
     const busy = await screen.findByRole("button", { name: "Stopping…" });
     expect((busy as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(busy);
+    // The keyboard and the Mac menu call stop() too: it is refused while one runs.
+    await act(async () => {
+      await harness.stop();
+    });
     expect(api.stopEverything).toHaveBeenCalledTimes(1);
     await act(async () => release(summary()));
     expect(await screen.findByText("Stopped 2 answers and paused background jobs.")).toBeTruthy();
+  });
+
+  it("leaves a pause the person set alone: no Resume jobs for it", () => {
+    const t = summaryToast(summary({ jobs_were_paused: true }), vi.fn());
+    expect(t.title).toBe("Stopped 2 answers and background jobs were already paused.");
+    expect(t.action).toBeUndefined();
   });
 
   it("says why it could not stop, keeping the button for another try", async () => {
@@ -153,5 +168,6 @@ describe("the Stop everything button", () => {
     mount(api);
     fireEvent.click(await screen.findByRole("button", { name: "Stop everything" }));
     expect(await screen.findByText(/Couldn't stop everything\. .*Boom\./)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Stop everything" })).toBeTruthy();
   });
 });

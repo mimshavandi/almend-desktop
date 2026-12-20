@@ -801,27 +801,29 @@ impl AppState {
     /// Stop does. Returns how many were running and how many had not ended by then (they may
     /// still store their text).
     pub async fn stop_answers(&self, timeout: Duration) -> (usize, usize) {
-        let ids: Vec<Id> = {
+        // The runs, not the chats: a chat that gets a new answer meanwhile is not waited for
+        // and its new answer is not stopped.
+        let runs: Vec<(Id, u64)> = {
             let running = lock(&self.running);
             for r in running.values() {
                 r.cancel.cancel();
             }
-            running.keys().copied().collect()
+            running.iter().map(|(id, r)| (*id, r.token)).collect()
         };
         let deadline = Instant::now() + timeout;
         loop {
-            let left: Vec<Id> = {
+            let left: Vec<(Id, u64)> = {
                 let running = lock(&self.running);
-                ids.iter()
+                runs.iter()
                     .copied()
-                    .filter(|id| running.contains_key(id))
+                    .filter(|(id, token)| running.get(id).is_some_and(|r| r.token == *token))
                     .collect()
             };
             if left.is_empty() || Instant::now() >= deadline {
-                for id in &left {
-                    self.stop(*id);
+                for (id, token) in &left {
+                    self.release(*id, *token);
                 }
-                return (ids.len(), left.len());
+                return (runs.len(), left.len());
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }

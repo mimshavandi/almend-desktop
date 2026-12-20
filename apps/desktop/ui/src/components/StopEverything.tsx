@@ -7,7 +7,7 @@
 
 import * as RTooltip from "@radix-ui/react-tooltip";
 import { CircleStop } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState, type MutableRefObject } from "react";
 import type { Api } from "../ipc/commands";
 import { errorMessage, type StopRunning, type StopSummary } from "../ipc/types";
 import { Button, ICON } from "./primitives";
@@ -33,20 +33,25 @@ export function stopsText(r: StopRunning): string {
   return `Stops ${join(parts)}`;
 }
 
-/** What to tell the person once it is over. */
-export function summaryToast(s: StopSummary, resume: (nodeToo: boolean) => void): ToastSpec {
+/** What to tell the person once it is over. `resume` gets what Stop everything itself paused. */
+export function summaryToast(s: StopSummary, resume: (here: boolean, node: boolean) => void): ToastSpec {
   if (s.idle) return { tone: "info", title: "Nothing was running." };
   const stopped = [
     s.answers > 0 ? many(s.answers, "answer", "answers") : "",
     s.job_stopped ? "a background job" : "",
     s.model_calls > 0 ? many(s.model_calls, "model request", "model requests") : "",
   ].filter((p) => p !== "");
+  const stoppedText = stopped.length > 0 ? `Stopped ${join(stopped)}` : "";
+  // Jobs the person had paused already are not "paused" by this: it says so and leaves them.
+  const pausedText = !s.jobs_paused ? "" : s.jobs_were_paused ? "background jobs were already paused" : "paused background jobs";
   const done =
-    s.jobs_paused
-      ? stopped.length > 0
-        ? `Stopped ${join(stopped)}${stopped.length > 1 ? "," : ""} and paused background jobs.`
-        : "Paused background jobs."
-      : `Stopped ${join(stopped)}.`;
+    stoppedText === "" && pausedText === ""
+      ? ""
+      : pausedText === ""
+        ? `${stoppedText}.`
+        : stoppedText === ""
+          ? `${pausedText[0]?.toUpperCase()}${pausedText.slice(1)}.`
+          : `${stoppedText}${stopped.length > 1 ? "," : ""} and ${pausedText}.`;
   const problems: string[] = [];
   if (s.answers_left > 0)
     problems.push(
@@ -57,25 +62,25 @@ export function summaryToast(s: StopSummary, resume: (nodeToo: boolean) => void)
   if (!s.jobs_paused) problems.push(`Background jobs weren't paused. ${s.jobs_error ?? ""}`.trim());
   if (s.node.state === "no_answer") problems.push("Your Node didn't answer, so its jobs are still running.");
   const nodePaused = s.node.state === "paused";
+  // Resume jobs undoes only what this paused, never a pause the person set.
+  const here = s.jobs_paused && !s.jobs_were_paused;
   return {
     tone: problems.length === 0 ? "success" : "warning",
-    title: [done, ...problems].join(" "),
+    title: [done, ...problems].filter((t) => t !== "").join(" "),
     duration: 10_000,
-    ...(s.jobs_paused || nodePaused
-      ? { action: { label: "Resume jobs", onAction: () => resume(nodePaused) } }
-      : {}),
+    ...(here || nodePaused ? { action: { label: "Resume jobs", onAction: () => resume(here, nodePaused) } } : {}),
   };
 }
 
 /**
  * What runs now (polled while the window is open, and again whenever `refreshOn` changes),
- * and `stop`, which the button, the Mac menu and the keyboard all use.
+ * and `stop`, which the button, the Mac menu and the keyboard all use. `busy` is set while it
+ * runs, for the rest of the page to know (the per-answer announcement waits).
  */
-export function useStopEverything(api: Api, refreshOn: unknown) {
+export function useStopEverything(api: Api, refreshOn: unknown, busy: MutableRefObject<boolean>) {
   const toast = useToast();
   const [running, setRunning] = useState<StopRunning>(NOTHING_RUNNING);
   const [stopping, setStopping] = useState(false);
-  const busy = useRef(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -95,9 +100,9 @@ export function useStopEverything(api: Api, refreshOn: unknown) {
   }, [refresh, refreshOn]);
 
   const resume = useCallback(
-    async (nodeToo: boolean) => {
+    async (here: boolean, nodeToo: boolean) => {
       try {
-        await api.addonsSetPaused(false);
+        if (here) await api.addonsSetPaused(false);
         if (nodeToo) await api.nodeAddonsSetPaused(false);
         toast({ tone: "info", title: "Background jobs resumed." });
       } catch (e) {
@@ -113,7 +118,7 @@ export function useStopEverything(api: Api, refreshOn: unknown) {
     setStopping(true);
     try {
       const s = await api.stopEverything();
-      toast(summaryToast(s, (nodeToo) => void resume(nodeToo)));
+      toast(summaryToast(s, (here, nodeToo) => void resume(here, nodeToo)));
     } catch (e) {
       toast({ tone: "error", title: `Couldn't stop everything. ${errorMessage(e)}` });
     } finally {

@@ -259,7 +259,9 @@ export function ChatView(p: Props) {
     setFocusAfterRemove(null);
   }, [focusAfterRemove, fileCount]);
   const streaming = p.state.streamingId !== null;
-  const lastId = p.state.messages[p.state.messages.length - 1]?.id;
+  // The last answer shown: a run can end with tool rows, which aren't, and its note (the step
+  // limit, the token limit) belongs on the answer above them.
+  const lastId = p.state.messages.filter((m) => m.role !== "tool" && m.role !== "system").at(-1)?.id;
   const chatArtifactIds = new Set(Object.values(p.artifactCards).flatMap((cards) => cards.map((c) => c.id)));
 
   // Follow the stream while the reader is near the bottom.

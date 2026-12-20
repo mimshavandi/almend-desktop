@@ -68,7 +68,7 @@ pub fn token_limit_note(limit: u64) -> String {
     let digits = limit.to_string();
     let mut grouped = String::new();
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             grouped.push(',');
         }
         grouped.push(c);
@@ -460,9 +460,12 @@ async fn run(
         let mut cancelled = false;
         let mut timed_out = false;
         let mut over_limit = false;
-        // Bytes this step has streamed so far (text, reasoning, a tool call being written),
-        // counted as tokens until the step reports its own usage.
+        // What this step has used before it reports its own usage: the prompt as built, and
+        // the bytes streamed so far (text, reasoning, tool calls being written) as tokens.
+        let step_input = last.0.map_or(0, |c| u64::from(c.used_tokens));
         let mut streamed: u64 = 0;
+        // The size of the tool call being written, and of the ones written before it.
+        let (mut calls_before, mut call_now) = (0u64, 0u64);
         loop {
             let ev = async {
                 tokio::select! {
@@ -507,8 +510,12 @@ async fn run(
                     on_event(AgentEvent::ReasoningDelta { step, text: t });
                 }
                 Some(Ok(StreamEvent::ToolCallProgress { name, bytes })) => {
-                    // The size so far, not a chunk: the biggest seen is what is written.
-                    streamed = streamed.max(u64::from(bytes));
+                    // The size of one call so far, not a chunk: a smaller number is the next call.
+                    let written = u64::from(bytes);
+                    if written < call_now {
+                        calls_before += call_now;
+                    }
+                    call_now = written;
                     on_event(AgentEvent::ToolCallProgress { step, name, bytes });
                 }
                 Some(Ok(StreamEvent::ToolCall { call })) => calls.push(call),
@@ -534,7 +541,13 @@ async fn run(
                         }
                     }
                     builder.reported(u.input_tokens);
-                    spent += u64::from(u.input_tokens) + u64::from(u.output_tokens);
+                    spent += if u.input_tokens == 0 && u.output_tokens == 0 {
+                        // A server that reports no usage: what the step is known to have used,
+                        // so the limit still adds up over steps.
+                        step_input + (streamed + calls_before + call_now) / BYTES_PER_TOKEN
+                    } else {
+                        u64::from(u.input_tokens) + u64::from(u.output_tokens)
+                    };
                     on_event(AgentEvent::StepFinished {
                         step,
                         finish_reason,
@@ -546,7 +559,8 @@ async fn run(
             // loop inside one answer is stopped without waiting for the step to end.
             if !got_done
                 && let Some(limit) = token_limit
-                && spent + streamed / BYTES_PER_TOKEN > limit
+                && spent + step_input + (streamed + calls_before + call_now) / BYTES_PER_TOKEN
+                    > limit
             {
                 over_limit = true;
                 break;
@@ -634,6 +648,19 @@ async fn run(
             if stop == StopReason::Length {
                 o.stop_note = Some(length_note(dropped_call));
             }
+            return Ok(o);
+        }
+        if let Some(limit) = token_limit
+            && spent >= limit
+        {
+            // The step that used the rest of the allowance doesn't act: its calls don't run.
+            not_run(
+                &mut messages,
+                &calls,
+                "Not run: the answer reached its token limit.",
+            );
+            let mut o = outcome(messages, meter, StopReason::TokenLimit, final_text, &last);
+            o.stop_note = Some(token_limit_note(limit));
             return Ok(o);
         }
         low_now |= calls.iter().any(|c| {

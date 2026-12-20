@@ -440,6 +440,8 @@ export interface StopSummary {
   model_calls: number;
   /** This computer's background jobs are paused. */
   jobs_paused: boolean;
+  /** They were paused already, by the person: Resume jobs leaves them paused. */
+  jobs_were_paused: boolean;
   jobs_error: string | null;
   node: NodeStop;
 }
