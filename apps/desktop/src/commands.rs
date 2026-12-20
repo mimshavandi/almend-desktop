@@ -445,6 +445,32 @@ pub async fn stop_generation(state: AppStateRef<'_>, conversation_id: Id) -> Ipc
     Ok(chat::stop(&state, conversation_id))
 }
 
+/// Stop everything (#1252): ends every answer and background job and pauses the jobs. The
+/// summary says what was stopped and what wasn't.
+#[tauri::command]
+pub async fn stop_everything(state: AppStateRef<'_>) -> IpcResult<crate::stop_everything::Summary> {
+    crate::stop_everything::run(state.inner()).await
+}
+
+/// The page's subscription to the menu's **Stop everything** (macOS): each message is a
+/// request to run it. A new subscription replaces the old one.
+#[tauri::command]
+pub async fn stop_everything_watch(
+    requests: State<'_, crate::menu::StopRequests>,
+    on_request: tauri::ipc::Channel<()>,
+) -> IpcResult<()> {
+    requests.set(on_request);
+    Ok(())
+}
+
+/// What Stop everything would stop now, for its button.
+#[tauri::command]
+pub async fn stop_everything_running(
+    state: AppStateRef<'_>,
+) -> IpcResult<crate::stop_everything::Running> {
+    Ok(crate::stop_everything::running(&state))
+}
+
 #[tauri::command]
 pub async fn get_settings(state: AppStateRef<'_>) -> IpcResult<Settings> {
     blocking(&state, |s| s.settings()).await
