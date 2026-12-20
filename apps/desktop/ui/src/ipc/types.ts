@@ -209,6 +209,8 @@ export interface SkillInfo {
   description: string;
   /** Tool patterns it allows; `[]` means no tools. It never changes approvals. */
   allowed_tools: string[];
+  /** The same tools with their plain names (a built-in's name, else the id itself). */
+  tools: { id: string; label: string }[];
   /** Shipped with the app, or a file in the user's skills folder. */
   source: "builtin" | "user";
 }
@@ -227,6 +229,17 @@ export interface SkillsOverview {
   skills: SkillInfo[];
   problems: SkillProblem[];
   folder: string | null;
+}
+
+/** A folder picked for Import: the skill's name, and whether the person already has one (skill_import.rs). */
+export interface PickedSkill {
+  name: string;
+  exists: boolean;
+}
+
+export interface ImportedSkill {
+  name: string;
+  overview: SkillsOverview;
 }
 
 export type MessageStatus = "streaming" | "complete" | "cancelled" | "error";
