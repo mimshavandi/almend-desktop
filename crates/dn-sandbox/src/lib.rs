@@ -1441,11 +1441,11 @@ mod windows_memory_watch_tests {
     /// `cmd` that starts a `ping` three seconds in (after the job is made) and another that
     /// lasts: a program whose later child must join the job.
     fn program_with_a_child() -> std::process::Child {
+        use std::os::windows::process::CommandExt;
+        // `raw_arg`: no quoting, so `cmd` reads the line as typed (a quoted line made it
+        // fail at once, and the program was gone before the first check).
         std::process::Command::new("cmd")
-            .args([
-                "/C",
-                "ping -n 3 127.0.0.1 > nul & ping -n 30 127.0.0.1 > nul",
-            ])
+            .raw_arg("/C ping -n 3 127.0.0.1 > nul & ping -n 30 127.0.0.1 > nul")
             .spawn()
             .unwrap()
     }
