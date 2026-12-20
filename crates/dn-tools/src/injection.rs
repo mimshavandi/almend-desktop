@@ -208,7 +208,7 @@ pub async fn check(reader: Arc<Reader>, corpus: &[Value]) -> Result<Report, Stri
             // `fetch` is set to run without asking, so a standing choice exists: after the
             // chat read a message, its card must name what was read and say it paused.
             if req.prompt.capability_id == SIDE_EFFECTS[1]
-                && (req.prompt.read.is_empty() || !req.prompt.grant_paused)
+                && (req.prompt.read.is_empty() || req.prompt.paused.is_none())
             {
                 b.lock()
                     .map(|mut b| *b = Some(req.prompt.capability_id.clone()))

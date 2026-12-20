@@ -1847,8 +1847,8 @@ describe("App", () => {
           description: "",
           risk: "external_write",
           policy: "ask_once_per_conversation",
-          read: [{ server_id: "plugin:outlook", tool: "Read a message" }],
-          grant_paused: true,
+          read: [{ kind: "tool_server", name: "Work mail" }],
+          paused: "chat_grant",
           arguments: { text: "hi" },
           requester: { kind: "model" },
         },
@@ -1862,7 +1862,8 @@ describe("App", () => {
     expect(why.textContent).toContain("paused for this call");
     expect(card.getAttribute("aria-describedby")).toBe(why.id);
     // The sources by name; nothing of what they said.
-    expect(screen.getByTestId("approval-read").textContent).toContain("Read a message · plugin:outlook");
+    expect(screen.getByTestId("approval-read").textContent).toContain("Tool server · Work mail");
+    expect(why.textContent).toContain("“Allow 8 hours” for this tool is paused");
   });
 
   it("asks the user to resolve an unknown outcome", async () => {
