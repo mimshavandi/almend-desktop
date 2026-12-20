@@ -1477,6 +1477,29 @@ export function createMockApi(): Api {
       }
       return false;
     },
+    stopEverythingRunning: async () => ({
+      answers: stops.size,
+      jobs: 0,
+      model_calls: 0,
+    }),
+    stopEverything: async () => {
+      const answers = stops.size;
+      for (const [cid, s] of [...stops]) {
+        stops.delete(cid);
+        s();
+      }
+      return {
+        idle: answers === 0,
+        answers,
+        answers_left: 0,
+        job_stopped: false,
+        model_calls: 0,
+        jobs_paused: answers > 0,
+        jobs_error: null,
+        node: { state: "not_paired" as const },
+      };
+    },
+    stopEverythingWatch: async () => null,
     getSettings: async () => settings,
     getTour: async () => tour,
     setTour: async (t) => {

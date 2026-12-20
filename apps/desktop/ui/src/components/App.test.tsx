@@ -636,6 +636,18 @@ function fakeApi() {
       throw { code: "invalid_input", message: "Nothing to regenerate." };
     },
     stopGeneration: async () => true,
+    stopEverything: async () => ({
+      idle: true,
+      answers: 0,
+      answers_left: 0,
+      job_stopped: false,
+      model_calls: 0,
+      jobs_paused: false,
+      jobs_error: null,
+      node: { state: "not_paired" },
+    }),
+    stopEverythingRunning: async () => ({ answers: 0, jobs: 0, model_calls: 0 }),
+    stopEverythingWatch: async () => null,
     getSettings: async () => settings,
     getTour: async () => tourState,
     setTour: async (t) => {
@@ -942,6 +954,45 @@ describe("App", () => {
     fireEvent.keyDown(screen.getByRole("combobox", { name: "Skill" }), { key: "ArrowDown" });
     fireEvent.click(await screen.findByRole("option", { name: "No skill" }));
     await waitFor(() => expect(chatSkills.get("id-1")).toBeNull());
+  });
+
+  it("stops everything from the title bar, with Ctrl+Shift+., and the Mac menu's request", async () => {
+    const { api } = fakeApi();
+    let running = { answers: 1, jobs: 1, model_calls: 0 };
+    api.stopEverythingRunning = async () => running;
+    const stopEverything = vi.fn(async () => {
+      running = { answers: 0, jobs: 0, model_calls: 0 };
+      return {
+        idle: false,
+        answers: 1,
+        answers_left: 0,
+        job_stopped: true,
+        model_calls: 0,
+        jobs_paused: true,
+        jobs_error: null,
+        node: { state: "not_paired" as const },
+      };
+    });
+    api.stopEverything = stopEverything;
+    let menu: () => void = () => {};
+    api.stopEverythingWatch = async (f) => {
+      menu = f;
+      return null;
+    };
+    render(<App api={api} />);
+    // Shown while something runs, in the title bar, with what it would stop.
+    const button = await screen.findByRole("button", { name: "Stop everything" });
+    expect(button.closest(".titlebar")).not.toBeNull();
+    fireEvent.click(button);
+    expect(await screen.findByText("Stopped 1 answer and a background job, and paused background jobs.")).toBeTruthy();
+    expect(stopEverything).toHaveBeenCalledTimes(1);
+    // Gone again once nothing runs.
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Stop everything" })).toBeNull());
+    // The keyboard and the Mac menu reach the same command.
+    fireEvent.keyDown(window, { key: ">", code: "Period", ctrlKey: true, shiftKey: true });
+    await waitFor(() => expect(stopEverything).toHaveBeenCalledTimes(2));
+    await act(async () => menu());
+    await waitFor(() => expect(stopEverything).toHaveBeenCalledTimes(3));
   });
 
   it("discloses AI answers: first-run notice, composer line, labelled answers", async () => {

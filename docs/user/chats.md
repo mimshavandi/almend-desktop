@@ -14,7 +14,19 @@ The name of the model that wrote an answer appears under it once it's finished, 
 - **Retry:** select **Retry** under the last answer to get a new one. It also appears when an answer was stopped or failed.
 - **Copy an answer:** select the copy button under it. ⌘⇧C (Ctrl+Shift+C) copies the last answer.
 
-If an answer stops early, a note says why: it hit the length limit, or it reached the maximum number of tool steps.
+If an answer stops early, a note says why: it hit the length limit, it reached the maximum number of tool steps, or it reached its token limit (see below).
+
+## Stop everything
+
+**Stop everything** ends all the work Almend is doing at once: every answer in every chat, and every background job. Each answer keeps what it wrote so far. Background jobs are then paused, here and on your Node if it answers, and stay paused until you turn **Pause all background jobs** off in **Settings › Add-ons** or choose **Resume jobs** in the message that tells you what was stopped. It deletes nothing, and downloads, tool servers and sync go on.
+
+- The button **Stop everything** is in the title bar of a chat, and only while something is running. Its tooltip says what it would stop.
+- On a Mac it is also in the menu bar, **Chat › Stop everything** (⇧⌘.). On Windows and Linux press Ctrl+Shift+.
+- If an answer, or your Node, didn't stop in time, the message says which. With nothing running, it says "Nothing was running." and changes nothing.
+
+## The limit for one answer
+
+An answer may use up to **200,000 tokens**, counting everything sent to the model and everything it wrote, over all its steps. An answer that reaches the limit stops, keeps what it wrote, and says "This answer stopped at its limit of 200,000 tokens." with **Change limit**. Change it in **Settings › General › Limits**: type a whole number of tokens from 1,024 to 10,000,000 (the line under the field says about how many words that is) or choose **Reset to default**. A new limit applies from the next answer. An answer also stops after 10 minutes, or after 8 steps of using tools.
 
 ## Your chats
 

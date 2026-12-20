@@ -287,7 +287,7 @@ export type ChatEvent =
       finish_reason: FinishReason;
       usage: Usage;
       /** Why the run ended; `step_limit` / `length` may be continued. */
-      stop?: "completed" | "length" | "step_limit" | "cancelled";
+      stop?: "completed" | "length" | "step_limit" | "cancelled" | "token_limit";
     }
   | { type: "error"; message_id: Id; message: string; recovery: RecoveryAction[] }
   /** The earlier messages are being summarised before the answer (ADR-0020 §3). */
@@ -412,6 +412,36 @@ export interface Settings {
   remote_servers?: unknown[];
   /** Where the person said they are, for Gemini's free-tier terms (#854); never guessed. */
   gemini_region?: Region;
+  /** The most tokens one answer may use, input and output of all its steps (#1252); missing = 200,000. */
+  answer_token_limit?: number;
+}
+
+/** The default of `Settings.answer_token_limit`. */
+export const DEFAULT_ANSWER_TOKEN_LIMIT = 200_000;
+
+/** What Stop everything would stop now (#1252). */
+export interface StopRunning {
+  answers: number;
+  jobs: number;
+  model_calls: number;
+}
+
+/** What happened on the paired Node when everything was stopped. */
+export type NodeStop = { state: "not_paired" } | { state: "paused" } | { state: "no_answer"; message: string };
+
+/** The result of Stop everything (#1252). */
+export interface StopSummary {
+  /** Nothing was running, so nothing was done. */
+  idle: boolean;
+  answers: number;
+  /** Of those, answers that had not ended in time. */
+  answers_left: number;
+  job_stopped: boolean;
+  model_calls: number;
+  /** This computer's background jobs are paused. */
+  jobs_paused: boolean;
+  jobs_error: string | null;
+  node: NodeStop;
 }
 
 /** Where the person said they are: the EEA, Switzerland or the UK, or elsewhere. */

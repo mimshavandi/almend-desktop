@@ -38,6 +38,9 @@ import { Badge, Button, ICON, IconButton, InlineMessage, Select, Skeleton } from
 import { ApprovalCard, ToolCallCard, UnknownOutcomeCard } from "./ToolCards";
 import { useToast } from "./toast";
 
+/** How the note of an answer that stopped at its limit starts (`dn_agent::TOKEN_LIMIT_PREFIX`). */
+const TOKEN_LIMIT_PREFIX = "This answer stopped at its limit of ";
+
 interface Props {
   state: ChatState;
   loading: boolean;
@@ -89,6 +92,8 @@ interface Props {
   onOpenArtifact: (id: Id) => void;
   /** Opens Settings → Tools (a tool card's Reconnect). */
   onOpenToolSettings?: () => void;
+  /** Opens Settings › General › Limits, from an answer that stopped at its limit (#1252). */
+  onChangeLimit?: () => void;
   /** Show the first-run AI notice (T-STORE-09). */
   aiNotice?: boolean;
   onDismissAiNotice?: () => void;
@@ -438,6 +443,7 @@ export function ChatView(p: Props) {
                   skill={p.answerSkills?.[m.id]}
                   onOpenArtifact={p.onOpenArtifact}
                   onOpenToolSettings={p.onOpenToolSettings}
+                  onChangeLimit={p.onChangeLimit}
                   summarising={p.state.summarising === m.id}
                   activity={m.id === p.state.streamingId ? p.state.activity : null}
                   newChat={p.newChatFor?.includes(m.id) ? p.onNewChat : undefined}
@@ -700,6 +706,7 @@ export function Message({
   onOpenArtifact,
   chatArtifactIds,
   onOpenToolSettings,
+  onChangeLimit,
   skill,
   rateLimited,
   onChooseModel,
@@ -737,6 +744,7 @@ export function Message({
   chatArtifactIds?: ReadonlySet<Id> | undefined;
   /** Opens Settings → Tools, where a connected server can be reconnected. */
   onOpenToolSettings?: (() => void) | undefined;
+  onChangeLimit?: (() => void) | undefined;
 }) {
   const toast = useToast();
   const raw = messageText(m);
@@ -819,7 +827,18 @@ export function Message({
         ),
       )}
       {m.status === "complete" && m.finish_reason === "length" && isLast && (
-        <InlineMessage tone="info">{m.error ?? "The answer hit the length limit."}</InlineMessage>
+        <InlineMessage
+          tone="info"
+          action={
+            m.error?.startsWith(TOKEN_LIMIT_PREFIX) === true && onChangeLimit !== undefined ? (
+              <Button size="sm" onClick={onChangeLimit}>
+                Change limit
+              </Button>
+            ) : undefined
+          }
+        >
+          {m.error ?? "The answer hit the length limit."}
+        </InlineMessage>
       )}
       {m.status === "complete" && m.finish_reason === "tool_calls" && isLast && (
         <InlineMessage tone="info">Stopped after the maximum number of tool steps.</InlineMessage>

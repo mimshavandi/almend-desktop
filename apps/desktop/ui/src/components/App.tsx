@@ -53,6 +53,7 @@ import { Sidebar, type ListState } from "./Sidebar";
 import { ToastProvider, useToast } from "./toast";
 import { useChatFiles } from "./useChatFiles";
 import { useTitlebarDoubleClick } from "../titlebar";
+import { StopEverythingButton, useStopEverything } from "./StopEverything";
 import { downloadFacts, hasAnswer, hasChatModel } from "../tour/facts";
 import type { Facts, ItemId } from "../tour/model";
 import { TourProvider } from "../tour/TourProvider";
@@ -793,6 +794,16 @@ function Shell({ api }: { api: Api }) {
     }
   }, [api, chat.conversationId, onEvent, noteAnswerSkill]);
 
+  // Stop everything (#1252): the toolbar button, ⇧⌘. / Ctrl+Shift+. and the Mac menu item.
+  const stopAll = useStopEverything(api, chat.streamingId);
+  const stopAllRef = useRef(stopAll.stop);
+  stopAllRef.current = stopAll.stop;
+  useEffect(() => {
+    api.stopEverythingWatch(() => void stopAllRef.current()).catch(() => {
+      // Without it only the Mac menu item is lost; the button and the keys still work.
+    });
+  }, [api]);
+
   // Stop by conversation, so ⌘. also works between Send and the reply that names the
   // assistant message.
   const stop = useCallback(async () => {
@@ -1005,7 +1016,10 @@ function Shell({ api }: { api: Api }) {
       const m = isMac ? e.metaKey : e.ctrlKey;
       if (!m) return;
       const k = e.key.toLowerCase();
-      if (k === "n" && !e.shiftKey) {
+      if (e.shiftKey && e.code === "Period") {
+        e.preventDefault();
+        void stopAllRef.current();
+      } else if (k === "n" && !e.shiftKey) {
         e.preventDefault();
         newChat();
       } else if (k === ",") {
@@ -1157,6 +1171,14 @@ function Shell({ api }: { api: Api }) {
             {title}
           </div>
           <div className="titlebar-chip">
+            {view.kind === "chat" && (
+              <StopEverythingButton
+                running={stopAll.running}
+                stopping={stopAll.stopping}
+                onStop={() => void stopAll.stop()}
+                shortcut={isMac ? "⇧⌘." : "Ctrl+Shift+."}
+              />
+            )}
             {view.kind === "chat" && (
               <ChatModelPicker
                 catalog={catalog}
@@ -1348,6 +1370,7 @@ function Shell({ api }: { api: Api }) {
             artifactCards={artifactCards}
             onOpenArtifact={openArtifactById}
             onOpenToolSettings={() => setView({ kind: "settings", route: { section: "tools" } })}
+            onChangeLimit={() => setView({ kind: "settings", route: { section: "general" } })}
             onReportAnswer={(m) => void report("answer", m)}
             draft={draft}
             onDraft={setDraft}
