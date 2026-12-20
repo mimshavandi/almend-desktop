@@ -1756,7 +1756,7 @@ impl<B: InferenceBackend> LocalModels<B> {
         }
     }
 
-    /// The models folder (shown in Settings › About).
+    /// The models folder (shown in Settings › Models).
     pub fn dir(&self) -> &Path {
         &self.dir
     }
