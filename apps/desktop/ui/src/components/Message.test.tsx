@@ -1,6 +1,6 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import type { StoredMessage } from "../ipc/types";
+import type { StoredMessage, ToolFailure } from "../ipc/types";
 import { type ArtifactCardInfo, Message } from "./ChatView";
 import { TooltipProvider } from "./primitives";
 import { ToastProvider } from "./toast";
@@ -40,7 +40,7 @@ const call = (id: string, name = "artifact_create") =>
 
 function show(
   m: StoredMessage,
-  results: [string, { text: string; isError: boolean }][] = [],
+  results: [string, { text: string; isError: boolean; failure?: ToolFailure }][] = [],
   artifacts: ArtifactCardInfo[] = [],
   isLast = false,
 ) {
@@ -171,6 +171,125 @@ describe("a step with nothing to show", () => {
       "utf8",
     ) as string;
     expect(css).toContain(".msg-assistant:empty { display: none; }");
+  });
+});
+
+describe("tries of one call (ToolCallAttempts)", () => {
+  it("shows a call the model retried until it worked as one card", () => {
+    const m = msg({}, [call("c1", "web_search"), call("c2", "web_search"), call("c3", "web_search")]);
+    show(m, [
+      ["c1", { text: "bad query", isError: true }],
+      ["c2", { text: "bad query", isError: true }],
+      ["c3", { text: "results", isError: false }],
+    ]);
+    expect(order()).toEqual(["tool-call-card"]);
+    expect(screen.getByRole("button", { name: "web_search, done after 3 tries" })).toBeTruthy();
+  });
+
+  it("keeps calls to another tool, and a call after one that worked, as their own cards", () => {
+    const m = msg({}, [call("c1", "web_search"), call("c2", "fetch"), call("c3", "fetch"), call("c4", "fetch")]);
+    show(m, [
+      ["c1", { text: "bad query", isError: true }],
+      ["c2", { text: "ok", isError: false }],
+      ["c3", { text: "ok", isError: false }],
+      ["c4", { text: "nope", isError: true }],
+    ]);
+    expect(order()).toEqual(["tool-call-card", "tool-call-card", "tool-call-card", "tool-call-card"]);
+  });
+
+  it("never folds a declined or refused call into tries: it keeps its card and ends the group", () => {
+    const m = msg({}, [call("c1", "web_search"), call("c2", "web_search"), call("c3", "web_search"), call("c4", "web_search")]);
+    show(m, [
+      ["c1", { text: "You declined it.", isError: true, failure: "declined" }],
+      ["c2", { text: "bad query", isError: true, failure: "failed" }],
+      ["c3", { text: "It's turned off.", isError: true, failure: "refused" }],
+      ["c4", { text: "results", isError: false }],
+    ]);
+    expect(order()).toEqual(["tool-call-card", "tool-call-card", "tool-call-card", "tool-call-card"]);
+    expect([...document.querySelectorAll(".tool-status-error")].map((e) => e.textContent?.trim())).toEqual(["Not approved", "Failed", "Didn't run"]);
+    expect(screen.queryByRole("button", { name: /after \d+ tries/ })).toBeNull();
+  });
+
+  it("keeps the earlier tries of an artifact call in one card above the artifact's", () => {
+    const m = msg({}, [call("c1"), call("c2"), call("c3")]);
+    show(
+      m,
+      [
+        ["c1", { text: "missing content", isError: true }],
+        ["c2", { text: "missing content", isError: true }],
+        ["c3", { text: JSON.stringify({ ok: true, id: "a1" }), isError: false }],
+      ],
+      [A1],
+    );
+    expect(order()).toEqual(["tool-call-card", "artifact-card"]);
+    expect(screen.getByRole("button", { name: "Create artifact, done after 3 tries" })).toBeTruthy();
+  });
+
+  it("while streaming, a retry joins the same card: it stays open and keeps its place", () => {
+    const live = (calls: { id: string; status: "running" | "done" | "error"; summary?: string }[]) =>
+      calls.map((c) => ({ call_id: c.id, name: "web_search", arguments: {}, status: c.status, summary: c.summary ?? "" }));
+    const view = (calls: ReturnType<typeof live>) => (
+      <ToastProvider>
+        <TooltipProvider>
+          <Message
+            m={msg({ status: "streaming", finish_reason: null })}
+            catalog={null as never}
+            streaming
+            isLast
+            canRetry={false}
+            onRetry={() => {}}
+            summarising={false}
+            sizeSaved={[]}
+            live={calls}
+            results={new Map()}
+            artifacts={[]}
+            onOpenArtifact={() => {}}
+            newChat={undefined}
+          />
+        </TooltipProvider>
+      </ToastProvider>
+    );
+    const { rerender } = render(view(live([{ id: "c1", status: "error", summary: "bad query" }])));
+    const card = screen.getByTestId("tool-call-card");
+    fireEvent.click(within(card).getByRole("button"));
+    rerender(view(live([{ id: "c1", status: "error", summary: "bad query" }, { id: "c2", status: "running" }])));
+    expect(screen.getByTestId("tool-call-card")).toBe(card);
+    const head = screen.getByRole("button", { name: "web_search, running, try 2" });
+    expect(head.getAttribute("aria-expanded")).toBe("true");
+    rerender(view(live([{ id: "c1", status: "error", summary: "bad query" }, { id: "c2", status: "done", summary: "results" }])));
+    expect(screen.getByTestId("tool-call-card")).toBe(card);
+    expect(screen.getByTestId("tool-outcome").textContent).toBe("web_search, done after 2 tries");
+  });
+
+  it("while streaming, a call after a declined one gets its own card", () => {
+    const calls = [
+      { call_id: "c1", name: "web_search", arguments: {}, status: "error" as const, summary: "You declined it.", failure: "declined" as const },
+      { call_id: "c2", name: "web_search", arguments: {}, status: "running" as const, summary: "" },
+    ];
+    render(
+      <ToastProvider>
+        <TooltipProvider>
+          <Message
+            m={msg({ status: "streaming", finish_reason: null })}
+            catalog={null as never}
+            streaming
+            isLast
+            canRetry={false}
+            onRetry={() => {}}
+            summarising={false}
+            sizeSaved={[]}
+            live={calls}
+            results={new Map()}
+            artifacts={[]}
+            onOpenArtifact={() => {}}
+            newChat={undefined}
+          />
+        </TooltipProvider>
+      </ToastProvider>,
+    );
+    expect(screen.getAllByTestId("tool-call-card")).toHaveLength(2);
+    expect([...document.querySelectorAll(".tool-status-error")].map((e) => e.textContent?.trim())).toEqual(["Not approved"]);
+    expect(screen.queryByRole("button", { name: /try 2/ })).toBeNull();
   });
 });
 
