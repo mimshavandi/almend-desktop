@@ -1,6 +1,6 @@
 # ADR-0038: Encrypting Almend's own local data: what it would protect against, and what we would build
 
-**Status:** Proposed. No code changes with this document. · **Date:** 2026-12-20 · **Deciders:** project owner, lead · **Relates to:** [ADR-0007](0007-local-storage-and-secrets.md) (local storage and secrets), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md) (add-on databases), [ADR-0014](0014-demios-node.md) §7 (secrets on a Node), [ADR-0022](0022-data-origin-and-retention.md), [ADR-0025](0025-node-is-a-role.md), [ADR-0027](0027-storage-housekeeping-and-retention-limits.md) (what is stored), [ADR-0035](0035-shared-spaces.md), `docs/design/dn-sync.md` §9.5
+**Status:** Accepted (owner, 2026-12-20; the decisions are in §7). No code changes with this document. · **Date:** 2026-12-20 · **Deciders:** project owner, lead · **Relates to:** [ADR-0007](0007-local-storage-and-secrets.md) (local storage and secrets), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md) (add-on databases), [ADR-0014](0014-demios-node.md) §7 (secrets on a Node), [ADR-0022](0022-data-origin-and-retention.md), [ADR-0025](0025-node-is-a-role.md), [ADR-0027](0027-storage-housekeeping-and-retention-limits.md) (what is stored), [ADR-0035](0035-shared-spaces.md), `docs/design/dn-sync.md` §9.5
 
 The owner asked whether Almend should encrypt its own data on the computer, "if it makes us safer". This ADR answers that question first, then lists what could be built, what each choice protects and what it doesn't, and what it would cost. It adds no dependency. The ones each option would need are listed for the owner to decide.
 
@@ -152,7 +152,7 @@ Each option lists what it protects against, what it doesn't, the cost, how exist
 ## 5. The Node
 
 - The Node's content is already sealed, and the machine's owner chooses the secret store. An encrypted whole-file database would hide the structure, but the key is in the same secret store as the records key, so it adds little against the threats a Node faces (ADR-0014 §7: someone with the disk but not the store).
-- **ADR-0014 §7's sentence about SQLCipher doesn't match what was built.** Settle it one of two ways, and I recommend the first: (1) a short amendment to ADR-0014 saying that the Node seals its records and that whole-file encryption follows only if option B proves out on the desktop; (2) build whole-file encryption for the Node too, with the key in the Node's secret store, using the same code as the desktop.
+- **ADR-0014 §7's sentence about SQLCipher doesn't match what was built.** Settled one of two ways; the owner chose the first (§7, question 6): (1) a short amendment to ADR-0014 saying that the Node seals its records and that whole-file encryption follows only if option B proves out on the desktop; (2) build whole-file encryption for the Node too, with the key in the Node's secret store, using the same code as the desktop.
 - Whatever is decided, the Node docs keep recommending full-disk encryption on its machine, as they do.
 
 ## 6. Recommendation
@@ -168,14 +168,16 @@ Each option lists what it protects against, what it doesn't, the cost, how exist
 5. **The Node:** amend ADR-0014 §7 as in §5, option 1.
 6. **Never promise more than this ADR says.** The words in the app and docs are "protects a copy of your data folder and a computer that is stolen without disk encryption. It doesn't protect against a program running as you, or against a computer that is on and unlocked." No "military grade", no "fully encrypted".
 
-## 7. Questions for the owner
+## 7. Decisions (owner, 2026-12-20)
 
-1. **Scope of SQLCipher.** The 2026-12-02 approval says "for add-on databases only". Is it extended to the main database? (No new package. The change is the approval.)
-2. **Default.** New installs encrypted from the first start, and existing data migrated automatically with a message? Or an opt-in switch in Settings at first?
-3. **Recovery.** A recovery key shown once, a paired Node as the only way back, or both? (I recommend both.)
-4. **Computers without a usable keychain.** Keep the database plain and labelled **Not encrypted**, as proposed, or refuse to start?
-5. **A passphrase later:** if it is built, SQLCipher's own key stretching (no dependency, weaker) or `argon2` (a new dependency)?
-6. **The Node:** amend ADR-0014 §7 only, or encrypt the Node's database too?
+The six questions, each with the owner's answer. All six went the way §6 recommends.
+
+1. **Scope of SQLCipher.** *Question:* the 2026-12-02 approval says "for add-on databases only"; extend it to the main database? **Decision: yes.** The approval is extended to the main database. No new package; `docs/dependencies.md` records the wider scope.
+2. **Default.** *Question:* encrypted from the first start with automatic migration, or an opt-in switch? **Decision: encrypted from the first start.** New installs start encrypted. Existing data is migrated automatically, with a clear message, and a backup of the plain database is kept until the migration has succeeded and been checked (§4).
+3. **Recovery.** *Question:* a recovery key, a paired Node, or both? **Decision: both.** A recovery key is shown once, and a paired Node holds a copy of the data.
+4. **Computers without a usable keychain.** *Question:* stay plain and labelled, or refuse to start? **Decision: stay plain, labelled "Not encrypted"** in Settings. No silent fallback: the label is always shown while the database is plain.
+5. **A passphrase later.** **Decision: decided later.** Nothing is built for it now, and no key-stretching choice is made.
+6. **The Node.** *Question:* amend ADR-0014 §7 only, or encrypt the Node's database too? **Decision: amend ADR-0014 §7 to match what was built** (done with this ADR, §5), and encrypting the Node's database is its own task (#1308).
 
 ## 8. What I haven't checked
 
@@ -189,14 +191,17 @@ Each option lists what it protects against, what it doesn't, the cost, how exist
 
 ## Consequences
 
-If B is accepted: a copy of the data folder is unreadable without the keychain entry; the person can lose their data by losing the key, so the recovery key and the Node copy matter; every opener of the database needs the key; and the build keeps SQLCipher and the vendored OpenSSL, which it already carries. If nothing but A is accepted: no code, a documentation page and one Settings line, and the answer to "is my data encrypted?" is "by your computer, if you turned it on".
+A copy of the data folder is unreadable without the keychain entry. The person can lose their data by losing the key, so the recovery key and the paired Node's copy matter. Every opener of the main database needs the key. The build keeps SQLCipher and the vendored OpenSSL, which it already carries. A computer with no usable keychain keeps a plain database and says "Not encrypted". The answer to "is my data encrypted?" is "the database, yes, if the keychain works; the disk, if you turned it on".
 
 ## Action items
 
-To be filed as issues if the owner accepts, not before:
+Each is its own issue and its own reviewable change:
 
 - A page "Turn on disk encryption" and a Settings line for it (option A).
-- The measurement of SQLCipher on a real database.
-- The key, open path, recovery key, "no keychain" state and migration (option B), with the answers to §7.
-- An amendment to ADR-0014 §7 for the Node.
-- If the owner extends the SQLCipher approval: a row in `docs/dependencies.md` for the new scope.
+- The measurement of SQLCipher on a real database (§6, step 2.1).
+- The key in the keychain and the open path for the main database.
+- The one-time migration, with the backup kept until it succeeds.
+- The recovery key: its screen goes through the Design System first, then the code.
+- The "Not encrypted" label in Settings.
+- `temp_store` in memory for the main database.
+- Encrypting the Node's database (#1308).
