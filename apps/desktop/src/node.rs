@@ -1,8 +1,8 @@
-//! Settings › Node: pairing this computer with an Almend Node, and the Node's status and
+//! Settings › Devices: pairing this computer with an Almend Node, and the Node's status and
 //! devices (ADR-0014 §2; design: NodeSettings and PairDevice in the design system).
 //!
 //! - **This device's keys** live in the system keychain (`device/identity`). If the
-//!   keychain can't be read, Settings › Node says so with the keychain message (#200). It
+//!   keychain can't be read, Settings › Devices says so with the keychain message (#200). It
 //!   never makes new keys in that case.
 //! - **Joining** takes the link from `dn node pair`:
 //!   1. connect pinned to the Node's key from the link;
@@ -87,11 +87,14 @@ pub struct PairedNode {
     pub last_reached_at: Option<i64>,
 }
 
-/// What Settings › Node shows.
+/// What Settings › Devices shows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NodeOverview {
     /// `None`: no Node paired.
     pub paired: Option<PairedNode>,
+    /// This computer's name (`device_name`), what it is called on the Node's list. It is here
+    /// because the device list is empty when the Node doesn't answer or nothing is paired.
+    pub this_computer: String,
     /// The Node answered just now.
     pub online: bool,
     pub status: Option<NodeStatus>,
@@ -271,6 +274,7 @@ pub async fn overview(state: &std::sync::Arc<AppState>) -> IpcResult<NodeOvervie
         Ok(Unreadable::Link(found)) => *found,
         Ok(Unreadable::Damaged(paired_at)) => {
             return Ok(NodeOverview {
+                this_computer: device_name(),
                 paired: Some(PairedNode {
                     name: "Your Node".into(),
                     address: String::new(),
@@ -290,6 +294,7 @@ pub async fn overview(state: &std::sync::Arc<AppState>) -> IpcResult<NodeOvervie
         }
         Ok(Unreadable::Nothing) => {
             return Ok(NodeOverview {
+                this_computer: device_name(),
                 paired: None,
                 online: false,
                 status: None,
@@ -301,6 +306,7 @@ pub async fn overview(state: &std::sync::Arc<AppState>) -> IpcResult<NodeOvervie
         Err(e) => return Err(e),
     };
     let mut view = NodeOverview {
+        this_computer: device_name(),
         paired: Some(paired_view(&link)),
         online: false,
         status: None,
@@ -662,7 +668,7 @@ async fn cancelled(node: &NodeState, id: u64) {
 /// How quickly a cancel reaches a join that is waiting.
 const CANCEL_CHECK: Duration = Duration::from_millis(100);
 
-/// "Sync now" in Settings › Node.
+/// "Sync now" in Settings › Devices.
 pub async fn sync_now(state: &std::sync::Arc<AppState>) -> IpcResult<NodeOverview> {
     crate::node_sync::sync_now(state);
     overview(state).await
@@ -743,7 +749,7 @@ pub async fn remove_device(state: &std::sync::Arc<AppState>, id: &str) -> IpcRes
     }
 }
 
-/// What Settings › Node says after Forget or Unpair when some of the group keys may remain
+/// What Settings › Devices says after Forget or Unpair when some of the group keys may remain
 /// in the system's password store (wording approved in docs/design/design-system.md §6). The
 /// names of the apps that show them go in only where this build can tell: not on Linux,
 /// where the Secret Service app differs by desktop.
@@ -1441,5 +1447,29 @@ mod tests {
     async fn no_node_paired_is_an_empty_overview() {
         let view = overview(&state()).await.unwrap();
         assert!(view.paired.is_none() && !view.online && view.devices.is_empty());
+    }
+
+    /// The Devices page names this computer when the device list is empty: nothing paired, or
+    /// the Node not answering.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_overview_names_this_computer_whether_or_not_the_node_answers() {
+        let st = state();
+        let name = overview(&st).await.unwrap().this_computer;
+        assert!(!name.is_empty() && name == device_name());
+        let node = DeviceKeys::generate().unwrap().public();
+        link::save(
+            &st.db().unwrap(),
+            &node,
+            "Home server",
+            link::Reach {
+                address: Some("127.0.0.1:9"),
+                relay_url: None,
+            },
+            5,
+        )
+        .unwrap();
+        let view = overview(&st).await.unwrap();
+        assert!(!view.online && view.devices.is_empty());
+        assert_eq!(view.this_computer, device_name());
     }
 }

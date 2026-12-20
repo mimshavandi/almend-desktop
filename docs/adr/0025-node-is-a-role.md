@@ -2,6 +2,8 @@
 
 **Status:** Accepted (owner, 2026-12-11). Nothing here is built yet; the screens and wording are approved as written. · **Date:** 2026-12-11 (accepted 2026-12-11) · **Deciders:** project owner, lead · **Amends:** [ADR-0014](0014-demios-node.md) (§1, §2, §4a, §6a, §9, §9a: the Node as a separately installed thing, removal and the Node's own key, remote access, the shared signed envelope, install paths, licence) · **Extends:** [ADR-0016](0016-demios-relay.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md) · **Issue:** #800 (Relay region)
 
+> **Note (2026-12-20):** the page this ADR calls Settings › Node is now **Settings › Devices** (approved by the project owner on 2026-12-19). It has four cards: This computer, Your Node, Paired devices and Pair a new device. In §10 Screen 1 the device list no longer has rows for this computer and the Node, and **Unpair this device** is on the Node's card. The text below stays as it was decided.
+
 ## Context
 
 ADR-0014 treats the Node as something a person installs separately: the `dn` binary run as a service on a server, a Mac mini or a VPS. That is right for a headless machine, and a bad first step for most people. They have one desktop and a phone. They would have to find the `dn` install, pick a service manager and pair their own computer with itself.

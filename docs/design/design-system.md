@@ -173,7 +173,7 @@ Sentence case; no full stop on labels/buttons/titles; verb + noun buttons ("Add 
 
 ### Node pairing and activation wording (approved by the project owner on 2026-12-14)
 
-Settings › Node. Button and menu names are written as the screens have them (ADR-0025 §10 "Move the Node here", "Move the Node"; "Unpair this device" and "Forget this Node" as in Settings › Node today). Forget this Node clears this computer only: the Node it was paired with still lists it, so a Node that still runs is left with Unpair this device.
+Settings › Devices. Button and menu names are written as the screens have them (ADR-0025 §10 "Move the Node here", "Move the Node"; "Unpair this device" and "Forget this Node" as in Settings › Node today). Forget this Node clears this computer only: the Node it was paired with still lists it, so a Node that still runs is left with Unpair this device.
 
 Activating the Node role on a computer that is already paired with a Node (the error under the activation button):
 
@@ -186,7 +186,7 @@ Pairing with a Node on a computer that holds the Node role: "This computer is yo
 
 ### Forget and Unpair: keys that may remain (approved by the lead under the owner's delegation on 2026-12-15)
 
-Settings › Node, after Forget this Node or Unpair this device, when the keys this computer kept for the Node's group may still be in the system's password store because the record naming them was damaged (a warning under the "No Node paired" title; it shows once, in the answer to the action):
+Settings › Devices, after Forget this Node or Unpair this device, when the keys this computer kept for the Node's group may still be in the system's password store because the record naming them was damaged (a warning under the "No Node paired" title; it shows once, in the answer to the action):
 
 - "This computer forgot the Node, but some of the keys it kept for it may remain in your system's password store, because their record was damaged. Nothing uses them any more. To remove them, delete the Almend items whose names start with “device/group.” (Keychain Access on a Mac, Credential Manager on Windows)."
 
