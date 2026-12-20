@@ -298,6 +298,8 @@ pub(super) fn proposal(conversation: Id, call: &ToolCall, hint: Option<bool>) ->
         arguments: call.arguments.clone(),
         requester: ApprovalRequester::Model,
         approval_required: true,
+        read: Vec::new(),
+        paused: None,
     };
     format!(
         "Almend asks to run `{}` ({:?} risk) with exactly these arguments: {}. Allow once, or deny?",

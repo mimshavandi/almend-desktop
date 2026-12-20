@@ -55,6 +55,9 @@ pub enum ChatEvent {
         is_error: bool,
         /// Why it failed (declined, refused, unreachable, failed), when `is_error`.
         failure: Option<dn_agent::ToolFailure>,
+        /// The call asked first because the chat had read outside content, and wasn't
+        /// allowed (ADR-0033 §3.5): the row says so.
+        after_read: bool,
         /// First part of the result text, for the collapsed card.
         summary: String,
     },
@@ -649,6 +652,14 @@ fn turn_parts(
 ) -> IpcResult<TurnInput> {
     let project = crate::projects::instructions_for(db, conversation_id)?;
     let messages = store::list_messages(db, conversation_id)?;
+    // What the chat read from outside before this app started (ADR-0033 §3.5). If the record
+    // can't be read, the turn doesn't start: its calls must not run on standing choices.
+    if let Some(exec) = &state.executor {
+        exec.load_reads(&format!("conv:{conversation_id}"))
+            .map_err(|e| {
+                IpcError::new("tools", format!("Couldn't read what this chat read: {e}"))
+            })?;
+    }
     let question = messages
         .iter()
         .rev()
@@ -1050,7 +1061,10 @@ async fn run(
 ) -> (Result<RunOutcome, CoreError>, CallLog, RunResult) {
     // Tool calls that came back as errors (their stored result rows say so), and the
     // origins of each call's result.
-    let mut failed = CallLog::default();
+    let mut failed = CallLog {
+        scope: cfg.conversation_id.map(|c| format!("conv:{c}")),
+        ..CallLog::default()
+    };
     // A run that ends in Err returns no outcome: its result comes from the events.
     let mut meter = RunMeter::start(Id::new(), cfg.caller.clone(), cfg.model.clone());
     // Citation markers with no source behind them are dropped as the text streams (#531).
@@ -1094,6 +1108,8 @@ struct CallLog {
     base: dn_core::origin::Origins,
     /// The core profile's labels (`M<n>` → memory item id), for its citations (#346).
     profile_labels: Vec<(String, String)>,
+    /// The chat's scope in the approval gate, to record that the model's own web search ran.
+    scope: Option<String>,
 }
 
 /// While storing a run: its calls, and what it had read up to the message being stored.
@@ -1160,8 +1176,15 @@ fn on_agent_event(
                 call_id,
                 is_error: output.is_error,
                 failure,
+                after_read: output.after_read,
                 summary: summary(&output.content),
             })
+        }
+        AgentEvent::WebSearched { .. } => {
+            // The model read the web: its later calls above `LowWrite` ask (ADR-0033 §3.5).
+            if let (Some(exec), Some(scope)) = (&state.executor, &failed.scope) {
+                exec.note_native_read(scope);
+            }
         }
         AgentEvent::StepStarted { .. } | AgentEvent::StepFinished { .. } => {}
     }
@@ -1583,6 +1606,8 @@ mod tests {
             arguments: serde_json::json!({}),
             requester: ApprovalRequester::Model,
             approval_required: false,
+            read: Vec::new(),
+            paused: None,
         };
         tokio::join!(gate.check(prompt), async {
             let req = rx.recv().await.unwrap();
@@ -4304,6 +4329,65 @@ mod tests {
         let last = msgs.last().unwrap();
         assert_eq!(last.web_citations.len(), 1);
         assert_eq!(last.web_citations[0].url, "https://example.org/rust");
+    }
+
+    /// Searches but cites nothing.
+    struct SearchesQuietly;
+
+    impl ChatModel for SearchesQuietly {
+        fn limits<'a>(
+            &'a self,
+            _model: &'a dn_core::model::ModelRef,
+        ) -> dn_core::chat::BoxFuture<'a, dn_core::chat::ModelLimits> {
+            Box::pin(async {
+                dn_core::chat::ModelLimits::known(32_768, dn_core::chat::LimitSource::Provider)
+            })
+        }
+        fn chat(&self, _req: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
+            use dn_core::chat::StreamEvent;
+            Box::pin(Iter(
+                vec![
+                    Ok(StreamEvent::WebSearchRan),
+                    Ok(StreamEvent::TextDelta {
+                        text: "Nothing to cite.".into(),
+                    }),
+                    Ok(StreamEvent::Done {
+                        finish_reason: FinishReason::Stop,
+                        usage: Usage::default(),
+                    }),
+                ]
+                .into_iter(),
+            ))
+        }
+    }
+
+    /// A search that cites nothing still means the chat read from outside (ADR-0033 §3.5):
+    /// its next risky call asks.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_search_with_no_citations_still_marks_the_chat_as_having_read_outside() {
+        let mut models = crate::models::ModelRegistry::default();
+        let model = "byok:anthropic:claude-test";
+        models.register(model.parse().unwrap(), Arc::new(SearchesQuietly));
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        s.agent = crate::agent::Agent::load(crate::agent::skills_dir(None).as_deref());
+        let (gate, _rx) = dn_tools::ApprovalGate::new(1);
+        let ledger = dn_store::open_in_memory(&crate::state::migration_sets()).unwrap();
+        let exec = Arc::new(dn_tools::Executor::new(
+            Arc::new(gate),
+            Arc::new(Mutex::new(ledger)),
+        ));
+        s.executor = Some(Arc::clone(&exec));
+        let st = Arc::new(s);
+        let mut settings = crate::settings::Settings::default();
+        settings.slots.insert("chat".into(), model.into());
+        st.save_settings(&settings).unwrap();
+        let conv = st.create_conversation().unwrap();
+        turn(&st, conv.id, "Anything new?").await;
+        wait_idle(&st, conv.id).await;
+        let reads = exec.gate().reads(&format!("conv:{}", conv.id));
+        assert_eq!(reads.len(), 1);
+        assert_eq!(reads[0].kind, dn_tools::ReadKind::WebSearch);
     }
 
     // ---- the core profile (#346, #511)
