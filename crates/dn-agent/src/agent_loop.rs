@@ -473,6 +473,9 @@ async fn run(
                     on_event(AgentEvent::ToolCallProgress { step, name, bytes });
                 }
                 Some(Ok(StreamEvent::ToolCall { call })) => calls.push(call),
+                Some(Ok(StreamEvent::WebSearchRan)) => {
+                    on_event(AgentEvent::WebSearched { step });
+                }
                 Some(Ok(StreamEvent::WebCitations { citations })) => {
                     if !citations.is_empty() {
                         on_event(AgentEvent::WebSearched { step });

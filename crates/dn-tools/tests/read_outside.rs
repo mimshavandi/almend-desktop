@@ -330,3 +330,65 @@ fn a_long_multibyte_name_is_cut_by_characters() {
     );
     assert_eq!(gate.reads("conv:c")[0].name.chars().count(), 80);
 }
+
+#[tokio::test]
+async fn a_read_that_could_not_be_saved_is_saved_by_the_next_read_of_it() {
+    let Setup { ex, db, .. } = setup();
+    // The table is gone: the save fails, and the read is not left in memory alone.
+    db.lock()
+        .unwrap()
+        .execute("ALTER TABLE tool_ledger_chat_reads RENAME TO parked", [])
+        .unwrap();
+    let run = Id::new();
+    ex.execute(&ctx_in("c", run), &call("1", READ, json!({})))
+        .await
+        .unwrap();
+    assert!(ex.gate().reads("conv:c").is_empty(), "not counted as saved");
+    db.lock()
+        .unwrap()
+        .execute("ALTER TABLE parked RENAME TO tool_ledger_chat_reads", [])
+        .unwrap();
+    ex.execute(&ctx_in("c", run), &call("2", READ, json!({})))
+        .await
+        .unwrap();
+    let (gate, _rx) = dn_tools::ApprovalGate::new(4);
+    let fresh = Executor::new(Arc::new(gate), db.clone());
+    fresh.load_reads("conv:c").unwrap();
+    assert_eq!(
+        fresh.gate().reads("conv:c").len(),
+        1,
+        "it survives a restart"
+    );
+}
+
+#[tokio::test]
+async fn a_call_finishing_after_its_chat_was_deleted_does_not_bring_the_record_back() {
+    let Setup { ex, db, .. } = setup();
+    ex.forget_conversation("c").unwrap();
+    ex.execute(&ctx_in("c", Id::new()), &call("1", READ, json!({})))
+        .await
+        .unwrap();
+    assert!(ex.gate().reads("conv:c").is_empty());
+    let n: i64 = db
+        .lock()
+        .unwrap()
+        .query_row("SELECT count(*) FROM tool_ledger_chat_reads", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(n, 0);
+}
+
+#[tokio::test]
+async fn a_record_of_an_unknown_kind_says_to_update_the_app() {
+    let Setup { ex, db, .. } = setup();
+    db.lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO tool_ledger_chat_reads (scope, kind, name) VALUES ('conv:c', 'from_the_future', 'x')",
+            [],
+        )
+        .unwrap();
+    let err = ex.load_reads("conv:c").unwrap_err();
+    assert!(format!("{err:?}").contains("newer version"), "{err:?}");
+}

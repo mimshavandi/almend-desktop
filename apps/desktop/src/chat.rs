@@ -3778,6 +3778,65 @@ mod tests {
         assert_eq!(last.web_citations[0].url, "https://example.org/rust");
     }
 
+    /// Searches but cites nothing.
+    struct SearchesQuietly;
+
+    impl ChatModel for SearchesQuietly {
+        fn limits<'a>(
+            &'a self,
+            _model: &'a dn_core::model::ModelRef,
+        ) -> dn_core::chat::BoxFuture<'a, dn_core::chat::ModelLimits> {
+            Box::pin(async {
+                dn_core::chat::ModelLimits::known(32_768, dn_core::chat::LimitSource::Provider)
+            })
+        }
+        fn chat(&self, _req: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
+            use dn_core::chat::StreamEvent;
+            Box::pin(Iter(
+                vec![
+                    Ok(StreamEvent::WebSearchRan),
+                    Ok(StreamEvent::TextDelta {
+                        text: "Nothing to cite.".into(),
+                    }),
+                    Ok(StreamEvent::Done {
+                        finish_reason: FinishReason::Stop,
+                        usage: Usage::default(),
+                    }),
+                ]
+                .into_iter(),
+            ))
+        }
+    }
+
+    /// A search that cites nothing still means the chat read from outside (ADR-0033 §3.5):
+    /// its next risky call asks.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_search_with_no_citations_still_marks_the_chat_as_having_read_outside() {
+        let mut models = crate::models::ModelRegistry::default();
+        let model = "byok:anthropic:claude-test";
+        models.register(model.parse().unwrap(), Arc::new(SearchesQuietly));
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        s.agent = crate::agent::Agent::load(crate::agent::skills_dir(None).as_deref());
+        let (gate, _rx) = dn_tools::ApprovalGate::new(1);
+        let ledger = dn_store::open_in_memory(&crate::state::migration_sets()).unwrap();
+        let exec = Arc::new(dn_tools::Executor::new(
+            Arc::new(gate),
+            Arc::new(Mutex::new(ledger)),
+        ));
+        s.executor = Some(Arc::clone(&exec));
+        let st = Arc::new(s);
+        let mut settings = crate::settings::Settings::default();
+        settings.slots.insert("chat".into(), model.into());
+        st.save_settings(&settings).unwrap();
+        let conv = st.create_conversation().unwrap();
+        turn(&st, conv.id, "Anything new?").await;
+        wait_idle(&st, conv.id).await;
+        let reads = exec.gate().reads(&format!("conv:{}", conv.id));
+        assert_eq!(reads.len(), 1);
+        assert_eq!(reads[0].kind, dn_tools::ReadKind::WebSearch);
+    }
+
     // ---- the core profile (#346, #511)
 
     /// Answers citing the first profile item, and records what it was sent.
