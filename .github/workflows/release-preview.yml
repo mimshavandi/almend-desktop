@@ -116,8 +116,16 @@ jobs:
           APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
           APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
         run: node scripts/release/signing-check.mjs macos
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      # Publishing from main while signing is configured (APPLE_TEAM_ID set) but not usable,
+      # for example a secret missing or expired, must not ship an unsigned Mac build.
+      - name: Publishing needs the Developer ID signature once signing is configured
+        if: github.job == 'macos-signed' && inputs.publish && steps.sign.outputs.mode != 'signed' && vars.APPLE_TEAM_ID != ''
+        run: |
+          echo "::error::APPLE_TEAM_ID is set in the release environment, but the Apple signing secrets aren't all there. Fix them, or run without publish."
+          exit 1
+      # Pinned in the Mac jobs, which can hold the signing secrets.
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1-ggml-baseline
           key: release-preview
@@ -235,18 +243,29 @@ jobs:
       - name: Signature (ad-hoc; Gatekeeper rejects)
         if: steps.sign.outputs.mode != 'signed'
         run: |
+          set -euo pipefail
           app="${{ steps.c.outputs.app }}"
           codesign -dv "$app" 2>&1 | tee -a smoke.txt
-          codesign --verify --deep --strict "$app" && echo "codesign --verify: ok" | tee -a smoke.txt
+          codesign --verify --deep --strict "$app"
+          echo "codesign --verify: ok" | tee -a smoke.txt
           spctl -a -vv -t exec "$app" >> smoke.txt 2>&1 && echo "::warning::spctl accepted an unsigned app?" || echo "spctl: rejected (expected)" | tee -a smoke.txt
           echo "macOS ${{ matrix.arch }}: ad-hoc signature, not notarized" | tee -a smoke.txt >> "$GITHUB_STEP_SUMMARY"
       - name: Signature (Developer ID, notarized and stapled; Gatekeeper accepts)
         if: steps.sign.outputs.mode == 'signed'
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
         run: |
           set -euo pipefail
           app="${{ steps.c.outputs.app }}"
-          codesign -dv "$app" 2>&1 | tee -a smoke.txt
-          codesign --verify --deep --strict "$app" && echo "codesign --verify: ok" | tee -a smoke.txt
+          codesign -dv "$app" > sig-app.txt 2>&1
+          tee -a smoke.txt < sig-app.txt
+          codesign --verify --deep --strict "$app"
+          echo "codesign --verify: ok" | tee -a smoke.txt
+          # The app's team is the one in APPLE_SIGNING_IDENTITY ("Developer ID Application: … (TEAMID)").
+          want="${APPLE_SIGNING_IDENTITY##*(}"; want="${want%)}"
+          got="$(sed -n 's/^TeamIdentifier=//p' sig-app.txt)"
+          [ -n "$want" ] && [ "$got" = "$want" ] || { echo "::error::the app's TeamIdentifier ($got) isn't the identity's team ($want)"; exit 1; }
+          echo "TeamIdentifier: $got, the identity's team" | tee -a smoke.txt
           spctl --assess --type execute -vv "$app" 2>&1 | tee -a smoke.txt
           xcrun stapler validate "$app" | tee -a smoke.txt
           xcrun stapler validate "out/$NAME.dmg" | tee -a smoke.txt
@@ -320,6 +339,9 @@ jobs:
     needs: meta
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     environment: release
+    outputs:
+      # signed, or unsigned (both matrix legs decide the same from the same environment).
+      mode: ${{ steps.sign.outputs.mode }}
     strategy: *macos-strategy
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
@@ -715,10 +737,10 @@ jobs:
   # A GitHub pre-release with the installers. Off unless started by hand from main with
   # `publish: true`.
   publish:
-    needs: [meta, checksums]
+    needs: [meta, checksums, macos-signed]
     # A skipped macOS job upstream would skip this job too without an explicit condition.
     if: >-
-      ${{ !cancelled() && needs.checksums.result == 'success'
+      ${{ !cancelled() && needs.checksums.result == 'success' && needs.macos-signed.result == 'success'
       && github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     permissions:
@@ -738,12 +760,18 @@ jobs:
           VERSION: ${{ needs.meta.outputs.version }}
           SHORT: ${{ needs.meta.outputs.short }}
           TAG: ${{ needs.meta.outputs.tag }}
+          MAC_MODE: ${{ needs.macos-signed.outputs.mode }}
         run: |
           set -euo pipefail
           if gh release view "$TAG" > /dev/null 2>&1; then echo "::error::release $TAG already exists"; exit 1; fi
-          sed -e "s/{{VERSION}}/$VERSION/g" -e "s/{{COMMIT}}/$GITHUB_SHA/g" -e "s/{{SHORT}}/$SHORT/g" \
+          # notes.md has a `mac:signed` and a `mac:unsigned` variant of each Mac passage; keep
+          # the one for this run's Mac signing mode.
+          if [ "$MAC_MODE" = signed ]; then drop=unsigned; title="Preview; macOS signed and notarized"
+          else drop=signed; title="Preview, unsigned"; fi
+          sed -E -e "/<!-- mac:$drop -->/,/<!-- \/mac:$drop -->/d" -e '/<!-- \/?mac:(signed|unsigned) -->/d' \
+            -e "s/{{VERSION}}/$VERSION/g" -e "s/{{COMMIT}}/$GITHUB_SHA/g" -e "s/{{SHORT}}/$SHORT/g" \
             .github/release-preview/notes.md > notes.md
           gh release create "$TAG" release/dist/* \
             --prerelease --latest=false --target "$GITHUB_SHA" \
-            --title "Almend Desktop $VERSION (Preview, unsigned)" \
+            --title "Almend Desktop $VERSION ($title)" \
             --notes-file notes.md
