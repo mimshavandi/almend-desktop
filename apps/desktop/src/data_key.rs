@@ -874,8 +874,8 @@ fn discard_keys(keys: &Path, store: &dyn SecretStore, w: &Wrapping) -> Result<bo
     if let Err(e) = store.delete(&id) {
         tracing::warn!("couldn't remove the key of an unfinished start: {e}");
     }
-    // An earlier one that was put aside is replaced: it was discarded the same way.
-    std::fs::rename(keys, discarded_path(keys)).or_else(|e| {
+    // Keys put aside earlier stay where they are: this one takes a name of its own.
+    std::fs::rename(keys, free_discarded_path(keys)).or_else(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             Ok(())
         } else {
@@ -889,6 +889,19 @@ fn discard_keys(keys: &Path, store: &dyn SecretStore, w: &Wrapping) -> Result<bo
 /// Where discarded keys wait.
 fn discarded_path(keys: &Path) -> PathBuf {
     sidecar(keys, ".discarded")
+}
+
+/// The first name for discarded keys that no earlier ones hold: `almend.keys.discarded`, then
+/// `.discarded.1`, `.discarded.2`, … Nothing put aside is ever replaced.
+fn free_discarded_path(keys: &Path) -> PathBuf {
+    let first = discarded_path(keys);
+    if !first.exists() {
+        return first;
+    }
+    (1..)
+        .map(|n| sidecar(&first, &format!(".{n}")))
+        .find(|p| !p.exists())
+        .expect("an unused name")
 }
 
 fn remove_if_there(path: &Path) -> Result<(), OpenError> {
@@ -1765,6 +1778,39 @@ mod tests {
     fn remove_database(dir: &TempDir) {
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(dir.0.join(format!("almend.sqlite3{suffix}")));
+        }
+    }
+
+    #[test]
+    fn keys_put_aside_earlier_are_never_replaced_by_a_later_discard() {
+        let dir = TempDir::new();
+        let store = MemoryStore::new();
+        drop(open_main(&dir.db(), &store, &[]).unwrap());
+        let mut seen = Vec::new();
+        for round in 1..=3usize {
+            // An unfinished first start again: the keys say "creating" and the database is gone.
+            remove_database(&dir);
+            reseal(&dir, &store, KeysState::Creating);
+            seen.push(std::fs::read(dir.0.join(KEYS_FILE)).unwrap());
+            drop(open_main(&dir.db(), &store, &[]).unwrap());
+            let mut aside: Vec<_> = std::fs::read_dir(&dir.0)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| {
+                    p.file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with("almend.keys.discarded")
+                })
+                .collect();
+            aside.sort();
+            assert_eq!(aside.len(), round, "round {round}");
+            // Each file holds the keys that were put aside in its round.
+            let mut held: Vec<_> = aside.iter().map(|p| std::fs::read(p).unwrap()).collect();
+            let mut want = seen.clone();
+            held.sort();
+            want.sort();
+            assert_eq!(held, want, "round {round}");
         }
     }
 
