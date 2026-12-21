@@ -211,6 +211,8 @@ ALTER TABLE artifact_grants ADD COLUMN paused INTEGER NOT NULL DEFAULT 0 CHECK (
 "#,
         // ADR-0024 Amendment A: the checked, re-encoded images of typed documents.
         crate::assets::MIGRATION,
+        // ADR-0024 Amendment E: the sites an artifact may reach.
+        crate::sites::MIGRATION,
     ]
 }
 
