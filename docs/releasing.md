@@ -56,6 +56,14 @@ If a pull request misses its line, a maintainer adds it in a follow-up pull requ
    ```
 
    The script checks that the key matches `apps/desktop/connect/catalogue.pub`. The release workflows run `node scripts/connect/check-signature.mjs` first and stop the release if the signature is missing, stale or made with another key; no secret is involved. While `catalogue.pub` is empty, releases go ahead and show Connect as not available (see [Connect catalogue key](#connect-catalogue-key-owner)).
+   **Also sign the list of blocked models (owner).** If `apps/desktop/models/denylist.json` changed since it was last signed, sign it the same way, with its own key:
+
+   ```sh
+   node scripts/models/denylist.mjs sign ~/path/to/almend-denylist-key.pem
+   git add apps/desktop/models/denylist.json.sig
+   ```
+
+   The release workflows should run `node scripts/models/denylist.mjs check` beside the catalogue's check (it needs no secret). While `apps/desktop/models/denylist.pub` is empty, releases go ahead and the Models page says "This version of Almend doesn't block any models yet" (see [Blocked-models key](#blocked-models-key-owner)). Raise `serial` and set `issued` to the day you sign: a list more than 30 days old shows a warning on the Models page, so every release is a reason to re-issue it.
 8. Merge that pull request, then tag the merge commit `v<version>` and push the tag. The release workflow builds, signs and tests the installers and creates a **draft** release (see [Signed releases](#signed-releases)).
 9. **Check dictation's first use on macOS, before publishing** (ADR-0026 stage 1). This needs a person: macOS shows its microphone prompt only to someone at the computer, so no test can answer it. On a Mac where the release's build has never been given the microphone (or after `tccutil reset Microphone ai.almend.app`), install the signed build from the draft release, then:
    - In **Settings › Voice**, download the recommended speech model. Nothing downloads before the click.
@@ -77,6 +85,16 @@ node scripts/connect/new-key.mjs ~/path/outside/the/repo/demios-catalogue-key.pe
 ```
 
 It writes the private key where you say (it refuses a path inside the repository) and the public key to `apps/desktop/connect/catalogue.pub`, which you commit; release builds compile it in. Then sign the catalogue (step 7 above). Anyone who edits the catalogue signs it again with the test key (`node scripts/connect/sign-catalogue.mjs --test`) so debug builds with the `connect-test-key` feature can read it; a test fails until they do.
+
+## Blocked-models key (owner)
+
+Almend's list of blocked models (`apps/desktop/models/denylist.json`, see the Models page) is read only if it is signed with its own owner key, separate from the catalogue's. The key stays on the owner's own hardware: never in the repository, in CI or in repo secrets. To make it, once:
+
+```sh
+node scripts/models/denylist.mjs new-key ~/path/outside/the/repo/almend-denylist-key.pem
+```
+
+It writes the private key where you say (it refuses a path inside the repository) and the public key to `apps/desktop/models/denylist.pub`, which you commit; release builds compile it in. Then sign the list (step 7 above). Anyone who edits the list signs it with the test key (`node scripts/models/denylist.mjs sign --test`) so tests and debug builds with the `connect-test-key` feature can read it; a test fails until they do. An entry is a Hugging Face repo and, optionally, one file's SHA-256 (without it the whole repo is blocked), with a one-sentence reason and the day it was added. A blocked model that is already on a computer stays listed and can be removed; it can't be used or downloaded.
 
 ## Signed releases
 
