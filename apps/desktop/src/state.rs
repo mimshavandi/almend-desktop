@@ -2505,6 +2505,7 @@ mod tests {
             arguments: serde_json::json!({"text": "hello"}),
             origins: Default::default(),
             via_device: None,
+            ledger_key: None,
         };
         dn_tools::activity::record(c, &e, at_ms, None).unwrap();
     }
@@ -2614,6 +2615,7 @@ mod tests {
             arguments: serde_json::json!({"text": "hello"}),
             origins: Default::default(),
             via_device: None,
+            ledger_key: None,
         }
     }
 

@@ -61,6 +61,9 @@ CREATE INDEX IF NOT EXISTS tool_ledger_runs_unknown
             name  TEXT NOT NULL,
             PRIMARY KEY (scope, kind, name)
         );",
+        // The ledger row an activity row belongs to, so a call with an unknown outcome shows
+        // as waiting for the person's answer, and as what they said afterwards.
+        "ALTER TABLE tool_activity ADD COLUMN ledger_key TEXT;",
     ]
 }
 
@@ -108,6 +111,8 @@ pub enum LedgerError {
     NotRunning(String),
     #[error("idempotency key `{0}` has no unknown outcome to resolve")]
     NotUnknown(String),
+    #[error("idempotency key `{0}` has no answer of the person's to take back")]
+    NotSettled(String),
     #[error("couldn't stamp the call's origin: {0}")]
     Origin(String),
     /// The text couldn't be scanned for secrets, so nothing of it is stored (#968).
@@ -483,12 +488,58 @@ pub fn mark_unknown(conn: &Connection, key: &str, reason: &str) -> Result<(), Le
 
 /// At startup, mark rows left `running` by a previous process as `unknown` (`interrupted`).
 /// They block re-runs until the user resolves them. Returns how many rows changed.
+///
+/// Each also gets a row in the activity list (the call never finished, so nothing wrote one),
+/// so the person finds it there and answers whether it happened. It keeps no arguments: what
+/// the tool's risk was isn't known here.
 pub fn mark_interrupted(conn: &Connection) -> Result<usize, LedgerError> {
-    Ok(conn.execute(
+    let mut stmt = conn.prepare(
+        "SELECT idempotency_key, capability_id, conversation_id, created_at_ms
+         FROM tool_ledger_runs WHERE status = 'running'",
+    )?;
+    let running: Vec<(String, String, String, i64)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    drop(stmt);
+    for (key, capability, scope, at) in running {
+        let mut parts = capability.split('.');
+        let server = parts.nth(1).unwrap_or_default().to_owned();
+        let tool = capability
+            .rsplit('.')
+            .next()
+            .unwrap_or(&capability)
+            .replace('_', " ");
+        let mut title = tool.chars();
+        let title = title
+            .next()
+            .map(|c| c.to_uppercase().chain(title).collect::<String>())
+            .unwrap_or_default();
+        let entry = crate::activity::NewEntry {
+            capability_id: capability,
+            title,
+            server_id: server,
+            risk: None,
+            who: crate::activity::Who::Chat {
+                id: scope.strip_prefix("conv:").map(str::to_owned),
+            },
+            approval: None,
+            outcome: crate::activity::Outcome::Failed,
+            reason: Some("Almend closed before it answered".to_owned()),
+            arguments: serde_json::Value::Null,
+            origins: Default::default(),
+            via_device: None,
+            ledger_key: Some(key),
+        };
+        crate::activity::record(conn, &entry, at, None)
+            .map_err(|e| LedgerError::Corrupt(e.to_string()))?;
+    }
+    // Rows are written first: a stop between leaves them `running`, and the next start does it again.
+    let n = conn.execute(
         "UPDATE tool_ledger_runs SET status = 'unknown', error = 'interrupted', updated_at_ms = ?1
          WHERE status = 'running'",
         params![now_ms()],
-    )?)
+    )?;
+    Ok(n)
 }
 
 /// The user's answer for an `unknown` row.
@@ -501,13 +552,37 @@ pub enum Resolution {
     DidNotHappen,
 }
 
+/// What a row says in `error` once the person has settled it, so the Activity list can show
+/// their answer and let them change it.
+pub const RESOLVED_HAPPENED: &str = "resolved: happened";
+pub const RESOLVED_NOT_HAPPENED: &str = "resolved: did not happen";
+
+/// Takes the person's answer back: the row waits for an answer again. Only a row the person
+/// settled is changed; a call's own result is never turned into an unknown one. Nothing runs.
+pub fn reopen(conn: &Connection, key: &str) -> Result<(), LedgerError> {
+    let n = conn.execute(
+        "UPDATE tool_ledger_runs
+         SET status = 'unknown', output_json = NULL, error = 'answer taken back',
+             updated_at_ms = ?3
+         WHERE idempotency_key = ?1
+           AND ((status = 'succeeded' AND error = ?2) OR (status = 'failed' AND error = ?4))",
+        params![key, RESOLVED_HAPPENED, now_ms(), RESOLVED_NOT_HAPPENED],
+    )?;
+    if n == 0 {
+        return Err(LedgerError::NotSettled(key.to_owned()));
+    }
+    Ok(())
+}
+
 /// Resolve an `unknown` row (UI: "did this go through?").
 pub fn resolve(conn: &Connection, key: &str, resolution: &Resolution) -> Result<(), LedgerError> {
     let (status, output, error) = match resolution {
-        Resolution::Happened { output } => {
-            (RunStatus::Succeeded, Some(redacted_output(output)?), None)
-        }
-        Resolution::DidNotHappen => (RunStatus::Failed, None, Some("resolved: did not happen")),
+        Resolution::Happened { output } => (
+            RunStatus::Succeeded,
+            Some(redacted_output(output)?),
+            Some(RESOLVED_HAPPENED),
+        ),
+        Resolution::DidNotHappen => (RunStatus::Failed, None, Some(RESOLVED_NOT_HAPPENED)),
     };
     let n = conn.execute(
         "UPDATE tool_ledger_runs SET status = ?2, output_json = ?3, error = ?4, updated_at_ms = ?5
@@ -858,6 +933,69 @@ mod tests {
         let entries = list_for_conversation(&db, "c1").unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].attempts, 2);
+    }
+
+    fn shown(db: &Connection) -> crate::activity::Entry {
+        let f = crate::activity::Filter::default();
+        crate::activity::list(db, &f, 10).unwrap().remove(0)
+    }
+
+    #[test]
+    fn an_interrupted_call_waits_for_an_answer_that_can_be_changed() {
+        use crate::activity::Outcome;
+        let db = test_db();
+        claim(
+            &db,
+            TEST_KEY,
+            "k9",
+            "mcp.mail.send_mail",
+            "conv:c1",
+            &json!({"to": "x"}),
+        )
+        .unwrap();
+        assert_eq!(mark_interrupted(&db).unwrap(), 1);
+        let e = shown(&db);
+        assert_eq!(
+            (e.outcome, e.settle_key.as_deref()),
+            (Outcome::Waiting, Some("k9"))
+        );
+        assert!(!e.confirmed);
+        // The row's own words never reach the list, only a fixed reason.
+        assert_eq!(e.title, "Send mail");
+
+        let f = crate::activity::Filter {
+            outcome: Some(Outcome::Waiting),
+            ..Default::default()
+        };
+        assert_eq!(crate::activity::list(&db, &f, 10).unwrap().len(), 1);
+
+        resolve(&db, "k9", &Resolution::DidNotHappen).unwrap();
+        let e = shown(&db);
+        assert_eq!((e.outcome, e.confirmed), (Outcome::NotDone, true));
+        assert!(e.answered_at_ms.is_some() && e.reason.is_none());
+
+        reopen(&db, "k9").unwrap();
+        assert_eq!(shown(&db).outcome, Outcome::Waiting);
+        assert_eq!(get(&db, "k9").unwrap().unwrap().status, RunStatus::Unknown);
+
+        resolve(&db, "k9", &Resolution::Happened { output: json!({}) }).unwrap();
+        let e = shown(&db);
+        assert_eq!((e.outcome, e.confirmed), (Outcome::Done, true));
+    }
+
+    #[test]
+    fn only_the_persons_own_answer_can_be_taken_back() {
+        let db = test_db();
+        claim(&db, TEST_KEY, "k8", "mcp.fs.write", "conv:c", &json!({})).unwrap();
+        succeed(&db, "k8", &json!({"ok": true})).unwrap();
+        assert!(matches!(reopen(&db, "k8"), Err(LedgerError::NotSettled(_))));
+        claim(&db, TEST_KEY, "k7", "mcp.fs.write", "conv:c", &json!({})).unwrap();
+        fail(&db, "k7", "boom").unwrap();
+        assert!(matches!(reopen(&db, "k7"), Err(LedgerError::NotSettled(_))));
+        assert!(matches!(
+            reopen(&db, "nope"),
+            Err(LedgerError::NotSettled(_))
+        ));
     }
 
     #[test]

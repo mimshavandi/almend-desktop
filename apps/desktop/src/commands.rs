@@ -869,6 +869,8 @@ pub struct ActivityView {
     pub keep_full_text: bool,
     /// Calls since Almend started that couldn't be listed.
     pub unrecorded: u64,
+    /// Calls whose outcome is unknown, waiting for the person's answer.
+    pub waiting: u32,
 }
 
 #[derive(Serialize)]
@@ -927,6 +929,20 @@ pub async fn list_activity(
             more,
             keep_full_text: exec.activity_keep_full_text().map_err(activity_error)?,
             unrecorded: exec.activity_unrecorded(),
+            waiting: u32::try_from(
+                exec.activity_list(
+                    &dn_tools::activity::Filter {
+                        outcome: Some(dn_tools::activity::Outcome::Waiting),
+                        ..Default::default()
+                    },
+                    10_000,
+                )
+                .map_err(activity_error)?
+                .iter()
+                .filter(|e| e.settle_key.is_some())
+                .count(),
+            )
+            .unwrap_or(u32::MAX),
         })
     })
     .await
@@ -1039,6 +1055,22 @@ pub async fn resolve_unknown_outcome(
         {
             tracing::warn!("could not clear a resolved tool call: {e}");
         }
+        Ok(())
+    })
+    .await
+}
+
+/// "Change answer": the person takes back what they said about a call whose outcome was
+/// unknown, so it waits for an answer again. Nothing runs.
+#[tauri::command]
+pub async fn reopen_unknown_outcome(state: AppStateRef<'_>, key: String) -> IpcResult<()> {
+    blocking(&state, move |s| {
+        let exec = s
+            .executor
+            .as_ref()
+            .ok_or_else(|| IpcError::new("unavailable", "Tools are not available."))?;
+        exec.reopen_unknown(&key)
+            .map_err(crate::agent::model_error)?;
         Ok(())
     })
     .await

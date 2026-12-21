@@ -98,6 +98,9 @@ const LEDGER_KEY_ID: &str = "ledger.arguments_key";
 struct Trace {
     cap: Option<TraceCap>,
     approval: Option<activity::Approval>,
+    /// The call's ledger row, once it has one: how its activity row finds the person's answer
+    /// when the outcome turns out unknown.
+    ledger_key: Option<String>,
 }
 
 struct TraceCap {
@@ -1582,6 +1585,7 @@ impl Executor {
             arguments,
             origins: ctx.origins.clone(),
             via_device: ctx.via_device.clone(),
+            ledger_key: trace.ledger_key.clone(),
         };
         let key = if risk == Some(RiskTier::Sensitive) {
             self.activity_key(true)
@@ -2106,6 +2110,7 @@ impl Executor {
             let k = self.ledger_key(&id)?;
             key = Some(Self::idempotency_key(&cap, ctx, call, &k));
         }
+        trace.ledger_key.clone_from(&key);
         let attempt_base = match &key {
             Some(key) => {
                 let args_key = self.ledger_key(&id)?;
@@ -2300,6 +2305,12 @@ impl Executor {
         resolution: &ledger::Resolution,
     ) -> Result<(), CoreError> {
         Ok(self.with_ledger(key, |c| ledger::resolve(c, key, resolution))?)
+    }
+
+    /// Takes back the person's answer for a call whose outcome was unknown: it waits for an
+    /// answer again. Nothing runs, now or later.
+    pub fn reopen_unknown(&self, key: &str) -> Result<(), CoreError> {
+        Ok(self.with_ledger(key, |c| ledger::reopen(c, key))?)
     }
 
     /// Drops the finished ledger rows of a purged conversation; unknown ones stay until
@@ -3285,6 +3296,7 @@ mod busy_retry_tests {
             arguments: serde_json::Value::Null,
             origins: dn_core::origin::Origins::new(),
             via_device: None,
+            ledger_key: None,
         }
     }
 
