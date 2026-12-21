@@ -191,6 +191,20 @@ describe("When the key is missing (design \"Encrypted data\" §3)", () => {
     expect(s.restartApp).not.toHaveBeenCalled();
   });
 
+  it("shows the file in the way, and the leftover marker, whole and with the file's path", async () => {
+    const taken =
+      "Couldn't move your data aside: a file named /data/almend.sqlite3.set-aside-8 is already in the data folder. Move it somewhere else, then open Almend again.";
+    const left =
+      "Couldn't move your data aside. Your data is back where it was, but a leftover file (/data/almend.sqlite3.set-aside-pending) would move it aside the next time Almend opens. Close Almend and delete that file first.";
+    const s = await missing();
+    for (const message of [taken, left]) {
+      s.startEmpty.mockRejectedValueOnce({ code: "io", message });
+      fireEvent.click(screen.getByRole("button", { name: "Start with an empty Almend" }));
+      expect(await screen.findByText(message)).toBeTruthy();
+    }
+    expect(s.restartApp).not.toHaveBeenCalled();
+  });
+
   it("says a data folder that can't be read, with Try again", async () => {
     const s = starting();
     render(<StartGate api={s.api}>{() => <p>the app</p>}</StartGate>);
