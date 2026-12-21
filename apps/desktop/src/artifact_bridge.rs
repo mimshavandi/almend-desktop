@@ -185,6 +185,7 @@ fn needs(method: &str) -> Option<ArtifactCapability> {
         "model.complete" => Some(ArtifactCapability::Model),
         "files.open" => Some(ArtifactCapability::FilesOpen),
         "files.save" => Some(ArtifactCapability::FilesSave),
+        "network.fetch" => Some(ArtifactCapability::Network),
         _ => None,
     }
 }
@@ -280,6 +281,11 @@ fn gate(
             "This artifact didn't ask to save files, so it can't",
             "Files aren't available to artifacts in an incognito chat",
             "Saving files isn't allowed for this artifact",
+        ),
+        ArtifactCapability::Network => (
+            "This artifact didn't ask to reach any site, so it can't",
+            "Sites aren't available to artifacts in an incognito chat",
+            "Reaching sites isn't allowed for this artifact",
         ),
     };
     // Checked under the same database lock as the read or write that follows.
@@ -519,6 +525,11 @@ pub fn call(
             "unavailable",
             "Files aren't available to artifacts in this window yet",
         )),
+        // The request waits on the network: only the async route has it.
+        "network.fetch" => Err(BridgeError::new(
+            "unavailable",
+            "Sites can't be reached from this route",
+        )),
         _ => unreachable!("checked by needs()"),
     }
 }
@@ -607,6 +618,32 @@ mod tests {
                 .unwrap();
             let t = r.open("main", saver, 2, conv, 0);
             assert_eq!(code(&t, "files.save"), "not_allowed", "paused");
+        });
+    }
+
+    /// `network.fetch` meets the same checks, then the site list: nothing is reached without the
+    /// grant, and a model-written version pauses it.
+    #[test]
+    fn the_network_is_refused_until_declared_and_allowed_and_paused_by_a_model_version() {
+        with_state(|st| {
+            let r = Renders::default();
+            let code = |t: &RenderTicket| {
+                call(st, &r, "main", &t.render, &t.token, "network.fetch", &json!({"url": "https://a.example.com/"}))
+                    .unwrap_err()
+                    .code
+            };
+            let (none, conv) = artifact(st, false, &[]);
+            assert_eq!(code(&r.open("main", none, 1, conv, 0)), "not_declared");
+            let (id, conv) = artifact(st, false, &[ArtifactCapability::Network]);
+            assert_eq!(code(&r.open("main", id, 1, conv, 0)), "not_allowed");
+            let db = st.db().unwrap();
+            ArtifactData::new(&db).set_grant(id, ArtifactCapability::Network, true).unwrap();
+            // Allowed: the request itself is the async route's.
+            assert_eq!(code(&r.open("main", id, 1, conv, 0)), "unavailable");
+            ArtifactStore::new(&db).update(conv, id, None, "x", "y", &OpContext::model(None)).unwrap();
+            assert_eq!(code(&r.open("main", id, 2, conv, 0)), "not_allowed", "paused");
+            let (secret, conv) = artifact(st, true, &[ArtifactCapability::Network]);
+            assert_eq!(code(&r.open("main", secret, 1, conv, 0)), "incognito");
         });
     }
 

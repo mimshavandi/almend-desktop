@@ -121,7 +121,7 @@ const ARTIFACT_CREATE_DESCRIPTION: &str = "Create an artifact: a self-contained 
     Returns the artifact id.";
 
 /// The `capabilities` the tools accept (ADR-0024 §4); later rollout steps add more.
-pub const CAPABILITY_NAMES: [&str; 4] = ["storage", "model", "files.open", "files.save"];
+pub const CAPABILITY_NAMES: [&str; 5] = ["storage", "model", "files.open", "files.save", "network"];
 
 fn parse_capability(name: &str) -> Option<ArtifactCapability> {
     match name {
@@ -129,6 +129,7 @@ fn parse_capability(name: &str) -> Option<ArtifactCapability> {
         "model" => Some(ArtifactCapability::Model),
         "files.open" => Some(ArtifactCapability::FilesOpen),
         "files.save" => Some(ArtifactCapability::FilesSave),
+        "network" => Some(ArtifactCapability::Network),
         _ => None,
     }
 }
@@ -136,7 +137,7 @@ fn parse_capability(name: &str) -> Option<ArtifactCapability> {
 /// What an artifact id looks like (a UUID), so a grammar cannot write a made-up one.
 const ARTIFACT_ID_PATTERN: &str =
     "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$";
-const CAPABILITIES_DESCRIPTION: &str = "What the artifact asks to do beyond showing itself; the person allows each one or not. `storage`: remember things on this computer through `window.almend.storage` (5 MB). `model`: ask the person's own AI model questions through `window.almend.model.complete`, within a daily limit. `files.open` and `files.save`: open or save one file the person picks, through `window.almend.files`.";
+const CAPABILITIES_DESCRIPTION: &str = "What the artifact asks to do beyond showing itself; the person allows each one or not. `storage`: remember things on this computer through `window.almend.storage` (5 MB). `model`: ask the person's own AI model questions through `window.almend.model.complete`, within a daily limit. `files.open` and `files.save`: open or save one file the person picks, through `window.almend.files`. `network`: fetch from named websites through `window.almend.fetch(url, init)`; the person allows each site (exact names, https only) and the page can reach no other.";
 const DOC_DESCRIPTION: &str = "The document, as JSON of schema `almend.doc/1`. Call artifact_guide(\"artifact-doc\") for the shape. The host checks it and refuses a document that breaks a rule, naming the field and the rule.";
 
 fn capabilities_schema(description: &str) -> Value {
@@ -248,7 +249,7 @@ fn rewrite_schema() -> Value {
     let id = json!({ "type": "string", "pattern": ARTIFACT_ID_PATTERN, "description": "Artifact id returned by artifact_create." });
     let path = json!({ "type": "string", "description": "The file to replace or add, for an artifact of several files." });
     let content = json!({ "type": "string", "minLength": 1, "description": "New full content." });
-    let caps_desc = "What the new version asks to do (leave it out to keep what the last version asked for) beyond showing itself; the person allows each one or not. `storage`: remember things on this computer through `window.almend.storage` (5 MB). `model`: ask the person's own AI model questions through `window.almend.model.complete`, within a daily limit. `files.open` and `files.save`: open or save one file the person picks, through `window.almend.files`.";
+    let caps_desc = "What the new version asks to do (leave it out to keep what the last version asked for) beyond showing itself; the person allows each one or not. `storage`: remember things on this computer through `window.almend.storage` (5 MB). `model`: ask the person's own AI model questions through `window.almend.model.complete`, within a daily limit. `files.open` and `files.save`: open or save one file the person picks, through `window.almend.files`. `network`: fetch from named websites through `window.almend.fetch(url, init)`; the person allows each site (exact names, https only) and the page can reach no other.";
     let caps = || capabilities_schema(caps_desc);
     json!({
         "type": "object",
@@ -699,6 +700,7 @@ pub fn unused_capabilities(version: &ArtifactVersion) -> Vec<&'static str> {
                 ArtifactCapability::Model => ("model", "almend.model"),
                 ArtifactCapability::FilesOpen => ("files.open", "almend.files.open"),
                 ArtifactCapability::FilesSave => ("files.save", "almend.files.save"),
+                ArtifactCapability::Network => ("network", "almend.fetch"),
             };
             (!uses(needle)).then_some(name)
         })
@@ -1113,7 +1115,7 @@ mod capability_protocol_tests {
                 ..
             }
         ));
-        for bad in [json!(["network"]), json!("storage"), json!([1])] {
+        for bad in [json!(["internet"]), json!(["network:a.example.com"]), json!("storage"), json!([1])] {
             let r = op_from_tool_call(&call(
                 TOOL_CREATE,
                 json!({"type": "react", "title": "A", "content": "x", "capabilities": bad}),

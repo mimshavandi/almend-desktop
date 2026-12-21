@@ -1240,7 +1240,7 @@ fn insert_version(
     if ctx.author == Author::Model && n > 1 {
         conn.execute(
             "UPDATE artifact_grants SET paused = 1
-             WHERE artifact_id = ?1 AND capability IN ('model', 'files.save') AND allowed = 1",
+             WHERE artifact_id = ?1 AND capability IN ('model', 'files.save', 'network') AND allowed = 1",
             [id.to_string()],
         )?;
     }
@@ -3052,7 +3052,7 @@ mod capability_tests {
     /// store's pause statement to the same answers.
     fn paused_by_a_model_version(c: ArtifactCapability) -> bool {
         match c {
-            ArtifactCapability::Model | ArtifactCapability::FilesSave => true,
+            ArtifactCapability::Model | ArtifactCapability::FilesSave | ArtifactCapability::Network => true,
             ArtifactCapability::Storage | ArtifactCapability::FilesOpen => false,
         }
     }
