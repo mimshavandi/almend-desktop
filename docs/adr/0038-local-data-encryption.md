@@ -184,10 +184,43 @@ The six questions, each with the owner's answer. All six went the way §6 recomm
 - **How each platform's keychain behaves toward other programs and offline copies.** Whether another unsigned program gets a prompt on a Mac, how Windows Credential Manager and Linux Secret Service behave when the login password is short or the computer logs in on its own, and how much a login password protects a copied keychain file. The table in §2 describes the usual behaviour and should be tested on each system before any claim goes in the product or the docs.
 - **What a stolen Mac without FileVault exposes**, with its internal storage (always encrypted by the hardware, but unlocked at start when FileVault is off).
 - **Whether SQLite's temporary files are written for the main database** in normal use, and how often.
-- **The cost of SQLCipher on our database**, and whether the search index's full-text tables behave the same under SQLCipher (they should; the add-on databases don't use them).
+- ~~**The cost of SQLCipher on our database**, and whether the search index's full-text tables behave the same under SQLCipher.~~ Measured: §9.2.
 - **Whether a store build's sandbox applies** to Almend's folder on each store.
 - **That the default data folder is outside iCloud Drive and OneDrive's synced folders**, as the folder locations suggest (Library on a Mac, the local app data folder on Windows), and which backup tools copy it.
 - **That `secure_delete` plus `VACUUM` is all we do** to remove deleted content (I read the store code and ADR-0027, not every writer).
+
+## 9. Implementation notes
+
+### 9.1 The key hierarchy (lead, 2026-12-20; built in the key step)
+
+Option B said "a random key in the keychain". What is built keeps a layer between the two, so a lost or replaced key never means encrypting the database again:
+
+- A random 256-bit **data key** encrypts the database (SQLCipher, as a raw key, so there is no key stretching).
+- The data key is stored only **wrapped**, in `almend.keys` beside the database, as a list of wrappings of the same data key. Each is AES-256-GCM with a fresh random nonce and associated data that binds it to its purpose, the file's version, the password-store entry and the database's id (all length-prefixed), so a wrapping made for one purpose, entry or database doesn't open as another, and a wrapped key copied into another database's keys file doesn't open. The AEAD is the one already in the tree (`aws-lc-rs`); no new crate.
+- **Wrapping 1, the keychain key:** a random 256-bit key kept in the system's password store as `device/main-db.<id>`. The id is random, made with the database and written in `almend.keys`, so every data folder has a key of its own: a second folder (`ALMEND_DATA_DIR`, a restored copy) can't replace the key of the first, which one shared entry would allow. This is what opens the database at every start.
+- **Wrapping 2, the recovery key (a later step):** a random 256-bit secret shown to the person once. The wrapping key is made from it with HKDF-SHA256 and a random salt kept in the file. A password-hashing function (Argon2) isn't needed, because the secret is random, not chosen by a person, so there is nothing to guess. A new recovery key is a new secret and a new wrapping; the old one stops working, and the data is not touched. A leaked recovery key is replaced the same way.
+- **Wrapping 3, a paired Node (later):** one more wrapping of the same data key. A new keychain entry (a reinstall, a new account, a restored backup) is a new wrapping of the data key, made after the data key was opened with the recovery key or the Node's.
+- At start, by what is at the database's path: **nothing** (a new install) makes both keys and creates the database encrypted, but only if there is no `almend.keys` either: keys whose database isn't there (a drive that isn't connected, a restore, a file moved aside) are the only way back to it, so they are never replaced, and the app says the database is missing instead (the recovery screen is a later step). The key is read back from the password store before anything is encrypted, and a store that can't keep it, or says no, gives a plain database with its own reason ("couldn't keep a key" or "was refused"), so Try again can encrypt it later; a **plain** database opens as it was (until the one-time migration); an **encrypted** database opens only with its keys. If the password store has no key, the file is missing or damaged, or the key doesn't open it, the app does not start and says the key is missing. It never creates an empty database in its place, and it never opens the encrypted file another way. A computer whose password store can't keep a key gets a plain database, labelled **Not encrypted** with the reason.
+- **What isn't wiped.** The key is wiped from the buffers this code owns (`Zeroizing`; the `PRAGMA key` text is built in one buffer sized so it never grows). SQLCipher and SQLite keep their own copies while a connection is open: the `CString` the statement text becomes, the prepared statement, and SQLCipher's key schedule. We can't wipe those from Rust. They live in the app's memory only as long as the connection, which is the same exposure as the data key itself, and a program that can read this process's memory is outside what this protects against (§2).
+- The data key is not kept in the app's memory beyond the connections that use it. Recovery and Node wrappings read it again by unwrapping with the keychain key.
+
+### 9.2 What SQLCipher costs here (measured, 2026-12-20)
+
+`apps/desktop/src/db_measure.rs` builds a database with the app's own migrations and generated text, encrypts a copy with `sqlcipher_export` (what the one-time migration does) and runs the same work on both, warm. Apple-silicon Mac, release build, SQLCipher 4.20.0, 4 KiB pages, a raw key, WAL; 2,000 chats, 60,000 messages, 3,000 memory items, 40,000 knowledge chunks (171 MiB); milliseconds:
+
+| What | Plain | Encrypted |
+|---|---:|---:|
+| open and first read | 1.9 | 1.4 |
+| 1,000 messages by id | 4.1 | 13.4 |
+| read every message once | 44 | 180 |
+| 20 memory searches (FTS5) | 3.9 | 4.2 |
+| 20 knowledge searches (FTS5) | 82 | 94 |
+| 1,000 single-row writes | 89 | 67 |
+| 100 writes of 100 rows | 333 | 463 |
+| integrity check | 324 | 720 |
+| file size (MiB) | 170.8 | 171.7 |
+
+Encrypting the whole database once took 1.0 s (850 MiB: 2.6 s). At five times the size every ratio stayed the same. The slowest ratio is reading every page (about 4x), which no screen does; what a person waits for (opening, listing chats, a chat's messages, searching) is within a few milliseconds of plain. The full-text indexes work under SQLCipher, and the write-ahead log holds no plain text. This answers the "cost of SQLCipher" and "full-text tables" items in §8. Not measured: a cold start from a slow disk, Windows and Linux, a real database.
 
 ## Consequences
 
