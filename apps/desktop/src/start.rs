@@ -325,6 +325,19 @@ pub async fn recover_with_key(
     Ok(())
 }
 
+/// What the page is told when moving the data aside fails. The messages that say what to do
+/// themselves have nothing put in front of them.
+fn set_aside_error(e: crate::data_key::OpenError) -> crate::error::IpcError {
+    use crate::data_key::OpenError;
+    match e {
+        OpenError::MoveUnfinished => crate::error::IpcError::new("recovery_pending", e.to_string()),
+        OpenError::AsideTaken(_) | OpenError::MarkerStays(_) => {
+            crate::error::IpcError::new("io", e.to_string())
+        }
+        e => crate::error::IpcError::new("io", format!("Couldn't move the data aside. {e}")),
+    }
+}
+
 /// "Start with an empty Almend": the encrypted data and its keys file are moved aside, not
 /// deleted. The app starts again from here, which is a new install.
 #[tauri::command]
@@ -337,17 +350,7 @@ pub async fn start_empty(app: tauri::AppHandle, start: State<'_, Start>) -> IpcR
     tokio::task::spawn_blocking(move || crate::data_key::set_aside(&db, stamp))
         .await
         .map_err(|e| crate::error::IpcError::new("internal", e.to_string()))?
-        .map_err(|e| match e {
-            crate::data_key::OpenError::MoveUnfinished => {
-                crate::error::IpcError::new("recovery_pending", e.to_string())
-            }
-            // These two say everything themselves, so nothing is put in front of them.
-            e @ (crate::data_key::OpenError::AsideTaken(_)
-            | crate::data_key::OpenError::MarkerStays(_)) => {
-                crate::error::IpcError::new("io", e.to_string())
-            }
-            e => crate::error::IpcError::new("io", format!("Couldn't move the data aside. {e}")),
-        })?;
+        .map_err(set_aside_error)?;
     claim.keep();
     app.request_restart();
     Ok(())
@@ -380,6 +383,23 @@ pub fn restart_app(app: tauri::AppHandle, start: State<'_, Start>) -> IpcResult<
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn moving_aside_that_fails_is_told_in_its_own_words_or_with_the_generic_prefix() {
+        use crate::data_key::OpenError;
+        let e = set_aside_error(OpenError::MoveUnfinished);
+        assert_eq!(e.code, "recovery_pending");
+        let taken = set_aside_error(OpenError::AsideTaken("/data/x".into()));
+        assert_eq!(
+            taken.message,
+            "Couldn't move your data aside: a file named /data/x is already in the data folder. Move it somewhere else, then open Almend again."
+        );
+        let other = set_aside_error(OpenError::KeysFile(
+            "/data/k".into(),
+            std::io::Error::other("denied"),
+        ));
+        assert!(other.message.starts_with("Couldn't move the data aside. "));
+    }
+
     use super::*;
 
     #[test]
