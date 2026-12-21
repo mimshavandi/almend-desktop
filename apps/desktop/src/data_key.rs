@@ -1027,6 +1027,7 @@ fn remove_if_there(path: &Path) -> Result<(), OpenError> {
 
 /// Some file systems can't sync a folder (EINVAL, "not supported"): what was renamed or removed
 /// is as safe there as it can be made, and not a failure. Anything else (EIO, ENOSPC) is.
+#[cfg(any(unix, test))]
 fn folder_cant_be_synced(e: &std::io::Error) -> bool {
     matches!(
         e.kind(),
