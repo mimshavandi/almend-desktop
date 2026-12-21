@@ -4,6 +4,8 @@ Almend keeps your chats, projects and settings in a folder on your computer. Who
 
 **Settings › About › Stored on this computer** shows what your system says about it. Almend only reads this. It changes nothing and never stops you from using the app.
 
+Almend also encrypts its own database, with a key in your keychain. That is a smaller protection and does not replace disk encryption: see [Encrypted data](encrypted-data.md).
+
 ## What it does and doesn't do
 
 - It protects a computer that is off, or locked and stolen, and a copy of the disk taken from it.
