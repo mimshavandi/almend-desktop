@@ -121,6 +121,8 @@ pub struct LocalDataSummary {
     /// Keychain entries in the user's words ("OpenAI key", "Hugging Face token", …), and
     /// why the list may be incomplete when the keychain failed.
     pub keychain: crate::state::KeychainEntries,
+    /// The database is encrypted: deleting ends with a restart, and the key goes too.
+    pub encrypted: bool,
 }
 
 #[tauri::command]
@@ -148,6 +150,7 @@ pub async fn local_data_summary(state: AppStateRef<'_>) -> IpcResult<LocalDataSu
             models_dir: local.map(|l| l.dir().display().to_string()),
             models_bytes: local.map(|l| l.disk_usage()).unwrap_or(0),
             keychain: s.keychain_entries(),
+            encrypted: s.encrypted_db_path().is_some(),
         })
     })
     .await
@@ -181,6 +184,12 @@ pub async fn delete_all_local_data(
                 tracing::warn!("delete task failed: {e}");
                 vec!["your data file and its key file"]
             });
+            if more.contains(&crate::data_key::DELETE_PENDING) {
+                return Err(IpcError::new(
+                    "partial",
+                    "Almend couldn't undo a deletion it began. Close Almend now: the next time it opens, it finishes deleting your data.",
+                ));
+            }
             if !more.is_empty() {
                 return Err(IpcError::new(
                     "partial",
@@ -190,6 +199,9 @@ pub async fn delete_all_local_data(
                     ),
                 ));
             }
+            // It has no result to check: the app exits at once, and if the runtime can't be
+            // asked to, Tauri restarts the process itself. The page stays on its busy dialog
+            // until then (the summary's `encrypted`), so nothing is written meanwhile.
             app.request_restart();
         }
         Ok(())

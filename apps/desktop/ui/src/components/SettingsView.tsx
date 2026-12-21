@@ -1018,13 +1018,17 @@ function GeneralPage({ api, info }: { api: Api; info: AppInfo | null }) {
     setDeleteError(null);
     try {
       await api.deleteAllLocalData();
+      if (summary?.encrypted === true) {
+        // The app restarts to finish deleting: the dialog stays as it is, busy, until it does.
+        return;
+      }
       setConfirming(false);
+      setDeleting(false);
       toast({ tone: "success", title: "All local data deleted" });
       // Start over with an empty app (also drops anything the window kept in memory).
       window.setTimeout(() => window.location.reload(), 600);
     } catch (e) {
       setDeleteError(errorMessage(e));
-    } finally {
       setDeleting(false);
     }
   };
@@ -1138,6 +1142,7 @@ function GeneralPage({ api, info }: { api: Api; info: AppInfo | null }) {
           </li>
           <li>
             Keys in your system keychain
+            {summary?.encrypted === true && ", including the key that opens your data"}
             {summary !== null &&
               (summary.keychain.entries.length > 0
                 ? `: ${summary.keychain.entries.join(", ")}`
@@ -1153,7 +1158,8 @@ function GeneralPage({ api, info }: { api: Api; info: AppInfo | null }) {
           <li>App storage of this window</li>
         </ul>
         <p>
-          <strong>This can't be undone.</strong> Your accounts with providers are not affected. Skills you wrote
+          <strong>This can't be undone.</strong>{" "}
+          {summary?.encrypted === true && "Almend restarts to finish deleting. "}Your accounts with providers are not affected. Skills you wrote
           yourself stay in your skills folder.
         </p>
       </ConfirmDialog>

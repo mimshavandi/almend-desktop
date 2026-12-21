@@ -346,6 +346,7 @@ function fakeApi() {
       models_bytes: 4_200_000_000,
       projects: projects.length,
       keychain: { entries: ["OpenAI key"], problem: null },
+      encrypted: false,
     }),
     deleteAllLocalData: async () => {
       convs.length = 0;
@@ -1881,6 +1882,45 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete all data" }));
     expect(await screen.findByText("All local data deleted")).toBeTruthy();
     expect(calls).toBe(2);
+  });
+
+  it("says the key goes with an encrypted database, that Almend restarts, and stays busy until it does", async () => {
+    const { api } = fakeApi();
+    const summary = api.localDataSummary;
+    api.localDataSummary = async () => ({ ...(await summary()), encrypted: true });
+    let calls = 0;
+    api.deleteAllLocalData = async () => {
+      calls++;
+      return null;
+    };
+    render(<App api={api} />);
+    await openSettings("General");
+    fireEvent.click(await screen.findByRole("button", { name: "Delete all local data" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Delete all local data?" });
+    await waitFor(() =>
+      expect(dialog.textContent).toContain("Keys in your system keychain, including the key that opens your data: OpenAI key"),
+    );
+    expect(dialog.textContent).toContain("This can't be undone. Almend restarts to finish deleting. Your accounts");
+    const armed = (await screen.findByRole("button", { name: "Delete all data" })) as HTMLButtonElement;
+    await waitFor(() => expect(armed.disabled).toBe(false), { timeout: 1500 });
+    fireEvent.click(armed);
+    await waitFor(() => expect(calls).toBe(1));
+    // The app restarts: no "deleted" toast and no reload, and the dialog can't be used again.
+    await new Promise((r) => setTimeout(r, 900));
+    expect(screen.queryByText("All local data deleted")).toBeNull();
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
+    expect((screen.getByRole("button", { name: /Delete all data|Deleting/ }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("doesn't mention a key or a restart for a database that isn't encrypted", async () => {
+    const { api } = fakeApi();
+    render(<App api={api} />);
+    await openSettings("General");
+    fireEvent.click(await screen.findByRole("button", { name: "Delete all local data" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Delete all local data?" });
+    await waitFor(() => expect(dialog.textContent).toContain("OpenAI key"));
+    expect(dialog.textContent).not.toContain("the key that opens your data");
+    expect(dialog.textContent).not.toContain("restarts");
   });
 
   it("keeps the delete button disabled until it knows what will be deleted", async () => {
