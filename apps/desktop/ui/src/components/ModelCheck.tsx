@@ -70,6 +70,9 @@ export function ModelCheck({ api, modelId, modelName }: { api: Api; modelId: str
   const [announce, setAnnounce] = useState("");
   // Always mounted, so focus has a place to return to when the button gives way to the result.
   const home = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  // After "Delete result" the button that was pressed is gone: focus moves to the new entry button.
+  const [focusTrigger, setFocusTrigger] = useState(false);
   const runningRef = useRef(false);
   const lastAnnounce = useRef(0);
   const live = useRef(true);
@@ -91,6 +94,13 @@ export function ModelCheck({ api, modelId, modelName }: { api: Api; modelId: str
       .catch(() => alive && setResult(null));
     return () => void (alive = false);
   }, [api, modelId]);
+
+  useEffect(() => {
+    if (focusTrigger && result === null) {
+      trigger.current?.focus();
+      setFocusTrigger(false);
+    }
+  }, [focusTrigger, result]);
 
   const running = phase.kind === "running";
   runningRef.current = running;
@@ -127,7 +137,10 @@ export function ModelCheck({ api, modelId, modelName }: { api: Api; modelId: str
     setError(null);
     api
       .modelCheckDelete(modelId)
-      .then(() => setResult(null))
+      .then(() => {
+        setResult(null);
+        setFocusTrigger(true);
+      })
       .catch((e: unknown) => setError(errorMessage(e)));
   };
 
@@ -142,6 +155,7 @@ export function ModelCheck({ api, modelId, modelName }: { api: Api; modelId: str
       {result === undefined && <Skeleton width="40%" />}
       {result === null && (
         <Button
+          ref={trigger}
           size="sm"
           variant="secondary"
           disabled={running}

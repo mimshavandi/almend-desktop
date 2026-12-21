@@ -98,6 +98,7 @@ describe("ModelCheck", () => {
     expect(screen.queryByTestId("model-check-result")).toBeNull();
   });
 
+  // Esc is the same `onOpenChange(false)` → close() path as the Close button.
   it("closing the dialog while it runs stops the check", async () => {
     const { calls, emit } = setup(null);
     fireEvent.click(await screen.findByRole("button", { name: "Try this model (Model)" }));
@@ -120,8 +121,9 @@ describe("ModelCheck", () => {
   it("keeps focus in the row after the result is deleted", async () => {
     setup(result());
     fireEvent.click(await screen.findByRole("button", { name: "Delete result" }));
-    await screen.findByRole("button", { name: "Try this model (Model)" });
-    expect(document.querySelector("[data-testid=model-check]")).toBeTruthy();
+    const entry = await screen.findByRole("button", { name: "Try this model (Model)" });
+    await waitFor(() => expect(document.activeElement).toBe(entry));
+    expect(document.querySelector("[data-testid=model-check]")?.contains(document.activeElement)).toBe(true);
   });
 
   it("a failed run says why, saves nothing and can be retried", async () => {
