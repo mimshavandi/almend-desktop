@@ -840,7 +840,7 @@ export interface RecoveryMade {
   generation: number;
 }
 
-/** How Almend's own database is stored (Settings › About › Stored on this computer). */
+/** How Almend's own database is stored (Settings › General › Stored on this computer). */
 export type DataProtection =
   | { state: "encrypted" }
   | { state: "not_encrypted"; reason: "encryption_failed" | "no_password_store" };

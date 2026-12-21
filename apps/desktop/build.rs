@@ -2,7 +2,7 @@
 // for it; only the ones granted in `capabilities/default.json` are callable (ADR-0009).
 const COMMANDS: &[&str] = &[
     "app_info",
-    // Settings › About › Stored on this computer: is the disk encrypted (read only).
+    // Settings › General › Stored on this computer: is the disk encrypted (read only).
     "disk_encryption",
     "delete_all_local_data",
     "local_data_summary",
