@@ -1364,6 +1364,7 @@ dependencies = [
  "dn-jobs",
  "dn-knowledge",
  "dn-memory",
+ "dn-modelcheck",
  "dn-models",
  "dn-node",
  "dn-oml",

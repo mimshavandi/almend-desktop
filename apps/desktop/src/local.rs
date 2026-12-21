@@ -1722,6 +1722,80 @@ impl<B: InferenceBackend> LocalModels<B> {
         Ok(t.checked(calls).into())
     }
 
+    /// What "Try this model" (#1249) may run on: the model must be a chat model that is on
+    /// disk, not blocked, and not left out for lack of memory. Returns the identity of the exact
+    /// file: the catalogue's SHA-256 for a downloaded model (the marker must still say so), or
+    /// size and modification time for one the person brought (no hash is known for it), so a
+    /// result is shown only for the file it was run on.
+    pub async fn check_target(&self, id: &str) -> Result<String, CoreError> {
+        use dn_models::kind::ModelKind;
+        let unavailable = |user: String, dev: String| CoreError::ModelUnavailable {
+            user_message: user,
+            developer_message: dev,
+            recovery: vec![],
+        };
+        let e = self.find(id).ok_or_else(|| {
+            unavailable(
+                format!("`local:{id}` isn't a model this app knows."),
+                format!("model_check: unknown model id {id}"),
+            )
+        })?;
+        if self.blocked(&e).is_some() {
+            return Err(unavailable(
+                format!("{} is blocked by Almend, so it can't be tried.", e.name),
+                format!("model_check: {id} is blocked"),
+            ));
+        }
+        if !self.is_ready(id) {
+            return Err(unavailable(
+                format!("{} isn't on this computer yet.", e.name),
+                format!("model_check: {id} has no file"),
+            ));
+        }
+        if self.wont_fit(id) {
+            return Err(unavailable(
+                format!("{} won't fit in this computer's memory.", e.name),
+                format!("model_check: {id} fit MemoryBlocked"),
+            ));
+        }
+        if !self
+            .row(&e)
+            .traits
+            .is_some_and(|t| t.traits.kind == ModelKind::Chat)
+        {
+            return Err(unavailable(
+                format!("{} isn't a chat model.", e.name),
+                format!("model_check: {id} is not a chat model"),
+            ));
+        }
+        let path = self.path(&e);
+        if self.is_external(id) || e.sha256.is_empty() {
+            let m = tokio::fs::metadata(&path).await.map_err(|err| {
+                unavailable(
+                    format!("{} can't be read.", e.name),
+                    format!("model_check: {}: {err}", path.display()),
+                )
+            })?;
+            let mtime = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            return Ok(format!("file:{}:{}:{}", m.len(), mtime, path.display()));
+        }
+        if dn_models::download::is_verified(&path, e.size, &e.sha256).await {
+            Ok(format!("sha256:{}", e.sha256.to_ascii_lowercase()))
+        } else {
+            Err(unavailable(
+                format!(
+                    "{} doesn't match its checksum. Download it again in Settings → Models.",
+                    e.name
+                ),
+                format!("model_check: {id}: the verified marker doesn't match the catalogue"),
+            ))
+        }
+    }
+
     /// Cancels a catalogue download (#176): stops it and deletes the partial file, so the row
     /// is back to "not downloaded". A finished download is left alone.
     pub async fn cancel_download(&self, id: &str) -> Result<(), CoreError> {

@@ -35,6 +35,7 @@ pub mod mcp;
 pub mod memory;
 pub mod memory_map;
 pub mod menu;
+pub mod model_check;
 pub mod models;
 pub mod node;
 pub mod node_activity;
@@ -574,6 +575,10 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::artifact_clear_storage,
             commands::watch_local_models,
             commands::denylist_status,
+            commands::model_check_result,
+            commands::model_check_start,
+            commands::model_check_stop,
+            commands::model_check_delete,
             commands::download_model,
             knowledge::message_sources,
             chat_files::list_chat_files,

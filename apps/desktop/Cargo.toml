@@ -51,6 +51,7 @@ dn-core.workspace = true
 dn-store.workspace = true
 dn-secrets.workspace = true
 dn-agent.workspace = true
+dn-modelcheck.workspace = true
 dn-data.workspace = true
 dn-providers = { path = "../../crates/dn-providers", version = "0.1.0" }
 dn-sandbox = { path = "../../crates/dn-sandbox", version = "0.1.0" }
