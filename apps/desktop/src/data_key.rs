@@ -1486,10 +1486,19 @@ fn erase(path: &Path) -> std::io::Result<()> {
 /// the keys file isn't signed, so another database's entry can't be removed by naming it.
 fn remove_entry(store: &dyn SecretStore, w: &Wrapping) -> Result<(), String> {
     match owns(store, w) {
-        Ok(true) => store
-            .delete(&keychain_id(&w.keychain_id))
-            .map(|_| ())
-            .map_err(|e| e.to_string()),
+        Ok(true) => {
+            let id = keychain_id(&w.keychain_id);
+            match store.delete(&id) {
+                Ok(_) => Ok(()),
+                // Some backends report an error after the item is already gone: asked
+                // again, an entry that isn't there is the answer wanted.
+                Err(e) if matches!(store.get(&id), Ok(None)) => {
+                    tracing::info!("the password store said '{e}' but the entry is gone");
+                    Ok(())
+                }
+                Err(e) => Err(e.to_string()),
+            }
+        }
         Ok(false) => {
             tracing::info!(
                 "a keys file names an entry that isn't its own: left in the password store"
@@ -1581,7 +1590,11 @@ pub fn delete_live(db: &Path, store: &dyn SecretStore) -> Vec<&'static str> {
     let marker = delete_marker(db);
     if let Err(e) = write_delete_marker(db) {
         tracing::warn!("couldn't write the delete marker: {e}");
-        let _ = std::fs::remove_file(&marker);
+        // Part of it may be on disk: it goes again, and if it can't, the person is told.
+        if let Err(e) = remove_if_there(&marker).and_then(|()| sync_dir(db)) {
+            tracing::warn!("couldn't take the delete marker back: {e}");
+            return vec![DELETE_PENDING];
+        }
         return vec!["your data file and its key file"];
     }
     let live = read_keys(&keys_path(db));
@@ -2677,7 +2690,8 @@ mod tests {
         // A folder where the marker should go: it can't be written.
         std::fs::create_dir(delete_marker(&dir.db())).unwrap();
         let failed = delete_live(&dir.db(), &store);
-        assert_eq!(failed, ["your data file and its key file"]);
+        // It can't be taken back either, so the person is told to close Almend.
+        assert_eq!(failed, [DELETE_PENDING]);
         // The key is still there, so the app goes on with data the next start can open.
         assert!(store.get(&entry).unwrap().is_some());
         // (Taking the stand-in folder away: it is the test's, not a marker.)
@@ -2732,6 +2746,34 @@ mod tests {
         if delete_marker(&dir.db()).exists() {
             assert_eq!(failed, [DELETE_PENDING]);
         }
+    }
+
+    #[test]
+    fn a_store_that_errors_after_removing_the_entry_is_a_removal() {
+        struct ErrorsAfter<'a>(&'a MemoryStore);
+        impl SecretStore for ErrorsAfter<'_> {
+            fn get(&self, id: &SecretId) -> Result<Option<Secret>, dn_secrets::SecretError> {
+                self.0.get(id)
+            }
+            fn set(&self, id: &SecretId, v: &Secret) -> Result<(), dn_secrets::SecretError> {
+                self.0.set(id, v)
+            }
+            fn delete(&self, id: &SecretId) -> Result<bool, dn_secrets::SecretError> {
+                self.0.delete(id)?;
+                Err(dn_secrets::SecretError::Unavailable(
+                    "gone, and said so".into(),
+                ))
+            }
+        }
+        let dir = TempDir::new();
+        let inner = MemoryStore::new();
+        install_with_recovery(&dir, &inner);
+        let store = ErrorsAfter(&inner);
+        let entry = dir.id();
+        // The key is gone, so the marker stays and the person goes on to the restart.
+        assert!(delete_live(&dir.db(), &store).is_empty());
+        assert!(store.get(&entry).unwrap().is_none());
+        assert!(delete_marker(&dir.db()).exists());
     }
 
     #[test]
