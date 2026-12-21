@@ -43,6 +43,7 @@ Docs for people who use, build or contribute to Almend Desktop. Start with the [
 | [../SECURITY.md](../SECURITY.md) | How to report a vulnerability |
 | [security/mcp-tools.md](security/mcp-tools.md) | Threat model for MCP tools and approvals |
 | [security/artifact-sandbox.md](security/artifact-sandbox.md) | Threat model for the artifact sandbox |
+| [security/aisvs-1.01-assessment.md](security/aisvs-1.01-assessment.md) | Self-assessment against OWASP AISVS v1.01, Level 1 and 2 |
 
 ## Distribution
 
