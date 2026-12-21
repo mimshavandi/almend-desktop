@@ -62,7 +62,7 @@ Nothing in these folders is uploaded anywhere by the app.
 
 ## Keys and secrets
 
-The main database on your computer (your chats, projects, memory, artifacts, tool history and settings) is encrypted with a key that is kept in the same system keychain, so the database in a copy of the data folder can't be read without the keychain. The copies of files you add are not encrypted by Almend. API keys for AI providers, and the secrets and sign-ins for tool servers, are stored in your system keychain: macOS Keychain, Windows Credential Manager, or the Secret Service on Linux (for example GNOME Keyring or KWallet). They are stored under the service name `ai.almend.app`.
+The main database on your computer (your chats, projects, memory, artifacts, tool history and settings) is encrypted with a key that is kept in the same system keychain, so the database in a copy of the data folder can't be read without that key or your recovery key. The copies of files you add are not encrypted by Almend. API keys for AI providers, and the secrets and sign-ins for tool servers, are stored in your system keychain: macOS Keychain, Windows Credential Manager, or the Secret Service on Linux (for example GNOME Keyring or KWallet). They are stored under the service name `ai.almend.app`.
 
 They are never written to the database or to logs, and the app never shows them back to you. Local tool programs the app starts don't receive them in their environment, except a credential you have explicitly assigned to that server.
 

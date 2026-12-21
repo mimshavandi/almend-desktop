@@ -12,7 +12,7 @@ Almend uses the same one-sentence promise everywhere, and nothing stronger:
 
 - **Encrypted:** the main database, with a random key that Almend makes the first time it starts. Add-ons' databases were already encrypted, each with its own key.
 - **Not encrypted:** the copies of files you add to a project or attach to a chat, and models you downloaded. They are ordinary files in the data folder. Disk encryption covers them (see below).
-- The key that unlocks it is kept in your system keychain (macOS Keychain, Windows Credential Manager, or the Secret Service on Linux). The database in a copy of the data folder can't be read without your keychain: a backup tool that copies only that folder, a folder you moved into a cloud drive, a copy you sent for repair or support.
+- The key that unlocks it is kept in your system keychain (macOS Keychain, Windows Credential Manager, or the Secret Service on Linux). The database in a copy of the data folder can't be read without that key or your recovery key: a backup tool that copies only that folder, a folder you moved into a cloud drive, a copy you sent for repair or support.
 
 ## What it doesn't do
 
