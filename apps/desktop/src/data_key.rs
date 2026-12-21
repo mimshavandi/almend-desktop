@@ -156,6 +156,12 @@ pub enum OpenError {
     Key(#[from] DataKeyError),
     #[error("couldn't write {0}: {1}")]
     KeysFile(PathBuf, std::io::Error),
+    /// "Start with an empty Almend" was cut short and couldn't be put back: the next start
+    /// finishes the move.
+    #[error(
+        "Almend is part-way through setting your old data aside. Choose Start with an empty Almend to finish, or close and open Almend again."
+    )]
+    MoveUnfinished,
 }
 
 /// What is at the database's path.
@@ -1005,19 +1011,24 @@ fn remove_if_there(path: &Path) -> Result<(), OpenError> {
     }
 }
 
+/// Some file systems can't sync a folder (EINVAL, "not supported"): what was renamed or removed
+/// is as safe there as it can be made, and not a failure. Anything else (EIO, ENOSPC) is.
+fn folder_cant_be_synced(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::InvalidInput | std::io::ErrorKind::Unsupported
+    )
+}
+
 /// Makes a rename or removal in `path`'s folder reach the disk (where the system has a way).
 fn sync_dir(path: &Path) -> Result<(), OpenError> {
     #[cfg(unix)]
     if let Some(dir) = path.parent() {
         match std::fs::File::open(dir).and_then(|d| d.sync_all()) {
             Ok(()) => {}
-            // Some file systems can't sync a folder (EINVAL, "not supported"): what was
-            // renamed or removed is as safe there as it can be made, and not a failure.
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::InvalidInput | std::io::ErrorKind::Unsupported
-                ) => {}
+            Err(e) if folder_cant_be_synced(&e) => {
+                tracing::warn!("{} can't be synced as a folder: {e}", dir.display());
+            }
             Err(e) => return Err(OpenError::KeysFile(path.to_path_buf(), e)),
         }
     }
@@ -1244,6 +1255,15 @@ fn move_aside(files: &[PathBuf], stamp: i64, moved: &mut Vec<PathBuf>) -> Result
 /// back and the folder is as it was; if the process ends in the middle, the next start
 /// finishes the move ([`resume_set_aside`]), so the database is never apart from its log.
 pub fn set_aside(db: &Path, stamp: i64) -> Result<(), OpenError> {
+    set_aside_using(db, stamp, &sync_dir)
+}
+
+/// [`set_aside`] with the way the folder is synced given, so a failing one can be tried.
+fn set_aside_using(
+    db: &Path,
+    stamp: i64,
+    sync: &dyn Fn(&Path) -> Result<(), OpenError>,
+) -> Result<(), OpenError> {
     // A move cut short earlier is finished first.
     resume_set_aside(db)?;
     let _edit = keys_edit();
@@ -1261,10 +1281,10 @@ pub fn set_aside(db: &Path, stamp: i64) -> Result<(), OpenError> {
     })()
     .map_err(fail)?;
     std::fs::rename(&tmp, &marker).map_err(fail)?;
-    if let Err(e) = sync_dir(db) {
+    if let Err(e) = sync(db) {
         // Nothing has moved. The marker goes again, or the next start would move the data
         // aside although the person was told it couldn't be.
-        take_marker_back(db, &marker)?;
+        take_marker_back(db, &marker, sync)?;
         return Err(e);
     }
     let mut moved = Vec::new();
@@ -1272,23 +1292,32 @@ pub fn set_aside(db: &Path, stamp: i64) -> Result<(), OpenError> {
         for m in moved.iter().rev() {
             // Best effort: a file that can't go back is still beside its old place, and the
             // marker stays, so the next start finishes the move instead.
-            if std::fs::rename(aside_name(m, stamp), m).is_err() {
-                return Err(e);
+            if let Err(back) = std::fs::rename(aside_name(m, stamp), m) {
+                // Said as what it is: the next start finishes the move, not "it failed".
+                tracing::warn!(
+                    "couldn't put {} back after {e}: {back}; the next start finishes the move",
+                    m.display()
+                );
+                return Err(OpenError::MoveUnfinished);
             }
         }
         // Put back: the marker goes, and its removal is made durable so it can't come back.
-        take_marker_back(db, &marker)?;
+        take_marker_back(db, &marker, sync)?;
         return Err(e);
     }
     std::fs::remove_file(&marker).map_err(fail)?;
-    sync_dir(db)
+    sync(db)
 }
 
 /// The move didn't happen, so its marker must not stay: the next start would carry it out.
 /// If it can't be removed that is said, with what will happen, not reported as a clean undo.
-fn take_marker_back(db: &Path, marker: &Path) -> Result<(), OpenError> {
+fn take_marker_back(
+    db: &Path,
+    marker: &Path,
+    sync: &dyn Fn(&Path) -> Result<(), OpenError>,
+) -> Result<(), OpenError> {
     remove_if_there(marker)
-        .and_then(|()| sync_dir(db))
+        .and_then(|()| sync(db))
         .map_err(|_| {
             OpenError::KeysFile(
                 marker.to_path_buf(),
@@ -2205,10 +2234,41 @@ mod tests {
         // A folder where the marker is: it can't be removed as a file.
         let marker = set_aside_marker(&dir.db());
         std::fs::create_dir(&marker).unwrap();
-        let err = take_marker_back(&dir.db(), &marker).err().unwrap();
+        let err = take_marker_back(&dir.db(), &marker, &sync_dir)
+            .err()
+            .unwrap();
         assert!(err.to_string().contains("close Almend"), "{err}");
         std::fs::remove_dir(&marker).unwrap();
-        assert!(take_marker_back(&dir.db(), &marker).is_ok());
+        assert!(take_marker_back(&dir.db(), &marker, &sync_dir).is_ok());
+    }
+
+    #[test]
+    fn a_folder_sync_that_fails_takes_the_marker_back_and_moves_nothing() {
+        let dir = TempDir::new();
+        install_with_recovery(&dir, &MemoryStore::new());
+        let failing = |p: &Path| -> Result<(), OpenError> {
+            Err(OpenError::KeysFile(
+                p.to_path_buf(),
+                std::io::Error::other("disk full"),
+            ))
+        };
+        assert!(set_aside_using(&dir.db(), 9, &failing).is_err());
+        assert!(!set_aside_marker(&dir.db()).exists());
+        assert!(dir.db().exists() && dir.0.join(KEYS_FILE).exists());
+        assert!(!dir.0.join("almend.sqlite3.set-aside-9").exists());
+    }
+
+    #[test]
+    fn only_a_folder_that_cant_be_synced_at_all_is_not_a_failure() {
+        use std::io::{Error, ErrorKind};
+        assert!(folder_cant_be_synced(&Error::from(ErrorKind::InvalidInput)));
+        assert!(folder_cant_be_synced(&Error::from(ErrorKind::Unsupported)));
+        #[cfg(unix)]
+        assert!(folder_cant_be_synced(&Error::from_raw_os_error(22)));
+        assert!(!folder_cant_be_synced(&Error::other("disk full")));
+        assert!(!folder_cant_be_synced(&Error::from(
+            ErrorKind::PermissionDenied
+        )));
     }
 
     #[test]

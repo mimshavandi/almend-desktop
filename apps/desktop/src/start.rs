@@ -337,8 +337,11 @@ pub async fn start_empty(app: tauri::AppHandle, start: State<'_, Start>) -> IpcR
     tokio::task::spawn_blocking(move || crate::data_key::set_aside(&db, stamp))
         .await
         .map_err(|e| crate::error::IpcError::new("internal", e.to_string()))?
-        .map_err(|e| {
-            crate::error::IpcError::new("io", format!("Couldn't move the data aside. {e}"))
+        .map_err(|e| match e {
+            crate::data_key::OpenError::MoveUnfinished => {
+                crate::error::IpcError::new("recovery_pending", e.to_string())
+            }
+            e => crate::error::IpcError::new("io", format!("Couldn't move the data aside. {e}")),
         })?;
     claim.keep();
     app.request_restart();
