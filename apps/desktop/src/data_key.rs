@@ -1010,9 +1010,17 @@ fn remove_if_there(path: &Path) -> Result<(), OpenError> {
 fn sync_dir(path: &Path) -> Result<(), OpenError> {
     #[cfg(unix)]
     if let Some(dir) = path.parent() {
-        std::fs::File::open(dir)
-            .and_then(|d| d.sync_all())
-            .map_err(|e| OpenError::KeysFile(path.to_path_buf(), e))?;
+        match std::fs::File::open(dir).and_then(|d| d.sync_all()) {
+            Ok(()) => {}
+            // Some file systems can't sync a folder (EINVAL, "not supported"): what was
+            // renamed or removed is as safe there as it can be made, and not a failure.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::InvalidInput | std::io::ErrorKind::Unsupported
+                ) => {}
+            Err(e) => return Err(OpenError::KeysFile(path.to_path_buf(), e)),
+        }
     }
     #[cfg(not(unix))]
     let _ = path;
@@ -1254,7 +1262,12 @@ pub fn set_aside(db: &Path, stamp: i64) -> Result<(), OpenError> {
     })()
     .map_err(fail)?;
     std::fs::rename(&tmp, &marker).map_err(fail)?;
-    sync_dir(db)?;
+    if let Err(e) = sync_dir(db) {
+        // Nothing has moved. The marker goes again, or the next start would move the data
+        // aside although the person was told it couldn't be.
+        take_marker_back(db, &marker)?;
+        return Err(e);
+    }
     let mut moved = Vec::new();
     if let Err(e) = move_aside(&aside_files(db), stamp, &mut moved) {
         for m in moved.iter().rev() {
@@ -1265,12 +1278,26 @@ pub fn set_aside(db: &Path, stamp: i64) -> Result<(), OpenError> {
             }
         }
         // Put back: the marker goes, and its removal is made durable so it can't come back.
-        let _ = std::fs::remove_file(&marker);
-        let _ = sync_dir(db);
+        take_marker_back(db, &marker)?;
         return Err(e);
     }
     std::fs::remove_file(&marker).map_err(fail)?;
     sync_dir(db)
+}
+
+/// The move didn't happen, so its marker must not stay: the next start would carry it out.
+/// If it can't be removed that is said, with what will happen, not reported as a clean undo.
+fn take_marker_back(db: &Path, marker: &Path) -> Result<(), OpenError> {
+    remove_if_there(marker)
+        .and_then(|()| sync_dir(db))
+        .map_err(|_| {
+            OpenError::KeysFile(
+                marker.to_path_buf(),
+                std::io::Error::other(
+                    "your data is back where it was, but this file would move it aside the next time Almend opens: close Almend and delete this file first",
+                ),
+            )
+        })
 }
 
 /// A start finds the marker [`set_aside`] left: the move was cut short, so it is finished
@@ -1333,9 +1360,11 @@ fn is_older_file(name: &str, db_name: &str, keys_name: &str) -> bool {
         || base == format!("{db_name}.set-aside-pending.tmp")
 }
 
-/// Everything beside the live database that holds older data (see [`is_older_file`]). Never
-/// the live database, its log files, `almend.keys` or the delete marker.
-fn older_files(db: &Path) -> Vec<PathBuf> {
+/// Everything beside the live database that holds older data (see [`is_older_file`]): files
+/// and links only (a folder with such a name is not Almend's and is left alone). Never the
+/// live database, its log files, `almend.keys` or the delete marker. A folder that can't be
+/// listed is an error, not an empty answer.
+fn older_files(db: &Path) -> std::io::Result<Vec<PathBuf>> {
     let keys = keys_path(db);
     let skip = [
         db.to_path_buf(),
@@ -1348,25 +1377,25 @@ fn older_files(db: &Path) -> Vec<PathBuf> {
     let (Some(dir), Some(db_name), Some(keys_name)) =
         (db.parent(), db.file_name(), keys.file_name())
     else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let (db_name, keys_name) = (
         db_name.to_string_lossy().into_owned(),
         keys_name.to_string_lossy().into_owned(),
     );
-    let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .is_some_and(|n| is_older_file(&n.to_string_lossy(), &db_name, &keys_name))
-                && !skip.contains(p)
-        })
-        .collect();
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        let named = path
+            .file_name()
+            .is_some_and(|n| is_older_file(&n.to_string_lossy(), &db_name, &keys_name));
+        let not_a_folder = std::fs::symlink_metadata(&path).is_ok_and(|m| !m.is_dir());
+        if named && not_a_folder && !skip.contains(&path) {
+            found.push(path);
+        }
+    }
     found.sort();
-    found
+    Ok(found)
 }
 
 /// Removes `path`; the plain copy is overwritten with zeros first (a regular file only: a
@@ -1375,10 +1404,43 @@ fn erase(path: &Path) -> std::io::Result<()> {
     let plain = path
         .file_name()
         .is_some_and(|n| n.to_string_lossy().contains(".plain-backup"));
-    if plain && std::fs::symlink_metadata(path)?.is_file() {
+    let before = std::fs::symlink_metadata(path)?;
+    if plain && before.is_file() {
         use std::io::Write;
-        let len = std::fs::metadata(path)?.len();
-        let mut f = std::fs::OpenOptions::new().write(true).open(path)?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_FLAG_OPEN_REPARSE_POINT: a link put there since the check is opened as
+            // itself, and caught below, not followed.
+            opts.custom_flags(0x0020_0000);
+        }
+        let mut f = opts.open(path)?;
+        let opened = f.metadata()?;
+        // What was opened must be the file that was checked, with no other name: a link put
+        // there between the check and the open, or a file with a second name, is removed
+        // without being written through.
+        #[cfg(unix)]
+        let same = {
+            use std::os::unix::fs::MetadataExt;
+            opened.dev() == before.dev() && opened.ino() == before.ino() && opened.nlink() == 1
+        };
+        // Windows: no reparse point (FILE_ATTRIBUTE_REPARSE_POINT). The number of names a file
+        // has isn't readable there without `unsafe`, so a second name for the plain copy is
+        // not caught on Windows.
+        #[cfg(windows)]
+        let same = {
+            use std::os::windows::fs::MetadataExt;
+            opened.is_file() && opened.file_attributes() & 0x0000_0400 == 0
+        };
+        #[cfg(not(any(unix, windows)))]
+        let same = opened.is_file();
+        if !same {
+            drop(f);
+            return std::fs::remove_file(path);
+        }
+        let len = opened.len();
         let zeros = vec![0u8; 1 << 20];
         let mut left = len;
         while left > 0 {
@@ -1399,7 +1461,12 @@ fn remove_entry(store: &dyn SecretStore, w: &Wrapping) -> Result<(), String> {
             .delete(&keychain_id(&w.keychain_id))
             .map(|_| ())
             .map_err(|e| e.to_string()),
-        Ok(false) => Ok(()),
+        Ok(false) => {
+            tracing::info!(
+                "a keys file names an entry that isn't its own: left in the password store"
+            );
+            Ok(())
+        }
         Err(e) => Err(e.to_string()),
     }
 }
@@ -1410,19 +1477,35 @@ fn remove_entry(store: &dyn SecretStore, w: &Wrapping) -> Result<(), String> {
 pub fn delete_older(db: &Path, store: &dyn SecretStore) -> Vec<&'static str> {
     let _edit = keys_edit();
     let mut failed = Vec::new();
-    let older = older_files(db);
+    let older = match older_files(db) {
+        Ok(older) => older,
+        Err(e) => {
+            tracing::warn!("couldn't list the data folder for older copies: {e}");
+            return vec!["older copies of your data"];
+        }
+    };
     // Their keys first: with the entry gone, the files are unreadable even if one stays.
     for f in &older {
         let is_keys = f.file_name().is_some_and(|n| {
             let n = n.to_string_lossy();
             n.contains("almend.keys") && !n.ends_with(".tmp")
         });
-        if is_keys
-            && let Some(w) = read_keys(f)
-            && let Err(e) = remove_entry(store, &w)
-        {
-            tracing::warn!("couldn't remove the key to older data from the password store: {e}");
-            failed.push("the key to older data in the system keychain");
+        if !is_keys {
+            continue;
+        }
+        match read_keys(f) {
+            Some(w) => {
+                if let Err(e) = remove_entry(store, &w) {
+                    tracing::warn!(
+                        "couldn't remove the key to older data from the password store: {e}"
+                    );
+                    failed.push("the key to older data in the system keychain");
+                }
+            }
+            None => tracing::info!(
+                "{} can't be read as a keys file: its entry, if any, is left in the password store",
+                f.display()
+            ),
         }
     }
     for f in &older {
@@ -1436,28 +1519,65 @@ pub fn delete_older(db: &Path, store: &dyn SecretStore) -> Vec<&'static str> {
     failed
 }
 
-/// The last step of "Delete all local data", only when nothing else failed: the key to the
-/// live data is removed from the password store, and a marker is written so the next start
-/// deletes the live database and `almend.keys`. The caller restarts the app at once.
+/// Writes the marker whole and makes it reach the disk, on the handle that wrote it (a
+/// read-only handle can't be flushed on Windows).
+fn write_delete_marker(db: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    // A stale marker (or a link planted in its place) is removed itself, never written
+    // through: the file is then made new, which doesn't follow a link either.
+    let marker = delete_marker(db);
+    match std::fs::remove_file(&marker) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&marker)?;
+    f.write_all(b"delete")?;
+    f.sync_all()?;
+    drop(f);
+    sync_dir(db).map_err(|e| std::io::Error::other(e.to_string()))
+}
+
+/// The last step of "Delete all local data", only when nothing else failed: a marker is
+/// written (and reaches the disk) so the next start deletes the live database and
+/// `almend.keys`, and then the key to the live data is removed from the password store. The
+/// marker comes first: if it can't be written the key is still there and the app goes on; if
+/// the key can't be removed the marker is removed again. A start cut short between the two
+/// finds the marker and finishes the job. The caller restarts the app at once.
 pub fn delete_live(db: &Path, store: &dyn SecretStore) -> Vec<&'static str> {
     let _edit = keys_edit();
-    if let Some(w) = read_keys(&keys_path(db))
+    let marker = delete_marker(db);
+    if let Err(e) = write_delete_marker(db) {
+        tracing::warn!("couldn't write the delete marker: {e}");
+        let _ = std::fs::remove_file(&marker);
+        return vec!["your data file and its key file"];
+    }
+    let live = read_keys(&keys_path(db));
+    if live.is_none() {
+        tracing::info!("no readable keys file: no entry to remove from the password store");
+    }
+    if let Some(w) = live
         && let Err(e) = remove_entry(store, &w)
     {
         tracing::warn!("couldn't remove the key to the data from the password store: {e}");
+        // Nothing may be pending: a start never deletes data the person went on using.
+        if let Err(e) = remove_if_there(&marker).and_then(|()| sync_dir(db)) {
+            // The marker is still there, so the next start deletes what they would go on
+            // using. They are told to close Almend, not to try again.
+            tracing::warn!("couldn't take the delete marker back: {e}");
+            return vec![DELETE_PENDING];
+        }
         return vec!["the key to your data in the system keychain"];
-    }
-    let marker = delete_marker(db);
-    let written = std::fs::write(&marker, b"delete")
-        .and_then(|()| std::fs::File::open(&marker).and_then(|f| f.sync_all()))
-        .map_err(|e| e.to_string())
-        .and_then(|()| sync_dir(db).map_err(|e| e.to_string()));
-    if let Err(e) = written {
-        tracing::warn!("couldn't write the delete marker: {e}");
-        return vec!["your data file and its key file"];
     }
     Vec::new()
 }
+
+/// What [`delete_live`] answers when the marker could not be taken back: the deletion will
+/// finish at the next start, and the person must close Almend now.
+pub const DELETE_PENDING: &str = "a deletion that finishes the next time Almend opens";
 
 /// A start finds the marker [`delete_live`] left: the live database, its log files and
 /// `almend.keys` go now, with the key's entry once more (a failure to remove it is logged:
@@ -1476,22 +1596,36 @@ fn finish_delete_all(db: &Path, store: &dyn SecretStore) -> Result<(), OpenError
     {
         tracing::warn!("couldn't remove the key to the deleted data from the password store: {e}");
     }
+    let gone = |f: &Path| match erase(f) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    };
+    // The live files must go: the marker stays until they have, so the next start tries again.
     for f in [
         sidecar(db, "-wal"),
         sidecar(db, "-shm"),
         sidecar(db, "-journal"),
         db.to_path_buf(),
         keys,
-    ]
-    .into_iter()
-    .chain(older_files(db))
-    {
-        match erase(&f) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(OpenError::KeysFile(f, e)),
-        }
+    ] {
+        gone(&f).map_err(|e| OpenError::KeysFile(f.clone(), e))?;
     }
+    // Older copies were handled when the person asked (their keys are gone); one that can't be
+    // removed now is said in the log and doesn't stop the app from starting.
+    match older_files(db) {
+        Ok(older) => {
+            for f in older {
+                if let Err(e) = gone(&f) {
+                    tracing::warn!("couldn't delete {}: {e}", f.display());
+                }
+            }
+        }
+        Err(e) => tracing::warn!("couldn't list the data folder for older copies: {e}"),
+    }
+    // The removals reach the disk before the marker goes, or a power cut could keep the
+    // marker's removal and lose a file's.
+    sync_dir(db)?;
     remove_if_there(&marker)?;
     sync_dir(db)
 }
@@ -2374,6 +2508,19 @@ mod tests {
     }
 
     #[test]
+    fn a_marker_that_cant_be_taken_back_is_said_not_reported_as_a_clean_undo() {
+        let dir = TempDir::new();
+        install_with_recovery(&dir, &MemoryStore::new());
+        // A folder where the marker is: it can't be removed as a file.
+        let marker = set_aside_marker(&dir.db());
+        std::fs::create_dir(&marker).unwrap();
+        let err = take_marker_back(&dir.db(), &marker).err().unwrap();
+        assert!(err.to_string().contains("close Almend"), "{err}");
+        std::fs::remove_dir(&marker).unwrap();
+        assert!(take_marker_back(&dir.db(), &marker).is_ok());
+    }
+
+    #[test]
     fn a_name_already_taken_says_what_to_do() {
         let dir = TempDir::new();
         install_with_recovery(&dir, &MemoryStore::new());
@@ -2458,6 +2605,151 @@ mod tests {
         assert_eq!(
             titles(&open_main(&dir.db(), &store, &[]).unwrap().conn),
             ["kept"]
+        );
+    }
+
+    #[test]
+    fn a_marker_that_cant_be_written_leaves_the_key_in_place() {
+        let dir = TempDir::new();
+        let store = MemoryStore::new();
+        install_with_recovery(&dir, &store);
+        let entry = dir.id();
+        // A folder where the marker should go: it can't be written.
+        std::fs::create_dir(delete_marker(&dir.db())).unwrap();
+        let failed = delete_live(&dir.db(), &store);
+        assert_eq!(failed, ["your data file and its key file"]);
+        // The key is still there, so the app goes on with data the next start can open.
+        assert!(store.get(&entry).unwrap().is_some());
+        // (Taking the stand-in folder away: it is the test's, not a marker.)
+        std::fs::remove_dir(delete_marker(&dir.db())).unwrap();
+        assert_eq!(
+            titles(&open_main(&dir.db(), &store, &[]).unwrap().conn),
+            ["kept"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_planted_where_the_marker_goes_is_replaced_not_written_through() {
+        let dir = TempDir::new();
+        let store = MemoryStore::new();
+        install_with_recovery(&dir, &store);
+        let outside = std::env::temp_dir().join(format!("almend-outside-{}", dn_core::Id::new()));
+        std::fs::write(&outside, b"not almend's").unwrap();
+        std::os::unix::fs::symlink(&outside, delete_marker(&dir.db())).unwrap();
+        assert!(delete_live(&dir.db(), &store).is_empty());
+        assert_eq!(std::fs::read(&outside).unwrap(), b"not almend's");
+        assert_eq!(std::fs::read(delete_marker(&dir.db())).unwrap(), b"delete");
+        std::fs::remove_file(&outside).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_marker_that_cant_be_taken_back_says_so() {
+        use std::os::unix::fs::PermissionsExt;
+        // A store that won't remove the key, and shuts the folder as it refuses, so the marker
+        // can't be taken back either.
+        struct Shuts(MemoryStore, std::path::PathBuf);
+        impl SecretStore for Shuts {
+            fn get(&self, id: &SecretId) -> Result<Option<Secret>, dn_secrets::SecretError> {
+                self.0.get(id)
+            }
+            fn set(&self, id: &SecretId, v: &Secret) -> Result<(), dn_secrets::SecretError> {
+                self.0.set(id, v)
+            }
+            fn delete(&self, _: &SecretId) -> Result<bool, dn_secrets::SecretError> {
+                std::fs::set_permissions(&self.1, std::fs::Permissions::from_mode(0o500)).unwrap();
+                Err(dn_secrets::SecretError::Unavailable("locked".into()))
+            }
+        }
+        let dir = TempDir::new();
+        let inner = MemoryStore::new();
+        install_with_recovery(&dir, &inner);
+        let store = Shuts(inner, dir.0.clone());
+        let failed = delete_live(&dir.db(), &store);
+        std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // (A process that ignores permissions can take the marker back: nothing to check.)
+        if delete_marker(&dir.db()).exists() {
+            assert_eq!(failed, [DELETE_PENDING]);
+        }
+    }
+
+    #[test]
+    fn a_start_cut_short_with_some_files_already_gone_is_finished() {
+        let dir = TempDir::new();
+        let store = MemoryStore::new();
+        install_with_recovery(&dir, &store);
+        let old = dir.id();
+        std::fs::write(delete_marker(&dir.db()), b"delete").unwrap();
+        std::fs::remove_file(dir.db()).unwrap();
+        std::fs::write(dir.0.join("almend.keys.discarded"), b"{}").unwrap();
+        let opened = open_main(&dir.db(), &store, &[]).unwrap();
+        assert!(titles(&opened.conn).is_empty());
+        assert!(!delete_marker(&dir.db()).exists());
+        assert!(!dir.0.join("almend.keys.discarded").exists());
+        assert!(store.get(&old).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_folder_named_like_older_data_is_left_alone_and_blocks_nothing() {
+        let dir = TempDir::new();
+        let store = MemoryStore::new();
+        install_with_recovery(&dir, &store);
+        std::fs::create_dir(dir.0.join("almend.keys.discarded")).unwrap();
+        std::fs::write(dir.0.join("almend.keys.discarded").join("x"), b"x").unwrap();
+        assert!(delete_older(&dir.db(), &store).is_empty());
+        assert!(delete_live(&dir.db(), &store).is_empty());
+        let opened = open_main(&dir.db(), &store, &[]).unwrap();
+        assert!(titles(&opened.conn).is_empty());
+        assert!(dir.0.join("almend.keys.discarded").join("x").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_data_folder_that_cant_be_listed_is_said_not_taken_for_empty() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new();
+        install_with_recovery(&dir, &MemoryStore::new());
+        std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let listed = std::fs::read_dir(&dir.0).is_ok();
+        let failed = delete_older(&dir.db(), &MemoryStore::new());
+        std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // (A process that ignores permissions, such as root, can list it: nothing to check.)
+        if !listed {
+            assert_eq!(failed, ["older copies of your data"]);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_standing_in_for_the_live_files_are_removed_not_followed() {
+        let dir = TempDir::new();
+        let store = MemoryStore::new();
+        install_with_recovery(&dir, &store);
+        let outside = std::env::temp_dir().join(format!("almend-outside-{}", dn_core::Id::new()));
+        std::fs::write(&outside, b"not almend's").unwrap();
+        std::fs::remove_file(dir.db()).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.db()).unwrap();
+        std::fs::write(delete_marker(&dir.db()), b"delete").unwrap();
+        finish_delete_all(&dir.db(), &store).unwrap();
+        assert!(std::fs::symlink_metadata(dir.db()).is_err());
+        assert_eq!(std::fs::read(&outside).unwrap(), b"not almend's");
+        std::fs::remove_file(&outside).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_plain_copy_with_a_second_name_is_unlinked_not_zeroed() {
+        let dir = TempDir::new();
+        install_with_recovery(&dir, &MemoryStore::new());
+        let other = dir.0.join("elsewhere");
+        std::fs::write(&other, b"also reachable by another name").unwrap();
+        std::fs::hard_link(&other, backup_path(&dir.db())).unwrap();
+        assert!(delete_older(&dir.db(), &MemoryStore::new()).is_empty());
+        assert!(!backup_path(&dir.db()).exists());
+        assert_eq!(
+            std::fs::read(&other).unwrap(),
+            b"also reachable by another name"
         );
     }
 

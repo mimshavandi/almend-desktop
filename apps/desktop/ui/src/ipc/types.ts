@@ -1163,6 +1163,8 @@ export interface LocalDataSummary {
   /** Keychain entries in the user's words ("OpenAI key", "Hugging Face token", …). */
   /** Keychain entries in the user's words; `problem` says why the list may be incomplete. */
   keychain: { entries: string[]; problem: string | null };
+  /** The database is encrypted: deleting restarts the app, and its key is deleted too. */
+  encrypted: boolean;
 }
 
 /**
