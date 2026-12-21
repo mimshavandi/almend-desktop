@@ -4,6 +4,7 @@ import type { Api } from "../ipc/commands";
 import type { StartNotice, StartPhase } from "../ipc/types";
 import { createMockApi } from "../ipc/mock";
 import { App } from "./App";
+import { LOST_COMPUTER_URL } from "./NodeSettings";
 import { StartGate } from "./StartGate";
 
 afterEach(cleanup);
@@ -12,14 +13,20 @@ afterEach(cleanup);
 function starting() {
   let push: (p: StartPhase) => void = () => {};
   const restartApp = vi.fn(async () => null);
+  const recoverWithKey = vi.fn(async (_text: string) => null);
+  const startEmpty = vi.fn(async () => null);
+  const openLink = vi.fn(async (_url: string) => true);
   const api = {
     watchStart: async (on: (p: StartPhase) => void) => {
       push = on;
       return null;
     },
     restartApp,
+    recoverWithKey,
+    startEmpty,
+    openLink,
   };
-  return { api, restartApp, send: (p: StartPhase) => act(() => push(p)) };
+  return { api, restartApp, recoverWithKey, startEmpty, openLink, send: (p: StartPhase) => act(() => push(p)) };
 }
 
 describe("The start (ADR-0038)", () => {
@@ -84,9 +91,86 @@ describe("The start (ADR-0038)", () => {
         throw { code: "internal", message: "no channel" };
       },
       restartApp: async () => null,
+      recoverWithKey: async () => null,
+      startEmpty: async () => null,
+      openLink: async () => true,
     };
     render(<StartGate api={api}>{() => <p>the app</p>}</StartGate>);
     expect(await screen.findByRole("heading", { name: "Almend can't open your data" })).toBeTruthy();
+  });
+});
+
+describe("When the key is missing (design \"Encrypted data\" §3)", () => {
+  async function missing() {
+    const s = starting();
+    render(<StartGate api={s.api}>{() => <p>the app</p>}</StartGate>);
+    await s.send({ kind: "key_missing", details: "the password store has no key for it" });
+    return s;
+  }
+
+  it("says what happened, starts in the key field, and never shows the app", async () => {
+    await missing();
+    expect(screen.getByRole("heading", { name: "Almend can't open your data" })).toBeTruthy();
+    expect(screen.getByText(/Your data is encrypted, and this computer's password store doesn't have the key\./)).toBeTruthy();
+    expect(screen.getByText(/This happens after a reinstall, a new user account or a restored backup\./)).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByLabelText("Recovery key"));
+    expect(screen.getByText("Your data is also on your paired Node, if you have one.")).toBeTruthy();
+    expect(screen.getByText("Your encrypted data stays in the data folder until you delete it.")).toBeTruthy();
+    expect(screen.queryByText("the app")).toBeNull();
+    expect((screen.getByRole("button", { name: "Open my data" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("opens the data with the key, then starts the app again", async () => {
+    const s = await missing();
+    fireEvent.change(screen.getByLabelText("Recovery key"), { target: { value: "k7qm 2xd9" } });
+    fireEvent.click(screen.getByRole("button", { name: "Open my data" }));
+    await waitFor(() => expect(s.restartApp).toHaveBeenCalledOnce());
+    expect(s.recoverWithKey).toHaveBeenCalledWith("k7qm 2xd9");
+  });
+
+  it("says what is wrong under the field and lets the person try again", async () => {
+    const s = await missing();
+    for (const [code, message] of [
+      ["recovery_shape", "That isn't a recovery key. It has 14 groups of four letters and digits."],
+      ["recovery_wrong", "That recovery key doesn't open this data. Check it for a typo."],
+    ] as const) {
+      s.recoverWithKey.mockRejectedValueOnce({ code, message });
+      fireEvent.change(screen.getByLabelText("Recovery key"), { target: { value: "ABCD" } });
+      fireEvent.click(screen.getByRole("button", { name: "Open my data" }));
+      expect(await screen.findByText(message)).toBeTruthy();
+      expect(screen.getByLabelText("Recovery key").getAttribute("aria-invalid")).toBe("true");
+    }
+    s.recoverWithKey.mockRejectedValueOnce({ code: "recovery_key", message: "the password store can't be reached" });
+    fireEvent.click(screen.getByRole("button", { name: "Open my data" }));
+    expect(await screen.findByText("Couldn't open your data. the password store can't be reached")).toBeTruthy();
+    expect(s.restartApp).not.toHaveBeenCalled();
+  });
+
+  it("opens the Node's help and starts empty only by choice, deleting nothing itself", async () => {
+    const s = await missing();
+    fireEvent.click(screen.getByRole("button", { name: "Restore from a paired Node" }));
+    await waitFor(() => expect(s.openLink).toHaveBeenCalledWith(LOST_COMPUTER_URL));
+    expect(s.startEmpty).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Start with an empty Almend" }));
+    await waitFor(() => expect(s.restartApp).toHaveBeenCalledOnce());
+    expect(s.startEmpty).toHaveBeenCalledOnce();
+  });
+
+  it("says when the data couldn't be moved aside and doesn't start again", async () => {
+    const s = await missing();
+    s.startEmpty.mockRejectedValueOnce({ code: "io", message: "Couldn't move the data aside. permission denied" });
+    fireEvent.click(screen.getByRole("button", { name: "Start with an empty Almend" }));
+    expect(await screen.findByText("Couldn't move the data aside. permission denied")).toBeTruthy();
+    expect(s.restartApp).not.toHaveBeenCalled();
+  });
+
+  it("says a data folder that can't be read, with Try again", async () => {
+    const s = starting();
+    render(<StartGate api={s.api}>{() => <p>the app</p>}</StartGate>);
+    await s.send({ kind: "unreadable", details: "Almend can't read its data folder: no such device" });
+    expect(screen.getByText("Almend can't read its data folder. Check that the disk is connected and you may open it.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(s.restartApp).toHaveBeenCalledOnce();
   });
 });
 

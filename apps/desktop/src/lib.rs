@@ -265,12 +265,20 @@ fn open_and_finish(
     let state = match opened {
         Ok(state) => state,
         Err(e) => {
+            use data_key::{DataKeyError, OpenError};
+            let said = format!(
+                "could not open the local database in {}: {e}",
+                dir.display()
+            );
             fail_start(
                 app,
-                start::Failure::Open(format!(
-                    "could not open the local database in {}: {e}",
-                    dir.display()
-                )),
+                match &e {
+                    OpenError::Key(DataKeyError::KeyMissing(_)) => start::Failure::KeyMissing(said),
+                    OpenError::Key(DataKeyError::FolderUnreadable(_)) => {
+                        start::Failure::Unreadable(said)
+                    }
+                    _ => start::Failure::Open(said),
+                },
             );
             return;
         }
@@ -574,6 +582,8 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             start::watch_start,
             start::restart_app,
             start::data_protection,
+            start::recover_with_key,
+            start::start_empty,
             recovery_key::recovery_key_status,
             recovery_key::recovery_key_make,
             recovery_key::recovery_key_confirm,

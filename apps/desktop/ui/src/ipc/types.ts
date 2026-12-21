@@ -830,7 +830,9 @@ export type StartPhase =
   | { kind: "opening" }
   | { kind: "encrypting" }
   | { kind: "ready"; notice: StartNotice | null; offer_recovery: boolean }
-  | { kind: "failed"; details: string; opened: boolean };
+  | { kind: "failed"; details: string; opened: boolean }
+  | { kind: "key_missing"; details: string }
+  | { kind: "unreadable"; details: string };
 
 /** A recovery key just made: its text, and the number of this making (saving and storing name it). */
 export interface RecoveryMade {

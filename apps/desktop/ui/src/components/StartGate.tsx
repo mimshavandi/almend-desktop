@@ -2,12 +2,13 @@
 // (the one-time encryption of a database made before it), or why it can't finish, and lets
 // the app in once it is open. Used in `main.tsx` around the app.
 
-import { type ReactNode, useEffect, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import type { Api } from "../ipc/commands";
-import { errorMessage, type StartNotice, type StartPhase } from "../ipc/types";
-import { Button, InlineMessage } from "./primitives";
+import { errorCode, errorMessage, type StartNotice, type StartPhase } from "../ipc/types";
+import { LOST_COMPUTER_URL } from "./NodeSettings";
+import { Button, InlineMessage, TextField } from "./primitives";
 
-type StartApi = Pick<Api, "watchStart" | "restartApp">;
+type StartApi = Pick<Api, "watchStart" | "restartApp" | "recoverWithKey" | "startEmpty" | "openLink">;
 
 export function StartGate({
   api,
@@ -37,6 +38,10 @@ export function StartGate({
       return <Encrypting />;
     case "failed":
       return <CannotStart api={api} details={phase.details} opened={phase.opened} />;
+    case "key_missing":
+      return <KeyMissing api={api} />;
+    case "unreadable":
+      return <Unreadable api={api} details={phase.details} />;
     case "ready":
       return <>{children(phase.notice, phase.offer_recovery)}</>;
   }
@@ -68,6 +73,101 @@ function CannotStart({ api, details, opened }: { api: StartApi; details: string;
             ? "Almend opened your data but couldn't finish starting."
             : "Almend couldn't start. Your data is still in its folder."}{" "}
           Try again, and if it keeps happening, copy the details and report a problem.
+        </InlineMessage>
+      </div>
+    </main>
+  );
+}
+
+/** "Almend can't open your data" (design "Encrypted data" §3): the data is encrypted and the password store has no key for it. */
+function KeyMissing({ api }: { api: StartApi }) {
+  const [text, setText] = useState("");
+  const [checking, setChecking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const field = useRef<HTMLInputElement>(null);
+  // Focus starts in the key field.
+  useEffect(() => field.current?.focus(), []);
+
+  const open = (e: FormEvent) => {
+    e.preventDefault();
+    setChecking(true);
+    setError(null);
+    setProblem(null);
+    api
+      .recoverWithKey(text)
+      // The password store has a key again: the app starts again and opens as usual.
+      .then(() => api.restartApp())
+      .catch((err: unknown) => {
+        setChecking(false);
+        const code = errorCode(err);
+        setError(
+          code === "recovery_shape" || code === "recovery_wrong"
+            ? errorMessage(err)
+            : `Couldn't open your data. ${errorMessage(err)}`,
+        );
+      });
+  };
+  const startEmpty = () => {
+    setProblem(null);
+    api
+      .startEmpty()
+      .then(() => api.restartApp())
+      .catch((err: unknown) => setProblem(errorMessage(err)));
+  };
+  const restore = () => {
+    setProblem(null);
+    api.openLink(LOST_COMPUTER_URL).catch((err: unknown) => setProblem(`Couldn't open the page. ${errorMessage(err)}`));
+  };
+
+  return (
+    <main className="start" data-testid="start-key-missing">
+      <div className="start-drag" data-tauri-drag-region />
+      <div className="start-body">
+        <h1>Almend can't open your data</h1>
+        <p>
+          Your data is encrypted, and this computer's password store doesn't have the key. This happens after a
+          reinstall, a new user account or a restored backup.
+        </p>
+        <form className="start-form" onSubmit={open}>
+          <TextField
+            ref={field}
+            label="Recovery key"
+            placeholder="XXXX-XXXX-XXXX-…"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            error={error}
+            autoComplete="off"
+            autoCapitalize="characters"
+            spellCheck={false}
+          />
+          <Button type="submit" variant="primary" loading={checking} disabled={checking || text.trim() === ""}>
+            Open my data
+          </Button>
+        </form>
+        <p>Your data is also on your paired Node, if you have one.</p>
+        <div className="start-actions">
+          <Button onClick={restore}>Restore from a paired Node</Button>
+          <Button onClick={startEmpty} disabled={checking}>
+            Start with an empty Almend
+          </Button>
+        </div>
+        <p className="dn-help">Your encrypted data stays in the data folder until you delete it.</p>
+        {problem !== null && <InlineMessage tone="error">{problem}</InlineMessage>}
+      </div>
+    </main>
+  );
+}
+
+/** The data folder can't be read at all (a drive that isn't connected, no permission). */
+function Unreadable({ api, details }: { api: StartApi; details: string }) {
+  return (
+    <main className="start" data-testid="start-unreadable">
+      <div className="start-drag" data-tauri-drag-region />
+      <div className="start-body">
+        <h1>Almend can't open your data</h1>
+        <InlineMessage tone="error" action={<StartActions api={api} details={details} />}>
+          Almend can't read its data folder. Check that the disk is connected and you may open it.
         </InlineMessage>
       </div>
     </main>
