@@ -31,12 +31,20 @@ export function ChatTitle(p: ChatTitleProps) {
   const [saving, setSaving] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const titleRef = useRef<HTMLButtonElement>(null);
+  // Focus goes back to the title once it is rendered again: the field replaces it while renaming.
+  const [backToTitle, setBackToTitle] = useState(false);
 
   useEffect(() => {
     if (!renaming) return;
     inputRef.current?.focus();
     inputRef.current?.select();
   }, [renaming]);
+
+  useEffect(() => {
+    if (renaming || !backToTitle) return;
+    titleRef.current?.focus();
+    setBackToTitle(false);
+  }, [renaming, backToTitle]);
 
   const start = () => {
     if (!p.saved) return;
@@ -48,7 +56,7 @@ export function ChatTitle(p: ChatTitleProps) {
   const stop = () => {
     setRenaming(false);
     setError(null);
-    requestAnimationFrame(() => titleRef.current?.focus());
+    setBackToTitle(true);
   };
 
   const save = async () => {
