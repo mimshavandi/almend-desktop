@@ -14,3 +14,11 @@ d6d2fcbad172dde13381ee9df22b71e44dd0cc66:.gitleaksignore:generic-api-key:3
 # stays on the PR branch because it isn't force-pushed.
 9970e0652725695b0aea86e4142d7af1acf419f3:crates/dn-tools/src/redact.rs:curl-auth-header:337
 9970e0652725695b0aea86e4142d7af1acf419f3:crates/dn-tools/src/redact.rs:generic-api-key:339
+#
+# Recovery key (ADR-0038 step 7b): one invented recovery key, written out in the tests and the
+# browser mock (the dialog test's constant, the app test's and the mock's `recoveryKeyMake`
+# answer). It opens nothing: no data key was ever wrapped under it. The commits stay on the PR
+# branches because they aren't force-pushed.
+67ccf011c4d039fdde3cbecfcedca3c3bde2ba45:apps/desktop/ui/src/ipc/mock.ts:generic-api-key:1790
+67ccf011c4d039fdde3cbecfcedca3c3bde2ba45:apps/desktop/ui/src/components/App.test.tsx:generic-api-key:297
+0f11b03c7763d83a266669854646e659939b98b6:apps/desktop/ui/src/components/RecoveryKeyDialog.test.tsx:generic-api-key:14
