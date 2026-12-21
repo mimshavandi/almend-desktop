@@ -51,6 +51,8 @@ If the keychain has no key for your database, or has one that doesn't open it, A
 - **Restore from a paired Node:** if you paired a Node, your chats and projects are also there. This opens the help for a lost or broken computer.
 - **Start with an empty Almend:** moves your old data aside, as `…set-aside-<time>` files in the same folder, and starts as a new install. Nothing is deleted, and the moved files are still encrypted, except the copy from before encryption if it was still there. Choose it only when you have no recovery key and no Node. It can't be followed by **Open my data**: the window offers one or the other.
 
+If a file named `…set-aside-<time>` is already in the folder, Almend says so and gives its path. It may be an earlier copy of your data: move it somewhere else, then open Almend again.
+
 If the data folder can't be read at all (a drive that isn't connected, or no permission), Almend says so and offers **Try again**. It touches nothing.
 
 ## Delete all local data
@@ -61,7 +63,7 @@ If the data folder can't be read at all (a drive that isn't connected, or no per
 - The recovery key opens nothing on this computer afterwards: what it opened is deleted.
 - A backup or snapshot of the data folder taken earlier is unreadable unless it also holds your keychain, or you still have a recovery key, because the copy of the file that holds the wrapped key is in the backup too. That is the protection Almend relies on, not removing bytes from the disk.
 
-The confirmation says "Almend restarts to finish deleting." If anything fails, Almend tells you and you can try again, and it never deletes data you went on using. If it says it couldn't undo a deletion it began, close Almend: it finishes deleting the next time it opens. After it finishes, Almend is a new install, with a new key. Your accounts with providers, and data a Node holds, aren't affected: see [Privacy and your data](privacy.md#delete-all-local-data).
+The confirmation says "Almend restarts to finish deleting." If anything fails, Almend tells you and you can try again, and it never deletes data you went on using. If it says it couldn't undo the deletion it started, close Almend: it finishes deleting your data the next time it opens. After it finishes, Almend is a new install, with a new key. Your accounts with providers, and data a Node holds, aren't affected: see [Privacy and your data](privacy.md#delete-all-local-data).
 
 ## What to do
 
