@@ -14,6 +14,8 @@ test-util = []
 
 [dependencies]
 dn-core.workspace = true
+# The key type an add-on's database is opened with (it also opens Almend's own database).
+dn-store.workspace = true
 dn-plugin-api.workspace = true
 dn-jobs.workspace = true
 # SQLCipher for add-on databases (approved by the owner, 2026-12-02): bundled, with OpenSSL's
@@ -31,8 +33,6 @@ serde_json.workspace = true
 [dev-dependencies]
 # The in-memory host, to see what a loaded add-on may do.
 dn-plugin-api = { workspace = true, features = ["testing"] }
-# The app's own store, for the test that it recovers after the shared heap limit (#662).
-dn-store.workspace = true
 
 [lints]
 workspace = true

@@ -121,7 +121,7 @@ fn the_file_is_encrypted_and_opens_only_with_its_key() {
     let (rows, _) = q(&mut db, "SELECT text FROM items", &[]).unwrap();
     assert_eq!(rows, [[text("a secret plan")]]);
     // Another key can't open it, and plain SQLite can't read it.
-    let other = DbKey(Zeroizing::new([7u8; 32]));
+    let other = DbKey::from_bytes(Zeroizing::new([7u8; 32]));
     assert!(AddonDb::open(&f.path, &other, MIGRATIONS).is_err());
     let plain = Connection::open(&f.path).unwrap();
     assert!(
