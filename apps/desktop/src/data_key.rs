@@ -156,6 +156,19 @@ pub enum OpenError {
     Key(#[from] DataKeyError),
     #[error("couldn't write {0}: {1}")]
     KeysFile(PathBuf, std::io::Error),
+    /// A file is already at a name the old data would be moved to; it may be an earlier copy
+    /// of the data, so the person is told to move it, never to delete it.
+    #[error(
+        "Couldn't move your data aside: a file named {} is already in the data folder. Move it somewhere else, then open Almend again.",
+        .0.display()
+    )]
+    AsideTaken(PathBuf),
+    /// The move was undone but its marker can't be removed: the next start would carry it out.
+    #[error(
+        "Couldn't move your data aside. Your data is back where it was, but a leftover file ({}) would move it aside the next time Almend opens. Close Almend and delete that file first.",
+        .0.display()
+    )]
+    MarkerStays(PathBuf),
     /// "Start with an empty Almend" was cut short and couldn't be put back: the next start
     /// finishes the move.
     #[error(
@@ -1228,13 +1241,7 @@ fn aside_name(f: &Path, stamp: i64) -> PathBuf {
 fn move_aside(files: &[PathBuf], stamp: i64, moved: &mut Vec<PathBuf>) -> Result<(), OpenError> {
     for f in files {
         if f.exists() && aside_name(f, stamp).exists() {
-            return Err(OpenError::KeysFile(
-                aside_name(f, stamp),
-                std::io::Error::new(
-                    std::io::ErrorKind::AlreadyExists,
-                    "a file with this name is already there: move or delete it, then start Almend again",
-                ),
-            ));
+            return Err(OpenError::AsideTaken(aside_name(f, stamp)));
         }
     }
     for f in files {
@@ -1319,14 +1326,7 @@ fn take_marker_back(
 ) -> Result<(), OpenError> {
     remove_if_there(marker)
         .and_then(|()| sync(db))
-        .map_err(|_| {
-            OpenError::KeysFile(
-                marker.to_path_buf(),
-                std::io::Error::other(
-                    "your data is back where it was, but this file would move it aside the next time Almend opens: close Almend and delete this file first",
-                ),
-            )
-        })
+        .map_err(|_| OpenError::MarkerStays(marker.to_path_buf()))
 }
 
 /// A start finds the marker [`set_aside`] left: the move was cut short, so it is finished
@@ -2559,7 +2559,13 @@ mod tests {
         let err = take_marker_back(&dir.db(), &marker, &sync_dir)
             .err()
             .unwrap();
-        assert!(err.to_string().contains("close Almend"), "{err}");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Couldn't move your data aside. Your data is back where it was, but a leftover file ({}) would move it aside the next time Almend opens. Close Almend and delete that file first.",
+                marker.display()
+            )
+        );
         std::fs::remove_dir(&marker).unwrap();
         assert!(take_marker_back(&dir.db(), &marker, &sync_dir).is_ok());
     }
@@ -2602,7 +2608,15 @@ mod tests {
         let err = open_main(&dir.db(), &MemoryStore::new(), &[])
             .err()
             .unwrap();
-        assert!(err.to_string().contains("move or delete it"), "{err}");
+        let taken = dir.0.join("almend.sqlite3.set-aside-8");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Couldn't move your data aside: a file named {} is already in the data folder. Move it somewhere else, then open Almend again.",
+                taken.display()
+            )
+        );
+        assert!(!err.to_string().contains("delete"));
         // Nothing was lost: the database and the keys are where they were.
         assert!(dir.db().exists() && dir.0.join(KEYS_FILE).exists());
     }

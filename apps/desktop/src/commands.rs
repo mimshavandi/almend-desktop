@@ -187,7 +187,7 @@ pub async fn delete_all_local_data(
             if more.contains(&crate::data_key::DELETE_PENDING) {
                 return Err(IpcError::new(
                     "partial",
-                    "Almend couldn't undo a deletion it began. Close Almend now: the next time it opens, it finishes deleting your data.",
+                    "Almend couldn't undo the deletion it started. Close Almend now; the next time it opens, it finishes deleting your data.",
                 ));
             }
             if !more.is_empty() {
