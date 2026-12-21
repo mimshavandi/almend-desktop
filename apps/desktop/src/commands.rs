@@ -929,20 +929,7 @@ pub async fn list_activity(
             more,
             keep_full_text: exec.activity_keep_full_text().map_err(activity_error)?,
             unrecorded: exec.activity_unrecorded(),
-            waiting: u32::try_from(
-                exec.activity_list(
-                    &dn_tools::activity::Filter {
-                        outcome: Some(dn_tools::activity::Outcome::Waiting),
-                        ..Default::default()
-                    },
-                    10_000,
-                )
-                .map_err(activity_error)?
-                .iter()
-                .filter(|e| e.settle_key.is_some())
-                .count(),
-            )
-            .unwrap_or(u32::MAX),
+            waiting: exec.waiting_count().map_err(activity_error)?,
         })
     })
     .await
@@ -1069,8 +1056,7 @@ pub async fn reopen_unknown_outcome(state: AppStateRef<'_>, key: String) -> IpcR
             .executor
             .as_ref()
             .ok_or_else(|| IpcError::new("unavailable", "Tools are not available."))?;
-        exec.reopen_unknown(&key)
-            .map_err(crate::agent::model_error)?;
+        exec.reopen_unknown(&key).map_err(activity_error)?;
         Ok(())
     })
     .await

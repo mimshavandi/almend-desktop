@@ -2309,8 +2309,14 @@ impl Executor {
 
     /// Takes back the person's answer for a call whose outcome was unknown: it waits for an
     /// answer again. Nothing runs, now or later.
-    pub fn reopen_unknown(&self, key: &str) -> Result<(), CoreError> {
-        Ok(self.with_ledger(key, |c| ledger::reopen(c, key))?)
+    pub fn reopen_unknown(&self, key: &str) -> Result<(), ToolError> {
+        self.with_ledger(key, |c| ledger::reopen(c, key))
+    }
+
+    /// How many calls wait for the person's answer: every ledger row with an unknown outcome,
+    /// listed or not, since each blocks calls to its tool.
+    pub fn waiting_count(&self) -> Result<u32, ToolError> {
+        self.with_ledger("ledger", ledger::count_unknown)
     }
 
     /// Drops the finished ledger rows of a purged conversation; unknown ones stay until

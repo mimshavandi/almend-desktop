@@ -403,6 +403,19 @@ pub fn record_if(
     if !keep() {
         return Ok(false);
     }
+    record_in(&tx, e, redacted, now_ms, key)?;
+    tx.commit()?;
+    Ok(true)
+}
+
+/// The write of [`record_if`], inside the caller's transaction (which commits it).
+pub(crate) fn record_in(
+    tx: &Connection,
+    e: &NewEntry,
+    redacted: Option<&serde_json::Value>,
+    now_ms: i64,
+    key: Option<&str>,
+) -> Result<(), ActivityError> {
     let args_text = e.arguments.to_string();
     let sensitive = e.risk == Some(RiskTier::Sensitive);
     let print = key
@@ -410,7 +423,7 @@ pub fn record_if(
         .map(|k| fingerprint(k, &args_text));
     let keep_text = match e.risk {
         None => false,
-        Some(RiskTier::Sensitive) => keep_full_text(&tx)?,
+        Some(RiskTier::Sensitive) => keep_full_text(tx)?,
         Some(_) => true,
     } && !e.arguments.is_null();
     let arguments = if keep_text {
@@ -446,9 +459,8 @@ pub fn record_if(
             e.ledger_key,
         ],
     )?;
-    sweep(&tx, now_ms)?;
-    tx.commit()?;
-    Ok(true)
+    sweep(tx, now_ms)?;
+    Ok(())
 }
 
 /// Where `truncate` says it cut.

@@ -501,6 +501,7 @@ pub fn mark_interrupted(conn: &Connection) -> Result<usize, LedgerError> {
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
         .collect::<rusqlite::Result<_>>()?;
     drop(stmt);
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
     for (key, capability, scope, at) in running {
         let mut parts = capability.split('.');
         let server = parts.nth(1).unwrap_or_default().to_owned();
@@ -530,15 +531,15 @@ pub fn mark_interrupted(conn: &Connection) -> Result<usize, LedgerError> {
             via_device: None,
             ledger_key: Some(key),
         };
-        crate::activity::record(conn, &entry, at, None)
+        crate::activity::record_in(&tx, &entry, None, at, None)
             .map_err(|e| LedgerError::Corrupt(e.to_string()))?;
     }
-    // Rows are written first: a stop between leaves them `running`, and the next start does it again.
-    let n = conn.execute(
+    let n = tx.execute(
         "UPDATE tool_ledger_runs SET status = 'unknown', error = 'interrupted', updated_at_ms = ?1
          WHERE status = 'running'",
         params![now_ms()],
     )?;
+    tx.commit()?;
     Ok(n)
 }
 
@@ -593,6 +594,16 @@ pub fn resolve(conn: &Connection, key: &str, resolution: &Resolution) -> Result<
         return Err(LedgerError::NotUnknown(key.to_owned()));
     }
     Ok(())
+}
+
+/// How many rows have an unknown outcome.
+pub fn count_unknown(conn: &Connection) -> Result<u32, LedgerError> {
+    let n: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM tool_ledger_runs WHERE status = 'unknown'",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(u32::try_from(n).unwrap_or(u32::MAX))
 }
 
 /// Key of an `unknown` row for `capability_id` in `scope` (the `conversation_id` column), if
@@ -953,7 +964,9 @@ mod tests {
             &json!({"to": "x"}),
         )
         .unwrap();
+        assert_eq!(count_unknown(&db).unwrap(), 0);
         assert_eq!(mark_interrupted(&db).unwrap(), 1);
+        assert_eq!(count_unknown(&db).unwrap(), 1);
         let e = shown(&db);
         assert_eq!(
             (e.outcome, e.settle_key.as_deref()),
