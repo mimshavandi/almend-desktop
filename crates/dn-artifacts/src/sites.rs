@@ -33,9 +33,17 @@ pub struct Site {
 
 fn local_name(h: &str) -> bool {
     h == "localhost"
-        || [".localhost", ".local", ".internal", ".lan", ".home", ".corp", ".intranet"]
-            .iter()
-            .any(|s| h.ends_with(s))
+        || [
+            ".localhost",
+            ".local",
+            ".internal",
+            ".lan",
+            ".home",
+            ".corp",
+            ".intranet",
+        ]
+        .iter()
+        .any(|s| h.ends_with(s))
 }
 
 /// Reduces what the person typed to one host. A `https://` address is cut to its host; any other
@@ -56,8 +64,14 @@ pub fn normalize(input: &str) -> std::result::Result<Site, SiteError> {
     };
     // Cut a path, query or fragment; what is left must be only a host.
     let host_part = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if host_part.is_empty() || host_part.contains(['@', ':', ' ', '\\', '%']) && !host_part.starts_with('[') {
-        return Err(if host_part.is_empty() { SiteError::Empty } else { SiteError::NotASite });
+    if host_part.is_empty()
+        || host_part.contains(['@', ':', ' ', '\\', '%']) && !host_part.starts_with('[')
+    {
+        return Err(if host_part.is_empty() {
+            SiteError::Empty
+        } else {
+            SiteError::NotASite
+        });
     }
     if host_part.starts_with('[') {
         return Err(SiteError::Local);
@@ -81,7 +95,10 @@ pub fn normalize(input: &str) -> std::result::Result<Site, SiteError> {
                 return Err(SiteError::NotASite);
             }
             // A numeric last label is an address in disguise (`1.2.3.4`, `0x7f.1`).
-            if d.rsplit('.').next().is_some_and(|l| l.bytes().all(|b| b.is_ascii_digit())) {
+            if d.rsplit('.')
+                .next()
+                .is_some_and(|l| l.bytes().all(|b| b.is_ascii_digit()))
+            {
                 return Err(SiteError::Local);
             }
             Ok(Site { host: d })
@@ -125,7 +142,10 @@ impl<'a> Sites<'a> {
         )?;
         let rows = st
             .query_map([id.to_string()], |r| {
-                Ok(AllowedSite { host: r.get(0)?, added_at: r.get(1)? })
+                Ok(AllowedSite {
+                    host: r.get(0)?,
+                    added_at: r.get(1)?,
+                })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
@@ -166,7 +186,10 @@ impl<'a> Sites<'a> {
                 e => e.into(),
             })?;
         tx.commit()?;
-        Ok(AllowedSite { host: site.host.clone(), added_at })
+        Ok(AllowedSite {
+            host: site.host.clone(),
+            added_at,
+        })
     }
 
     /// Removes a site; false when it wasn't there.
@@ -201,7 +224,10 @@ mod tests {
     fn a_name_is_reduced_to_its_host() {
         assert_eq!(site("api.example.com"), "api.example.com");
         assert_eq!(site("  API.Example.COM. "), "api.example.com");
-        assert_eq!(site("https://api.example.com/v1/x?y=1#z"), "api.example.com");
+        assert_eq!(
+            site("https://api.example.com/v1/x?y=1#z"),
+            "api.example.com"
+        );
     }
 
     #[test]
@@ -217,7 +243,12 @@ mod tests {
 
     #[test]
     fn wildcards_are_refused() {
-        for s in ["*.example.com", "*", "a.*.example.com", "https://*.example.com"] {
+        for s in [
+            "*.example.com",
+            "*",
+            "a.*.example.com",
+            "https://*.example.com",
+        ] {
             assert_eq!(normalize(s), Err(SiteError::Wildcard), "{s}");
         }
     }
@@ -225,9 +256,22 @@ mod tests {
     #[test]
     fn this_computer_and_the_local_network_are_refused() {
         for s in [
-            "localhost", "foo.localhost", "127.0.0.1", "192.168.1.5", "10.0.0.1", "169.254.169.254",
-            "0x7f.0.0.1", "2130706433", "017700000001", "1.2.3", "[::1]", "https://[::1]/", "printer.local",
-            "router", "db.internal", "nas.lan",
+            "localhost",
+            "foo.localhost",
+            "127.0.0.1",
+            "192.168.1.5",
+            "10.0.0.1",
+            "169.254.169.254",
+            "0x7f.0.0.1",
+            "2130706433",
+            "017700000001",
+            "1.2.3",
+            "[::1]",
+            "https://[::1]/",
+            "printer.local",
+            "router",
+            "db.internal",
+            "nas.lan",
         ] {
             assert_eq!(normalize(s), Err(SiteError::Local), "{s}");
         }
@@ -235,8 +279,16 @@ mod tests {
 
     #[test]
     fn other_schemes_ports_and_user_names_are_not_sites() {
-        for s in ["http://api.example.com", "ftp://api.example.com", "api.example.com:8080",
-                  "user@api.example.com", "https://user:pw@api.example.com", "not a site", "a b.example", "-a.example.com"] {
+        for s in [
+            "http://api.example.com",
+            "ftp://api.example.com",
+            "api.example.com:8080",
+            "user@api.example.com",
+            "https://user:pw@api.example.com",
+            "not a site",
+            "a b.example",
+            "-a.example.com",
+        ] {
             assert_eq!(normalize(s), Err(SiteError::NotASite), "{s}");
         }
         assert_eq!(normalize(""), Err(SiteError::Empty));
@@ -250,7 +302,15 @@ mod tests {
 
     fn artifact(conn: &Connection, conv: Id) -> Id {
         ArtifactStore::new(conn)
-            .create(conv, &ArtifactType::React, "App", "export default () => null;", &[], &[], &OpContext::model(None))
+            .create(
+                conv,
+                &ArtifactType::React,
+                "App",
+                "export default () => null;",
+                &[],
+                &[],
+                &OpContext::model(None),
+            )
             .unwrap()
             .artifact_id
     }
@@ -265,11 +325,17 @@ mod tests {
         assert!(!s.allows(id, "api.example.com").unwrap());
         s.add(id, &normalize("api.example.com").unwrap()).unwrap();
         assert!(s.allows(id, "api.example.com").unwrap());
-        assert!(s.allows(id, "API.example.com.").unwrap(), "case and the root dot don't matter");
+        assert!(
+            s.allows(id, "API.example.com.").unwrap(),
+            "case and the root dot don't matter"
+        );
         assert!(!s.allows(id, "example.com").unwrap());
         assert!(!s.allows(id, "cdn.api.example.com").unwrap());
         assert!(!s.allows(id, "evilapi.example.com").unwrap());
-        assert!(!s.allows(Id::new(), "api.example.com").unwrap(), "another artifact's list");
+        assert!(
+            !s.allows(Id::new(), "api.example.com").unwrap(),
+            "another artifact's list"
+        );
     }
 
     #[test]
@@ -279,10 +345,17 @@ mod tests {
         let id = artifact(&conn, conv);
         let s = Sites::new(&conn);
         for i in 0..MAX_SITES {
-            s.add(id, &normalize(&format!("s{i}.example.com")).unwrap()).unwrap();
+            s.add(id, &normalize(&format!("s{i}.example.com")).unwrap())
+                .unwrap();
         }
-        assert!(matches!(s.add(id, &normalize("s11.example.com").unwrap()), Err(ArtifactError::SiteLimit)));
-        assert!(matches!(s.add(id, &normalize("s0.example.com").unwrap()), Err(ArtifactError::SiteListed)));
+        assert!(matches!(
+            s.add(id, &normalize("s11.example.com").unwrap()),
+            Err(ArtifactError::SiteLimit)
+        ));
+        assert!(matches!(
+            s.add(id, &normalize("s0.example.com").unwrap()),
+            Err(ArtifactError::SiteListed)
+        ));
         assert_eq!(s.list(id).unwrap().len(), MAX_SITES);
         assert!(s.remove(id, "s0.example.com").unwrap());
         assert!(!s.remove(id, "s0.example.com").unwrap());
@@ -294,11 +367,20 @@ mod tests {
         let conn = db();
         let conv = Id::new();
         let s = Sites::new(&conn);
-        assert!(matches!(s.add(Id::new(), &normalize("a.example.com").unwrap()), Err(ArtifactError::NotFound { .. })));
+        assert!(matches!(
+            s.add(Id::new(), &normalize("a.example.com").unwrap()),
+            Err(ArtifactError::NotFound { .. })
+        ));
         let id = artifact(&conn, conv);
         s.add(id, &normalize("a.example.com").unwrap()).unwrap();
-        conn.execute("DELETE FROM artifact_artifacts WHERE id = ?1", [id.to_string()]).unwrap();
-        let n: i64 = conn.query_row("SELECT COUNT(*) FROM artifact_sites", [], |r| r.get(0)).unwrap();
+        conn.execute(
+            "DELETE FROM artifact_artifacts WHERE id = ?1",
+            [id.to_string()],
+        )
+        .unwrap();
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM artifact_sites", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(n, 0);
     }
 }

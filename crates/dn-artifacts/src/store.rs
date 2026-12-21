@@ -3052,7 +3052,9 @@ mod capability_tests {
     /// store's pause statement to the same answers.
     fn paused_by_a_model_version(c: ArtifactCapability) -> bool {
         match c {
-            ArtifactCapability::Model | ArtifactCapability::FilesSave | ArtifactCapability::Network => true,
+            ArtifactCapability::Model
+            | ArtifactCapability::FilesSave
+            | ArtifactCapability::Network => true,
             ArtifactCapability::Storage | ArtifactCapability::FilesOpen => false,
         }
     }

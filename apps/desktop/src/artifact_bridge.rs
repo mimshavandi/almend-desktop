@@ -351,6 +351,9 @@ pub async fn call_async(
     params: Value,
 ) -> Result<Value, BridgeError> {
     let failed = |_| BridgeError::new("failed", "Something went wrong. Try again.");
+    if method == "network.fetch" {
+        return fetch(state, renders, webview, render, token, params).await;
+    }
     if method != "model.complete" {
         return tauri::async_runtime::spawn_blocking(move || {
             call(
@@ -402,6 +405,59 @@ pub async fn call_async(
         })
     };
     crate::artifact_model::complete(state, artifact, version, params, alive).await
+}
+
+/// `network.fetch`: every check, then the request through the artifact's own egress proxy. The
+/// site list is asked again for the first request and for every redirect hop, and the render and
+/// the person's yes are asked again each time, so a site removed mid-request stops the next hop.
+async fn fetch(
+    state: std::sync::Arc<AppState>,
+    renders: std::sync::Arc<Renders>,
+    webview: String,
+    render: String,
+    token: String,
+    params: Value,
+) -> Result<Value, BridgeError> {
+    let failed = |_| BridgeError::new("failed", "Something went wrong. Try again.");
+    let (artifact, request) = {
+        let (state, renders, params) = (
+            std::sync::Arc::clone(&state),
+            std::sync::Arc::clone(&renders),
+            params.clone(),
+        );
+        let (webview, render, token) = (webview.clone(), render.clone(), token.clone());
+        tauri::async_runtime::spawn_blocking(move || {
+            let (artifact, _, _) = checked(
+                &state,
+                &renders,
+                &webview,
+                &render,
+                &token,
+                &params,
+                ArtifactCapability::Network,
+            )?;
+            let request = crate::artifact_net::parse_request(&params)
+                .map_err(|e| BridgeError::new(e.code, e.message))?;
+            Ok::<_, BridgeError>((artifact, request))
+        })
+        .await
+        .map_err(failed)??
+    };
+    let on_list = move |host: &str| {
+        renders.live(&webview, &render, &token)
+            && state.db().is_ok_and(|db| {
+                ArtifactData::new(&db)
+                    .is_allowed(artifact, ArtifactCapability::Network)
+                    .unwrap_or(false)
+                    && dn_artifacts::sites::Sites::new(&db)
+                        .allows(artifact, host)
+                        .unwrap_or(false)
+            })
+    };
+    crate::artifact_net::Net::system()
+        .fetch(request, &on_list)
+        .await
+        .map_err(|e| BridgeError::new(e.code, e.message))
 }
 
 /// `files.open` and `files.save`: every check, then the host's dialogs (they wait for the
@@ -628,20 +684,35 @@ mod tests {
         with_state(|st| {
             let r = Renders::default();
             let code = |t: &RenderTicket| {
-                call(st, &r, "main", &t.render, &t.token, "network.fetch", &json!({"url": "https://a.example.com/"}))
-                    .unwrap_err()
-                    .code
+                call(
+                    st,
+                    &r,
+                    "main",
+                    &t.render,
+                    &t.token,
+                    "network.fetch",
+                    &json!({"url": "https://a.example.com/"}),
+                )
+                .unwrap_err()
+                .code
             };
             let (none, conv) = artifact(st, false, &[]);
             assert_eq!(code(&r.open("main", none, 1, conv, 0)), "not_declared");
             let (id, conv) = artifact(st, false, &[ArtifactCapability::Network]);
             assert_eq!(code(&r.open("main", id, 1, conv, 0)), "not_allowed");
-            let db = st.db().unwrap();
-            ArtifactData::new(&db).set_grant(id, ArtifactCapability::Network, true).unwrap();
+            ArtifactData::new(&st.db().unwrap())
+                .set_grant(id, ArtifactCapability::Network, true)
+                .unwrap();
             // Allowed: the request itself is the async route's.
             assert_eq!(code(&r.open("main", id, 1, conv, 0)), "unavailable");
-            ArtifactStore::new(&db).update(conv, id, None, "x", "y", &OpContext::model(None)).unwrap();
-            assert_eq!(code(&r.open("main", id, 2, conv, 0)), "not_allowed", "paused");
+            ArtifactStore::new(&st.db().unwrap())
+                .update(conv, id, None, "x", "y", &OpContext::model(None))
+                .unwrap();
+            assert_eq!(
+                code(&r.open("main", id, 2, conv, 0)),
+                "not_allowed",
+                "paused"
+            );
             let (secret, conv) = artifact(st, true, &[ArtifactCapability::Network]);
             assert_eq!(code(&r.open("main", secret, 1, conv, 0)), "incognito");
         });
@@ -757,7 +828,7 @@ mod tests {
                     "main",
                     &t.render,
                     &t.token,
-                    "network.fetch",
+                    "network.open",
                     &json!({})
                 )
                 .unwrap_err()

@@ -97,6 +97,9 @@ url = "2"
 # Fingerprints of MCP tools, to flag ones that change after review (T-SHELL-11).
 sha2.workspace = true
 base64 = "0.22"
+# `window.almend.fetch` for an artifact's allowed sites (ADR-0024 Amendment E): no cookies feature, no
+# system proxy; already in the tree through dn-providers.
+reqwest.workspace = true
 # almend://models/add links (T-INF-12): the OS hands the URL to the running app; Rust only.
 tauri-plugin-deep-link = "2"
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }

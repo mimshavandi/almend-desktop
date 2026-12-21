@@ -1115,7 +1115,12 @@ mod capability_protocol_tests {
                 ..
             }
         ));
-        for bad in [json!(["internet"]), json!(["network:a.example.com"]), json!("storage"), json!([1])] {
+        for bad in [
+            json!(["internet"]),
+            json!(["network:a.example.com"]),
+            json!("storage"),
+            json!([1]),
+        ] {
             let r = op_from_tool_call(&call(
                 TOOL_CREATE,
                 json!({"type": "react", "title": "A", "content": "x", "capabilities": bad}),

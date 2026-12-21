@@ -1380,6 +1380,7 @@ dependencies = [
  "dn-whisper",
  "futures-core",
  "qrcode",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",
