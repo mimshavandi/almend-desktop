@@ -1166,6 +1166,14 @@ pub async fn watch_local_models(
     })))
 }
 
+/// What this build knows about Almend's list of blocked models (#1248).
+#[tauri::command]
+pub async fn denylist_status(state: AppStateRef<'_>) -> IpcResult<crate::denylist::StatusView> {
+    Ok(local(&state)?
+        .denylist_status()
+        .view(&dn_models::denylist::today()))
+}
+
 /// Starts or resumes a catalogue download (resumable, SHA-256 verified).
 #[tauri::command]
 pub async fn download_model(state: AppStateRef<'_>, model_id: String) -> IpcResult<()> {

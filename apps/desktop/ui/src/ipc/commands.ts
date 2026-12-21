@@ -31,6 +31,7 @@ import type {
   ArtifactPermissionsView,
   ArtifactSummary,
   LocalModelEvent,
+  DenylistStatus,
   LocalModelRow,
   ToolEvent,
   ToolSnapshot,
@@ -351,6 +352,7 @@ interface Commands {
     args: { render: string; token: string; method: string; params: unknown };
     ret: { Ok: unknown } | { Err: { code: string; message: string } };
   };
+  denylist_status: { args: Record<string, never>; ret: DenylistStatus };
   watch_local_models: { args: { onEvent: Channel<LocalModelEvent> }; ret: LocalModelRow[] };
   download_model: { args: { modelId: string }; ret: null };
   pause_download: { args: { modelId: string }; ret: null };
@@ -724,6 +726,7 @@ export const api = {
     call("artifact_render_close", { render, token, inChild }),
   artifactBridgeCall: (render: string, token: string, method: string, params: unknown) =>
     call("artifact_bridge_call", { render, token, method, params }),
+  denylistStatus: () => call("denylist_status", {}),
   watchLocalModels: (onEvent: (ev: LocalModelEvent) => void) =>
     call("watch_local_models", { onEvent: channel(onEvent) }),
   downloadModel: (modelId: string) => call("download_model", { modelId }),
