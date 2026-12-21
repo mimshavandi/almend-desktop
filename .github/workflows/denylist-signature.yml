@@ -10,6 +10,7 @@ on:
       - apps/desktop/models/denylist.json.sig
       - apps/desktop/models/denylist.pub
       - scripts/models/denylist.mjs
+      - .github/workflows/denylist-signature.yml
   push:
     branches: [main]
     paths:
@@ -17,6 +18,7 @@ on:
       - apps/desktop/models/denylist.json.sig
       - apps/desktop/models/denylist.pub
       - scripts/models/denylist.mjs
+      - .github/workflows/denylist-signature.yml
 permissions:
   contents: read
 jobs:
