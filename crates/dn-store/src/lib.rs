@@ -89,7 +89,7 @@ pub fn open(path: &std::path::Path, sets: &[MigrationSet]) -> Result<Connection>
 
 /// Creates `dir` (and parents); on Unix the leaf is `0700` so other users cannot read
 /// the history.
-fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+pub fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
