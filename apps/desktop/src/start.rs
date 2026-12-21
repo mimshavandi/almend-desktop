@@ -168,11 +168,11 @@ impl Notice {
 }
 
 /// The phase, kept for the window to read and to follow. Managed from the start.
-pub struct Start(watch::Sender<Phase>);
+pub struct Start(watch::Sender<Phase>, std::sync::atomic::AtomicBool);
 
 impl Default for Start {
     fn default() -> Self {
-        Self(watch::channel(Phase::Opening).0)
+        Self(watch::channel(Phase::Opening).0, false.into())
     }
 }
 
@@ -243,9 +243,41 @@ fn data_files() -> IpcResult<std::path::PathBuf> {
         })
 }
 
-fn only_while_key_is_missing(start: &Start) -> IpcResult<()> {
-    if matches!(&*start.0.borrow(), Phase::KeyMissing { .. }) {
-        Ok(())
+/// The key-missing window's one action at a time: held while a recovery key is checked or
+/// the data is moved aside, and kept for good once either has worked (the app then starts
+/// again), so the other can't run after it, nor the same one twice.
+struct Claim<'a> {
+    flag: &'a std::sync::atomic::AtomicBool,
+    kept: bool,
+}
+
+impl Claim<'_> {
+    fn keep(mut self) {
+        self.kept = true;
+    }
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        if !self.kept {
+            self.flag.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+fn only_while_key_is_missing(start: &Start) -> IpcResult<Claim<'_>> {
+    use std::sync::atomic::Ordering::SeqCst;
+    let waiting = matches!(&*start.0.borrow(), Phase::KeyMissing { .. });
+    if waiting
+        && start
+            .1
+            .compare_exchange(false, true, SeqCst, SeqCst)
+            .is_ok()
+    {
+        Ok(Claim {
+            flag: &start.1,
+            kept: false,
+        })
     } else {
         Err(crate::error::IpcError::invalid(
             "Almend isn't waiting for a recovery key.",
@@ -255,11 +287,16 @@ fn only_while_key_is_missing(start: &Start) -> IpcResult<()> {
 
 /// "Open my data": the recovery key typed in the key-missing window. Wrong shape and a key
 /// that doesn't open this data are told apart (`recovery_shape`, `recovery_wrong`). On success
-/// the password store has a key again; the page then starts the app again.
+/// the password store has a key again and the app starts again, here, so that nothing else
+/// runs in between.
 #[tauri::command]
-pub async fn recover_with_key(start: State<'_, Start>, text: String) -> IpcResult<()> {
+pub async fn recover_with_key(
+    app: tauri::AppHandle,
+    start: State<'_, Start>,
+    text: String,
+) -> IpcResult<()> {
     use crate::data_key::RecoverError;
-    only_while_key_is_missing(&start)?;
+    let claim = only_while_key_is_missing(&start)?;
     let key = crate::recovery_key::RecoveryKey::parse(&text).map_err(|_| {
         crate::error::IpcError::new(
             "recovery_shape",
@@ -278,14 +315,17 @@ pub async fn recover_with_key(start: State<'_, Start>, text: String) -> IpcResul
             "That recovery key doesn't open this data. Check it for a typo.",
         ),
         RecoverError::Other(e) => crate::error::IpcError::new("recovery_key", e.to_string()),
-    })
+    })?;
+    claim.keep();
+    app.request_restart();
+    Ok(())
 }
 
 /// "Start with an empty Almend": the encrypted data and its keys file are moved aside, not
-/// deleted. The page then starts the app again, which is a new install.
+/// deleted. The app starts again from here, which is a new install.
 #[tauri::command]
-pub async fn start_empty(start: State<'_, Start>) -> IpcResult<()> {
-    only_while_key_is_missing(&start)?;
+pub async fn start_empty(app: tauri::AppHandle, start: State<'_, Start>) -> IpcResult<()> {
+    let claim = only_while_key_is_missing(&start)?;
     let db = data_files()?;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -295,7 +335,10 @@ pub async fn start_empty(start: State<'_, Start>) -> IpcResult<()> {
         .map_err(|e| crate::error::IpcError::new("internal", e.to_string()))?
         .map_err(|e| {
             crate::error::IpcError::new("io", format!("Couldn't move the data aside. {e}"))
-        })
+        })?;
+    claim.keep();
+    app.request_restart();
+    Ok(())
 }
 
 /// "Try again": the start runs again from the top, which is what a failed encryption or an
@@ -364,7 +407,15 @@ mod tests {
         start.set(Phase::KeyMissing {
             details: String::new(),
         });
-        assert!(only_while_key_is_missing(&start).is_ok());
+        // One action at a time: a second can't start while the first is checking...
+        let first = only_while_key_is_missing(&start).unwrap();
+        assert!(only_while_key_is_missing(&start).is_err());
+        // ...a failed one lets the person try again...
+        drop(first);
+        let second = only_while_key_is_missing(&start).unwrap();
+        // ...and one that worked (the app is starting again) shuts the other out for good.
+        second.keep();
+        assert!(only_while_key_is_missing(&start).is_err());
     }
 
     #[test]

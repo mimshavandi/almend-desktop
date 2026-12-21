@@ -82,38 +82,48 @@ function CannotStart({ api, details, opened }: { api: StartApi; details: string;
 /** "Almend can't open your data" (design "Encrypted data" §3): the data is encrypted and the password store has no key for it. */
 function KeyMissing({ api }: { api: StartApi }) {
   const [text, setText] = useState("");
+  // A request is running: nothing else can be pressed. On success the app starts again from
+  // the backend, so the window stays like this until it does.
   const [checking, setChecking] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const field = useRef<HTMLInputElement>(null);
-  // Focus starts in the key field.
-  useEffect(() => field.current?.focus(), []);
+  // Focus starts in the key field, and comes back to it when a request has failed.
+  useEffect(() => {
+    if (!busy) field.current?.focus();
+  }, [busy]);
 
   const open = (e: FormEvent) => {
     e.preventDefault();
     setChecking(true);
+    setBusy(true);
     setError(null);
     setProblem(null);
+    const typed = text;
     api
-      .recoverWithKey(text)
-      // The password store has a key again: the app starts again and opens as usual.
-      .then(() => api.restartApp())
+      .recoverWithKey(typed)
+      // The password store has a key again and the app starts again, from the backend. The
+      // typed key is not kept on the page.
+      .then(() => setText(""))
       .catch((err: unknown) => {
         setChecking(false);
+        setBusy(false);
         const code = errorCode(err);
-        setError(
-          code === "recovery_shape" || code === "recovery_wrong"
-            ? errorMessage(err)
-            : `Couldn't open your data. ${errorMessage(err)}`,
-        );
+        const input = code === "recovery_shape" || code === "recovery_wrong";
+        // A key that was mistyped stays, so the typo can be found; any other failure
+        // leaves no copy of it on the page.
+        if (!input) setText("");
+        setError(input ? errorMessage(err) : `Couldn't open your data. ${errorMessage(err)}`);
       });
   };
   const startEmpty = () => {
     setProblem(null);
-    api
-      .startEmpty()
-      .then(() => api.restartApp())
-      .catch((err: unknown) => setProblem(errorMessage(err)));
+    setBusy(true);
+    api.startEmpty().catch((err: unknown) => {
+      setBusy(false);
+      setProblem(errorMessage(err));
+    });
   };
   const restore = () => {
     setProblem(null);
@@ -137,18 +147,21 @@ function KeyMissing({ api }: { api: StartApi }) {
             value={text}
             onChange={(e) => setText(e.target.value)}
             error={error}
+            disabled={busy}
             autoComplete="off"
             autoCapitalize="characters"
             spellCheck={false}
           />
-          <Button type="submit" variant="primary" loading={checking} disabled={checking || text.trim() === ""}>
+          <Button type="submit" variant="primary" loading={checking} disabled={busy || text.trim() === ""}>
             Open my data
           </Button>
         </form>
         <p>Your data is also on your paired Node, if you have one.</p>
         <div className="start-actions">
-          <Button onClick={restore}>Restore from a paired Node</Button>
-          <Button onClick={startEmpty} disabled={checking}>
+          <Button onClick={restore} disabled={busy}>
+            Restore from a paired Node
+          </Button>
+          <Button onClick={startEmpty} disabled={busy}>
             Start with an empty Almend
           </Button>
         </div>

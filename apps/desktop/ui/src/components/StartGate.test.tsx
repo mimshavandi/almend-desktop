@@ -120,12 +120,23 @@ describe("When the key is missing (design \"Encrypted data\" §3)", () => {
     expect((screen.getByRole("button", { name: "Open my data" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it("opens the data with the key, then starts the app again", async () => {
+  it("opens the data with the key; the app starts again from the backend and the key isn't kept", async () => {
     const s = await missing();
+    let finish: () => void = () => {};
+    s.recoverWithKey.mockImplementationOnce(() => new Promise<null>((r) => (finish = () => r(null))));
     fireEvent.change(screen.getByLabelText("Recovery key"), { target: { value: "k7qm 2xd9" } });
     fireEvent.click(screen.getByRole("button", { name: "Open my data" }));
-    await waitFor(() => expect(s.restartApp).toHaveBeenCalledOnce());
-    expect(s.recoverWithKey).toHaveBeenCalledWith("k7qm 2xd9");
+    await waitFor(() => expect(s.recoverWithKey).toHaveBeenCalledWith("k7qm 2xd9"));
+    // While it runs nothing else can be pressed.
+    for (const name of ["Open my data", "Restore from a paired Node", "Start with an empty Almend"]) {
+      expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(true);
+    }
+    expect((screen.getByLabelText("Recovery key") as HTMLInputElement).disabled).toBe(true);
+    await act(async () => finish());
+    expect((screen.getByLabelText("Recovery key") as HTMLInputElement).value).toBe("");
+    // The backend restarts the app: the page doesn't, and stays shut until it does.
+    expect(s.restartApp).not.toHaveBeenCalled();
+    expect((screen.getByRole("button", { name: "Start with an empty Almend" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("says what is wrong under the field and lets the person try again", async () => {
@@ -140,9 +151,14 @@ describe("When the key is missing (design \"Encrypted data\" §3)", () => {
       expect(await screen.findByText(message)).toBeTruthy();
       expect(screen.getByLabelText("Recovery key").getAttribute("aria-invalid")).toBe("true");
     }
+    // A mistyped key stays so the typo can be found; the buttons work again.
+    expect((screen.getByLabelText("Recovery key") as HTMLInputElement).value).toBe("ABCD");
+    expect((screen.getByRole("button", { name: "Open my data" }) as HTMLButtonElement).disabled).toBe(false);
     s.recoverWithKey.mockRejectedValueOnce({ code: "recovery_key", message: "the password store can't be reached" });
     fireEvent.click(screen.getByRole("button", { name: "Open my data" }));
     expect(await screen.findByText("Couldn't open your data. the password store can't be reached")).toBeTruthy();
+    // Any other failure leaves no copy of the key on the page.
+    expect((screen.getByLabelText("Recovery key") as HTMLInputElement).value).toBe("");
     expect(s.restartApp).not.toHaveBeenCalled();
   });
 
@@ -152,8 +168,9 @@ describe("When the key is missing (design \"Encrypted data\" §3)", () => {
     await waitFor(() => expect(s.openLink).toHaveBeenCalledWith(LOST_COMPUTER_URL));
     expect(s.startEmpty).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Start with an empty Almend" }));
-    await waitFor(() => expect(s.restartApp).toHaveBeenCalledOnce());
-    expect(s.startEmpty).toHaveBeenCalledOnce();
+    await waitFor(() => expect(s.startEmpty).toHaveBeenCalledOnce());
+    // The backend starts the app again; the page doesn't.
+    expect(s.restartApp).not.toHaveBeenCalled();
   });
 
   it("says when the data couldn't be moved aside and doesn't start again", async () => {

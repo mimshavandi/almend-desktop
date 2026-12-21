@@ -541,6 +541,7 @@ fn open_main_at(
     on_encrypting: &dyn Fn(),
     now: i64,
 ) -> Result<Opened, OpenError> {
+    resume_set_aside(path)?;
     let keys = keys_path(path);
     // The database file itself can't be read: nothing can be said about it, so this stops the
     // start with the reason (a plain database that can't be read wouldn't open either).
@@ -1161,15 +1162,16 @@ fn discarded_keys(keys: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// "Start with an empty Almend": everything that holds the old data is moved aside, whole,
-/// beside where it was (`<name>.set-aside-<stamp>`): the encrypted database and its log
-/// files, the plain copy from before encryption if it is still there, a half-made encrypted
-/// copy, keys put aside earlier, and `almend.keys`. Nothing is deleted or overwritten, and the
-/// next start is a new install, so nothing the new install does (a recovery key saved, the
-/// plain copy's retention) can touch the old files. If a move fails, those already moved go
-/// back and the folder is as it was.
-pub fn set_aside(db: &Path, stamp: i64) -> Result<(), OpenError> {
-    let _edit = keys_edit();
+/// Written before "Start with an empty Almend" moves anything, and removed when it is done:
+/// its content is the time the files are named with. A start that finds it finishes the job
+/// before it looks at anything else, so a crash in the middle never leaves a database
+/// without its log files or its keys, or keys without their database.
+fn set_aside_marker(db: &Path) -> PathBuf {
+    sidecar(db, ".set-aside-pending")
+}
+
+/// Every file that holds the old data, the database before its keys.
+fn aside_files(db: &Path) -> Vec<PathBuf> {
     let keys = keys_path(db);
     let backup = backup_path(db);
     let mut files = vec![
@@ -1184,32 +1186,84 @@ pub fn set_aside(db: &Path, stamp: i64) -> Result<(), OpenError> {
     ];
     files.extend(discarded_keys(&keys));
     files.extend(copy_files(db));
-    // The keys go last: they are the way back to the data.
     files.push(keys);
-    let to = |f: &Path| sidecar(f, &format!(".set-aside-{stamp}"));
-    // Nothing is overwritten.
-    for f in &files {
-        if f.exists() && to(f).exists() {
+    files
+}
+
+fn aside_name(f: &Path, stamp: i64) -> PathBuf {
+    sidecar(f, &format!(".set-aside-{stamp}"))
+}
+
+/// Moves each of `files` that is there to its set-aside name, noting each one moved.
+/// Nothing is overwritten.
+fn move_aside(files: &[PathBuf], stamp: i64, moved: &mut Vec<PathBuf>) -> Result<(), OpenError> {
+    for f in files {
+        if f.exists() && aside_name(f, stamp).exists() {
             return Err(OpenError::KeysFile(
-                to(f),
+                aside_name(f, stamp),
                 std::io::Error::new(std::io::ErrorKind::AlreadyExists, "already there"),
             ));
         }
     }
-    let mut moved: Vec<&PathBuf> = Vec::new();
-    for f in &files {
-        match std::fs::rename(f, to(f)) {
-            Ok(()) => moved.push(f),
+    for f in files {
+        match std::fs::rename(f, aside_name(f, stamp)) {
+            Ok(()) => moved.push(f.clone()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                for m in moved.iter().rev() {
-                    // Best effort: a file that can't go back is still beside its old place.
-                    let _ = std::fs::rename(to(m), m);
-                }
-                return Err(OpenError::KeysFile((*f).clone(), e));
-            }
+            Err(e) => return Err(OpenError::KeysFile(f.clone(), e)),
         }
     }
+    Ok(())
+}
+
+/// "Start with an empty Almend": everything that holds the old data is moved aside, whole,
+/// beside where it was (`<name>.set-aside-<stamp>`): the encrypted database and its log
+/// files, the plain copy from before encryption if it is still there, a half-made encrypted
+/// copy, keys put aside earlier, and `almend.keys`. Nothing is deleted or overwritten, and the
+/// next start is a new install, so nothing the new install does (a recovery key saved, the
+/// plain copy's retention) can touch the old files. If a move fails, those already moved go
+/// back and the folder is as it was; if the process ends in the middle, the next start
+/// finishes the move ([`resume_set_aside`]), so the database is never apart from its log.
+pub fn set_aside(db: &Path, stamp: i64) -> Result<(), OpenError> {
+    let _edit = keys_edit();
+    let marker = set_aside_marker(db);
+    let fail = |e| OpenError::KeysFile(marker.clone(), e);
+    // Made whole or not at all: a half-written marker can't be read as a time.
+    let tmp = sidecar(&marker, ".tmp");
+    std::fs::write(&tmp, stamp.to_string()).map_err(fail)?;
+    std::fs::rename(&tmp, &marker).map_err(fail)?;
+    sync_dir(db)?;
+    let mut moved = Vec::new();
+    if let Err(e) = move_aside(&aside_files(db), stamp, &mut moved) {
+        for m in moved.iter().rev() {
+            // Best effort: a file that can't go back is still beside its old place, and the
+            // marker stays, so the next start finishes the move instead.
+            if std::fs::rename(aside_name(m, stamp), m).is_err() {
+                return Err(e);
+            }
+        }
+        let _ = std::fs::remove_file(&marker);
+        return Err(e);
+    }
+    std::fs::remove_file(&marker).map_err(fail)?;
+    sync_dir(db)
+}
+
+/// A start finds the marker [`set_aside`] left: the move was cut short, so it is finished
+/// now, before anything is looked at. A marker that can't be read as a time was cut short
+/// before anything moved, and is removed.
+fn resume_set_aside(db: &Path) -> Result<(), OpenError> {
+    let marker = set_aside_marker(db);
+    if !marker.try_exists().unwrap_or(false) {
+        return Ok(());
+    }
+    let _edit = keys_edit();
+    let stamp = std::fs::read_to_string(&marker)
+        .ok()
+        .and_then(|t| t.trim().parse::<i64>().ok());
+    if let Some(stamp) = stamp {
+        move_aside(&aside_files(db), stamp, &mut Vec::new())?;
+    }
+    remove_if_there(&marker)?;
     sync_dir(db)
 }
 
@@ -2024,6 +2078,46 @@ mod tests {
                 name.as_bytes()
             );
         }
+    }
+
+    #[test]
+    fn a_move_cut_short_is_finished_by_the_next_start_so_the_log_stays_with_its_database() {
+        let dir = TempDir::new();
+        let store = MemoryStore::new();
+        install_with_recovery(&dir, &store);
+        std::fs::write(sidecar(&dir.db(), "-wal"), b"unflushed").unwrap();
+        // As if the process ended after the marker and the log file had moved, nothing else.
+        std::fs::write(set_aside_marker(&dir.db()), b"42").unwrap();
+        std::fs::rename(
+            sidecar(&dir.db(), "-wal"),
+            sidecar(&sidecar(&dir.db(), "-wal"), ".set-aside-42"),
+        )
+        .unwrap();
+        let fresh = MemoryStore::new();
+        let opened = open_main(&dir.db(), &fresh, &[]).unwrap();
+        // The next start finished it: the old data is all aside, and this is a new install.
+        assert!(titles(&opened.conn).is_empty());
+        drop(opened);
+        assert!(!set_aside_marker(&dir.db()).exists());
+        for f in ["almend.sqlite3", "almend.sqlite3-wal", "almend.keys"] {
+            assert!(
+                dir.0.join(format!("{f}.set-aside-42")).exists(),
+                "{f} was not moved aside"
+            );
+        }
+    }
+
+    #[test]
+    fn a_marker_cut_short_before_it_was_whole_changes_nothing() {
+        let dir = TempDir::new();
+        let store = MemoryStore::new();
+        install_with_recovery(&dir, &store);
+        std::fs::write(set_aside_marker(&dir.db()), b"").unwrap();
+        assert_eq!(
+            titles(&open_main(&dir.db(), &store, &[]).unwrap().conn),
+            ["kept"]
+        );
+        assert!(!set_aside_marker(&dir.db()).exists());
     }
 
     #[test]
