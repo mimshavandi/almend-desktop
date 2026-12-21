@@ -1790,6 +1790,7 @@ mod tests {
             arguments: serde_json::json!({"q": title}),
             origins: Default::default(),
             via_device: Some("Work laptop".into()),
+            ledger_key: None,
         };
         let node_key = {
             let node = started(&dir.0).await;
@@ -3461,6 +3462,7 @@ mod tests {
                 arguments: serde_json::json!({}),
                 origins: Default::default(),
                 via_device: None,
+                ledger_key: None,
             });
         // The writer has the row and is stuck behind the lock.
         waiting
@@ -3525,6 +3527,7 @@ mod tests {
                 arguments: serde_json::json!({}),
                 origins: Default::default(),
                 via_device: None,
+                ledger_key: None,
             });
         assert!(
             tools
@@ -3571,6 +3574,7 @@ mod tests {
                 arguments: serde_json::json!({}),
                 origins: Default::default(),
                 via_device: None,
+                ledger_key: None,
             });
         assert_eq!(tools.executor().activity_unrecorded(), 1);
     }
