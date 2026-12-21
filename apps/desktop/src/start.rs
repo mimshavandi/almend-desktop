@@ -341,6 +341,11 @@ pub async fn start_empty(app: tauri::AppHandle, start: State<'_, Start>) -> IpcR
             crate::data_key::OpenError::MoveUnfinished => {
                 crate::error::IpcError::new("recovery_pending", e.to_string())
             }
+            // These two say everything themselves, so nothing is put in front of them.
+            e @ (crate::data_key::OpenError::AsideTaken(_)
+            | crate::data_key::OpenError::MarkerStays(_)) => {
+                crate::error::IpcError::new("io", e.to_string())
+            }
             e => crate::error::IpcError::new("io", format!("Couldn't move the data aside. {e}")),
         })?;
     claim.keep();
