@@ -508,18 +508,18 @@ pub fn list(conn: &Connection, f: &Filter, limit: usize) -> Result<Vec<Entry>, A
                 a.who_kind, a.who_id, a.who_name, a.job_name, a.approval,
                 CASE
                   WHEN l.status = 'unknown' THEN 'waiting'
-                  WHEN l.status = 'failed' AND l.error = ?7 THEN 'not_done'
-                  WHEN l.status = 'succeeded' AND l.error = ?8 THEN 'done'
+                  WHEN l.status = 'failed' AND l.resolved_at_ms IS NOT NULL THEN 'not_done'
+                  WHEN l.status = 'succeeded' AND l.resolved_at_ms IS NOT NULL THEN 'done'
                   ELSE a.result END AS shown,
                 CASE
                   WHEN l.status = 'unknown' THEN a.reason
-                  WHEN l.error IN (?7, ?8) THEN NULL
+                  WHEN l.resolved_at_ms IS NOT NULL THEN NULL
                   ELSE a.reason END,
                 a.arguments, a.fingerprint, a.via_device,
-                CASE WHEN l.status = 'unknown' OR l.error IN (?7, ?8)
+                CASE WHEN l.status = 'unknown' OR l.resolved_at_ms IS NOT NULL
                      THEN a.ledger_key END,
-                (l.error IN (?7, ?8)) AS confirmed,
-                CASE WHEN l.error IN (?7, ?8) THEN l.updated_at_ms END
+                (l.resolved_at_ms IS NOT NULL) AS confirmed,
+                l.resolved_at_ms
          FROM tool_activity a
          LEFT JOIN tool_ledger_runs l ON l.idempotency_key = a.ledger_key
          WHERE (?1 IS NULL OR (?1 = 'node' AND a.source <> 'local')
@@ -539,9 +539,7 @@ pub fn list(conn: &Connection, f: &Filter, limit: usize) -> Result<Vec<Entry>, A
             like,
             f.before_id,
             limit as i64,
-            chat_ids,
-            crate::ledger::RESOLVED_NOT_HAPPENED,
-            crate::ledger::RESOLVED_HAPPENED
+            chat_ids
         ],
         |r| {
             let kind: String = r.get(7)?;

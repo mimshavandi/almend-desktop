@@ -64,6 +64,10 @@ CREATE INDEX IF NOT EXISTS tool_ledger_runs_unknown
         // The ledger row an activity row belongs to, so a call with an unknown outcome shows
         // as waiting for the person's answer, and as what they said afterwards.
         "ALTER TABLE tool_activity ADD COLUMN ledger_key TEXT;",
+        // When the person answered "did this happen?" for an unknown row. Set only by
+        // [`resolve`], cleared by [`reopen`] and when the call runs again: what a tool says
+        // in its own error can never look like the person's answer.
+        "ALTER TABLE tool_ledger_runs ADD COLUMN resolved_at_ms INTEGER;",
     ]
 }
 
@@ -400,7 +404,7 @@ pub fn claim_tagged(
                     tx.execute(
                         "UPDATE tool_ledger_runs
                          SET status = 'running', error = NULL, attempts = attempts + 1,
-                             updated_at_ms = ?2, origins = ?3
+                             resolved_at_ms = NULL, updated_at_ms = ?2, origins = ?3
                          WHERE idempotency_key = ?1",
                         params![key, now, all.to_json()],
                     )?;
@@ -564,10 +568,10 @@ pub fn reopen(conn: &Connection, key: &str) -> Result<(), LedgerError> {
     let n = conn.execute(
         "UPDATE tool_ledger_runs
          SET status = 'unknown', output_json = NULL, error = 'answer taken back',
-             updated_at_ms = ?3
-         WHERE idempotency_key = ?1
-           AND ((status = 'succeeded' AND error = ?2) OR (status = 'failed' AND error = ?4))",
-        params![key, RESOLVED_HAPPENED, now_ms(), RESOLVED_NOT_HAPPENED],
+             updated_at_ms = ?2, resolved_at_ms = NULL
+         WHERE idempotency_key = ?1 AND resolved_at_ms IS NOT NULL
+           AND status IN ('succeeded', 'failed')",
+        params![key, now_ms()],
     )?;
     if n == 0 {
         return Err(LedgerError::NotSettled(key.to_owned()));
@@ -586,7 +590,8 @@ pub fn resolve(conn: &Connection, key: &str, resolution: &Resolution) -> Result<
         Resolution::DidNotHappen => (RunStatus::Failed, None, Some(RESOLVED_NOT_HAPPENED)),
     };
     let n = conn.execute(
-        "UPDATE tool_ledger_runs SET status = ?2, output_json = ?3, error = ?4, updated_at_ms = ?5
+        "UPDATE tool_ledger_runs SET status = ?2, output_json = ?3, error = ?4, updated_at_ms = ?5,
+             resolved_at_ms = ?5
          WHERE idempotency_key = ?1 AND status = 'unknown'",
         params![key, status.as_str(), output, error, now_ms()],
     )?;
@@ -994,6 +999,45 @@ mod tests {
         resolve(&db, "k9", &Resolution::Happened { output: json!({}) }).unwrap();
         let e = shown(&db);
         assert_eq!((e.outcome, e.confirmed), (Outcome::Done, true));
+    }
+
+    #[test]
+    fn a_tools_own_error_text_never_looks_like_the_persons_answer() {
+        use crate::activity::Outcome;
+        let db = test_db();
+        claim(
+            &db,
+            TEST_KEY,
+            "k6",
+            "mcp.mail.send_mail",
+            "conv:c",
+            &json!({}),
+        )
+        .unwrap();
+        let entry = crate::activity::NewEntry {
+            capability_id: "mcp.mail.send_mail".into(),
+            title: "Send mail".into(),
+            server_id: "mail".into(),
+            risk: None,
+            who: crate::activity::Who::Chat {
+                id: Some("c".into()),
+            },
+            approval: None,
+            outcome: Outcome::Failed,
+            reason: Some("The tool reported an error".into()),
+            arguments: serde_json::Value::Null,
+            origins: Default::default(),
+            via_device: None,
+            ledger_key: Some("k6".into()),
+        };
+        crate::activity::record(&db, &entry, 1, None).unwrap();
+        fail(&db, "k6", RESOLVED_NOT_HAPPENED).unwrap();
+        let e = shown(&db);
+        assert_eq!(
+            (e.outcome, e.confirmed, e.settle_key),
+            (Outcome::Failed, false, None)
+        );
+        assert!(matches!(reopen(&db, "k6"), Err(LedgerError::NotSettled(_))));
     }
 
     #[test]
