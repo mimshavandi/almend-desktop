@@ -29,7 +29,7 @@ Provider keys are stored in your system keychain. macOS may ask whether Almend c
 
 ## "Almend can't open your data"
 
-Almend's key for your encrypted data isn't in your keychain, or doesn't open it. This happens after a reinstall, a new user account or a restored backup. Nothing was changed. Type your recovery key under **Open my data**. See [Encrypted data](encrypted-data.md#when-almend-cant-open-your-data).
+Almend's key for your encrypted data isn't in your keychain, or doesn't open it. This happens after a reinstall, a new user account or a restored backup. Nothing was changed. If the window has a **Recovery key** box, type your recovery key there and choose **Open my data**. See [Encrypted data](encrypted-data.md#when-almend-cant-open-your-data).
 
 ## A tool call is stuck on "Did this go through?"
 
