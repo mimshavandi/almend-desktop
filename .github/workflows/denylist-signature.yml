@@ -1,0 +1,44 @@
+name: denylist-signature
+# The list of blocked models (#1248) is read only if it is signed with the owner's key. Check that
+# on every change to the list, its signature, its key or the script (no secret: the check needs
+# only the public key). The owner signs by hand (docs/releasing.md); release-preview.yml checks
+# it again at release time.
+on:
+  pull_request:
+    paths:
+      - apps/desktop/models/denylist.json
+      - apps/desktop/models/denylist.json.sig
+      - apps/desktop/models/denylist.pub
+      - scripts/models/denylist.mjs
+  push:
+    branches: [main]
+    paths:
+      - apps/desktop/models/denylist.json
+      - apps/desktop/models/denylist.json.sig
+      - apps/desktop/models/denylist.pub
+      - scripts/models/denylist.mjs
+permissions:
+  contents: read
+jobs:
+  signature:
+    runs-on: ubuntu-latest
+    steps:
+      # On a pull request the checkout is GitHub's merge commit, so HEAD^1 is the base.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # The list and its signature must match the key in denylist.pub.
+      - run: node scripts/models/denylist.mjs check
+      # A PR that swaps the key can also re-sign the list with its own key, and the check above
+      # would pass. So the key may not change in a PR at all: replacing it is the owner's act
+      # (docs/releasing.md, "Blocked-models key"), and this check then needs an owner override.
+      - name: The public key is unchanged
+        if: github.event_name == 'pull_request'
+        run: |
+          if ! git diff --quiet HEAD^1 HEAD -- apps/desktop/models/denylist.pub; then
+            echo "::error title=Blocked models key changed::apps/desktop/models/denylist.pub differs from the base branch. A pull request may not change the key that signs the list of blocked models; the owner replaces it by hand (docs/releasing.md) and overrides this check."
+            exit 1
+          fi
