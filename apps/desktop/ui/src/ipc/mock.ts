@@ -1479,6 +1479,22 @@ export function createMockApi(): Api {
       stops.set(cid, stream(cid, a, list[lastUser] ? (list[lastUser].content[0] as { text: string }).text : "", onEvent));
       return structuredClone({ user_message: null, assistant_message: a, title: null, skill: null, grants_reset: false });
     },
+    // Versions are off in the dev mock: an edit replaces the message and what came after it.
+    editMessage: async (cid, of, text, onEvent) => {
+      const list = msgs.get(cid) ?? [];
+      const at = list.findIndex((m) => m.id === of);
+      if (at === -1) throw { code: "invalid_input", message: "Only a message you sent, and that is shown, can be edited." };
+      list.splice(at);
+      const u = message(cid, "user", text, "complete");
+      const a = message(cid, "assistant", "", "streaming");
+      list.push(u, a);
+      stops.set(cid, stream(cid, a, text, onEvent));
+      return structuredClone({ user_message: u, assistant_message: a, title: null, skill: null, grants_reset: false });
+    },
+    chooseVersion: async () => {
+      throw { code: "invalid_input", message: "message versions are off" };
+    },
+    chatVersions: async () => ({ on: false, max: 20, behind: [], forks: [] }),
     stopGeneration: async (cid) => {
       const s = stops.get(cid);
       stops.delete(cid);
@@ -1578,6 +1594,17 @@ export function createMockApi(): Api {
       return nodeView;
     },
     nodeSyncNow: async () => nodeView,
+    nodePairStart: async () => ({
+      link: "almend://pair?v=2&a=192.168.1.20:7443&m=example&n=example&s=example&e=0",
+      expires_at: Math.floor(Date.now() / 1000) + 600,
+      // A pattern, not a real code: the mock never pairs anything.
+      qr: Array.from({ length: 29 }, (_, y) =>
+        Array.from({ length: 29 }, (_, x) => ((x * 7 + y * 13 + x * y) % 5 < 2 ? "1" : "0")).join(""),
+      ),
+    }),
+    nodePairProgress: async () => ({ state: "waiting" as const, expires_at: Math.floor(Date.now() / 1000) + 600 }),
+    nodePairAnswer: async () => ({ state: "declined" as const }),
+    nodePairCancel: async () => null,
     setProviderKey: async (p) => {
       keys.add(p);
       return catalog();
@@ -1995,6 +2022,7 @@ export function createMockApi(): Api {
       if (i >= 0) unknown.splice(i, 1);
       return null;
     },
+    denylistStatus: async () => ({ state: "active", issued: "2026-12-20", stale: false, message: null }),
     watchLocalModels: async (onEvent) => {
       localSink = onEvent;
       return localRows.map((r) => ({ ...r }));

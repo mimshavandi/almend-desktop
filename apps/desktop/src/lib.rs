@@ -22,6 +22,7 @@ pub mod connect;
 pub mod data_tools;
 pub mod deeplink;
 pub mod definitions;
+pub mod denylist;
 pub mod disk_encryption;
 pub mod distribution;
 pub mod error;
@@ -40,6 +41,7 @@ pub mod node;
 pub mod node_activity;
 pub mod node_activity_run;
 pub mod node_connect;
+pub mod node_pair;
 pub mod node_role;
 pub mod node_sync;
 pub mod origins;
@@ -510,6 +512,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::regenerate,
             commands::edit_message,
             commands::choose_version,
+            commands::chat_versions,
             commands::stop_generation,
             commands::stop_everything,
             commands::stop_everything_running,
@@ -532,6 +535,10 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::node_unpair,
             commands::node_forget,
             commands::node_sync_now,
+            commands::node_pair_start,
+            commands::node_pair_progress,
+            commands::node_pair_answer,
+            commands::node_pair_cancel,
             commands::get_tour,
             commands::set_tour,
             commands::node_role,
@@ -568,6 +575,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::artifact_resolve_paused,
             commands::artifact_clear_storage,
             commands::watch_local_models,
+            commands::denylist_status,
             commands::download_model,
             knowledge::message_sources,
             chat_files::list_chat_files,

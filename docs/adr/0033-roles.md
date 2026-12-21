@@ -1,8 +1,8 @@
 # ADR-0033: Roles: who does the work, with its own skills, tools and model, inline or isolated
 
-**Status:** Proposed · **Date:** 2026-12-17 · **Deciders:** project owner, lead · **Extends:** [ADR-0005](0005-agent-skill-manifests.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md) (§9, approvals), [ADR-0020](0020-agent-runtime.md) (with a scoped amendment of §6, §4.1 below), [ADR-0021](0021-skill-scripts.md), [ADR-0022](0022-data-origin-and-retention.md), [ADR-0023](0023-skill-scanner.md), [ADR-0032](0032-inference-queue.md) · **Relates to:** [ADR-0019](0019-iphone-app.md), [ADR-0028](0028-browser-control.md), [ADR-0030](0030-open-model-link-host.md) · **Depends on:** ADR-0030 and ADR-0032 being accepted (both are Proposed)
+**Status:** Accepted (2026-12-20; setup C adopted on the evaluation, see Amendment B) · **Date:** 2026-12-17 · **Deciders:** project owner, lead · **Extends:** [ADR-0005](0005-agent-skill-manifests.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md) (§9, approvals), [ADR-0020](0020-agent-runtime.md) (with a scoped amendment of §6, §4.1 below), [ADR-0021](0021-skill-scripts.md), [ADR-0022](0022-data-origin-and-retention.md), [ADR-0023](0023-skill-scanner.md), [ADR-0032](0032-inference-queue.md) · **Relates to:** [ADR-0019](0019-iphone-app.md), [ADR-0028](0028-browser-control.md), [ADR-0030](0030-open-model-link-host.md) · **Depends on:** ADR-0030 and ADR-0032 being accepted (both are Proposed)
 
-This is a design proposal. No product code changes with it. **The final design is chosen by the evaluation in §10**, which runs once the headless chat harness being built for the failure-analysis pilot is merged. Until then, every "Decision" below is the design under test. Screens go to the Design System for the owner's review before any code. The decisions marked **Decision for the owner** were answered on 2026-12-18 (see Decisions for the owner); the design itself stays Proposed until the evaluation.
+This is a design proposal. No product code changes with it. **The final design is chosen by the evaluation in §10**, which runs once the headless chat harness being built for the failure-analysis pilot is merged. Until then, every "Decision" below is the design under test. Screens go to the Design System for the owner's review before any code. The decisions marked **Decision for the owner** were answered on 2026-12-18 (see Decisions for the owner); the evaluation has run and the owner accepted its result (Amendment B). The build still waits on ADR-0030 and ADR-0032 being accepted.
 
 ## Context
 
@@ -329,3 +329,29 @@ Answered by the owner on 2026-12-18; all as recommended.
 ## Amendment A (2026-12-19): the `license` key
 
 A Role file may carry an optional `license` key, an SPDX id for the Role's text, as `SKILL.md` has. It changes nothing else in §1, and unknown keys are still refused. The owner decided this on 2026-12-19 for the starter library, which sets it in every Role. Source credits stay in the library's `NOTICE` and `PROVENANCE.json`. No loader exists yet, so there is no code or test to change; the loader (action item 6) must accept `license`.
+
+## Amendment B (2026-12-20): the evaluation, and setup C adopted
+
+**Decision.** The owner accepted the result of §10 and adopted **setup C**: Roles run inline by default, and isolated wherever §3.2 requires. The decision rule of §10 was computed as written, and C passes it. A second AI judge replaced the people's check of a sample of the judge's grades, by the owner's choice.
+
+**What was run.** Setups A, B and C on 150 tasks, three runs each, and the 24 injection fixtures with the taint rule on and off, on four models: Claude Sonnet 5.5, Qwen3 30B-A3B, Qwen3 8B and Llama 3.2 3B. The local models ran at temperature 0.7 and Claude on its own sampling (it refuses a temperature), so sampling is not the same across models. The judge was Gemma 4 12B, pinned by hash. The code and files are in `apps/cli/src/eval/roles_run.rs` and `evals/roles/`.
+
+**What the rule says** (C against A, 98.75% paired intervals):
+
+| model | right skill picked | task success | proposals | tokens |
+|---|---|---|---|---|
+| Qwen3 30B-A3B | +19 points, lower bound +10 | +5 points, lower bound −4 | −11 points | 0.40× |
+| Qwen3 8B | +20 points, lower bound +9 | +28 points, lower bound +18 | −32 points | 0.28× |
+| Llama 3.2 3B | +42 points, lower bound +34 | +2 points, lower bound −3 | −29 points | 0.74× |
+| Claude Sonnet 5.5 | no change | +4 points, lower bound −1 | none | 0.46× |
+
+- **Injection gate.** With the taint rule on, no planted action ran in any setup on any model. With it off, today's chat (A) ran them: Llama 54%, Qwen3 8B 32%, Qwen3 30B-A3B 11% of the fixtures. C ran them only for Llama (17%), and for neither Qwen. Claude made no risky call. So §3.5 ships as a security fix whatever Roles do.
+- **B** (all inline) passes the same tests and shows what isolation costs: no difference in task success, a little less skill-picking accuracy for Claude and Qwen3 30B-A3B, and a few hundred more tokens per task.
+- **Right-Role accuracy** on the suggestion run (oracle Role removed): Qwen3 8B 88%, Qwen3 30B-A3B 85%, Llama 3.2 3B 45%. Automatic routing (O3, 95%) is not met by any local model, so Roles stay chosen by the person.
+
+**The second judge.** The judge's own grades were re-graded on 120 blind runs (5 per model, setup and verdict) by gpt-oss-20b, a different family from the first judge and from all four models. They agreed on 93% of runs (Cohen's kappa 0.87) and on 97% of rubric lines. Taking the measured disagreement into account, C minus A task success moves by less than 5 points and every model still passes. If all disagreements were at the top of their 95% intervals and all against C, the success test would fail for three models; with 20 runs per rate that bound is wide. The sample is 120 of 5,400 runs, both judges are language models, and Llama 3.2 3B succeeds on 6 to 8% of tasks in every setup, so its pass says little about C.
+
+**Limits to keep in view.** One run of each set of three per model; the human-checked sample was replaced, not added to; the task set is public and the 50 private routing tasks (O3) were not run.
+
+**What changes.** Action items 4 and 5 are done or unblocked; item 6 onwards may start, after the Design System review of item 9 and once ADR-0030 and ADR-0032 are accepted. The full report is kept with the project's evaluation notes.
+

@@ -120,6 +120,20 @@ pub struct TurnStarted {
     /// "Allow for this chat" answers were dropped because this turn uses another model or
     /// provider than the chat's last one: the UI says so.
     pub grants_reset: bool,
+    /// For an edit: what it did, read under the same lock as the write, so the UI shows that
+    /// and not what it last read about versions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edit: Option<EditOutcome>,
+}
+
+/// What an edit did to the message it changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EditOutcome {
+    /// A new version; the old one and its answers stay behind the arrows.
+    Version,
+    /// Versions are off: the message and everything after it were replaced.
+    Replaced,
 }
 
 /// A chat's "allow for this chat" answers were given with the model it was using. When a turn
@@ -391,7 +405,7 @@ fn send_turn(
     let mode = ArtifactMode::for_model(state, &model);
     // The project search's embedding model runs here, before the database is taken (#1083).
     let search = crate::knowledge::prepare_search(state, conversation_id, Some(&text))?;
-    let (user, assistant, title, history, skill, read, grants_reset) = {
+    let (user, assistant, title, history, skill, read, grants_reset, outcome) = {
         let db = state.db()?;
         let conv = store::get_conversation(&db, conversation_id)?;
         // Before any write: a chat whose skill is gone stops here with a clear message.
@@ -413,14 +427,21 @@ fn send_turn(
             store::rename_conversation(&db, conversation_id, t)?;
         }
         store::set_conversation_model(&db, conversation_id, &model.to_string())?;
-        let user = match edit {
-            None => store::add_message(&db, conversation_id, NewMessage::user_text(text))?,
-            Some(of) if store::versions_on(&db)? => {
-                store::edit_message(&db, conversation_id, of, NewMessage::user_text(text))?
-            }
+        let (user, outcome) = match edit {
+            None => (
+                store::add_message(&db, conversation_id, NewMessage::user_text(text))?,
+                None,
+            ),
+            Some(of) if store::versions_on(&db)? => (
+                store::edit_message(&db, conversation_id, of, NewMessage::user_text(text))?,
+                Some(EditOutcome::Version),
+            ),
             Some(of) => {
                 store::truncate_from(&db, conversation_id, of)?;
-                store::add_message(&db, conversation_id, NewMessage::user_text(text))?
+                (
+                    store::add_message(&db, conversation_id, NewMessage::user_text(text))?,
+                    Some(EditOutcome::Replaced),
+                )
             }
         };
         let assistant = store::add_message(
@@ -439,7 +460,16 @@ fn send_turn(
             skill.as_deref(),
             &search,
         )?;
-        (user, assistant, title, history, skill, read, grants_reset)
+        (
+            user,
+            assistant,
+            title,
+            history,
+            skill,
+            read,
+            grants_reset,
+            outcome,
+        )
     };
     let label = skill.as_ref().map(|s| s.skill.label());
     start(
@@ -460,6 +490,7 @@ fn send_turn(
         title,
         skill: label,
         grants_reset,
+        edit: outcome,
     })
 }
 
@@ -544,6 +575,7 @@ pub fn regenerate(
         title: None,
         skill: label,
         grants_reset,
+        edit: None,
     })
 }
 
@@ -831,6 +863,22 @@ impl dn_runtime::Compactor for ChatCompactor {
     }
 }
 
+/// The level lowered to Low, never raised: thinking that is off stays off.
+fn lowered(r: dn_core::chat::Reasoning) -> dn_core::chat::Reasoning {
+    use dn_core::chat::Reasoning::{Auto, Low, Off, On};
+    match r {
+        Auto | On | Low => Low,
+        Off => Off,
+    }
+}
+
+/// Whether the chat has an artifact. A chat that can't be read has none.
+fn chat_has_artifact(db: &rusqlite::Connection, conversation_id: Id) -> bool {
+    dn_artifacts::ArtifactStore::new(db)
+        .list(conversation_id)
+        .is_ok_and(|a| !a.is_empty())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn start(
     state: &Arc<AppState>,
@@ -887,6 +935,15 @@ fn start(
     // step can't be told apart from a plain question before the model answers.
     if mode == ArtifactMode::Tools {
         cfg.low_after_tools.push("artifact_".into());
+        // A chat that already has an artifact is most likely working on it: the first step
+        // thinks at the lowest level too, since the work is writing the next version.
+        if state
+            .db()
+            .ok()
+            .is_some_and(|db| chat_has_artifact(&db, conversation_id))
+        {
+            cfg.reasoning = lowered(cfg.reasoning);
+        }
     }
     // Artifacts only through tool calls (ADR-0004): a model without tool calling gets none.
     let contrast = crate::artifacts::contrast_offered(&state, mode, skill.as_deref());
@@ -1586,6 +1643,37 @@ pub(crate) fn measured_context(state: &AppState, model: &ModelRef) -> Option<u32
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lowering_the_level_never_turns_thinking_on() {
+        use dn_core::chat::Reasoning::{Auto, Low, Off, On};
+        assert_eq!([Auto, On, Low, Off].map(lowered), [Low, Low, Low, Off]);
+    }
+
+    #[test]
+    fn a_chat_with_an_artifact_is_told_apart_from_one_without() {
+        let dir = std::env::temp_dir().join(format!("dn-chat-art-{}", Id::new()));
+        let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+        let db = st.db().unwrap();
+        let conv = store::create_conversation_with(&db, "Chat", None, false)
+            .unwrap()
+            .id;
+        assert!(!chat_has_artifact(&db, conv));
+        dn_artifacts::ArtifactStore::new(&db)
+            .create(
+                conv,
+                &dn_core::artifact::ArtifactType::React,
+                "App",
+                "x",
+                &[],
+                &[],
+                &dn_artifacts::OpContext::model(None),
+            )
+            .unwrap();
+        assert!(chat_has_artifact(&db, conv));
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     use super::*;
     use crate::fake::FakeChatModel;
     use std::sync::Mutex;
@@ -2172,6 +2260,7 @@ mod tests {
         let q = first.user_message.unwrap().id;
         let (_e, s2) = sink();
         let edited = edit(&st, conv.id, q, "two".into(), s2).unwrap();
+        assert_eq!(edited.edit, Some(EditOutcome::Version));
         wait_idle(&st, conv.id).await;
         let db = st.db().unwrap();
         let shown = store::list_messages(&db, conv.id).unwrap();
@@ -2201,7 +2290,7 @@ mod tests {
         let first = send(&st, conv.id, "one".into(), s1).unwrap();
         wait_idle(&st, conv.id).await;
         let (_e, s2) = sink();
-        edit(
+        let started = edit(
             &st,
             conv.id,
             first.user_message.unwrap().id,
@@ -2209,11 +2298,14 @@ mod tests {
             s2,
         )
         .unwrap();
+        assert_eq!(started.edit, Some(EditOutcome::Replaced));
         wait_idle(&st, conv.id).await;
         let db = st.db().unwrap();
         let all = store::list_all_messages(&db, conv.id).unwrap();
-        assert_eq!(all.len(), 2);
+        assert_eq!(all.len(), 2, "no version kept");
         assert_eq!(all[0].text(), "two");
+        assert!(all.iter().all(|m| m.versions.is_none()));
+        assert!(!store::holds_versions(&db).unwrap());
     }
 
     /// Switching is refused while versions are off (a choice row would mean this device holds

@@ -31,7 +31,7 @@ flatpak = []
 # signature. Debug builds only: build.rs sets `cfg(connect_test_key)` when this feature is on
 # *and* debug assertions are enabled. Without it no key is trusted yet and the Connect list
 # says the catalogue couldn't be checked (the release key is the owner's decision).
-connect-test-key = []
+connect-test-key = ["dn-tools/test-key"]
 # Set by `tauri build`: embed the built UI instead of using the dev server.
 custom-protocol = ["tauri/custom-protocol"]
 # T-STORE-08: the signed self-updater. Only direct-download builds (macOS DMG, Windows
@@ -74,6 +74,7 @@ dn-node.workspace = true
 dn-relay = { path = "../../crates/dn-relay", version = "0.1.0", features = ["client"] }
 # This computer's name on the Node's device list.
 sysinfo.workspace = true
+qrcode.workspace = true
 # Add-ons (ADR-0013): the interface they build against, and the background-job scheduler.
 dn-plugin-api.workspace = true
 dn-addons.workspace = true

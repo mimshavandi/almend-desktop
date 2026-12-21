@@ -67,6 +67,8 @@ export interface SettingsRoute {
   /** For Add-ons: the add-on whose page opens, and its setting (an add-on view's button). */
   addon?: string;
   setting?: string;
+  /** For Node: the device whose Remove confirmation opens (a chat's "Remove Work laptop…"). */
+  remove?: string;
 }
 
 /** Settings pages the first-run tour points at (its step ids are the section ids). */
@@ -374,7 +376,7 @@ export function SettingsView({
           {section === "voice" && <VoicePage api={api} />}
           {section === "memory" && <MemoryPage api={api} />}
 
-          {section === "node" && <NodeSettings api={api} />}
+          {section === "node" && <NodeSettings key={route.remove ?? ""} api={api} remove={route.remove} />}
           {section === "addons" && <AddonsPage
               key={route.addon ?? ""}
               api={api}

@@ -12,6 +12,8 @@ import {
   type ArtifactDetail,
   type ArtifactSummary,
   type ChatEvent,
+  type ChatVersions,
+  type MessageVersions,
   type Conversation,
   type SkillInfo,
   type TurnStarted,
@@ -43,6 +45,7 @@ import { AddonView } from "./AddonView";
 import { resetAt, type RateLimit } from "./RateLimited";
 import { ChatView, type ArtifactCardInfo } from "./ChatView";
 import { ChatModelPicker } from "./ChatModelPicker";
+import { ChatTitle } from "./ChatTitle";
 import { usePresets } from "./FreePlans";
 import { ProjectHome, type SettingsTarget } from "./ProjectHome";
 import { ProjectsPage } from "./ProjectsPage";
@@ -62,7 +65,17 @@ type View =
   | { kind: "chat" }
   | { kind: "settings"; route: SettingsRoute }
   | { kind: "projects" }
-  | { kind: "project"; id: Id | "new"; settings?: { focus?: SettingsTarget } }
+  | {
+      kind: "project";
+      id: Id | "new";
+      settings?: { focus?: SettingsTarget };
+      /**
+       * "New project…" from a chat menu: the chat that moves into the project once it is
+       * created (`null`: the new chat, before its first message). Part of the view, so leaving
+       * the form drops it and a project created later from elsewhere moves nothing.
+       */
+      into?: Id | null;
+    }
   | { kind: "addon"; addon: string; view: string };
 
 /** Errors that mean the chat's model can't answer now; they offer "Choose another model". */
@@ -132,6 +145,34 @@ function Shell({ api }: { api: Api }) {
   const [addonViews, setAddonViews] = useState<AddonViewSummary[]>([]);
   const [viewTicks, setViewTicks] = useState<Record<string, number>>({});
   const [chat, dispatch] = useReducer(chatReducer, initialChat);
+  // Message versions in the open chat (on or off, devices to update, forks), read again when
+  // the chat changes and when an answer starts or ends.
+  const [chatVersions, setChatVersions] = useState<ChatVersions | null>(null);
+  const versionsFor = useRef<Id | null>(null);
+  const refreshVersions = useCallback(() => {
+    const id = chat.conversationId;
+    versionsFor.current = id;
+    if (id === null) {
+      setChatVersions(null);
+      return;
+    }
+    api.chatVersions(id).then(
+      (v) => {
+        if (versionsFor.current === id) setChatVersions(v);
+      },
+      (e: unknown) => {
+        if (versionsFor.current === id) setError(errorMessage(e));
+      },
+    );
+  }, [api, chat.conversationId]);
+  // Read again after an answer, and on the way back from Settings, where a device may have
+  // been removed or updated.
+  useEffect(() => refreshVersions(), [refreshVersions, chat.streamingId, view.kind]);
+  // Sync may have turned versions on or off while the window was in the background.
+  useEffect(() => {
+    window.addEventListener("focus", refreshVersions);
+    return () => window.removeEventListener("focus", refreshVersions);
+  }, [refreshVersions]);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // A cloud model was refused for a service's content: the chat offers to allow it (#478).
@@ -797,6 +838,51 @@ function Shell({ api }: { api: Api }) {
     }
   }, [api, chat.conversationId, onEvent, noteAnswerSkill]);
 
+  /** Edits a sent message and answers it; null once started, or why it couldn't be saved. */
+  const editMessage = useCallback(
+    async (messageId: Id, text: string): Promise<string | null> => {
+      const id = chat.conversationId;
+      if (id === null) return "The chat isn't open.";
+      setError(null);
+      dispatch({ kind: "sending" });
+      try {
+        const turn = await api.editMessage(id, messageId, text, onEvent);
+        dispatch({ kind: "turn_started", conversationId: id, turn, at: Date.now(), edited: messageId });
+        noteAnswerSkill(turn);
+        // What the edit did (a version, or a replacement) may differ from what was last read.
+        refreshVersions();
+        // The new version's "n of m" comes from the store.
+        void api.listMessages(id).then(
+          (messages) => dispatch({ kind: "versions", conversationId: id, messages }),
+          () => undefined, // The reload after the answer shows them too.
+        );
+        return null;
+      } catch (e) {
+        dispatch({ kind: "turn_failed" });
+        return errorMessage(e);
+      }
+    },
+    [api, chat.conversationId, onEvent, noteAnswerSkill, refreshVersions],
+  );
+
+  /** Shows another version with its answers; its place once shown, or null. */
+  const chooseVersion = useCallback(
+    async (messageId: Id): Promise<MessageVersions | null> => {
+      const id = chat.conversationId;
+      if (id === null) return null;
+      try {
+        await api.chooseVersion(id, messageId);
+        const messages = await api.listMessages(id);
+        dispatch({ kind: "open", conversationId: id, messages, summary: chat.summary });
+        return messages.find((m) => m.id === messageId)?.versions ?? null;
+      } catch (e) {
+        toast({ tone: "error", title: errorMessage(e) });
+        return null;
+      }
+    },
+    [api, chat.conversationId, chat.summary, toast],
+  );
+
   // Stop everything (#1252): the toolbar button, ⇧⌘. / Ctrl+Shift+. and the Mac menu item.
   const stopAll = useStopEverything(api, chat.streamingId, stoppingAll);
   // After Stop everything the button is gone: focus goes back to the message box when it
@@ -908,12 +994,47 @@ function Shell({ api }: { api: Api }) {
     [api, refreshConversations],
   );
 
+  // "New project…" in the chat menu: the chat (or a new chat, `null`) moves into the project
+  // once it is created (ChatMenu). The target travels with the view (see `View`).
+  const newProjectFor = useCallback((conversationId: Id | null) => {
+    setView({ kind: "project", id: "new", into: conversationId });
+  }, []);
+
   const projectCreated = useCallback(
-    (p: Project) => {
-      void refreshProjects();
+    async (p: Project, into: Id | null | undefined) => {
+      await refreshProjects();
+      if (into === null) {
+        // A chat with nothing sent yet starts in the new project.
+        setNewChatProject(p.id);
+        setView({ kind: "chat" });
+        return;
+      }
+      if (into !== undefined) {
+        try {
+          const before = await api.moveConversation(into, p.id);
+          toast({
+            tone: "info",
+            title: `Moved to “${p.name}”`,
+            duration: 10_000,
+            action: {
+              label: "Undo",
+              onAction: () => {
+                void api
+                  .moveConversation(into, before)
+                  .then(() => Promise.all([refreshConversations(), refreshProjects()]))
+                  .catch((e: unknown) => toast({ tone: "error", title: `Couldn't move the chat back. ${errorMessage(e)}` }));
+              },
+            },
+          });
+        } catch (e) {
+          toast({ tone: "error", title: `Couldn't move the chat. ${errorMessage(e)}` });
+        }
+        // The lists show their own load errors; a failed refresh isn't a failed move.
+        await Promise.all([refreshConversations(), refreshProjects()]);
+      }
       setView({ kind: "project", id: p.id });
     },
-    [refreshProjects],
+    [api, refreshConversations, refreshProjects, toast],
   );
 
   const projectSaved = useCallback((p: Project) => {
@@ -1177,9 +1298,25 @@ function Shell({ api }: { api: Api }) {
           </IconButton>
         </div>
         <div className="titlebar-main" data-tauri-drag-region>
-          <div className="titlebar-title" data-tauri-drag-region>
-            {title}
-          </div>
+          {view.kind === "chat" ? (
+            <ChatTitle
+              title={chatTitle}
+              project={chatProject}
+              projects={projects}
+              saved={activeConversation !== undefined}
+              onOpenProject={(id) => setView({ kind: "project", id })}
+              onRename={(t) => (activeConversation === undefined ? Promise.resolve() : renameChat(activeConversation, t))}
+              onMove={(pid) => moveChat(pid)}
+              onNewProject={() => newProjectFor(chat.conversationId)}
+              onDelete={() => {
+                if (activeConversation !== undefined) void remove(activeConversation);
+              }}
+            />
+          ) : (
+            <div className="titlebar-title" data-tauri-drag-region>
+              {title}
+            </div>
+          )}
           <div className="titlebar-chip">
             <StopEverythingButton
               running={stopAll.running}
@@ -1238,6 +1375,7 @@ function Shell({ api }: { api: Api }) {
           onDelete={(c) => void remove(c)}
           onMove={(c, pid) => moveChat(pid, c.id)}
           onRename={renameChat}
+          onNewProject={(c) => newProjectFor(c.id)}
           onRetry={() => void refreshConversations()}
           onSettings={goSettings}
         />
@@ -1356,6 +1494,12 @@ function Shell({ api }: { api: Api }) {
             }}
             onStop={() => void stop()}
             onRegenerate={() => void regenerate()}
+            versions={chatVersions}
+            onEditMessage={editMessage}
+            onChooseVersion={chooseVersion}
+            onRemoveDevice={(d) => setView({ kind: "settings", route: { section: "node", remove: d.id } })}
+            onManageDevices={() => setView({ kind: "settings", route: { section: "node" } })}
+            onEditStart={refreshVersions}
             contextNeeded={contextNeeded}
             rateLimited={rateLimited}
             newChatFor={newChatFor}
@@ -1389,9 +1533,6 @@ function Shell({ api }: { api: Api }) {
             skill={skill}
             answerSkills={answerSkills}
             onSkill={(n) => void chooseSkill(n)}
-            projects={projects}
-            projectId={chatProjectId}
-            onProject={(pid) => void moveChat(pid)}
             attachments={attachments}
           />
         ) : view.kind === "projects" ? (
@@ -1409,7 +1550,7 @@ function Shell({ api }: { api: Api }) {
           />
         ) : view.kind === "project" ? (
           view.id === "new" ? (
-            <NewProjectView api={api} onCreated={projectCreated} />
+            <NewProjectView api={api} onCreated={(p) => void projectCreated(p, view.into)} />
           ) : openProject === undefined ? (
             <section className="settings" aria-label="Project">
               <div className="settings-column">

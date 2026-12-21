@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it } from "vitest";
 import type { Api } from "../ipc/commands";
 import type { JoinStarted, NodeOverview } from "../ipc/types";
-import { LOST_COMPUTER_URL, daysLeft, isolate, lastSyncedText, NodeSettings, PRO_URL, thisDeviceSyncText, whenText } from "./NodeSettings";
+import { LOST_COMPUTER_URL, daysLeft, isolate, lastSyncedText, NodeSettings, FOR_TEAMS_URL, thisDeviceSyncText, whenText } from "./NodeSettings";
 import { TooltipProvider } from "./primitives";
 import { ToastProvider } from "./toast";
 
@@ -208,6 +208,43 @@ describe("Settings › Devices (ADR-0014)", () => {
     expect(screen.getByRole("button", { name: `More for ${isolate("Work phone")}` })).toBeTruthy();
   });
 
+  it("Pair a device asks the Node for a code and shows it in a dialog", async () => {
+    const f = fake(paired, {
+      nodePairStart: async () => ({ link: "almend://pair?x", expires_at: SECS + 600, qr: ["10", "01"] }),
+      nodePairProgress: async () => ({ state: "waiting", expires_at: SECS + 600 }),
+      nodePairCancel: async () => null,
+    } as Partial<Api>);
+    show(f.api);
+    await screen.findByText("Online");
+    fireEvent.click(screen.getByRole("button", { name: "Pair a device" }));
+    expect(await screen.findByRole("dialog", { name: "Pair a device" })).toBeTruthy();
+    expect(await screen.findByRole("img", { name: /Pairing code for your phone/ })).toBeTruthy();
+  });
+
+  it("Pair a device waits for the Node to answer, and says why", async () => {
+    show(fake({ ...paired, online: false, status: null, devices: [] }).api);
+    await screen.findByText("Offline");
+    const card = screen.getByRole("heading", { name: "Pair a new device" }).closest("section")!;
+    expect((within(card).getByRole("button", { name: "Pair a device" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(card).getByText("Pairing needs your Node to answer.")).toBeTruthy();
+  });
+
+  it("Pair a device is off while the Node's licence can't be used, and says why", async () => {
+    show(
+      fake({
+        ...paired,
+        status: {
+          ...paired.status!,
+          licence: { state: "ended", kind: "pro", licensee: "Jo Rivera", ended_at: SECS - 86_400 },
+        },
+      }).api,
+    );
+    await screen.findByText("Licence ended");
+    const card = screen.getByRole("heading", { name: "Pair a new device" }).closest("section")!;
+    expect((within(card).getByRole("button", { name: "Pair a device" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(card).getByText("Pairing is off while the Node's licence can't be used.")).toBeTruthy();
+  });
+
   it("Paired devices links to the help for a lost or broken computer, and only when asked", async () => {
     const opened: string[] = [];
     show(
@@ -336,7 +373,7 @@ describe("Settings › Devices (ADR-0014)", () => {
     );
     expect(await screen.findByText("Trial ends in 2 days")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "See licences" }));
-    await waitFor(() => expect(opened).toEqual([PRO_URL]));
+    await waitFor(() => expect(opened).toEqual([FOR_TEAMS_URL]));
   });
 
   it("licence ended: says sync and jobs stopped, nothing deleted, and how to add one", async () => {
@@ -564,5 +601,71 @@ describe("sync", () => {
     await waitFor(() => expect(calls).toContainEqual(["sync"]));
     expect(await screen.findByText("Syncing now")).toBeTruthy();
     expect(screen.queryByText(/Sync stopped/)).toBeNull();
+  });
+
+  it("names the device to update when this device keeps versions, and offers to remove it", async () => {
+    const { api, calls } = fake({
+      ...paired,
+      sync: {
+        ...paired.sync,
+        state: "stopped",
+        error: "Update Work phone, or remove it, first.",
+        held_by: [{ id: "p1", name: "Work phone", removable: true }],
+      },
+    });
+    show(api);
+    expect(await screen.findByText("Update Work phone, or remove it, first.")).toBeTruthy();
+    expect(screen.getByText("This device keeps message versions, and Work phone can't show them yet.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Remove Work phone…" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText(`Remove ${isolate("Work phone")}?`)).toBeTruthy();
+    const button = within(dialog).getByRole("button", { name: "Remove device" }) as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    fireEvent.click(button);
+    await waitFor(() => expect(calls).toContainEqual(["remove", "p1"]));
+  });
+
+  it("a Node that holds versions back can't be removed: Keep paired, Sync now and Forget this Node", async () => {
+    const { api, calls } = fake({
+      ...paired,
+      sync: { ...paired.sync, state: "stopped", error: "x", held_by: [{ id: "n1", name: "Home server", removable: false }] },
+    });
+    show(api);
+    expect(await screen.findByText("Update Home server, or remove it, first.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Remove Home server…" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Forget this Node…" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText(`Forget ${isolate("Home server")}?`)).toBeTruthy();
+    expect(within(dialog).getByText(/The Node keeps its copy of your data/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(calls.some((c) => c[0] === "forget")).toBe(false);
+  });
+
+  it("Keep paired closes the notice without forgetting; sync stays paused, Sync now stays", async () => {
+    const { api, calls } = fake({
+      ...paired,
+      sync: { ...paired.sync, state: "stopped", error: "x", held_by: [{ id: "p1", name: "Work phone", removable: true }] },
+    });
+    show(api);
+    expect(await screen.findByText("Update Work phone, or remove it, first.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Keep paired" }));
+    expect(screen.queryByText("Update Work phone, or remove it, first.")).toBeNull();
+    expect(screen.getByText("Sync is paused until Work phone is updated.")).toBeTruthy();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.getByRole("button", { name: "Sync now" })).toBeTruthy();
+    expect(calls.some((c) => c[0] === "forget")).toBe(false);
+  });
+
+  it("opened from a chat's Remove, asks to remove that device", async () => {
+    render(
+      <TooltipProvider>
+        <ToastProvider>
+          <NodeSettings api={fake(paired).api} remove="p1" />
+        </ToastProvider>
+      </TooltipProvider>,
+    );
+    expect(within(await screen.findByRole("alertdialog")).getByText(`Remove ${isolate("Work phone")}?`)).toBeTruthy();
   });
 });
