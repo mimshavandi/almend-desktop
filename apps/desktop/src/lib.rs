@@ -22,6 +22,7 @@ pub mod connect;
 pub mod data_tools;
 pub mod deeplink;
 pub mod definitions;
+pub mod denylist;
 pub mod distribution;
 pub mod error;
 #[cfg(any(fake_model, test))]
@@ -573,6 +574,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::artifact_resolve_paused,
             commands::artifact_clear_storage,
             commands::watch_local_models,
+            commands::denylist_status,
             commands::download_model,
             knowledge::message_sources,
             chat_files::list_chat_files,

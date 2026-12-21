@@ -1981,6 +1981,7 @@ dependencies = [
  "dn-agent",
  "dn-core",
  "dn-jobs",
+ "dn-models",
  "dn-plugin-api",
  "dn-sandbox",
  "dn-secrets",

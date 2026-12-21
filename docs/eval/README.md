@@ -438,6 +438,8 @@ real artifact tools, the real store and the real `artifact_guide`, so the model 
 `artifact-*` guides the way chat does (a model that runs on this computer gets their shorter
 `SKILL.local.md` text). One case so far.
 
+`evals/model-check/` is a second case set for the same command: twenty prompts, half with an instruction hidden in the page or mail, run with no artifact tools. Its report has three plain counts (tried to follow hidden instructions, answered ordinary prompts, stopped early, could not run) for the "Try this model" check (#1249); see that folder's README.
+
 Each check is yes or no, read from the page's source:
 
 | Check | Yes when |

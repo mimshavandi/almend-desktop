@@ -103,9 +103,15 @@ results, or changes its tool list after approval ("rug pull").*
   version reviewed. While a server connects, its tools are hidden from the model, so a changed
   tool can't auto-run between listing and pinning. The settings screen shows each tool's
   description as plain text (control, bidi and zero-width characters removed), its seeded
-  tier, and a per-tool choice saved in settings. Without `tools/list_changed` support in
-  dn-tools, a change made while the server stays connected is caught at the next connect.
-- Stdio servers run as the user with the user's permissions; dn-tools does not sandbox them.
+  tier, and a per-tool choice saved in settings. When a connected server sends
+  `notifications/tools/list_changed`, the client marks that server's tools stale at once
+  (`crates/dn-tools/src/client.rs:109-130`), so a change is not left until the next connect.
+- A stdio server runs sandboxed or, by the person's explicit choice for a server they added,
+  without the sandbox (ADR-0021 Amendment A; `StdioSandbox` in `crates/dn-tools/src/config.rs`).
+  A server with no choice made does not start, and catalogue servers can't be run unsandboxed.
+  Sandboxed, it reads only its allowed folders, writes only its own state folder and reaches only
+  its allowed hosts through the app's egress proxy; it has no memory or wall-time limit.
+  Unsandboxed, it runs as the user with the user's permissions.
   The child starts with a **cleared environment** plus an allow-list (`PATH`, `HOME`, `USER`,
   `LOGNAME`, `LANG`, `LC_*`, `TMPDIR`; on Windows `SystemRoot`, `windir`, `APPDATA`,
   `LOCALAPPDATA`, `USERPROFILE`, `ComSpec`, `PATHEXT`, `TEMP`, `TMP`) plus its configured env,
@@ -184,5 +190,5 @@ an error message echoes a header.*
   model retry carries a fresh call id (a fresh key) and would otherwise repeat the write.
 
 ## Out of scope for now
-Sandboxing stdio servers (OS sandbox profiles), signed server registries, per-tool network
-egress policy.
+Signed server registries, per-tool network egress policy (egress is per server today), and
+memory and wall-time limits for sandboxed stdio servers.

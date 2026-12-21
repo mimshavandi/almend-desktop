@@ -180,6 +180,7 @@
     "allow-artifact-render-close",
     "allow-artifact-bridge-call",
     "allow-watch-local-models",
+    "allow-denylist-status",
     "allow-download-model",
     "allow-pause-download",
     "allow-remove-local-model",
