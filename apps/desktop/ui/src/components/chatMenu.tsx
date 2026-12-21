@@ -1,0 +1,88 @@
+// The chat's actions (design: ChatMenu, approved 2026-12-19): one list of entries, opened from
+// the sidebar row's "…" and from the chat title in the top bar, so both always offer the same.
+
+import { FolderInput, FolderPlus, Pencil, Trash2 } from "lucide-react";
+import type { Id, ProjectSummary } from "../ipc/types";
+import type { MenuEntry } from "./DropdownMenu";
+import { ICON } from "./primitives";
+
+/** The longest chat name the store keeps. */
+export const TITLE_MAX = 200;
+
+/** Why a name can't be saved, or `null` when it can. */
+export function titleError(title: string): string | null {
+  return title === "" || title.length > TITLE_MAX ? `A chat name is 1–${TITLE_MAX} characters.` : null;
+}
+
+/** Said to screen readers in the Move to project submenu (it was the composer picker's description). */
+export function moveDescription(projects: ProjectSummary[], projectId: Id | null): string {
+  const chosen = projects.find((x) => x.id === projectId);
+  return chosen === undefined
+    ? "This chat isn't in a project. Choose one to give it that project's instructions."
+    : `In ${chosen.name}. Its instructions apply from the next message.`;
+}
+
+export interface ChatMenuOptions {
+  projects: ProjectSummary[];
+  /** The chat's project (for a new chat, the one it will start in). */
+  projectId: Id | null;
+  onRename: () => void;
+  /** Where focus goes after Rename: the name field. */
+  renameField: () => HTMLElement | null;
+  onMove: (projectId: Id | null) => void | Promise<void>;
+  /** Opens a new project; the chat moves into it once it is created. Absent: no entry. */
+  onNewProject?: (() => void) | undefined;
+  onDelete: () => void;
+  /** Where focus goes after Delete (the trigger may be gone). */
+  afterDelete?: (() => HTMLElement | null) | undefined;
+  /** Rename and Delete need a saved chat: the reason they are off for a new one. */
+  unsaved?: string | undefined;
+}
+
+/** Rename, Move to project ▸ (No project, the projects, New project…), Delete. */
+export function chatMenuEntries(o: ChatMenuOptions): MenuEntry[] {
+  return [
+    {
+      kind: "item",
+      label: "Rename",
+      icon: <Pencil {...ICON} aria-hidden="true" />,
+      disabled: o.unsaved,
+      failure: "Couldn't rename the chat",
+      run: o.onRename,
+      focusAfter: o.renameField,
+    },
+    {
+      kind: "choice",
+      label: "Move to project",
+      icon: <FolderInput {...ICON} aria-hidden="true" />,
+      groupLabel: "Project",
+      value: o.projectId ?? "",
+      options: [{ value: "", label: "No project" }, ...o.projects.map((x) => ({ value: x.id, label: x.name }))],
+      showValue: true,
+      hideValue: "",
+      description: moveDescription(o.projects, o.projectId),
+      failure: "Couldn't move the chat",
+      onChoose: (v: string) => o.onMove(v === "" ? null : v),
+      extra:
+        o.onNewProject === undefined
+          ? undefined
+          : {
+              label: "New project…",
+              icon: <FolderPlus {...ICON} aria-hidden="true" />,
+              failure: "Couldn't open a new project",
+              run: o.onNewProject,
+            },
+    },
+    { kind: "separator" },
+    {
+      kind: "item",
+      label: "Delete",
+      icon: <Trash2 {...ICON} aria-hidden="true" />,
+      danger: true,
+      disabled: o.unsaved,
+      failure: "Couldn't delete the chat",
+      run: o.onDelete,
+      focusAfter: o.afterDelete,
+    },
+  ];
+}

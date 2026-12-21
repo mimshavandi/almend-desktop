@@ -1025,3 +1025,35 @@ Budget: the minified sheet at most **5 KB** (now about 4.8 KB, minified as in D.
 6. **May the look go to the Design System first as the card `artifact-base.html`, and the code PR start only after you approve it?** Recommended: yes, as you asked.
 7. **Browser floor:** plain HTML artifacts now need cascade layers (Safari 15.4+; an un-updated macOS 11 loses the base look and shows browser defaults, with the notice in D.3; Windows 10 and 11 are fine; Debian 11 does not run the app). Accept that, or block until a layer check passes? Recommended: accept, with the one-line notice and the recorded check. A hard block would stop every HTML artifact on an old Mac for a styling feature.
 8. **(After the card review) Two button looks, by `type`?** *Accepted by the owner, 2026-12-19, as recommended.* The owner saw buttons that were too big, stacked, and a faded accent that read as disabled. The revised card makes buttons compact (as the app's Button), spaced side by side, and shows a primary and a secondary. Recommended: primary for no `type` and `type=submit`; secondary for `type=button` and `type=reset`; disabled as a flat sunken look. A page that writes `type="button"` on its only button gets the quiet look, which it can restyle in one line.
+
+## Amendment E (accepted, 2026-12-20): an artifact reaches only the sites on its own list
+
+**Status:** Accepted by the owner (2026-12-20, all four questions as recommended); the ArtifactSites screens are approved too. This amendment changes no code; the build is rollout step 6. It closes residual **R6** in the threat model and replaces the "any `https:` site" switch that §4.4 already promised to remove.
+
+### E.1 The rule
+
+The network permission stops meaning "any website". An artifact reaches only the sites on its own allowed list, and the person can add more when needed.
+
+- **A site is one host name,** exactly as written. `api.example.com` does not cover `example.com` or `cdn.example.com`. No wildcards. Hosts are shown in punycode, with the readable name beside it when they differ.
+- **The list starts empty** and belongs to one artifact. At most **10 sites** for one artifact.
+- **Never reachable, whatever the list says:** `localhost`, loopback, private and link-local addresses, and names that resolve to them. The egress proxy (§4.4) checks the address after resolving and refuses it, so a name can't be pointed at the local network.
+- **Adding a site is always two steps,** the second naming the risk ("the site will receive what this artifact sends, which can include what you type into it"), from the asking line, from **Permissions…** by hand, or from the notice in E.2. The pane asks, never the frame, because a notice drawn in the frame could be faked.
+- **Removing a site** takes effect at once, with Undo for 10 seconds.
+- **A version the model wrote keeps its list but pauses it,** as §4 already says for `network`. The person keeps or turns off the paused permissions on the newest version. A model's call can name sites it wants (`network:<host>`), but never adds one.
+
+### E.2 A request for a site that isn't on the list
+
+The request is refused and the artifact gets a typed error. The pane shows one notice with the host name only (never a URL, path or page text), with **Add…** (the two steps) and **Keep it blocked**. Several sites at once give one notice ("and 2 more") that opens **Permissions…**. A refused host is listed there until the artifact is closed. Refusals are logged by host only, as §4.4 says.
+
+### E.3 What this closes
+
+- **R6** is closed: no `https:` switch is left, and no setting reaches an address on this computer or the person's network. `connect-src 'none'` in the frame's CSP stays, so nothing goes around the proxy.
+- **Not closed:** data sent to a site the person allowed can't be taken back, and the second step says so.
+
+### E.4 Rollout
+
+One PR with the egress proxy's per-artifact list and the removal of the all-`https:` toggle (rollout step 6), after the owner approves the ArtifactSites screens; the threat model's R6 row and §4.4's network paragraph are updated in that PR. Tests: a name that resolves to a private address, a redirect to an unlisted host, a wildcard, an `http:` URL, the eleventh site, and a model-made version with a paused list.
+
+### E.5 The owner's answers (2026-12-20, all as recommended)
+
+1. Exact names only. 2. A notice when a page asks for an unlisted site, once per site until the artifact is reopened. 3. At most 10 sites. 4. Remove at once with Undo, no confirmation.

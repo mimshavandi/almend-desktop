@@ -242,6 +242,113 @@ pub async fn reload_skills(state: AppStateRef<'_>) -> IpcResult<crate::skills::S
     .map_err(|_| IpcError::new("internal", "Couldn't reload the skills."))
 }
 
+/// Settings › Skills › Add skill › Import: opens the folder picker and checks the pick. The
+/// app keeps the chosen path; the page never sends one, so it can't make the app copy a
+/// folder the person didn't choose. `None` when the picker is closed.
+#[tauri::command]
+pub async fn pick_skill_folder(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+    state: AppStateRef<'_>,
+) -> IpcResult<Option<crate::skill_import::PickedSkill>> {
+    use tauri_plugin_dialog::DialogExt;
+    state.skills.set_pending_import(None);
+    let user = state
+        .skills
+        .user_dir()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| IpcError::new("unavailable", "There is no skills folder in this build."))?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title("Choose a skill folder to import")
+        .set_parent(&window)
+        .pick_folder(move |picked| {
+            let _ = tx.send(picked);
+        });
+    let picked = rx.await.map_err(|_| {
+        IpcError::new(
+            "internal",
+            "The folder picker closed unexpectedly. Try again.",
+        )
+    })?;
+    let Some(picked) = picked else {
+        state.skills.set_pending_import(None);
+        return Ok(None);
+    };
+    let path = picked
+        .into_path()
+        .map_err(|_| IpcError::invalid("That isn't a folder on this computer."))?;
+    let st = Arc::clone(&*state);
+    let checked = tauri::async_runtime::spawn_blocking(move || {
+        let r = crate::skill_import::pick(&path, &user);
+        st.skills.set_pending_import(r.is_ok().then_some(path));
+        r
+    })
+    .await
+    .map_err(|_| IpcError::new("internal", "Couldn't check the folder."))?;
+    checked.map(Some).map_err(IpcError::invalid)
+}
+
+/// The person cancelled the replace question: forget the pick.
+#[tauri::command]
+pub async fn cancel_skill_import(state: AppStateRef<'_>) -> IpcResult<()> {
+    state.skills.set_pending_import(None);
+    Ok(())
+}
+
+/// What an import gave: the skill's name and the list as it is now.
+#[derive(serde::Serialize)]
+pub struct ImportedSkill {
+    pub name: String,
+    pub overview: crate::skills::SkillsOverview,
+}
+
+/// Copies the folder the person just picked into the skills folder and reads the folders
+/// again, so it loads (or is reported) exactly as a hand-placed skill is. A skill of the same
+/// name is replaced only with `replace: true`, which the page sends after asking.
+#[tauri::command]
+pub async fn import_picked_skill(
+    state: AppStateRef<'_>,
+    replace: bool,
+) -> IpcResult<ImportedSkill> {
+    let st = Arc::clone(&*state);
+    let user =
+        st.skills.user_dir().map(Path::to_path_buf).ok_or_else(|| {
+            IpcError::new("unavailable", "There is no skills folder in this build.")
+        })?;
+    let Some(src) = st.skills.take_pending_import() else {
+        return Err(IpcError::invalid("Choose a skill folder first."));
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        match crate::skill_import::import(&src, &user, replace, |p| {
+            crate::skills::check_staged(&st.skills, p)
+        }) {
+            Ok(name) => {
+                st.skills.reload();
+                Ok(ImportedSkill {
+                    name,
+                    overview: st.skills.overview(),
+                })
+            }
+            Err(crate::skill_import::Refused::Exists(name)) => {
+                // Asking again needs the pick; keep it.
+                st.skills.set_pending_import(Some(src));
+                Err(IpcError::new(
+                    "exists",
+                    format!("You already have a skill called \"{name}\"."),
+                ))
+            }
+            Err(crate::skill_import::Refused::Blocked(m)) => Err(IpcError::invalid(format!(
+                "{m} Nothing in your skills folder changed."
+            ))),
+            Err(crate::skill_import::Refused::Other(m)) => Err(IpcError::invalid(m)),
+        }
+    })
+    .await
+    .map_err(|_| IpcError::new("internal", "Couldn't import the skill."))?
+}
+
 /// Opens the user's skills folder in the file manager, creating it first. The path is the
 /// app's own; the webview can't pass one.
 #[tauri::command]
@@ -408,9 +515,81 @@ pub async fn regenerate(
     blocking(&state, move |s| chat::regenerate(s, conversation_id, sink)).await
 }
 
+/// Edits a sent message and answers it again (ADR-0007 Amendment A).
+#[tauri::command]
+pub async fn edit_message(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    message_id: Id,
+    text: String,
+    on_event: Channel<ChatEvent>,
+) -> IpcResult<TurnStarted> {
+    if text.len() > 200_000 {
+        return Err(IpcError::invalid("Message is too long."));
+    }
+    let sink = channel_sink(on_event);
+    blocking(&state, move |s| {
+        chat::edit(s, conversation_id, message_id, text, sink)
+    })
+    .await
+}
+
+/// Shows another version of a message, with its answers.
+#[tauri::command]
+pub async fn choose_version(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    message_id: Id,
+) -> IpcResult<()> {
+    blocking(&state, move |s| {
+        chat::choose_version(s, conversation_id, message_id)
+    })
+    .await
+}
+
+/// What a chat shows about message versions: on or off, the devices to update first, and
+/// the forks made on two devices at the same time.
+#[tauri::command]
+pub async fn chat_versions(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+) -> IpcResult<crate::node_sync::ChatVersions> {
+    blocking(&state, move |s| {
+        crate::node_sync::chat_versions(&*s.db()?, conversation_id)
+            .map_err(|e| IpcError::new("storage", e))
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn stop_generation(state: AppStateRef<'_>, conversation_id: Id) -> IpcResult<bool> {
     Ok(chat::stop(&state, conversation_id))
+}
+
+/// Stop everything (#1252): ends every answer and background job and pauses the jobs. The
+/// summary says what was stopped and what wasn't.
+#[tauri::command]
+pub async fn stop_everything(state: AppStateRef<'_>) -> IpcResult<crate::stop_everything::Summary> {
+    crate::stop_everything::run(state.inner()).await
+}
+
+/// The page's subscription to the menu's **Stop everything** (macOS): each message is a
+/// request to run it. A new subscription replaces the old one.
+#[tauri::command]
+pub async fn stop_everything_watch(
+    requests: State<'_, crate::menu::StopRequests>,
+    on_request: tauri::ipc::Channel<()>,
+) -> IpcResult<()> {
+    requests.set(on_request);
+    Ok(())
+}
+
+/// What Stop everything would stop now, for its button.
+#[tauri::command]
+pub async fn stop_everything_running(
+    state: AppStateRef<'_>,
+) -> IpcResult<crate::stop_everything::Running> {
+    Ok(crate::stop_everything::running(&state))
 }
 
 #[tauri::command]
@@ -985,6 +1164,14 @@ pub async fn watch_local_models(
     Ok(local(&state)?.watch_and_refresh(Arc::new(move |ev| {
         let _ = on_event.send(ev);
     })))
+}
+
+/// What this build knows about Almend's list of blocked models (#1248).
+#[tauri::command]
+pub async fn denylist_status(state: AppStateRef<'_>) -> IpcResult<crate::denylist::StatusView> {
+    Ok(local(&state)?
+        .denylist_status()
+        .view(&dn_models::denylist::today()))
 }
 
 /// Starts or resumes a catalogue download (resumable, SHA-256 verified).
@@ -1822,7 +2009,7 @@ mod tests {
     }
 }
 
-// Settings › Node (ADR-0014): see crate::node.
+// Settings › Devices (ADR-0014): see crate::node.
 
 /// The paired Node's status and devices, asked now; `paired: null` when none.
 #[tauri::command]
@@ -1867,6 +2054,39 @@ pub async fn node_unpair(state: AppStateRef<'_>) -> IpcResult<crate::node::NodeO
     crate::node::unpair(state.inner()).await
 }
 
+/// Asks the paired Node for a code that pairs another device; the Node holds it for ten
+/// minutes (ADR-0014 §2).
+#[tauri::command]
+pub async fn node_pair_start(state: AppStateRef<'_>) -> IpcResult<crate::node_pair::PairOffer> {
+    crate::node_pair::start(state.inner()).await
+}
+
+/// Where the pairing this computer opened stands: waiting, the check numbers, or how it ended.
+#[tauri::command]
+pub async fn node_pair_progress(
+    state: AppStateRef<'_>,
+) -> IpcResult<dn_sync::transport::PairProgress> {
+    crate::node_pair::progress(state.inner()).await
+}
+
+/// "They match" or "They don't match" for the numbers the other device shows; `attempt` and
+/// `numbers` are the ones the dialog was showing.
+#[tauri::command]
+pub async fn node_pair_answer(
+    state: AppStateRef<'_>,
+    accepted: bool,
+    attempt: String,
+    numbers: String,
+) -> IpcResult<dn_sync::transport::PairProgress> {
+    crate::node_pair::answer(state.inner(), accepted, &attempt, &numbers).await
+}
+
+/// Closing the dialog: the code stops working.
+#[tauri::command]
+pub async fn node_pair_cancel(state: AppStateRef<'_>) -> IpcResult<()> {
+    crate::node_pair::cancel(state.inner()).await
+}
+
 /// "Sync now": a sync round at once (and sync starts again after it stopped).
 #[tauri::command]
 pub async fn node_sync_now(state: AppStateRef<'_>) -> IpcResult<crate::node::NodeOverview> {
@@ -1897,7 +2117,7 @@ pub async fn node_role(state: AppStateRef<'_>) -> IpcResult<crate::node_role::Ro
     crate::node_role::status(state.inner()).await
 }
 
-/// Makes this computer the Node, if the licence file's text is a Pro or trial licence in
+/// Makes this computer the Node, if the licence file's text is a For teams or trial licence in
 /// force. Nothing is created otherwise.
 #[tauri::command]
 pub async fn node_role_activate(

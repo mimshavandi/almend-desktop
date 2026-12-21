@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import type { ChatEvent, StoredMessage } from "../ipc/types";
+import { toolFailureOf, type ChatEvent, type StoredMessage } from "../ipc/types";
 import { canRegenerate, chatReducer, initialChat, type ChatState } from "./chat";
 
 function msg(id: string, role: StoredMessage["role"], text: string, status: StoredMessage["status"] = "complete"): StoredMessage {
@@ -30,7 +30,7 @@ const done = (id = "a1"): ChatEvent => ({
   type: "done",
   message_id: id,
   finish_reason: "stop",
-  usage: { input_tokens: 1, output_tokens: 2, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0 },
+  usage: { input_tokens: 1, output_tokens: 2, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 },
 });
 
 describe("chatReducer", () => {
@@ -101,6 +101,27 @@ describe("chatReducer", () => {
     expect(s.messages.map((m) => m.id)).toEqual(["u1", "a2"]);
   });
 
+  it("an edit replaces the edited message and what followed it, and takes its versions later", () => {
+    let s = chatReducer(initialChat, {
+      kind: "open",
+      conversationId: "c1",
+      messages: [msg("u1", "user", "q"), msg("a1", "assistant", "x"), msg("u2", "user", "q2"), msg("a2", "assistant", "y")],
+    });
+    s = chatReducer(s, {
+      kind: "turn_started",
+      at: 0,
+      conversationId: "c1",
+      edited: "u1",
+      turn: { user_message: msg("u3", "user", "q again"), assistant_message: msg("a3", "assistant", "", "streaming"), title: null, skill: null, grants_reset: false },
+    });
+    expect(s.messages.map((m) => m.id)).toEqual(["u3", "a3"]);
+    const v = { index: 2, count: 2, previous: "u1", next: null };
+    s = chatReducer(s, { kind: "versions", conversationId: "c1", messages: [{ ...msg("u3", "user", "q again"), versions: v }, msg("a3", "assistant", "")] });
+    expect(s.messages[0]?.versions).toEqual(v);
+    expect(s.messages[1]?.content).toEqual([]);
+    expect(s.streamingId).toBe("a3");
+  });
+
   it("marks stopped and failed answers", () => {
     let s = chatReducer(initialChat, {
       kind: "open",
@@ -110,7 +131,7 @@ describe("chatReducer", () => {
     expect(s.streamingId).toBe("a1");
     s = chatReducer(s, {
       kind: "event",
-      event: { type: "done", message_id: "a1", finish_reason: "cancelled", usage: { input_tokens: 0, output_tokens: 0, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0 } },
+      event: { type: "done", message_id: "a1", finish_reason: "cancelled", usage: { input_tokens: 0, output_tokens: 0, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } },
       at: 0,
     });
     expect(s.messages[1]?.status).toBe("cancelled");
@@ -226,5 +247,27 @@ describe("chatReducer", () => {
       });
       expect(s.activity?.reasoning).toBe(3);
     });
+  });
+});
+
+describe("why a tool call failed", () => {
+  it("keeps the reason a finished call sends, and reads one an older app leaves out as failed", () => {
+    const start = (call_id: string): ChatEvent => ({ type: "tool_call_started", message_id: "m1", call_id, name: "t", arguments: {} });
+    let s: ChatState = chatReducer(initialChat, { kind: "open", conversationId: "c1", messages: [msg("m1", "assistant", "", "streaming")] });
+    for (const id of ["a", "b", "c"]) s = chatReducer(s, { kind: "event", event: start(id), at: 0 });
+    s = chatReducer(s, { kind: "event", event: { type: "tool_call_finished", message_id: "m1", call_id: "a", is_error: true, failure: "declined", summary: "" }, at: 0 });
+    s = chatReducer(s, { kind: "event", event: { type: "tool_call_finished", message_id: "m1", call_id: "b", is_error: true, summary: "" }, at: 0 });
+    s = chatReducer(s, { kind: "event", event: { type: "tool_call_finished", message_id: "m1", call_id: "c", is_error: false, summary: "" }, at: 0 });
+    expect(s.tools.m1?.map((c) => c.failure)).toEqual(["declined", "failed", undefined]);
+  });
+
+  it("reads only the prefixed codes from a stored row; free text or nothing is failed", () => {
+    expect(toolFailureOf("tool_failure:declined")).toBe("declined");
+    expect(toolFailureOf("tool_failure:refused")).toBe("refused");
+    expect(toolFailureOf("tool_failure:unreachable")).toBe("unreachable");
+    expect(toolFailureOf("tool_failure:failed")).toBe("failed");
+    expect(toolFailureOf("declined")).toBe("failed");
+    expect(toolFailureOf("tool_failure:something_new")).toBe("failed");
+    expect(toolFailureOf(null)).toBe("failed");
   });
 });
