@@ -364,6 +364,18 @@ impl Wrapping {
 /// start's keys are flipped to `ready`; an unfinished start's keys are removed before any new
 /// ones are written.
 fn write_keys(path: &Path, w: &Wrapping) -> Result<(), OpenError> {
+    let held = keys_edit();
+    write_keys_held(&held, path, w)
+}
+
+/// [`write_keys`] for a caller that holds the lock already, because it read the file and
+/// writes it back as one edit. Taking the guard makes "one edit at a time" the compiler's
+/// rule, not a habit.
+fn write_keys_held(
+    _held: &std::sync::MutexGuard<'static, ()>,
+    path: &Path,
+    w: &Wrapping,
+) -> Result<(), OpenError> {
     let file = KeysFile {
         version: Wrapping::VERSION,
         keychain_id: w.keychain_id.clone(),
@@ -954,8 +966,8 @@ fn discard_keys(keys: &Path, store: &dyn SecretStore, w: &Wrapping) -> Result<bo
     if let Err(e) = store.delete(&id) {
         tracing::warn!("couldn't remove the key of an unfinished start: {e}");
     }
-    // An earlier one that was put aside is replaced: it was discarded the same way.
-    std::fs::rename(keys, discarded_path(keys)).or_else(|e| {
+    // Keys put aside earlier stay where they are: this one takes a name of its own.
+    std::fs::rename(keys, free_discarded_path(keys)).or_else(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             Ok(())
         } else {
@@ -969,6 +981,19 @@ fn discard_keys(keys: &Path, store: &dyn SecretStore, w: &Wrapping) -> Result<bo
 /// Where discarded keys wait.
 fn discarded_path(keys: &Path) -> PathBuf {
     sidecar(keys, ".discarded")
+}
+
+/// The first name for discarded keys that no earlier ones hold: `almend.keys.discarded`, then
+/// `.discarded.1`, `.discarded.2`, … Nothing put aside is ever replaced.
+fn free_discarded_path(keys: &Path) -> PathBuf {
+    let first = discarded_path(keys);
+    if !first.exists() {
+        return first;
+    }
+    (1..)
+        .map(|n| sidecar(&first, &format!(".{n}")))
+        .find(|p| !p.exists())
+        .expect("an unused name")
 }
 
 fn remove_if_there(path: &Path) -> Result<(), OpenError> {
@@ -1017,14 +1042,14 @@ pub fn recovery_offer_due(db: &Path) -> bool {
 
 /// Remembers that the dialog was offered, so it opens by itself once.
 pub fn mark_recovery_offered(db: &Path) -> Result<(), OpenError> {
-    let _edit = keys_edit();
+    let edit = keys_edit();
     let keys = keys_path(db);
     let mut w = read_keys(&keys).ok_or(DataKeyError::KeyMissing(
         "the keys file is missing or damaged",
     ))?;
     w.recovery_offered = true;
     w.recovery_retyped = false;
-    write_keys(&keys, &w)
+    write_keys_held(&edit, &keys, &w)
 }
 
 /// Makes `key` a way to the data key, replacing any earlier recovery key in this keys file
@@ -1036,7 +1061,7 @@ pub fn add_recovery(
     store: &dyn SecretStore,
     key: &RecoveryKey,
 ) -> Result<i64, OpenError> {
-    let _edit = keys_edit();
+    let edit = keys_edit();
     let keys = keys_path(db);
     let mut w = read_keys(&keys).ok_or(DataKeyError::KeyMissing(
         "the keys file is missing or damaged",
@@ -1063,7 +1088,7 @@ pub fn add_recovery(
     w.recovery = Some(RecoveryWrap { wrapped, made_at });
     // A key made now is the one to keep; nothing is left to offer.
     w.recovery_retyped = false;
-    write_keys(&keys, &w)?;
+    write_keys_held(&edit, &keys, &w)?;
     // The plain copy from before encryption goes once a key is saved (see [`backup_is_due`]).
     if backup_is_due(w.state, w.migrated_at, true, now_secs()) {
         remove_backup(db);
@@ -1087,7 +1112,7 @@ pub enum RecoverError {
 /// again. The next start opens as usual and offers a new recovery key, because this one has
 /// now been typed. Nothing in the database changes.
 pub fn recover(db: &Path, store: &dyn SecretStore, key: &RecoveryKey) -> Result<(), RecoverError> {
-    let _edit = keys_edit();
+    let edit = keys_edit();
     let keys = keys_path(db);
     let mut w = read_keys(&keys)
         .filter(|w| w.state == Some(KeysState::Ready))
@@ -1112,8 +1137,28 @@ pub fn recover(db: &Path, store: &dyn SecretStore, key: &RecoveryKey) -> Result<
         .map_err(OpenError::from)?;
     w.wrapped = wrap(&kek, &dek, &w.aad())?;
     w.recovery_retyped = true;
-    write_keys(&keys, &w)?;
+    write_keys_held(&edit, &keys, &w)?;
     Ok(())
+}
+
+/// Every file of discarded keys beside `keys` (`.discarded`, `.discarded.1`, …).
+fn discarded_keys(keys: &Path) -> Vec<PathBuf> {
+    let (Some(dir), Some(name)) = (keys.parent(), keys.file_name()) else {
+        return Vec::new();
+    };
+    let prefix = format!("{}.discarded", name.to_string_lossy());
+    let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            n.starts_with(&prefix) && !n.contains(".set-aside-")
+        })
+        .map(|e| e.path())
+        .collect();
+    found.sort();
+    found
 }
 
 /// "Start with an empty Almend": everything that holds the old data is moved aside, whole,
@@ -1136,8 +1181,8 @@ pub fn set_aside(db: &Path, stamp: i64) -> Result<(), OpenError> {
         sidecar(&backup, "-wal"),
         sidecar(&backup, "-shm"),
         sidecar(&backup, "-journal"),
-        discarded_path(&keys),
     ];
+    files.extend(discarded_keys(&keys));
     files.extend(copy_files(db));
     // The keys go last: they are the way back to the data.
     files.push(keys);
@@ -1965,6 +2010,23 @@ mod tests {
     }
 
     #[test]
+    fn starting_empty_moves_every_set_of_discarded_keys_too() {
+        let dir = TempDir::new();
+        install_with_recovery(&dir, &MemoryStore::new());
+        for name in ["almend.keys.discarded", "almend.keys.discarded.1"] {
+            std::fs::write(dir.0.join(name), name).unwrap();
+        }
+        set_aside(&dir.db(), 3).unwrap();
+        for name in ["almend.keys.discarded", "almend.keys.discarded.1"] {
+            assert!(!dir.0.join(name).exists(), "{name}");
+            assert_eq!(
+                std::fs::read(dir.0.join(format!("{name}.set-aside-3"))).unwrap(),
+                name.as_bytes()
+            );
+        }
+    }
+
+    #[test]
     fn a_data_folder_that_cant_be_read_is_said_and_nothing_is_touched() {
         let dir = TempDir::new();
         // A directory where the database file should be can't be read as one.
@@ -2389,6 +2451,39 @@ mod tests {
     fn remove_database(dir: &TempDir) {
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(dir.0.join(format!("almend.sqlite3{suffix}")));
+        }
+    }
+
+    #[test]
+    fn keys_put_aside_earlier_are_never_replaced_by_a_later_discard() {
+        let dir = TempDir::new();
+        let store = MemoryStore::new();
+        drop(open_main(&dir.db(), &store, &[]).unwrap());
+        let mut seen = Vec::new();
+        for round in 1..=3usize {
+            // An unfinished first start again: the keys say "creating" and the database is gone.
+            remove_database(&dir);
+            reseal(&dir, &store, KeysState::Creating);
+            seen.push(std::fs::read(dir.0.join(KEYS_FILE)).unwrap());
+            drop(open_main(&dir.db(), &store, &[]).unwrap());
+            let mut aside: Vec<_> = std::fs::read_dir(&dir.0)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| {
+                    p.file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with("almend.keys.discarded")
+                })
+                .collect();
+            aside.sort();
+            assert_eq!(aside.len(), round, "round {round}");
+            // Each file holds the keys that were put aside in its round.
+            let mut held: Vec<_> = aside.iter().map(|p| std::fs::read(p).unwrap()).collect();
+            let mut want = seen.clone();
+            held.sort();
+            want.sort();
+            assert_eq!(held, want, "round {round}");
         }
     }
 

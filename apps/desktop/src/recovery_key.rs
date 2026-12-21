@@ -219,22 +219,31 @@ pub async fn recovery_key_confirm(
         let Some(db) = st.main_db_path() else {
             return Err(IpcError::invalid("There is no database to protect."));
         };
-        let held = pending(st);
+        // The held key is cleared under the same lock it was read under: a key made by a
+        // quick reopen in between can't be the one that is wiped.
+        let mut held = pending(st);
         let key = held_for(&held, generation)?;
         crate::data_key::add_recovery(&db, st.keys.store.as_ref(), key)
             .map_err(|e| IpcError::new("recovery_key", e.to_string()))?;
+        *held = None;
         drop(held);
-        *pending(st) = None;
         Ok(status_of(st))
     })
     .await
 }
 
-/// "Not now", Esc, or a dialog that went away: the held key is forgotten.
+/// "Not now", Esc, or a dialog that went away: the key of that making is forgotten. A later
+/// making's key (a quick reopen) is not: the call names the making it is about.
 #[tauri::command]
-pub async fn recovery_key_discard(state: AppStateRef<'_>) -> IpcResult<()> {
-    *pending(&state) = None;
+pub async fn recovery_key_discard(state: AppStateRef<'_>, generation: u64) -> IpcResult<()> {
+    forget(&mut pending(&state), generation);
     Ok(())
+}
+
+fn forget(held: &mut Held, generation: u64) {
+    if held.as_ref().is_some_and(|(g, _)| *g == generation) {
+        *held = None;
+    }
 }
 
 /// "Save as a file…": the system's save dialog, then the held key and a line about keeping
@@ -306,7 +315,17 @@ fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
-        std::fs::rename(&tmp, path)
+        std::fs::rename(&tmp, path)?;
+        // The new name is on disk too, not only the contents (where a directory can be synced).
+        #[cfg(unix)]
+        {
+            let dir = path
+                .parent()
+                .filter(|d| !d.as_os_str().is_empty())
+                .unwrap_or_else(|| std::path::Path::new("."));
+            std::fs::File::open(dir)?.sync_all()?;
+        }
+        Ok(())
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -325,6 +344,18 @@ pub fn recovery_key_print(window: tauri::WebviewWindow) -> IpcResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_late_discard_forgets_only_the_key_of_its_own_making() {
+        let mut held: Held = Some((5, RecoveryKey::generate().unwrap()));
+        // The dialog was closed and opened again: the first making's discard arrives late.
+        forget(&mut held, 4);
+        assert!(held.is_some(), "a newer making's key was forgotten");
+        forget(&mut held, 5);
+        assert!(held.is_none());
+        forget(&mut held, 5);
+        assert!(held.is_none());
+    }
 
     #[cfg(unix)]
     #[test]

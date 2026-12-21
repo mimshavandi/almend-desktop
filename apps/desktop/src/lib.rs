@@ -229,12 +229,22 @@ fn fail_start(app: &tauri::AppHandle, failure: start::Failure) {
         // The window is there to say why; without it the person sees nothing at all.
         if let Err(e) = window_state::open(&app2, None) {
             tracing::error!("could not open the window: {e}");
+            no_window(&app2);
+            return;
         }
         app2.state::<start::Start>().set(failure.phase());
     });
     if let Err(e) = shown {
         tracing::error!("could not tell the window: {e}");
+        no_window(app);
     }
+}
+
+/// Nothing can say why the start failed: the process ends (the reason is in the log) rather
+/// than stay running with no window, where it would hold the single-instance lock and a
+/// second launch would hand over to it and show nothing.
+fn no_window(app: &tauri::AppHandle) {
+    app.exit(1);
 }
 
 fn open_and_finish(
@@ -322,17 +332,6 @@ fn finish_start(
     window_state::open(app, Some(state))?;
     menu::install(app)?;
     install_add_links(app, state);
-    knowledge::start(state);
-    if let Err(e) = state
-        .db()
-        .map_err(|e| e.message)
-        .and_then(|db| node_sync::versions_when_unpaired(&db))
-    {
-        tracing::warn!("couldn't settle message versions: {e}");
-    }
-    node_sync::start(state);
-    node_activity_run::start(state);
-    addons::Addons::install(state, addons);
     // Dictation (ADR-0026 stage 1): speech models next to the chat models.
     let models_dir = state
         .models
@@ -341,12 +340,7 @@ fn finish_start(
         .map(|l| l.dir().to_path_buf())
         .unwrap_or_else(dn_models::download::default_models_dir);
     let voice = std::sync::Arc::new(voice::Voice::new(models_dir, voice::helper_path()));
-    // Only an optimisation: a settings error is logged and the app opens anyway.
-    match state.settings() {
-        Ok(s) => std::sync::Arc::clone(&voice).prewarm(&s.voice),
-        Err(err) => tracing::warn!("speech prewarm skipped: {}", err.message),
-    }
-    app.manage(voice);
+    app.manage(voice.clone());
     let notice = start::Notice::of(&state.protection, state.encrypted_now);
     // The recovery key's dialog opens by itself once, after the first encrypted start or the
     // migration. Remembering that is the page's convenience: a failure only means it may
@@ -360,6 +354,24 @@ fn finish_start(
         && let Err(e) = data_key::mark_recovery_offered(&db)
     {
         tracing::warn!("couldn't remember that the recovery key was offered: {e}");
+    }
+    // From here on only work that keeps running on its own is started: everything that can
+    // fail or panic is above, so a start that fails leaves nothing running behind its window.
+    knowledge::start(state);
+    if let Err(e) = state
+        .db()
+        .map_err(|e| e.message)
+        .and_then(|db| node_sync::versions_when_unpaired(&db))
+    {
+        tracing::warn!("couldn't settle message versions: {e}");
+    }
+    node_sync::start(state);
+    node_activity_run::start(state);
+    addons::Addons::install(state, addons);
+    // Only an optimisation: a settings error is logged and the app opens anyway.
+    match state.settings() {
+        Ok(s) => voice.prewarm(&s.voice),
+        Err(err) => tracing::warn!("speech prewarm skipped: {}", err.message),
     }
     app.state::<start::Start>().set(start::Phase::Ready {
         notice,

@@ -112,6 +112,46 @@ describe("Save your recovery key", () => {
     }
   });
 
+  it("clears at once a copy that finished after the dialog closed, with no timer left", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let clip = "";
+      let finish: () => void = () => {};
+      const writeText = vi.fn((t: string) => {
+        if (t === "") {
+          clip = "";
+          return Promise.resolve();
+        }
+        // The copy is still on its way when the dialog closes.
+        return new Promise<void>((resolve) => {
+          finish = () => {
+            clip = t;
+            resolve();
+          };
+        });
+      });
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText, readText: async () => clip },
+        configurable: true,
+      });
+      render(<Host api={apiWith()} />);
+      await waitFor(() => expect((screen.getByRole("button", { name: "Copy" }) as HTMLButtonElement).disabled).toBe(false));
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+      fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+      await waitFor(() => expect(screen.getByText("dialog closed")).toBeTruthy());
+      await act(async () => finish());
+      await waitFor(() => expect(clip).toBe(""));
+      // No timer is left to clear something copied later.
+      clip = "copied later";
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(CLIPBOARD_MS + 1000);
+      });
+      expect(clip).toBe("copied later");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("forgets a key that arrives after the dialog was closed, and when the page goes away", async () => {
     let release: (m: { key: string; generation: number }) => void = () => {};
     const discard = vi.fn(async () => null);
@@ -121,17 +161,19 @@ describe("Save your recovery key", () => {
     });
     render(<Host api={slow} />);
     fireEvent.click(await screen.findByRole("button", { name: "Not now" }));
-    await waitFor(() => expect(discard).toHaveBeenCalledTimes(1));
+    // Nothing was made yet, so there is nothing to forget.
+    expect(discard).not.toHaveBeenCalled();
     release(made(7));
-    // The late key is forgotten as well, and never shown.
-    await waitFor(() => expect(discard).toHaveBeenCalledTimes(2));
+    // The late key is forgotten by its own number, and never shown.
+    await waitFor(() => expect(discard).toHaveBeenCalledWith(7));
+    expect(screen.queryByTestId("recovery-key")).toBeNull();
     cleanup();
 
     const d2 = vi.fn(async () => null);
     render(<Host api={apiWith({ recoveryKeyDiscard: d2 })} />);
     await screen.findByTestId("recovery-key");
     cleanup();
-    expect(d2).toHaveBeenCalled();
+    expect(d2).toHaveBeenCalledWith(1);
   });
 
   it("says what failed and keeps the key on screen when saving or printing fails", async () => {
@@ -183,6 +225,7 @@ describe("Save your recovery key", () => {
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       expect(screen.getByText("dialog closed")).toBeTruthy();
       expect(discard).toHaveBeenCalledOnce();
+      expect(discard).toHaveBeenCalledWith(1);
       expect(confirm).not.toHaveBeenCalled();
       cleanup();
     }
