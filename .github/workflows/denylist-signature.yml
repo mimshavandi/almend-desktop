@@ -1,8 +1,7 @@
 name: denylist-signature
 # The list of blocked models (#1248) is read only if it is signed with the owner's key. Check that
 # on every change to the list, its signature, its key or the script (no secret: the check needs
-# only the public key). The owner signs by hand (docs/releasing.md); release-preview.yml checks
-# it again at release time.
+# only the public key). The owner signs by hand (docs/releasing.md); the release workflows don't check it yet (#1359).
 on:
   pull_request:
     paths:
