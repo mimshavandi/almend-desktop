@@ -68,10 +68,19 @@ export function ModelCheck({ api, modelId, modelName }: { api: Api; modelId: str
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [error, setError] = useState<string | null>(null);
   const [announce, setAnnounce] = useState("");
-  const trigger = useRef<HTMLButtonElement>(null);
+  // Always mounted, so focus has a place to return to when the button gives way to the result.
+  const home = useRef<HTMLDivElement>(null);
+  const runningRef = useRef(false);
   const lastAnnounce = useRef(0);
   const live = useRef(true);
-  useEffect(() => () => void (live.current = false), []);
+  useEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+      // The row went away (the model was removed, the page closed): the check stops.
+      if (runningRef.current) void api.modelCheckStop().catch(() => {});
+    };
+  }, [api]);
 
   useEffect(() => {
     let alive = true;
@@ -84,6 +93,7 @@ export function ModelCheck({ api, modelId, modelName }: { api: Api; modelId: str
   }, [api, modelId]);
 
   const running = phase.kind === "running";
+  runningRef.current = running;
 
   const start = useCallback(() => {
     setError(null);
@@ -128,15 +138,14 @@ export function ModelCheck({ api, modelId, modelName }: { api: Api; modelId: str
   };
 
   return (
-    <div className="model-check" data-testid="model-check">
+    <div className="model-check" data-testid="model-check" ref={home} tabIndex={-1}>
       {result === undefined && <Skeleton width="40%" />}
       {result === null && (
         <Button
-          ref={trigger}
           size="sm"
           variant="secondary"
           disabled={running}
-          aria-label={`Try ${modelName}`}
+          aria-label={`Try this model (${modelName})`}
           onClick={() => setPhase({ kind: "explain" })}
         >
           Try this model
@@ -144,7 +153,7 @@ export function ModelCheck({ api, modelId, modelName }: { api: Api; modelId: str
       )}
       {result != null && <ModelCheckResult result={result} busy={running} onRun={() => setPhase({ kind: "explain" })} onDelete={remove} />}
       {error !== null && <InlineMessage tone="error">{error}</InlineMessage>}
-      <Dialog open={open} onOpenChange={(o) => !o && close()} title="Try this model" size="medium" returnFocusTo={trigger} testId="model-check-dialog">
+      <Dialog open={open} onOpenChange={(o) => !o && close()} title="Try this model" size="medium" returnFocusTo={home} testId="model-check-dialog">
         {phase.kind === "explain" && (
           <>
             <ul>

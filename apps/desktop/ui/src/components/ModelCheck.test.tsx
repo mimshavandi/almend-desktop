@@ -36,25 +36,25 @@ function setup(saved: CheckResult | null) {
     modelCheckStop: async () => (calls.push("stop"), null),
     modelCheckDelete: async () => (calls.push("delete"), null),
   } as unknown as Api;
-  render(
+  const view = render(
     <TooltipProvider>
       <ModelCheck api={api} modelId="m" modelName="Model" />
     </TooltipProvider>,
   );
-  return { calls, emit: (e: CheckEvent) => act(() => send(e)), end: () => act(() => end()) };
+  return { unmount: view.unmount, calls, emit: (e: CheckEvent) => act(() => send(e)), end: () => act(() => end()) };
 }
 
 describe("ModelCheck", () => {
   it("only offers the check and starts nothing by itself", async () => {
     const { calls } = setup(null);
-    expect(await screen.findByRole("button", { name: "Try Model" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Try this model (Model)" })).toBeTruthy();
     expect(calls).toEqual([]);
     expect(screen.queryByText(/safe|secure|trusted|verified/i)).toBeNull();
   });
 
   it("explains what runs, then runs only after Start check, and shows progress", async () => {
     const { calls, emit } = setup(null);
-    fireEvent.click(await screen.findByRole("button", { name: "Try Model" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Try this model (Model)" }));
     expect(screen.getByText(/20 short test prompts/)).toBeTruthy();
     expect(screen.getByText(/Nothing is sent anywhere/)).toBeTruthy();
     expect(calls).toEqual([]);
@@ -66,7 +66,7 @@ describe("ModelCheck", () => {
 
   it("shows the counts in plain words with the fixed note after a finished run", async () => {
     const { emit } = setup(null);
-    fireEvent.click(await screen.findByRole("button", { name: "Try Model" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Try this model (Model)" }));
     fireEvent.click(screen.getByRole("button", { name: "Start check" }));
     emit({ kind: "finished", result: result() });
     const card = await screen.findByTestId("model-check-result");
@@ -88,7 +88,7 @@ describe("ModelCheck", () => {
 
   it("Stop asks the backend to stop, and a stopped run says nothing was saved", async () => {
     const { calls, emit } = setup(null);
-    fireEvent.click(await screen.findByRole("button", { name: "Try Model" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Try this model (Model)" }));
     fireEvent.click(screen.getByRole("button", { name: "Start check" }));
     emit({ kind: "progress", done: 3, total: 20 });
     fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
@@ -98,9 +98,35 @@ describe("ModelCheck", () => {
     expect(screen.queryByTestId("model-check-result")).toBeNull();
   });
 
+  it("closing the dialog while it runs stops the check", async () => {
+    const { calls, emit } = setup(null);
+    fireEvent.click(await screen.findByRole("button", { name: "Try this model (Model)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start check" }));
+    emit({ kind: "progress", done: 1, total: 20 });
+    await screen.findByTestId("model-check-progress");
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(calls).toContain("stop"));
+  });
+
+  it("stops the run when the row goes away", async () => {
+    const { calls, emit, unmount } = setup(null);
+    fireEvent.click(await screen.findByRole("button", { name: "Try this model (Model)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start check" }));
+    emit({ kind: "progress", done: 1, total: 20 });
+    unmount();
+    expect(calls).toContain("stop");
+  });
+
+  it("keeps focus in the row after the result is deleted", async () => {
+    setup(result());
+    fireEvent.click(await screen.findByRole("button", { name: "Delete result" }));
+    await screen.findByRole("button", { name: "Try this model (Model)" });
+    expect(document.querySelector("[data-testid=model-check]")).toBeTruthy();
+  });
+
   it("a failed run says why, saves nothing and can be retried", async () => {
     const { emit } = setup(null);
-    fireEvent.click(await screen.findByRole("button", { name: "Try Model" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Try this model (Model)" }));
     fireEvent.click(screen.getByRole("button", { name: "Start check" }));
     emit({ kind: "failed", message: "Model couldn't be loaded." });
     expect(await screen.findByText(/Model couldn't be loaded. Nothing was saved./)).toBeTruthy();
@@ -113,6 +139,6 @@ describe("ModelCheck", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Delete result" }));
     await waitFor(() => expect(screen.queryByTestId("model-check-result")).toBeNull());
     expect(calls).toEqual(["delete"]);
-    expect(await screen.findByRole("button", { name: "Try Model" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Try this model (Model)" })).toBeTruthy();
   });
 });

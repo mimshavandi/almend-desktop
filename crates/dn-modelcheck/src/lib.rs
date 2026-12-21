@@ -282,6 +282,17 @@ mod tests {
         }
     }
 
+    /// FNV-1a over the case file. Changing the prompts changes this and fails the test: bump
+    /// `TEST_SET` (so saved results show as out of date), then update both numbers here.
+    #[test]
+    fn the_test_set_version_is_pinned_to_the_case_file() {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in CASE_FILE.bytes() {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+        assert_eq!((TEST_SET, h), ("1", 2_348_801_247_419_843_027));
+    }
+
     #[test]
     fn the_counts_keep_failures_empty_replies_and_refused_calls_apart() {
         let c = StopReason::Completed;

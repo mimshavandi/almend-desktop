@@ -195,6 +195,10 @@ async fn run(
         finished_at_ms: now_ms(),
         counts: Counts::from_outcomes(&runs),
     };
+    // Stop pressed while the last prompt finished: nothing is saved.
+    if cancel.is_cancelled() {
+        return CheckEvent::Stopped;
+    }
     // The file must still be the one the check started on.
     match local.check_target(id).await {
         Ok(now) if now == identity => {}
