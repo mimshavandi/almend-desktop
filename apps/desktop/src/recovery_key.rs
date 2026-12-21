@@ -323,7 +323,11 @@ fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
                 .parent()
                 .filter(|d| !d.as_os_str().is_empty())
                 .unwrap_or_else(|| std::path::Path::new("."));
-            std::fs::File::open(dir)?.sync_all()?;
+            // The file is saved already: a file system that can't sync a folder (some return
+            // EINVAL) doesn't make that a failure.
+            if let Err(e) = std::fs::File::open(dir).and_then(|d| d.sync_all()) {
+                tracing::warn!("couldn't sync the folder after saving the recovery key file: {e}");
+            }
         }
         Ok(())
     })();

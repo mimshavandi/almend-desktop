@@ -162,6 +162,16 @@ describe("When the key is missing (design \"Encrypted data\" §3)", () => {
     expect(s.restartApp).not.toHaveBeenCalled();
   });
 
+  it("says an unfinished move of the old data is in the way", async () => {
+    const s = await missing();
+    const message = "Almend is part-way through setting your old data aside. Choose Start with an empty Almend to finish, or close and open Almend again.";
+    s.recoverWithKey.mockRejectedValueOnce({ code: "recovery_pending", message });
+    fireEvent.change(screen.getByLabelText("Recovery key"), { target: { value: "ABCD" } });
+    fireEvent.click(screen.getByRole("button", { name: "Open my data" }));
+    expect(await screen.findByText(`Couldn't open your data. ${message}`)).toBeTruthy();
+    expect(s.restartApp).not.toHaveBeenCalled();
+  });
+
   it("opens the Node's help and starts empty only by choice, deleting nothing itself", async () => {
     const s = await missing();
     fireEvent.click(screen.getByRole("button", { name: "Restore from a paired Node" }));

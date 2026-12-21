@@ -3,7 +3,10 @@
 //! blocks anything. It says "encrypted" or "not encrypted" only when the system said so, and
 //! "can't tell" otherwise, with the reason.
 //!
-//! - macOS: `fdesetup status` (FileVault on or off). Works without administrator rights.
+//! - macOS: the volume the data folder is on (`df`), then `diskutil info -plist <volume>`
+//!   (FileVault on or off for that volume, which may not be the startup disk). `fdesetup status` is read only to see
+//!   that encryption or decryption is still running, which is "can't tell" and not "encrypted".
+//!   Neither needs administrator rights.
 //! - Linux: the device behind the data folder (`findmnt`), and whether `lsblk` finds a
 //!   `crypt` layer (LUKS or plain dm-crypt) under it. No such layer is **not** "not encrypted":
 //!   an encrypted home folder (ecryptfs, fscrypt) or a self-encrypting drive can't be seen.
@@ -54,8 +57,7 @@ pub enum DiskEncryption {
 pub fn check(dir: &Path) -> DiskEncryption {
     #[cfg(target_os = "macos")]
     {
-        let _ = dir;
-        mac()
+        mac(dir)
     }
     #[cfg(target_os = "linux")]
     {
@@ -71,26 +73,70 @@ pub fn check(dir: &Path) -> DiskEncryption {
 }
 
 #[cfg(target_os = "macos")]
-fn mac() -> DiskEncryption {
-    match run(&["/usr/bin/fdesetup"], &["status"]) {
-        Some(out) => parse_fdesetup(&out),
-        None => DiskEncryption::Unknown { why: Why::NoAnswer },
+fn mac(dir: &Path) -> DiskEncryption {
+    let no_answer = DiskEncryption::Unknown { why: Why::NoAnswer };
+    let Some(path) = dir.to_str() else {
+        return no_answer;
+    };
+    // The startup disk's progress: while FileVault is turning on or off, "On" doesn't yet
+    // mean the data is encrypted. (It says nothing of another volume, which is answered
+    // as "can't tell" too: the safe side.)
+    if run(&["/usr/bin/fdesetup"], &["status"]).is_some_and(|out| filevault_is_changing(&out)) {
+        return no_answer;
     }
+    // `diskutil` takes a volume or a mount point, not any folder: the folder's volume first.
+    run(&["/bin/df"], &["-P", path])
+        .and_then(|out| parse_df_device(&out))
+        .and_then(|device| {
+            run(
+                &["/usr/sbin/diskutil"],
+                &["info", "-plist", device.as_str()],
+            )
+        })
+        .and_then(|out| parse_diskutil_filevault(&out))
+        .map_or(no_answer, |on| {
+            if on {
+                DiskEncryption::Encrypted {
+                    method: Method::FileVault,
+                }
+            } else {
+                DiskEncryption::NotEncrypted {
+                    method: Method::FileVault,
+                }
+            }
+        })
 }
 
-/// `fdesetup status` starts with "FileVault is On." or "FileVault is Off."; more lines
-/// (deferred enablement, progress) may follow and don't change the first.
+/// The device `df -P <folder>` names on its second line: a `/dev/...` node. A network share or
+/// anything else has no volume `diskutil` can answer for.
 #[cfg(any(target_os = "macos", test))]
-fn parse_fdesetup(out: &str) -> DiskEncryption {
-    let first = out.lines().next().unwrap_or("").trim();
-    match first {
-        "FileVault is On." => DiskEncryption::Encrypted {
-            method: Method::FileVault,
-        },
-        "FileVault is Off." => DiskEncryption::NotEncrypted {
-            method: Method::FileVault,
-        },
-        _ => DiskEncryption::Unknown { why: Why::NoAnswer },
+fn parse_df_device(out: &str) -> Option<String> {
+    let device = out.lines().nth(1)?.split_whitespace().next()?;
+    device.starts_with("/dev/").then(|| device.to_string())
+}
+
+/// `fdesetup status` says "Encryption in progress", "Decryption in progress" or "Deferred
+/// enablement" on a line of its own while FileVault is changing.
+#[cfg(any(target_os = "macos", test))]
+fn filevault_is_changing(out: &str) -> bool {
+    out.lines().any(|l| {
+        let l = l.to_ascii_lowercase();
+        l.contains("in progress") || l.contains("deferred")
+    })
+}
+
+/// The `FileVault` key of `diskutil info -plist`: true or false for the volume asked about,
+/// `None` when it isn't there (a volume that can't be FileVault-encrypted, or another answer).
+#[cfg(any(target_os = "macos", test))]
+fn parse_diskutil_filevault(out: &str) -> Option<bool> {
+    let rest = out.split("<key>FileVault</key>").nth(1)?;
+    let value = rest.trim_start();
+    if value.starts_with("<true/>") {
+        Some(true)
+    } else if value.starts_with("<false/>") {
+        Some(false)
+    } else {
+        None
     }
 }
 
@@ -212,41 +258,50 @@ mod tests {
     use super::*;
 
     #[test]
-    fn filevault_on_and_off_are_read_from_the_first_line() {
-        assert_eq!(
-            parse_fdesetup("FileVault is On.\n"),
-            DiskEncryption::Encrypted {
-                method: Method::FileVault
-            }
-        );
-        assert_eq!(
-            parse_fdesetup("FileVault is On.\nEncryption in progress: Percent completed = 12\n"),
-            DiskEncryption::Encrypted {
-                method: Method::FileVault
-            }
-        );
-        assert_eq!(
-            parse_fdesetup("FileVault is Off.\n"),
-            DiskEncryption::NotEncrypted {
-                method: Method::FileVault
-            }
-        );
+    fn filevault_is_read_from_the_volume_asked_about() {
+        let plist = |v: &str| {
+            format!(
+                "<dict>\n\t<key>Encryption</key>\n\t<true/>\n\t<key>FileVault</key>\n\t{v}\n\t<key>Locked</key>\n\t<false/>\n</dict>"
+            )
+        };
+        assert_eq!(parse_diskutil_filevault(&plist("<true/>")), Some(true));
+        assert_eq!(parse_diskutil_filevault(&plist("<false/>")), Some(false));
+        // No key (a volume that can't be FileVault-encrypted), or something else: no answer.
+        for out in [
+            "",
+            "<dict><key>Encryption</key><true/></dict>",
+            "<key>FileVault</key><string>Yes</string>",
+            "Error: could not find disk",
+        ] {
+            assert_eq!(parse_diskutil_filevault(out), None, "{out:?}");
+        }
     }
 
     #[test]
-    fn anything_else_from_fdesetup_is_no_answer() {
+    fn df_names_the_volume_or_nothing() {
+        let df = "Filesystem 512-blocks Used Available Capacity iused ifree %iused Mounted on\n/dev/disk3s5 7805330720 7160793928 601817536 93% 10634007 3009087680 0% /System/Volumes/Data\n";
+        assert_eq!(parse_df_device(df).as_deref(), Some("/dev/disk3s5"));
         for out in [
             "",
-            "\n",
-            "Error: not permitted",
-            "filevault is on",
-            "FileVault is On",
+            "Filesystem\n",
+            "Filesystem x\n//server/share 1 1 1 1% /Volumes/share\n",
+            "Filesystem x\nmap auto_home 0 0 0 100% /System/Volumes/Data/home\n",
         ] {
-            assert_eq!(
-                parse_fdesetup(out),
-                DiskEncryption::Unknown { why: Why::NoAnswer },
-                "{out:?}"
-            );
+            assert_eq!(parse_df_device(out), None, "{out:?}");
+        }
+    }
+
+    #[test]
+    fn filevault_still_turning_on_or_off_is_not_an_answer() {
+        for out in [
+            "FileVault is On.\nEncryption in progress: Percent completed = 12\n",
+            "FileVault is Off.\nDecryption in progress: Percent completed = 40\n",
+            "FileVault is Off.\nDeferred enablement appears to be active for user 'bob'.\n",
+        ] {
+            assert!(filevault_is_changing(out), "{out:?}");
+        }
+        for out in ["FileVault is On.\n", "FileVault is Off.\n", ""] {
+            assert!(!filevault_is_changing(out), "{out:?}");
         }
     }
 

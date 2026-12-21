@@ -314,6 +314,10 @@ pub async fn recover_with_key(
             "recovery_wrong",
             "That recovery key doesn't open this data. Check it for a typo.",
         ),
+        RecoverError::MoveUnfinished => crate::error::IpcError::new(
+            "recovery_pending",
+            "Almend is part-way through setting your old data aside. Choose Start with an empty Almend to finish, or close and open Almend again.",
+        ),
         RecoverError::Other(e) => crate::error::IpcError::new("recovery_key", e.to_string()),
     })?;
     claim.keep();

@@ -1104,6 +1104,12 @@ pub enum RecoverError {
     /// The key is well formed and doesn't open this data (or there is no recovery key for it).
     #[error("that recovery key doesn't open this data")]
     Wrong,
+    /// "Start with an empty Almend" was cut short and not put back: the old data is half
+    /// moved aside, and opening it now would be undone by the next start finishing the move.
+    #[error(
+        "Almend is part-way through setting your old data aside. Choose Start with an empty Almend to finish, or close and open Almend again"
+    )]
+    MoveUnfinished,
     #[error(transparent)]
     Other(#[from] OpenError),
 }
@@ -1115,6 +1121,9 @@ pub enum RecoverError {
 /// now been typed. Nothing in the database changes.
 pub fn recover(db: &Path, store: &dyn SecretStore, key: &RecoveryKey) -> Result<(), RecoverError> {
     let edit = keys_edit();
+    if set_aside_marker(db).exists() {
+        return Err(RecoverError::MoveUnfinished);
+    }
     let keys = keys_path(db);
     let mut w = read_keys(&keys)
         .filter(|w| w.state == Some(KeysState::Ready))
@@ -1202,7 +1211,10 @@ fn move_aside(files: &[PathBuf], stamp: i64, moved: &mut Vec<PathBuf>) -> Result
         if f.exists() && aside_name(f, stamp).exists() {
             return Err(OpenError::KeysFile(
                 aside_name(f, stamp),
-                std::io::Error::new(std::io::ErrorKind::AlreadyExists, "already there"),
+                std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "a file with this name is already there: move or delete it, then start Almend again",
+                ),
             ));
         }
     }
@@ -1225,12 +1237,22 @@ fn move_aside(files: &[PathBuf], stamp: i64, moved: &mut Vec<PathBuf>) -> Result
 /// back and the folder is as it was; if the process ends in the middle, the next start
 /// finishes the move ([`resume_set_aside`]), so the database is never apart from its log.
 pub fn set_aside(db: &Path, stamp: i64) -> Result<(), OpenError> {
+    // A move cut short earlier is finished first.
+    resume_set_aside(db)?;
     let _edit = keys_edit();
     let marker = set_aside_marker(db);
     let fail = |e| OpenError::KeysFile(marker.clone(), e);
-    // Made whole or not at all: a half-written marker can't be read as a time.
+    // Made whole or not at all: written and synced under another name, then renamed, so
+    // after a crash the marker is either not there or exactly the time and a line end. The
+    // line end is last, so a marker cut short can't read as a different time.
     let tmp = sidecar(&marker, ".tmp");
-    std::fs::write(&tmp, stamp.to_string()).map_err(fail)?;
+    (|| {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(format!("{stamp}\n").as_bytes())?;
+        f.sync_all()
+    })()
+    .map_err(fail)?;
     std::fs::rename(&tmp, &marker).map_err(fail)?;
     sync_dir(db)?;
     let mut moved = Vec::new();
@@ -1242,7 +1264,9 @@ pub fn set_aside(db: &Path, stamp: i64) -> Result<(), OpenError> {
                 return Err(e);
             }
         }
+        // Put back: the marker goes, and its removal is made durable so it can't come back.
         let _ = std::fs::remove_file(&marker);
+        let _ = sync_dir(db);
         return Err(e);
     }
     std::fs::remove_file(&marker).map_err(fail)?;
@@ -1258,9 +1282,12 @@ fn resume_set_aside(db: &Path) -> Result<(), OpenError> {
         return Ok(());
     }
     let _edit = keys_edit();
-    let stamp = std::fs::read_to_string(&marker)
-        .ok()
-        .and_then(|t| t.trim().parse::<i64>().ok());
+    // Only exactly what was written: the digits and the line end that comes last.
+    let stamp = std::fs::read_to_string(&marker).ok().and_then(|t| {
+        t.strip_suffix('\n')
+            .filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|d| d.parse::<i64>().ok())
+    });
     if let Some(stamp) = stamp {
         move_aside(&aside_files(db), stamp, &mut Vec::new())?;
     }
@@ -2289,7 +2316,7 @@ mod tests {
         install_with_recovery(&dir, &store);
         std::fs::write(sidecar(&dir.db(), "-wal"), b"unflushed").unwrap();
         // As if the process ended after the marker and the log file had moved, nothing else.
-        std::fs::write(set_aside_marker(&dir.db()), b"42").unwrap();
+        std::fs::write(set_aside_marker(&dir.db()), b"42\n").unwrap();
         std::fs::rename(
             sidecar(&dir.db(), "-wal"),
             sidecar(&sidecar(&dir.db(), "-wal"), ".set-aside-42"),
@@ -2307,6 +2334,57 @@ mod tests {
                 "{f} was not moved aside"
             );
         }
+    }
+
+    #[test]
+    fn a_marker_that_is_not_exactly_the_time_and_a_line_end_is_not_read_as_one() {
+        for (marker, expect_moved) in [
+            (&b"42\n"[..], true),
+            (b"42", false),
+            (b"4", false),
+            (b"", false),
+            (b"42\n\n", false),
+            (b"-42\n", false),
+        ] {
+            let dir = TempDir::new();
+            install_with_recovery(&dir, &MemoryStore::new());
+            std::fs::write(set_aside_marker(&dir.db()), marker).unwrap();
+            let opened = open_main(&dir.db(), &MemoryStore::new(), &[]);
+            let moved = dir.0.join("almend.sqlite3.set-aside-42").exists();
+            assert_eq!(moved, expect_moved, "{marker:?}");
+            drop(opened);
+        }
+    }
+
+    #[test]
+    fn a_recovery_key_is_refused_while_a_move_is_unfinished_and_starting_empty_finishes_it() {
+        let dir = TempDir::new();
+        let key = install_with_recovery(&dir, &MemoryStore::new());
+        std::fs::write(set_aside_marker(&dir.db()), b"5\n").unwrap();
+        assert!(matches!(
+            recover(&dir.db(), &MemoryStore::new(), &key).err().unwrap(),
+            RecoverError::MoveUnfinished
+        ));
+        // Nothing was opened or changed by the refusal.
+        assert!(dir.db().exists() && dir.0.join(KEYS_FILE).exists());
+        set_aside(&dir.db(), 6).unwrap();
+        assert!(!set_aside_marker(&dir.db()).exists());
+        assert!(dir.0.join("almend.sqlite3.set-aside-5").exists());
+        assert!(!dir.db().exists());
+    }
+
+    #[test]
+    fn a_name_already_taken_says_what_to_do() {
+        let dir = TempDir::new();
+        install_with_recovery(&dir, &MemoryStore::new());
+        std::fs::write(set_aside_marker(&dir.db()), b"8\n").unwrap();
+        std::fs::write(dir.0.join("almend.sqlite3.set-aside-8"), b"in the way").unwrap();
+        let err = open_main(&dir.db(), &MemoryStore::new(), &[])
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("move or delete it"), "{err}");
+        // Nothing was lost: the database and the keys are where they were.
+        assert!(dir.db().exists() && dir.0.join(KEYS_FILE).exists());
     }
 
     #[test]
