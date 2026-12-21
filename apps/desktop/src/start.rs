@@ -62,10 +62,45 @@ fn without_home(text: &str) -> String {
     let mut out = text.to_string();
     for var in ["HOME", "USERPROFILE"] {
         if let Some(home) = std::env::var_os(var) {
-            let home = home.to_string_lossy();
-            if home.len() > 1 {
-                out = out.replace(&*home, "~");
-            }
+            out = replace_path(&out, &home.to_string_lossy(), "~");
+        }
+    }
+    out
+}
+
+/// `text` with the path `home` replaced by `to`, but only where `home` is a whole path: not
+/// followed or preceded by more of a name (`/Users/bob` is not in `/Users/bobby`, nor in
+/// `/mnt/Users/bob`). Letters' case is ignored on Windows, where paths are.
+fn replace_path(text: &str, home: &str, to: &str) -> String {
+    let home = home.trim_end_matches(['/', '\\']);
+    if home.len() < 2 {
+        return text.to_string();
+    }
+    let name_char = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
+    let same = |a: &str, b: &str| {
+        if cfg!(windows) {
+            a.eq_ignore_ascii_case(b)
+        } else {
+            a == b
+        }
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < text.len() {
+        let hit = text.is_char_boundary(i)
+            && text.is_char_boundary((i + home.len()).min(text.len()))
+            && text
+                .get(i..i + home.len())
+                .is_some_and(|part| same(part, home))
+            && !text[..i].chars().next_back().is_some_and(name_char)
+            && !text[i + home.len()..].chars().next().is_some_and(name_char);
+        if hit {
+            out.push_str(to);
+            i += home.len();
+        } else {
+            let c = text[i..].chars().next().expect("a character");
+            out.push(c);
+            i += c.len_utf8();
         }
     }
     out
@@ -214,6 +249,29 @@ mod tests {
             json(&Protection::Plain(PlainWhy::EncryptionFailed("x".into()))),
             r#"{"state":"not_encrypted","reason":"encryption_failed"}"#
         );
+    }
+
+    #[test]
+    fn only_a_whole_path_becomes_a_tilde() {
+        let r = |t: &str| replace_path(t, "/Users/bob", "~");
+        assert_eq!(r("in /Users/bob/data: full"), "in ~/data: full");
+        assert_eq!(r("in /Users/bob: full"), "in ~: full");
+        assert_eq!(r("/Users/bob"), "~");
+        assert_eq!(r("/Users/bobby/data"), "/Users/bobby/data");
+        assert_eq!(r("/Users/bob.old/data"), "/Users/bob.old/data");
+        assert_eq!(r("/mnt/Users/bob/data"), "/mnt/Users/bob/data");
+        assert_eq!(r("/Users/bob and /Users/bobby"), "~ and /Users/bobby");
+        assert_eq!(r("ünï /Users/bob/ü"), "ünï ~/ü");
+        // A home of "/" or one character is never replaced: it would be every slash.
+        assert_eq!(replace_path("a/b", "/", "~"), "a/b");
+        // A home written with a trailing separator still matches the path inside it.
+        assert_eq!(replace_path("/Users/bob/x", "/Users/bob/", "~"), "~/x");
+        if cfg!(windows) {
+            assert_eq!(
+                replace_path(r"c:\users\bob\x", r"C:\Users\bob", "~"),
+                r"~\x"
+            );
+        }
     }
 
     #[test]
