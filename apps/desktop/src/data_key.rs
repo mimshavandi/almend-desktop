@@ -1332,6 +1332,24 @@ fn take_marker_back(
 /// now, before anything is looked at. A marker that can't be read as a time was cut short
 /// before anything moved, and is removed.
 fn resume_set_aside(db: &Path) -> Result<(), OpenError> {
+    match finish_set_aside(db) {
+        // The marker is still there, so the move is still part-way: said as that (the person
+        // was told to press the button that failed again), unless the error already says what
+        // to do about a file in the way or a marker that stays.
+        Err(e)
+            if !matches!(
+                e,
+                OpenError::AsideTaken(_) | OpenError::MarkerStays(_) | OpenError::MoveUnfinished
+            ) && set_aside_marker(db).try_exists().unwrap_or(true) =>
+        {
+            tracing::warn!("couldn't finish moving the data aside: {e}");
+            Err(OpenError::MoveUnfinished)
+        }
+        other => other,
+    }
+}
+
+fn finish_set_aside(db: &Path) -> Result<(), OpenError> {
     let marker = set_aside_marker(db);
     if !marker.try_exists().unwrap_or(false) {
         return Ok(());
@@ -2275,6 +2293,26 @@ mod tests {
         assert!(!folder_cant_be_synced(&Error::from(
             ErrorKind::PermissionDenied
         )));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finishing_an_unfinished_move_that_fails_again_says_it_is_still_part_way() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new();
+        install_with_recovery(&dir, &MemoryStore::new());
+        std::fs::write(set_aside_marker(&dir.db()), b"5\n").unwrap();
+        std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let moved_by_set_aside = set_aside(&dir.db(), 6);
+        let moved_by_start = open_main(&dir.db(), &MemoryStore::new(), &[]).err();
+        std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // (A process that ignores permissions can move the files: nothing to check.)
+        if dir.db().exists() {
+            assert!(matches!(moved_by_set_aside, Err(OpenError::MoveUnfinished)));
+            assert!(matches!(moved_by_start, Some(OpenError::MoveUnfinished)));
+            // The marker is still there for the next try.
+            assert!(set_aside_marker(&dir.db()).exists());
+        }
     }
 
     #[test]
