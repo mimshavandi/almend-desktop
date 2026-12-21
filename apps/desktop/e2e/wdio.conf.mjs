@@ -74,6 +74,46 @@ async function sizeWindow() {
   console.log(`window held at ${JSON.stringify(seen[seen.length - 1])} inner`);
 }
 
+/**
+ * The first start on a new data dir opens the recovery key's dialog by itself (ADR-0038): it
+ * covers the whole window until the person chooses Not now (or saves the key). The specs are
+ * about everything else, so this does what a person who isn't saving a key does. If anything
+ * else still covers the sidebar's New chat button, it is logged, so a run says what it was.
+ */
+async function settleStart() {
+  const { browser } = await import("@wdio/globals");
+  await browser.waitUntil(
+    async () =>
+      browser.execute(
+        () =>
+          document.querySelector('[data-testid="new-chat"]') !== null ||
+          document.querySelector('[data-testid="recovery-key-dialog"]') !== null,
+      ),
+    { timeout: 60_000, timeoutMsg: "the app showed neither its sidebar nor the recovery key dialog" },
+  );
+  const dismissed = await browser.execute(() => {
+    const dialog = document.querySelector('[data-testid="recovery-key-dialog"]');
+    const notNow = dialog && [...dialog.querySelectorAll("button")].find((b) => b.textContent.trim() === "Not now");
+    notNow?.click();
+    return notNow !== undefined && notNow !== null;
+  });
+  if (dismissed) {
+    await browser.waitUntil(
+      async () => browser.execute(() => document.querySelector('[data-testid="recovery-key-dialog"]') === null),
+      { timeout: 10_000, timeoutMsg: "the recovery key dialog stayed open after Not now" },
+    );
+    console.log("recovery key dialog: chose Not now");
+  }
+  const covered = await browser.execute(() => {
+    const b = document.querySelector('[data-testid="new-chat"]');
+    if (!b) return null;
+    const r = b.getBoundingClientRect();
+    const e = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+    return e && !b.contains(e) ? e.outerHTML.slice(0, 400) : null;
+  });
+  if (covered !== null) console.log(`New chat is covered by: ${covered}`);
+}
+
 export const config = {
   runner: "local",
   // Explicit order: the chat scenario counts conversations from an empty data dir.
@@ -119,10 +159,12 @@ export const config = {
   // the size every session starts with, and again after reloadSession() relaunches the app.
   async before() {
     await sizeWindow();
+    await settleStart();
   },
 
   async onReload() {
     await sizeWindow();
+    await settleStart();
   },
 
   afterSession() {
