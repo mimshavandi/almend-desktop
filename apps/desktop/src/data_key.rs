@@ -1009,9 +1009,17 @@ fn remove_if_there(path: &Path) -> Result<(), OpenError> {
 fn sync_dir(path: &Path) -> Result<(), OpenError> {
     #[cfg(unix)]
     if let Some(dir) = path.parent() {
-        std::fs::File::open(dir)
-            .and_then(|d| d.sync_all())
-            .map_err(|e| OpenError::KeysFile(path.to_path_buf(), e))?;
+        match std::fs::File::open(dir).and_then(|d| d.sync_all()) {
+            Ok(()) => {}
+            // Some file systems can't sync a folder (EINVAL, "not supported"): what was
+            // renamed or removed is as safe there as it can be made, and not a failure.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::InvalidInput | std::io::ErrorKind::Unsupported
+                ) => {}
+            Err(e) => return Err(OpenError::KeysFile(path.to_path_buf(), e)),
+        }
     }
     #[cfg(not(unix))]
     let _ = path;
@@ -1253,7 +1261,12 @@ pub fn set_aside(db: &Path, stamp: i64) -> Result<(), OpenError> {
     })()
     .map_err(fail)?;
     std::fs::rename(&tmp, &marker).map_err(fail)?;
-    sync_dir(db)?;
+    if let Err(e) = sync_dir(db) {
+        // Nothing has moved. The marker goes again, or the next start would move the data
+        // aside although the person was told it couldn't be.
+        take_marker_back(db, &marker)?;
+        return Err(e);
+    }
     let mut moved = Vec::new();
     if let Err(e) = move_aside(&aside_files(db), stamp, &mut moved) {
         for m in moved.iter().rev() {
@@ -1264,12 +1277,26 @@ pub fn set_aside(db: &Path, stamp: i64) -> Result<(), OpenError> {
             }
         }
         // Put back: the marker goes, and its removal is made durable so it can't come back.
-        let _ = std::fs::remove_file(&marker);
-        let _ = sync_dir(db);
+        take_marker_back(db, &marker)?;
         return Err(e);
     }
     std::fs::remove_file(&marker).map_err(fail)?;
     sync_dir(db)
+}
+
+/// The move didn't happen, so its marker must not stay: the next start would carry it out.
+/// If it can't be removed that is said, with what will happen, not reported as a clean undo.
+fn take_marker_back(db: &Path, marker: &Path) -> Result<(), OpenError> {
+    remove_if_there(marker)
+        .and_then(|()| sync_dir(db))
+        .map_err(|_| {
+            OpenError::KeysFile(
+                marker.to_path_buf(),
+                std::io::Error::other(
+                    "your data is back where it was, but this file would move it aside the next time Almend opens: close Almend and delete this file first",
+                ),
+            )
+        })
 }
 
 /// A start finds the marker [`set_aside`] left: the move was cut short, so it is finished
@@ -2169,6 +2196,19 @@ mod tests {
         assert!(!set_aside_marker(&dir.db()).exists());
         assert!(dir.0.join("almend.sqlite3.set-aside-5").exists());
         assert!(!dir.db().exists());
+    }
+
+    #[test]
+    fn a_marker_that_cant_be_taken_back_is_said_not_reported_as_a_clean_undo() {
+        let dir = TempDir::new();
+        install_with_recovery(&dir, &MemoryStore::new());
+        // A folder where the marker is: it can't be removed as a file.
+        let marker = set_aside_marker(&dir.db());
+        std::fs::create_dir(&marker).unwrap();
+        let err = take_marker_back(&dir.db(), &marker).err().unwrap();
+        assert!(err.to_string().contains("close Almend"), "{err}");
+        std::fs::remove_dir(&marker).unwrap();
+        assert!(take_marker_back(&dir.db(), &marker).is_ok());
     }
 
     #[test]
