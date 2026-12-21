@@ -1040,7 +1040,32 @@ impl AppState {
                 failed.push("chats, settings and keys");
             }
         }
+        // An encrypted database goes with its key: older copies and their keys now; the key
+        // to this one and the file itself in the last step, by restarting the app (the
+        // command does that, once nothing here has failed).
+        if let Some(db) = self.encrypted_db_path() {
+            let st = Arc::clone(self);
+            match tokio::task::spawn_blocking(move || {
+                crate::data_key::delete_older(&db, st.keys.store.as_ref())
+            })
+            .await
+            {
+                Ok(more) => failed.extend(more),
+                Err(e) => {
+                    tracing::warn!("delete task failed: {e}");
+                    failed.push("older copies of your data");
+                }
+            }
+        }
         failed
+    }
+
+    /// The main database's file when it is encrypted: what "Delete all local data" removes
+    /// together with its key, by restarting the app.
+    pub fn encrypted_db_path(&self) -> Option<std::path::PathBuf> {
+        matches!(self.protection, crate::data_key::Protection::Encrypted)
+            .then(|| self.main_db_path())
+            .flatten()
     }
 
     /// What "Delete all local data" would remove from the keychain, in the user's words

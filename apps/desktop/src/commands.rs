@@ -158,6 +158,7 @@ pub async fn local_data_summary(state: AppStateRef<'_>) -> IpcResult<LocalDataSu
 /// keeps going after a failure and reports what could not be deleted. The UI reloads after.
 #[tauri::command]
 pub async fn delete_all_local_data(
+    app: tauri::AppHandle,
     state: AppStateRef<'_>,
     webview: tauri::Webview,
 ) -> IpcResult<()> {
@@ -167,6 +168,30 @@ pub async fn delete_all_local_data(
         failed.push("window storage");
     }
     if failed.is_empty() {
+        // The encrypted database and its keys file are open here: with the key removed,
+        // they are deleted by the next start, which is a new install. Only when nothing
+        // else failed: otherwise the person tries again and the app goes on as it is.
+        if let Some(db) = state.encrypted_db_path() {
+            let st = Arc::clone(state.inner());
+            let more = tauri::async_runtime::spawn_blocking(move || {
+                crate::data_key::delete_live(&db, st.keys.store.as_ref())
+            })
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!("delete task failed: {e}");
+                vec!["your data file and its key file"]
+            });
+            if !more.is_empty() {
+                return Err(IpcError::new(
+                    "partial",
+                    format!(
+                        "Some data could not be deleted: {}. Try again.",
+                        more.join(", ")
+                    ),
+                ));
+            }
+            app.request_restart();
+        }
         Ok(())
     } else {
         Err(IpcError::new(

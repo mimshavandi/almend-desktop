@@ -1084,7 +1084,7 @@ function GeneralPage({ api, info }: { api: Api; info: AppInfo | null }) {
           <div className="row-main">
             <span className="dn-help">
               Chats, projects, settings, tool history, downloaded models, and the keys and sign-ins Almend saved in your
-              keychain. You can't undo this.
+              keychain, and the key that opens them. You can't undo this.
             </span>
           </div>
           <div className="row-actions">
