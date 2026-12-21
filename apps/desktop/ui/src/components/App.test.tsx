@@ -705,6 +705,7 @@ function fakeApi() {
     addFreePlanServer: async () => catalog(),
     setGeminiRegion: async () => catalog(),
     checkProviderKey: async () => 0,
+    denylistStatus: async () => ({ state: "active", issued: "2026-12-20", stale: false, message: null }),
     watchLocalModels: async (onEvent) => {
       localSink = onEvent;
       return localRows;
@@ -2981,11 +2982,13 @@ describe("Pinned projects and chats (#1141)", () => {
     fireEvent.submit(input.closest("form")!);
     await waitFor(() => expect(project.renames).toEqual([["c1", "Final notes"]]));
     // Renaming hands focus back to the chat's row on the next frame; a menu opened before that
-    // loses focus and closes.
-    await waitFor(() =>
-      expect(document.activeElement).toBe(
-        within(screen.getByTestId("project-chats")).getByRole("button", { name: /^Final notes/ }),
-      ),
+    // loses focus and closes. The renders before it can pass 1 s on a loaded machine.
+    await waitFor(
+      () =>
+        expect(document.activeElement).toBe(
+          within(screen.getByTestId("project-chats")).getByRole("button", { name: /^Final notes/ }),
+        ),
+      { timeout: 4_000 },
     );
     await homeChatMenuItem("Final notes", "Delete");
     expect(await screen.findByText("Deleted “Final notes”")).toBeTruthy();
@@ -3210,6 +3213,9 @@ describe("Move a chat into or out of a project (#136)", () => {
     await openTitleMenu();
     fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
     expect(await screen.findByText("Deleted “Loose chat”")).toBeTruthy();
+    // Focus moves to New chat on the next frame, found by a document lookup: wait for it, so
+    // it can't land in the next test's window and close a menu there.
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("new-chat")));
   });
 
   it("New project… moves the chat into the project once it is created", async () => {

@@ -413,6 +413,7 @@ pub async fn pull(
             "That model version isn't valid. Open the model again.",
         ));
     }
+    local.refuse_repo(&repo).map_err(IpcError::invalid)?;
     let key = pull_key(&repo, &sha, &variant);
     let (k2, p2) = (key.clone(), Arc::clone(&pulls));
     let work = async move {
