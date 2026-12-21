@@ -195,7 +195,7 @@ function RecoveryRow({ api }: { api: Api }) {
           A recovery key opens your data again if this computer's password store loses Almend's key, for example after
           a reinstall or a new user account. Almend doesn't keep it.
           {status.made_at !== null &&
-            ` Made on ${madeOn(status.made_at)}. Making a new one stops the old one working.`}
+            ` Made on ${madeOn(status.made_at)}. Making a new one stops the old one working. Backups made before then still open with the old key.`}
         </span>
         {status.plain_copy && (
           <span className="dn-help" data-testid="plain-copy">

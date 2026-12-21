@@ -1,16 +1,17 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMockApi } from "../ipc/mock";
 import type { Api } from "../ipc/commands";
 import type { RecoveryStatus } from "../ipc/types";
-import { RecoveryKeyDialog, keyLines, keySpoken } from "./RecoveryKeyDialog";
+import { CLIPBOARD_MS, RecoveryKeyDialog, keyLines, keySpoken } from "./RecoveryKeyDialog";
 import { StoredOnThisComputer, madeOn } from "./StoredOnThisComputer";
 import { TooltipProvider } from "./primitives";
 import { ToastProvider } from "./toast";
 
 afterEach(cleanup);
 
+const made = (generation = 1) => ({ key: KEY, generation });
 const KEY = "K7QM-2XD9-HTR4-WB6N-3FPA-Y8CE-V5ZJ-4GLU-H2SD-9XTQ-MN7R-KB3W-E6PA-C8YF";
 
 function Host({ api, onMade }: { api: Api; onMade?: (s: RecoveryStatus) => void }) {
@@ -24,7 +25,7 @@ function Host({ api, onMade }: { api: Api; onMade?: (s: RecoveryStatus) => void 
 }
 
 function apiWith(over: Partial<Api> = {}): Api {
-  return { ...createMockApi(), recoveryKeyMake: async () => KEY, ...over };
+  return { ...createMockApi(), recoveryKeyMake: async () => made(), ...over };
 }
 
 describe("The text of the key", () => {
@@ -39,7 +40,7 @@ describe("The text of the key", () => {
 
 describe("Save your recovery key", () => {
   it("shows the key once, as text, with what the person can do with it", async () => {
-    const make = vi.fn(async () => KEY);
+    const make = vi.fn(async () => made());
     render(<Host api={apiWith({ recoveryKeyMake: make })} />);
     const key = await screen.findByTestId("recovery-key");
     await waitFor(() => expect(key.textContent).toContain("K7QM-2XD9"));
@@ -63,6 +64,74 @@ describe("Save your recovery key", () => {
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(KEY));
     expect(await screen.findByRole("button", { name: "Copied" })).toBeTruthy();
     expect(within(screen.getByRole("dialog")).getAllByRole("status").some((s) => s.textContent === "Copied")).toBe(true);
+  });
+
+  it("clears the clipboard after a minute and when the dialog closes, only while it still holds the key", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let clip = "";
+      const writeText = vi.fn(async (t: string) => {
+        clip = t;
+      });
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText, readText: async () => clip },
+        configurable: true,
+      });
+      render(<Host api={apiWith()} />);
+      await waitFor(() => expect((screen.getByRole("button", { name: "Copy" }) as HTMLButtonElement).disabled).toBe(false));
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+      await waitFor(() => expect(clip).toBe(KEY));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(CLIPBOARD_MS - 1000);
+      });
+      expect(clip).toBe(KEY);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1500);
+      });
+      await waitFor(() => expect(clip).toBe(""));
+
+      // Copied again, then something else was copied: closing leaves it alone.
+      fireEvent.click(screen.getByRole("button", { name: /Copied|Copy/ }));
+      await waitFor(() => expect(clip).toBe(KEY));
+      clip = "something else";
+      fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+      await waitFor(() => expect(screen.getByText("dialog closed")).toBeTruthy());
+      expect(clip).toBe("something else");
+      cleanup();
+
+      // Copied and closed with the key still there: cleared at once.
+      clip = "";
+      render(<Host api={apiWith()} />);
+      await waitFor(() => expect((screen.getByRole("button", { name: "Copy" }) as HTMLButtonElement).disabled).toBe(false));
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+      await waitFor(() => expect(clip).toBe(KEY));
+      fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+      await waitFor(() => expect(clip).toBe(""));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("forgets a key that arrives after the dialog was closed, and when the page goes away", async () => {
+    let release: (m: { key: string; generation: number }) => void = () => {};
+    const discard = vi.fn(async () => null);
+    const slow = apiWith({
+      recoveryKeyMake: () => new Promise((r) => (release = r)),
+      recoveryKeyDiscard: discard,
+    });
+    render(<Host api={slow} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Not now" }));
+    await waitFor(() => expect(discard).toHaveBeenCalledTimes(1));
+    release(made(7));
+    // The late key is forgotten as well, and never shown.
+    await waitFor(() => expect(discard).toHaveBeenCalledTimes(2));
+    cleanup();
+
+    const d2 = vi.fn(async () => null);
+    render(<Host api={apiWith({ recoveryKeyDiscard: d2 })} />);
+    await screen.findByTestId("recovery-key");
+    cleanup();
+    expect(d2).toHaveBeenCalled();
   });
 
   it("says what failed and keeps the key on screen when saving or printing fails", async () => {
@@ -93,7 +162,8 @@ describe("Save your recovery key", () => {
     await waitFor(() => expect(screen.getByText("dialog closed")).toBeTruthy());
     expect(confirm).toHaveBeenCalledOnce();
     expect(onMade).toHaveBeenCalledWith({ available: true, made_at: 1_766_200_000, plain_copy: false });
-    expect(discard).not.toHaveBeenCalled();
+    // What is stored is the key that was on the screen.
+    expect(confirm).toHaveBeenCalledWith(1);
   });
 
   it("forgets the key on Not now and on Esc, and stores nothing", async () => {
@@ -138,7 +208,7 @@ describe("Save your recovery key", () => {
     let fail = true;
     const make = vi.fn(async () => {
       if (fail) throw { code: "internal", message: "no randomness" };
-      return KEY;
+      return made();
     });
     render(<Host api={apiWith({ recoveryKeyMake: make })} />);
     expect(await screen.findByText(/Couldn't make a recovery key. no randomness/)).toBeTruthy();
@@ -177,7 +247,7 @@ describe("Settings › Stored on this computer › Recovery key", () => {
     await waitFor(() => expect((screen.getByRole("button", { name: "I saved it" }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole("button", { name: "I saved it" }));
     await waitFor(() => expect(within(row).queryByText("Not made")).toBeNull());
-    expect(within(row).getByText(new RegExp(`Made on ${madeOn(1_766_200_000)}. Making a new one stops the old one working.`))).toBeTruthy();
+    expect(within(row).getByText(new RegExp(`Made on ${madeOn(1_766_200_000)}. Making a new one stops the old one working. Backups made before then still open with the old key.`))).toBeTruthy();
     expect(within(row).getByRole("button", { name: "Make a new recovery key" })).toBeTruthy();
     expect(madeOn(1_766_200_000)).toMatch(/^\d{1,2} \w{3} 2025$/);
   });

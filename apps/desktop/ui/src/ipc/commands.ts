@@ -99,6 +99,7 @@ import type {
   AddModelLink,
   StartPhase,
   RecoveryStatus,
+  RecoveryMade,
   DataProtection,
   UpdateCheck,
   UpdateProgress,
@@ -197,10 +198,10 @@ interface Commands {
   restart_app: { args: Record<string, never>; ret: null };
   data_protection: { args: Record<string, never>; ret: DataProtection };
   recovery_key_status: { args: Record<string, never>; ret: RecoveryStatus };
-  recovery_key_make: { args: Record<string, never>; ret: string };
-  recovery_key_confirm: { args: Record<string, never>; ret: RecoveryStatus };
+  recovery_key_make: { args: Record<string, never>; ret: RecoveryMade };
+  recovery_key_confirm: { args: { generation: number }; ret: RecoveryStatus };
   recovery_key_discard: { args: Record<string, never>; ret: null };
-  recovery_key_save: { args: Record<string, never>; ret: boolean };
+  recovery_key_save: { args: { generation: number }; ret: boolean };
   recovery_key_print: { args: Record<string, never>; ret: null };
   watch_add_links: { args: { onEvent: Channel<AddModelLink> }; ret: AddModelLink | null };
   add_link_done: { args: Record<string, never>; ret: null };
@@ -511,9 +512,9 @@ export const api = {
   dataProtection: () => call("data_protection", {}),
   recoveryKeyStatus: () => call("recovery_key_status", {}),
   recoveryKeyMake: () => call("recovery_key_make", {}),
-  recoveryKeyConfirm: () => call("recovery_key_confirm", {}),
+  recoveryKeyConfirm: (generation: number) => call("recovery_key_confirm", { generation }),
   recoveryKeyDiscard: () => call("recovery_key_discard", {}),
-  recoveryKeySave: () => call("recovery_key_save", {}),
+  recoveryKeySave: (generation: number) => call("recovery_key_save", { generation }),
   recoveryKeyPrint: () => call("recovery_key_print", {}),
   watchAddLinks: (onEvent: (l: AddModelLink) => void) => call("watch_add_links", { onEvent: channel(onEvent) }),
   /** The link's confirmation closed: the next link may open it. */

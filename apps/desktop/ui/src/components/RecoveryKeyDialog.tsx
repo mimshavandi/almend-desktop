@@ -10,7 +10,10 @@ import { errorMessage, type RecoveryStatus } from "../ipc/types";
 import { Dialog } from "./Dialog";
 import { Button, ICON, InlineMessage, Skeleton } from "./primitives";
 
-type Shown = { kind: "making" } | { kind: "error"; message: string } | { kind: "key"; text: string };
+type Shown = { kind: "making" } | { kind: "error"; message: string } | { kind: "key"; text: string; generation: number };
+
+/** How long a copied key may stay on the clipboard. */
+export const CLIPBOARD_MS = 60_000;
 
 /** "K7QM-2XD9-…" as seven groups on each of two lines. */
 export function keyLines(text: string): [string, string] {
@@ -51,28 +54,59 @@ export function RecoveryKeyDialog({
   const [problem, setProblem] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [saving, setSaving] = useState(false);
-  const started = useRef(false);
+  // Which making the page is waiting for, and whether the dialog is still open: a key that
+  // arrives after the dialog closed is forgotten at once.
+  const making = useRef(0);
+  const live = useRef(false);
+  // What Copy put on the clipboard, until it is cleared.
+  const onClipboard = useRef<{ text: string; timer: number } | null>(null);
+
+  /** Empties the clipboard if it still holds the key (where the page may read it). */
+  const clearClipboard = () => {
+    const held = onClipboard.current;
+    onClipboard.current = null;
+    if (held === null) return;
+    window.clearTimeout(held.timer);
+    void navigator.clipboard
+      ?.readText?.()
+      .then((now) => (now === held.text ? navigator.clipboard.writeText("") : undefined))
+      // The webview may not let the page read it; then it can't be told whether the key is
+      // still there, and nothing is cleared.
+      .catch(() => {});
+  };
 
   const make = () => {
+    const mine = ++making.current;
     setShown({ kind: "making" });
     setProblem(null);
     api
       .recoveryKeyMake()
-      .then((text) => setShown({ kind: "key", text }))
-      .catch((e: unknown) => setShown({ kind: "error", message: errorMessage(e) }));
+      .then((made) => {
+        if (mine !== making.current) {
+          if (!live.current) void api.recoveryKeyDiscard().catch(() => {});
+          return;
+        }
+        setShown({ kind: "key", text: made.key, generation: made.generation });
+      })
+      .catch((e: unknown) => {
+        if (mine === making.current) setShown({ kind: "error", message: errorMessage(e) });
+      });
   };
 
-  // One key per opening (the effect runs twice in development; the guard keeps it to one).
+  // One key per opening. Whatever closes it (Not now, Esc, "I saved it", the page going
+  // away) forgets the key and the copy of it on the clipboard.
   useEffect(() => {
-    if (!open) {
-      started.current = false;
-      return;
-    }
-    if (started.current) return;
-    started.current = true;
+    if (!open) return;
+    live.current = true;
     setCopied(false);
     make();
-    // `make` only sets state from the api.
+    return () => {
+      live.current = false;
+      making.current += 1;
+      clearClipboard();
+      void api.recoveryKeyDiscard().catch(() => {});
+    };
+    // `make` and `clearClipboard` only use refs and the api.
   }, [open]);
 
   useEffect(() => {
@@ -84,7 +118,6 @@ export function RecoveryKeyDialog({
   // Not now, Esc and the close button: the key is forgotten.
   const notNow = () => {
     setShown({ kind: "making" });
-    void api.recoveryKeyDiscard().catch(() => {});
     onOpenChange(false);
   };
 
@@ -95,22 +128,28 @@ export function RecoveryKeyDialog({
     if (text === null) return;
     navigator.clipboard
       ?.writeText(text)
-      .then(() => setCopied(true))
+      .then(() => {
+        setCopied(true);
+        clearClipboard();
+        onClipboard.current = { text, timer: window.setTimeout(clearClipboard, CLIPBOARD_MS) };
+      })
       .catch(() => setProblem("Couldn't copy the key. Try Save as a file instead."));
   };
   const save = () => {
     setProblem(null);
-    api.recoveryKeySave().catch(() => setProblem("Couldn't save the file. Try Copy instead."));
+    if (shown.kind !== "key") return;
+    api.recoveryKeySave(shown.generation).catch(() => setProblem("Couldn't save the file. Try Copy instead."));
   };
   const print = () => {
     setProblem(null);
     api.recoveryKeyPrint().catch(() => setProblem("Couldn't print. Try Copy instead."));
   };
   const saved = () => {
+    if (shown.kind !== "key") return;
     setSaving(true);
     setProblem(null);
     api
-      .recoveryKeyConfirm()
+      .recoveryKeyConfirm(shown.generation)
       .then((status) => {
         setShown({ kind: "making" });
         onMade(status);

@@ -996,6 +996,7 @@ pub fn recovery_offer_due(db: &Path) -> bool {
 
 /// Remembers that the dialog was offered, so it opens by itself once.
 pub fn mark_recovery_offered(db: &Path) -> Result<(), OpenError> {
+    let _edit = keys_edit();
     let keys = keys_path(db);
     let mut w = read_keys(&keys).ok_or(DataKeyError::KeyMissing(
         "the keys file is missing or damaged",
@@ -1005,13 +1006,15 @@ pub fn mark_recovery_offered(db: &Path) -> Result<(), OpenError> {
 }
 
 /// Makes `key` a way to the data key, replacing any earlier recovery key in this keys file
-/// (an older copy of the file, from a backup, still holds the old wrapping). The data key is read again from the password store's wrapping and goes nowhere
-/// else. Returns when it was made.
+/// (an older copy of the file, from a backup, still holds the old wrapping). The data key is
+/// read again from the password store's wrapping and goes nowhere else. Returns when it was
+/// made.
 pub fn add_recovery(
     db: &Path,
     store: &dyn SecretStore,
     key: &RecoveryKey,
 ) -> Result<i64, OpenError> {
+    let _edit = keys_edit();
     let keys = keys_path(db);
     let mut w = read_keys(&keys).ok_or(DataKeyError::KeyMissing(
         "the keys file is missing or damaged",
@@ -1047,6 +1050,14 @@ pub fn add_recovery(
 /// Whether the plain copy from before encryption is still in the data folder.
 pub fn plain_copy_kept(db: &Path) -> bool {
     backup_path(db).exists()
+}
+
+/// One read-modify-write of `almend.keys` at a time: making a recovery key and remembering
+/// that it was offered each read the file, change one thing and write it whole.
+static KEYS_EDIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn keys_edit() -> std::sync::MutexGuard<'static, ()> {
+    KEYS_EDIT.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 /// Another connection to the database [`open_main`] opened, with the same key.
@@ -1646,6 +1657,24 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn two_edits_of_the_keys_file_at_once_both_stay() {
+        for _ in 0..20 {
+            let dir = TempDir::new();
+            let store = MemoryStore::new();
+            drop(open_main(&dir.db(), &store, &[]).unwrap());
+            let db = dir.db();
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    add_recovery(&db, &store, &RecoveryKey::generate().unwrap()).unwrap();
+                });
+                s.spawn(|| mark_recovery_offered(&db).unwrap());
+            });
+            let w = read_keys(&dir.0.join(KEYS_FILE)).unwrap();
+            assert!(w.recovery.is_some() && w.recovery_offered);
+        }
     }
 
     #[test]

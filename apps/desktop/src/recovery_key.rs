@@ -150,7 +150,10 @@ fn status_of(state: &AppState) -> RecoveryStatus {
     }
 }
 
-fn pending(state: &AppState) -> std::sync::MutexGuard<'_, Option<RecoveryKey>> {
+/// The held key and the number that says which making it came from.
+type Held = Option<(u64, RecoveryKey)>;
+
+fn pending(state: &AppState) -> std::sync::MutexGuard<'_, Held> {
     state
         .recovery_pending
         .lock()
@@ -162,34 +165,62 @@ pub async fn recovery_key_status(state: AppStateRef<'_>) -> IpcResult<RecoverySt
     Ok(status_of(&state))
 }
 
+/// A key just made: the text to show, and the number of this making. Saving and storing name
+/// the number, so what is stored is what is on the screen even if two makings crossed (a
+/// dialog closed and opened again, or a call that arrived late).
+#[derive(Serialize)]
+pub struct RecoveryMade {
+    pub key: String,
+    pub generation: u64,
+}
+
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Makes a key for the person to save and returns it, once. It is held (and wiped when it is
 /// replaced, confirmed or discarded) but not stored: `recovery_key_confirm` stores what it
 /// opens. Making another replaces the held one.
 #[tauri::command]
-pub async fn recovery_key_make(state: AppStateRef<'_>) -> IpcResult<String> {
+pub async fn recovery_key_make(state: AppStateRef<'_>) -> IpcResult<RecoveryMade> {
     if !status_of(&state).available {
         return Err(IpcError::invalid(
             "Your data isn't encrypted, so there is no key to protect.",
         ));
     }
     let key = RecoveryKey::generate().map_err(|e| IpcError::new("internal", e))?;
+    // Over IPC the text is a plain string; this copy and the page's can't be wiped.
     let text = key.to_text().to_string();
-    *pending(&state) = Some(key);
-    Ok(text)
+    let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    *pending(&state) = Some((generation, key));
+    Ok(RecoveryMade {
+        key: text,
+        generation,
+    })
+}
+
+/// The held key, if it is the one the page shows.
+fn held_for<'a>(
+    held: &'a std::sync::MutexGuard<'_, Held>,
+    generation: u64,
+) -> IpcResult<&'a RecoveryKey> {
+    match held.as_ref() {
+        Some((g, key)) if *g == generation => Ok(key),
+        _ => Err(IpcError::invalid("Make a new recovery key first.")),
+    }
 }
 
 /// "I saved it": the held key becomes the recovery key and an earlier one stops working. If
 /// it can't be stored the key stays held, so the person can try again.
 #[tauri::command]
-pub async fn recovery_key_confirm(state: AppStateRef<'_>) -> IpcResult<RecoveryStatus> {
-    blocking(&state, |st| {
+pub async fn recovery_key_confirm(
+    state: AppStateRef<'_>,
+    generation: u64,
+) -> IpcResult<RecoveryStatus> {
+    blocking(&state, move |st| {
         let Some(db) = st.main_db_path() else {
             return Err(IpcError::invalid("There is no database to protect."));
         };
         let held = pending(st);
-        let Some(key) = held.as_ref() else {
-            return Err(IpcError::invalid("Make a new recovery key first."));
-        };
+        let key = held_for(&held, generation)?;
         crate::data_key::add_recovery(&db, st.keys.store.as_ref(), key)
             .map_err(|e| IpcError::new("recovery_key", e.to_string()))?;
         drop(held);
@@ -213,12 +244,10 @@ pub async fn recovery_key_save(
     app: tauri::AppHandle,
     window: tauri::Window,
     state: AppStateRef<'_>,
+    generation: u64,
 ) -> IpcResult<bool> {
     use tauri_plugin_dialog::DialogExt;
-    let text = pending(&state)
-        .as_ref()
-        .map(|k| k.to_text())
-        .ok_or_else(|| IpcError::invalid("Make a new recovery key first."))?;
+    let text = held_for(&pending(&state), generation)?.to_text();
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()
@@ -252,24 +281,37 @@ pub async fn recovery_key_save(
 }
 
 /// Writes `bytes` to `path` readable by its owner only (where the system has such a thing),
-/// also when the person picked a file that was already there with a wider mode.
+/// whole or not at all: a new file next to it (made new, so it can't be a link someone
+/// planted) is written and then renamed over `path`, which replaces what is there, a symbolic
+/// link included, instead of writing through it. On Windows no access list is set: the file
+/// has the folder's.
 fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+    let name = path
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("no file name"))?;
+    let mut tmp_name = std::ffi::OsString::from(".");
+    tmp_name.push(name);
+    tmp_name.push(format!(".{}.tmp", dn_core::Id::new()));
+    let tmp = path.with_file_name(tmp_name);
+    let result = (|| {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    let mut f = opts.open(path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    }
-    f.write_all(bytes)?;
-    f.sync_all()
+    result
 }
 
 /// "Print…": the system's print dialog for the page, whose print style shows only the key.
@@ -302,6 +344,42 @@ mod tests {
             );
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_saved_key_file_replaces_a_link_instead_of_writing_through_it() {
+        let dir = std::env::temp_dir().join(format!("almend-rk-{}", dn_core::Id::new()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (target, link) = (dir.join("elsewhere.txt"), dir.join("key.txt"));
+        std::fs::write(&target, b"not the key").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        write_private(&link, b"KEY").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"not the key");
+        assert_eq!(std::fs::read(&link).unwrap(), b"KEY");
+        assert!(
+            !std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        // No temporary file is left beside it.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_the_key_the_page_shows_is_stored_or_saved() {
+        let slot: std::sync::Mutex<Held> =
+            std::sync::Mutex::new(Some((5, RecoveryKey::generate().unwrap())));
+        let held = slot.lock().unwrap();
+        assert!(held_for(&held, 5).is_ok());
+        // A key made after the page's, or before it, or none held: refused.
+        assert!(held_for(&held, 4).is_err());
+        assert!(held_for(&held, 6).is_err());
+        drop(held);
+        *slot.lock().unwrap() = None;
+        assert!(held_for(&slot.lock().unwrap(), 5).is_err());
     }
 
     #[test]

@@ -274,7 +274,7 @@ pub struct AppState {
     pub(crate) encrypted_now: bool,
     /// A recovery key that was made for the person to save and isn't stored until they say
     /// they did (`recovery_key_confirm`); never written anywhere.
-    pub(crate) recovery_pending: Mutex<Option<crate::recovery_key::RecoveryKey>>,
+    pub(crate) recovery_pending: Mutex<Option<(u64, crate::recovery_key::RecoveryKey)>>,
 }
 
 /// [`AppState::keychain_entries`]: what was found, and why the list may be incomplete.

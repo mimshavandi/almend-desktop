@@ -822,6 +822,12 @@ export type StartPhase =
   | { kind: "ready"; notice: StartNotice | null; offer_recovery: boolean }
   | { kind: "failed"; details: string; opened: boolean };
 
+/** A recovery key just made: its text, and the number of this making (saving and storing name it). */
+export interface RecoveryMade {
+  key: string;
+  generation: number;
+}
+
 /** How Almend's own database is stored (Settings › About › Stored on this computer). */
 export type DataProtection =
   | { state: "encrypted" }

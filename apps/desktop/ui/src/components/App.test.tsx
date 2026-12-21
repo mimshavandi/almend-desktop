@@ -294,7 +294,7 @@ function fakeApi() {
     restartApp: async () => null,
     dataProtection: async () => ({ state: "encrypted" }),
     recoveryKeyStatus: async () => ({ available: true, made_at: null, plain_copy: false }),
-    recoveryKeyMake: async () => "K7QM-2XD9-HTR4-WB6N-3FPA-Y8CE-V5ZJ-4GLU-H2SD-9XTQ-MN7R-KB3W-E6PA-C8YF",
+    recoveryKeyMake: async () => ({ key: "K7QM-2XD9-HTR4-WB6N-3FPA-Y8CE-V5ZJ-4GLU-H2SD-9XTQ-MN7R-KB3W-E6PA-C8YF", generation: 1 }),
     recoveryKeyConfirm: async () => ({ available: true, made_at: 1_766_200_000, plain_copy: false }),
     recoveryKeyDiscard: async () => null,
     recoveryKeySave: async () => true,
