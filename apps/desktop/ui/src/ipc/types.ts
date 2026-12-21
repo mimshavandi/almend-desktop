@@ -820,13 +820,20 @@ export type StartPhase =
   | { kind: "opening" }
   | { kind: "encrypting" }
   | { kind: "ready"; notice: StartNotice | null; offer_recovery: boolean }
-  | { kind: "failed"; details: string };
+  | { kind: "failed"; details: string; opened: boolean };
+
+/** How Almend's own database is stored (Settings › About › Stored on this computer). */
+export type DataProtection =
+  | { state: "encrypted" }
+  | { state: "not_encrypted"; reason: "encryption_failed" | "no_password_store" };
 
 /** Settings › About › Recovery key: whether there is a key to protect, and when one was made. */
 export interface RecoveryStatus {
   available: boolean;
   /** Seconds since 1970. */
   made_at: number | null;
+  /** A copy of the data from before encryption is still in the data folder. */
+  plain_copy: boolean;
 }
 
 export interface AppInfo {

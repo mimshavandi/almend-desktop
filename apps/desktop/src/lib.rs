@@ -190,29 +190,59 @@ fn install_add_links(app: &tauri::AppHandle, state: &std::sync::Arc<state::AppSt
 }
 
 /// The start, on its own thread: opens the database (saying so when that is the one-time
-/// encryption), then finishes the setup on the main thread and tells the window.
+/// encryption), then finishes the setup on the main thread and tells the window. A panic on
+/// either thread is a failed start too: the window is there to say so, never a process that
+/// sits without one.
 fn start_app(
     app: tauri::AppHandle,
     dir: std::path::PathBuf,
     skills: Option<std::path::PathBuf>,
     addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>,
 ) {
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        open_and_finish(&app, &dir, skills, addons)
+    }));
+    if let Err(panic) = run {
+        fail_start(&app, start::Failure::Open(panic_text(panic.as_ref())));
+    }
+}
+
+/// What a panic said, for the details of a failed start.
+fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
+    let said = panic
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned());
+    format!(
+        "the start stopped unexpectedly: {}",
+        said.as_deref().unwrap_or("no reason given")
+    )
+}
+
+/// The window opens (if it isn't yet) to say why the start can't finish, and the phase says it.
+fn fail_start(app: &tauri::AppHandle, failure: start::Failure) {
     use tauri::Manager;
-    let fail = |app: &tauri::AppHandle, details: String| {
-        tracing::error!("the app could not start: {details}");
-        let app2 = app.clone();
-        let shown = app.run_on_main_thread(move || {
-            // The window is there to say why; without it the person sees nothing at all.
-            if let Err(e) = window_state::open(&app2, None) {
-                tracing::error!("could not open the window: {e}");
-            }
-            app2.state::<start::Start>()
-                .set(start::Phase::Failed { details });
-        });
-        if let Err(e) = shown {
-            tracing::error!("could not tell the window: {e}");
+    tracing::error!("the app could not start: {}", failure.details());
+    let app2 = app.clone();
+    let shown = app.run_on_main_thread(move || {
+        // The window is there to say why; without it the person sees nothing at all.
+        if let Err(e) = window_state::open(&app2, None) {
+            tracing::error!("could not open the window: {e}");
         }
-    };
+        app2.state::<start::Start>().set(failure.phase());
+    });
+    if let Err(e) = shown {
+        tracing::error!("could not tell the window: {e}");
+    }
+}
+
+fn open_and_finish(
+    app: &tauri::AppHandle,
+    dir: &std::path::Path,
+    skills: Option<std::path::PathBuf>,
+    addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>,
+) {
+    use tauri::Manager;
     let on_encrypting = || {
         let app2 = app.clone();
         let shown = app.run_on_main_thread(move || {
@@ -234,37 +264,54 @@ fn start_app(
     let state = match opened {
         Ok(state) => state,
         Err(e) => {
-            fail(
-                &app,
-                format!(
+            fail_start(
+                app,
+                start::Failure::Open(format!(
                     "could not open the local database in {}: {e}",
                     dir.display()
-                ),
+                )),
             );
             return;
         }
     };
     let app2 = app.clone();
     let run = app.run_on_main_thread(move || {
-        if let Err(e) = finish_start(&app2, &state, addons) {
-            let details = format!("could not finish starting: {e}");
-            tracing::error!("{details}");
-            app2.state::<start::Start>()
-                .set(start::Phase::Failed { details });
-        }
+        // A panic here is on the main thread: it ends in the same window, not in a process
+        // that stays without one.
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            finish_start(&app2, &state, addons)
+        }));
+        let failure = match done {
+            Ok(Ok(())) => return,
+            Ok(Err(e)) => format!("could not finish starting: {e}"),
+            Err(panic) => panic_text(panic.as_ref()),
+        };
+        fail_start(&app2, start::Failure::Finish(failure));
     });
     if let Err(e) = run {
-        fail(&app, format!("could not finish starting: {e}"));
+        fail_start(
+            app,
+            start::Failure::Finish(format!("could not finish starting: {e}")),
+        );
     }
 }
 
 /// Everything after the database is open, on the main thread; the window then shows the app.
+/// What can fail (the window, the menu) comes before anything that keeps running on its
+/// own, so a start that fails here leaves no background work behind it.
 fn finish_start(
     app: &tauri::AppHandle,
     state: &std::sync::Arc<state::AppState>,
     addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use tauri::Manager;
+    // The page's first commands need these, so they come before the window.
+    app.manage(state.clone());
+    app.manage(artifact_child::ChildState::default());
+    // Create the window hidden (unless the start opened it already), fit it to the screen's
+    // work area (or put it back where it was), then show it (#172, #195).
+    window_state::open(app, Some(state))?;
+    menu::install(app)?;
     install_add_links(app, state);
     knowledge::start(state);
     if let Err(e) = state
@@ -277,9 +324,6 @@ fn finish_start(
     node_sync::start(state);
     node_activity_run::start(state);
     addons::Addons::install(state, addons);
-    // The page's first commands need these, so they come before the window.
-    app.manage(state.clone());
-    app.manage(artifact_child::ChildState::default());
     // Dictation (ADR-0026 stage 1): speech models next to the chat models.
     let models_dir = state
         .models
@@ -294,10 +338,6 @@ fn finish_start(
         Err(err) => tracing::warn!("speech prewarm skipped: {}", err.message),
     }
     app.manage(voice);
-    // Create the window hidden (unless the start opened it already), fit it to the screen's
-    // work area (or put it back where it was), then show it (#172, #195).
-    window_state::open(app, Some(state))?;
-    menu::install(app)?;
     let notice = start::Notice::of(&state.protection, state.encrypted_now);
     // The recovery key's dialog opens by itself once, after the first encrypted start or the
     // migration. Remembering that is the page's convenience: a failure only means it may
@@ -532,6 +572,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::watch_add_links,
             start::watch_start,
             start::restart_app,
+            start::data_protection,
             recovery_key::recovery_key_status,
             recovery_key::recovery_key_make,
             recovery_key::recovery_key_confirm,

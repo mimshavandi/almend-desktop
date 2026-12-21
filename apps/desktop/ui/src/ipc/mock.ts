@@ -1785,11 +1785,12 @@ export function createMockApi(): Api {
       return null;
     },
     restartApp: async () => null,
-    recoveryKeyStatus: async () => ({ available: true, made_at: recoveryMadeAt }),
+    dataProtection: async () => ({ state: "encrypted" }),
+    recoveryKeyStatus: async () => ({ available: true, made_at: recoveryMadeAt, plain_copy: recoveryMadeAt === null }),
     recoveryKeyMake: async () => "K7QM-2XD9-HTR4-WB6N-3FPA-Y8CE-V5ZJ-4GLU-H2SD-9XTQ-MN7R-KB3W-E6PA-C8YF",
     recoveryKeyConfirm: async () => {
       recoveryMadeAt = Math.floor(Date.now() / 1000);
-      return { available: true, made_at: recoveryMadeAt };
+      return { available: true, made_at: recoveryMadeAt, plain_copy: false };
     },
     recoveryKeyDiscard: async () => null,
     recoveryKeySave: async () => true,

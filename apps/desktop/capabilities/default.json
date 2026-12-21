@@ -41,6 +41,7 @@
     "allow-watch-add-links",
     "allow-watch-start",
     "allow-restart-app",
+    "allow-data-protection",
     "allow-recovery-key-status",
     "allow-recovery-key-make",
     "allow-recovery-key-confirm",

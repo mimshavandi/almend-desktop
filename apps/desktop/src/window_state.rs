@@ -90,9 +90,17 @@ pub const FROZEN_WEBVIEWS: &[&str] = &[MAIN];
 ///
 /// `state` is `None` when the window opens before the database does (the one-time encryption
 /// of a database made before it, or a start that can't open it): the window is then placed
-/// without the saved position, and a later call finds it open and leaves it as it is.
+/// without the saved position, and a later call with the state finds it open and puts it
+/// where it was.
 pub fn open<R: Runtime>(app: &tauri::AppHandle<R>, state: Option<&AppState>) -> tauri::Result<()> {
-    if app.get_webview_window(MAIN).is_some() {
+    if let Some(w) = app.get_webview_window(MAIN) {
+        // Opened early (without the saved position): once the database is open it goes
+        // where it was.
+        if state.is_some()
+            && let Err(e) = place(&w, state)
+        {
+            tracing::warn!("could not put the window back where it was: {e}");
+        }
         return Ok(());
     }
     let Some(config) = app.config().app.windows.iter().find(|w| w.label == MAIN) else {

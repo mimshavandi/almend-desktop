@@ -133,6 +133,9 @@ pub struct RecoveryStatus {
     pub available: bool,
     /// When a recovery key was made, in seconds since 1970.
     pub made_at: Option<i64>,
+    /// A copy of the data from before encryption is still in the data folder (it goes once a
+    /// recovery key is saved, or after seven days).
+    pub plain_copy: bool,
 }
 
 fn status_of(state: &AppState) -> RecoveryStatus {
@@ -141,6 +144,9 @@ fn status_of(state: &AppState) -> RecoveryStatus {
         made_at: state
             .main_db_path()
             .and_then(|db| crate::data_key::recovery_made_at(&db)),
+        plain_copy: state
+            .main_db_path()
+            .is_some_and(|db| crate::data_key::plain_copy_kept(&db)),
     }
 }
 

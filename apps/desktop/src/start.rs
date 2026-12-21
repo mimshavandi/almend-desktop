@@ -23,10 +23,52 @@ pub enum Phase {
         notice: Option<Notice>,
         offer_recovery: bool,
     },
-    /// The app can't open its data; `details` are the reason in its own words.
+    /// The app can't start; `details` are the reason in its own words. `opened` says the
+    /// database did open and a later step failed.
     Failed {
         details: String,
+        opened: bool,
     },
+}
+
+/// A start that couldn't finish, and how far it got.
+#[derive(Debug)]
+pub enum Failure {
+    /// The database didn't open (or the start stopped before it did).
+    Open(String),
+    /// The database opened and a later step failed.
+    Finish(String),
+}
+
+impl Failure {
+    pub fn details(&self) -> &str {
+        match self {
+            Self::Open(d) | Self::Finish(d) => d,
+        }
+    }
+
+    /// The phase that says so. The details leave the computer only when the person copies
+    /// them, and they name the home folder, so it is shortened to `~`.
+    pub fn phase(&self) -> Phase {
+        Phase::Failed {
+            details: without_home(self.details()),
+            opened: matches!(self, Self::Finish(_)),
+        }
+    }
+}
+
+/// `text` with the home folder written as `~`: details are copied into reports.
+fn without_home(text: &str) -> String {
+    let mut out = text.to_string();
+    for var in ["HOME", "USERPROFILE"] {
+        if let Some(home) = std::env::var_os(var) {
+            let home = home.to_string_lossy();
+            if home.len() > 1 {
+                out = out.replace(&*home, "~");
+            }
+        }
+    }
+    out
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -62,11 +104,11 @@ impl Notice {
             PlainWhy::NotYetEncrypted => None,
             PlainWhy::EncryptionFailed(d) => Some(Self::NotEncrypted {
                 reason: Reason::EncryptionFailed,
-                details: d.clone(),
+                details: without_home(d),
             }),
             PlainWhy::NoKeychain(d) | PlainWhy::KeychainRefused(d) => Some(Self::NotEncrypted {
                 reason: Reason::NoPasswordStore,
-                details: d.clone(),
+                details: without_home(d),
             }),
         }
     }
@@ -102,17 +144,105 @@ pub async fn watch_start(start: State<'_, Start>, on_event: Channel<Phase>) -> I
     }
 }
 
+/// How the main database is stored, for Settings › About › Stored on this computer.
+#[derive(Debug, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum DataProtection {
+    Encrypted,
+    NotEncrypted { reason: Reason },
+}
+
+impl DataProtection {
+    pub fn of(protection: &Protection) -> Self {
+        match protection {
+            Protection::Encrypted => Self::Encrypted,
+            Protection::Plain(PlainWhy::NoKeychain(_) | PlainWhy::KeychainRefused(_)) => {
+                Self::NotEncrypted {
+                    reason: Reason::NoPasswordStore,
+                }
+            }
+            Protection::Plain(PlainWhy::EncryptionFailed(_) | PlainWhy::NotYetEncrypted) => {
+                Self::NotEncrypted {
+                    reason: Reason::EncryptionFailed,
+                }
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn data_protection(state: crate::commands::AppStateRef<'_>) -> IpcResult<DataProtection> {
+    Ok(DataProtection::of(&state.protection))
+}
+
 /// "Try again": the start runs again from the top, which is what a failed encryption or an
 /// unavailable password store needs. Through the normal exit, so what a running app stops
-/// at exit (tool servers, downloads, the window's place) is stopped.
+/// at exit (tool servers, downloads, the window's place) is stopped. Only where Try again is
+/// offered: a start that failed, or one that opened the data plain and said why.
 #[tauri::command]
-pub fn restart_app(app: tauri::AppHandle) {
+pub fn restart_app(app: tauri::AppHandle, start: State<'_, Start>) -> IpcResult<()> {
+    let offered = matches!(
+        &*start.0.borrow(),
+        Phase::Failed { .. }
+            | Phase::Ready {
+                notice: Some(Notice::NotEncrypted { .. }),
+                ..
+            }
+    );
+    if !offered {
+        return Err(crate::error::IpcError::invalid(
+            "Almend is not in a state where it starts again.",
+        ));
+    }
     app.request_restart();
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_says_how_the_data_is_stored() {
+        let json = |p: &Protection| serde_json::to_string(&DataProtection::of(p)).unwrap();
+        assert_eq!(json(&Protection::Encrypted), r#"{"state":"encrypted"}"#);
+        assert_eq!(
+            json(&Protection::Plain(PlainWhy::NoKeychain("x".into()))),
+            r#"{"state":"not_encrypted","reason":"no_password_store"}"#
+        );
+        assert_eq!(
+            json(&Protection::Plain(PlainWhy::EncryptionFailed("x".into()))),
+            r#"{"state":"not_encrypted","reason":"encryption_failed"}"#
+        );
+    }
+
+    #[test]
+    fn details_name_the_home_folder_as_a_tilde() {
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .unwrap();
+        let home = home.to_string_lossy().to_string();
+        let said = format!("could not open the local database in {home}/data/almend: disk full");
+        let Phase::Failed { details, opened } = Failure::Open(said.clone()).phase() else {
+            panic!("not failed");
+        };
+        assert_eq!(
+            details,
+            "could not open the local database in ~/data/almend: disk full"
+        );
+        assert!(!opened);
+        assert!(matches!(
+            Failure::Finish(said).phase(),
+            Phase::Failed { opened: true, .. }
+        ));
+        let Some(Notice::NotEncrypted { details, .. }) = Notice::of(
+            &Protection::Plain(PlainWhy::EncryptionFailed(format!("{home}/x"))),
+            false,
+        ) else {
+            panic!("no notice");
+        };
+        assert_eq!(details, "~/x");
+    }
 
     #[test]
     fn the_start_says_what_it_did_to_the_data() {
@@ -175,9 +305,10 @@ mod tests {
         );
         assert_eq!(
             json(&Phase::Failed {
-                details: "x".into()
+                details: "x".into(),
+                opened: true
             }),
-            r#"{"kind":"failed","details":"x"}"#
+            r#"{"kind":"failed","details":"x","opened":true}"#
         );
     }
 }

@@ -2,10 +2,10 @@
 // disk Almend's data is on is protected, as the system says. Read only, never blocks
 // anything. Later steps add the rows for Almend's own database and its recovery key.
 
-import { ExternalLink, HardDrive, KeyRound, LockKeyhole, LockKeyholeOpen, CircleHelp } from "lucide-react";
+import { Database, ExternalLink, HardDrive, KeyRound, LockKeyhole, LockKeyholeOpen, CircleHelp } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { Api } from "../ipc/commands";
-import { errorMessage, type DiskEncryption, type RecoveryStatus } from "../ipc/types";
+import { errorMessage, type DataProtection, type DiskEncryption, type RecoveryStatus } from "../ipc/types";
 import { RecoveryKeyDialog } from "./RecoveryKeyDialog";
 import { Badge, Button, ICON, InlineMessage, Skeleton } from "./primitives";
 import { useToast } from "./toast";
@@ -43,6 +43,90 @@ export function diskText(d: DiskEncryption): { badge: string; tone: "success" | 
               : "Almend can't see this on your system.",
       };
   }
+}
+
+/** The sentence the design uses wherever the state is explained, and nothing stronger. */
+export const ENCRYPTED_SENTENCE =
+  "Almend encrypts its database on this computer. That protects a copy of your data folder, and a computer that is stolen without disk encryption. It doesn't protect against a program running as you, or against a computer that is on and unlocked.";
+
+/** The "Your chats and settings" row (design §1): how Almend's own database is stored, and Try again when it isn't encrypted. */
+function DataRow({ api }: { api: Api }) {
+  const [state, setState] = useState<DataProtection | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const toast = useToast();
+  const load = useCallback(() => {
+    setError(null);
+    api
+      .dataProtection()
+      .then(setState)
+      .catch((e: unknown) => setError(errorMessage(e)));
+  }, [api]);
+  useEffect(() => load(), [load]);
+  if (error !== null) {
+    return (
+      <InlineMessage
+        tone="error"
+        action={
+          <Button size="sm" onClick={load}>
+            Retry
+          </Button>
+        }
+      >
+        Couldn't check how your data is stored. {error}
+      </InlineMessage>
+    );
+  }
+  const encrypted = state?.state === "encrypted";
+  return (
+    <div className="row" aria-busy={state === null} data-testid="data-row">
+      <div className="row-main">
+        <span className="row-title">
+          <Database {...ICON} aria-hidden="true" /> Your chats and settings
+        </span>
+        {state === null ? (
+          <>
+            <Skeleton width="8rem" />
+            <Skeleton width="60%" />
+          </>
+        ) : (
+          <>
+            <span>
+              <Badge
+                tone={encrypted ? "success" : "warning"}
+                icon={
+                  encrypted ? (
+                    <LockKeyhole {...ICON} size={12} aria-hidden="true" />
+                  ) : (
+                    <LockKeyholeOpen {...ICON} size={12} aria-hidden="true" />
+                  )
+                }
+              >
+                {encrypted ? "Encrypted" : "Not encrypted"}
+              </Badge>
+            </span>
+            <span className="dn-help">
+              {state.state === "encrypted"
+                ? ENCRYPTED_SENTENCE
+                : state.reason === "no_password_store"
+                  ? "Almend couldn't use your system's password store to keep a key."
+                  : "Encrypting your data didn't finish. Nothing was lost."}
+            </span>
+          </>
+        )}
+      </div>
+      {state?.state === "not_encrypted" && (
+        <div className="row-actions">
+          <Button
+            onClick={() =>
+              void api.restartApp().catch((e: unknown) => toast({ tone: "error", title: `Couldn't try again. ${errorMessage(e)}` }))
+            }
+          >
+            Try again
+          </Button>
+        </div>
+      )}
+    </div>
+  );
 }
 
 /** "20 Dec 2026". */
@@ -113,6 +197,12 @@ function RecoveryRow({ api }: { api: Api }) {
           {status.made_at !== null &&
             ` Made on ${madeOn(status.made_at)}. Making a new one stops the old one working.`}
         </span>
+        {status.plain_copy && (
+          <span className="dn-help" data-testid="plain-copy">
+            A copy from before encryption is still in your data folder. Almend deletes it once you've saved a recovery
+            key, or after 7 days.
+          </span>
+        )}
       </div>
       <div className="row-actions">
         <Button ref={button} onClick={() => setOpen(true)}>
@@ -171,6 +261,7 @@ export function StoredOnThisComputer({ api }: { api: Api }) {
   return (
     <section className="card" aria-labelledby={headingId}>
       <h2 id={headingId}>Stored on this computer</h2>
+      <DataRow api={api} />
       <RecoveryRow api={api} />
       {error !== null ? (
         <InlineMessage

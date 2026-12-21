@@ -84,7 +84,7 @@ describe("Save your recovery key", () => {
   });
 
   it("stores the key only when the person says they saved it", async () => {
-    const confirm = vi.fn(async () => ({ available: true, made_at: 1_766_200_000 }));
+    const confirm = vi.fn(async () => ({ available: true, made_at: 1_766_200_000, plain_copy: false }));
     const discard = vi.fn(async () => null);
     const onMade = vi.fn();
     render(<Host api={apiWith({ recoveryKeyConfirm: confirm, recoveryKeyDiscard: discard })} onMade={onMade} />);
@@ -92,13 +92,13 @@ describe("Save your recovery key", () => {
     fireEvent.click(screen.getByRole("button", { name: "I saved it" }));
     await waitFor(() => expect(screen.getByText("dialog closed")).toBeTruthy());
     expect(confirm).toHaveBeenCalledOnce();
-    expect(onMade).toHaveBeenCalledWith({ available: true, made_at: 1_766_200_000 });
+    expect(onMade).toHaveBeenCalledWith({ available: true, made_at: 1_766_200_000, plain_copy: false });
     expect(discard).not.toHaveBeenCalled();
   });
 
   it("forgets the key on Not now and on Esc, and stores nothing", async () => {
     for (const how of ["button", "escape"] as const) {
-      const confirm = vi.fn(async () => ({ available: true, made_at: 1 }));
+      const confirm = vi.fn(async () => ({ available: true, made_at: 1, plain_copy: false }));
       const discard = vi.fn(async () => null);
       render(<Host api={apiWith({ recoveryKeyConfirm: confirm, recoveryKeyDiscard: discard })} />);
       await screen.findByTestId("recovery-key");
@@ -122,7 +122,7 @@ describe("Save your recovery key", () => {
     let fail = true;
     const confirm = vi.fn(async () => {
       if (fail) throw { code: "recovery_key", message: "the password store can't be reached" };
-      return { available: true, made_at: 2 };
+      return { available: true, made_at: 2, plain_copy: false };
     });
     render(<Host api={apiWith({ recoveryKeyConfirm: confirm })} />);
     await waitFor(() => expect((screen.getByRole("button", { name: "I saved it" }) as HTMLButtonElement).disabled).toBe(false));
@@ -163,10 +163,10 @@ describe("Settings › Stored on this computer › Recovery key", () => {
   it("says Not made until a key is made, then when, and offers a new one", async () => {
     let made: number | null = null;
     const api = apiWith({
-      recoveryKeyStatus: async () => ({ available: true, made_at: made }),
+      recoveryKeyStatus: async () => ({ available: true, made_at: made, plain_copy: false }),
       recoveryKeyConfirm: async () => {
         made = 1_766_200_000;
-        return { available: true, made_at: made };
+        return { available: true, made_at: made, plain_copy: false };
       },
     });
     card(api);
@@ -182,8 +182,42 @@ describe("Settings › Stored on this computer › Recovery key", () => {
     expect(madeOn(1_766_200_000)).toMatch(/^\d{1,2} \w{3} 2025$/);
   });
 
+  it("says how Your chats and settings are stored, and Try again when they aren't encrypted", async () => {
+    const restart = vi.fn(async () => null);
+    card(apiWith({ dataProtection: async () => ({ state: "encrypted" }) }));
+    const row = await screen.findByTestId("data-row");
+    await waitFor(() => expect(within(row).getByText("Encrypted")).toBeTruthy());
+    expect(within(row).getByText(/It doesn't protect against a program running as you/)).toBeTruthy();
+    expect(within(row).queryByRole("button", { name: "Try again" })).toBeNull();
+    cleanup();
+    for (const [reason, line] of [
+      ["no_password_store", "Almend couldn't use your system's password store to keep a key."],
+      ["encryption_failed", "Encrypting your data didn't finish. Nothing was lost."],
+    ] as const) {
+      card(apiWith({ dataProtection: async () => ({ state: "not_encrypted", reason }), restartApp: restart }));
+      const r = await screen.findByTestId("data-row");
+      await waitFor(() => expect(within(r).getByText("Not encrypted")).toBeTruthy());
+      expect(within(r).getByText(line)).toBeTruthy();
+      cleanup();
+    }
+    card(apiWith({ dataProtection: async () => ({ state: "not_encrypted", reason: "encryption_failed" }), restartApp: restart }));
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    expect(restart).toHaveBeenCalledOnce();
+  });
+
+  it("says a copy from before encryption is still in the data folder, until it isn't", async () => {
+    let plain = true;
+    card(apiWith({ recoveryKeyStatus: async () => ({ available: true, made_at: null, plain_copy: plain }) }));
+    expect(await screen.findByText(/A copy from before encryption is still in your data folder\. Almend deletes it once you've saved a recovery key, or after 7 days\./)).toBeTruthy();
+    cleanup();
+    plain = false;
+    card(apiWith({ recoveryKeyStatus: async () => ({ available: true, made_at: null, plain_copy: plain }) }));
+    await screen.findByTestId("recovery-row");
+    expect(screen.queryByTestId("plain-copy")).toBeNull();
+  });
+
   it("is not there when the data isn't encrypted, and has its own error with Retry", async () => {
-    card(apiWith({ recoveryKeyStatus: async () => ({ available: false, made_at: null }) }));
+    card(apiWith({ recoveryKeyStatus: async () => ({ available: false, made_at: null, plain_copy: false }) }));
     await waitFor(() => expect(screen.queryByText("Recovery key")).toBeNull());
     cleanup();
     let fail = true;
@@ -191,7 +225,7 @@ describe("Settings › Stored on this computer › Recovery key", () => {
       apiWith({
         recoveryKeyStatus: async () => {
           if (fail) throw { code: "internal", message: "nope" };
-          return { available: true, made_at: null };
+          return { available: true, made_at: null, plain_copy: false };
         },
       }),
     );

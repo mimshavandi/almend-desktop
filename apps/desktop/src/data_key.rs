@@ -14,7 +14,7 @@
 //! | The database file | What happens |
 //! |---|---|
 //! | none (a new install) | a data key and a keychain key are made, and the database is created encrypted. If the password store can't keep a key (or won't give it back), it is created plain and says why ([`PlainWhy`]). **If `almend.keys` is there, nothing is made**: the keys of a database that is somewhere else are never replaced ([`DataKeyError::DatabaseMissing`]), unless they say `creating`: that first start stopped before it had a database, so there was never any data, and it starts again ([`KeysState`]). |
-//! | plain (made before encryption) | if the password store works, **migrated**: copied into an encrypted file, checked, the plain file kept aside as `almend.sqlite3.plain-backup`, the copy put in its place, and the backup removed at a later start. If the store can't be used, or the migration can't finish, it opens plain as before and says why ([`PlainWhy`]); nothing is lost. A plain database next to keys that aren't `migrating` is refused ([`DataKeyError::PlainBesideKeys`]). |
+//! | plain (made before encryption) | if the password store works, **migrated**: copied into an encrypted file, checked, the plain file kept aside as `almend.sqlite3.plain-backup`, the copy put in its place, and the backup removed once a recovery key is saved or seven days have passed (see `backup_is_due`). If the store can't be used, or the migration can't finish, it opens plain as before and says why ([`PlainWhy`]); nothing is lost. A plain database next to keys that aren't `migrating` is refused ([`DataKeyError::PlainBesideKeys`]). |
 //! | encrypted | the keychain key unwraps the data key and the database is opened with it. **Without the key the app does not start** ([`DataKeyError`]); it never makes an empty database in its place. |
 
 use std::path::{Path, PathBuf};
@@ -147,6 +147,7 @@ pub enum OpenError {
 }
 
 /// What is at the database's path.
+#[derive(PartialEq, Eq)]
 enum Found {
     /// No file, or an empty one: a new install.
     Nothing,
@@ -191,6 +192,10 @@ struct KeysFile {
     /// [`KeysState`].
     #[serde(default)]
     state: Option<KeysState>,
+    /// When the one-time migration began (seconds since 1970); bound into the wrapping, so a
+    /// file edited to say "long ago" no longer opens. Only a migrated database has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    migrated_at: Option<i64>,
     /// The data key wrapped by the keychain key: nonce, ciphertext and tag, base64.
     keychain: String,
     /// The data key wrapped by a key derived from the recovery key, once one was made. Almend
@@ -296,6 +301,8 @@ struct Wrapping {
     wrapped: Vec<u8>,
     /// `None` if the file has none (or an unknown one).
     state: Option<KeysState>,
+    /// When the migration began: see [`KeysFile::migrated_at`].
+    migrated_at: Option<i64>,
     recovery: Option<RecoveryWrap>,
     recovery_offered: bool,
 }
@@ -305,13 +312,21 @@ impl Wrapping {
     const PURPOSE: &'static str = "keychain";
 
     fn aad(&self) -> Vec<u8> {
-        aad(
+        let mut out = aad(
             Self::PURPOSE,
             Self::VERSION,
             self.state,
             &self.keychain_id,
             &self.database_id,
-        )
+        );
+        // Added only where there is one, so keys of a database that was never migrated keep
+        // the associated data they were made with.
+        if let Some(at) = self.migrated_at {
+            let at = at.to_string();
+            out.extend_from_slice(&(at.len() as u32).to_be_bytes());
+            out.extend_from_slice(at.as_bytes());
+        }
+        out
     }
 
     /// What the recovery wrapping is bound to: this database and its keys file's ids (not the
@@ -337,6 +352,7 @@ fn write_keys(path: &Path, w: &Wrapping) -> Result<(), OpenError> {
         keychain_id: w.keychain_id.clone(),
         database_id: w.database_id.clone(),
         state: w.state,
+        migrated_at: w.migrated_at,
         keychain: base64::engine::general_purpose::STANDARD.encode(&w.wrapped),
         recovery: w.recovery.as_ref().map(|r| RecoveryFile {
             wrapped: base64::engine::general_purpose::STANDARD.encode(&r.wrapped),
@@ -403,6 +419,7 @@ fn read_keys(path: &Path) -> Option<Wrapping> {
         database_id: file.database_id,
         wrapped,
         state: file.state,
+        migrated_at: file.migrated_at,
         recovery,
         recovery_offered: file.recovery_offered,
     })
@@ -475,12 +492,37 @@ pub fn open_main_with(
     sets: &[MigrationSet],
     on_encrypting: &dyn Fn(),
 ) -> Result<Opened, OpenError> {
+    open_main_at(path, store, sets, on_encrypting, now_secs())
+}
+
+/// Seconds since 1970 (0 if the clock says earlier).
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// [`open_main_with`] with the time given, so the seven days can be tested.
+fn open_main_at(
+    path: &Path,
+    store: &dyn SecretStore,
+    sets: &[MigrationSet],
+    on_encrypting: &dyn Fn(),
+    now: i64,
+) -> Result<Opened, OpenError> {
     let keys = keys_path(path);
+    // The database file itself can't be read: nothing can be said about it, so this stops the
+    // start with the reason (a plain database that can't be read wouldn't open either).
     let found = look(path).map_err(StoreError::from)?;
-    let on_disk = if keys.try_exists().map_err(StoreError::from)? {
-        Some(read_keys(&keys))
-    } else {
-        None
+    // Whether there are keys is another matter: a plain database that is there is still the
+    // person's data, and opens as it did before encryption, with the reason.
+    let on_disk = match keys.try_exists() {
+        Ok(true) => Some(read_keys(&keys)),
+        Ok(false) => None,
+        Err(e) if found == Found::Plain => {
+            return plain_opened(path, sets, PlainWhy::EncryptionFailed(e.to_string()));
+        }
+        Err(e) => return Err(StoreError::from(e).into()),
     };
     let state = |w: &Option<Wrapping>| w.as_ref().and_then(|w| w.state);
     match (found, on_disk) {
@@ -505,19 +547,19 @@ pub fn open_main_with(
             match authentic(store, &w) {
                 Ok(true) => {
                     finish_switch(path)?;
-                    open_encrypted(path, &keys, store, sets)
+                    open_encrypted(path, &keys, store, sets, now)
                 }
                 Ok(false) => Err(DataKeyError::DatabaseMissing.into()),
                 Err(e) => Err(DataKeyError::KeychainUnavailable(e.to_string()).into()),
             }
         }
         (Found::Nothing, Some(_)) => Err(DataKeyError::DatabaseMissing.into()),
-        (Found::Plain, None) => encrypt_plain(path, &keys, store, sets, None, on_encrypting),
+        (Found::Plain, None) => encrypt_plain(path, &keys, store, sets, None, on_encrypting, now),
         (Found::Plain, Some(w)) if state(&w) == Some(KeysState::Migrating) => {
-            encrypt_plain(path, &keys, store, sets, w, on_encrypting)
+            encrypt_plain(path, &keys, store, sets, w, on_encrypting, now)
         }
         (Found::Plain, Some(_)) => Err(DataKeyError::PlainBesideKeys(path.to_path_buf()).into()),
-        (Found::Encrypted, _) => open_encrypted(path, &keys, store, sets),
+        (Found::Encrypted, _) => open_encrypted(path, &keys, store, sets, now),
     }
 }
 
@@ -527,6 +569,7 @@ pub fn open_main_with(
 fn make_keys(
     store: &dyn SecretStore,
     state: KeysState,
+    migrated_at: Option<i64>,
 ) -> Result<Result<(Wrapping, DbKey, DbKey), PlainWhy>, OpenError> {
     let (dek, kek) = (random_key()?, random_key()?);
     let (id, database_id) = (
@@ -542,6 +585,7 @@ fn make_keys(
         database_id,
         wrapped: Vec::new(),
         state: Some(state),
+        migrated_at,
         recovery: None,
         recovery_offered: false,
     };
@@ -558,7 +602,7 @@ fn new_install(
     if let Some(dir) = path.parent() {
         dn_store::create_private_dir(dir).map_err(StoreError::from)?;
     }
-    let (mut w, kek, dek) = match make_keys(store, KeysState::Creating)? {
+    let (mut w, kek, dek) = match make_keys(store, KeysState::Creating, None)? {
         Ok(k) => k,
         Err(why) => return plain_opened(path, sets, why),
     };
@@ -600,6 +644,7 @@ fn encrypt_plain(
     sets: &[MigrationSet],
     earlier: Option<Wrapping>,
     on_encrypting: &dyn Fn(),
+    now: i64,
 ) -> Result<Opened, OpenError> {
     // Whether the store is usable says first of all whether this can be done.
     if let Err(e) = store.get(&probe_id()) {
@@ -634,7 +679,7 @@ fn encrypt_plain(
         }
         Err(e) => return failed(e.to_string()),
     }
-    let (mut w, kek, dek) = match make_keys(store, KeysState::Migrating) {
+    let (mut w, kek, dek) = match make_keys(store, KeysState::Migrating, Some(now)) {
         Ok(Ok(k)) => k,
         Ok(Err(why)) => return plain_opened(path, sets, why),
         Err(e) => return failed(e.to_string()),
@@ -724,6 +769,7 @@ fn open_encrypted(
     keys: &Path,
     store: &dyn SecretStore,
     sets: &[MigrationSet],
+    now: i64,
 ) -> Result<Opened, OpenError> {
     let mut w = read_keys(keys).ok_or(DataKeyError::KeyMissing(
         "the file with the wrapped key is missing or damaged",
@@ -747,7 +793,7 @@ fn open_encrypted(
         }
         Err(e) => return Err(e.into()),
     };
-    let due = backup_is_due(w.state);
+    let due = backup_is_due(w.state, w.migrated_at, w.recovery.is_some(), now);
     // A first start or a migration that was cut short after the encrypted database was in
     // place: it is ready now. Any backup stays until a later start.
     if matches!(w.state, Some(KeysState::Creating | KeysState::Migrating)) {
@@ -764,11 +810,24 @@ fn open_encrypted(
     })
 }
 
-/// When the plain copy from before encryption is deleted: at the first start that opens the
-/// encrypted database with its keys already `ready`, so it has been opened once, by a start
-/// that went on to finish. The one place that says so.
-fn backup_is_due(state: Option<KeysState>) -> bool {
+/// How long the plain copy from before encryption is kept.
+const BACKUP_KEPT_SECS: i64 = 7 * 24 * 60 * 60;
+
+/// When the plain copy from before encryption is deleted: at a start that opens the
+/// encrypted database with its keys already `ready` (so it has been opened once, by a start
+/// that went on to finish), and then once a recovery key is saved or seven days have passed
+/// since the migration began, whichever is first. `migrated_at` is bound into the keys, so a
+/// file can't be edited to make the copy due early; a clock that was set back only keeps it
+/// longer. The one place that says so.
+fn backup_is_due(
+    state: Option<KeysState>,
+    migrated_at: Option<i64>,
+    recovery_saved: bool,
+    now: i64,
+) -> bool {
     state == Some(KeysState::Ready)
+        && (recovery_saved
+            || migrated_at.is_some_and(|at| now.saturating_sub(at) >= BACKUP_KEPT_SECS))
 }
 
 /// Deletes the plain copy that the migration left, writing zeros over it first. That is not a
@@ -861,20 +920,35 @@ fn opens(entry: &str, w: &Wrapping) -> bool {
 }
 
 /// The entry and then the keys file, the keys file being the point of no return, but only
-/// for keys that are the store's own ([`owns`]); `false` deletes nothing.
+/// for keys that are the store's own ([`owns`]); `false` deletes nothing. The keys file is
+/// put aside as `almend.keys.discarded`, not deleted: if the entry was gone because the
+/// password store lost it, that file is still what a recovery key opens.
 fn discard_keys(keys: &Path, store: &dyn SecretStore, w: &Wrapping) -> Result<bool, OpenError> {
     // The file's fields aren't signed by anything but the wrapping, so a copied or edited
-    // file could name another database's entry: it is never touched.
-    if !owns(store, w)? {
+    // file could name another database's entry: it is never touched. Nor is one that holds a
+    // recovery wrapping: that is the way back to a database that may be somewhere else.
+    if w.recovery.is_some() || !owns(store, w)? {
         return Ok(false);
     }
     let id = keychain_id(&w.keychain_id);
     if let Err(e) = store.delete(&id) {
         tracing::warn!("couldn't remove the key of an unfinished start: {e}");
     }
-    remove_if_there(keys)?;
+    // An earlier one that was put aside is replaced: it was discarded the same way.
+    std::fs::rename(keys, discarded_path(keys)).or_else(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            Ok(())
+        } else {
+            Err(OpenError::KeysFile(keys.to_path_buf(), e))
+        }
+    })?;
     sync_dir(keys)?;
     Ok(true)
+}
+
+/// Where discarded keys wait.
+fn discarded_path(keys: &Path) -> PathBuf {
+    sidecar(keys, ".discarded")
 }
 
 fn remove_if_there(path: &Path) -> Result<(), OpenError> {
@@ -963,7 +1037,16 @@ pub fn add_recovery(
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
     w.recovery = Some(RecoveryWrap { wrapped, made_at });
     write_keys(&keys, &w)?;
+    // The plain copy from before encryption goes once a key is saved (see [`backup_is_due`]).
+    if backup_is_due(w.state, w.migrated_at, true, now_secs()) {
+        remove_backup(db);
+    }
     Ok(made_at)
+}
+
+/// Whether the plain copy from before encryption is still in the data folder.
+pub fn plain_copy_kept(db: &Path) -> bool {
+    backup_path(db).exists()
 }
 
 /// Another connection to the database [`open_main`] opened, with the same key.
@@ -1287,6 +1370,9 @@ mod tests {
     fn backup(dir: &TempDir) -> PathBuf {
         backup_path(&dir.db())
     }
+    fn open_at(db: &Path, store: &dyn SecretStore, now: i64) -> Result<Opened, OpenError> {
+        open_main_at(db, store, &[], &|| {}, now)
+    }
 
     #[test]
     fn the_start_says_once_when_the_one_time_encryption_begins_and_only_then() {
@@ -1323,7 +1409,7 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_database_is_encrypted_with_its_data_kept_and_a_backup_until_a_later_start() {
+    fn a_plain_database_is_encrypted_with_its_data_kept_and_a_backup_for_a_while() {
         let dir = TempDir::new();
         plain_install(&dir, &["one", "two", "three"]);
         let store = MemoryStore::new();
@@ -1343,12 +1429,16 @@ mod tests {
         let aside = dn_store::open(&backup(&dir), &[]).unwrap();
         assert_eq!(titles(&aside), ["one", "three", "two"]);
         drop(aside);
-        // The next start opens the encrypted database, and only then is the backup removed.
+        // The next start opens the encrypted database; the plain copy is kept for seven days.
         let second = open_main(&dir.db(), &store, &[]).unwrap();
         assert_eq!(second.protection, Protection::Encrypted);
         assert_eq!(titles(&second.conn), ["four", "one", "three", "two"]);
-        assert!(!backup(&dir).exists(), "the plain copy is still there");
+        assert!(
+            backup(&dir).exists(),
+            "the plain copy went at the next start"
+        );
         drop(second);
+        std::fs::remove_file(backup(&dir)).unwrap();
         assert_eq!(
             titles(&open_main(&dir.db(), &store, &[]).unwrap().conn).len(),
             4
@@ -1422,7 +1512,7 @@ mod tests {
         plain_install(&dir, &["one", "two"]);
         let store = Recording::default();
         // As far as an earlier start got: keys written, a half-made copy beside the database.
-        let (w, _kek, _dek) = make_keys(&store, KeysState::Migrating)
+        let (w, _kek, _dek) = make_keys(&store, KeysState::Migrating, Some(0))
             .unwrap()
             .ok()
             .unwrap();
@@ -1462,7 +1552,7 @@ mod tests {
         // The backup stays for a start after this one.
         assert!(backup(&dir).exists());
         assert_eq!(state_of(&dir).as_deref(), Some("ready"));
-        drop(open_main(&dir.db(), &store, &[]).unwrap());
+        drop(open_at(&dir.db(), &store, i64::MAX / 2).unwrap());
         assert!(!backup(&dir).exists());
     }
 
@@ -1478,7 +1568,7 @@ mod tests {
         drop(opened);
         assert!(backup(&dir).exists());
         assert_eq!(state_of(&dir).as_deref(), Some("ready"));
-        drop(open_main(&dir.db(), &store, &[]).unwrap());
+        drop(open_at(&dir.db(), &store, i64::MAX / 2).unwrap());
         assert!(!backup(&dir).exists());
     }
 
@@ -1556,6 +1646,59 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn saving_a_recovery_key_deletes_the_plain_copy_at_once() {
+        const T0: i64 = 1_700_000_000;
+        let dir = TempDir::new();
+        plain_install(&dir, &["one"]);
+        let store = MemoryStore::new();
+        drop(open_at(&dir.db(), &store, T0).unwrap());
+        assert!(backup(&dir).exists());
+        assert!(plain_copy_kept(&dir.db()));
+        add_recovery(&dir.db(), &store, &RecoveryKey::generate().unwrap()).unwrap();
+        assert!(!backup(&dir).exists());
+        assert!(!plain_copy_kept(&dir.db()));
+        assert_eq!(
+            titles(&open_at(&dir.db(), &store, T0).unwrap().conn),
+            ["one"]
+        );
+    }
+
+    #[test]
+    fn a_recovery_key_that_exists_makes_the_plain_copy_due_at_the_next_start() {
+        const T0: i64 = 1_700_000_000;
+        let dir = TempDir::new();
+        plain_install(&dir, &["one"]);
+        let store = MemoryStore::new();
+        drop(open_at(&dir.db(), &store, T0).unwrap());
+        // A copy that came back (a restore) is removed at the next start once a key exists.
+        let aside = std::fs::read(backup(&dir)).unwrap();
+        add_recovery(&dir.db(), &store, &RecoveryKey::generate().unwrap()).unwrap();
+        std::fs::write(backup(&dir), aside).unwrap();
+        drop(open_at(&dir.db(), &store, T0).unwrap());
+        assert!(!backup(&dir).exists());
+    }
+
+    #[test]
+    fn keys_that_carry_a_recovery_wrapping_are_never_discarded() {
+        let dir = TempDir::new();
+        let store = MemoryStore::new();
+        drop(open_main(&dir.db(), &store, &[]).unwrap());
+        add_recovery(&dir.db(), &store, &RecoveryKey::generate().unwrap()).unwrap();
+        // As an unfinished first start looks, with the database gone: the keys would be
+        // discarded, but this one holds the way back to a database that may be elsewhere.
+        reseal(&dir, &store, KeysState::Creating);
+        remove_database(&dir);
+        let keys = std::fs::read(dir.0.join(KEYS_FILE)).unwrap();
+        assert!(matches!(
+            open_main(&dir.db(), &store, &[]).err().unwrap(),
+            OpenError::Key(DataKeyError::DatabaseMissing)
+        ));
+        assert_eq!(std::fs::read(dir.0.join(KEYS_FILE)).unwrap(), keys);
+        assert!(!discarded_path(&dir.0.join(KEYS_FILE)).exists());
+        assert!(store.get(&dir.id()).unwrap().is_some());
     }
 
     #[test]
@@ -1697,12 +1840,60 @@ mod tests {
         assert!(why.contains("6 MB") && why.contains("5 MB"), "{why}");
     }
 
+    const DAY: i64 = 24 * 60 * 60;
+
     #[test]
-    fn the_backup_is_due_only_once_the_keys_were_ready_at_the_start() {
-        assert!(backup_is_due(Some(KeysState::Ready)));
-        assert!(!backup_is_due(Some(KeysState::Migrating)));
-        assert!(!backup_is_due(Some(KeysState::Creating)));
-        assert!(!backup_is_due(None));
+    fn the_backup_is_due_once_the_keys_were_ready_and_a_key_is_saved_or_seven_days_passed() {
+        let ready = Some(KeysState::Ready);
+        let at = Some(1_000);
+        // Seven days or a saved recovery key, whichever is first.
+        assert!(!backup_is_due(ready, at, false, 1_000 + 7 * DAY - 1));
+        assert!(backup_is_due(ready, at, false, 1_000 + 7 * DAY));
+        assert!(backup_is_due(ready, at, true, 1_000));
+        // A clock set back only keeps it longer; no time recorded means no time passed.
+        assert!(!backup_is_due(ready, at, false, 0));
+        assert!(!backup_is_due(ready, None, false, i64::MAX));
+        assert!(backup_is_due(ready, None, true, 0));
+        // Never before the keys were ready at the start.
+        for state in [Some(KeysState::Migrating), Some(KeysState::Creating), None] {
+            assert!(!backup_is_due(state, at, true, i64::MAX));
+        }
+    }
+
+    #[test]
+    fn the_plain_copy_is_kept_six_days_and_deleted_after_eight() {
+        const T0: i64 = 1_700_000_000;
+        let dir = TempDir::new();
+        plain_install(&dir, &["one"]);
+        let store = MemoryStore::new();
+        drop(open_at(&dir.db(), &store, T0).unwrap());
+        assert!(backup(&dir).exists());
+        for (after, kept) in [(0, true), (DAY, true), (6 * DAY, true), (8 * DAY, false)] {
+            let opened = open_at(&dir.db(), &store, T0 + after).unwrap();
+            assert_eq!(titles(&opened.conn), ["one"]);
+            assert_eq!(backup(&dir).exists(), kept, "after {after} s");
+        }
+    }
+
+    #[test]
+    fn the_time_of_the_migration_cant_be_edited_to_delete_the_copy_early() {
+        const T0: i64 = 1_700_000_000;
+        let dir = TempDir::new();
+        plain_install(&dir, &["one"]);
+        let store = MemoryStore::new();
+        drop(open_at(&dir.db(), &store, T0).unwrap());
+        let keys = dir.0.join(KEYS_FILE);
+        let mut file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&keys).unwrap()).unwrap();
+        assert_eq!(file["migrated_at"], T0);
+        file["migrated_at"] = serde_json::json!(T0 - 30 * DAY);
+        std::fs::write(&keys, serde_json::to_vec(&file).unwrap()).unwrap();
+        let err = open_at(&dir.db(), &store, T0 + DAY).err().unwrap();
+        assert!(
+            matches!(err, OpenError::Key(DataKeyError::KeyMissing(_))),
+            "{err}"
+        );
+        assert!(backup(&dir).exists());
     }
 
     #[test]
@@ -1934,9 +2125,18 @@ mod tests {
                 assert!(store.inner.delete(&first).unwrap());
             }
             if done >= 3 {
-                std::fs::remove_file(dir.0.join(KEYS_FILE)).unwrap();
+                std::fs::rename(
+                    dir.0.join(KEYS_FILE),
+                    discarded_path(&dir.0.join(KEYS_FILE)),
+                )
+                .unwrap();
             }
             let opened = open_main(&dir.db(), &store, &[]).unwrap();
+            // The discarded keys are put aside, not deleted.
+            assert!(
+                discarded_path(&dir.0.join(KEYS_FILE)).is_file(),
+                "after step {done}"
+            );
             assert_eq!(
                 opened.protection,
                 Protection::Encrypted,

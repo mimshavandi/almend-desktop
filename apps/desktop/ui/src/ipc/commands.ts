@@ -99,6 +99,7 @@ import type {
   AddModelLink,
   StartPhase,
   RecoveryStatus,
+  DataProtection,
   UpdateCheck,
   UpdateProgress,
   AddonBudget,
@@ -194,6 +195,7 @@ interface Commands {
   hub_pull_status: { args: { repo: string; sha: string; variants: string[] }; ret: Record<string, HubPullProgress> };
   watch_start: { args: { onEvent: Channel<StartPhase> }; ret: null };
   restart_app: { args: Record<string, never>; ret: null };
+  data_protection: { args: Record<string, never>; ret: DataProtection };
   recovery_key_status: { args: Record<string, never>; ret: RecoveryStatus };
   recovery_key_make: { args: Record<string, never>; ret: string };
   recovery_key_confirm: { args: Record<string, never>; ret: RecoveryStatus };
@@ -506,6 +508,7 @@ export const api = {
   /** almend://models/add links from the OS; resolves to one that arrived before subscribing. */
   watchStart: (onEvent: (p: StartPhase) => void) => call("watch_start", { onEvent: channel(onEvent) }),
   restartApp: () => call("restart_app", {}),
+  dataProtection: () => call("data_protection", {}),
   recoveryKeyStatus: () => call("recovery_key_status", {}),
   recoveryKeyMake: () => call("recovery_key_make", {}),
   recoveryKeyConfirm: () => call("recovery_key_confirm", {}),
