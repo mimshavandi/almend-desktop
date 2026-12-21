@@ -2,7 +2,7 @@
 
 Almend keeps your chats, projects and settings in a folder on your computer. Whoever can read your computer's disk can read that folder. Disk encryption locks the whole disk, so a lost or stolen computer's disk can't be read without your password. It protects everything on the disk, not only Almend.
 
-**Settings › About › Stored on this computer** shows what your system says about it. Almend only reads this. It changes nothing and never stops you from using the app.
+**Settings › General › Stored on this computer** shows what your system says about it. Almend only reads this. It changes nothing and never stops you from using the app.
 
 Almend also encrypts its own database, with a key in your keychain. That is a smaller protection and does not replace disk encryption: see [Encrypted data](encrypted-data.md).
 

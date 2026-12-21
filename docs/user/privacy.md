@@ -27,7 +27,7 @@ In the project's settings (or the project's menu on the Projects page), **Delete
 
 ## Delete all local data
 
-**Settings → About → Delete local data** removes everything Almend stored on this computer:
+**Settings → General → Delete local data** removes everything Almend stored on this computer:
 
 - The database: every chat (including recently deleted ones) and its artifacts, every project with its instructions, your settings and tool history. Its key is destroyed with it, together with the copy from before encryption and anything set aside by **Start with an empty Almend**, so a backup or snapshot of the data folder stays unreadable. It does not erase old blocks from a solid-state drive, and Almend doesn't claim to. See [Encrypted data](encrypted-data.md#delete-all-local-data).
 - The copies of files you added to projects (and the search index made from them) and of files you attached to chats.

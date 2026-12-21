@@ -6,7 +6,7 @@ Almend uses the same one-sentence promise everywhere, and nothing stronger:
 
 > Almend encrypts its database on this computer. That protects a copy of your data folder, and a computer that is stolen without disk encryption. It doesn't protect against a program running as you, or against a computer that is on and unlocked.
 
-**Settings › About › Stored on this computer** shows the state of your data, your recovery key and your computer's disk.
+**Settings › General › Stored on this computer** shows the state of your data, your recovery key and your computer's disk.
 
 ## What is encrypted, and what isn't
 
@@ -55,13 +55,13 @@ If the data folder can't be read at all (a drive that isn't connected, or no per
 
 ## Delete all local data
 
-**Settings › About › Delete local data** removes everything stored on this computer and destroys the key, so the encrypted database can't be opened again by anyone:
+**Settings › General › Delete local data** removes everything stored on this computer and destroys the key, so the encrypted database can't be opened again by anyone:
 
 - The database and its files, the copy from before encryption (overwritten with zeros first), anything set aside by **Start with an empty Almend**, and the keychain entries for their keys.
 - The recovery key opens nothing afterwards: what it opened is deleted.
 - Copies of the data that Almend didn't make (a backup, a snapshot) stay unreadable because their key is gone. That is the protection Almend relies on, not removing bytes from the disk.
 
-If anything fails, Almend tells you and tries again when you do. It never deletes data you went on using. After it finishes, Almend restarts as a new install, with a new key. Your accounts with providers, and data a Node holds, aren't affected: see [Privacy and your data](privacy.md#delete-all-local-data).
+The confirmation says "Almend restarts to finish deleting." If anything fails, Almend tells you and you can try again, and it never deletes data you went on using. If it says it couldn't undo a deletion it began, close Almend: it finishes deleting the next time it opens. After it finishes, Almend is a new install, with a new key. Your accounts with providers, and data a Node holds, aren't affected: see [Privacy and your data](privacy.md#delete-all-local-data).
 
 ## What to do
 
