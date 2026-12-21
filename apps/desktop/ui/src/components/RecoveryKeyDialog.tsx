@@ -58,6 +58,8 @@ export function RecoveryKeyDialog({
   // arrives after the dialog closed is forgotten at once.
   const making = useRef(0);
   const live = useRef(false);
+  // The making whose key is on screen: what Not now and Esc ask the backend to forget.
+  const shownGeneration = useRef<number | null>(null);
   // What Copy put on the clipboard, until it is cleared.
   const onClipboard = useRef<{ text: string; timer: number } | null>(null);
 
@@ -77,15 +79,18 @@ export function RecoveryKeyDialog({
 
   const make = () => {
     const mine = ++making.current;
+    shownGeneration.current = null;
     setShown({ kind: "making" });
     setProblem(null);
     api
       .recoveryKeyMake()
       .then((made) => {
         if (mine !== making.current) {
-          if (!live.current) void api.recoveryKeyDiscard().catch(() => {});
+          // Replaced, or the dialog closed: this key is forgotten (a newer making's is not).
+          void api.recoveryKeyDiscard(made.generation).catch(() => {});
           return;
         }
+        shownGeneration.current = made.generation;
         setShown({ kind: "key", text: made.key, generation: made.generation });
       })
       .catch((e: unknown) => {
@@ -104,7 +109,9 @@ export function RecoveryKeyDialog({
       live.current = false;
       making.current += 1;
       clearClipboard();
-      void api.recoveryKeyDiscard().catch(() => {});
+      const generation = shownGeneration.current;
+      shownGeneration.current = null;
+      if (generation !== null) void api.recoveryKeyDiscard(generation).catch(() => {});
     };
     // `make` and `clearClipboard` only use refs and the api.
   }, [open]);
@@ -132,6 +139,8 @@ export function RecoveryKeyDialog({
         setCopied(true);
         clearClipboard();
         onClipboard.current = { text, timer: window.setTimeout(clearClipboard, CLIPBOARD_MS) };
+        // The dialog closed while the copy was on its way: nothing is left to clear it later.
+        if (!live.current) clearClipboard();
       })
       .catch(() => setProblem("Couldn't copy the key. Try Save as a file instead."));
   };
@@ -151,6 +160,8 @@ export function RecoveryKeyDialog({
     api
       .recoveryKeyConfirm(shown.generation)
       .then((status) => {
+        // The backend forgot the key when it stored it.
+        shownGeneration.current = null;
         setShown({ kind: "making" });
         onMade(status);
         onOpenChange(false);

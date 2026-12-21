@@ -347,6 +347,18 @@ impl Wrapping {
 /// start's keys are flipped to `ready`; an unfinished start's keys are removed before any new
 /// ones are written.
 fn write_keys(path: &Path, w: &Wrapping) -> Result<(), OpenError> {
+    let held = keys_edit();
+    write_keys_held(&held, path, w)
+}
+
+/// [`write_keys`] for a caller that holds the lock already, because it read the file and
+/// writes it back as one edit. Taking the guard makes "one edit at a time" the compiler's
+/// rule, not a habit.
+fn write_keys_held(
+    _held: &std::sync::MutexGuard<'static, ()>,
+    path: &Path,
+    w: &Wrapping,
+) -> Result<(), OpenError> {
     let file = KeysFile {
         version: Wrapping::VERSION,
         keychain_id: w.keychain_id.clone(),
@@ -1009,13 +1021,13 @@ pub fn recovery_offer_due(db: &Path) -> bool {
 
 /// Remembers that the dialog was offered, so it opens by itself once.
 pub fn mark_recovery_offered(db: &Path) -> Result<(), OpenError> {
-    let _edit = keys_edit();
+    let edit = keys_edit();
     let keys = keys_path(db);
     let mut w = read_keys(&keys).ok_or(DataKeyError::KeyMissing(
         "the keys file is missing or damaged",
     ))?;
     w.recovery_offered = true;
-    write_keys(&keys, &w)
+    write_keys_held(&edit, &keys, &w)
 }
 
 /// Makes `key` a way to the data key, replacing any earlier recovery key in this keys file
@@ -1027,7 +1039,7 @@ pub fn add_recovery(
     store: &dyn SecretStore,
     key: &RecoveryKey,
 ) -> Result<i64, OpenError> {
-    let _edit = keys_edit();
+    let edit = keys_edit();
     let keys = keys_path(db);
     let mut w = read_keys(&keys).ok_or(DataKeyError::KeyMissing(
         "the keys file is missing or damaged",
@@ -1052,7 +1064,7 @@ pub fn add_recovery(
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
     w.recovery = Some(RecoveryWrap { wrapped, made_at });
-    write_keys(&keys, &w)?;
+    write_keys_held(&edit, &keys, &w)?;
     // The plain copy from before encryption goes once a key is saved (see [`backup_is_due`]).
     if backup_is_due(w.state, w.migrated_at, true, now_secs()) {
         remove_backup(db);
