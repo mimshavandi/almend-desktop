@@ -183,6 +183,7 @@ const COMMANDS: &[&str] = &[
     "artifact_render_close",
     "artifact_bridge_call",
     "watch_local_models",
+    "denylist_status",
     "download_model",
     "pause_download",
     "remove_local_model",
@@ -447,6 +448,17 @@ fn main() {
     {
         panic!(
             "connect/catalogue.pub must be empty or 64 hex digits (scripts/connect/new-key.mjs)"
+        );
+    }
+    // The list of blocked models (#1248): the owner's key, the same rule.
+    println!("cargo::rerun-if-changed=models/denylist.pub");
+    let deny_key = std::fs::read_to_string("models/denylist.pub").expect("models/denylist.pub");
+    let deny_key = deny_key.trim();
+    if !(deny_key.is_empty()
+        || (deny_key.len() == 64 && deny_key.bytes().all(|b| b.is_ascii_hexdigit())))
+    {
+        panic!(
+            "models/denylist.pub must be empty or 64 hex digits (scripts/models/denylist.mjs new-key)"
         );
     }
     println!("cargo::rustc-check-cfg=cfg(connect_test_key)");

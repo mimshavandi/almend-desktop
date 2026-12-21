@@ -211,6 +211,12 @@ impl Plugin for TestAddon {
     }
 }
 
+/// Whether `failed`, what "Delete all" couldn't delete, names `id`'s database (not only
+/// the add-on, whose own `delete_all` has entries of its own).
+fn reported(failed: &[String], id: &str) -> bool {
+    failed.contains(&format!("{id}'s database"))
+}
+
 fn with_state(f: impl AsyncFnOnce(Arc<AppState>)) {
     let dir = std::env::temp_dir().join(format!("dn-addons-{}", Id::new()));
     let path = dir.join("db.sqlite3");
@@ -2111,14 +2117,22 @@ fn an_add_ons_database_keeps_where_its_content_came_from() {
         assert_eq!(crate::origins::run_file_removers(&st, &removal), 1);
 
         // "Delete all local data": the file, then its key.
-        st.addons.delete_all(&st).await;
-        assert!(!path.exists());
+        let failed = st.addons.delete_all(&st).await;
+        // The file goes, then its key. If something else has the file open (a virus scanner on
+        // a Windows runner) it stays, "Delete all" reports it, and the key is kept with it.
+        let left = path.exists();
         assert!(
+            !left || reported(&failed, "brief"),
+            "the database is still there and delete_all didn't report it: {failed:?}"
+        );
+        assert_eq!(
             st.keys
                 .store
                 .get(&dn_addons::db::key_id(&manifest.id))
                 .unwrap()
-                .is_none()
+                .is_none(),
+            !left,
+            "the key goes with its file, not before"
         );
     });
 }
@@ -2282,6 +2296,38 @@ fn an_add_on_leaving_the_build_loses_its_granted_content_in_its_db() {
     });
 }
 
+/// A database file that can't be removed (here: its folder can't be written to; on Windows
+/// it is a file something else has open) stays, is named in what "Delete all" couldn't
+/// delete, and keeps its key: the file goes first, then the key.
+#[cfg(unix)]
+#[test]
+fn delete_all_names_an_add_on_database_it_could_not_delete_and_keeps_its_key() {
+    use std::os::unix::fs::PermissionsExt;
+    with_state(async |st| {
+        let (caller, _) = two_rows(&st, "brief").await;
+        let dir = st.data_dir().unwrap().join("addons/brief");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        // Root can write into a read-only folder, so there is nothing to refuse.
+        let probe = dir.join("probe");
+        if std::fs::File::create(&probe).is_ok() {
+            std::fs::remove_file(&probe).unwrap();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+            return;
+        }
+        let failed = st.addons.delete_all(&st).await;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(dir.join("db.sqlite").exists());
+        assert!(reported(&failed, "brief"), "{failed:?}");
+        assert!(
+            st.keys
+                .store
+                .get(&dn_addons::db::key_id(&caller.plugin_id))
+                .unwrap()
+                .is_some()
+        );
+    });
+}
+
 /// After "Delete all", nothing opens an add-on database again until the app restarts.
 #[test]
 fn after_delete_all_no_add_on_db_is_made_again() {
@@ -2289,8 +2335,15 @@ fn after_delete_all_no_add_on_db_is_made_again() {
         use dn_plugin_api::{HostBackend, SqlValue};
         let (caller, _) = two_rows(&st, "brief").await;
         let path = st.data_dir().unwrap().join("addons/brief/db.sqlite");
-        st.addons.delete_all(&st).await;
-        assert!(!path.exists());
+        let failed = st.addons.delete_all(&st).await;
+        // Almend closes its own handle first, so the file only stays when something else has
+        // it open (on a Windows runner, a virus scanner in the temp folder). Then "Delete all"
+        // says so, which is what it guarantees; the file is not asserted gone.
+        let left = path.exists();
+        assert!(
+            !left || reported(&failed, "brief"),
+            "the database is still there and delete_all didn't report it: {failed:?}"
+        );
         let e = backend::AppBackend::new(&st)
             .db_execute(
                 &caller,
@@ -2300,7 +2353,11 @@ fn after_delete_all_no_add_on_db_is_made_again() {
             .await
             .unwrap_err();
         assert!(e.message.contains("deleted"), "{}", e.message);
-        assert!(!path.exists());
+        assert_eq!(
+            path.exists(),
+            left,
+            "the refused call made or removed no database"
+        );
     });
 }
 

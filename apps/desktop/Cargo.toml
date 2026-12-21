@@ -31,7 +31,7 @@ flatpak = []
 # signature. Debug builds only: build.rs sets `cfg(connect_test_key)` when this feature is on
 # *and* debug assertions are enabled. Without it no key is trusted yet and the Connect list
 # says the catalogue couldn't be checked (the release key is the owner's decision).
-connect-test-key = []
+connect-test-key = ["dn-tools/test-key"]
 # Set by `tauri build`: embed the built UI instead of using the dev server.
 custom-protocol = ["tauri/custom-protocol"]
 # T-STORE-08: the signed self-updater. Only direct-download builds (macOS DMG, Windows

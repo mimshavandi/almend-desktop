@@ -2021,6 +2021,7 @@ export function createMockApi(): Api {
       if (i >= 0) unknown.splice(i, 1);
       return null;
     },
+    denylistStatus: async () => ({ state: "active", issued: "2026-12-20", stale: false, message: null }),
     watchLocalModels: async (onEvent) => {
       localSink = onEvent;
       return localRows.map((r) => ({ ...r }));
