@@ -206,6 +206,18 @@ pub struct LocalModelRow {
     pub removing: bool,
     /// Why the last removal failed, in the user's words (the file is still there).
     pub remove_error: Option<String>,
+    /// On Almend's list of blocked models (#1248): it can't be used or downloaded, but stays
+    /// listed and can be removed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<BlockedView>,
+}
+
+/// Why a model is blocked, in the person's words.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct BlockedView {
+    pub reason: String,
+    /// The day it was added (`YYYY-MM-DD`).
+    pub listed: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -416,6 +428,8 @@ pub struct LocalModels<B: InferenceBackend = LlamaCppBackend> {
     removing: Mutex<HashMap<String, u64>>,
     /// The last failed removal per model, for its row.
     remove_errors: Mutex<HashMap<String, String>>,
+    /// Almend's list of blocked models, as this build ships it (#1248).
+    denylist: Mutex<crate::denylist::Status>,
     /// Where local models run (graphics card, shared graphics or processor), for the UI;
     /// `None` when not detected (tests).
     compute: Mutex<Option<dn_models::compute::Compute>>,
@@ -883,6 +897,7 @@ impl<B: InferenceBackend> LocalModels<B> {
             compute: Mutex::new(None),
             removing: Mutex::new(HashMap::new()),
             remove_errors: Mutex::new(HashMap::new()),
+            denylist: Mutex::new(crate::denylist::load()),
         };
         lm.scan();
         lm
@@ -1129,7 +1144,37 @@ impl<B: InferenceBackend> LocalModels<B> {
             recommended,
             removing: lock(&self.removing).contains_key(&e.id),
             remove_error: lock(&self.remove_errors).get(&e.id).cloned(),
+            blocked: self.blocked(e),
         }
+    }
+
+    /// The list of blocked models says this one can't be used (#1248). Matched by repo and,
+    /// for a catalogue model, its pinned file hash.
+    fn blocked(&self, e: &CatalogEntry) -> Option<BlockedView> {
+        let sha = (!e.sha256.is_empty()).then_some(e.sha256.as_str());
+        lock(&self.denylist)
+            .list()?
+            .blocking(&e.repo, sha)
+            .map(|b| BlockedView {
+                reason: b.reason.clone(),
+                listed: b.listed.clone(),
+            })
+    }
+
+    /// The refusal for a repo on the list, for a download that doesn't go through `download`
+    /// (Add a model from Hugging Face). Whole-repo entries only: the file isn't known yet.
+    pub fn refuse_repo(&self, repo: &str) -> Result<(), String> {
+        lock(&self.denylist).refuse(repo, None)
+    }
+
+    /// What this build knows about the list, for the Models page.
+    pub fn denylist_status(&self) -> crate::denylist::Status {
+        lock(&self.denylist).clone()
+    }
+
+    #[cfg(test)]
+    pub fn set_denylist(&self, s: crate::denylist::Status) {
+        *lock(&self.denylist) = s;
     }
 
     /// A catalogue model recommended on this machine (#219): the search model, and the chat
@@ -1151,6 +1196,7 @@ impl<B: InferenceBackend> LocalModels<B> {
     pub fn is_ready(&self, id: &str) -> bool {
         matches!(lock(&self.state).get(id), Some(DownloadState::Ready))
             && !lock(&self.removing).contains_key(id)
+            && !self.find(id).is_some_and(|e| self.blocked(&e).is_some())
     }
 
     /// The model is too big for this machine: never auto-picked, never loaded.
@@ -1264,6 +1310,12 @@ impl<B: InferenceBackend> LocalModels<B> {
             return Err(format!(
                 "{} is being removed. Select Undo to keep it, or download it again in a few seconds.",
                 e.name
+            ));
+        }
+        if let Some(b) = self.blocked(&e) {
+            return Err(format!(
+                "{} is on Almend's list of blocked models: {}",
+                e.name, b.reason
             ));
         }
         if self.is_ready(id) {
@@ -3242,6 +3294,37 @@ mod tests {
         lm.set_owns_dir(true);
         assert!(lm.is_ready("m"));
         (dir, lm)
+    }
+
+    /// A model on the list of blocked models can't be used or downloaded, but stays listed
+    /// and can be removed (#1248).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_blocked_model_is_not_offered_but_can_be_removed() {
+        let (dir, lm) = owned_with_ready("blocked");
+        let repo = lm.find("m").unwrap().repo;
+        let list = dn_models::denylist::parse(
+            format!(
+                r#"{{"format":1,"serial":1,"issued":"2026-12-20","entries":[{{"repo":"{repo}","reason":"Known bad.","listed":"2026-12-01"}}]}}"#
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        lm.set_denylist(crate::denylist::Status::Active(list));
+        assert!(!lm.is_ready("m"), "never loaded");
+        assert!(lm.ready().is_empty(), "never offered");
+        assert!(
+            lm.refuse_repo(&repo)
+                .is_err_and(|e| e.contains("Known bad"))
+        );
+        assert!(lm.refuse_repo("other/repo").is_ok());
+        let lm = Arc::new(lm);
+        assert!(lm.download("m").is_err_and(|e| e.contains("Known bad")));
+        let row = &lm.rows()[0];
+        assert_eq!(row.blocked.as_ref().unwrap().reason, "Known bad.");
+        assert!(row.remove_blocked.is_none(), "still removable");
+        let token = lm.begin_remove("m").unwrap();
+        lm.finish_remove("m", token).await;
+        assert!(!dir.0.join("m.gguf").exists());
     }
 
     /// Remove, then Undo within the window: nothing is deleted and the model is offered again.
