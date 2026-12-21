@@ -1,6 +1,6 @@
 //! The Node as a role that a desktop holds (ADR-0025 §1, §9).
 //!
-//! The Node runtime ships in every desktop app, but a computer holds the role only once Pro
+//! The Node runtime ships in every desktop app, but a computer holds the role only once For teams
 //! or a trial is activated on it. [`activate`] is that step: it checks the licence, then
 //! writes the Node's folder (`node.json` naming this computer as the holder, and the licence in
 //! the Node's own secret store). The group, the Node's keys and the database are made the
@@ -24,7 +24,7 @@ use std::path::Path;
 /// What a computer's Node folder says about the role.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RoleState {
-    /// This computer doesn't hold the role: Pro or a trial hasn't been activated on it.
+    /// This computer doesn't hold the role: For teams or a trial hasn't been activated on it.
     NotActive,
     /// It holds the role. `licence` is the licence's state now: `Ended` means it lapsed, and the
     /// role, keys and data are all still here.
@@ -64,7 +64,7 @@ pub struct Activation<'a> {
     pub secrets: SecretsConfig,
 }
 
-/// Makes this computer the Node, if `licence_text` is a Pro or trial licence that is in force.
+/// Makes this computer the Node, if `licence_text` is a For teams or trial licence that is in force.
 /// Otherwise nothing is created or changed, and the reason says what to do. Doesn't start the
 /// Node: it listens, owns mailboxes and runs jobs only once a device is paired or a job is on.
 pub fn activate(
@@ -253,7 +253,7 @@ mod tests {
         names
     }
 
-    /// No Node without Pro: a file that is no licence, one that ended and one for something
+    /// No Node without For teams: a file that is no licence, one that ended and one for something
     /// else all leave no Node folder, and nothing starts without one.
     #[tokio::test]
     async fn there_is_no_node_without_pro() {

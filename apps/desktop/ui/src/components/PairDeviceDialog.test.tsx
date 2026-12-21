@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Api } from "../ipc/commands";
 import type { PairOffer, PairProgress } from "../ipc/types";
@@ -242,6 +242,33 @@ describe("Pair a device", () => {
     again.focus();
     set({ state: "waiting", expires_at: 0 });
     fireEvent.click(again);
+    const status = await screen.findByText("Waiting for your device to connect…");
+    await waitFor(() => expect(document.activeElement).toBe(status));
+  });
+
+  it("focus that moved away while the new code was being made comes back on Waiting (#1327)", async () => {
+    let release: (() => void) | null = null;
+    let starts = 0;
+    const { api, set } = fake({
+      nodePairStart: async () => {
+        starts += 1;
+        // The second code waits until the test lets it through.
+        if (starts > 1) await new Promise<void>((r) => (release = r));
+        return offer();
+      },
+    });
+    show(api);
+    await screen.findByRole("img");
+    set({ state: "locked" });
+    const again = await screen.findByRole("button", { name: "Show a new code" }, { timeout: 4000 });
+    again.focus();
+    set({ state: "waiting", expires_at: 0 });
+    fireEvent.click(again);
+    const making = await screen.findByText("Making a code…");
+    expect(document.activeElement).toBe(making);
+    // Something else takes focus while the code is being made.
+    screen.getByRole("button", { name: "Cancel" }).focus();
+    await act(async () => release?.());
     const status = await screen.findByText("Waiting for your device to connect…");
     await waitFor(() => expect(document.activeElement).toBe(status));
   });
