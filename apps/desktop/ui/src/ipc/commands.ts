@@ -31,6 +31,8 @@ import type {
   ArtifactPermissionsView,
   ArtifactSummary,
   LocalModelEvent,
+  CheckEvent,
+  CheckResult,
   DenylistStatus,
   LocalModelRow,
   ToolEvent,
@@ -353,6 +355,10 @@ interface Commands {
     ret: { Ok: unknown } | { Err: { code: string; message: string } };
   };
   denylist_status: { args: Record<string, never>; ret: DenylistStatus };
+  model_check_result: { args: { modelId: string }; ret: CheckResult | null };
+  model_check_start: { args: { modelId: string; onEvent: Channel<CheckEvent> }; ret: null };
+  model_check_stop: { args: Record<string, never>; ret: null };
+  model_check_delete: { args: { modelId: string }; ret: null };
   watch_local_models: { args: { onEvent: Channel<LocalModelEvent> }; ret: LocalModelRow[] };
   download_model: { args: { modelId: string }; ret: null };
   pause_download: { args: { modelId: string }; ret: null };
@@ -727,6 +733,13 @@ export const api = {
   artifactBridgeCall: (render: string, token: string, method: string, params: unknown) =>
     call("artifact_bridge_call", { render, token, method, params }),
   denylistStatus: () => call("denylist_status", {}),
+  /** The saved "Try this model" result for the model's current file (#1249). */
+  modelCheckResult: (modelId: string) => call("model_check_result", { modelId }),
+  /** Runs the check on this device; only when the person chose it. Ends with a finished, stopped or failed event. */
+  modelCheckStart: (modelId: string, onEvent: (ev: CheckEvent) => void) =>
+    call("model_check_start", { modelId, onEvent: channel(onEvent) }),
+  modelCheckStop: () => call("model_check_stop", {}),
+  modelCheckDelete: (modelId: string) => call("model_check_delete", { modelId }),
   watchLocalModels: (onEvent: (ev: LocalModelEvent) => void) =>
     call("watch_local_models", { onEvent: channel(onEvent) }),
   downloadModel: (modelId: string) => call("download_model", { modelId }),

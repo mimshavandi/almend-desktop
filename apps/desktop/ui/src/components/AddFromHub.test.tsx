@@ -56,6 +56,7 @@ function fake(view = repoView()) {
   let searchFails = true;
   let status: Record<string, { part: number; parts: number; done_bytes: number; total_bytes: number }> = {};
   const api = {
+    modelCheckResult: async () => null,
     denylistStatus: async () => ({ state: "active", issued: "2026-12-20", stale: false, message: null }),
     hubSearch: async (text: string, sort: string, cursor: string | null) => {
       calls.push(["search", text, sort, cursor]);

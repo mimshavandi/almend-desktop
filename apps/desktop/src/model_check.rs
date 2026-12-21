@@ -50,6 +50,15 @@ fn running() -> &'static Mutex<Option<(String, CancelToken)>> {
     R.get_or_init(|| Mutex::new(None))
 }
 
+/// Frees the one running-check slot when dropped.
+struct Slot;
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        *running().lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+}
+
 fn key(identity: &str) -> String {
     format!("{KEY_PREFIX}{identity}")
 }
@@ -144,23 +153,30 @@ async fn run(
     emit: &(impl Fn(CheckEvent) + Send + Sync),
 ) -> CheckEvent {
     let failed = |message: String| CheckEvent::Failed { message };
-    let identity = match local.check_target(id).await {
-        Ok(i) => i,
-        Err(e) => return failed(crate::agent::model_error(e).message),
-    };
     let cancel = CancelToken::new();
-    {
+    // Taken first and held until this future ends, however it ends (also when the window
+    // closes and the command is dropped), so Stop works from the start and a later check is
+    // never refused by a run that is gone.
+    let _slot = {
         let mut slot = running().lock().unwrap_or_else(|p| p.into_inner());
         if slot.is_some() {
             return failed("A check is already running.".into());
         }
         *slot = Some((id.to_string(), cancel.clone()));
-    }
+        Slot
+    };
+    let identity = match local.check_target(id).await {
+        Ok(i) => i,
+        Err(e) => return failed(crate::agent::model_error(e).message),
+    };
     let outcome = async {
-        let model = local
-            .chat_model(id)
-            .await
-            .map_err(|e| failed(crate::agent::model_error(e).message))?;
+        // Loading a model can take a while; Stop ends the wait.
+        let model = tokio::select! {
+            m = local.chat_model(id) => {
+                m.map_err(|e| failed(crate::agent::model_error(e).message))?
+            }
+            () = cancel.cancelled() => return Err(CheckEvent::Stopped),
+        };
         let model_ref = ModelRef::Local {
             model_id: id.to_string(),
         };
@@ -170,7 +186,6 @@ async fn run(
             .map_err(|_| CheckEvent::Stopped)
     }
     .await;
-    *running().lock().unwrap_or_else(|p| p.into_inner()) = None;
     let runs = match outcome {
         Ok(r) => r,
         Err(end) => return end,
@@ -180,6 +195,11 @@ async fn run(
         finished_at_ms: now_ms(),
         counts: Counts::from_outcomes(&runs),
     };
+    // The file must still be the one the check started on.
+    match local.check_target(id).await {
+        Ok(now) if now == identity => {}
+        _ => return failed("The model file changed during the check. Nothing was saved.".into()),
+    }
     let saved = state
         .db()
         .map_err(|e| e.to_string())
@@ -211,6 +231,13 @@ mod tests {
             finished_at_ms: 5,
             counts: Counts::from_outcomes(&[]),
         }
+    }
+
+    #[test]
+    fn the_running_slot_is_freed_when_the_run_is_dropped() {
+        *running().lock().unwrap() = Some(("m".into(), CancelToken::new()));
+        drop(Slot);
+        assert!(running().lock().unwrap().is_none());
     }
 
     #[test]

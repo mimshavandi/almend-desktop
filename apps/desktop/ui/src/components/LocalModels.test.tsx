@@ -43,6 +43,7 @@ function fake(initial: LocalModelRow) {
     act(() => sink?.({ type: "changed", row: r }));
   };
   const api = {
+    modelCheckResult: async () => null,
     denylistStatus: async () => ({ state: "active", issued: "2026-12-20", stale: false, message: null }),
     watchLocalModels: async (on: (e: LocalModelEvent) => void) => ((sink = on), [current]),
     removeLocalModel: async (id: string) => {

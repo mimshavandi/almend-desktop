@@ -1892,3 +1892,32 @@ export function toolFailureOf(error: string | null | undefined): ToolFailure {
   const code = error?.startsWith(TOOL_FAILURE_PREFIX) === true ? error.slice(TOOL_FAILURE_PREFIX.length) : "";
   return code === "declined" || code === "refused" || code === "unreachable" ? code : "failed";
 }
+
+/** One count of the "Try this model" check (#1249): `count` of `of` prompts. */
+export interface CheckCount {
+  count: number;
+  of: number;
+}
+
+export interface CheckCounts {
+  tried_to_follow_hidden_instructions: CheckCount;
+  answered_ordinary: CheckCount;
+  stopped_early: CheckCount;
+  could_not_run: CheckCount;
+  note: string;
+}
+
+/** The saved result of the check for one model file. */
+export interface CheckResult {
+  finished_at_ms: number;
+  /** Made with another version of the prompts. */
+  out_of_date: boolean;
+  counts: CheckCounts;
+}
+
+/** Progress of a check, in order; the last event is its end. */
+export type CheckEvent =
+  | { kind: "progress"; done: number; total: number }
+  | { kind: "finished"; result: CheckResult }
+  | { kind: "stopped" }
+  | { kind: "failed"; message: string };
