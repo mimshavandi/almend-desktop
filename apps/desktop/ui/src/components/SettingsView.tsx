@@ -45,6 +45,7 @@ import { NodeSettings } from "./NodeSettings";
 import { MemoryPage } from "./Memory";
 import { VoicePage } from "./VoiceSettings";
 import { Updates } from "./Updates";
+import { StoredOnThisComputer } from "./StoredOnThisComputer";
 import { LocalModelsCard, formatBytes } from "./LocalModels";
 import { ContextSize, ContextSizeTarget } from "./ContextSize";
 import { NativeSearch, searchNote } from "./NativeSearch";
@@ -1099,6 +1100,8 @@ function GeneralPage({ api, info }: { api: Api; info: AppInfo | null }) {
         <p className="dn-help">Almend asks before it opens a page in your browser.</p>
         <Licences />
       </section>
+
+      <StoredOnThisComputer api={api} />
 
       <section className="card card-danger" aria-labelledby="delete-h">
         <h2 id="delete-h">Delete local data</h2>

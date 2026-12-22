@@ -866,6 +866,7 @@ export function createMockApi(): Api {
       models_dir: null,
       updates: "self_update",
     }),
+    diskEncryption: async () => ({ state: "encrypted", method: "file_vault" }),
     // A newer version, so the About screen's update states can be tried in the browser.
     checkForUpdate: async () => {
       await new Promise((r) => setTimeout(r, 600));
