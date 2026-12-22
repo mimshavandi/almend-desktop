@@ -1216,3 +1216,15 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 @media (max-width: 760px) {
   .stop-everything-label { display: none; }
 }
+
+/* ---------- the start: the window before the app (ADR-0038) ---------- */
+.start { height: 100vh; display: flex; flex-direction: column; background: var(--dn-color-bg); color: var(--dn-color-text); }
+.start-drag { flex: none; height: var(--dn-space-12); }
+.start-body { flex: 1; display: grid; align-content: center; justify-items: start; gap: var(--dn-space-3); width: min(100%, 28rem); margin: 0 auto; padding: 0 var(--dn-space-6) var(--dn-space-12); }
+.start-body h1 { font-size: var(--dn-text-xl); line-height: var(--dn-leading-xl); font-weight: var(--dn-weight-semibold); }
+.start-body .dn-inline { width: 100%; flex-wrap: wrap; }
+.start-actions { display: inline-flex; gap: var(--dn-space-1); }
+.start-bar { width: 100%; height: var(--dn-space-2); border-radius: var(--dn-radius-full); background: var(--dn-color-surface-sunken); overflow: hidden; }
+.start-bar > span { display: block; width: 40%; height: 100%; border-radius: var(--dn-radius-full); background: var(--dn-color-accent); animation: start-slide 1.4s var(--dn-motion-ease) infinite; }
+@keyframes start-slide { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+@media (prefers-reduced-motion: reduce) { .start-bar > span { animation: none; width: 100%; opacity: 0.5; } }

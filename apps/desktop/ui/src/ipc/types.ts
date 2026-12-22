@@ -820,6 +820,18 @@ export type LocalCompute =
   | { mode: "shared_gpu"; name: string; backend: string; description: string }
   | { mode: "cpu"; reason: "no_gpu" | "no_gpu_support"; description: string };
 
+/** What the start says about how the data is stored (the window says it once). */
+export type StartNotice =
+  | { kind: "encrypted" }
+  | { kind: "not_encrypted"; reason: "encryption_failed" | "no_password_store"; details: string };
+
+/** How the app is starting; the page shows the app only once it is `ready`. */
+export type StartPhase =
+  | { kind: "opening" }
+  | { kind: "encrypting" }
+  | { kind: "ready"; notice: StartNotice | null }
+  | { kind: "failed"; details: string; opened: boolean };
+
 export interface AppInfo {
   version: string;
   dev_fake_model: boolean;

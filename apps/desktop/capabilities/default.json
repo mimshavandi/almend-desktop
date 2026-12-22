@@ -38,6 +38,8 @@
     "allow-hub-cancel",
     "allow-hub-pull-status",
     "allow-watch-add-links",
+    "allow-watch-start",
+    "allow-restart-app",
     "allow-add-link-done",
     "allow-hub-resolve-link",
     "allow-hf-token-status",

@@ -1777,6 +1777,12 @@ export function createMockApi(): Api {
     },
     hubCancel: async () => true,
     hubPullStatus: async () => ({}),
+    // Browser preview: the app is always open at once.
+    watchStart: async (onEvent) => {
+      onEvent({ kind: "ready", notice: null });
+      return null;
+    },
+    restartApp: async () => null,
     // Browser preview: `window.demiosMockAddLink("almend://models/add?repo=…&quant=…")`.
     watchAddLinks: async (onEvent) => {
       (window as unknown as { demiosMockAddLink: (url: string) => void }).demiosMockAddLink = (url: string) => {

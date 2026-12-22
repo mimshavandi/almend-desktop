@@ -28,6 +28,7 @@ import {
   type AddModelLink,
   type AddonConsentRequest,
   type Settings,
+  type StartNotice,
   type UnknownOutcome,
   type UpdateCheck,
 } from "../ipc/types";
@@ -60,6 +61,7 @@ import { StopEverythingButton, useStopEverything } from "./StopEverything";
 import { downloadFacts, hasAnswer, hasChatModel } from "../tour/facts";
 import type { Facts, ItemId } from "../tour/model";
 import { TourProvider } from "../tour/TourProvider";
+import { StartActions } from "./StartGate";
 
 type View =
   | { kind: "chat" }
@@ -81,12 +83,12 @@ type View =
 /** Errors that mean the chat's model can't answer now; they offer "Choose another model". */
 const MODEL_GONE = ["model_unavailable", "model_source_required"];
 
-export function App({ api = realApi }: { api?: Api }) {
+export function App({ api = realApi, startNotice = null }: { api?: Api; startNotice?: StartNotice | null }) {
   configureSources(api.messageSources, api.knowledgeStatus);
   return (
     <TooltipProvider>
       <ToastProvider>
-        <Shell api={api} />
+        <Shell api={api} startNotice={startNotice} />
       </ToastProvider>
     </TooltipProvider>
   );
@@ -119,8 +121,14 @@ function writePref(key: string, v: boolean) {
   }
 }
 
-function Shell({ api }: { api: Api }) {
+function Shell({ api, startNotice }: { api: Api; startNotice: StartNotice | null }) {
   const toast = useToast();
+  // What the start says about the data (encrypted now, or why it isn't), said once.
+  const [noticeOpen, setNoticeOpen] = useState(startNotice?.kind === "not_encrypted");
+  useEffect(() => {
+    if (startNotice?.kind === "encrypted") toast({ tone: "success", title: "Your data is encrypted." });
+    // Once, when the app opens: the notice is the start's, not this render's.
+  }, []);
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -1381,6 +1389,24 @@ function Shell({ api }: { api: Api }) {
         />
       )}
       <main className="main">
+        {startNotice?.kind === "not_encrypted" && noticeOpen && (
+          <div className="approval-elsewhere" data-testid="start-notice">
+            <InlineMessage
+              tone="warning"
+              action={
+                <StartActions api={api} details={startNotice.details}>
+                  <Button size="sm" variant="ghost" onClick={() => setNoticeOpen(false)}>
+                    Dismiss
+                  </Button>
+                </StartActions>
+              }
+            >
+              {startNotice.reason === "encryption_failed"
+                ? "Almend couldn't encrypt your data, so it is still stored as before. Nothing was lost."
+                : "Almend couldn't use your system's password store to keep a key, so your data is still stored as before."}
+            </InlineMessage>
+          </div>
+        )}
         {info?.agent_error != null && (
           <div className="approval-elsewhere" data-testid="agent-error">
             <InlineMessage
