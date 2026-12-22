@@ -14,7 +14,7 @@ export function StartGate({
   children,
 }: {
   api: StartApi;
-  children: (notice: StartNotice | null) => ReactNode;
+  children: (notice: StartNotice | null, offerRecovery: boolean) => ReactNode;
 }) {
   const [phase, setPhase] = useState<StartPhase>({ kind: "opening" });
   useEffect(() => {
@@ -38,7 +38,7 @@ export function StartGate({
     case "failed":
       return <CannotStart api={api} details={phase.details} opened={phase.opened} />;
     case "ready":
-      return <>{children(phase.notice)}</>;
+      return <>{children(phase.notice, phase.offer_recovery)}</>;
   }
 }
 
