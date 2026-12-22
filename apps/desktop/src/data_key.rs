@@ -390,6 +390,8 @@ pub struct Opened {
     pub conn: Connection,
     pub key: Option<DbKey>,
     pub protection: Protection,
+    /// This start encrypted a database that was plain (the one-time migration finished).
+    pub migrated: bool,
 }
 
 /// Where the plain database waits, renamed, from the migration until the encrypted one has
@@ -410,6 +412,7 @@ fn plain_opened(path: &Path, sets: &[MigrationSet], why: PlainWhy) -> Result<Ope
         conn,
         key: None,
         protection: Protection::Plain(why),
+        migrated: false,
     })
 }
 
@@ -419,7 +422,19 @@ pub fn open_main(
     store: &dyn SecretStore,
     sets: &[MigrationSet],
 ) -> Result<Opened, OpenError> {
-    open_main_at(path, store, sets, now_secs())
+    open_main_with(path, store, sets, &|| {})
+}
+
+/// [`open_main`], calling `on_encrypting` once, as the one-time migration of a plain
+/// database begins (after the password store has been found usable), so the window can say
+/// what the wait is for.
+pub fn open_main_with(
+    path: &Path,
+    store: &dyn SecretStore,
+    sets: &[MigrationSet],
+    on_encrypting: &dyn Fn(),
+) -> Result<Opened, OpenError> {
+    open_main_at(path, store, sets, on_encrypting, now_secs())
 }
 
 /// Seconds since 1970 (0 if the clock says earlier).
@@ -429,11 +444,12 @@ fn now_secs() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
-/// [`open_main`] with the time given, so the seven days can be tested.
+/// [`open_main_with`] with the time given, so the seven days can be tested.
 fn open_main_at(
     path: &Path,
     store: &dyn SecretStore,
     sets: &[MigrationSet],
+    on_encrypting: &dyn Fn(),
     now: i64,
 ) -> Result<Opened, OpenError> {
     let keys = keys_path(path);
@@ -480,9 +496,9 @@ fn open_main_at(
             }
         }
         (Found::Nothing, Some(_)) => Err(DataKeyError::DatabaseMissing.into()),
-        (Found::Plain, None) => encrypt_plain(path, &keys, store, sets, None, now),
+        (Found::Plain, None) => encrypt_plain(path, &keys, store, sets, None, on_encrypting, now),
         (Found::Plain, Some(w)) if state(&w) == Some(KeysState::Migrating) => {
-            encrypt_plain(path, &keys, store, sets, w, now)
+            encrypt_plain(path, &keys, store, sets, w, on_encrypting, now)
         }
         (Found::Plain, Some(_)) => Err(DataKeyError::PlainBesideKeys(path.to_path_buf()).into()),
         (Found::Encrypted, _) => open_encrypted(path, &keys, store, sets, now),
@@ -541,6 +557,7 @@ fn new_install(
         conn,
         key: Some(dek),
         protection: Protection::Encrypted,
+        migrated: false,
     })
 }
 
@@ -566,6 +583,7 @@ fn encrypt_plain(
     store: &dyn SecretStore,
     sets: &[MigrationSet],
     earlier: Option<Wrapping>,
+    on_encrypting: &dyn Fn(),
     now: i64,
 ) -> Result<Opened, OpenError> {
     // Whether the store is usable says first of all whether this can be done.
@@ -583,6 +601,7 @@ fn encrypt_plain(
         }
     }
     // From here on a failure leaves the plain database as it is and opens it plain.
+    on_encrypting();
     if let Err(why) = enough_room(path, dn_models::download::free_space) {
         return failed(why);
     }
@@ -649,6 +668,7 @@ fn encrypt_plain(
         conn,
         key: Some(dek),
         protection: Protection::Encrypted,
+        migrated: true,
     })
 }
 
@@ -727,6 +747,7 @@ fn open_encrypted(
         conn,
         key: Some(dek),
         protection: Protection::Encrypted,
+        migrated: false,
     })
 }
 
@@ -1234,6 +1255,43 @@ mod tests {
     fn backup(dir: &TempDir) -> PathBuf {
         backup_path(&dir.db())
     }
+    fn open_at(db: &Path, store: &dyn SecretStore, now: i64) -> Result<Opened, OpenError> {
+        open_main_at(db, store, &[], &|| {}, now)
+    }
+
+    #[test]
+    fn the_start_says_once_when_the_one_time_encryption_begins_and_only_then() {
+        use std::cell::Cell;
+        let begun = Cell::new(0);
+        let say = || begun.set(begun.get() + 1);
+        // A new install, a plain database with no usable store, and an encrypted one: nothing
+        // to wait for.
+        let fresh = TempDir::new();
+        let store = MemoryStore::new();
+        let opened = open_main_with(&fresh.db(), &store, &[], &say).unwrap();
+        assert!(!opened.migrated);
+        drop(opened);
+        let again = open_main_with(&fresh.db(), &store, &[], &say).unwrap();
+        assert!(!again.migrated);
+        drop(again);
+        let no_store = TempDir::new();
+        plain_install(&no_store, &["one"]);
+        let opened = open_main_with(&no_store.db(), &Refusing, &[], &say).unwrap();
+        assert!(!opened.migrated);
+        drop(opened);
+        assert_eq!(begun.get(), 0);
+        // A plain database with a usable store: said once, and the open says it migrated.
+        let old = TempDir::new();
+        plain_install(&old, &["one"]);
+        let opened = open_main_with(&old.db(), &store, &[], &say).unwrap();
+        assert!(opened.migrated);
+        drop(opened);
+        assert_eq!(begun.get(), 1);
+        // The start after it has nothing to say.
+        let next = open_main_with(&old.db(), &store, &[], &say).unwrap();
+        assert!(!next.migrated);
+        assert_eq!(begun.get(), 1);
+    }
 
     #[test]
     fn a_plain_database_is_encrypted_with_its_data_kept_and_a_backup_for_a_while() {
@@ -1379,7 +1437,7 @@ mod tests {
         // The backup stays for a start after this one.
         assert!(backup(&dir).exists());
         assert_eq!(state_of(&dir).as_deref(), Some("ready"));
-        drop(open_main_at(&dir.db(), &store, &[], i64::MAX / 2).unwrap());
+        drop(open_at(&dir.db(), &store, i64::MAX / 2).unwrap());
         assert!(!backup(&dir).exists());
     }
 
@@ -1395,7 +1453,7 @@ mod tests {
         drop(opened);
         assert!(backup(&dir).exists());
         assert_eq!(state_of(&dir).as_deref(), Some("ready"));
-        drop(open_main_at(&dir.db(), &store, &[], i64::MAX / 2).unwrap());
+        drop(open_at(&dir.db(), &store, i64::MAX / 2).unwrap());
         assert!(!backup(&dir).exists());
     }
 
@@ -1529,10 +1587,10 @@ mod tests {
         let dir = TempDir::new();
         plain_install(&dir, &["one"]);
         let store = MemoryStore::new();
-        drop(open_main_at(&dir.db(), &store, &[], T0).unwrap());
+        drop(open_at(&dir.db(), &store, T0).unwrap());
         assert!(backup(&dir).exists());
         for (after, kept) in [(0, true), (DAY, true), (6 * DAY, true), (8 * DAY, false)] {
-            let opened = open_main_at(&dir.db(), &store, &[], T0 + after).unwrap();
+            let opened = open_at(&dir.db(), &store, T0 + after).unwrap();
             assert_eq!(titles(&opened.conn), ["one"]);
             assert_eq!(backup(&dir).exists(), kept, "after {after} s");
         }
@@ -1544,16 +1602,14 @@ mod tests {
         let dir = TempDir::new();
         plain_install(&dir, &["one"]);
         let store = MemoryStore::new();
-        drop(open_main_at(&dir.db(), &store, &[], T0).unwrap());
+        drop(open_at(&dir.db(), &store, T0).unwrap());
         let keys = dir.0.join(KEYS_FILE);
         let mut file: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&keys).unwrap()).unwrap();
         assert_eq!(file["migrated_at"], T0);
         file["migrated_at"] = serde_json::json!(T0 - 30 * DAY);
         std::fs::write(&keys, serde_json::to_vec(&file).unwrap()).unwrap();
-        let err = open_main_at(&dir.db(), &store, &[], T0 + DAY)
-            .err()
-            .unwrap();
+        let err = open_at(&dir.db(), &store, T0 + DAY).err().unwrap();
         assert!(
             matches!(err, OpenError::Key(DataKeyError::KeyMissing(_))),
             "{err}"

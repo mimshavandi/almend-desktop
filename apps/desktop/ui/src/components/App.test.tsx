@@ -286,6 +286,11 @@ function fakeApi() {
     hubCancel: async () => true,
     hubPullStatus: async () => ({}),
     watchAddLinks: async () => null,
+    watchStart: async (on) => {
+      on({ kind: "ready", notice: null });
+      return null;
+    },
+    restartApp: async () => null,
     addLinkDone: async () => null,
     hubResolveLink: async () => {
       throw { code: "model_unavailable", message: "not in this test" };
