@@ -21,6 +21,15 @@ fn rows(ex: &dn_tools::Executor, db: &Db) -> Vec<activity::Entry> {
     activity::list(&db.lock().unwrap(), &Filter::default(), 100).unwrap()
 }
 
+/// How many rows the activity table holds (read without the ledger, which these tests break).
+fn stored(ex: &dn_tools::Executor, db: &Db) -> i64 {
+    assert!(ex.flush_activity(std::time::Duration::from_secs(10)));
+    db.lock()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM tool_activity", [], |r| r.get(0))
+        .unwrap()
+}
+
 async fn fixture() -> (
     Arc<dn_tools::Executor>,
     tokio::sync::mpsc::Receiver<dn_tools::ApprovalRequest>,
@@ -300,7 +309,7 @@ async fn delete_all_removes_the_ledger_key_even_when_the_ledger_delete_fails() {
         .execute("DROP TABLE tool_ledger_runs", [])
         .unwrap();
     assert!(ex.forget_all().is_err());
-    assert!(rows(&ex, &db).is_empty());
+    assert_eq!(stored(&ex, &db), 0);
     assert!(
         dn_tools::SecretStore::get(&*keys, "ledger.arguments_key")
             .unwrap()
@@ -346,7 +355,7 @@ async fn a_chat_loses_its_activity_rows_even_when_the_ledger_delete_fails() {
         .unwrap();
     let err = ex.forget_conversation("conv-1").unwrap_err();
     assert!(err.to_string().to_lowercase().contains("ledger"), "{err}");
-    assert!(rows(&ex, &db).is_empty());
+    assert_eq!(stored(&ex, &db), 0);
 }
 
 #[tokio::test]

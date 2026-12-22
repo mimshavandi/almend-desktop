@@ -178,6 +178,7 @@
     "allow-retry-node-activity",
     "allow-set-activity-full-text",
     "allow-resolve-unknown-outcome",
+    "allow-reopen-unknown-outcome",
     "allow-list-artifacts",
     "allow-get-artifact",
     "allow-rollback-artifact",
