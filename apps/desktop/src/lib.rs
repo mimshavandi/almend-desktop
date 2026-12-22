@@ -11,6 +11,7 @@ pub mod artifact_bridge;
 pub mod artifact_child;
 pub mod artifact_files;
 pub mod artifact_model;
+pub mod artifact_net;
 pub mod artifacts;
 pub mod chat;
 pub mod chat_files;
