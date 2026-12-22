@@ -232,7 +232,7 @@ jobs:
             l="$app/Contents/MacOS/$b"
             test -x "$l" || { echo "::error::no $b in the app"; exit 1; }
             codesign --verify --strict "$l"
-            codesign -dv "$l" > "sig-$b.txt" 2>&1
+            codesign -dvv "$l" > "sig-$b.txt" 2>&1
             cat "sig-$b.txt" | tee -a smoke.txt
             if [ "$SIGNED" = true ]; then
               # Same identity (team) as the app, and the hardened runtime.
