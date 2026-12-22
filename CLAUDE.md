@@ -12,6 +12,7 @@ Guidance for Claude Code sessions in demios-desktop.
 - Don't add dependencies outside the approved set in `docs/dependencies.md` without asking the lead; record every one in `docs/dependencies.md`.
 - Persistence: crates that store data use `rusqlite` against a `&rusqlite::Connection` the app passes in, and export `pub fn migrations() -> &'static [&'static str]` (their own tables, prefixed by crate, e.g. `artifact_`, `tool_ledger_`). `dn-store` composes and runs them. Don't reach into another crate's tables.
 - Chat: local backends and providers implement `dn_core::chat::ChatModel`; the agent loop only uses that trait.
+- Per-model tuning (chat template, reasoning level, tool format, length limits, sampling): read `docs/models/tuning-log.md` first, and write your prediction there before the run and what you observed after it.
 - Shared files (`Cargo.toml` workspace deps, `docs/dependencies.md`) will conflict between workers: rebase on `main` before opening a PR and keep edits to them minimal.
 
 ## How to work
