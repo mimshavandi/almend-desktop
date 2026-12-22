@@ -39,6 +39,8 @@ const COMMANDS: &[&str] = &[
     "watch_add_links",
     "watch_start",
     "restart_app",
+    "recover_with_key",
+    "start_empty",
     "data_protection",
     "recovery_key_status",
     "recovery_key_make",

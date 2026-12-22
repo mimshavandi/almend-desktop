@@ -42,6 +42,8 @@
     "allow-watch-start",
     "allow-restart-app",
     "allow-data-protection",
+    "allow-recover-with-key",
+    "allow-start-empty",
     "allow-recovery-key-status",
     "allow-recovery-key-make",
     "allow-recovery-key-confirm",
