@@ -18,8 +18,10 @@ pub enum Phase {
     /// The database is being copied into an encrypted one.
     Encrypting,
     /// The app is open. `notice` is said once, over the app.
+    /// `offer_recovery`: the recovery key's dialog opens by itself, once.
     Ready {
         notice: Option<Notice>,
+        offer_recovery: bool,
     },
     /// The app can't start; `details` are the reason in its own words. `opened` says the
     /// database did open and a later step failed.
@@ -177,6 +179,37 @@ pub async fn watch_start(start: State<'_, Start>, on_event: Channel<Phase>) -> I
     }
 }
 
+/// How the main database is stored, for Settings › About › Stored on this computer.
+#[derive(Debug, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum DataProtection {
+    Encrypted,
+    NotEncrypted { reason: Reason },
+}
+
+impl DataProtection {
+    pub fn of(protection: &Protection) -> Self {
+        match protection {
+            Protection::Encrypted => Self::Encrypted,
+            Protection::Plain(PlainWhy::NoKeychain(_) | PlainWhy::KeychainRefused(_)) => {
+                Self::NotEncrypted {
+                    reason: Reason::NoPasswordStore,
+                }
+            }
+            Protection::Plain(PlainWhy::EncryptionFailed(_) | PlainWhy::NotYetEncrypted) => {
+                Self::NotEncrypted {
+                    reason: Reason::EncryptionFailed,
+                }
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn data_protection(state: crate::commands::AppStateRef<'_>) -> IpcResult<DataProtection> {
+    Ok(DataProtection::of(&state.protection))
+}
+
 /// "Try again": the start runs again from the top, which is what a failed encryption or an
 /// unavailable password store needs. Through the normal exit, so what a running app stops
 /// at exit (tool servers, downloads, the window's place) is stopped. Only where Try again is
@@ -187,7 +220,8 @@ pub fn restart_app(app: tauri::AppHandle, start: State<'_, Start>) -> IpcResult<
         &*start.0.borrow(),
         Phase::Failed { .. }
             | Phase::Ready {
-                notice: Some(Notice::NotEncrypted { .. })
+                notice: Some(Notice::NotEncrypted { .. }),
+                ..
             }
     );
     if !offered {
@@ -202,6 +236,20 @@ pub fn restart_app(app: tauri::AppHandle, start: State<'_, Start>) -> IpcResult<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_says_how_the_data_is_stored() {
+        let json = |p: &Protection| serde_json::to_string(&DataProtection::of(p)).unwrap();
+        assert_eq!(json(&Protection::Encrypted), r#"{"state":"encrypted"}"#);
+        assert_eq!(
+            json(&Protection::Plain(PlainWhy::NoKeychain("x".into()))),
+            r#"{"state":"not_encrypted","reason":"no_password_store"}"#
+        );
+        assert_eq!(
+            json(&Protection::Plain(PlainWhy::EncryptionFailed("x".into()))),
+            r#"{"state":"not_encrypted","reason":"encryption_failed"}"#
+        );
+    }
 
     #[test]
     fn only_a_whole_path_becomes_a_tilde() {
@@ -288,9 +336,18 @@ mod tests {
     fn a_window_that_comes_late_gets_the_phase_the_start_is_in() {
         let start = Start::default();
         start.set(Phase::Encrypting);
-        start.set(Phase::Ready { notice: None });
+        start.set(Phase::Ready {
+            notice: None,
+            offer_recovery: false,
+        });
         let rx = start.0.subscribe();
-        assert_eq!(*rx.borrow(), Phase::Ready { notice: None });
+        assert_eq!(
+            *rx.borrow(),
+            Phase::Ready {
+                notice: None,
+                offer_recovery: false
+            }
+        );
     }
 
     #[test]
@@ -299,9 +356,10 @@ mod tests {
         assert_eq!(json(&Phase::Encrypting), r#"{"kind":"encrypting"}"#);
         assert_eq!(
             json(&Phase::Ready {
-                notice: Some(Notice::Encrypted)
+                notice: Some(Notice::Encrypted),
+                offer_recovery: true
             }),
-            r#"{"kind":"ready","notice":{"kind":"encrypted"}}"#
+            r#"{"kind":"ready","notice":{"kind":"encrypted"},"offer_recovery":true}"#
         );
         assert_eq!(
             json(&Phase::Failed {

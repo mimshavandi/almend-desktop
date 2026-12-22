@@ -61,6 +61,7 @@ import { StopEverythingButton, useStopEverything } from "./StopEverything";
 import { downloadFacts, hasAnswer, hasChatModel } from "../tour/facts";
 import type { Facts, ItemId } from "../tour/model";
 import { TourProvider } from "../tour/TourProvider";
+import { RecoveryKeyDialog } from "./RecoveryKeyDialog";
 import { StartActions } from "./StartGate";
 
 type View =
@@ -83,12 +84,20 @@ type View =
 /** Errors that mean the chat's model can't answer now; they offer "Choose another model". */
 const MODEL_GONE = ["model_unavailable", "model_source_required"];
 
-export function App({ api = realApi, startNotice = null }: { api?: Api; startNotice?: StartNotice | null }) {
+export function App({
+  api = realApi,
+  startNotice = null,
+  offerRecovery = false,
+}: {
+  api?: Api;
+  startNotice?: StartNotice | null;
+  offerRecovery?: boolean;
+}) {
   configureSources(api.messageSources, api.knowledgeStatus);
   return (
     <TooltipProvider>
       <ToastProvider>
-        <Shell api={api} startNotice={startNotice} />
+        <Shell api={api} startNotice={startNotice} offerRecovery={offerRecovery} />
       </ToastProvider>
     </TooltipProvider>
   );
@@ -121,10 +130,20 @@ function writePref(key: string, v: boolean) {
   }
 }
 
-function Shell({ api, startNotice }: { api: Api; startNotice: StartNotice | null }) {
+function Shell({
+  api,
+  startNotice,
+  offerRecovery,
+}: {
+  api: Api;
+  startNotice: StartNotice | null;
+  offerRecovery: boolean;
+}) {
   const toast = useToast();
   // What the start says about the data (encrypted now, or why it isn't), said once.
   const [noticeOpen, setNoticeOpen] = useState(startNotice?.kind === "not_encrypted");
+  // The recovery key's dialog opens by itself once, after the first encrypted start.
+  const [recoveryOpen, setRecoveryOpen] = useState(offerRecovery);
   useEffect(() => {
     if (startNotice?.kind === "encrypted") toast({ tone: "success", title: "Your data is encrypted." });
     // Once, when the app opens: the notice is the start's, not this render's.
@@ -1691,6 +1710,7 @@ function Shell({ api, startNotice }: { api: Api; startNotice: StartNotice | null
           />
         )}
       </main>
+      <RecoveryKeyDialog api={api} open={recoveryOpen} onOpenChange={setRecoveryOpen} onMade={() => {}} />
       {showArtifacts && (
         <ArtifactPane
           api={api}

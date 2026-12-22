@@ -1228,3 +1228,23 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .start-bar > span { display: block; width: 40%; height: 100%; border-radius: var(--dn-radius-full); background: var(--dn-color-accent); animation: start-slide 1.4s var(--dn-motion-ease) infinite; }
 @keyframes start-slide { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
 @media (prefers-reduced-motion: reduce) { .start-bar > span { animation: none; width: 100%; opacity: 0.5; } }
+
+/* ---------- the recovery key dialog (ADR-0038) ---------- */
+.rk { display: grid; gap: var(--dn-space-3); }
+.rk-key {
+  display: grid; gap: var(--dn-space-1); padding: var(--dn-space-3) var(--dn-space-4);
+  border: 1px solid var(--dn-color-border); border-radius: var(--dn-radius-md);
+  background: var(--dn-color-surface-sunken); font-family: var(--dn-font-mono);
+  font-size: var(--dn-text-base); line-height: var(--dn-leading-base); letter-spacing: 0.04em;
+  user-select: text; overflow-wrap: anywhere;
+}
+.rk-actions { display: flex; flex-wrap: wrap; gap: var(--dn-space-2); }
+.rk-print-title, .rk-print-note { display: none; }
+/* Print: only the key, with a title and a line about keeping it. */
+@media print {
+  body * { visibility: hidden !important; }
+  .rk-print, .rk-print * { visibility: visible !important; }
+  .rk-print { position: absolute; inset: 0 auto auto 0; padding: 2rem; color: CanvasText; }
+  .rk-print-title, .rk-print-note { display: block; }
+  .rk-key { background: none; border-color: CanvasText; color: CanvasText; }
+}

@@ -48,6 +48,7 @@ pub mod node_role;
 pub mod node_sync;
 pub mod origins;
 pub mod projects;
+pub mod recovery_key;
 pub mod remote;
 pub mod removed;
 pub mod runs;
@@ -334,6 +335,19 @@ fn finish_start(
     let voice = std::sync::Arc::new(voice::Voice::new(models_dir, voice::helper_path()));
     app.manage(voice.clone());
     let notice = start::Notice::of(&state.protection, state.encrypted_now);
+    // The recovery key's dialog opens by itself once, after the first encrypted start or the
+    // migration. Remembering that is the page's convenience: a failure only means it may
+    // open again.
+    let offer_recovery = matches!(state.protection, data_key::Protection::Encrypted)
+        && state
+            .main_db_path()
+            .is_some_and(|db| data_key::recovery_offer_due(&db));
+    if offer_recovery
+        && let Some(db) = state.main_db_path()
+        && let Err(e) = data_key::mark_recovery_offered(&db)
+    {
+        tracing::warn!("couldn't remember that the recovery key was offered: {e}");
+    }
     // From here on only work that keeps running on its own is started: everything that can
     // fail or panic is above, so a start that fails leaves nothing running behind its window.
     knowledge::start(state);
@@ -352,8 +366,10 @@ fn finish_start(
         Ok(s) => voice.prewarm(&s.voice),
         Err(err) => tracing::warn!("speech prewarm skipped: {}", err.message),
     }
-    app.state::<start::Start>()
-        .set(start::Phase::Ready { notice });
+    app.state::<start::Start>().set(start::Phase::Ready {
+        notice,
+        offer_recovery,
+    });
     Ok(())
 }
 
@@ -570,6 +586,13 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::watch_add_links,
             start::watch_start,
             start::restart_app,
+            start::data_protection,
+            recovery_key::recovery_key_status,
+            recovery_key::recovery_key_make,
+            recovery_key::recovery_key_confirm,
+            recovery_key::recovery_key_discard,
+            recovery_key::recovery_key_save,
+            recovery_key::recovery_key_print,
             commands::add_link_done,
             commands::hub_resolve_link,
             commands::hf_token_status,

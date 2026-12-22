@@ -10,6 +10,8 @@ afterEach(cleanup);
 function mount(answer: () => Promise<DiskEncryption>, opened: string[] = []) {
   const api = {
     diskEncryption: answer,
+    dataProtection: async () => ({ state: "encrypted" }),
+    recoveryKeyStatus: async () => ({ available: false, made_at: null, plain_copy: false }),
     openLink: async (url: string) => {
       opened.push(url);
       return null;
@@ -68,7 +70,7 @@ describe("Settings › About › Stored on this computer", () => {
     expect(await screen.findByText(/Couldn't check how your disk is protected/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(calls).toBe(2));
-    expect(document.querySelector(".row")?.getAttribute("aria-busy")).toBe("true");
+    expect(screen.getByText(/Your computer's disk/).closest(".row")?.getAttribute("aria-busy")).toBe("true");
     release({ state: "encrypted", method: "dm_crypt" });
     expect(await screen.findByText("Encrypted (LUKS)")).toBeTruthy();
   });
