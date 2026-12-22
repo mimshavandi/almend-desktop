@@ -848,6 +848,12 @@ export interface AppInfo {
   agent_error?: string | null;
 }
 
+/** What the system says about the disk Almend's data is on (Settings › About; read only). */
+export type DiskEncryption =
+  | { state: "encrypted"; method: "file_vault" | "dm_crypt" }
+  | { state: "not_encrypted"; method: "file_vault" | "dm_crypt" }
+  | { state: "unknown"; why: "windows_needs_admin" | "no_luks_found" | "no_answer" };
+
 /**
  * How a build gets updates: `self_update` checks GitHub Releases when asked; Store and
  * Flathub builds are updated by their store; `no_key` and `off` builds don't update.
