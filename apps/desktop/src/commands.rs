@@ -121,6 +121,8 @@ pub struct LocalDataSummary {
     /// Keychain entries in the user's words ("OpenAI key", "Hugging Face token", …), and
     /// why the list may be incomplete when the keychain failed.
     pub keychain: crate::state::KeychainEntries,
+    /// The database is encrypted: deleting ends with a restart, and the key goes too.
+    pub encrypted: bool,
 }
 
 #[tauri::command]
@@ -148,6 +150,7 @@ pub async fn local_data_summary(state: AppStateRef<'_>) -> IpcResult<LocalDataSu
             models_dir: local.map(|l| l.dir().display().to_string()),
             models_bytes: local.map(|l| l.disk_usage()).unwrap_or(0),
             keychain: s.keychain_entries(),
+            encrypted: s.encrypted_db_path().is_some(),
         })
     })
     .await
@@ -158,6 +161,7 @@ pub async fn local_data_summary(state: AppStateRef<'_>) -> IpcResult<LocalDataSu
 /// keeps going after a failure and reports what could not be deleted. The UI reloads after.
 #[tauri::command]
 pub async fn delete_all_local_data(
+    app: tauri::AppHandle,
     state: AppStateRef<'_>,
     webview: tauri::Webview,
 ) -> IpcResult<()> {
@@ -167,6 +171,39 @@ pub async fn delete_all_local_data(
         failed.push("window storage");
     }
     if failed.is_empty() {
+        // The encrypted database and its keys file are open here: with the key removed,
+        // they are deleted by the next start, which is a new install. Only when nothing
+        // else failed: otherwise the person tries again and the app goes on as it is.
+        if let Some(db) = state.encrypted_db_path() {
+            let st = Arc::clone(state.inner());
+            let more = tauri::async_runtime::spawn_blocking(move || {
+                crate::data_key::delete_live(&db, st.keys.store.as_ref())
+            })
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!("delete task failed: {e}");
+                vec!["your data file and its key file"]
+            });
+            if more.contains(&crate::data_key::DELETE_PENDING) {
+                return Err(IpcError::new(
+                    "partial",
+                    "Almend couldn't undo the deletion it started. Close Almend now; the next time it opens, it finishes deleting your data.",
+                ));
+            }
+            if !more.is_empty() {
+                return Err(IpcError::new(
+                    "partial",
+                    format!(
+                        "Some data could not be deleted: {}. Try again.",
+                        more.join(", ")
+                    ),
+                ));
+            }
+            // It has no result to check: the app exits at once, and if the runtime can't be
+            // asked to, Tauri restarts the process itself. The page stays on its busy dialog
+            // until then (the summary's `encrypted`), so nothing is written meanwhile.
+            app.request_restart();
+        }
         Ok(())
     } else {
         Err(IpcError::new(

@@ -916,6 +916,7 @@ export function createMockApi(): Api {
         entries: [...keys].map((p) => `${p === "anthropic" ? "Anthropic" : p === "openai" ? "OpenAI" : "Google Gemini"} key`),
         problem: null,
       },
+      encrypted: false,
     }),
     deleteAllLocalData: async () => {
       convs.length = 0;
