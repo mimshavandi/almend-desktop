@@ -239,7 +239,7 @@ fn run_for(programs: &[&str], args: &[&str], limit: std::time::Duration) -> Opti
     Some(out)
 }
 
-/// Settings › About › Stored on this computer: how the disk is protected.
+/// Settings › General › Stored on this computer: how the disk is protected.
 #[tauri::command]
 pub async fn disk_encryption() -> IpcResult<DiskEncryption> {
     let Some(dir) = crate::data_dir() else {

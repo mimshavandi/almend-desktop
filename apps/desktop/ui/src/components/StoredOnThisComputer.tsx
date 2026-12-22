@@ -1,4 +1,4 @@
-// Settings › About › Stored on this computer (design "Encrypted data", proposed): how the
+// Settings › General › Stored on this computer (design "Encrypted data", proposed): how the
 // disk Almend's data is on is protected, as the system says. Read only, never blocks
 // anything. Later steps add the rows for Almend's own database and its recovery key.
 
