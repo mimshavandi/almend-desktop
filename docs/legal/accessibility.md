@@ -24,9 +24,11 @@ We want Almend Desktop to be usable by everyone, including people who use a keyb
   | `⌘\` | Show or hide the sidebar |
   | `⌘,` | Settings |
   | `⌘.` | Stop the answer being written |
+  | `⇧⌘.` | Stop everything: every answer and background job |
   | `⌘⇧C` | Copy the last answer |
+  | `⌘⇧Space` | Dictate (hold to talk, or press to start and stop); `Esc` cancels |
 
-  On an approval card, `⌘↵` allows once and `Esc` denies. In Settings, the Left and Right arrow keys move between tabs.
+  On an approval card, `⌘↵` allows once and `Esc` denies. In Settings, the Up and Down arrow keys move between sections, and on **Models** the Left and Right arrow keys move between tabs.
 
 **Automated checks:**
 
