@@ -29,6 +29,15 @@ pub enum Phase {
         details: String,
         opened: bool,
     },
+    /// The data is encrypted and the password store has no key for it: the window asks for
+    /// the recovery key.
+    KeyMissing {
+        details: String,
+    },
+    /// The data folder can't be read at all.
+    Unreadable {
+        details: String,
+    },
 }
 
 /// A start that couldn't finish, and how far it got.
@@ -38,21 +47,30 @@ pub enum Failure {
     Open(String),
     /// The database opened and a later step failed.
     Finish(String),
+    /// The key to the encrypted data isn't here.
+    KeyMissing(String),
+    /// The data folder can't be read.
+    Unreadable(String),
 }
 
 impl Failure {
     pub fn details(&self) -> &str {
         match self {
-            Self::Open(d) | Self::Finish(d) => d,
+            Self::Open(d) | Self::Finish(d) | Self::KeyMissing(d) | Self::Unreadable(d) => d,
         }
     }
 
     /// The phase that says so. The details leave the computer only when the person copies
     /// them, and they name the home folder, so it is shortened to `~`.
     pub fn phase(&self) -> Phase {
-        Phase::Failed {
-            details: without_home(self.details()),
-            opened: matches!(self, Self::Finish(_)),
+        let details = without_home(self.details());
+        match self {
+            Self::Open(_) | Self::Finish(_) => Phase::Failed {
+                details,
+                opened: matches!(self, Self::Finish(_)),
+            },
+            Self::KeyMissing(_) => Phase::KeyMissing { details },
+            Self::Unreadable(_) => Phase::Unreadable { details },
         }
     }
 }
@@ -150,11 +168,11 @@ impl Notice {
 }
 
 /// The phase, kept for the window to read and to follow. Managed from the start.
-pub struct Start(watch::Sender<Phase>);
+pub struct Start(watch::Sender<Phase>, std::sync::atomic::AtomicBool);
 
 impl Default for Start {
     fn default() -> Self {
-        Self(watch::channel(Phase::Opening).0)
+        Self(watch::channel(Phase::Opening).0, false.into())
     }
 }
 
@@ -172,7 +190,13 @@ pub async fn watch_start(start: State<'_, Start>, on_event: Channel<Phase>) -> I
     let mut rx = start.0.subscribe();
     loop {
         let phase = rx.borrow_and_update().clone();
-        let last = matches!(phase, Phase::Ready { .. } | Phase::Failed { .. });
+        let last = matches!(
+            phase,
+            Phase::Ready { .. }
+                | Phase::Failed { .. }
+                | Phase::KeyMissing { .. }
+                | Phase::Unreadable { .. }
+        );
         if on_event.send(phase).is_err() || last || rx.changed().await.is_err() {
             return Ok(());
         }
@@ -210,6 +234,128 @@ pub async fn data_protection(state: crate::commands::AppStateRef<'_>) -> IpcResu
     Ok(DataProtection::of(&state.protection))
 }
 
+/// Where the data is, for the two commands below, which work before there is an app state.
+fn data_files() -> IpcResult<std::path::PathBuf> {
+    crate::data_dir()
+        .map(|d| d.join(dn_store::paths::DB_FILE))
+        .ok_or_else(|| {
+            crate::error::IpcError::new("internal", "There is no folder for Almend's data.")
+        })
+}
+
+/// The key-missing window's one action at a time: held while a recovery key is checked or
+/// the data is moved aside, and kept for good once either has worked (the app then starts
+/// again), so the other can't run after it, nor the same one twice.
+struct Claim<'a> {
+    flag: &'a std::sync::atomic::AtomicBool,
+    kept: bool,
+}
+
+impl Claim<'_> {
+    fn keep(mut self) {
+        self.kept = true;
+    }
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        if !self.kept {
+            self.flag.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+fn only_while_key_is_missing(start: &Start) -> IpcResult<Claim<'_>> {
+    use std::sync::atomic::Ordering::SeqCst;
+    let waiting = matches!(&*start.0.borrow(), Phase::KeyMissing { .. });
+    if waiting
+        && start
+            .1
+            .compare_exchange(false, true, SeqCst, SeqCst)
+            .is_ok()
+    {
+        Ok(Claim {
+            flag: &start.1,
+            kept: false,
+        })
+    } else {
+        Err(crate::error::IpcError::invalid(
+            "Almend isn't waiting for a recovery key.",
+        ))
+    }
+}
+
+/// "Open my data": the recovery key typed in the key-missing window. Wrong shape and a key
+/// that doesn't open this data are told apart (`recovery_shape`, `recovery_wrong`). On success
+/// the password store has a key again and the app starts again, here, so that nothing else
+/// runs in between.
+#[tauri::command]
+pub async fn recover_with_key(
+    app: tauri::AppHandle,
+    start: State<'_, Start>,
+    text: String,
+) -> IpcResult<()> {
+    use crate::data_key::RecoverError;
+    let claim = only_while_key_is_missing(&start)?;
+    let key = crate::recovery_key::RecoveryKey::parse(&text).map_err(|_| {
+        crate::error::IpcError::new(
+            "recovery_shape",
+            "That isn't a recovery key. It has 14 groups of four letters and digits.",
+        )
+    })?;
+    let db = data_files()?;
+    tokio::task::spawn_blocking(move || {
+        crate::data_key::recover(&db, &dn_secrets::KeyringStore::default(), &key)
+    })
+    .await
+    .map_err(|e| crate::error::IpcError::new("internal", e.to_string()))?
+    .map_err(|e| match e {
+        RecoverError::Wrong => crate::error::IpcError::new(
+            "recovery_wrong",
+            "That recovery key doesn't open this data. Check it for a typo.",
+        ),
+        RecoverError::MoveUnfinished => crate::error::IpcError::new(
+            "recovery_pending",
+            "Almend is part-way through setting your old data aside. Choose Start with an empty Almend to finish, or close and open Almend again.",
+        ),
+        RecoverError::Other(e) => crate::error::IpcError::new("recovery_key", e.to_string()),
+    })?;
+    claim.keep();
+    app.request_restart();
+    Ok(())
+}
+
+/// What the page is told when moving the data aside fails. The messages that say what to do
+/// themselves have nothing put in front of them.
+fn set_aside_error(e: crate::data_key::OpenError) -> crate::error::IpcError {
+    use crate::data_key::OpenError;
+    match e {
+        OpenError::MoveUnfinished => crate::error::IpcError::new("recovery_pending", e.to_string()),
+        OpenError::AsideTaken(_) | OpenError::MarkerStays(_) => {
+            crate::error::IpcError::new("io", e.to_string())
+        }
+        e => crate::error::IpcError::new("io", format!("Couldn't move the data aside. {e}")),
+    }
+}
+
+/// "Start with an empty Almend": the encrypted data and its keys file are moved aside, not
+/// deleted. The app starts again from here, which is a new install.
+#[tauri::command]
+pub async fn start_empty(app: tauri::AppHandle, start: State<'_, Start>) -> IpcResult<()> {
+    let claim = only_while_key_is_missing(&start)?;
+    let db = data_files()?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+    tokio::task::spawn_blocking(move || crate::data_key::set_aside(&db, stamp))
+        .await
+        .map_err(|e| crate::error::IpcError::new("internal", e.to_string()))?
+        .map_err(set_aside_error)?;
+    claim.keep();
+    app.request_restart();
+    Ok(())
+}
+
 /// "Try again": the start runs again from the top, which is what a failed encryption or an
 /// unavailable password store needs. Through the normal exit, so what a running app stops
 /// at exit (tool servers, downloads, the window's place) is stopped. Only where Try again is
@@ -219,6 +365,8 @@ pub fn restart_app(app: tauri::AppHandle, start: State<'_, Start>) -> IpcResult<
     let offered = matches!(
         &*start.0.borrow(),
         Phase::Failed { .. }
+            | Phase::KeyMissing { .. }
+            | Phase::Unreadable { .. }
             | Phase::Ready {
                 notice: Some(Notice::NotEncrypted { .. }),
                 ..
@@ -235,7 +383,72 @@ pub fn restart_app(app: tauri::AppHandle, start: State<'_, Start>) -> IpcResult<
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn moving_aside_that_fails_is_told_in_its_own_words_or_with_the_generic_prefix() {
+        use crate::data_key::OpenError;
+        let e = set_aside_error(OpenError::MoveUnfinished);
+        assert_eq!(e.code, "recovery_pending");
+        let taken = set_aside_error(OpenError::AsideTaken("/data/x".into()));
+        assert_eq!(
+            taken.message,
+            "Couldn't move your data aside: a file named /data/x is already in the data folder. Move it somewhere else, then open Almend again."
+        );
+        let other = set_aside_error(OpenError::KeysFile(
+            "/data/k".into(),
+            std::io::Error::other("denied"),
+        ));
+        assert!(other.message.starts_with("Couldn't move the data aside. "));
+    }
+
     use super::*;
+
+    #[test]
+    fn a_missing_key_and_an_unreadable_folder_have_phases_of_their_own() {
+        let json = |f: Failure| serde_json::to_string(&f.phase()).unwrap();
+        assert_eq!(
+            json(Failure::KeyMissing("no key".into())),
+            r#"{"kind":"key_missing","details":"no key"}"#
+        );
+        assert_eq!(
+            json(Failure::Unreadable("no disk".into())),
+            r#"{"kind":"unreadable","details":"no disk"}"#
+        );
+    }
+
+    #[test]
+    fn the_two_commands_before_the_app_exists_work_only_while_the_key_is_missing() {
+        let start = Start::default();
+        for phase in [
+            Phase::Opening,
+            Phase::Encrypting,
+            Phase::Failed {
+                details: String::new(),
+                opened: false,
+            },
+            Phase::Unreadable {
+                details: String::new(),
+            },
+            Phase::Ready {
+                notice: None,
+                offer_recovery: false,
+            },
+        ] {
+            start.set(phase);
+            assert!(only_while_key_is_missing(&start).is_err());
+        }
+        start.set(Phase::KeyMissing {
+            details: String::new(),
+        });
+        // One action at a time: a second can't start while the first is checking...
+        let first = only_while_key_is_missing(&start).unwrap();
+        assert!(only_while_key_is_missing(&start).is_err());
+        // ...a failed one lets the person try again...
+        drop(first);
+        let second = only_while_key_is_missing(&start).unwrap();
+        // ...and one that worked (the app is starting again) shuts the other out for good.
+        second.keep();
+        assert!(only_while_key_is_missing(&start).is_err());
+    }
 
     #[test]
     fn settings_says_how_the_data_is_stored() {
