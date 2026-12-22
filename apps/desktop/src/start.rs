@@ -203,7 +203,7 @@ pub async fn watch_start(start: State<'_, Start>, on_event: Channel<Phase>) -> I
     }
 }
 
-/// How the main database is stored, for Settings › About › Stored on this computer.
+/// How the main database is stored, for Settings › General › Stored on this computer.
 #[derive(Debug, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum DataProtection {

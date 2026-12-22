@@ -24,7 +24,7 @@ function mount(answer: () => Promise<DiskEncryption>, opened: string[] = []) {
   );
 }
 
-describe("Settings › About › Stored on this computer", () => {
+describe("Settings › General › Stored on this computer", () => {
   it("says encrypted, naming how, and offers no page to open", async () => {
     mount(async () => ({ state: "encrypted", method: "file_vault" }));
     expect(await screen.findByText("Encrypted (FileVault)")).toBeTruthy();
