@@ -19,6 +19,7 @@ Docs for people who use, build or contribute to Almend Desktop. Start with the [
 | [releasing.md](releasing.md) | How changelog entries are written and how a release turns them into release notes |
 | [benchmarks/](benchmarks/README.md) | How local models perform on 8, 16 and 32 GB machines, how to run the benchmark suite, and how the mistral.rs decision will be made |
 | [eval/](eval/README.md) | `dn eval`: parity on golden prompts, LongMemEval through Almend's own pipeline, and the speed suite (ADR-0020 R0) |
+| [models/tuning-log.md](models/tuning-log.md) | Per-model tuning: problems, what was changed, the prediction written before each run and what was observed. Read before tuning a model; add to it before changing a per-model setting |
 
 ## Architecture
 
