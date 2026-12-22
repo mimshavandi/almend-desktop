@@ -63,7 +63,7 @@ If a pull request misses its line, a maintainer adds it in a follow-up pull requ
    git add apps/desktop/models/denylist.json.sig
    ```
 
-   The release workflows should run `node scripts/models/denylist.mjs check` beside the catalogue's check (it needs no secret). While `apps/desktop/models/denylist.pub` is empty, releases go ahead and the Models page says "This version of Almend doesn't block any models yet" (see [Blocked-models key](#blocked-models-key-owner)). Raise `serial` and set `issued` to the day you sign: a list more than 30 days old shows a warning on the Models page, so every release is a reason to re-issue it.
+   The release workflow runs `node scripts/models/denylist.mjs check` beside the catalogue's check (it needs no secret). While `apps/desktop/models/denylist.pub` is empty, releases go ahead and the Models page says "This version of Almend doesn't block any models yet" (see [Blocked-models key](#blocked-models-key-owner)). Raise `serial` and set `issued` to the day you sign: a list more than 30 days old shows a warning on the Models page, so every release is a reason to re-issue it.
 8. Merge that pull request, then tag the merge commit `v<version>` and push the tag. The release workflow builds, signs and tests the installers and creates a **draft** release (see [Signed releases](#signed-releases)).
 9. **Check dictation's first use on macOS, before publishing** (ADR-0026 stage 1). This needs a person: macOS shows its microphone prompt only to someone at the computer, so no test can answer it. On a Mac where the release's build has never been given the microphone (or after `tccutil reset Microphone ai.almend.app`), install the signed build from the draft release, then:
    - In **Settings › Voice**, download the recommended speech model. Nothing downloads before the click.
@@ -98,9 +98,16 @@ It writes the private key where you say (it refuses a path inside the repository
 
 ## Signed releases
 
-> The release workflow is being added under [#120](https://github.com/mimshavandi/almend-desktop/issues/120). Until it lands, steps 5 and 6 above describe how releases will work, and the secrets below can already be set up.
+What exists today is the preview workflow, `.github/workflows/release-preview.yml`. It signs only the Mac builds, and only in a run started by hand from `main`:
 
-The release workflow (`.github/workflows/release.yml`) runs for a `v*` tag, or by hand from `main`. Its jobs use the GitHub Environment **`release`**, which only `main` and `v*` tags may use. The signing secrets live there, so a pull-request build can't read them.
+- **Run by hand from `main`** (job `macos-signed`): the job uses the GitHub Environment **`release`**, which only `main` may use. If the environment has every Apple secret and variable in the table below, Tauri imports the certificate into a temporary keychain, signs the app and its external binaries (`dn-sandbox-launch`, `almend-whisper`) with the Developer ID, the hardened runtime and `Entitlements.plist`, and notarizes and staples the app. The workflow then notarizes and staples the `.dmg`. The smoke tests also run `spctl --assess --type execute -vv` on the app, `xcrun stapler validate` on the app and the `.dmg`, and `codesign --verify --strict` on both external binaries, and check that they carry the app's team and the hardened runtime.
+- **If the environment has none of the Apple secrets**, the build keeps its ad-hoc signature, and the run summary says "not notarized".
+- **If it has only some of them**, the run fails and names the missing ones, never their values (`scripts/release/signing-check.mjs`).
+- **A `release-preview-check-*` tag, or a run from another branch** (job `macos`), never uses the environment and always builds with an ad-hoc signature.
+
+The App Store Connect key for notarization is written to the runner's temporary folder with mode 600 and deleted at the end of the job, whatever its result. Windows and Linux preview builds stay unsigned.
+
+> **Planned, not built yet:** a release workflow for `v*` tags (#120) that signs every platform, writes the updater manifest and creates a draft release, as steps 8 to 10 above describe. It would use the same `release` environment and the secrets below. Until it exists, there are no signed releases for Windows or Linux and no self-updating builds.
 
 ### Secrets and variables (owner)
 
@@ -112,9 +119,9 @@ Set these in **Settings › Environments › release**, or with `gh secret set <
 | Windows (Azure Artifact Signing) | `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_CLIENT_SECRET` | `AZURE_SIGNING_ENDPOINT` (`https://<region>.codesigning.azure.net`), `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE` |
 | Updater (all platforms) | `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | `ALMEND_UPDATER_PUBKEY` |
 
-The updater secrets can also stay at repository level; the release jobs read them either way. See [Signed updates](store/updates.md) for how to make the updater key.
+The Windows and updater secrets are for the planned release workflow. The updater secrets can also stay at repository level; the release jobs will read them either way. See [Signed updates](store/updates.md) for how to make the updater key.
 
-### What happens without them
+### What happens without them (planned release workflow)
 
 - **A platform with all its secrets** is signed: notarized and stapled on macOS, Authenticode-signed (the exe inside and the installer) on Windows.
 - **A platform with none of its secrets** is built unsigned and labelled so: its file names end in `-unsigned`, the run summary says so, and it isn't listed in `latest.json`, so an installed app is never offered an unsigned update.
