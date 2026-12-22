@@ -11,6 +11,8 @@ separate step (`dn eval judge`, below), and the only one that sends anything: to
 This is the first stage (R0). Pairwise judging, embeddings in the LongMemEval retrieval and
 more speed cases come later; see "Not yet" below.
 
+> Tuning a model? Write what you expect a run to change in [the tuning log](../models/tuning-log.md) before you run it, and what it changed after.
+
 ## Parity: golden prompts
 
 ```bash

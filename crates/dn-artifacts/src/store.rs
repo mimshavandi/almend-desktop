@@ -211,6 +211,8 @@ ALTER TABLE artifact_grants ADD COLUMN paused INTEGER NOT NULL DEFAULT 0 CHECK (
 "#,
         // ADR-0024 Amendment A: the checked, re-encoded images of typed documents.
         crate::assets::MIGRATION,
+        // ADR-0024 Amendment E: the sites an artifact may reach.
+        crate::sites::MIGRATION,
     ]
 }
 
@@ -1238,7 +1240,7 @@ fn insert_version(
     if ctx.author == Author::Model && n > 1 {
         conn.execute(
             "UPDATE artifact_grants SET paused = 1
-             WHERE artifact_id = ?1 AND capability IN ('model', 'files.save') AND allowed = 1",
+             WHERE artifact_id = ?1 AND capability IN ('model', 'files.save', 'network') AND allowed = 1",
             [id.to_string()],
         )?;
     }
@@ -3050,7 +3052,9 @@ mod capability_tests {
     /// store's pause statement to the same answers.
     fn paused_by_a_model_version(c: ArtifactCapability) -> bool {
         match c {
-            ArtifactCapability::Model | ArtifactCapability::FilesSave => true,
+            ArtifactCapability::Model
+            | ArtifactCapability::FilesSave
+            | ArtifactCapability::Network => true,
             ArtifactCapability::Storage | ArtifactCapability::FilesOpen => false,
         }
     }

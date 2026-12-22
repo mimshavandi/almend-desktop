@@ -894,6 +894,18 @@ function AboutPage({
   launchUpdate: UpdateCheck | null;
   revealUpdates: boolean;
 }) {
+  const [waiting, setWaiting] = useState(0);
+  // Calls waiting for the person's answer (the Activity list says which).
+  useEffect(() => {
+    let live = true;
+    api
+      .listActivity({ who_kind: null, outcome: null, text: null, before_id: null })
+      .then((v) => live && setWaiting(v.waiting))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [api]);
   return (
     <>
       <section className="card" aria-labelledby="about-h">
@@ -923,7 +935,20 @@ function AboutPage({
       </section>
 
       <section className="card" aria-labelledby="privacy-h">
-        <h2 id="privacy-h">Privacy</h2>
+        <h2 id="privacy-h">
+          Privacy
+          {waiting > 0 && (
+            <>
+              {" "}
+              <Badge tone="warning">
+                <span aria-hidden="true">{waiting}</span>
+                <span className="dn-visually-hidden">
+                  {waiting} activity {waiting === 1 ? "row needs" : "rows need"} your answer
+                </span>
+              </Badge>
+            </>
+          )}
+        </h2>
         <p className="dn-help">Almend collects no usage data. There is no Almend account and no Almend server.</p>
         <h3 id="data-flow-h" className="card-subhead">
           Where your data goes

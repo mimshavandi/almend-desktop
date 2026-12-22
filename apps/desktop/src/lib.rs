@@ -11,6 +11,7 @@ pub mod artifact_bridge;
 pub mod artifact_child;
 pub mod artifact_files;
 pub mod artifact_model;
+pub mod artifact_net;
 pub mod artifacts;
 pub mod chat;
 pub mod chat_files;
@@ -732,6 +733,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::retry_node_activity,
             commands::set_activity_full_text,
             commands::resolve_unknown_outcome,
+            commands::reopen_unknown_outcome,
             commands::list_artifacts,
             commands::get_artifact,
             commands::rollback_artifact,
