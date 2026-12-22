@@ -760,7 +760,7 @@ function fakeApi() {
       return structuredClone(a);
     },
     listUnknownOutcomes: async () => [...unknowns],
-    listActivity: async () => ({ entries: [], more: false, keep_full_text: false, unrecorded: 0 }),
+    listActivity: async () => ({ entries: [], more: false, keep_full_text: false, unrecorded: 0, waiting: 0 }),
     deleteActivity: async () => null,
     nodeActivityStatus: async () => ({
       paired: false,
@@ -779,6 +779,7 @@ function fakeApi() {
       failures: 0,
     }),
     setActivityFullText: async () => null,
+    reopenUnknownOutcome: async () => null,
     resolveUnknownOutcome: async (key, happened) => {
       resolved.push([key, happened]);
       unknowns.splice(0);

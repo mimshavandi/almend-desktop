@@ -172,6 +172,7 @@ const COMMANDS: &[&str] = &[
     "retry_node_activity",
     "set_activity_full_text",
     "resolve_unknown_outcome",
+    "reopen_unknown_outcome",
     "list_artifacts",
     "get_artifact",
     "rollback_artifact",
