@@ -1870,7 +1870,7 @@ export type ActivityWho =
   | { kind: "chat"; id: string | null }
   | { kind: "addon"; id: string; name: string; job: string | null };
 export type ActivityApproval = "read" | "always" | "this_call" | "chat_grant" | "held" | "after_read";
-export type ActivityResult = "done" | "refused" | "failed";
+export type ActivityResult = "done" | "refused" | "failed" | "waiting" | "not_done";
 
 export interface ActivityRow {
   id: number;
@@ -1889,6 +1889,12 @@ export interface ActivityRow {
   fingerprint: string | null;
   /** The device that answered a held call, by the name it had then. */
   via_device: string | null;
+  /** The key to answer "Did this happen?" with, while a call's outcome is unknown or answered. */
+  settle_key: string | null;
+  /** The person's answer settled this row (its outcome is then done or not_done). */
+  confirmed: boolean;
+  /** When they answered (ms). */
+  answered_at_ms: number | null;
   chat_title: string | null;
 }
 
@@ -1919,6 +1925,8 @@ export interface ActivityView {
   keep_full_text: boolean;
   /** Calls since Almend started that couldn't be listed. */
   unrecorded: number;
+  /** Calls whose outcome is unknown, waiting for the person's answer. */
+  waiting: number;
 }
 
 /**
