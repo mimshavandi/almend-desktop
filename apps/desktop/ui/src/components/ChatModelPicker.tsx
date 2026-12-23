@@ -1,6 +1,7 @@
 // The chat's own model, in the chat header (#878, Design System "ChatModelPicker"). Each
 // model shows what its provider does with prompts (#873). Picking one changes this chat
-// only; the Chat slot in Settings › Models stays the default for new chats.
+// only; the New chats slot in Settings › Models stays the default for new chats, and "Use for
+// new chats" sets it to this chat's model.
 
 import * as RMenu from "@radix-ui/react-dropdown-menu";
 import * as RTooltip from "@radix-ui/react-tooltip";
@@ -9,6 +10,7 @@ import type { DataUse, FreePlanPreset, ModelCatalog } from "../ipc/types";
 import { cachedName, describeModel, uploadLine } from "../models";
 import { DataUseBadge, OPENROUTER_MODEL_USE, dataUseFor, hostsLine } from "./FreePlans";
 import { ModelBadge } from "./ModelBadge";
+import { NotOnListBadge } from "./NotOnList";
 import { ICON } from "./primitives";
 
 export interface PickerGroup {
@@ -27,6 +29,8 @@ export interface PickerOption {
   note: string | null;
   /** Files found on this computer: whose upload it is ("From Qwen on Hugging Face"). */
   source: string | null;
+  /** A model that isn't in Almend's list: the label says so (#1248). */
+  unlisted: boolean;
 }
 
 /** The chat models set up, grouped by where they run: this device, then each provider or server. */
@@ -41,6 +45,8 @@ export function pickerGroups(catalog: ModelCatalog, presets: FreePlanPreset[] | 
     let modelUse: DataUse | null = null;
     let note: string | null = null;
     let source: string | null = null;
+    const local = catalog.local_models.find((r) => r.model_ref === m.model_ref);
+    const unlisted = local !== undefined && local.origin !== "catalog";
     let label = describeModel(m.model_ref, catalog)?.text.split(" · ").slice(1).join(" · ") ?? m.label;
     const found = catalog.local_models.find((r) => r.origin === "hf_cache" && r.model_ref === m.model_ref);
     if (found !== undefined) {
@@ -68,7 +74,7 @@ export function pickerGroups(catalog: ModelCatalog, presets: FreePlanPreset[] | 
       }
     }
     const g = groups.get(key) ?? { key, name, use, options: [] };
-    g.options.push({ ref: m.model_ref, label: label || m.label, available: m.available, use: modelUse, note, source });
+    g.options.push({ ref: m.model_ref, label: label || m.label, available: m.available, use: modelUse, note, source, unlisted });
     groups.set(key, g);
   }
   const all = [...groups.values()];
@@ -86,13 +92,14 @@ export function ChatModelPicker({
   open,
   onOpenChange,
   onPick,
+  onSetDefault,
   onSetUp,
 }: {
   catalog: ModelCatalog | null;
   presets: FreePlanPreset[] | null;
   /** This chat's model. */
   model: string | null;
-  /** The Chat slot's model: the default for new chats. */
+  /** The New chats slot's model: the default for new chats. */
   defaultModel: string | null;
   /** A reply is streaming: no switch until it ends. */
   streaming: boolean;
@@ -101,6 +108,8 @@ export function ChatModelPicker({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onPick: (ref: string) => void;
+  /** Makes `ref` (named `label` in the picker) the New chats slot's model. */
+  onSetDefault: (ref: string, label: string) => void;
   onSetUp: () => void;
 }) {
   const info = describeModel(model, catalog);
@@ -163,6 +172,7 @@ export function ChatModelPicker({
                         {o.label}
                         {o.ref === defaultModel && <span className="dn-menu-hint"> · Default for new chats</span>}
                         {o.source !== null && <span className="dn-help model-picker-source">{o.source}</span>}
+                        {o.unlisted && <NotOnListBadge short />}
                         {o.use !== null && (
                           <span className="model-picker-use">
                             <DataUseBadge use={o.use} />
@@ -182,6 +192,7 @@ export function ChatModelPicker({
                       <span className="model-picker-off model-picker-label">
                         {o.label}
                         {o.source !== null && <span className="dn-help model-picker-source">{o.source}</span>}
+                        {o.unlisted && <NotOnListBadge short />}
                       </span>
                       <span className="dn-menu-hint">Set up</span>
                     </RMenu.Item>
@@ -191,6 +202,15 @@ export function ChatModelPicker({
             ))}
           </RMenu.RadioGroup>
           <RMenu.Separator className="dn-menu-sep" />
+          {model !== null && model !== defaultModel && current?.o.available === true && (
+            <RMenu.Item
+              className="dn-menu-item"
+              aria-label={`Use ${current.o.label} for new chats`}
+              onSelect={() => onSetDefault(model, current.o.label)}
+            >
+              Use for new chats
+            </RMenu.Item>
+          )}
           <RMenu.Item className="dn-menu-item" onSelect={onSetUp}>
             Manage models…
           </RMenu.Item>

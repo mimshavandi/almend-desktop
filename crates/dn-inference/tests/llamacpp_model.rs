@@ -70,6 +70,7 @@ async fn streams_tokens_then_done() {
             StreamEvent::ToolCall { .. }
             | StreamEvent::ToolCallProgress { .. }
             | StreamEvent::WebCitations { .. }
+            | StreamEvent::WebSearchRan
             | StreamEvent::SearchSuggestions { .. } => {}
         }
     }
@@ -184,6 +185,7 @@ async fn run(m: &LoadedModel<LlamaCppBackend>, r: ChatRequest) -> (String, dn_co
             StreamEvent::ToolCall { .. }
             | StreamEvent::ToolCallProgress { .. }
             | StreamEvent::WebCitations { .. }
+            | StreamEvent::WebSearchRan
             | StreamEvent::SearchSuggestions { .. } => {}
         }
     }

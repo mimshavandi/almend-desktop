@@ -4,7 +4,9 @@
 //! [`Executor::tool_specs`] and [`Executor::execute_with_cancel`].
 
 use crate::activity;
-use crate::approval::{ApprovalGate, ApprovalPrompt, GateOutcome};
+use crate::approval::{
+    ApprovalGate, ApprovalPrompt, GateOutcome, PausedChoice, ReadKind, ReadSource,
+};
 use crate::capability::{CapabilityOverride, McpCapability, preflight, with_hash_suffix};
 use crate::client::{McpCallOutput, McpClient};
 use crate::error::{ToolError, ToolErrorKind};
@@ -96,6 +98,9 @@ const LEDGER_KEY_ID: &str = "ledger.arguments_key";
 struct Trace {
     cap: Option<TraceCap>,
     approval: Option<activity::Approval>,
+    /// The call's ledger row, once it has one: how its activity row finds the person's answer
+    /// when the outcome turns out unknown.
+    ledger_key: Option<String>,
 }
 
 struct TraceCap {
@@ -245,6 +250,11 @@ impl Default for RetryPolicy {
 
 pub struct Executor {
     clients: RwLock<HashMap<String, Arc<McpClient>>>,
+    /// Reads that are kept in memory (the chat stays marked) but whose save to the ledger
+    /// failed; saved again on the next read and at the start of the next turn.
+    unsaved_reads: Mutex<Vec<(String, ReadSource)>>,
+    /// How long one call of an add-on's in-process tool may run before it is stopped.
+    in_process_timeout: Mutex<std::time::Duration>,
     capabilities: RwLock<HashMap<String, McpCapability>>,
     /// LLM-safe name → capability id.
     llm_names: RwLock<HashMap<String, String>>,
@@ -496,7 +506,18 @@ fn ledger_tool_error(cap_id: &str, e: ledger::LedgerError) -> ToolError {
     ToolError::new(cap_id, kind, e.to_string())
 }
 
+/// How long one call of an add-on's in-process tool may run (2 minutes, like a server's).
+pub const IN_PROCESS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 impl Executor {
+    /// Changes how long an in-process call may run (for tests).
+    pub fn set_in_process_timeout(&self, limit: std::time::Duration) {
+        *self
+            .in_process_timeout
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = limit;
+    }
+
     /// The connection the executor keeps (the ledger's), for the kept full results of
     /// `agent.rs` (#510).
     pub(crate) fn db(&self) -> &Arc<Mutex<rusqlite::Connection>> {
@@ -593,6 +614,8 @@ impl Executor {
         let diagnostics = Arc::<Mutex<std::collections::VecDeque<ToolDiagnostic>>>::default();
         Self {
             clients: RwLock::default(),
+            unsaved_reads: Mutex::default(),
+            in_process_timeout: Mutex::new(IN_PROCESS_TIMEOUT),
             capabilities: RwLock::default(),
             llm_names: RwLock::default(),
             tagged: RwLock::default(),
@@ -1562,6 +1585,7 @@ impl Executor {
             arguments,
             origins: ctx.origins.clone(),
             via_device: ctx.via_device.clone(),
+            ledger_key: trace.ledger_key.clone(),
         };
         let key = if risk == Some(RiskTier::Sensitive) {
             self.activity_key(true)
@@ -1633,6 +1657,114 @@ impl Executor {
             .unwrap_or_default()
     }
 
+    /// Our record of where `cap`'s content comes from: the name the person gave a tool
+    /// server, or an add-on's id. Never a name or text the server supplied.
+    fn read_source_of(&self, cap: &McpCapability) -> ReadSource {
+        match cap.server_id.strip_prefix("plugin:") {
+            Some(id) => ReadSource {
+                kind: ReadKind::Addon,
+                name: id.to_owned(),
+            },
+            None => ReadSource {
+                kind: ReadKind::ToolServer,
+                name: self
+                    .rd(&self.clients)
+                    .and_then(|c| c.get(&cap.server_id).cloned())
+                    .and_then(|c| c.config().display_name.clone())
+                    .unwrap_or_else(|| cap.server_id.clone()),
+            },
+        }
+    }
+
+    /// Records, in memory and on disk, that `scope` read from `source`. A failed write is a
+    /// diagnostic: the chat still asks for the rest of this run, and the person is told.
+    fn note_read(&self, scope: &str, source: ReadSource) {
+        // A call that finishes while its chat is being deleted doesn't bring the record back.
+        if scope
+            .strip_prefix("conv:")
+            .is_some_and(|c| self.activity.is_forgotten(c))
+        {
+            return;
+        }
+        // The chat stays marked in memory whatever happens to the save below.
+        let new = self.gate.note_read(scope, source.clone());
+        self.save_unsaved_reads();
+        let pending = self
+            .unsaved_reads
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .any(|(s, r)| s == scope && r == &source);
+        if new && !pending {
+            self.save_read(scope, &source);
+        }
+    }
+
+    /// Saves one read; if that fails it is kept to try again, and the person is told.
+    fn save_read(&self, scope: &str, source: &ReadSource) {
+        let (s, src) = (scope.to_owned(), source.clone());
+        if let Err(e) = self.with_ledger("reads", move |c| ledger::note_read(c, &s, &src)) {
+            let mut u = self.unsaved_reads.lock().unwrap_or_else(|p| p.into_inner());
+            if !u.iter().any(|(s, r)| s == scope && r == source) {
+                u.push((scope.to_owned(), source.clone()));
+            }
+            self.record_diagnostic(&e);
+        }
+    }
+
+    /// Tries again to save the reads whose save failed.
+    fn save_unsaved_reads(&self) {
+        let todo =
+            std::mem::take(&mut *self.unsaved_reads.lock().unwrap_or_else(|p| p.into_inner()));
+        for (scope, source) in todo {
+            self.save_read(&scope, &source);
+        }
+    }
+
+    /// The chat read from the provider's own web search (the model's native search): its
+    /// later calls ask like after any outside content.
+    pub fn note_native_read(&self, scope: &str) {
+        self.note_read(
+            scope,
+            ReadSource {
+                kind: ReadKind::WebSearch,
+                name: "web search".into(),
+            },
+        );
+    }
+
+    /// Loads what `scope` read before this process started (ADR-0033 §3.5). An unreadable
+    /// record is an error: the caller must not run the chat's calls on standing choices.
+    pub fn load_reads(&self, scope: &str) -> Result<(), CoreError> {
+        self.save_unsaved_reads();
+        let s = scope.to_owned();
+        for source in self.with_ledger("reads", move |c| ledger::reads_of(c, &s))? {
+            self.gate.note_read(scope, source);
+        }
+        Ok(())
+    }
+
+    /// Forgets what every chat read ("Delete all local data").
+    pub fn forget_all_reads(&self) -> Result<(), CoreError> {
+        self.gate.forget_all_reads();
+        self.unsaved_reads
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        Ok(self.with_ledger("reads", |c| ledger::forget_reads(c, None))?)
+    }
+
+    /// What the chat read from outside before this call, when that makes a call of `risk`
+    /// ask again: a chat's own call above `LowWrite` (ADR-0033 §3.5). An add-on's call has
+    /// its own scope and its own rules (ADR-0013).
+    fn read_before(&self, ctx: &CallContext, risk: RiskTier) -> Vec<ReadSource> {
+        if ctx.origin == CallOrigin::Chat && risk > RiskTier::LowWrite {
+            self.gate.reads(&ctx.scope())
+        } else {
+            Vec::new()
+        }
+    }
+
     /// Shows the approval card when the policy needs it, and waits for the answer. A tool
     /// that always needs a fresh approval always asks, and only Allow once approves it.
     async fn ask(
@@ -1645,6 +1777,8 @@ impl Executor {
         cancel: std::pin::Pin<&mut (impl std::future::Future<Output = ()> + Send)>,
     ) -> Result<GateOutcome, ToolError> {
         let id = &cap.spec.id;
+        let read = self.read_before(ctx, cap.spec.risk);
+        let asked_after_read = !read.is_empty();
         let approval = self.gate.check(ApprovalPrompt {
             request_id: Id::new(),
             scope: ctx.scope(),
@@ -1656,6 +1790,19 @@ impl Executor {
             arguments: call.arguments.clone(),
             requester: ctx.requester(),
             approval_required,
+            paused: if read.is_empty() {
+                None
+            } else if policy == ApprovalPolicy::Auto {
+                Some(PausedChoice::RunWithoutAsking)
+            } else if self
+                .gate
+                .is_satisfied(&ctx.scope(), id, policy, cap.spec.risk)
+            {
+                Some(PausedChoice::ChatGrant)
+            } else {
+                None
+            },
+            read,
         });
         let outcome = tokio::select! {
             o = approval => o,
@@ -1667,7 +1814,7 @@ impl Executor {
                 ));
             }
         };
-        match outcome {
+        let result = match outcome {
             GateOutcome::AutoAllowed | GateOutcome::Approved => Ok(outcome),
             GateOutcome::Denied => Err(ToolError::new(id, ToolErrorKind::Denied, "user denied")),
             GateOutcome::Unanswered => Err(ToolError::new(
@@ -1684,7 +1831,9 @@ impl Executor {
                 "This tool needs the user's approval every time, so \"always allow\" doesn't \
                  apply. It wasn't run.",
             )),
-        }
+        };
+        // A call that wasn't allowed, after the chat read outside content: the row says why.
+        result.map_err(|e| if asked_after_read { e.after_read() } else { e })
     }
 
     async fn execute_inner(
@@ -1723,9 +1872,10 @@ impl Executor {
             ctx.approval.is_some()
         } else {
             job_auto
-                || self
-                    .gate
-                    .is_satisfied(&scope, &id, cap.approval, cap.spec.risk)
+                || (self.read_before(ctx, cap.spec.risk).is_empty()
+                    && self
+                        .gate
+                        .is_satisfied(&scope, &id, cap.approval, cap.spec.risk))
         };
         let status = match &target {
             Target::Mcp(c) => c.status(),
@@ -1873,10 +2023,14 @@ impl Executor {
                 Some(t.clone())
             }
             (_, required) => {
+                // Read before the card opens: what the chat read while it was open doesn't
+                // change why this call was asked.
+                let asked_after_read = !self.read_before(ctx, cap.spec.risk).is_empty();
                 let outcome = self
                     .ask(ctx, &cap, call, policy, required, cancel.as_mut())
                     .await?;
                 trace.approval = Some(match (policy, outcome) {
+                    (_, GateOutcome::Approved) if asked_after_read => activity::Approval::AfterRead,
                     (ApprovalPolicy::Auto, _) if cap.spec.risk == RiskTier::Read => {
                         activity::Approval::Read
                     }
@@ -1956,6 +2110,7 @@ impl Executor {
             let k = self.ledger_key(&id)?;
             key = Some(Self::idempotency_key(&cap, ctx, call, &k));
         }
+        trace.ledger_key.clone_from(&key);
         let attempt_base = match &key {
             Some(key) => {
                 let args_key = self.ledger_key(&id)?;
@@ -2033,11 +2188,40 @@ impl Executor {
                             .call_tool(&cap.tool_name, call.arguments.clone())
                             .await
                     }
-                    Target::InProcess(handler) => handler.call(ctx, call.arguments.clone()).await,
+                    Target::InProcess(handler) => {
+                        let limit = *self
+                            .in_process_timeout
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner());
+                        match tokio::time::timeout(limit, handler.call(ctx, call.arguments.clone()))
+                            .await
+                        {
+                            Ok(r) => r,
+                            Err(_) => {
+                                // The handler was dropped mid-call: a write may have gone
+                                // through.
+                                let e = ToolError::new(
+                                    id.clone(),
+                                    ToolErrorKind::Timeout,
+                                    format!(
+                                        "the add-on's tool ran longer than {} ms",
+                                        limit.as_millis()
+                                    ),
+                                );
+                                Err(if cap.spec.risk == RiskTier::Read {
+                                    e
+                                } else {
+                                    e.maybe_executed()
+                                })
+                            }
+                        }
+                    }
                 };
                 match out {
                     Ok(out) => break Ok(out),
-                    Err(e) if e.retryable() && tries < max => {
+                    // A call that already used up its time is not tried again: it would take
+                    // the limit again, several times over.
+                    Err(e) if e.retryable() && e.kind != ToolErrorKind::Timeout && tries < max => {
                         tokio::time::sleep(self.retry.backoff * tries).await;
                         continue;
                     }
@@ -2094,6 +2278,18 @@ impl Executor {
             self.record_result_blocking(&id, key, write).await?;
         }
 
+        // What a tool returned is someone else's text: this chat has now read from outside,
+        // for the rest of the chat (ADR-0033 §3.5). A server's error text reaches the model
+        // too. A call that returned nothing doesn't count.
+        if ctx.origin == CallOrigin::Chat
+            && result.as_ref().map_or_else(
+                |e| e.kind == ToolErrorKind::ToolFailed,
+                |o| !o.text().is_empty() || o.structured_content.is_some(),
+            )
+        {
+            let source = self.read_source_of(&cap);
+            self.note_read(&scope, source);
+        }
         result.map(|output| ToolOutcome {
             capability_id: id,
             output,
@@ -2111,13 +2307,37 @@ impl Executor {
         Ok(self.with_ledger(key, |c| ledger::resolve(c, key, resolution))?)
     }
 
+    /// Takes back the person's answer for a call whose outcome was unknown: it waits for an
+    /// answer again. Nothing runs, now or later.
+    pub fn reopen_unknown(&self, key: &str) -> Result<(), ToolError> {
+        self.with_ledger(key, |c| ledger::reopen(c, key))
+    }
+
+    /// How many calls wait for the person's answer: every ledger row with an unknown outcome,
+    /// listed or not, since each blocks calls to its tool.
+    pub fn waiting_count(&self) -> Result<u32, ToolError> {
+        self.with_ledger("ledger", ledger::count_unknown)
+    }
+
     /// Drops the finished ledger rows of a purged conversation; unknown ones stay until
     /// resolved (T-STORE-11).
     pub fn forget_conversation(&self, conversation_id: &str) -> Result<usize, CoreError> {
         // From now no row naming this chat is written, even by a call still running.
         self.activity.forget_conversation(conversation_id);
         let scope = format!("conv:{conversation_id}");
+        self.gate.forget_reads(&scope);
+        self.unsaved_reads
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|(s, _)| s != &scope);
+        let reads = self.with_ledger("reads", {
+            let scope = scope.clone();
+            move |c| ledger::forget_reads(c, Some(&scope))
+        });
         let n = self.with_ledger("ledger", |c| ledger::delete_scope(c, &scope));
+        if let Err(e) = &reads {
+            self.record_diagnostic(e);
+        }
         // The chat's activity rows go with it, even when the ledger delete failed.
         let rows = self.with_ledger("activity", |c| {
             activity::delete_for_conversation(c, conversation_id)
@@ -2129,6 +2349,7 @@ impl Executor {
         }
         let n = n?;
         rows?;
+        reads?;
         Ok(n)
     }
 
@@ -3081,6 +3302,7 @@ mod busy_retry_tests {
             arguments: serde_json::Value::Null,
             origins: dn_core::origin::Origins::new(),
             via_device: None,
+            ledger_key: None,
         }
     }
 

@@ -81,8 +81,7 @@ describe("the tour's text in every language", () => {
     const words = (l: Lang) => strings({ ...tourText(l), controls: {} as never });
     const mine = words(lang);
     const english = new Set(words("en"));
-    // The Pro badge is a name, not a word.
-    for (const s of mine) if (s !== "Pro") expect(english.has(s), `${lang}: ${s}`).toBe(false);
+    for (const s of mine) expect(english.has(s), `${lang}: ${s}`).toBe(false);
   });
 
   it("Arabic and Persian are written in their own script, with the digits and punctuation of the language", () => {
