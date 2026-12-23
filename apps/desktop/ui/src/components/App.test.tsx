@@ -721,6 +721,10 @@ function fakeApi() {
     addFreePlanServer: async () => catalog(),
     setGeminiRegion: async () => catalog(),
     checkProviderKey: async () => 0,
+    modelCheckResult: async () => null,
+    modelCheckStart: async () => null,
+    modelCheckStop: async () => null,
+    modelCheckDelete: async () => null,
     denylistStatus: async () => ({ state: "active", issued: "2026-12-20", stale: false, message: null }),
     watchLocalModels: async (onEvent) => {
       localSink = onEvent;

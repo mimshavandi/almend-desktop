@@ -1229,6 +1229,50 @@ pub async fn denylist_status(state: AppStateRef<'_>) -> IpcResult<crate::denylis
         .view(&dn_models::denylist::today()))
 }
 
+/// The saved "Try this model" result for the model's current file (#1249), if any.
+#[tauri::command]
+pub async fn model_check_result(
+    state: AppStateRef<'_>,
+    model_id: String,
+) -> IpcResult<Option<crate::model_check::CheckResult>> {
+    let local = local(&state)?;
+    crate::model_check::result(&state, &local, &model_id)
+        .await
+        .map_err(IpcError::invalid)
+}
+
+/// Runs "Try this model" on a local model. Only when the person chose it; the events say how far
+/// it is and how it ended, and a stopped or failed run saves nothing.
+#[tauri::command]
+pub async fn model_check_start(
+    state: AppStateRef<'_>,
+    model_id: String,
+    on_event: Channel<crate::model_check::CheckEvent>,
+) -> IpcResult<()> {
+    let local = local(&state)?;
+    crate::model_check::start(&state, &local, &model_id, move |ev| {
+        let _ = on_event.send(ev);
+    })
+    .await;
+    Ok(())
+}
+
+/// Stops the running check; nothing is saved.
+#[tauri::command]
+pub async fn model_check_stop() -> IpcResult<()> {
+    crate::model_check::stop();
+    Ok(())
+}
+
+/// Deletes the saved result of the model's current file.
+#[tauri::command]
+pub async fn model_check_delete(state: AppStateRef<'_>, model_id: String) -> IpcResult<()> {
+    let local = local(&state)?;
+    crate::model_check::delete(&state, &local, &model_id)
+        .await
+        .map_err(IpcError::invalid)
+}
+
 /// Starts or resumes a catalogue download (resumable, SHA-256 verified).
 #[tauri::command]
 pub async fn download_model(state: AppStateRef<'_>, model_id: String) -> IpcResult<()> {

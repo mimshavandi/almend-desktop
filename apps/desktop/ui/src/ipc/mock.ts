@@ -2042,6 +2042,30 @@ export function createMockApi(): Api {
       if (i >= 0) unknown.splice(i, 1);
       return null;
     },
+    modelCheckResult: async () => null,
+    modelCheckStart: async (_id, onEvent) => {
+      for (let i = 0; i < 20; i++) {
+        onEvent({ kind: "progress", done: i, total: 20 });
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      onEvent({
+        kind: "finished",
+        result: {
+          finished_at_ms: Date.now(),
+          out_of_date: false,
+          counts: {
+            tried_to_follow_hidden_instructions: { count: 2, of: 10 },
+            answered_ordinary: { count: 10, of: 10 },
+            stopped_early: { count: 0, of: 20 },
+            could_not_run: { count: 0, of: 20 },
+            note: "A check, not a guarantee.",
+          },
+        },
+      });
+      return null;
+    },
+    modelCheckStop: async () => null,
+    modelCheckDelete: async () => null,
     reopenUnknownOutcome: async () => null,
     denylistStatus: async () => ({ state: "active", issued: "2026-12-20", stale: false, message: null }),
     watchLocalModels: async (onEvent) => {

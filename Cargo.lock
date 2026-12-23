@@ -1364,6 +1364,7 @@ dependencies = [
  "dn-jobs",
  "dn-knowledge",
  "dn-memory",
+ "dn-modelcheck",
  "dn-models",
  "dn-node",
  "dn-oml",
@@ -1542,6 +1543,7 @@ dependencies = [
  "dn-inference",
  "dn-knowledge",
  "dn-memory",
+ "dn-modelcheck",
  "dn-models",
  "dn-node",
  "dn-plugin-api",
@@ -1747,6 +1749,17 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "uniffi",
+]
+
+[[package]]
+name = "dn-modelcheck"
+version = "0.1.0"
+dependencies = [
+ "dn-agent",
+ "dn-core",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

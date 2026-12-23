@@ -546,6 +546,10 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .local-license-text { flex: none; max-width: 100%; }
 .local-license code { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--dn-text-xs); }
 .local-license .dn-iconbtn { flex: none; }
+.model-check { display: flex; flex-direction: column; align-items: flex-start; gap: var(--dn-space-1); }
+.model-check-result { display: flex; flex-direction: column; gap: var(--dn-space-1); }
+.model-check-counts { margin: 0; padding-left: var(--dn-space-4); }
+.model-check-actions { display: flex; gap: var(--dn-space-2); flex-wrap: wrap; }
 .local-actions { flex-wrap: wrap; justify-content: flex-end; align-items: center; padding-top: 0; }
 .local-actions:empty { display: none; }
 .local-blocked { display: inline-flex; align-items: center; gap: var(--dn-space-1); }

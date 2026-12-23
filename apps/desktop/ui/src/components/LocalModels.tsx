@@ -15,6 +15,7 @@ import { SetDefault } from "./SetDefault";
 import { useToast } from "./toast";
 import { AddFromHub } from "./AddFromHub";
 import { Dialog } from "./Dialog";
+import { ModelCheck } from "./ModelCheck";
 import { onHubDownloadFinished, pauseHubDownload, startHubDownload, useHubDownloads } from "../hubDownloads";
 
 export const SMALL = { size: 12, strokeWidth: 1.5 } as const;
@@ -531,6 +532,9 @@ function LocalModelRowView({
         {removing && <span className="dn-help">Removed. The file is deleted in a few seconds.</span>}
         {!removing && row.remove_error != null && (
           <InlineMessage tone="error">Couldn't remove {row.name}. {row.remove_error}</InlineMessage>
+        )}
+        {s.state === "ready" && !removing && !blocked && row.traits?.kind === "chat" && (
+          <ModelCheck api={api} modelId={row.id} modelName={row.name} />
         )}
         {s.state === "ready" && !removing && row.remove_blocked !== null && (
           <span className="dn-help" id={blockedId}>
