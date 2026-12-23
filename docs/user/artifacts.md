@@ -43,9 +43,9 @@ Each artifact runs in a sealed-off frame: it can't reach your files, the rest of
 
 ## Versions
 
-Each time the model changes an artifact, it becomes a new version. Use the version picker, or **Previous version** and **Next version**, to look at earlier ones. When you're looking at an older version, the pane says which version is the latest.
+Each time the model changes an artifact, it becomes a new version. Open the **…** menu at the top right of the artifact and use **Versions**, or **Previous version** and **Next version**, to look at earlier ones. The shortcuts ⌥⌘← and ⌥⌘→ do the same on a Mac (Ctrl+Alt+← and → on Windows and Linux). When you're looking at an older version, the pane says which version is the latest, and **Back to latest** takes you there.
 
-To go back to an older version, select **Restore this version**. This doesn't delete anything: it adds a new version that is a copy of the old one, labelled for example "v3 — restored from v1 · you".
+To go back to an older version, select **Restore v2** (the number is the version you see; on the banner, or in the **…** menu). This doesn't delete anything: it adds a new version that is a copy of the old one, labelled for example "v3 — restored from v1 · you".
 
 ## Network access
 
@@ -61,7 +61,7 @@ An artifact can ask to remember things on this computer, such as a habit tracker
 
 - **Allow** shows the artifact again, so it starts with what you allowed. It can store up to 5 MB, only for itself.
 - **Don't allow**, or **Not now**, keeps it working without storage. **Not now** folds the question to one line until you open the artifact again.
-- **Permissions…** in the pane's bar lists what the artifact may do and how much it has stored. **Turn off** takes effect at once and can be undone for 10 seconds. **Clear storage** deletes what it stored, after asking, because it can't be undone.
+- **Permissions…** in the artifact's **…** menu says what is allowed, or how many answers are waiting. It opens a list of what the artifact may do and how much it has stored. **Turn off** takes effect at once and can be undone for 10 seconds. **Clear storage** deletes what it stored, after asking, because it can't be undone.
 
 Nothing is asked in an incognito chat, and artifacts there can't store anything. If data in an artifact came from a connected service and you remove that service's data, what the artifact stored from it is removed too.
 
@@ -71,7 +71,7 @@ If an artifact's code reports errors while it runs, an error bar shows the first
 
 ## AI label
 
-A version the model made is labelled **AI-generated · Made by** and the model's name. A version you restored is labelled as yours. When an artifact is shown, it also carries a machine-readable "AI-generated" marker.
+A version the model made shows an **AI-generated** badge next to its title. Point at it to see which model made it; the **…** menu says the same under **About this artifact**. A version you restored is labelled as yours. When an artifact is shown, it also carries a machine-readable "AI-generated" marker.
 
 ## Limits
 

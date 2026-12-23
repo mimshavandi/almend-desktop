@@ -106,6 +106,7 @@ vi.mock("@dn-artifacts", () => ({
     }
     destroy() {}
   },
+  versionLabel: (v: { n: number }) => `v${v.n}`,
 }));
 
 // Radix Select (the skill picker) calls these on open; jsdom lacks them.
