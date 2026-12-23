@@ -813,7 +813,11 @@ impl McpClient {
                     };
                     return Err(self.err(kind, format!("{e}; stderr: {tail}")));
                 }
-                match self.notifications().serve((stdout, stdin)).await {
+                match self
+                    .notifications()
+                    .serve(stdio_transport(stdout, stdin, MAX_STDIO_LINE))
+                    .await
+                {
                     Ok(service) => Ok(Conn {
                         service,
                         child: Some(guard),
@@ -1092,6 +1096,24 @@ fn scrub_in(v: &mut serde_json::Value, secrets: &[&str]) {
     }
 }
 
+/// The longest message (one line of JSON) read from a stdio server: 16 MiB, as for a Streamable
+/// HTTP event. A longer line is dropped and the connection stays open; without a limit a
+/// server that never ends a line makes the app's buffer grow until it runs out of memory.
+pub(crate) const MAX_STDIO_LINE: usize = 16 * 1024 * 1024;
+
+fn stdio_transport<R, W>(
+    read: R,
+    write: W,
+    max_line: usize,
+) -> rmcp::transport::async_rw::AsyncRwTransport<RoleClient, R, W>
+where
+    R: Send + tokio::io::AsyncRead + Unpin,
+    W: Send + tokio::io::AsyncWrite + Unpin + 'static,
+{
+    rmcp::transport::async_rw::AsyncRwTransport::new_client(read, write)
+        .with_max_line_length(max_line)
+}
+
 fn tool_from_json(v: &serde_json::Value) -> McpTool {
     let s = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_owned);
     let ann = v.get("annotations");
@@ -1121,6 +1143,31 @@ fn tool_from_json(v: &serde_json::Value) -> McpTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_stdio_line_over_the_limit_is_dropped_and_the_next_message_still_arrives() {
+        use rmcp::transport::Transport;
+        use tokio::io::AsyncWriteExt;
+        assert_eq!(MAX_STDIO_LINE, 16 * 1024 * 1024);
+        let (server_out, client_in) = tokio::io::duplex(64 * 1024);
+        let (_server_in, client_out) = tokio::io::duplex(64 * 1024);
+        let mut transport = stdio_transport(client_in, client_out, 1024);
+        let mut server = server_out;
+        let writer = tokio::spawn(async move {
+            // No newline until far past the limit, then a message that fits.
+            server.write_all(&vec![b'x'; 10_000]).await.unwrap();
+            server
+                .write_all(
+                    b"\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n",
+                )
+                .await
+                .unwrap();
+            server
+        });
+        let got = transport.receive().await;
+        assert!(got.is_some(), "the message after the long line is read");
+        let _ = writer.await;
+    }
 
     #[test]
     fn nothing_is_scrubbed_into_the_activity_list_before_the_secrets_are_known() {
