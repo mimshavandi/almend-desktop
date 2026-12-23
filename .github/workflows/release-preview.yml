@@ -584,7 +584,18 @@ jobs:
               $win = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
               # The button's accessible name may carry its shortcut ("New chat Ctrl+N").
               $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
-              $names = @($win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond) | ForEach-Object { $_.Current.Name })
+              $buttons = @($win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond))
+              $names = @($buttons | ForEach-Object { $_.Current.Name })
+              # The first start on new data opens the recovery key's dialog by itself (ADR-0038),
+              # and it covers the whole window, so "New chat" isn't in the tree until the person
+              # answers. Nobody is saving a key here: do what they would, press Not now. It is the
+              # dialog's own Not now (the one just before I saved it), not the tour offer's.
+              $saved = [array]::IndexOf($names, 'I saved it')
+              if ($saved -gt 0 -and $names[$saved - 1] -eq 'Not now') {
+                $buttons[$saved - 1].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                $script:log += "${tag}: first start opened the recovery key dialog; chose Not now"
+                continue
+              }
               $button = $names | Where-Object { $_ -match '^New chat' } | Select-Object -First 1
             }
             $shot = "out/smoke-windows-$tag.png"

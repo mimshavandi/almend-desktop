@@ -427,6 +427,22 @@ pub fn forget_removed(settings: &mut Settings) {
         .retain(|cap, _| prefixes.iter().any(|p| cap.starts_with(p.as_str())));
 }
 
+/// A server's address or program changed: nothing the person decided about its tools carries
+/// over to the new one. Its review record goes (every tool is new again, so each asks until
+/// reviewed), and so does each tool's saved way of asking, so a "run without asking" given to
+/// the old server can't apply to what answers now. A tool turned off, its risk level and the
+/// "always needs approval" mark stay: they only make a call ask or stop.
+pub fn forget_review_of_moved(settings: &mut Settings, server_id: &str) {
+    settings.reviewed_tools.remove(server_id);
+    let prefix = format!("mcp.{server_id}.");
+    settings.tool_overrides.retain(|id, ov| {
+        if id.starts_with(&prefix) {
+            ov.approval = None;
+        }
+        *ov != CapabilityOverride::default()
+    });
+}
+
 /// Records `tools` of `server_id` as reviewed, each only if its fingerprint is that of the
 /// tool connected now (a tool that changed after the screen showed it stays flagged).
 pub fn mark_reviewed(
