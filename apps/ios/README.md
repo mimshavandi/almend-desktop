@@ -28,6 +28,8 @@ apps/ios/build-xcframework.sh release
 
 Build the core first (above, `debug` is enough), then open `apps/ios/Almend.xcodeproj` in Xcode and run the **Almend** scheme on a Simulator or your iPhone. On an iPhone, choose your team under Signing (a free Apple ID works). If Xcode says the bundle ID `ai.almend.phone` is taken, change it to your own.
 
+The bundle id is `ai.almend.phone`. It must be registered as an App ID before the app goes to TestFlight.
+
 To pair, run `dn node pair` on the Node and scan the code, or paste the link. The phone has to be on the Node's network.
 
 Debug builds take launch arguments for trying the screens without a Node; release builds don't have them:
