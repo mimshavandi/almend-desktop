@@ -1,9 +1,12 @@
 // What the person sees while an answer hasn't started: how long it has been, how much the
-// model has reasoned (that text isn't shown), and, once nothing has arrived for a while, how
-// long that has been. The stream carries nothing else during a long reply or tool call.
+// model has reasoned (that text isn't shown), the tool call it is writing (its name and how
+// many bytes so far, never the arguments), and, once nothing has arrived for a while, how long
+// that has been. The stream carries nothing else during a long reply or tool call.
 
 import { useEffect, useState } from "react";
 import type { RunActivity } from "../state/chat";
+import { formatBytes } from "./ArtifactPermissions";
+import { showName, toolLabel } from "./ToolCards";
 
 /** Silence shorter than this is normal for a model that is starting up. */
 export const QUIET_SECONDS = 15;
@@ -28,6 +31,13 @@ export function useNow(): number {
   return now;
 }
 
+/** "Writing create_artifact: 34 KB so far": the tool call the model is writing, as the tool cards name it. */
+export function writingLine({ name, bytes }: { name: string; bytes: number }): string {
+  const { server, tool } = toolLabel(name);
+  const where = server !== null ? ` (${showName(server)} server)` : "";
+  return `Writing ${showName(tool)}${where}: ${formatBytes(bytes)} so far`;
+}
+
 export function RunProgress({ summarising, activity }: { summarising: boolean; activity: RunActivity | null }) {
   const now = useNow();
   const title = summarising ? "Summarising earlier messages…" : "Thinking…";
@@ -42,6 +52,7 @@ export function RunProgress({ summarising, activity }: { summarising: boolean; a
       {activity.reasoning > 0 && (
         <span className="dn-help">{`Reasoned ${activity.reasoning.toLocaleString()} characters so far`}</span>
       )}
+      {activity.tool !== null && <span className="dn-help">{writingLine(activity.tool)}</span>}
       {quiet && <span className="run-quiet">{`No response for ${formatWait(idle)}`}</span>}
       <span className="dn-visually-hidden" role="status" aria-live="polite">
         {announced > 0 ? `No response for ${announced} seconds` : ""}

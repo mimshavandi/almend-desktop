@@ -60,6 +60,18 @@ export function showArgs(value: unknown): string {
   );
 }
 
+/** A tool's name for display: invisible and control characters (bidi overrides, line breaks)
+ * shown as `\u{…}` escapes like in [`showArgs`], and a long one cut, since the name comes from
+ * the model's output or a connected server. */
+export function showName(name: string, max = 64): string {
+  const shown = name.replace(
+    /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,
+    (c) => `\\u{${(c.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}}`,
+  );
+  const chars = [...shown];
+  return chars.length > max ? `${chars.slice(0, max).join("")}…` : shown;
+}
+
 function Args({ value }: { value: unknown }) {
   return <pre className="tool-args">{showArgs(value)}</pre>;
 }

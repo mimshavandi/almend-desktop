@@ -185,12 +185,61 @@ describe("chatReducer", () => {
 
     it("starts when the turn does, counts reasoning, and notes when anything last arrived", () => {
       let s = started(1000);
-      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 1000, reasoning: 0 });
+      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 1000, reasoning: 0, tool: null });
       s = chatReducer(s, { kind: "event", event: reasoning("abcd"), at: 3000 });
       s = chatReducer(s, { kind: "event", event: reasoning("ef"), at: 4000 });
-      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 4000, reasoning: 6 });
+      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 4000, reasoning: 6, tool: null });
       s = chatReducer(s, { kind: "event", event: delta("Hi", "a1", 0), at: 9000 });
-      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 9000, reasoning: 6 });
+      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 9000, reasoning: 6, tool: null });
+    });
+
+    it("follows the tool call being written, and lets go of it when the call starts", () => {
+      const progress = (name: string, bytes: number, id = "a1"): ChatEvent => ({ type: "tool_call_progress", message_id: id, name, bytes });
+      let s = started(1000);
+      s = chatReducer(s, { kind: "event", event: progress("artifact_create", 4096), at: 2000 });
+      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 2000, reasoning: 0, tool: { name: "artifact_create", bytes: 4096 } });
+      s = chatReducer(s, { kind: "event", event: progress("artifact_create", 9000), at: 3000 });
+      expect(s.activity?.tool).toEqual({ name: "artifact_create", bytes: 9000 });
+      s = chatReducer(s, { kind: "event", event: reasoning("x"), at: 3500 });
+      expect(s.activity?.tool).toEqual({ name: "artifact_create", bytes: 9000 });
+      s = chatReducer(s, {
+        kind: "event",
+        event: { type: "tool_call_started", message_id: "a1", call_id: "c1", name: "artifact_create", arguments: {} },
+        at: 4000,
+      });
+      expect(s.activity?.tool).toBeNull();
+      expect(s.activity?.lastAt).toBe(4000);
+    });
+
+    it("takes a call's size as a sign of life only when it grows", () => {
+      const progress = (bytes: number): ChatEvent => ({ type: "tool_call_progress", message_id: "a1", name: "artifact_create", bytes });
+      let s = chatReducer(started(1000), { kind: "event", event: progress(4096), at: 2000 });
+      s = chatReducer(s, { kind: "event", event: progress(4096), at: 9000 });
+      s = chatReducer(s, { kind: "event", event: progress(100), at: 9500 });
+      expect(s.activity?.lastAt).toBe(2000);
+      expect(s.activity?.tool).toEqual({ name: "artifact_create", bytes: 4096 });
+      s = chatReducer(s, { kind: "event", event: progress(8192), at: 12_000 });
+      expect(s.activity?.lastAt).toBe(12_000);
+      // Another call's name is a new call, whatever its size.
+      const other: ChatEvent = { type: "tool_call_progress", message_id: "a1", name: "other", bytes: 10 };
+      s = chatReducer(s, { kind: "event", event: other, at: 13_000 });
+      expect(s.activity?.tool).toEqual({ name: "other", bytes: 10 });
+    });
+
+    it("lets go of the call line when the answer ends, fails, the turn fails or another chat opens", () => {
+      const writing = (): ChatState =>
+        chatReducer(started(1000), {
+          kind: "event",
+          event: { type: "tool_call_progress", message_id: "a1", name: "artifact_create", bytes: 4096 },
+          at: 2000,
+        });
+      expect(writing().activity?.tool).not.toBeNull();
+      expect(chatReducer(writing(), { kind: "event", event: done(), at: 3000 }).activity).toBeNull();
+      expect(
+        chatReducer(writing(), { kind: "event", event: { type: "error", message_id: "a1", message: "boom", recovery: [] }, at: 3000 }).activity,
+      ).toBeNull();
+      expect(chatReducer(writing(), { kind: "turn_failed" }).activity).toBeNull();
+      expect(chatReducer(writing(), { kind: "open", conversationId: "c2", messages: [] }).activity).toBeNull();
     });
 
     it("ends with the answer, and when the turn fails", () => {
@@ -220,9 +269,9 @@ describe("chatReducer", () => {
         conversationId: "c1",
         turn: { user_message: null, assistant_message: msg("a2", "assistant", "", "streaming"), title: "t", skill: null, grants_reset: false },
       });
-      expect(s.activity).toEqual({ id: "a2", since: 9000, lastAt: 9000, reasoning: 0 });
+      expect(s.activity).toEqual({ id: "a2", since: 9000, lastAt: 9000, reasoning: 0, tool: null });
       s = chatReducer(s, { kind: "event", event: reasoning("zzzz", "a1"), at: 9500 });
-      expect(s.activity).toEqual({ id: "a2", since: 9000, lastAt: 9000, reasoning: 0 });
+      expect(s.activity).toEqual({ id: "a2", since: 9000, lastAt: 9000, reasoning: 0, tool: null });
     });
 
     it("counts characters, not UTF-16 units", () => {
