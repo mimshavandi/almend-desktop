@@ -156,6 +156,12 @@ export function askedCapabilities(caps: readonly string[], webview: boolean): Ar
   );
 }
 
+/** The theme the app forces (`data-theme` on the root), or the system's (ADR-0010 Amendment A). */
+export function appTheme(root: HTMLElement = document.documentElement): "system" | "light" | "dark" {
+  const t = root.dataset["theme"];
+  return t === "light" || t === "dark" ? t : "system";
+}
+
 export function ArtifactPane(p: ArtifactPaneProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<SandboxView | null>(null);
@@ -233,6 +239,7 @@ export function ArtifactPane(p: ArtifactPaneProps) {
           },
           onIssues: (req) => considerRef.current(req),
           allowNetwork: (id) => network.current.has(id),
+          theme: appTheme,
           onAllowNetwork: (id) => network.current.add(id),
           onShow: (a, v) =>
             setShown({ id: a.id, n: v.n, asks: askedCapabilities(v.capabilities ?? [], usesArtifactWebview) }),
@@ -289,7 +296,12 @@ export function ArtifactPane(p: ArtifactPaneProps) {
         sandbox = null;
         if (!dead) setLoadError("The artifact viewer couldn't load.");
       });
+    // A change of the app's theme shows the artifact again, in a new frame: nothing is sent into a
+    // running one.
+    const themeWatch = new MutationObserver(() => void view?.reload());
+    themeWatch.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     return () => {
+      themeWatch.disconnect();
       dead = true;
       view?.destroy();
       viewRef.current = null;

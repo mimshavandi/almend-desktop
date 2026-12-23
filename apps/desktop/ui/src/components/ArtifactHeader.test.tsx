@@ -80,7 +80,7 @@ const base = {
 
 describe("the artifact menu's entries", () => {
   const labels = (e: ReturnType<typeof artifactMenuEntries>) =>
-    e.map((x) => (x.kind === "separator" ? "—" : x.kind === "item" ? `${x.label}${x.disabled !== undefined ? ` (${x.disabled})` : ""}` : x.label));
+    e.map((x) => (x.kind === "separator" ? "—" : x.kind === "item" ? `${x.label}${x.disabled !== undefined ? ` (${x.disabled})` : ""}` : x.kind === "radio" ? x.groupLabel : x.label));
 
   it("on the latest version: About, Versions, Next disabled, Previous, and no Restore", () => {
     const e = artifactMenuEntries({ ...base, detail: detail([version(1), version(2), version(3)]), shown: 3 });

@@ -90,6 +90,8 @@ const view = new ArtifactView(panel, {
       ? v.content.replace(/<head>/i, '<head><meta name="generator" content="Demios (AI-generated with demo model)">')
       : v.content,
   allowNetwork: (id) => networkAllowed.has(id),
+  // The app's theme for the starter tokens: `?theme=light|dark` plays a forced one.
+  theme: () => (params.get("theme") === "light" || params.get("theme") === "dark" ? (params.get("theme") as "light" | "dark") : "system"),
   onAllowNetwork: (id) => {
     networkAllowed.add(id);
     note(`network allowed for ${id}`);

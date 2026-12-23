@@ -54,6 +54,8 @@ dn-addons = { path = "crates/dn-addons", version = "0.1.0" }
 dn-connect = { path = "crates/dn-connect", version = "0.1.0" }
 dn-runtime = { path = "crates/dn-runtime", version = "0.1.0" }
 dn-agent = { path = "crates/dn-agent", version = "0.1.0" }
+dn-blocks = { path = "crates/dn-blocks", version = "0.1.0" }
+dn-modelcheck = { path = "crates/dn-modelcheck", version = "0.1.0" }
 dn-data = { path = "crates/dn-data", version = "0.1.0" }
 dn-secrets = { path = "crates/dn-secrets", version = "0.1.0" }
 dn-licence = { path = "crates/dn-licence", version = "0.1.0" }

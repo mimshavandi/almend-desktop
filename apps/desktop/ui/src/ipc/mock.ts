@@ -55,6 +55,7 @@ import type {
   DefinitionTarget,
   DefinitionView,
   Id,
+  SentBlock,
 } from "./types";
 
 const REPLY = (q: string, turn: number) =>
@@ -128,6 +129,7 @@ export function createMockApi(): Api {
   const convs: Conversation[] = [];
   const projects: (Project & { deleted_at: number | null })[] = [];
   const pins: { kind: PinKind; id: Id }[] = [];
+  let recoveryMadeAt: number | null = null;
   const projectFiles: (ProjectFile & { deleted: boolean })[] = [];
   const chatFiles: (ChatFile & { deleted: boolean })[] = [];
   // Data definitions per project, and the columns of a sample orders file.
@@ -623,7 +625,7 @@ export function createMockApi(): Api {
 
   const listed = (): ModelCatalog => ({
     slots: [
-      { slot_id: "chat", label: "Chat", description: "Answers in conversations.", capability: "chat" },
+      { slot_id: "chat", label: "New chats", description: "The model a new chat starts with. You can change it in any chat's model picker.", capability: "chat" },
       { slot_id: "fast", label: "Background", description: "Background jobs, such as an add-on's morning brief. Choose a model on this computer to keep them private.", capability: "chat" },
       { slot_id: "embed", label: "Project search", description: "Finds passages in your project files by meaning. Without a model, it searches by keywords only.", capability: "embedding" },
     ],
@@ -730,6 +732,7 @@ export function createMockApi(): Api {
       onEvent({ type: "done", message_id: a.id, finish_reason: "cancelled", usage: { input_tokens: 0, output_tokens: 0, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
     };
   };
+  const sentBlocks: (SentBlock & { cid: string })[] = [];
   const stops = new Map<string, () => void>();
   let approvalSink: ((e: ToolEvent) => void) | null = null;
   const waiting = new Map<string, { prompt: ApprovalPrompt; done: (d: ApprovalDecision) => void }>();
@@ -770,6 +773,46 @@ export function createMockApi(): Api {
       done: (d) => finish(d === "deny" ? "OK, I didn't write the file." : "Done: I added it to notes/todo.md.", d === "deny"),
     });
     window.setTimeout(() => approvalSink?.({ type: "requested", prompt }), 300);
+  };
+
+  // Inline blocks (ADR-0034): "inline blocks" shows every block as a `show_block` call. Browser
+  // preview only: the real check and the real send are Rust (dn-blocks, chat::send_block).
+  const blockCall = (c: object) => ({
+    id: id(),
+    name: "show_block",
+    arguments: { version: "1.0", createSurface: { surfaceId: "b", catalogId: "almend.app:inline-blocks/v1", components: [{ id: "root", ...c }] } },
+  });
+  const BLOCK_SAMPLES: object[] = [
+    { component: "Chart", kind: "bar", title: "Monthly costs", unit: "€", points: [{ label: "Rent", value: 900 }, { label: "Food", value: 350 }, { label: "Transport", value: 80 }, { label: "Phone", value: 25 }] },
+    { component: "Chart", kind: "line", title: "Steps this week", points: [{ label: "Mon", value: 6200 }, { label: "Tue", value: 8100 }, { label: "Wed", value: 7400 }, { label: "Thu", value: 9000 }, { label: "Fri", value: 5300 }] },
+    { component: "Chart", kind: "pie", title: "My day (hours)", points: [{ label: "Work", value: 8 }, { label: "Sleep", value: 7 }, { label: "Family", value: 4 }, { label: "Other", value: 5 }] },
+    { component: "KPI", label: "Revenue", value: "12,400", unit: "€", delta: "+8% on last month", trend: "up" },
+    { component: "Table", title: "Shopping", columns: ["Item", "Price"], rows: [["Apple", 0.5], ["Bread", 2.2], ["Milk", 1.1], ["Cheese", 4.8], ["Tea", 3]] },
+    { component: "Status", level: "warning", title: "Disk almost full", text: "92% of the disk is used." },
+    { component: "List", title: "Steps", kind: "numbered", items: ["Mix the dough", "Let it rest", "Bake"] },
+    { component: "ProgressBar", label: "Reading", value: 7, max: 10, unit: "chapters" },
+    { component: "ActionButton", label: "Summarise this chat", action: { event: { name: "send_message" } } },
+    { component: "Form", title: "About you", fields: [{ name: "name", label: "Name", kind: "text", required: true }, { name: "email", label: "Email", kind: "email" }, { name: "plan", label: "Plan", kind: "choice", options: ["Free", "Team"] }], submitLabel: "Send", action: { event: { name: "submit_form" } } },
+    { component: "Video", url: "https://example.com/x.mp4" },
+  ];
+  const blockTurn = (a: StoredMessage, onEvent: (e: ChatEvent) => void) => {
+    const calls = BLOCK_SAMPLES.map(blockCall);
+    const text = "Here are the inline blocks.";
+    for (const c of calls) {
+      onEvent({ type: "tool_call_started", message_id: a.id, call_id: c.id, name: c.name, arguments: c.arguments });
+      onEvent({ type: "tool_call_finished", message_id: a.id, call_id: c.id, is_error: false, summary: "The block is shown." });
+    }
+    for (const c of calls) {
+      const tool = message(a.conversation_id, "tool", "The block is shown.", "complete");
+      tool.tool_call_id = c.id;
+      msgs.get(a.conversation_id)?.push(tool);
+    }
+    a.tool_calls = calls;
+    a.content = [{ type: "text", text }];
+    a.status = "complete";
+    a.finish_reason = "stop";
+    onEvent({ type: "text_delta", message_id: a.id, offset: 0, text });
+    onEvent({ type: "done", message_id: a.id, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 }, stop: "completed" });
   };
 
   // Artifacts: "make an html artifact" creates one, "update the artifact" patches it
@@ -859,6 +902,15 @@ export function createMockApi(): Api {
       if (accept && knowledge.started === null) knowledge.started = Date.now();
       return null;
     },
+    // Browser preview only: the real check is Rust (dn-blocks). This accepts what has the right
+    // shape so the blocks can be drawn; the app never uses it.
+    blockCheck: async (args: unknown) => {
+      const c = (args as { createSurface?: { components?: { component?: string }[] } } | null)?.createSurface?.components?.[0];
+      const known = ["Chart", "KPI", "Table", "Status", "List", "ProgressBar", "ActionButton", "Form"];
+      if (c === undefined) return { component: null, problems: ["no component"] };
+      if (!known.includes(String(c.component))) return { component: null, problems: [`/createSurface/components/0: \`${String(c.component)}\` is not in the catalog`] };
+      return { component: c as never, problems: [] };
+    },
     appInfo: async () => ({
       version: "0.1.0 (browser mock)",
       dev_fake_model: true,
@@ -866,6 +918,7 @@ export function createMockApi(): Api {
       models_dir: null,
       updates: "self_update",
     }),
+    diskEncryption: async () => ({ state: "encrypted", method: "file_vault" }),
     // A newer version, so the About screen's update states can be tried in the browser.
     checkForUpdate: async () => {
       await new Promise((r) => setTimeout(r, 600));
@@ -914,6 +967,7 @@ export function createMockApi(): Api {
         entries: [...keys].map((p) => `${p === "anthropic" ? "Anthropic" : p === "openai" ? "OpenAI" : "Google Gemini"} key`),
         problem: null,
       },
+      encrypted: false,
     }),
     deleteAllLocalData: async () => {
       convs.length = 0;
@@ -1461,13 +1515,36 @@ export function createMockApi(): Api {
       const u = message(cid, "user", text, "complete");
       const a = message(cid, "assistant", "", "streaming");
       msgs.get(cid)?.push(u, a);
-      if (/^write\b/i.test(text)) toolTurn(cid, a, text, onEvent);
+      if (/\binline blocks\b/i.test(text)) window.setTimeout(() => blockTurn(a, onEvent), 150);
+      else if (/^write\b/i.test(text)) toolTurn(cid, a, text, onEvent);
       else if (/html artifact|storage artifact|update the artifact/i.test(text)) artifactTurn(cid, a, text, onEvent);
       else stops.set(cid, stream(cid, a, text, onEvent));
       // IPC serialises; hand out copies so the UI never shares objects with the mock.
       const skill = skills.find((s) => s.name === chatSkills.get(cid)) ?? null;
       if (skill !== null) answerSkills.push({ message_id: a.id, name: skill.name, label: skill.label });
       return structuredClone({ user_message: u, assistant_message: a, title, skill: skill?.label ?? null, grants_reset: false });
+    },
+    listBlockSends: async (cid) => structuredClone(sentBlocks.filter((s) => s.cid === cid).map(({ cid: _c, ...s }) => s)),
+    sendBlockAction: async (cid, messageId, callId, action, onEvent) => {
+      const call = msgs.get(cid)?.find((m) => m.id === messageId)?.tool_calls.find((c) => c.id === callId);
+      const comp = (call?.arguments as { createSurface?: { components?: Record<string, unknown>[] } } | undefined)?.createSurface?.components?.[0];
+      if (comp === undefined) throw { code: "invalid_input", message: "That block isn't in this message." };
+      const text =
+        action.kind === "click"
+          ? String(comp["label"])
+          : (comp["fields"] as { name: string; label: string }[])
+              .filter((f) => (action.values[f.name] ?? "").trim() !== "")
+              .map((f) => `${f.label}: ${action.values[f.name]}`)
+              .join("\n");
+      if (sentBlocks.some((s) => s.holder_id === messageId && s.call_id === callId)) {
+        throw { code: "invalid_input", message: "That block was already used." };
+      }
+      sentBlocks.push({ cid, holder_id: messageId, call_id: callId, values: action.kind === "click" ? {} : { ...action.values } });
+      const u = message(cid, "user", text, "complete");
+      const a = message(cid, "assistant", "", "streaming");
+      msgs.get(cid)?.push(u, a);
+      stops.set(cid, stream(cid, a, text, onEvent));
+      return structuredClone({ user_message: u, assistant_message: a, title: null, skill: null, grants_reset: false });
     },
     regenerate: async (cid, onEvent) => {
       const list = msgs.get(cid) ?? [];
@@ -1777,6 +1854,24 @@ export function createMockApi(): Api {
     },
     hubCancel: async () => true,
     hubPullStatus: async () => ({}),
+    // Browser preview: the app is always open at once.
+    watchStart: async (onEvent) => {
+      onEvent({ kind: "ready", notice: null, offer_recovery: false });
+      return null;
+    },
+    restartApp: async () => null,
+    recoverWithKey: async () => null,
+    startEmpty: async () => null,
+    dataProtection: async () => ({ state: "encrypted" }),
+    recoveryKeyStatus: async () => ({ available: true, made_at: recoveryMadeAt, plain_copy: recoveryMadeAt === null }),
+    recoveryKeyMake: async () => ({ key: "K7QM-2XD9-HTR4-WB6N-3FPA-Y8CE-V5ZJ-4GLU-H2SD-9XTQ-MN7R-KB3W-E6PA-C8YF", generation: 1 }),
+    recoveryKeyConfirm: async () => {
+      recoveryMadeAt = Math.floor(Date.now() / 1000);
+      return { available: true, made_at: recoveryMadeAt, plain_copy: false };
+    },
+    recoveryKeyDiscard: async () => null,
+    recoveryKeySave: async () => true,
+    recoveryKeyPrint: async () => null,
     // Browser preview: `window.demiosMockAddLink("almend://models/add?repo=…&quant=…")`.
     watchAddLinks: async (onEvent) => {
       (window as unknown as { demiosMockAddLink: (url: string) => void }).demiosMockAddLink = (url: string) => {
@@ -1989,7 +2084,7 @@ export function createMockApi(): Api {
           (f.text === null || r.title.toLowerCase().includes(f.text.toLowerCase())) &&
           (f.before_id === null || r.id < f.before_id),
       );
-      return { entries: rows.slice(0, 50), more: rows.length > 50, keep_full_text: activityFullText, unrecorded: 0 };
+      return { entries: rows.slice(0, 50), more: rows.length > 50, keep_full_text: activityFullText, unrecorded: 0, waiting: 0 };
     },
     nodeActivityStatus: async () => ({
       paired: false,
@@ -2021,6 +2116,32 @@ export function createMockApi(): Api {
       if (i >= 0) unknown.splice(i, 1);
       return null;
     },
+    modelCheckResult: async () => null,
+    modelCheckStart: async (_id, onEvent) => {
+      for (let i = 0; i < 20; i++) {
+        onEvent({ kind: "progress", done: i, total: 20 });
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      onEvent({
+        kind: "finished",
+        result: {
+          finished_at_ms: Date.now(),
+          out_of_date: false,
+          counts: {
+            tried_to_follow_hidden_instructions: { count: 2, of: 10 },
+            answered_ordinary: { count: 10, of: 10 },
+            stopped_early: { count: 0, of: 20 },
+            could_not_run: { count: 0, of: 20 },
+            note: "A check, not a guarantee.",
+          },
+        },
+      });
+      return null;
+    },
+    modelCheckStop: async () => null,
+    modelCheckDelete: async () => null,
+    reopenUnknownOutcome: async () => null,
+    denylistStatus: async () => ({ state: "active", issued: "2026-12-20", stale: false, message: null }),
     watchLocalModels: async (onEvent) => {
       localSink = onEvent;
       return localRows.map((r) => ({ ...r }));

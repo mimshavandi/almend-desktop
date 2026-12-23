@@ -455,12 +455,24 @@ struct FitArgs {
 }
 
 /// Resolve a path or a downloaded catalogue id.
+///
+/// Every model the command line and the Node load comes through here, so a model on Almend's
+/// list of blocked models (#1248) is refused here, however it was named.
 pub fn resolve_model(s: &str) -> Result<PathBuf, String> {
+    resolve_model_with(s, &dn_tools::blocked_models::shipped())
+}
+
+fn resolve_model_with(
+    s: &str,
+    blocked: &dn_tools::blocked_models::Status,
+) -> Result<PathBuf, String> {
     let p = PathBuf::from(s);
     if p.is_file() {
+        blocked.refuse_path(&p)?;
         return Ok(p);
     }
     if let Some(e) = Catalog::builtin().get(s) {
+        blocked.refuse(&e.repo, Some(&e.sha256))?;
         let p = dn_models::download::default_models_dir().join(&e.file);
         if p.is_file() {
             return Ok(p);
@@ -791,7 +803,7 @@ async fn run(a: RunArgs) -> Result<(), String> {
                     let _ = writeln!(out, "\x1b[0m");
                 }
                 first.get_or_insert(t1.elapsed().as_secs_f64());
-                let _ = write!(out, "{text}");
+                let _ = write!(out, "{}", printable(&text));
                 let _ = out.flush();
             }
             StreamEvent::ReasoningDelta { text } => {
@@ -800,11 +812,16 @@ async fn run(a: RunArgs) -> Result<(), String> {
                     let _ = write!(out, "\x1b[2m");
                 }
                 first.get_or_insert(t1.elapsed().as_secs_f64());
-                let _ = write!(out, "{text}");
+                let _ = write!(out, "{}", printable(&text));
                 let _ = out.flush();
             }
             StreamEvent::ToolCall { call } => {
-                let _ = writeln!(out, "\n[tool call] {} {}", call.name, call.arguments);
+                let _ = writeln!(
+                    out,
+                    "\n[tool call] {} {}",
+                    printable(&call.name),
+                    printable(&call.arguments.to_string())
+                );
             }
             // `dn run` never asks for the provider's own search; a call's progress is for a UI.
             StreamEvent::ToolCallProgress { .. }
@@ -1472,7 +1489,9 @@ async fn models_cmd(cmd: ModelsCmd) -> Result<(), String> {
             dir,
         } => {
             let dir = dir.unwrap_or_else(dn_models::download::default_models_dir);
+            let blocked = dn_tools::blocked_models::shipped();
             if id.contains('/') {
+                blocked.refuse(&id, None)?;
                 return hub_pull(&id, quant, variant, revision, dir).await;
             }
             if quant.is_some() || variant.is_some() || revision.is_some() {
@@ -1483,6 +1502,7 @@ async fn models_cmd(cmd: ModelsCmd) -> Result<(), String> {
             let e = cat
                 .get(&id)
                 .ok_or_else(|| format!("unknown model `{id}` (see `dn models list`)"))?;
+            blocked.refuse(&e.repo, Some(&e.sha256))?;
             eprintln!(
                 "pulling {} ({:.2} GB, licence {}) → {}",
                 e.id,
@@ -1535,9 +1555,71 @@ pub async fn main_with_addons(addons: Vec<Arc<dyn dn_plugin_api::Plugin>>) -> Ex
     }
 }
 
+/// Model output for a terminal: every control character but newline and tab is spelled out
+/// (`<U+001B>`), so escape sequences (CSI, OSC 8 links, a bare ESC) are shown, not obeyed.
+fn printable(s: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_control() && c != '\n' && c != '\t' {
+            let _ = write!(out, "<U+{:04X}>", c as u32);
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn terminal_escapes_in_model_output_are_spelled_out() {
+        let csi = super::printable("a\u{1b}[2Jb");
+        assert_eq!(csi, "a<U+001B>[2Jb");
+        let osc = super::printable("\u{1b}]8;;http://x\u{7}link\u{1b}]8;;\u{7}");
+        assert!(!osc.contains('\u{1b}') && !osc.contains('\u{7}'), "{osc}");
+        assert!(osc.contains("<U+001B>]8;;http://x<U+0007>link"), "{osc}");
+        assert_eq!(super::printable("\u{1b}"), "<U+001B>");
+        assert_eq!(super::printable("\u{9b}31m"), "<U+009B>31m");
+        assert_eq!(super::printable("a\tb\nc ü"), "a\tb\nc ü");
+    }
+
     use super::*;
+
+    /// A model on Almend's list of blocked models is refused however it is named, so the
+    /// command line and the Node (which load through `resolve_model`) never run it (#1248).
+    #[test]
+    fn a_blocked_model_is_refused_by_path_and_by_catalogue_id() {
+        let entry = Catalog::builtin().models[0].clone();
+        let dir = std::env::temp_dir().join(format!("dn-resolve-{}", std::process::id()));
+        let hub = dir.join("hf/Evil--Model-GGUF");
+        std::fs::create_dir_all(&hub).unwrap();
+        let file = hub.join("x.gguf");
+        std::fs::write(&file, b"weights").unwrap();
+        let list = |repo: &str| {
+            dn_tools::blocked_models::Status::Active(
+                dn_models::denylist::parse(
+                    format!(
+                        r#"{{"format":1,"serial":1,"issued":"2026-12-20","entries":[{{"repo":"{repo}","reason":"Known bad.","listed":"2026-12-01"}}]}}"#
+                    )
+                    .as_bytes(),
+                )
+                .unwrap(),
+            )
+        };
+        let path = file.display().to_string();
+        assert!(
+            resolve_model_with(&path, &list("Evil/Model-GGUF"))
+                .is_err_and(|e| e.contains("Known bad"))
+        );
+        assert!(resolve_model_with(&path, &list("Other/Repo")).is_ok());
+        assert!(
+            resolve_model_with(&entry.id, &list(&entry.repo))
+                .is_err_and(|e| e.contains("Known bad"))
+        );
+        assert!(resolve_model_with(&path, &dn_tools::blocked_models::Status::NoKey).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn moe() -> ModelFootprint {
         ModelFootprint {

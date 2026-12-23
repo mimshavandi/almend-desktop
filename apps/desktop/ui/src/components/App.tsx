@@ -8,6 +8,8 @@ import {
   type AddonViewSummary,
   type AppInfo,
   type ApprovalDecision,
+  type BlockAction,
+  type SentBlock,
   type ApprovalPrompt,
   type ArtifactDetail,
   type ArtifactSummary,
@@ -28,6 +30,7 @@ import {
   type AddModelLink,
   type AddonConsentRequest,
   type Settings,
+  type StartNotice,
   type UnknownOutcome,
   type UpdateCheck,
 } from "../ipc/types";
@@ -39,6 +42,7 @@ import { artifactFrameUrl, isMac, mod } from "../platform";
 import { chatReducer, initialChat } from "../state/chat";
 import { AddonConsent } from "./AddonConsent";
 import { ArtifactPane, NO_ARTIFACT_TOOLS } from "./ArtifactPane";
+import { configureBlocks } from "./InlineBlock";
 import { configureSources } from "./Sources";
 import { CloudConsentDialog } from "./CloudConsentDialog";
 import { AddonView } from "./AddonView";
@@ -60,6 +64,8 @@ import { StopEverythingButton, useStopEverything } from "./StopEverything";
 import { downloadFacts, hasAnswer, hasChatModel } from "../tour/facts";
 import type { Facts, ItemId } from "../tour/model";
 import { TourProvider } from "../tour/TourProvider";
+import { RecoveryKeyDialog } from "./RecoveryKeyDialog";
+import { StartActions } from "./StartGate";
 
 type View =
   | { kind: "chat" }
@@ -81,12 +87,21 @@ type View =
 /** Errors that mean the chat's model can't answer now; they offer "Choose another model". */
 const MODEL_GONE = ["model_unavailable", "model_source_required"];
 
-export function App({ api = realApi }: { api?: Api }) {
+export function App({
+  api = realApi,
+  startNotice = null,
+  offerRecovery = false,
+}: {
+  api?: Api;
+  startNotice?: StartNotice | null;
+  offerRecovery?: boolean;
+}) {
   configureSources(api.messageSources, api.knowledgeStatus);
+  configureBlocks(api.blockCheck);
   return (
     <TooltipProvider>
       <ToastProvider>
-        <Shell api={api} />
+        <Shell api={api} startNotice={startNotice} offerRecovery={offerRecovery} />
       </ToastProvider>
     </TooltipProvider>
   );
@@ -119,8 +134,24 @@ function writePref(key: string, v: boolean) {
   }
 }
 
-function Shell({ api }: { api: Api }) {
+function Shell({
+  api,
+  startNotice,
+  offerRecovery,
+}: {
+  api: Api;
+  startNotice: StartNotice | null;
+  offerRecovery: boolean;
+}) {
   const toast = useToast();
+  // What the start says about the data (encrypted now, or why it isn't), said once.
+  const [noticeOpen, setNoticeOpen] = useState(startNotice?.kind === "not_encrypted");
+  // The recovery key's dialog opens by itself once, after the first encrypted start.
+  const [recoveryOpen, setRecoveryOpen] = useState(offerRecovery);
+  useEffect(() => {
+    if (startNotice?.kind === "encrypted") toast({ tone: "success", title: "Your data is encrypted." });
+    // Once, when the app opens: the notice is the start's, not this render's.
+  }, []);
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -174,6 +205,7 @@ function Shell({ api }: { api: Api }) {
     return () => window.removeEventListener("focus", refreshVersions);
   }, [refreshVersions]);
   const [loadingMessages, setLoadingMessages] = useState(false);
+  const [sentBlocks, setSentBlocks] = useState<SentBlock[]>([]);
   const [error, setError] = useState<string | null>(null);
   // A cloud model was refused for a service's content: the chat offers to allow it (#478).
   const [consent, setConsent] = useState<{ server_id: string; name: string } | null>(null);
@@ -534,14 +566,17 @@ function Shell({ api }: { api: Api }) {
           });
       }
       if (id === null) {
+        setSentBlocks([]);
         dispatch({ kind: "open", conversationId: null, messages: [] });
       } else {
         setLoadingMessages(true);
         try {
-          const [messages, summary] = await Promise.all([
+          const [messages, summary, sends] = await Promise.all([
             api.listMessages(id),
             api.getChatSummary(id),
+            api.listBlockSends(id),
           ]);
+          setSentBlocks(sends);
           dispatch({ kind: "open", conversationId: id, messages, summary });
         } catch (e) {
           setError(errorMessage(e));
@@ -756,6 +791,32 @@ function Shell({ api }: { api: Api }) {
       }
     },
     [api, chat.conversationId, newChatProject, onEvent, refreshConversations, skill, noteAnswerSkill, pendingModel],
+  );
+
+  /** A click on an inline block: the engine sends the message built from the stored block. */
+  const sendBlock = useCallback(
+    async (messageId: Id, callId: string, action: BlockAction): Promise<boolean> => {
+      const id = chat.conversationId;
+      if (id === null) return false;
+      setError(null);
+      setConsent(null);
+      dispatch({ kind: "sending" });
+      try {
+        const turn = await api.sendBlockAction(id, messageId, callId, action, onEvent);
+        void api.listBlockSends(id).then((s) => {
+          if (openIdRef.current === id) setSentBlocks(s);
+        });
+        dispatch({ kind: "turn_started", conversationId: id, turn, at: Date.now() });
+        noteAnswerSkill(turn);
+        void refreshConversations();
+        return true;
+      } catch (e) {
+        dispatch({ kind: "turn_failed" });
+        failed(e);
+        return false;
+      }
+    },
+    [api, chat.conversationId, onEvent, refreshConversations, noteAnswerSkill],
   );
 
   /** Starts a chat in a project from its home with the first message; false when it didn't start. */
@@ -1206,6 +1267,19 @@ function Shell({ api }: { api: Api }) {
       }
     }
   };
+  // "Use for new chats" in the chat's model picker: the New chats slot gets this model.
+  const setNewChatsModel = async (ref: string, name: string) => {
+    try {
+      // Start from the stored settings, not this render's copy (another screen may have saved).
+      const current = await api.getSettings();
+      await api.updateSettings({ ...current, slots: { ...current.slots, chat: ref } });
+      // Reload: the catalog's chat_model (the picker's default marker) follows the slot.
+      setCatalog(await api.listModels());
+      toast({ tone: "success", title: `New chats will use ${name}` });
+    } catch (e) {
+      toast({ tone: "error", title: `Couldn't change the model for new chats. ${errorMessage(e)}` });
+    }
+  };
   // The consent dialog finishes a switch with the latest pickModel (this chat, not the one
   // open when the dialog last rendered).
   pickModelRef.current = pickModel;
@@ -1335,6 +1409,7 @@ function Shell({ api }: { api: Api }) {
                 open={pickerOpen}
                 onOpenChange={setPickerOpen}
                 onPick={(ref) => void pickModel(ref)}
+                onSetDefault={(ref, label) => void setNewChatsModel(ref, label)}
                 onSetUp={() => goSettings({ section: "models", tab: "providers" })}
               />
             )}
@@ -1381,6 +1456,24 @@ function Shell({ api }: { api: Api }) {
         />
       )}
       <main className="main">
+        {startNotice?.kind === "not_encrypted" && noticeOpen && (
+          <div className="approval-elsewhere" data-testid="start-notice">
+            <InlineMessage
+              tone="warning"
+              action={
+                <StartActions api={api} details={startNotice.details}>
+                  <Button size="sm" variant="ghost" onClick={() => setNoticeOpen(false)}>
+                    Dismiss
+                  </Button>
+                </StartActions>
+              }
+            >
+              {startNotice.reason === "encryption_failed"
+                ? "Almend couldn't encrypt your data, so it is still stored as before. Nothing was lost."
+                : "Almend couldn't use your system's password store to keep a key, so your data is still stored as before."}
+            </InlineMessage>
+          </div>
+        )}
         {info?.agent_error != null && (
           <div className="approval-elsewhere" data-testid="agent-error">
             <InlineMessage
@@ -1492,6 +1585,8 @@ function Shell({ api }: { api: Api }) {
               autoRepairs.reset(); // the person spoke: automatic artifact repairs count afresh
               return send(text);
             }}
+            onBlockAction={sendBlock}
+            sentBlocks={sentBlocks}
             onStop={() => void stop()}
             onRegenerate={() => void regenerate()}
             versions={chatVersions}
@@ -1533,6 +1628,7 @@ function Shell({ api }: { api: Api }) {
             skill={skill}
             answerSkills={answerSkills}
             onSkill={(n) => void chooseSkill(n)}
+            onManageSkills={() => setView({ kind: "settings", route: { section: "skills" } })}
             attachments={attachments}
           />
         ) : view.kind === "projects" ? (
@@ -1665,6 +1761,7 @@ function Shell({ api }: { api: Api }) {
           />
         )}
       </main>
+      <RecoveryKeyDialog api={api} open={recoveryOpen} onOpenChange={setRecoveryOpen} onMade={() => {}} />
       {showArtifacts && (
         <ArtifactPane
           api={api}

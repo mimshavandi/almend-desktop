@@ -2,6 +2,9 @@
 // for it; only the ones granted in `capabilities/default.json` are callable (ADR-0009).
 const COMMANDS: &[&str] = &[
     "app_info",
+    "block_check",
+    // Settings › General › Stored on this computer: is the disk encrypted (read only).
+    "disk_encryption",
     "delete_all_local_data",
     "local_data_summary",
     "report_problem",
@@ -35,6 +38,17 @@ const COMMANDS: &[&str] = &[
     "hub_cancel",
     "hub_pull_status",
     "watch_add_links",
+    "watch_start",
+    "restart_app",
+    "recover_with_key",
+    "start_empty",
+    "data_protection",
+    "recovery_key_status",
+    "recovery_key_make",
+    "recovery_key_confirm",
+    "recovery_key_discard",
+    "recovery_key_save",
+    "recovery_key_print",
     "add_link_done",
     "hub_resolve_link",
     "hf_token_status",
@@ -108,9 +122,11 @@ const COMMANDS: &[&str] = &[
     "add_project_files",
     "remove_project_file",
     "restore_project_file",
+    "list_block_sends",
     "list_messages",
     "get_chat_summary",
     "send_message",
+    "send_block_action",
     "regenerate",
     "edit_message",
     "choose_version",
@@ -170,6 +186,7 @@ const COMMANDS: &[&str] = &[
     "retry_node_activity",
     "set_activity_full_text",
     "resolve_unknown_outcome",
+    "reopen_unknown_outcome",
     "list_artifacts",
     "get_artifact",
     "rollback_artifact",
@@ -183,6 +200,11 @@ const COMMANDS: &[&str] = &[
     "artifact_render_close",
     "artifact_bridge_call",
     "watch_local_models",
+    "denylist_status",
+    "model_check_result",
+    "model_check_start",
+    "model_check_stop",
+    "model_check_delete",
     "download_model",
     "pause_download",
     "remove_local_model",
@@ -447,6 +469,17 @@ fn main() {
     {
         panic!(
             "connect/catalogue.pub must be empty or 64 hex digits (scripts/connect/new-key.mjs)"
+        );
+    }
+    // The list of blocked models (#1248): the owner's key, the same rule.
+    println!("cargo::rerun-if-changed=models/denylist.pub");
+    let deny_key = std::fs::read_to_string("models/denylist.pub").expect("models/denylist.pub");
+    let deny_key = deny_key.trim();
+    if !(deny_key.is_empty()
+        || (deny_key.len() == 64 && deny_key.bytes().all(|b| b.is_ascii_hexdigit())))
+    {
+        panic!(
+            "models/denylist.pub must be empty or 64 hex digits (scripts/models/denylist.mjs new-key)"
         );
     }
     println!("cargo::rustc-check-cfg=cfg(connect_test_key)");

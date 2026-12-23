@@ -38,6 +38,8 @@ export interface ArtifactViewOptions {
   onIssues?: (req: FixRequest) => void;
   /** Per-artifact network toggle (ADR-0004); off by default. */
   allowNetwork?: (artifactId: string) => boolean;
+  /** The app's theme for the starter tokens (ADR-0010 Amendment A): `system` unless the person forced one. Read when each render starts. */
+  theme?: () => "system" | "light" | "dark";
   /** "Allow network for this artifact" in the blocked-network notice. The view re-renders after. */
   onAllowNetwork?: (artifactId: string) => void;
   maxHeight?: number;
@@ -351,6 +353,7 @@ export class ArtifactView {
       title: a.title,
       allowNetwork: this.opts.allowNetwork?.(a.id) ?? false,
       files: v.files,
+      theme: this.opts.theme?.() ?? "system",
       bridge,
     });
   }

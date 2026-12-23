@@ -91,6 +91,7 @@ const SHORT: Record<ArtifactCapability, string> = {
   model: "Model",
   "files.open": "Open files",
   "files.save": "Save files",
+  network: "Network",
 };
 
 /** Answers waiting (new asks, and paused grants on the newest version) and what is allowed. */

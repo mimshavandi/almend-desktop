@@ -49,12 +49,14 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
 type IconButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   label: string;
   shortcut?: string;
+  /** A second line in the tooltip, also the button's accessible description. */
+  note?: string | undefined;
   size?: "sm" | "md";
   children: ReactNode;
 };
 
 export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(function IconButton(
-  { label, shortcut, size = "md", children, className, ...rest },
+  { label, shortcut, note, size = "md", children, className, ...rest },
   ref,
 ) {
   return (
@@ -65,6 +67,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
           type="button"
           aria-label={label}
           aria-keyshortcuts={shortcut}
+          aria-description={note}
           {...rest}
           className={`dn-iconbtn dn-iconbtn-${size}${className ? ` ${className}` : ""}`}
         >
@@ -75,6 +78,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
         <RTooltip.Content className="dn-tooltip" sideOffset={6}>
           {label}
           {shortcut !== undefined && <kbd>{shortcut}</kbd>}
+          {note !== undefined && <span className="dn-tooltip-note">{note}</span>}
         </RTooltip.Content>
       </RTooltip.Portal>
     </RTooltip.Root>
@@ -288,6 +292,7 @@ export function Select({
   emptyText,
   onValueChange,
   "aria-describedby": describedBy,
+  "aria-required": required,
 }: {
   id: string;
   value: string;
@@ -296,13 +301,14 @@ export function Select({
   emptyText: string;
   onValueChange: (v: string) => void;
   "aria-describedby"?: string;
+  "aria-required"?: boolean;
 }) {
   const nonEmpty = groups.filter((g) => g.options.length > 0);
   // One line: a long choice ends in "…" and its full text is the tooltip (#219).
   const shown = value === "" ? placeholder : (groups.flatMap((g) => g.options).find((o) => o.value === value)?.label ?? value);
   return (
     <RSelect.Root value={value === "" ? NONE : value} onValueChange={(v) => onValueChange(v === NONE ? "" : v)}>
-      <RSelect.Trigger id={id} className="dn-select" aria-describedby={describedBy} title={shown}>
+      <RSelect.Trigger id={id} className="dn-select" aria-describedby={describedBy} aria-required={required} title={shown}>
         <span className="dn-select-value">
           <RSelect.Value placeholder={placeholder} />
         </span>
@@ -319,7 +325,7 @@ export function Select({
             {nonEmpty.length === 0 && <div className="dn-select-empty">{emptyText}</div>}
             {nonEmpty.map((g) => (
               <RSelect.Group key={g.label}>
-                <RSelect.Label className="dn-select-label">{g.label}</RSelect.Label>
+                {g.label !== "" && <RSelect.Label className="dn-select-label">{g.label}</RSelect.Label>}
                 {g.options.map((o) => (
                   <RSelect.Item
                     key={o.value}
