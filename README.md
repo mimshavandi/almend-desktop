@@ -2,6 +2,8 @@
 
 A source-available desktop app for chatting with AI models you choose: one running on your own computer, or a provider you reach with your own API key. No account needed.
 
+Website: [almend.ai](https://almend.ai/)
+
 ## Why Almend Desktop
 
 - **Local first.** Chats and settings stay in a database on your computer. Models from the catalogue run on your machine, and nothing leaves it.
