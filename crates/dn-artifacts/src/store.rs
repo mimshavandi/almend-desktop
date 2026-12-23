@@ -664,7 +664,6 @@ impl<'c> ArtifactStore<'c> {
             check_no_browser_storage(&artifact_type_of(tx.conn, id)?, &new_str)?;
         }
         let text = target.text(&latest)?;
-        let mut notes = notes;
         let content = match find_unique(text, &old_str) {
             // The text is not there as written. A model that never saw the file gets the
             // indentation wrong more than anything else, so a match that differs only in the
@@ -2303,6 +2302,11 @@ pub(crate) mod tests {
             Err(ArtifactError::AmbiguousMatch { count: 2, .. })
         ));
         assert_eq!(s.get(two).unwrap().versions.len(), 1);
+        // Tabs in the file and spaces in the text compare equal, and the file's own indent is kept.
+        assert!(matches!(
+            find_ignoring_indent("\tfn a() {\n\t\tb();\n\t}\n", "  fn a() {\n    b();\n  }", "  fn a() {\n    c();\n  }"),
+            Loose::One(m) if m.replacement == "\tfn a() {\n\t  c();\n\t}"
+        ));
         // Text with `\r` is never matched loosely.
         assert!(matches!(
             find_ignoring_indent("  a(1);\r\n", "    a(1);", "x"),

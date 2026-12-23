@@ -55,10 +55,16 @@ describe("callUntilAnswered", () => {
   });
 
   it("refuses at once once too many calls are held", async () => {
-    const nextAnswer = vi.fn(async () => {});
-    const r = await callUntilAnswered(async () => wait, nextAnswer, () => 0, () => MAX_HELD_CALLS < MAX_HELD_CALLS);
-    expect(r).toMatchObject({ Err: { code: "not_allowed" } });
-    expect(MAX_HELD_CALLS).toBe(16);
+    // The pane's own rule: a call is held only while fewer than MAX_HELD_CALLS are waiting.
+    const held = new Set<() => void>();
+    const hold = () => new Promise<void>((resolve) => held.add(resolve));
+    const canWait = () => held.size < MAX_HELD_CALLS;
+    for (let i = 0; i < MAX_HELD_CALLS; i++) void callUntilAnswered(async () => wait, hold, () => 0, canWait);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(held.size).toBe(MAX_HELD_CALLS);
+    const extra = await callUntilAnswered(async () => wait, hold, () => 0, canWait);
+    expect(extra).toMatchObject({ Err: { code: "not_allowed" } });
+    expect(held.size).toBe(MAX_HELD_CALLS);
   });
 
   it("returns the host's refusal as it is, without waiting", async () => {

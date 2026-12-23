@@ -704,6 +704,11 @@ mod tests {
             let (none, conv) = artifact(st, false, &[]);
             assert_eq!(code(&r.open("main", none, 1, conv, 0)), "not_declared");
             let (id, conv) = artifact(st, false, &[ArtifactCapability::Network]);
+            // No answer yet is waiting, not a no; a "no" is the refusal.
+            assert_eq!(code(&r.open("main", id, 1, conv, 0)), "awaiting_answer");
+            ArtifactData::new(&st.db().unwrap())
+                .set_grant(id, ArtifactCapability::Network, false)
+                .unwrap();
             assert_eq!(code(&r.open("main", id, 1, conv, 0)), "not_allowed");
             ArtifactData::new(&st.db().unwrap())
                 .set_grant(id, ArtifactCapability::Network, true)
@@ -715,8 +720,8 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 code(&r.open("main", id, 2, conv, 0)),
-                "not_allowed",
-                "paused"
+                "awaiting_answer",
+                "paused: waiting for the person to keep it"
             );
             let (secret, conv) = artifact(st, true, &[ArtifactCapability::Network]);
             assert_eq!(code(&r.open("main", secret, 1, conv, 0)), "incognito");

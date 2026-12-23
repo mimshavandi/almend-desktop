@@ -187,6 +187,17 @@ export function ArtifactPane(p: ArtifactPaneProps) {
     answered.current.clear();
     for (const resolve of held) resolve();
   }, []);
+  // Stable, because the permissions component runs it from an effect and again on cleanup: a new
+  // function on each render would wake every held call each time the pane re-rendered.
+  const onAnswerable = useCallback(
+    (open: boolean) => {
+      // An answerable notice is on screen. When it goes (Not now, a newer version), held calls
+      // are let go: they ask again and are refused.
+      canPrompt.current = open;
+      if (!open) wake();
+    },
+    [wake],
+  );
   // The app's own repairs of an error (autoRepair.ts): a bounded loop, with its state outside the
   // pane, only for what the model made in this session, and only in the chat that is open.
   const waiting = useRef<FixRequest | null>(null);
@@ -412,12 +423,7 @@ export function ArtifactPane(p: ArtifactPaneProps) {
                 if (id !== undefined) setNotNow((s) => new Set(s).add(id));
               }}
               onAnswered={wake}
-              onAnswerable={(open) => {
-                // An answerable notice is on screen. When it goes (Not now, a newer version),
-                // held calls are let go: they ask again and are refused.
-                canPrompt.current = open;
-                if (!open) wake();
-              }}
+              onAnswerable={onAnswerable}
               onReload={() => void viewRef.current?.reload()}
             />
           )}
