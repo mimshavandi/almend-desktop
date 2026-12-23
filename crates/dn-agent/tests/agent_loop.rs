@@ -991,9 +991,8 @@ async fn the_time_limit_is_checked_between_tool_calls_never_cutting_one_off() {
 #[tokio::test]
 async fn the_token_limit_stops_a_run_whose_steps_add_up_to_it_and_keeps_its_work() {
     // What the answer adds: step one writes 20 tokens (its 40-token prompt is the chat it was
-    // given). Step two's prompt is the 60 of step one plus 10 the tool returned, and it writes
-    // 30: 40 more, 60 in all against a limit of 50. The second step passes it, so its tool
-    // calls don't run and the third step never starts.
+    // given), the tool returns 4, and step two writes 30: 54 in all against a limit of 50.
+    // The second step passes it, so its tool calls don't run and the third step never starts.
     let model = ScriptedModel::new(vec![
         vec![
             call("a", "search", json!({"q": "one"})),
@@ -1090,8 +1089,8 @@ async fn a_server_that_reports_no_usage_is_still_counted_from_what_it_wrote() {
 
 #[tokio::test]
 async fn the_chat_the_answer_was_given_is_not_counted_against_its_limit() {
-    // A long chat: the first prompt alone is 150,000 tokens. The answer adds 20 and its
-    // second step 15 (a tool result of 10 and 5 written): far under the smallest limit.
+    // A long chat: the first prompt alone is 150,000 tokens. The answer adds 20, a tool
+    // result of 4 and 5 written in its second step: far under the smallest limit.
     let model = ScriptedModel::new(vec![
         vec![
             call("a", "search", json!({"q": "one"})),
@@ -1112,6 +1111,186 @@ async fn the_chat_the_answer_was_given_is_not_counted_against_its_limit() {
     .await
     .unwrap();
     assert_eq!(out.result.stop, StopReason::Completed);
+    assert_eq!(model.requests().len(), 2);
+}
+
+/// `search` returns `bytes` bytes (4 bytes count as a token).
+struct BigResult(usize, Mutex<u32>);
+
+impl ToolExecutor for BigResult {
+    fn tools(&self) -> Vec<ToolSpec> {
+        vec![ToolSpec {
+            name: "search".into(),
+            description: "search".into(),
+            input_schema: json!({"type": "object"}),
+        }]
+    }
+
+    fn execute<'a>(
+        &'a self,
+        _call: &'a ToolCall,
+        _ctx: &'a ToolContext,
+    ) -> BoxFuture<'a, Result<ToolOutput, CoreError>> {
+        Box::pin(async move {
+            *self.1.lock().unwrap() += 1;
+            Ok(ToolOutput::text("x".repeat(self.0)))
+        })
+    }
+}
+
+async fn limited(model: &ScriptedModel, tools: &BigResult, limit: u64) -> dn_agent::RunOutcome {
+    let mut c = cfg();
+    c.max_total_tokens = Some(limit);
+    run_loop(
+        model,
+        tools,
+        &c,
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_tool_result_counts_when_it_is_added_even_if_the_context_is_trimmed() {
+    // The tool returns 1,000 tokens, but the next prompt is trimmed to the same 100 tokens.
+    // The result counts as it is added: 10 + 1,000 passes the limit of 500 before step two.
+    let model = ScriptedModel::new(vec![
+        vec![
+            call("a", "search", json!({})),
+            done(FinishReason::ToolCalls, 100, 10),
+        ],
+        vec![
+            call("b", "search", json!({})),
+            done(FinishReason::ToolCalls, 100, 10),
+        ],
+        vec![text("never"), done(FinishReason::Stop, 100, 1)],
+    ]);
+    let tools = BigResult(4_000, Mutex::new(0));
+    let out = limited(&model, &tools, 500).await;
+    assert_eq!(out.result.stop, StopReason::TokenLimit);
+    assert_eq!(
+        model.requests().len(),
+        1,
+        "stopped before the next model call"
+    );
+    assert!(consistent(&out.messages));
+}
+
+#[tokio::test]
+async fn reasoning_left_out_of_the_next_prompt_does_not_hide_a_tool_result() {
+    // Step one writes 200 tokens, most of them reasoning the next prompt leaves out, and the
+    // tool returns 150. Step two's prompt (200) is smaller than step one's 40 + 200, which
+    // used to cancel the tool result out. 200 + 150 passes the limit of 300.
+    let model = ScriptedModel::new(vec![
+        vec![
+            call("a", "search", json!({})),
+            done(FinishReason::ToolCalls, 40, 200),
+        ],
+        vec![text("Fine"), done(FinishReason::Stop, 200, 10)],
+    ]);
+    let tools = BigResult(600, Mutex::new(0));
+    let out = limited(&model, &tools, 300).await;
+    assert_eq!(out.result.stop, StopReason::TokenLimit);
+    assert_eq!(model.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn with_no_usage_and_a_growing_prompt_each_step_and_result_counts_once() {
+    // No usage reported. Each step writes 100 tokens and each result is 100: 200 a step.
+    // The growing prompt isn't counted again, so 400 after two steps is under 450, and the
+    // third step's 100 written passes it: its call doesn't run.
+    let step = |id: &str| {
+        vec![
+            text(&"y".repeat(400 - 40)),
+            call(id, "search", json!({})),
+            done(FinishReason::ToolCalls, 0, 0),
+        ]
+    };
+    let model = ScriptedModel::new(vec![step("a"), step("b"), step("c"), step("d")]);
+    let tools = BigResult(400, Mutex::new(0));
+    let out = limited(&model, &tools, 450).await;
+    assert_eq!(out.result.stop, StopReason::TokenLimit);
+    assert_eq!(model.requests().len(), 3);
+    assert_eq!(
+        *tools.1.lock().unwrap(),
+        2,
+        "the third step's call didn't run"
+    );
+}
+
+/// `search` returns one image and no text.
+struct ImageResult(Mutex<u32>);
+
+impl ToolExecutor for ImageResult {
+    fn tools(&self) -> Vec<ToolSpec> {
+        BigResult(0, Mutex::new(0)).tools()
+    }
+
+    fn execute<'a>(
+        &'a self,
+        _call: &'a ToolCall,
+        _ctx: &'a ToolContext,
+    ) -> BoxFuture<'a, Result<ToolOutput, CoreError>> {
+        Box::pin(async move {
+            *self.0.lock().unwrap() += 1;
+            let mut out = ToolOutput::text("");
+            out.content = vec![ContentPart::Image {
+                attachment_id: "shot".into(),
+                mime_type: "image/png".into(),
+            }];
+            Ok(out)
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_tool_that_returns_only_images_still_reaches_the_limit() {
+    // Each image counts 1,600 tokens and each step writes 5: 1,605 after the first result,
+    // 3,210 after the second, past the limit of 3,000, so a third step never starts.
+    let step = |id: &str| {
+        vec![
+            call(id, "search", json!({})),
+            done(FinishReason::ToolCalls, 100, 5),
+        ]
+    };
+    let model = ScriptedModel::new((0..8).map(|i| step(&format!("c{i}"))).collect());
+    let tools = ImageResult(Mutex::new(0));
+    let mut c = cfg();
+    c.max_total_tokens = Some(3_000);
+    let out = run_loop(
+        &model,
+        &tools,
+        &c,
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.result.stop, StopReason::TokenLimit);
+    assert_eq!(model.requests().len(), 2);
+    assert_eq!(*tools.0.lock().unwrap(), 2);
+}
+
+#[tokio::test]
+async fn a_server_that_reports_input_but_no_output_is_counted_from_what_it_wrote() {
+    // Usage says 100 in and 0 out, but each step writes 4,000 bytes (1,000 tokens): two steps
+    // pass the limit of 1,500.
+    let big = "x".repeat(4_000);
+    let step = |id: &str| {
+        vec![
+            text(&big),
+            call(id, "search", json!({})),
+            done(FinishReason::ToolCalls, 100, 0),
+        ]
+    };
+    let model = ScriptedModel::new((0..8).map(|i| step(&format!("c{i}"))).collect());
+    let tools = BigResult(4, Mutex::new(0));
+    let out = limited(&model, &tools, 1_500).await;
+    assert_eq!(out.result.stop, StopReason::TokenLimit);
     assert_eq!(model.requests().len(), 2);
 }
 

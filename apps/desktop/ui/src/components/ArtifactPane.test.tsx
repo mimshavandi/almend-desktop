@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Api } from "../ipc/commands";
-import { ArtifactPane, NO_ARTIFACT_TOOLS, askedCapabilities, sha256Hex } from "./ArtifactPane";
+import { ArtifactPane, NO_ARTIFACT_TOOLS, appTheme, askedCapabilities, sha256Hex } from "./ArtifactPane";
 
 afterEach(cleanup);
 
@@ -20,6 +20,19 @@ const props = {
   onClose: () => {},
   onStale: () => {},
 };
+
+describe("appTheme", () => {
+  it("is the system's unless the app forces light or dark", () => {
+    const root = document.createElement("html");
+    expect(appTheme(root)).toBe("system");
+    root.dataset["theme"] = "dark";
+    expect(appTheme(root)).toBe("dark");
+    root.dataset["theme"] = "light";
+    expect(appTheme(root)).toBe("light");
+    root.dataset["theme"] = "other";
+    expect(appTheme(root)).toBe("system");
+  });
+});
 
 describe("sha256Hex", () => {
   // The same as the bridge's `content_hash` in Rust, which refuses a copy from before a removal.
