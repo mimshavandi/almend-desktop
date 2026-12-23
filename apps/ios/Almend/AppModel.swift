@@ -57,12 +57,12 @@ final class AppModel {
         }
     }
 
-    /// Application Support/demios-phone.db, readable only while the phone is unlocked.
+    /// Application Support/almend-phone.db, readable only while the phone is unlocked.
     private static func storePath() throws -> String {
         let fm = FileManager.default
         let dir = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         try fm.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: dir.path)
-        return dir.appendingPathComponent("demios-phone.db").path
+        return dir.appendingPathComponent("almend-phone.db").path
     }
 
     func reloadPaired() {

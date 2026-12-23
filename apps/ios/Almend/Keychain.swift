@@ -5,7 +5,7 @@ import Security
 /// Items stay on this device: `WhenUnlockedThisDeviceOnly`, never synced to iCloud or
 /// restored from a backup to another phone.
 final class Keychain: KeyStore, @unchecked Sendable {
-    private let service = "io.demios.phone"
+    private let service = "ai.almend.phone"
 
     private func query(_ name: String) -> [String: Any] {
         [
