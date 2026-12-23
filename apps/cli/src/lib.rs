@@ -803,7 +803,7 @@ async fn run(a: RunArgs) -> Result<(), String> {
                     let _ = writeln!(out, "\x1b[0m");
                 }
                 first.get_or_insert(t1.elapsed().as_secs_f64());
-                let _ = write!(out, "{text}");
+                let _ = write!(out, "{}", printable(&text));
                 let _ = out.flush();
             }
             StreamEvent::ReasoningDelta { text } => {
@@ -812,11 +812,16 @@ async fn run(a: RunArgs) -> Result<(), String> {
                     let _ = write!(out, "\x1b[2m");
                 }
                 first.get_or_insert(t1.elapsed().as_secs_f64());
-                let _ = write!(out, "{text}");
+                let _ = write!(out, "{}", printable(&text));
                 let _ = out.flush();
             }
             StreamEvent::ToolCall { call } => {
-                let _ = writeln!(out, "\n[tool call] {} {}", call.name, call.arguments);
+                let _ = writeln!(
+                    out,
+                    "\n[tool call] {} {}",
+                    printable(&call.name),
+                    printable(&call.arguments.to_string())
+                );
             }
             // `dn run` never asks for the provider's own search; a call's progress is for a UI.
             StreamEvent::ToolCallProgress { .. }
@@ -1550,8 +1555,35 @@ pub async fn main_with_addons(addons: Vec<Arc<dyn dn_plugin_api::Plugin>>) -> Ex
     }
 }
 
+/// Model output for a terminal: every control character but newline and tab is spelled out
+/// (`<U+001B>`), so escape sequences (CSI, OSC 8 links, a bare ESC) are shown, not obeyed.
+fn printable(s: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_control() && c != '\n' && c != '\t' {
+            let _ = write!(out, "<U+{:04X}>", c as u32);
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn terminal_escapes_in_model_output_are_spelled_out() {
+        let csi = super::printable("a\u{1b}[2Jb");
+        assert_eq!(csi, "a<U+001B>[2Jb");
+        let osc = super::printable("\u{1b}]8;;http://x\u{7}link\u{1b}]8;;\u{7}");
+        assert!(!osc.contains('\u{1b}') && !osc.contains('\u{7}'), "{osc}");
+        assert!(osc.contains("<U+001B>]8;;http://x<U+0007>link"), "{osc}");
+        assert_eq!(super::printable("\u{1b}"), "<U+001B>");
+        assert_eq!(super::printable("\u{9b}31m"), "<U+009B>31m");
+        assert_eq!(super::printable("a\tb\nc ü"), "a\tb\nc ü");
+    }
+
     use super::*;
 
     /// A model on Almend's list of blocked models is refused however it is named, so the
