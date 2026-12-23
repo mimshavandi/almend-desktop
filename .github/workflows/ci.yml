@@ -5,6 +5,11 @@ on:
     branches: [main]
 permissions:
   contents: read
+# A newer push to a pull request replaces the run still going for the older one. Runs for
+# anything else (main, tags, manual runs) are in a group of their own and are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 # Actions cache budget (T-GOV-13): the repo gets 10 GB. Rust caches are saved from main only;
 # pull requests restore main's entry and never save, so they can't evict it.
 # cache-cleanup.yml removes superseded main entries and closed PRs' entries.
@@ -14,6 +19,33 @@ env:
   # the runner's extras (#900).
   GGML_NATIVE: "OFF"
 jobs:
+  # Whether the change touches what the desktop app (the two real-app e2e jobs) or the iPhone
+  # core (ios-core) is built from (scripts/ci/affected.mjs). Those jobs run only if it does.
+  # Pushes to main always say yes.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      app: ${{ steps.which.outputs.app }}
+      ios: ${{ steps.which.outputs.ios }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The merge commit and its two parents: HEAD^1 is the base branch.
+          fetch-depth: 2
+      - id: which
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          for target in desktop ios; do
+            if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+              answer=$(node scripts/ci/affected.mjs "$target" HEAD^1 HEAD)
+            else
+              answer=true
+            fi
+            name=$target; [ "$target" = desktop ] && name=app
+            echo "$name=$answer" | tee -a "$GITHUB_OUTPUT"
+          done
   # Secret scanning (ADR-0009). On a pull request, only the PR's own commits: the checkout is
   # GitHub's merge commit, so HEAD^1 is the base and HEAD^2 the PR's head. Scanning every
   # fetched branch here would let one branch's finding fail every open PR. Full-history scans
@@ -141,6 +173,10 @@ jobs:
   # The iPhone app's Rust core as an XCFramework, device and Simulator (ADR-0019 §2). Its
   # tests run on the host in the main Rust job.
   ios-core:
+    # Not a required check, but skipped by `if` like the e2e jobs, since a workflow-level
+    # `paths` filter would stop all of ci.yml.
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.ios != 'false' }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -174,6 +210,11 @@ jobs:
       - run: node --test "scripts/package/*.test.mjs"
       # Connect catalogue scripts (ADR-0018): the release signature check, key and signing.
       - run: node --test "scripts/connect/*.test.mjs"
+      # Which changes run the e2e jobs (reads `cargo metadata`, which the pinned toolchain
+      # file would otherwise make rustup install first).
+      - run: node --test "scripts/ci/*.test.mjs"
+        env:
+          RUSTUP_TOOLCHAIN: stable
   ui:
     runs-on: ubuntu-latest
     defaults:
@@ -199,6 +240,11 @@ jobs:
   # Real-app e2e (T-SHELL-05): tauri-driver + WebdriverIO against a debug build with
   # the dev fake model. macOS has no WKWebView WebDriver; see apps/desktop/e2e/README.md.
   e2e:
+    # Required check, so the job is skipped (a skipped job passes) rather than left out of the
+    # workflow. `changes` failing leaves its answer empty, and the job then runs: only an
+    # explicit "false" skips it.
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.app != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -269,6 +315,8 @@ jobs:
   # multiwebview API, so EVERY TAURI UPGRADE MUST PASS THIS JOB before it merges. Its e2e build turns on WebView2 remote debugging through the
   # window config (apps/desktop/e2e/README.md, "T-SHELL-06: Windows WebView2 session").
   e2e-windows:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.app != 'false' }}
     runs-on: windows-latest
     timeout-minutes: 25
     env:

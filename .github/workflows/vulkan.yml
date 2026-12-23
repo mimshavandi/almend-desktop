@@ -19,6 +19,14 @@ on:
       - ".github/workflows/vulkan.yml"
   push:
     branches: [main]
+    paths:
+      - "crates/dn-inference/**"
+      - "crates/dn-models/**"
+      - "apps/cli/**"
+      - "packaging/vulkan-loader/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/vulkan.yml"
   workflow_dispatch:
     inputs:
       compare_cpu:
@@ -27,6 +35,11 @@ on:
         default: false
 permissions:
   contents: read
+# A newer push to a pull request replaces the run still going for the older one. Runs for
+# anything else (main, tags, manual runs) are in a group of their own and are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   VULKAN_SDK_VERSION: 1.4.363.1
   VULKAN_SDK_SHA256_WINDOWS: c02932bd9a968b22d404536108adaacac908c081cd6b0113f5bfefc523dd0a6a
