@@ -760,6 +760,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             voice::voice_cancel,
             voice::voice_transcribe,
             knowledge::knowledge_status,
+            knowledge::list_unsearchable_files,
             knowledge::knowledge_offer,
             artifact_child::artifact_child_open,
             artifact_child::artifact_child_render,

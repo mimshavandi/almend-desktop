@@ -309,6 +309,9 @@ function ProjectFiles({ api, projectId, onChanged }: { api: Api; projectId: Id; 
   const [files, setFiles] = useState<Load<ProjectFile[]>>({ kind: "loading" });
   const [adding, setAdding] = useState(false);
   const [skipped, setSkipped] = useState<{ name: string; reason: string }[]>([]);
+  // Files left out of search because they hold a key, token or password (#1244). The index
+  // runs a moment after a file is added, so it is read again then.
+  const [unsearchable, setUnsearchable] = useState<string[]>([]);
   const addRef = useRef<HTMLButtonElement>(null);
   const headingId = useId();
 
@@ -321,10 +324,23 @@ function ProjectFiles({ api, projectId, onChanged }: { api: Api; projectId: Id; 
     }
   }, [api, projectId]);
 
+  const [unsearchableError, setUnsearchableError] = useState<string | null>(null);
+  const indexTimer = useRef<number | undefined>(undefined);
+  const loadUnsearchable = useCallback(async () => {
+    try {
+      setUnsearchable(await api.listUnsearchableFiles(projectId));
+      setUnsearchableError(null);
+    } catch (e) {
+      setUnsearchableError(errorMessage(e));
+    }
+  }, [api, projectId]);
+
   useEffect(() => {
     setSkipped([]);
     void load();
-  }, [load]);
+    void loadUnsearchable();
+    return () => window.clearTimeout(indexTimer.current);
+  }, [load, loadUnsearchable]);
 
   const add = async () => {
     setAdding(true);
@@ -333,6 +349,9 @@ function ProjectFiles({ api, projectId, onChanged }: { api: Api; projectId: Id; 
       const r = await api.addProjectFiles(projectId);
       if (r.cancelled) return;
       setSkipped(r.skipped);
+      // Indexing runs after the files are added: look again once it has had a moment.
+      window.clearTimeout(indexTimer.current);
+      indexTimer.current = window.setTimeout(() => void loadUnsearchable(), 2000);
       if (r.added.length > 0) {
         setFiles((f) => (f.kind === "ready" ? { kind: "ready", value: [...f.value, ...r.added] } : f));
         toast({
@@ -357,6 +376,7 @@ function ProjectFiles({ api, projectId, onChanged }: { api: Api; projectId: Id; 
       return;
     }
     setFiles((s) => (s.kind === "ready" ? { kind: "ready", value: s.value.filter((x) => x.id !== f.id) } : s));
+    void loadUnsearchable();
     // The row is gone: keep focus in the section.
     addRef.current?.focus();
     onChanged();
@@ -398,6 +418,21 @@ function ProjectFiles({ api, projectId, onChanged }: { api: Api; projectId: Id; 
         file.
       </p>
       <BetterSearchOffer api={api} hasFiles={files.kind === "ready" && files.value.length > 0} />
+      {unsearchableError !== null && (
+        <InlineMessage tone="warning">Couldn't check which files can't be searched. {unsearchableError}</InlineMessage>
+      )}
+      {unsearchable.length > 0 && (
+        <InlineMessage tone="warning">
+          {unsearchable.length === 1
+            ? "1 file isn't searchable: it looks like it holds a key, token or password."
+            : `${unsearchable.length} files aren't searchable: they look like they hold a key, token or password.`}
+          <ul className="project-skipped">
+            {unsearchable.map((n) => (
+              <li key={n}>{n}</li>
+            ))}
+          </ul>
+        </InlineMessage>
+      )}
       {skipped.length > 0 && (
         <InlineMessage tone="warning">
           {skipped.length === 1 ? "1 file wasn't added:" : `${skipped.length} files weren't added:`}

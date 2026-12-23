@@ -3,7 +3,7 @@
 // a badge, "Allow 8 hours" is hidden for destructive/sensitive tools, ⌘↵ allows,
 // Esc denies, and nothing ever auto-allows (an unanswered request is denied by the backend).
 
-import { Check, ChevronRight, CircleAlert, Eye, Lock, LoaderCircle, Plug, RotateCcw, ShieldAlert, Wrench } from "lucide-react";
+import { Check, ChevronRight, CircleAlert, Eye, KeyRound, Lock, LoaderCircle, Plug, RotateCcw, ShieldAlert, Wrench } from "lucide-react";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import type { ApprovalDecision, ApprovalPrompt, RiskTier, ToolFailure, UnknownOutcome } from "../ipc/types";
 import { isMac, mod } from "../platform";
@@ -281,7 +281,9 @@ export function ApprovalCard({
   // doing (⌘↵ in the composer, a double-click on the previous card); it never decides.
   const mountedAt = useRef(Date.now());
   // A tool that sends, answers or pays always asks: no "Always allow", whatever its policy.
-  const mustAsk = prompt.approval_required === true;
+  // A key, token or password was found in the arguments or the result (#1244).
+  const secret = prompt.secret ?? null;
+  const mustAsk = prompt.approval_required === true || secret !== null;
   // The chat read from outside: this call asks again, and a standing choice is paused
   // (ADR-0033 §3.5). A tool that always asks keeps its own line.
   const read = prompt.read ?? [];
@@ -350,17 +352,31 @@ export function ApprovalCard({
         <RiskBadge risk={prompt.risk} />
       </div>
       {prompt.description !== "" && <p className="dn-help">{prompt.description}</p>}
-      <div className="tool-label">
-        {server !== null ? `${server} · ${tool}` : prompt.capability_id} will receive
-      </div>
-      <Args value={prompt.arguments} />
-      {mustAsk && (
+      {secret === "result" ? (
+        <div className="tool-label">Result of {server !== null ? `${server} · ${tool}` : prompt.capability_id}</div>
+      ) : (
+        <>
+          <div className="tool-label">
+            {server !== null ? `${server} · ${tool}` : prompt.capability_id} will receive
+          </div>
+          <Args value={prompt.arguments} />
+        </>
+      )}
+      {secret !== null && (
+        <p id={whyId} className="dn-help approval-why" data-testid="approval-why">
+          <KeyRound {...SMALL} aria-hidden="true" />{" "}
+          {secret === "arguments"
+            ? "These arguments look like they hold a key, token or password. Check them before they go anywhere."
+            : "This result looks like it holds a key, token or password. Let it through only if you expect that."}
+        </p>
+      )}
+      {mustAsk && secret === null && (
         <p id={whyId} className="dn-help approval-why" data-testid="approval-why">
           <Lock {...SMALL} aria-hidden="true" /> This tool always asks, and each use is recorded.
           {afterRead && " This chat has also read content from outside."}
         </p>
       )}
-      {!mustAsk && afterRead && (
+      {!mustAsk && secret === null && afterRead && (
         <p id={whyId} className="dn-help approval-why" data-testid="approval-why">
           <Eye {...SMALL} aria-hidden="true" /> This chat has read content from outside, so it asks first.
           {prompt.paused === "chat_grant" && " Your “Allow 8 hours” for this tool is paused for this call."}
@@ -387,7 +403,7 @@ export function ApprovalCard({
           onClick={() => void decide("approve")}
           aria-keyshortcuts={`${isMac ? "Meta" : "Control"}+Enter`}
         >
-          Allow once <kbd className="on-accent">{mod}↵</kbd>
+          {secret === "result" ? "Let it through" : "Allow once"} <kbd className="on-accent">{mod}↵</kbd>
         </Button>
         {canRemember && (
           <Button

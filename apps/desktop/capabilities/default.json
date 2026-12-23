@@ -117,6 +117,7 @@
     "allow-restore-project",
     "allow-move-conversation",
     "allow-list-project-files",
+    "allow-list-unsearchable-files",
     "allow-list-pins",
     "allow-set-pinned",
     "allow-list-definitions",

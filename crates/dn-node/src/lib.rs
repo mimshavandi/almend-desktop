@@ -3400,7 +3400,9 @@ mod tests {
         let exec = node.tools.executor();
         exec.add_plugin("brief", vec![echo_tool()]).unwrap();
         let (ctx, call) = job_call(dn_core::Id::new());
-        exec.execute(&ctx, &call).await.unwrap();
+        // A key in the arguments asks first (#1244); nobody answers on a Node, so it is
+        // declined, and that is recorded too.
+        assert!(exec.execute(&ctx, &call).await.is_err());
         assert!(exec.flush_activity(std::time::Duration::from_secs(5)));
         assert_eq!(exec.activity_unrecorded(), 0, "the call was recorded");
         let rows =

@@ -223,6 +223,7 @@ interface Commands {
   restore_project: { args: { projectId: Id }; ret: null };
   move_conversation: { args: { conversationId: Id; projectId: Id | null }; ret: Id | null };
   list_project_files: { args: { projectId: Id }; ret: ProjectFile[] };
+  list_unsearchable_files: { args: { projectId: Id }; ret: string[] };
   list_pins: { args: Record<string, never>; ret: Pins };
   set_pinned: { args: { kind: PinKind; id: Id; pinned: boolean }; ret: null };
   list_definitions: { args: { projectId: Id }; ret: DefinitionsView };
@@ -559,6 +560,8 @@ export const api = {
   moveConversation: (conversationId: Id, projectId: Id | null) =>
     call("move_conversation", { conversationId, projectId }),
   listProjectFiles: (projectId: Id) => call("list_project_files", { projectId }),
+  /** Names of a project's files left out of search because they hold a key, token or password. */
+  listUnsearchableFiles: (projectId: Id) => call("list_unsearchable_files", { projectId }),
   listPins: () => call("list_pins", {}),
   /** Pins or unpins a project or a chat; a pin stays on this computer. */
   setPinned: (kind: PinKind, id: Id, pinned: boolean) => call("set_pinned", { kind, id, pinned }),

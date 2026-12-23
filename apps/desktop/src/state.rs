@@ -1927,6 +1927,7 @@ mod tests {
             approval_required: false,
             read: Vec::new(),
             paused: None,
+            secret: None,
         }
     }
 

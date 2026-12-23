@@ -261,6 +261,7 @@ const COMMANDS: &[&str] = &[
     "voice_transcribe",
     // The embedding-model offer (#171).
     "knowledge_status",
+    "list_unsearchable_files",
     "knowledge_offer",
     // Windows artifact webview (artifact_child.rs, ADR-0012); main webview only.
     "artifact_child_open",

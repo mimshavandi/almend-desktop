@@ -25,7 +25,8 @@ use dn_core::Id;
 use dn_core::model::Capability;
 use dn_knowledge::{EmbedKind, Embedder, Index, QueryVector, SearchMode, SourceFile, Sources};
 use dn_store::Connection;
-use std::sync::{Arc, OnceLock, mpsc};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
 type AppStateRef<'a> = tauri::State<'a, Arc<AppState>>;
 
@@ -53,6 +54,22 @@ enum Job {
 }
 
 static WORKER: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
+
+/// By project: the names of files left out of the search index because they hold a key, a
+/// token or a password (#1244). Set each time the project is indexed; not stored.
+static HELD_BACK: OnceLock<Mutex<HashMap<Id, Vec<String>>>> = OnceLock::new();
+
+fn held_back() -> &'static Mutex<HashMap<Id, Vec<String>>> {
+    HELD_BACK.get_or_init(Mutex::default)
+}
+
+/// Whether `content` is text that holds a key, a token or a password. A file that isn't
+/// text is left to the index's own rules.
+fn holds_secret(content: &[u8]) -> bool {
+    std::str::from_utf8(content).is_ok_and(|t| {
+        dn_tools::redact::holds_secret(&serde_json::Value::String(t.to_owned()), false)
+    })
+}
 
 /// Starts the index worker (once) and queues a full reconcile. Called after the app state is
 /// open (Projects has purged what was deleted).
@@ -111,7 +128,10 @@ pub fn chat_changed(conversation_id: Id) {
 /// One chat's `chat:<id>` source: indexed while it's live and not incognito, removed otherwise.
 fn index_chat(state: &AppState, conversation_id: Id) -> Result<(), String> {
     let db = state.db().map_err(|e| e.message)?;
-    dn_memory::chats::index_chat(&db, conversation_id, None).map_err(err)
+    dn_memory::chats::index_chat_screened(&db, conversation_id, None, &|t| {
+        dn_tools::redact::holds_secret(&serde_json::Value::String(t.to_owned()), false)
+    })
+    .map_err(err)
 }
 
 /// A project's files changed (added, removed, restored; the project deleted or restored):
@@ -133,11 +153,20 @@ pub fn index_project(state: &AppState, project_id: Id) -> Result<(), String> {
         let db = state.db().map_err(|e| e.message)?;
         dn_store::project::list_files(&db, project_id).map_err(err)?
     };
-    let sources = read_files(state, &files);
+    let (sources, held) = read_files(state, &files);
     let db = state.db().map_err(|e| e.message)?;
     let report = Index::new(&db)
         .sync_source(&project_id.to_string(), &sources, None)
         .map_err(err)?;
+    // Only once the index holds what the list says. The map holds plain names: a panic
+    // elsewhere doesn't make it wrong.
+    let mut m = held_back().lock().unwrap_or_else(|p| p.into_inner());
+    if held.is_empty() {
+        m.remove(&project_id);
+    } else {
+        m.insert(project_id, held);
+    }
+    drop(m);
     if !report.skipped.is_empty() {
         tracing::info!(
             "knowledge index: {} file(s) of a project are not searchable (not text, or empty)",
@@ -149,28 +178,47 @@ pub fn index_project(state: &AppState, project_id: Id) -> Result<(), String> {
 
 /// The local copies of `files` as dn-knowledge inputs. Too-large files are not read; a copy
 /// that can't be read is left out (and so dropped from the index).
-fn read_files(state: &AppState, files: &[dn_store::project::ProjectFile]) -> Vec<SourceFile> {
+fn read_files(
+    state: &AppState,
+    files: &[dn_store::project::ProjectFile],
+) -> (Vec<SourceFile>, Vec<String>) {
     let Some(root) = state.project_files_root() else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
-    files
+    let read = files
         .iter()
         .filter(|f| f.size <= dn_knowledge::chunk::MAX_FILE_BYTES as u64)
         .filter_map(|f| {
             let path = dn_store::project::file_path(root, f);
             match std::fs::read(&path) {
-                Ok(content) => Some(SourceFile {
-                    file_id: f.id.to_string(),
-                    display_path: f.name.clone(),
-                    content,
-                }),
+                Ok(content) => Some((f, content)),
                 Err(e) => {
                     tracing::warn!("knowledge index: a project file's copy can't be read: {e}");
                     None
                 }
             }
-        })
-        .collect()
+        });
+    screen(read)
+}
+
+/// Splits files into what is indexed and the names of those left out whole because they hold
+/// a key, a token or a password: not masked, as masking would change what a search finds.
+fn screen<'a>(
+    files: impl IntoIterator<Item = (&'a dn_store::project::ProjectFile, Vec<u8>)>,
+) -> (Vec<SourceFile>, Vec<String>) {
+    let (mut sources, mut held) = (Vec::new(), Vec::new());
+    for (f, content) in files {
+        if holds_secret(&content) {
+            held.push(f.name.clone());
+        } else {
+            sources.push(SourceFile {
+                file_id: f.id.to_string(),
+                display_path: f.name.clone(),
+                content,
+            });
+        }
+    }
+    (sources, held)
 }
 
 /// Full reconcile: drops the index of projects and the sources of conversations that are
@@ -697,6 +745,14 @@ pub fn answer_offer(state: &AppState, accept: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// The files of `project_id` left out of search because they hold a key, a token or a
+/// password (#1244): names only.
+#[tauri::command]
+pub async fn list_unsearchable_files(project_id: Id) -> IpcResult<Vec<String>> {
+    let m = held_back().lock().unwrap_or_else(|p| p.into_inner());
+    Ok(m.get(&project_id).cloned().unwrap_or_default())
+}
+
 #[tauri::command]
 pub async fn knowledge_status(state: AppStateRef<'_>) -> IpcResult<KnowledgeStatus> {
     crate::commands::blocking(&state, |s| {
@@ -726,6 +782,61 @@ pub async fn message_sources(state: AppStateRef<'_>, message_id: Id) -> IpcResul
 
 #[cfg(test)]
 mod tests {
+    /// A secret built at run time, so none sits in the source.
+    fn canary() -> String {
+        format!(
+            "{}_{}",
+            "ghp",
+            "a1B2c3D4e5F6g7H8i9J0".repeat(2).get(..36).unwrap()
+        )
+    }
+
+    fn pfile(name: &str) -> dn_store::project::ProjectFile {
+        dn_store::project::ProjectFile {
+            id: Id::new(),
+            project_id: Id::new(),
+            name: name.into(),
+            media_type: "text/plain".into(),
+            size: 10,
+            sha256: String::new(),
+            source_path: None,
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
+
+    #[test]
+    fn a_secret_file_is_held_back_by_name_and_the_others_are_indexed() {
+        let (keys, notes) = (pfile("keys.txt"), pfile("notes.txt"));
+        let (sources, held) = super::screen([
+            (&keys, format!("export TOKEN={}\n", canary()).into_bytes()),
+            (&notes, b"Notes about March.\n".to_vec()),
+        ]);
+        assert_eq!(held, vec!["keys.txt".to_owned()]);
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].display_path, "notes.txt");
+    }
+
+    #[test]
+    fn a_file_with_a_secret_is_left_out_of_the_index_and_plain_text_is_not() {
+        assert!(super::holds_secret(
+            format!("deploy with {}\n", canary()).as_bytes()
+        ));
+        // Ordinary code and prose about tokens and passwords stays searchable.
+        assert!(!super::holds_secret(
+            b"token: string\nmax_tokens: 1000\nPassword: required\n"
+        ));
+        // A large plain file is not "too big to check".
+        assert!(!super::holds_secret(
+            "a plain line of notes\n".repeat(8000).as_bytes()
+        ));
+        assert!(!super::holds_secret(b"Notes about the weather in March.\n"));
+        assert!(
+            !super::holds_secret(&[0xff, 0xfe, 0x00]),
+            "not text: the index's own rules"
+        );
+    }
+
     use super::*;
 
     /// A deterministic stand-in for the embedding model.

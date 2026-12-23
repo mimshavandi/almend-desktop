@@ -53,6 +53,18 @@ impl DataTools {
         self.specs().iter().any(|s| s.name == name)
     }
 
+    /// Whether `text`, about to go to the model, holds a secret the person didn't let
+    /// through (#1244): they are asked first; with nobody to ask it is withheld.
+    async fn withheld(&self, call: &ToolCall, text: &str) -> bool {
+        let scope = self
+            .conversation_id
+            .map_or_else(|| "data".to_owned(), |c| format!("conv:{c}"));
+        match (&self.state.executor, capability_id(&call.name)) {
+            (Some(exec), Some(cap)) => exec.withhold_result(&scope, cap, &call.name, text).await,
+            _ => dn_tools::redact::holds_secret(&serde_json::Value::String(text.to_owned()), false),
+        }
+    }
+
     /// Runs a call. Every failure is a message the model can act on (a missing file names
     /// the project's data files).
     pub async fn execute(&self, call: &ToolCall) -> ToolOutput {
@@ -76,8 +88,21 @@ impl DataTools {
         })
         .await;
         match r {
-            Ok(Ok(text)) => ToolOutput::text(text),
-            Ok(Err(e)) => ToolOutput::error(e),
+            Ok(Ok(text)) => {
+                if self.withheld(call, &text).await {
+                    ToolOutput::error(WITHHELD)
+                } else {
+                    ToolOutput::text(text)
+                }
+            }
+            // An error can quote a cell: scanned like a result.
+            Ok(Err(e)) => {
+                if self.withheld(call, &e).await {
+                    ToolOutput::error(WITHHELD)
+                } else {
+                    ToolOutput::error(e)
+                }
+            }
             Err(e) => {
                 tracing::warn!("{} failed: {e}", call.name);
                 ToolOutput::error("The file couldn't be read as data.")
@@ -85,6 +110,8 @@ impl DataTools {
         }
     }
 }
+
+const WITHHELD: &str = "The result held what looks like a secret, and the user didn't allow it to be used. It was withheld.";
 
 enum Request {
     Profile(dn_data::tool::Args),
@@ -643,5 +670,53 @@ mod tests {
             assert_eq!(kept, i64::from(!incognito));
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Rows that hold a key-shaped value are caught by the scan the data tools run before
+    /// the model sees them; plain rows are not (the ask itself is tested in dn-tools).
+    #[test]
+    fn the_scan_the_data_tools_use_catches_a_key_in_rows_and_not_plain_rows() {
+        // Built at run time, so no secret-shaped text sits in the source.
+        let key = format!("ghp_{}", "a1B2".repeat(9));
+        let v = |t: String| serde_json::Value::String(t);
+        assert!(dn_tools::redact::holds_secret(
+            &v(format!("region,{key}\nNorth,10\n")),
+            false
+        ));
+        assert!(!dn_tools::redact::holds_secret(
+            &v("region,n\nNorth,10\n".into()),
+            false
+        ));
+    }
+
+    /// A data tool's result that holds a key shows the "Let the result through?" card, never
+    /// the rows, and a "no" withholds it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_flagged_data_result_shows_the_card_and_a_no_withholds_it() {
+        // Built at run time, so no secret-shaped text sits in the source.
+        let key = format!("ghp_{}", "a1B2".repeat(9));
+        let csv = format!("region,{key}\nNorth,10\n");
+        let (st, project, dir) = state_with(&[("keys.csv", csv.as_bytes())]);
+        let tools = DataTools {
+            state: Arc::clone(&st),
+            project_id: Some(project),
+            conversation_id: None,
+        };
+        let call = call(serde_json::json!({"file": "keys.csv"}));
+        let run = tokio::spawn(async move { tools.execute(&call).await });
+        let prompt = loop {
+            if let Some(p) = st.pending_approvals().into_iter().next() {
+                break p;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        assert_eq!(prompt.secret, Some(dn_tools::SecretIn::Result));
+        assert!(!serde_json::to_string(&prompt).unwrap().contains(&key));
+        st.respond_approval(prompt.request_id, dn_tools::ApprovalDecision::Deny)
+            .unwrap();
+        let out = run.await.unwrap();
+        assert!(out.is_error);
+        assert!(!format!("{:?}", out.content).contains(&key));
+        std::fs::remove_dir_all(dir).ok();
     }
 }

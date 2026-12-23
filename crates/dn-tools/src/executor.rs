@@ -5,7 +5,7 @@
 
 use crate::activity;
 use crate::approval::{
-    ApprovalGate, ApprovalPrompt, GateOutcome, PausedChoice, ReadKind, ReadSource,
+    ApprovalGate, ApprovalPrompt, GateOutcome, PausedChoice, ReadKind, ReadSource, SecretIn,
 };
 use crate::capability::{CapabilityOverride, McpCapability, preflight, with_hash_suffix};
 use crate::client::{McpCallOutput, McpClient};
@@ -504,6 +504,21 @@ fn ledger_tool_error(cap_id: &str, e: ledger::LedgerError) -> ToolError {
         ToolErrorKind::Ledger
     };
     ToolError::new(cap_id, kind, e.to_string())
+}
+
+/// [`crate::redact::holds_secret`] (token shapes) off the async workers: a large value takes a
+/// while to scan. A scan that fails to run counts as a hit.
+async fn holds_secret_blocking(v: serde_json::Value) -> bool {
+    tokio::task::spawn_blocking(move || crate::redact::holds_secret(&v, false))
+        .await
+        .unwrap_or(true)
+}
+
+/// The same for a call's arguments: a clearly secret key counts too.
+async fn arguments_hold_secret(v: serde_json::Value) -> bool {
+    tokio::task::spawn_blocking(move || crate::redact::holds_secret_in_arguments(&v))
+        .await
+        .unwrap_or(true)
 }
 
 /// How long one call of an add-on's in-process tool may run (2 minutes, like a server's).
@@ -1765,6 +1780,132 @@ impl Executor {
         }
     }
 
+    /// For the app's own tools (the data tools): whether `text`, about to go to the model,
+    /// holds a key, token or password and the person didn't let it through. The card names
+    /// the tool and never shows the text (#1244).
+    pub async fn withhold_result(
+        &self,
+        scope: &str,
+        capability_id: &str,
+        title: &str,
+        text: &str,
+    ) -> bool {
+        if !holds_secret_blocking(serde_json::Value::String(text.to_owned())).await {
+            return false;
+        }
+        let outcome = self
+            .gate
+            .check(ApprovalPrompt {
+                request_id: Id::new(),
+                scope: scope.to_owned(),
+                capability_id: capability_id.to_owned(),
+                title: format!("Let the result of {title} through?"),
+                description: String::new(),
+                risk: RiskTier::Read,
+                policy: ApprovalPolicy::AlwaysAsk,
+                arguments: serde_json::json!({ "tool": title }),
+                requester: ApprovalRequester::Model,
+                approval_required: false,
+                secret: Some(SecretIn::Result),
+                read: Vec::new(),
+                paused: None,
+            })
+            .await;
+        outcome != GateOutcome::Approved
+    }
+
+    /// Asks before a result or an error text that holds a secret reaches the model (#1244).
+    async fn scan_result(
+        &self,
+        ctx: &CallContext,
+        cap: &McpCapability,
+        cancel: std::pin::Pin<&mut (impl std::future::Future<Output = ()> + Send)>,
+        result: Result<McpCallOutput, ToolError>,
+    ) -> Result<McpCallOutput, ToolError> {
+        let holds = match &result {
+            // Only what the model would see: not the origins' addresses.
+            Ok(out) => {
+                holds_secret_blocking(serde_json::json!([out.content, out.structured_content]))
+                    .await
+            }
+            // A server's error text, and any message the model is shown.
+            Err(e) => {
+                let mut texts = serde_json::json!([e.model_message]);
+                if e.kind == ToolErrorKind::ToolFailed {
+                    texts = serde_json::json!([e.developer_message, e.model_message]);
+                }
+                holds_secret_blocking(texts).await
+            }
+        };
+        if !holds {
+            return result;
+        }
+        // The tool ran: a refusal of its result doesn't say a write didn't happen.
+        self.ask_result(ctx, cap, cancel).await.map_err(|e| {
+            if result.is_ok() && cap.spec.risk != RiskTier::Read {
+                e.maybe_executed()
+            } else {
+                e
+            }
+        })?;
+        result
+    }
+
+    /// The question "let this result through?" for a result that holds a secret (#1244). The
+    /// card shows the tool, never the result. Only a plain Allow once lets it through.
+    async fn ask_result(
+        &self,
+        ctx: &CallContext,
+        cap: &McpCapability,
+        cancel: std::pin::Pin<&mut (impl std::future::Future<Output = ()> + Send)>,
+    ) -> Result<(), ToolError> {
+        let id = &cap.spec.id;
+        let title = cap.title.clone().unwrap_or_else(|| cap.tool_name.clone());
+        let withheld = |why: &str| {
+            ToolError::new(id, ToolErrorKind::Denied, why).with_model_message(
+                "The result held what looks like a secret, and the user didn't allow it to be \
+                 used. It was withheld.",
+            )
+        };
+        let approval = self.gate.check(ApprovalPrompt {
+            request_id: Id::new(),
+            scope: ctx.scope(),
+            capability_id: id.clone(),
+            title: format!("Let the result of {title} through?"),
+            // A write whose result is refused stays blocked until the person says whether it
+            // went through.
+            description: if cap.spec.risk == RiskTier::Read {
+                String::new()
+            } else {
+                "If you don't let it through, this tool stays blocked in this chat until you \
+                 say whether it went through."
+                    .into()
+            },
+            risk: cap.spec.risk,
+            policy: ApprovalPolicy::AlwaysAsk,
+            arguments: serde_json::json!({ "tool": title }),
+            requester: ctx.requester(),
+            approval_required: false,
+            secret: Some(SecretIn::Result),
+            read: Vec::new(),
+            paused: None,
+        });
+        let outcome = tokio::select! {
+            o = approval => o,
+            () = cancel => return Err(ToolError::new(
+                id,
+                ToolErrorKind::Cancelled,
+                "cancelled while waiting for approval",
+            )),
+        };
+        match outcome {
+            GateOutcome::Approved => Ok(()),
+            _ => Err(withheld(
+                "the user didn't allow a result that holds a secret",
+            )),
+        }
+    }
+
     /// Shows the approval card when the policy needs it, and waits for the answer. A tool
     /// that always needs a fresh approval always asks, and only Allow once approves it.
     async fn ask(
@@ -1777,6 +1918,9 @@ impl Executor {
         cancel: std::pin::Pin<&mut (impl std::future::Future<Output = ()> + Send)>,
     ) -> Result<GateOutcome, ToolError> {
         let id = &cap.spec.id;
+        let secret = arguments_hold_secret(call.arguments.clone())
+            .await
+            .then_some(SecretIn::Arguments);
         let read = self.read_before(ctx, cap.spec.risk);
         let asked_after_read = !read.is_empty();
         let approval = self.gate.check(ApprovalPrompt {
@@ -1787,9 +1931,15 @@ impl Executor {
             description: cap.spec.description.clone(),
             risk: cap.spec.risk,
             policy,
-            arguments: call.arguments.clone(),
+            // The card shows what the call holds with the secret itself masked.
+            arguments: if secret.is_some() {
+                crate::redact::mask_secrets(&call.arguments)
+            } else {
+                call.arguments.clone()
+            },
             requester: ctx.requester(),
             approval_required,
+            secret,
             paused: if read.is_empty() {
                 None
             } else if policy == ApprovalPolicy::Auto {
@@ -1868,6 +2018,11 @@ impl Executor {
         let target = self.target(&cap)?;
 
         let required = cap.spec.approval_required;
+        // A key, token or password in what the model wants to send: the person is asked
+        // first, whatever the tool's policy, risk and grants say (#1244).
+        let secret_args = arguments_hold_secret(call.arguments.clone())
+            .await
+            .then_some(SecretIn::Arguments);
         let approved_already = if required {
             ctx.approval.is_some()
         } else {
@@ -2017,8 +2172,9 @@ impl Executor {
             cap.approval
         };
         let token = match (&ctx.approval, required) {
-            // A person already answered this exact call (a held call). Checked below.
-            (Some(t), true) => {
+            // A person already answered this exact call (a held call). Checked below. Not
+            // when its arguments hold a secret: that card didn't say so, so it asks again.
+            (Some(t), true) if secret_args.is_none() => {
                 trace.approval = Some(activity::Approval::Held);
                 Some(t.clone())
             }
@@ -2259,6 +2415,11 @@ impl Executor {
                 Ok(out)
             }
         });
+
+        // A key, token or password in what came back (a result, or the text of an error):
+        // the person is asked before it goes to the model or is kept, so a refusal is what
+        // the ledger records too and a retry can't replay it.
+        let result = self.scan_result(ctx, &cap, cancel.as_mut(), result).await;
 
         if let Some(key) = &key {
             // One task writes the result and, if that fails, marks the row unknown, so a call
