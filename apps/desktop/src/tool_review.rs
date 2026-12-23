@@ -431,7 +431,7 @@ pub fn forget_removed(settings: &mut Settings) {
 }
 
 /// The keychain entry of the key the server records are signed with.
-const TRUST_KEY_ID: &str = "server-trust-key";
+pub(crate) const TRUST_KEY_ID: &str = "server-trust-key";
 
 /// The key a server's record is signed with, and whether this call made it.
 pub struct TrustKey {

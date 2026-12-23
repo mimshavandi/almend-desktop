@@ -723,6 +723,37 @@ impl AppState {
         &self.db
     }
 
+    /// After a first start that brought the earlier app's data over: copies the keys that are
+    /// named in that data (tool servers and their sign-ins, remote servers). See
+    /// [`crate::old_install`].
+    pub(crate) fn bring_over_later_keys(
+        &self,
+        dir: &std::path::Path,
+    ) -> Result<(), crate::old_install::MoveError> {
+        use dn_secrets::SecretId;
+        let fail = |e: &str| crate::old_install::MoveError(e.to_owned());
+        let settings = self.settings().map_err(|e| fail(&e.message))?;
+        let mut ids: Vec<SecretId> = settings
+            .remote_servers
+            .iter()
+            .map(|r| SecretId::provider(r.key_id()))
+            .collect();
+        let mut mcp = mcp_secret_ids(&settings.mcp_servers);
+        mcp.extend(
+            settings::known_mcp_secret_ids(&*self.db().map_err(|e| fail(&e.message))?)
+                .map_err(|e| fail(&e.to_string()))?,
+        );
+        mcp.sort();
+        mcp.dedup();
+        ids.extend(mcp.into_iter().map(SecretId::mcp));
+        crate::old_install::bring_over_later_keys(
+            dir,
+            &dn_secrets::KeyringStore::new(crate::old_install::OLD_APP_ID),
+            self.keys.store.as_ref(),
+            &ids,
+        )
+    }
+
     /// The folder the app keeps its data in, or `None` for an in-memory state.
     pub(crate) fn data_dir(&self) -> Option<&std::path::Path> {
         self.data_dir.as_deref()

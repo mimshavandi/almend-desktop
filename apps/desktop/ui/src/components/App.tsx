@@ -150,6 +150,18 @@ function Shell({
   const [recoveryOpen, setRecoveryOpen] = useState(offerRecovery);
   useEffect(() => {
     if (startNotice?.kind === "encrypted") toast({ tone: "success", title: "Your data is encrypted." });
+    if (startNotice?.kind === "brought_over") {
+      const parts = [
+        startNotice.data_files > 0 ? "your chats and settings" : null,
+        startNotice.model_files > 0 ? "your downloaded models" : null,
+        startNotice.keys > 0 ? `${startNotice.keys} saved ${startNotice.keys === 1 ? "key" : "keys"}` : null,
+      ].filter(Boolean);
+      toast({
+        tone: "success",
+        title: `Brought over ${parts.join(", ")} from the earlier version. The earlier copies are untouched; remove them when you no longer need them.`,
+        duration: 15000,
+      });
+    }
     // Once, when the app opens: the notice is the start's, not this render's.
   }, []);
   const [info, setInfo] = useState<AppInfo | null>(null);

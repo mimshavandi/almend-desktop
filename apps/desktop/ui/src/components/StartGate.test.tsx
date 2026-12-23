@@ -232,6 +232,14 @@ describe("What the start says over the app", () => {
     expect(screen.queryByTestId("start-notice")).toBeNull();
   });
 
+  it("says what was brought over from the earlier version, and that the earlier copies are untouched", async () => {
+    open({ kind: "brought_over", data_files: 12, model_files: 0, keys: 2 });
+    expect(
+      await screen.findByText(/Brought over your chats and settings, 2 saved keys from the earlier version\./),
+    ).toBeTruthy();
+    expect(screen.getByText(/The earlier copies are untouched/)).toBeTruthy();
+  });
+
   it("says a failed encryption left everything as it was, with Try again and Copy details", async () => {
     const api = createMockApi();
     const restart = vi.fn(async () => null);
