@@ -1017,6 +1017,15 @@ impl AppState {
             // Its sign-in goes below: the access what came from it was read with ended
             // (ADR-0022 §3).
             self.purge_server_content(&cfg.id)?;
+            // What was decided about the old address goes before the new one is saved, so a
+            // failure after this leaves nothing approved for it: the person's answer about
+            // cloud models, the review of its tools and their saved ways of asking.
+            let mut settings = self.settings()?;
+            let origin = format!("mcp:{}", cfg.id);
+            settings.cloud_consent.remove(&origin);
+            settings.cloud_consent_asked.remove(&origin);
+            crate::tool_review::forget_review_of_moved(&mut settings, &cfg.id);
+            self.save_settings(&settings)?;
         }
         match servers.iter_mut().find(|s| s.id == cfg.id) {
             Some(s) => *s = cfg.clone(),
@@ -1027,14 +1036,6 @@ impl AppState {
             // The sign-in and "allow in this chat" grants were for the old destination.
             self.forget_mcp_sign_in(&cfg.id)?;
             self.clear_mcp_grants(&cfg.id);
-            // So was the person's answer about cloud models: a new address asks again.
-            let mut settings = self.settings()?;
-            let origin = format!("mcp:{}", cfg.id);
-            settings.cloud_consent.remove(&origin);
-            settings.cloud_consent_asked.remove(&origin);
-            // The review of its tools and their saved ways of asking were for the old one.
-            crate::tool_review::forget_review_of_moved(&mut settings, &cfg.id);
-            self.save_settings(&settings)?;
         }
         Ok(cfg)
     }
