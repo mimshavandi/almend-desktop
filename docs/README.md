@@ -25,6 +25,7 @@ Docs for people who use, build or contribute to Almend Desktop. Start with the [
 
 | Doc | What it covers |
 |---|---|
+| [contributing/](contributing/README.md) | Developer docs: architecture overview, crate map, adding a provider, a tool or an artifact type, the testing guide and the release process |
 | [adr/](adr/README.md) | Architecture decision records: crate layout, desktop shell, inference, artifacts, agents and skills, MCP tools, storage and secrets, security baseline, design system, model sources |
 
 ## Design
