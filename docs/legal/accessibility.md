@@ -1,6 +1,6 @@
 # Almend Desktop accessibility statement
 
-Last reviewed: set on publication · App version: 0.1.0
+Last reviewed: 23 December 2026 · App version: 0.1.0
 
 Almend Desktop is published by Mahdi Shavandi.
 
