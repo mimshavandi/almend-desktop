@@ -158,6 +158,9 @@ fn excerpts(case: &Case) -> Result<Vec<Excerpt>, String> {
                 text: e.text.clone(),
                 at: i as i64,
                 origins: Default::default(),
+                // The cases are the person's, the assistant's and a service's words; none is a
+                // block's, which the eval has no case for.
+                from_block: false,
             })
         })
         .collect()
