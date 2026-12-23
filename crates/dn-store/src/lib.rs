@@ -7,6 +7,7 @@
 //!   `updated_at` so they can sync later (ADR-0008).
 //! - [`project`]: projects (T-PRJ-01): chats, files and standing instructions grouped
 //!   together, with tombstones like chats.
+//! - [`tree`]: a chat's messages as a tree, for message versions (ADR-0007 Amendment A).
 //! - [`retention`]: data origin and retention (ADR-0022): the generations of each origin,
 //!   the clock that never goes back, and the runner that removes an origin's content from
 //!   every storing crate.
@@ -16,6 +17,9 @@
 
 pub mod block_send;
 pub mod chat;
+pub mod key;
+#[cfg(feature = "sqlcipher")]
+mod keyed;
 pub mod migrate;
 pub mod paths;
 pub mod pin;
@@ -23,7 +27,11 @@ pub mod project;
 pub mod retention;
 pub mod summary;
 pub mod sync_rows;
+pub mod tree;
 
+pub use key::DbKey;
+#[cfg(feature = "sqlcipher")]
+pub use keyed::{CopyReport, encrypt_copy, open_connection_keyed, open_keyed};
 pub use migrate::{MigrationSet, run_migrations};
 pub use rusqlite::Connection;
 
@@ -48,6 +56,10 @@ pub enum StoreError {
         version: i64,
         known: usize,
     },
+    /// SQLCipher can't tell a wrong key from a file that isn't encrypted: both read as
+    /// "not a database". The file is left as it was.
+    #[error("the database key was refused: it is wrong, or the file isn't encrypted")]
+    KeyRefused,
     #[error("invalid stored value: {0}")]
     Invalid(String),
     #[error("not found: {0}")]
@@ -72,13 +84,13 @@ pub fn open(path: &std::path::Path, sets: &[MigrationSet]) -> Result<Connection>
         create_private_dir(dir)?;
     }
     let mut conn = Connection::open(path)?;
-    prepare(&mut conn, sets)?;
+    prepare(&mut conn, sets, false)?;
     Ok(conn)
 }
 
 /// Creates `dir` (and parents); on Unix the leaf is `0700` so other users cannot read
 /// the history.
-fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+pub fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
@@ -96,7 +108,7 @@ fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
 /// In-memory database with every migration applied (tests, dev mode).
 pub fn open_in_memory(sets: &[MigrationSet]) -> Result<Connection> {
     let mut conn = Connection::open_in_memory()?;
-    prepare(&mut conn, sets)?;
+    prepare(&mut conn, sets, false)?;
     Ok(conn)
 }
 
@@ -112,14 +124,16 @@ pub fn open_connection(path: &std::path::Path) -> Result<Connection> {
             | OpenFlags::SQLITE_OPEN_URI
             | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    apply_pragmas(&mut conn)?;
+    apply_pragmas(&mut conn, false)?;
     Ok(conn)
 }
 
 /// How long a connection waits for another connection's write lock before `SQLITE_BUSY`.
 pub const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-fn apply_pragmas(conn: &mut Connection) -> Result<()> {
+/// `keyed`: the database is encrypted, so SQLite's temporary files (sorting, big queries)
+/// are kept in memory instead of being written to the disk in plain text.
+fn apply_pragmas(conn: &mut Connection, keyed: bool) -> Result<()> {
     // A transaction takes the write lock when it starts. A deferred one that read first and
     // wrote later fails at once with SQLITE_BUSY (no busy timeout applies) when another
     // connection to the file, such as the tool ledger's, committed in between; this way it
@@ -132,6 +146,9 @@ fn apply_pragmas(conn: &mut Connection) -> Result<()> {
     // Deleted content is overwritten with zeros instead of left in free pages
     // (T-STORE-11: a purged chat must not be recoverable from the file).
     conn.pragma_update(None, "secure_delete", true)?;
+    if keyed {
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
+    }
     conn.busy_timeout(BUSY_TIMEOUT)?;
     Ok(())
 }
@@ -220,8 +237,8 @@ pub fn checkpoint(conn: &Connection) {
     }
 }
 
-fn prepare(conn: &mut Connection, sets: &[MigrationSet]) -> Result<()> {
-    apply_pragmas(conn)?;
+fn prepare(conn: &mut Connection, sets: &[MigrationSet], keyed: bool) -> Result<()> {
+    apply_pragmas(conn, keyed)?;
     let mut all = vec![MigrationSet::new("store", migrations())];
     all.extend_from_slice(sets);
     run_migrations(conn, &all)

@@ -1,8 +1,8 @@
 import * as RMenu from "@radix-ui/react-dropdown-menu";
 import { Check, ChevronRight } from "lucide-react";
-import { useRef, type ReactNode } from "react";
+import { useId, useRef, type KeyboardEvent, type ReactNode } from "react";
 import { errorMessage } from "../ipc/types";
-import { ICON, IconButton } from "./primitives";
+import { Button, ICON, IconButton } from "./primitives";
 import { useToast } from "./toast";
 
 /**
@@ -19,7 +19,7 @@ export type MenuEntry =
       icon?: ReactNode;
       danger?: boolean;
       /** Why it can't be used right now; the item shows disabled with this as its hint. */
-      disabled?: string;
+      disabled?: string | undefined;
       /** Toast title when `run` fails, e.g. "Couldn't delete the chat". */
       failure: string;
       run: () => void | Promise<void>;
@@ -27,7 +27,7 @@ export type MenuEntry =
        * Where focus goes once the menu has closed, when not back to the trigger (it may be
        * gone, or the action opened a field). Called after `run` starts.
        */
-      focusAfter?: () => HTMLElement | null;
+      focusAfter?: (() => HTMLElement | null) | undefined;
     }
   | {
       kind: "choice";
@@ -39,6 +39,14 @@ export type MenuEntry =
       options: { value: string; label: string }[];
       failure: string;
       onChoose: (value: string) => void | Promise<void>;
+      /** Shows the chosen option's label on the right of the entry (not for `hideValue`). */
+      showValue?: boolean;
+      /** A value whose label isn't shown on the entry, e.g. "No project". */
+      hideValue?: string;
+      /** The group's accessible description, e.g. what choosing does. */
+      description?: string;
+      /** An action after the choices and a separator, e.g. "New project…". */
+      extra?: { label: string; icon?: ReactNode; failure: string; run: () => void | Promise<void> } | undefined;
     }
   | { kind: "separator" };
 
@@ -53,6 +61,11 @@ export function DropdownMenu({
   entries,
   triggerClassName,
   testId,
+  textTrigger = false,
+  text,
+  align = "end",
+  triggerRef,
+  onTriggerKeyDown,
 }: {
   /** The trigger's accessible name, e.g. "More actions for “Report”". */
   label: string;
@@ -60,9 +73,18 @@ export function DropdownMenu({
   entries: MenuEntry[];
   triggerClassName?: string;
   testId?: string;
+  /** A plain button showing `trigger` (text and a chevron) instead of an icon button. */
+  textTrigger?: boolean;
+  /** A trigger with a visible name (`trigger` is its icon) instead of an icon button. */
+  text?: string;
+  align?: "start" | "end";
+  /** The trigger, for returning focus to it from a dialog the menu opened. */
+  triggerRef?: React.RefObject<HTMLElement | null>;
+  onTriggerKeyDown?: (e: KeyboardEvent<HTMLButtonElement>) => void;
 }) {
   const toast = useToast();
   const focusNext = useRef<(() => HTMLElement | null) | null>(null);
+  const menuId = useId();
 
   const attempt = (failure: string, f: () => void | Promise<void>) => {
     try {
@@ -78,14 +100,31 @@ export function DropdownMenu({
   return (
     <RMenu.Root modal={false}>
       <RMenu.Trigger asChild>
-        <IconButton size="sm" label={label} className={triggerClassName} data-testid={testId}>
-          {trigger}
-        </IconButton>
+        {textTrigger ? (
+          <button
+            ref={triggerRef as React.Ref<HTMLButtonElement>}
+            type="button"
+            aria-label={label}
+            className={triggerClassName}
+            data-testid={testId}
+            onKeyDown={onTriggerKeyDown}
+          >
+            {trigger}
+          </button>
+        ) : text !== undefined ? (
+          <Button ref={triggerRef as React.Ref<HTMLButtonElement>} variant="secondary" icon={trigger} aria-label={label} className={triggerClassName} data-testid={testId}>
+            {text}
+          </Button>
+        ) : (
+          <IconButton size="sm" label={label} className={triggerClassName} data-testid={testId}>
+            {trigger}
+          </IconButton>
+        )}
       </RMenu.Trigger>
       <RMenu.Portal>
         <RMenu.Content
           className="dn-menu"
-          align="end"
+          align={align}
           sideOffset={4}
           onCloseAutoFocus={(e) => {
             const next = focusNext.current;
@@ -115,17 +154,30 @@ export function DropdownMenu({
                 </RMenu.Item>
               );
             }
+            const shown =
+              entry.showValue === true && entry.value !== entry.hideValue
+                ? entry.options.find((o) => o.value === entry.value)?.label
+                : undefined;
+            const extra = entry.extra;
+            const descId = entry.description !== undefined ? `${menuId}-d${i}` : undefined;
             return (
               <RMenu.Sub key={entry.label}>
                 <RMenu.SubTrigger className="dn-menu-item">
                   {entry.icon}
                   <span>{entry.label}</span>
+                  {shown !== undefined && <span className="dn-menu-value">{shown}</span>}
                   <ChevronRight {...ICON} className="dn-menu-chevron" aria-hidden="true" />
                 </RMenu.SubTrigger>
                 <RMenu.Portal>
                   <RMenu.SubContent className="dn-menu" sideOffset={4} alignOffset={-4}>
+                    {descId !== undefined && (
+                      <span id={descId} className="dn-visually-hidden">
+                        {entry.description}
+                      </span>
+                    )}
                     <RMenu.RadioGroup
                       aria-label={entry.groupLabel}
+                      aria-describedby={descId}
                       value={entry.value}
                       onValueChange={(v) => {
                         if (v !== entry.value) attempt(entry.failure, () => entry.onChoose(v));
@@ -140,6 +192,15 @@ export function DropdownMenu({
                         </RMenu.RadioItem>
                       ))}
                     </RMenu.RadioGroup>
+                    {extra !== undefined && (
+                      <>
+                        <RMenu.Separator className="dn-menu-sep" />
+                        <RMenu.Item className="dn-menu-item" onSelect={() => attempt(extra.failure, extra.run)}>
+                          {extra.icon}
+                          <span>{extra.label}</span>
+                        </RMenu.Item>
+                      </>
+                    )}
                   </RMenu.SubContent>
                 </RMenu.Portal>
               </RMenu.Sub>

@@ -15,10 +15,14 @@ test-support = []
 # The workspace no-leftovers test seeds stored tool results through this (ADR-0022 §4);
 # never in a build.
 test-seams = []
+# Trust the throwaway TEST key (apps/desktop/models/test-key.pub) for the shipped list of
+# blocked models. Debug builds only.
+test-key = []
 
 [dependencies]
 zeroize.workspace = true
 dn-core.workspace = true
+dn-models.workspace = true
 dn-agent.workspace = true
 # Stored full tool results refuse revoked origins (`retention::check_writable`, ADR-0022).
 dn-store.workspace = true

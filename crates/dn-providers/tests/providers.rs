@@ -384,6 +384,33 @@ async fn openai_reasoning_model_policy() {
 }
 
 #[tokio::test]
+async fn the_lowest_reasoning_level_sends_low_effort() {
+    let srv = serve(vec![
+        Reply::sse("openai/text.sse"),
+        Reply::sse("openai/text.sse"),
+        Reply::sse("openai_compat/reasoning_text.sse"),
+    ])
+    .await;
+    let p = build(cfg("openai", ProviderKind::OpenAi, &srv.base)).unwrap();
+    // A caller that writes artifacts, and an explicit `Low` on a prose caller.
+    collect(&*p, request("byok:openai:gpt-5-mini", "artifact.update"))
+        .await
+        .unwrap();
+    let mut r = request("byok:openai:gpt-5-mini", "chat.reply");
+    r.reasoning = Reasoning::Low;
+    collect(&*p, r).await.unwrap();
+    // Chat Completions servers get `reasoning_effort`.
+    let q = build(chat_completions(&format!("{}/v1", srv.base))).unwrap();
+    let mut r = request(COMPAT_MODEL, "chat.reply");
+    r.reasoning = Reasoning::Low;
+    collect(&*q, r).await.unwrap();
+    let reqs = srv.requests();
+    assert_eq!(reqs[0].body["reasoning"], json!({"effort": "low"}));
+    assert_eq!(reqs[1].body["reasoning"], json!({"effort": "low"}));
+    assert_eq!(reqs[2].body["reasoning_effort"], "low");
+}
+
+#[tokio::test]
 async fn openai_bad_key_is_model_unavailable_with_add_key_and_no_key_echo() {
     let srv = serve(vec![Reply::json(401, "openai/unauthorized.json")]).await;
     let p = build(cfg("openai", ProviderKind::OpenAi, &srv.base)).unwrap();
@@ -1403,6 +1430,10 @@ async fn anthropic_native_web_search_sends_the_tool_and_returns_citations() {
             cited_text: Some("Rust 1.99 is out.".into()),
         }]
     );
+    assert!(
+        evs.iter().any(|e| matches!(e, StreamEvent::WebSearchRan)),
+        "the search is reported, cited or not"
+    );
     let at = |f: fn(&StreamEvent) -> bool| evs.iter().position(f).unwrap();
     assert!(
         at(|e| matches!(e, StreamEvent::WebCitations { .. }))
@@ -1519,6 +1550,10 @@ async fn openai_native_web_search_asks_for_search_and_returns_citations() {
             title: Some("Rust release".into()),
             cited_text: Some("Rust 1.99 is out.".into()),
         }]]
+    );
+    assert!(
+        evs.iter().any(|e| matches!(e, StreamEvent::WebSearchRan)),
+        "the search is reported, cited or not"
     );
     let at = |f: fn(&StreamEvent) -> bool| evs.iter().position(f).unwrap();
     assert!(
@@ -1641,6 +1676,10 @@ async fn gemini_native_web_search_grounds_and_returns_citations() {
             title: Some("example.org".into()),
             cited_text: Some("Rust 1.99 is out.".into()),
         }]]
+    );
+    assert!(
+        evs.iter().any(|e| matches!(e, StreamEvent::WebSearchRan)),
+        "the search is reported, cited or not"
     );
     let at = |f: fn(&StreamEvent) -> bool| evs.iter().position(f).unwrap();
     assert!(

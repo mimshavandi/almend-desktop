@@ -118,6 +118,9 @@ pub enum Approval {
     ChatGrant,
     /// The person answered a held call.
     Held,
+    /// The person answered a card because the chat had read content from outside, which
+    /// pauses "allow for this chat" (ADR-0033 §3.5).
+    AfterRead,
 }
 
 impl Approval {
@@ -128,6 +131,7 @@ impl Approval {
             Self::ThisCall => "this_call",
             Self::ChatGrant => "chat_grant",
             Self::Held => "held",
+            Self::AfterRead => "after_read",
         }
     }
 
@@ -138,6 +142,7 @@ impl Approval {
             "this_call" => Self::ThisCall,
             "chat_grant" => Self::ChatGrant,
             "held" => Self::Held,
+            "after_read" => Self::AfterRead,
             _ => return None,
         })
     }
@@ -149,6 +154,11 @@ pub enum Outcome {
     Done,
     Refused,
     Failed,
+    /// Shown only: the call may have gone through and the person hasn't said whether it did.
+    /// Never stored; read from the ledger row the activity row belongs to.
+    Waiting,
+    /// Shown only: the person said the call did not happen.
+    NotDone,
 }
 
 impl Outcome {
@@ -157,6 +167,8 @@ impl Outcome {
             Self::Done => "done",
             Self::Refused => "refused",
             Self::Failed => "failed",
+            Self::Waiting => "waiting",
+            Self::NotDone => "not_done",
         }
     }
 
@@ -165,6 +177,8 @@ impl Outcome {
             "done" => Self::Done,
             "refused" => Self::Refused,
             "failed" => Self::Failed,
+            "waiting" => Self::Waiting,
+            "not_done" => Self::NotDone,
             _ => return None,
         })
     }
@@ -190,6 +204,8 @@ pub struct NewEntry {
     pub origins: Origins,
     /// The device that answered a held call, by the name it had then.
     pub via_device: Option<String>,
+    /// The ledger row of the call, when it has one (a write).
+    pub ledger_key: Option<String>,
 }
 
 /// A stored row, as the list shows it.
@@ -212,6 +228,13 @@ pub struct Entry {
     pub arguments: Option<String>,
     pub fingerprint: Option<String>,
     pub via_device: Option<String>,
+    /// For a call whose outcome was unknown: the key to answer with, while the answer can be
+    /// given or taken back.
+    pub settle_key: Option<String>,
+    /// The person's answer settled this row (its `outcome` is then Done or NotDone).
+    pub confirmed: bool,
+    /// When they answered.
+    pub answered_at_ms: Option<i64>,
 }
 
 /// A new per-install fingerprint key: 32 random bytes, hex.
@@ -380,6 +403,19 @@ pub fn record_if(
     if !keep() {
         return Ok(false);
     }
+    record_in(&tx, e, redacted, now_ms, key)?;
+    tx.commit()?;
+    Ok(true)
+}
+
+/// The write of [`record_if`], inside the caller's transaction (which commits it).
+pub(crate) fn record_in(
+    tx: &Connection,
+    e: &NewEntry,
+    redacted: Option<&serde_json::Value>,
+    now_ms: i64,
+    key: Option<&str>,
+) -> Result<(), ActivityError> {
     let args_text = e.arguments.to_string();
     let sensitive = e.risk == Some(RiskTier::Sensitive);
     let print = key
@@ -387,7 +423,7 @@ pub fn record_if(
         .map(|k| fingerprint(k, &args_text));
     let keep_text = match e.risk {
         None => false,
-        Some(RiskTier::Sensitive) => keep_full_text(&tx)?,
+        Some(RiskTier::Sensitive) => keep_full_text(tx)?,
         Some(_) => true,
     } && !e.arguments.is_null();
     let arguments = if keep_text {
@@ -400,8 +436,8 @@ pub fn record_if(
     tx.execute(
         "INSERT INTO tool_activity (at_ms, capability_id, title, server_id, risk, who_kind,
              who_id, who_name, job_name, approval, result, reason, arguments, fingerprint, origins,
-             via_device)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+             via_device, ledger_key)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
         params![
             now_ms,
             e.capability_id,
@@ -420,11 +456,11 @@ pub fn record_if(
             print,
             origins,
             e.via_device,
+            e.ledger_key,
         ],
     )?;
-    sweep(&tx, now_ms)?;
-    tx.commit()?;
-    Ok(true)
+    sweep(tx, now_ms)?;
+    Ok(())
 }
 
 /// Where `truncate` says it cut.
@@ -468,18 +504,33 @@ pub fn list(conn: &Connection, f: &Filter, limit: usize) -> Result<Vec<Entry>, A
     });
     let chat_ids = serde_json::to_string(&f.chat_ids).unwrap_or_else(|_| "[]".into());
     let mut stmt = conn.prepare(
-        "SELECT id, at_ms, source, capability_id, title, server_id, risk, who_kind, who_id,
-                who_name, job_name, approval, result, reason, arguments, fingerprint, via_device
-         FROM tool_activity
-         WHERE (?1 IS NULL OR (?1 = 'node' AND source <> 'local')
-                OR (?1 <> 'node' AND source = 'local' AND who_kind = ?1))
-           AND (?2 IS NULL OR result = ?2)
-           AND (?3 IS NULL OR title LIKE ?3 ESCAPE '\\' OR capability_id LIKE ?3 ESCAPE '\\'
-                OR server_id LIKE ?3 ESCAPE '\\'
-                OR who_name LIKE ?3 ESCAPE '\\' OR job_name LIKE ?3 ESCAPE '\\'
-                OR (who_kind = 'chat' AND who_id IN (SELECT value FROM json_each(?6))))
-           AND (?4 IS NULL OR id < ?4)
-         ORDER BY id DESC LIMIT ?5",
+        "SELECT a.id, a.at_ms, a.source, a.capability_id, a.title, a.server_id, a.risk,
+                a.who_kind, a.who_id, a.who_name, a.job_name, a.approval,
+                CASE
+                  WHEN l.status = 'unknown' THEN 'waiting'
+                  WHEN l.status = 'failed' AND l.resolved_at_ms IS NOT NULL THEN 'not_done'
+                  WHEN l.status = 'succeeded' AND l.resolved_at_ms IS NOT NULL THEN 'done'
+                  ELSE a.result END AS shown,
+                CASE
+                  WHEN l.status = 'unknown' THEN a.reason
+                  WHEN l.resolved_at_ms IS NOT NULL THEN NULL
+                  ELSE a.reason END,
+                a.arguments, a.fingerprint, a.via_device,
+                CASE WHEN l.status = 'unknown' OR l.resolved_at_ms IS NOT NULL
+                     THEN a.ledger_key END,
+                (l.resolved_at_ms IS NOT NULL) AS confirmed,
+                l.resolved_at_ms
+         FROM tool_activity a
+         LEFT JOIN tool_ledger_runs l ON l.idempotency_key = a.ledger_key
+         WHERE (?1 IS NULL OR (?1 = 'node' AND a.source <> 'local')
+                OR (?1 <> 'node' AND a.source = 'local' AND a.who_kind = ?1))
+           AND (?2 IS NULL OR shown = ?2)
+           AND (?3 IS NULL OR a.title LIKE ?3 ESCAPE '\\' OR a.capability_id LIKE ?3 ESCAPE '\\'
+                OR a.server_id LIKE ?3 ESCAPE '\\'
+                OR a.who_name LIKE ?3 ESCAPE '\\' OR a.job_name LIKE ?3 ESCAPE '\\'
+                OR (a.who_kind = 'chat' AND a.who_id IN (SELECT value FROM json_each(?6))))
+           AND (?4 IS NULL OR a.id < ?4)
+         ORDER BY a.id DESC LIMIT ?5",
     )?;
     let rows = stmt.query_map(
         params![
@@ -518,6 +569,9 @@ pub fn list(conn: &Connection, f: &Filter, limit: usize) -> Result<Vec<Entry>, A
                 arguments: r.get(14)?,
                 fingerprint: r.get(15)?,
                 via_device: r.get(16)?,
+                settle_key: r.get(17)?,
+                confirmed: r.get::<_, Option<bool>>(18)?.unwrap_or(false),
+                answered_at_ms: r.get(19)?,
             })
         },
     )?;
@@ -1327,6 +1381,7 @@ mod tests {
             arguments: args,
             origins: Origins::new(),
             via_device: None,
+            ledger_key: None,
         }
     }
 
