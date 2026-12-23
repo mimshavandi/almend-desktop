@@ -1438,14 +1438,20 @@ mod memory_watch_tests {
 mod windows_memory_watch_tests {
     use super::{MemoryCheck, MemoryWatch};
 
-    /// `cmd` that starts a `ping` three seconds in (after the job is made) and another that
-    /// lasts: a program whose later child must join the job.
+    /// `cmd` that runs a `powershell` for three seconds, then another that lasts (so a later
+    /// child must join the job). No `ping`: it ended at once with exit code 1 on the CI runner.
     fn program_with_a_child() -> std::process::Child {
         use std::os::windows::process::CommandExt;
         // `raw_arg`: no quoting, so `cmd` reads the line as typed (a quoted line made it
         // fail at once, and the program was gone before the first check).
         std::process::Command::new("cmd")
-            .raw_arg("/C ping -n 3 127.0.0.1 > nul & ping -n 30 127.0.0.1 > nul")
+            .raw_arg(
+                "/C powershell -NoProfile -Command Start-Sleep 3 & \
+                 powershell -NoProfile -Command Start-Sleep 30",
+            )
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap()
     }
