@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 const LOAD_SECONDS: u64 = 30;
 const PRINT_SECONDS: u64 = 60;
+const TITLE_SECONDS: u64 = 5;
 
 struct Outcome {
     done: Cell<bool>,
@@ -104,6 +105,17 @@ pub fn print_html_to_pdf(html: &str, page: Page, out: &Path) -> Result<(), Print
         return Err(PrintError::LoadTimeout(LOAD_SECONDS));
     }
 
+    // The PDF's title is the print job's title. WebKit sets the view's title a moment after
+    // the load finishes, and on a loaded machine that moment may be long enough for the job
+    // to start untitled, so wait (a few seconds at most; a document may have no title) for it.
+    // SAFETY: reading a property of a live view.
+    pump(
+        || unsafe { web.title() }.is_some_and(|t| t.length() > 0),
+        TITLE_SECONDS,
+    );
+    // SAFETY: reading a property of a live view.
+    let title = unsafe { web.title() };
+
     let url = NSURL::fileURLWithPath(&NSString::from_str(&out.to_string_lossy()));
     // SAFETY: the shared print info is copied before it's changed; the keys and values are
     // the documented ones for saving a job to a file.
@@ -118,6 +130,7 @@ pub fn print_html_to_pdf(html: &str, page: Page, out: &Path) -> Result<(), Print
         info.dictionary()
             .setObject_forKey(&url, ProtocolObject::from_ref(NSPrintJobSavingURL));
         let operation = web.printOperationWithPrintInfo(&info);
+        operation.setJobTitle(title.as_deref());
         operation.setShowsPrintPanel(false);
         operation.setShowsProgressPanel(false);
         operation
