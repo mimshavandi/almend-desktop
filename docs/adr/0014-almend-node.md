@@ -1,23 +1,23 @@
-# ADR-0014: Demios Node: the engine run headless on the user's own machine or server, with paired clients
+# ADR-0014: Almend Node: the engine run headless on the user's own machine or server, with paired clients
 
-**Status:** Accepted (owner, 2026-11-26), amended (§4a, owner 2026-11-26; §9a, owner 2026-11-27); §6a accepted (lead, by the owner's delegation, 2026-12-10); §7 amended (database encryption, [ADR-0038](0038-local-data-encryption.md), 2026-12-20) · **Date:** 2026-11-25 (amended 2026-11-26: offline notice; amended 2026-11-26: §4a remote access; amended 2026-11-27: §9a licence; proposed 2026-12-02, revised 2026-12-10: §6a add-on consent on a Node) · **Deciders:** project owner, lead · **Amended by:** [ADR-0025](0025-node-is-a-role.md) (accepted 2026-12-11: the Node is a role that every desktop can hold and that can move; touches §1, §2, §4a, §6a, §9, §9a) · **Extends:** [ADR-0001](0001-repo-and-crate-layout.md), [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md), [ADR-0016](0016-demios-relay.md) · **Issue:** #203
+**Status:** Accepted (owner, 2026-11-26), amended (§4a, owner 2026-11-26; §9a, owner 2026-11-27); §6a accepted (lead, by the owner's delegation, 2026-12-10); §7 amended (database encryption, [ADR-0038](0038-local-data-encryption.md), 2026-12-20) · **Date:** 2026-11-25 (amended 2026-11-26: offline notice; amended 2026-11-26: §4a remote access; amended 2026-11-27: §9a licence; proposed 2026-12-02, revised 2026-12-10: §6a add-on consent on a Node) · **Deciders:** project owner, lead · **Amended by:** [ADR-0025](0025-node-is-a-role.md) (accepted 2026-12-11: the Node is a role that every desktop can hold and that can move; touches §1, §2, §4a, §6a, §9, §9a) · **Extends:** [ADR-0001](0001-repo-and-crate-layout.md), [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md), [ADR-0016](0016-almend-relay.md) · **Issue:** #203
 
 > **Note (2026-12-20):** a paired desktop can open a pairing from the app, as §2 says ("on an already paired device"). `PROTOCOL_MINOR` goes to 11 (10 is message versions); dn-sync `transport::Message` gains `PairStart`, `PairOffer`, `PairStatus`, `PairAnswer`, `PairCancel`, `PairProgress` and `PairRefused`. The Node runs the pairing with the same control session as `dn node pair`, so there is one pairing implementation. Only a desktop member can start one, only while the Node's licence can be used; the Node holds one pairing at a time (from the app or `dn node pair`); only the desktop that opened it sees its progress, answers the check numbers or closes it; the answer carries the attempt and the numbers it was shown, and the Node acts only on an answer for the attempt it waits on; numbers nobody answers are declined after five minutes. The text below stays as it was decided.
 
 ## Context
-Everything in Demios runs inside the desktop app today. When the app is closed or the computer sleeps, nothing runs:
+Everything in Almend runs inside the desktop app today. When the app is closed or the computer sleeps, nothing runs:
 - an add-on's background jobs (ADR-0013) stop;
 - a phone has nothing to talk to;
 - work that should happen overnight, such as a daily summary, waits until the user opens the app.
 
-The owner decided that always-on work runs on a **Demios Node**: the same Rust engine, run headless as a service.
+The owner decided that always-on work runs on a **Almend Node**: the same Rust engine, run headless as a service.
 - **For now, a Node runs only on hardware the user controls:** their own computer (a home PC, a Mac mini), a NAS, or a VPS they rent.
-- **A Node hosted by Demios is deferred.** It isn't part of this ADR.
+- **A Node hosted by Almend is deferred.** It isn't part of this ADR.
 - **The desktop app, and later a phone app, are clients** that pair with the Node.
 
 This ADR decides the Node's shape: pairing, sync, models, approvals, secrets, operation and installation. It doesn't implement it.
 
-**Be honest about what a Node is.** A Node holds the user's data **decrypted**: chats, memory, settings, provider keys and tool tokens. It has to, because it runs models and tools on that data while no client is awake. "End-to-end encrypted" in this ADR means that **nothing between the devices and the Node** can read it: not the network, not a relay, not Demios. It does **not** mean the Node's own disk, memory or administrator can't read it. Whoever controls the Node's machine controls the data. On a VPS, that includes the hosting provider.
+**Be honest about what a Node is.** A Node holds the user's data **decrypted**: chats, memory, settings, provider keys and tool tokens. It has to, because it runs models and tools on that data while no client is awake. "End-to-end encrypted" in this ADR means that **nothing between the devices and the Node** can read it: not the network, not a relay, not Almend. It does **not** mean the Node's own disk, memory or administrator can't read it. Whoever controls the Node's machine controls the data. On a VPS, that includes the hosting provider.
 
 ## Decision
 
@@ -63,16 +63,16 @@ This ADR decides the Node's shape: pairing, sync, models, approvals, secrets, op
   - Text that two devices change at once keeps both versions and shows a conflict. It never silently picks one.
   - The details (record format, clock, compaction) go into a `dn-sync` design note before implementation.
 
-### 4. The Node never needs Demios servers
-- **Pairing, sync, models, tools and approvals all work with no Demios server.** Devices connect to the Node directly or through a Relay the user runs (§4a).
+### 4. The Node never needs Almend servers
+- **Pairing, sync, models, tools and approvals all work with no Almend server.** Devices connect to the Node directly or through a Relay the user runs (§4a).
 - **How a client reaches the Node** is set by §4a (amended 2026-11-26): on the same network directly, elsewhere through a Relay, and an opened path (a VPN or overlay, a forwarded port or a reverse proxy) only if the user chooses it. TLS is still end to end with the pinned keys, so a proxy that terminates TLS breaks pairing on purpose.
-- **The Demios Relay is optional** (ADR-0016). It's an encrypted store-and-forward mailbox service: when two devices aren't online at the same time, a device delivers its sealed changes, approvals or notifications to the other's mailbox there. It holds ciphertext only (§3), never decrypts and holds no keys. ADR-0016 states what it can still see: mailbox ids, timing and sizes.
-  - **A Node can run its own Relay** (ADR-0016 §7), so even store-and-forward needs no Demios server.
+- **The Almend Relay is optional** (ADR-0016). It's an encrypted store-and-forward mailbox service: when two devices aren't online at the same time, a device delivers its sealed changes, approvals or notifications to the other's mailbox there. It holds ciphertext only (§3), never decrypts and holds no keys. ADR-0016 states what it can still see: mailbox ids, timing and sizes.
+  - **A Node can run its own Relay** (ADR-0016 §7), so even store-and-forward needs no Almend server.
   - **Without any Relay,** devices sync only when they reach the Node directly, and Settings › Node says so.
 - **Push to a phone is the one exception the platforms impose.** iOS and Android deliver background notifications only through Apple's and Google's push services, which need a sender that holds the app's push credentials. So:
   - **Without push, nothing breaks.** Approvals wait until a device connects. The desktop app keeps a live connection while it runs.
   - **Push is opt-in per device.** The Node can send a **content-free** wake-up ("1 approval waiting", nothing about what it is) through either:
-    - the Demios-hosted Relay (ADR-0016 §4.2), which sends the fixed wake-up and sees the device's push token. Official app push can only come from there, because it needs the app's push credentials; or
+    - the Almend-hosted Relay (ADR-0016 §4.2), which sends the fixed wake-up and sees the device's push token. Official app push can only come from there, because it needs the app's push credentials; or
     - the user's own push server (UnifiedPush or ntfy on Android), from the Node or the user's own Relay.
 
     The device then connects to the Node directly to read and answer.
@@ -131,10 +131,10 @@ This ADR decides the Node's shape: pairing, sync, models, approvals, secrets, op
 - **Docker or Podman** (§9): the image and the example compose file publish **no port**. Direct access on the home network needs either host networking or publishing the port on a local address only, and the install docs show both.
 
 #### Checked against §4 and ADR-0016
-- **"The Node never needs Demios servers" stays true.**
+- **"The Node never needs Almend servers" stays true.**
   - On the same network, nothing else is involved.
   - Away from it, the user can run their own Relay (ADR-0016 §7).
-  - With the hosted Relay, a Demios server carries ciphertext only, and sees what ADR-0016 §3 lists.
+  - With the hosted Relay, an Almend server carries ciphertext only, and sees what ADR-0016 §3 lists.
   - What changes: **the hosted or own Relay becomes the default away-from-home path.** The pairing screen and Settings › Node say so, and say what the Relay sees: mailbox ids, timing and sizes for all remote traffic.
 - **ADR-0016 needs no change.** Restricted mailboxes with delivery grants, the size limits, long-poll and WebSocket, and the open one-message mailbox are all there already. Pairing through the Relay is a new use of the invitation pattern (§4.4), and is listed here rather than there.
 - **Push (§4) is unchanged:** content-free and opt-in per device.
@@ -494,9 +494,9 @@ Each path runs the Node as a **dedicated, unprivileged user**, with its data in 
 
 | Option | Always on | Privacy | Effort | Notes |
 |---|---|---|---|---|
-| **A. Headless Node on the user's hardware (chosen)** | Yes, while their machine is on | Data on hardware they control; decrypted there | Medium | Same engine; no Demios servers needed |
+| **A. Headless Node on the user's hardware (chosen)** | Yes, while their machine is on | Data on hardware they control; decrypted there | Medium | Same engine; no Almend servers needed |
 | B. Keep the desktop app running (no sleep, login item) | Only while the computer is awake and logged in | Same as today | Low | Doesn't cover a phone, or a laptop that closes |
-| C. Demios-hosted Node | Yes | Demios would hold decrypted data | High (operations, security, compliance) | Deferred by the owner |
+| C. Almend-hosted Node | Yes | Almend would hold decrypted data | High (operations, security, compliance) | Deferred by the owner |
 | D. Run jobs on the phone | No (OS background limits) | On the phone | High | Not reliable on iOS or Android |
 
 ### Pairing
@@ -528,7 +528,7 @@ Each path runs the Node as a **dedicated, unprivileged user**, with its data in 
 
 ## Trade-offs
 - **The Node holds decrypted data.** That's the cost of always-on work. A machine at home keeps it in the user's hands. A VPS puts it in the hands of the hosting provider too. The docs and the pairing screen say so, in plain words.
-- **A live connection to the Node** from outside the home network needs the user's own VPN or forwarded port. That's harder to set up, and it keeps Demios out of the data path. The optional Relay (ADR-0016) covers the case where devices aren't online together, with ciphertext only, and the user can run their own.
+- **A live connection to the Node** from outside the home network needs the user's own VPN or forwarded port. That's harder to set up, and it keeps Almend out of the data path. The optional Relay (ADR-0016) covers the case where devices aren't online together, with ciphertext only, and the user can run their own.
 - **No phone push without a push service** is a platform limit, not a choice. Push is opt-in, content-free, and approvals still work without it, just later.
 - **Held approvals make unattended work slower.** That's deliberate: an approval needs a person.
 - **Full copies on every runtime** cost disk space, and widen where data lives. They also make the app work offline, with or without the Node. Removing a device can't wipe a device that's offline or stolen, and the confirmation says so.

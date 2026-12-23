@@ -1,6 +1,6 @@
 # Running the Almend Relay
 
-The Relay is a small mailbox service ([ADR-0016](adr/0016-demios-relay.md)). Today it carries only pairing and approvals. It holds encrypted messages it can't read.
+The Relay is a small mailbox service ([ADR-0016](adr/0016-almend-relay.md)). Today it carries only pairing and approvals. It holds encrypted messages it can't read.
 
 ## Build
 
