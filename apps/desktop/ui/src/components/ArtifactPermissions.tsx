@@ -128,7 +128,7 @@ export interface ArtifactPermissionsProps {
   newest: boolean;
   /** The view's host-drawn part under the bar (the notices). */
   noticeSlot: HTMLElement;
-  /** A new value opens the Permissions… dialog (from the artifact's "…" menu); 0 opens nothing. */
+  /** A value that changes while this is mounted opens the Permissions… dialog (from the artifact's "…" menu); the value at mount opens nothing. */
   openRequest: number;
   /** The "…" menu's button, where focus goes back when the dialog was opened from the menu. */
   menuTrigger: RefObject<HTMLButtonElement | null>;
@@ -172,9 +172,12 @@ export function ArtifactPermissions(p: ArtifactPermissionsProps) {
     if (asksAnything) void refresh();
   }, [refresh, asksAnything, version]);
 
-  // The "…" menu asked for the dialog.
+  // The "…" menu asked for the dialog. Only a value that changed while this artifact is shown
+  // opens it: the counter outlives a switch to another artifact, which mounts this again.
+  const handledRequest = useRef(openRequest);
   useEffect(() => {
-    if (openRequest === 0) return;
+    if (openRequest === handledRequest.current) return;
+    handledRequest.current = openRequest;
     setReturnTo(menuTrigger);
     setDialog(true);
   }, [openRequest, menuTrigger]);

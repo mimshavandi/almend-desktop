@@ -1,4 +1,4 @@
-// The artifact header's "…" menu (Design System ArtifactHeader, approved 2026-12-19): About (type,
+// The artifact header's "…" menu (Design System ArtifactHeader): About (type,
 // who made it, the version line), Versions, Next and Previous, Restore, and Permissions… with
 // what is allowed or how many answers are waiting. The pane draws it in the view's bar slot.
 

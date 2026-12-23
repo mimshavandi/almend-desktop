@@ -1,4 +1,4 @@
-// Design System ArtifactHeader (approved 2026-12-19): the bar's "…" menu, Back to latest lives in
+// Design System ArtifactHeader: the bar's "…" menu, Back to latest lives in
 // the sandbox view (its own tests), the shortcuts and what is announced.
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";

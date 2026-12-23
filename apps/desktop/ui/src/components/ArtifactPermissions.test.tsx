@@ -287,6 +287,67 @@ describe("ArtifactPermissions", () => {
     expect(calls.filter((c) => c === "storage=true")).toHaveLength(1);
   });
 
+  it("a Permissions… opened before doesn't open by itself on another artifact", async () => {
+    const { api } = fake({ grants: [{ capability: "storage", allowed: true, paused: false, decided_at: "x" }] });
+    const barSlot = document.createElement("div");
+    const noticeSlot = document.createElement("div");
+    document.body.append(barSlot, noticeSlot);
+    // As in the pane: the request counter outlives the dialog, which is keyed by artifact.
+    function Pane() {
+      const [request, setRequest] = useState(0);
+      const [artifact, setArtifact] = useState("a1");
+      const trigger = useRef<HTMLButtonElement>(null);
+      return (
+        <>
+          <button ref={trigger} type="button" onClick={() => setRequest((r) => r + 1)}>
+            Open permissions
+          </button>
+          <button type="button" onClick={() => setArtifact("a2")}>
+            Other artifact
+          </button>
+          <ArtifactPermissions
+            key={artifact}
+            api={api}
+            conversationId="c1"
+            artifactId={artifact}
+            title="Habit tracker"
+            asks={["storage"]}
+            version={2}
+            newest
+            noticeSlot={noticeSlot}
+            notNow={false}
+            onNotNow={() => {}}
+            modelLine={() => null}
+            onReload={() => {}}
+            openRequest={request}
+            menuTrigger={trigger}
+            onSummary={() => {}}
+          />
+        </>
+      );
+    }
+    render(
+      <TooltipProvider>
+        <ToastProvider>
+          <Pane />
+        </ToastProvider>
+      </TooltipProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Open permissions" }));
+    const d = await screen.findByRole("dialog");
+    fireEvent.click(within(d).getAllByRole("button", { name: "Close" }).at(-1)!);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Other artifact" }));
+    // Give a wrongly opened dialog the time to show.
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // A new request still opens it there.
+    fireEvent.click(screen.getByRole("button", { name: "Open permissions" }));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+  });
+
   it("Clear storage asks first, focused on Keep", async () => {
     const { api, calls } = fake({ grants: [{ capability: "storage", allowed: true, paused: false, decided_at: "x" }], used: 1_258_291 });
     const { barSlot, events } = setup(api);

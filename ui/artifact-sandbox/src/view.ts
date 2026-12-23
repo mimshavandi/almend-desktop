@@ -1,6 +1,6 @@
 // Artifact pane chrome (docs/design/design-system.md §4 "Artifact pane chrome"): one bar with the
 // title, the "AI-generated" badge and the host's slot (where the app draws its "…" menu with the
-// type, the versions and the permissions: Design System ArtifactHeader, approved 2026-12-19); the
+// type, the versions and the permissions: Design System ArtifactHeader); the
 // older-version banner with Back to latest and Restore; the sandboxed frame, and the states
 // loading (render skeleton) · ready · runtime error (error bar + "Ask to fix") · network blocked
 // (inline notice + per-artifact toggle). Framework-agnostic DOM; styled only with `--dn-*`
@@ -203,7 +203,7 @@ export class ArtifactView {
     const oldText = el("span");
     const oldActions = el("span", { class: "dn-av-old-actions" });
     const backToLatest = el("button", { type: "button", "data-testid": "version-latest" }, "Back to latest");
-    const restore = el("button", { type: "button", "data-testid": "version-restore" }, "Restore this version");
+    const restore = el("button", { type: "button", "data-testid": "version-restore" }, "Restore");
     oldActions.append(backToLatest, restore);
     old.append(oldText, oldActions);
     old.hidden = true;

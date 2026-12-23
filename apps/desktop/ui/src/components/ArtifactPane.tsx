@@ -1,7 +1,7 @@
 // Right-hand artifact pane (ADR-0004, T-ART-06; design standard §4). The renderer and its
 // chrome (the one-row bar, the older-version banner, error bar + Ask to fix, network notice) come
 // from ui/artifact-sandbox; this component lists the chat's artifacts, mounts that view and draws
-// the bar's "…" menu (Design System ArtifactHeader, approved 2026-12-19).
+// the bar's "…" menu (Design System ArtifactHeader).
 // The sandbox package is loaded only when an artifact is shown (its renderers are large).
 
 import { ArrowLeft, Code2, FileText, Image, LayoutTemplate, Network, Sparkles } from "lucide-react";
@@ -103,8 +103,7 @@ export const FRAME_SHORTCUTS: ReadonlySet<string> = new Set(["n", ",", "\\"]);
 export const FRAME_SHORTCUT_GAP_MS = 500;
 
 /**
- * Previous and next version: ⌥⌘← and ⌥⌘→ on macOS, Ctrl+Alt+← and → elsewhere (ArtifactHeader,
- * owner decision 3).
+ * Previous and next version: ⌥⌘← and ⌥⌘→ on macOS, Ctrl+Alt+← and → elsewhere (ArtifactHeader).
  */
 export function versionKey(k: KeyPress, mac = isMac): "prev" | "next" | null {
   const mods = mac ? k.meta && k.alt && !k.ctrl : k.ctrl && k.alt && !k.meta;
