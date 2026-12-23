@@ -52,7 +52,10 @@ const KDF_PBKDF2: u8 = 1;
 const SALT_LEN: usize = 16;
 /// magic, kdf, rounds, salt
 const HEADER_LEN: usize = 8 + 1 + 4 + SALT_LEN;
-const HKDF_INFO: &[u8] = b"demios secrets file v1";
+const HKDF_INFO: &[u8] = b"almend secrets file v1";
+/// The label files were written under before the rename. A file made under it still opens,
+/// and is saved again under [`HKDF_INFO`] at once.
+const HKDF_INFO_LEGACY: &[u8] = b"demios secrets file v1";
 const MAX_ENTRIES: usize = 4096;
 
 /// Where an encrypted file's key comes from.
@@ -377,10 +380,19 @@ fn random<const N: usize>() -> Result<[u8; N], SecretError> {
 }
 
 fn file_key(master: &[u8; 32], salt: &[u8; SALT_LEN]) -> Result<Zeroizing<[u8; 32]>, SecretError> {
+    file_key_under(master, salt, HKDF_INFO)
+}
+
+fn file_key_under(
+    master: &[u8; 32],
+    salt: &[u8; SALT_LEN],
+    info: &[u8],
+) -> Result<Zeroizing<[u8; 32]>, SecretError> {
     let crypto = || unavailable("key derivation failed");
     let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, salt).extract(master);
+    let infos = [info];
     let okm = prk
-        .expand(&[HKDF_INFO], hkdf::HKDF_SHA256)
+        .expand(&infos, hkdf::HKDF_SHA256)
         .map_err(|_| crypto())?;
     let mut key = Zeroizing::new([0u8; 32]);
     okm.fill(key.as_mut()).map_err(|_| crypto())?;
@@ -572,7 +584,15 @@ impl EncryptedFileStore {
             state: Mutex::new(None),
         };
         let unlocked = match store.read_file()? {
-            Some(bytes) => store.decrypt(&bytes, KDF_EXTERNAL, |_, salt| file_key(master, salt))?,
+            Some(bytes) => {
+                let (unlocked, legacy) = store.decrypt(&bytes, KDF_EXTERNAL, |_, salt, info| {
+                    file_key_under(master, salt, info)
+                })?;
+                if legacy {
+                    store.write(&unlocked)?;
+                }
+                unlocked
+            }
             None => {
                 let salt = random::<SALT_LEN>()?;
                 let unlocked = Unlocked {
@@ -657,8 +677,8 @@ impl EncryptedFileStore {
         &self,
         bytes: &[u8],
         expected_kdf: u8,
-        derive: impl FnOnce(u32, &[u8; SALT_LEN]) -> Result<Zeroizing<[u8; 32]>, SecretError>,
-    ) -> Result<Unlocked, SecretError> {
+        derive: impl Fn(u32, &[u8; SALT_LEN], &[u8]) -> Result<Zeroizing<[u8; 32]>, SecretError>,
+    ) -> Result<(Unlocked, bool), SecretError> {
         if bytes.len() < HEADER_LEN + NONCE_LEN + AES_256_GCM.tag_len()
             || &bytes[..8] != MAGIC_ENCRYPTED
         {
@@ -684,25 +704,43 @@ impl EncryptedFileStore {
         }
         let mut salt = [0u8; SALT_LEN];
         salt.copy_from_slice(&head[13..]);
-        let key = aead_key(&*derive(iterations, &salt)?)?;
-        let nonce = Nonce::try_assume_unique_for_key(&bytes[HEADER_LEN..HEADER_LEN + NONCE_LEN])
-            .map_err(|_| damaged(&self.path))?;
-        let mut sealed = Zeroizing::new(bytes[HEADER_LEN + NONCE_LEN..].to_vec());
-        let plain = key
-            .open_in_place(nonce, Aad::from(&head[..]), &mut sealed)
-            .map_err(|_| {
-                SecretError::Denied(if kdf == KDF_PBKDF2 {
-                    "wrong passphrase, or the secrets file was changed".into()
-                } else {
-                    "the key doesn't open the secrets file, or the file was changed".into()
-                })
-            })?;
-        let entries = decode_entries(plain).ok_or_else(|| damaged(&self.path))?;
-        Ok(Unlocked {
-            key,
-            header: head,
-            entries,
-        })
+        let key = aead_key(&*derive(iterations, &salt, HKDF_INFO)?)?;
+        let open = |key: &LessSafeKey| {
+            let nonce =
+                Nonce::try_assume_unique_for_key(&bytes[HEADER_LEN..HEADER_LEN + NONCE_LEN])
+                    .map_err(|_| damaged(&self.path))?;
+            let mut sealed = Zeroizing::new(bytes[HEADER_LEN + NONCE_LEN..].to_vec());
+            let plain = key
+                .open_in_place(nonce, Aad::from(&head[..]), &mut sealed)
+                .map_err(|_| {
+                    SecretError::Denied(if kdf == KDF_PBKDF2 {
+                        "wrong passphrase, or the secrets file was changed".into()
+                    } else {
+                        "the key doesn't open the secrets file, or the file was changed".into()
+                    })
+                })?;
+            decode_entries(plain).ok_or_else(|| damaged(&self.path))
+        };
+        // A file written before the rename was keyed under the old label: it opens under
+        // that, is held under the new key, and the caller saves it again.
+        let (entries, legacy) = match open(&key) {
+            Ok(entries) => (entries, false),
+            Err(first) => {
+                let old = aead_key(&*derive(iterations, &salt, HKDF_INFO_LEGACY)?)?;
+                match open(&old) {
+                    Ok(entries) => (entries, true),
+                    Err(_) => return Err(first),
+                }
+            }
+        };
+        Ok((
+            Unlocked {
+                key,
+                header: head,
+                entries,
+            },
+            legacy,
+        ))
     }
 
     fn write(&self, unlocked: &Unlocked) -> Result<(), SecretError> {
@@ -799,9 +837,16 @@ impl ServerStore for EncryptedFileStore {
         let bytes = self.read_file()?.ok_or_else(|| {
             unavailable("there's no secrets file yet; create one with `dn node unlock --new`")
         })?;
-        let unlocked = self.decrypt(&bytes, KDF_PBKDF2, |iterations, salt| {
-            file_key(&*passphrase_master(passphrase, salt, iterations)?, salt)
+        let (unlocked, legacy) = self.decrypt(&bytes, KDF_PBKDF2, |iterations, salt, info| {
+            file_key_under(
+                &*passphrase_master(passphrase, salt, iterations)?,
+                salt,
+                info,
+            )
         })?;
+        if legacy {
+            self.write(&unlocked)?;
+        }
         *self.lock() = Some(unlocked);
         Ok(())
     }
@@ -942,6 +987,97 @@ mod tests {
 
     fn id() -> SecretId {
         SecretId::provider("openai")
+    }
+
+    /// Rewrites the file the way the first previews did: keyed under the old label.
+    fn rewrite_under_the_old_label(store: &EncryptedFileStore, master: &[u8; 32]) {
+        store
+            .with_unlocked(|u| {
+                let mut salt = [0u8; SALT_LEN];
+                salt.copy_from_slice(&u.header[13..]);
+                u.key = aead_key(&*file_key_under(master, &salt, HKDF_INFO_LEGACY)?)?;
+                store.write(u)
+            })
+            .unwrap();
+    }
+
+    /// Whether the file opens with the current label alone.
+    fn opens_under_the_current_label_only(path: &std::path::Path, master: &[u8; 32]) -> bool {
+        let store = EncryptedFileStore {
+            path: path.to_path_buf(),
+            source: ext(),
+            state: Mutex::new(None),
+        };
+        let bytes = fs::read(path).unwrap();
+        store
+            .decrypt(&bytes, KDF_EXTERNAL, |_, salt, info| {
+                if info == HKDF_INFO {
+                    file_key_under(master, salt, info)
+                } else {
+                    Err(unavailable("no old label"))
+                }
+            })
+            .map(|(_, legacy)| !legacy)
+            .unwrap_or(false)
+    }
+
+    #[test]
+    fn a_file_keyed_under_the_old_label_opens_and_is_saved_again_under_the_new_one() {
+        let dir = TempDir::new();
+        let path = dir.0.join(ENCRYPTED_FILE);
+        let store = EncryptedFileStore::open_with_key(path.clone(), ext(), &KEY).unwrap();
+        store.set(&id(), &"sk-test-not-real-1234".into()).unwrap();
+        rewrite_under_the_old_label(&store, &KEY);
+        drop(store);
+        assert!(!opens_under_the_current_label_only(&path, &KEY));
+
+        let again = EncryptedFileStore::open_with_key(path.clone(), ext(), &KEY).unwrap();
+        assert_eq!(
+            again.get(&id()).unwrap().unwrap().expose(),
+            "sk-test-not-real-1234"
+        );
+        drop(again);
+        assert!(opens_under_the_current_label_only(&path, &KEY));
+        // A wrong key still opens nothing, under either label.
+        assert!(EncryptedFileStore::open_with_key(path, ext(), &[1; 32]).is_err());
+    }
+
+    #[test]
+    fn a_passphrase_file_keyed_under_the_old_label_unlocks_and_is_saved_again() {
+        let dir = TempDir::new();
+        let path = dir.0.join(ENCRYPTED_FILE);
+        let pass = Secret::new("correct horse battery");
+        let store = EncryptedFileStore::locked(path.clone());
+        store.initialize_with(&pass, TEST_ROUNDS).unwrap();
+        store.set(&id(), &"sk-test-not-real-1234".into()).unwrap();
+        // The old label with this passphrase's master key.
+        store
+            .with_unlocked(|u| {
+                let mut salt = [0u8; SALT_LEN];
+                salt.copy_from_slice(&u.header[13..]);
+                let master = passphrase_master(&pass, &salt, TEST_ROUNDS)?;
+                u.key = aead_key(&*file_key_under(&master, &salt, HKDF_INFO_LEGACY)?)?;
+                store.write(u)
+            })
+            .unwrap();
+        drop(store);
+
+        let locked = EncryptedFileStore::locked(path.clone());
+        locked.unlock(&pass).unwrap();
+        assert_eq!(
+            locked.get(&id()).unwrap().unwrap().expose(),
+            "sk-test-not-real-1234"
+        );
+        drop(locked);
+        let bytes = fs::read(&path).unwrap();
+        let fresh = EncryptedFileStore::locked(path);
+        let (_, legacy) = fresh
+            .decrypt(&bytes, KDF_PBKDF2, |iterations, salt, info| {
+                assert_eq!(info, HKDF_INFO, "the file opened without the old label");
+                file_key_under(&*passphrase_master(&pass, salt, iterations)?, salt, info)
+            })
+            .unwrap();
+        assert!(!legacy);
     }
 
     #[test]
