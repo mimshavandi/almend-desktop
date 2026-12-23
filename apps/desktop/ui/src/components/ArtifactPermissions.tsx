@@ -1,5 +1,5 @@
 // What an artifact may do beyond showing itself, and the person's answer for each item
-// (ADR-0024 §4; Design System "ArtifactPermissions", approved 2026-12-01). Drawn by the app in
+// (ADR-0024 §4; Design System "ArtifactPermissions"). Drawn by the app in
 // the artifact pane, outside the frame: the artifact can't reach it, and no line's text comes
 // from the artifact. Items: storage, and the person's model (with its daily budget).
 

@@ -695,6 +695,13 @@ pub fn choose_version(conn: &Connection, conversation_id: Id, id: Id) -> Result<
     Ok(())
 }
 
+/// Whether message `id` is on the path shown now (every message, with versions off).
+pub fn is_shown(conn: &Connection, conversation_id: Id, id: Id) -> Result<bool> {
+    let view = View::load(conn, conversation_id)?;
+    let id = id.to_string();
+    Ok(view.path().contains(&id.as_str()))
+}
+
 /// Whether Edit keeps versions on this device (ADR-0007 Amendment A, point 3).
 pub fn versions_on(conn: &Connection) -> Result<bool> {
     Ok(conn.query_row(
