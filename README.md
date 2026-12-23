@@ -44,7 +44,13 @@ Versions in app stores (Mac App Store, Microsoft Store, Flathub) are not planned
 
 ## Screenshots
 
-Screenshots coming with the first release.
+![A chat in Almend with an answer about Rust's Option type that includes a highlighted code block. The sidebar lists earlier chats.](docs/images/chat.png)
+
+![A weekend packing list, an HTML artifact the model made, open in the side pane next to the chat. Some boxes are ticked. The pane marks it as AI-generated and names the model.](docs/images/artifact.png)
+
+![A tool approval prompt. The model wants to write a file, and the prompt shows the tool, a warning that it can delete or overwrite, and the exact arguments it will receive, with the choices Allow once and Deny.](docs/images/tool-approval.png)
+
+Screenshots: gpt-oss 20B running on this computer.
 
 ## Install
 
