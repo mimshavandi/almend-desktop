@@ -1311,6 +1311,60 @@ impl Executor {
         })
     }
 
+    /// The arguments against the tool's `input_schema` (null counts as no arguments). A
+    /// mismatch, or a schema that can't be checked, refuses the call with a message for the
+    /// model that names the places (the values are the model's own).
+    fn check_arguments(cap: &McpCapability, args: &serde_json::Value) -> Result<(), ToolError> {
+        use crate::schema_check::{Refused, check};
+        let none = serde_json::json!({});
+        let args = if args.is_null() { &none } else { args };
+        let id = &cap.spec.id;
+        match check(&cap.spec.input_schema, args) {
+            Ok(()) => Ok(()),
+            Err(Refused::Mismatch(problems)) => {
+                let msg = format!(
+                    "the arguments don't match the tool's schema: {}",
+                    problems.join("; ")
+                );
+                Err(ToolError::new(id, ToolErrorKind::InvalidInput, &msg).with_model_message(msg))
+            }
+            Err(Refused::Unusable(why)) => Err(ToolError::new(
+                id,
+                ToolErrorKind::InvalidInput,
+                format!("the tool's input schema can't be checked: {why}"),
+            )
+            .with_model_message("This tool's input schema can't be checked, so it wasn't called.")),
+        }
+    }
+
+    /// `structuredContent` against the tool's `output_schema`, when it declared one and
+    /// returned any. What doesn't match is not used: the model reads an error. The call ran,
+    /// so a write's outcome is unknown, as after a timeout.
+    fn check_result(cap: &McpCapability, out: &McpCallOutput) -> Result<(), ToolError> {
+        use crate::schema_check::{Refused, check};
+        let (Some(schema), Some(value)) = (&cap.spec.output_schema, &out.structured_content) else {
+            return Ok(());
+        };
+        let why = match check(schema, value) {
+            Ok(()) => return Ok(()),
+            Err(Refused::Mismatch(problems)) => {
+                format!(
+                    "its result doesn't match its output schema: {}",
+                    problems.join("; ")
+                )
+            }
+            Err(Refused::Unusable(why)) => format!("its output schema can't be checked: {why}"),
+        };
+        let e = ToolError::new(&cap.spec.id, ToolErrorKind::ToolFailed, why).with_model_message(
+            "The tool's result didn't match what it declares, so it wasn't used.",
+        );
+        Err(if cap.spec.risk == RiskTier::Read {
+            e
+        } else {
+            e.maybe_executed()
+        })
+    }
+
     fn not_found(name: &str) -> ToolError {
         ToolError::new(
             name,
@@ -1907,6 +1961,10 @@ impl Executor {
             }
         }
 
+        // The arguments must fit the schema the server declared, before anything is asked of
+        // the person or sent (#1245).
+        Self::check_arguments(&cap, &call.arguments)?;
+
         let is_write = cap.spec.risk != RiskTier::Read;
         // A write's key holds a keyed hash of its idempotency value and its arguments are
         // compared by hash, so the key comes first, and rows from before hashing are
@@ -2238,6 +2296,12 @@ impl Executor {
             ).maybe_executed()),
         };
 
+        let result = result.and_then(|out| {
+            if !out.is_error {
+                Self::check_result(&cap, &out)?;
+            }
+            Ok(out)
+        });
         let result = result.and_then(|out| {
             if out.is_error && !out.origins.is_empty() {
                 // Its text may hold a connected service's content: an error carries no
