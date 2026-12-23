@@ -37,6 +37,7 @@ These installers are for trying the app early. Please know that:
 
   Uninstalling also keeps them (on Windows, unless you tick "Delete the application data" in the uninstaller). To remove everything, use Settings › General › **Delete all local data** first. Provider keys are in your system keychain, not in that folder.
 - **Almend Desktop is a new app id.** The first time you open it, it copies your chats, settings, downloaded models and saved keys from the earlier version, checks the copy, and says what it brought over. The earlier version's data stays where it was and keeps working; remove it when you no longer need it.
+  - Linux: the `.deb` and `.rpm` replace the old `demios-desktop` package.
 - Answers come from the AI model you choose and can be wrong. Check important facts.
 
 ## Downloads

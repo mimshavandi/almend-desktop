@@ -3,7 +3,7 @@
 **Status:** Proposed · **Date:** 2026-11-24 · **Deciders:** project owner
 
 ## Context
-Users bring their own model: local or BYOK. Goal: run **bigger models on small laptops**. Demios Edge already proved llama.cpp on Apple Silicon, but only on macOS and without streaming or tool calls. FreeToken was evaluated: strong MoE-offload technique, but Linux+NVIDIA+CUDA 13 only, Python runtime, 4 months old.
+Users bring their own model: local or BYOK. Goal: run **bigger models on small laptops**. Almend Edge already proved llama.cpp on Apple Silicon, but only on macOS and without streaming or tool calls. FreeToken was evaluated: strong MoE-offload technique, but Linux+NVIDIA+CUDA 13 only, Python runtime, 4 months old.
 
 ## Decision
 A single `InferenceBackend` trait in `dn-inference`:
@@ -22,7 +22,7 @@ Backends, in order:
 3. **`openai_compat`** — any external server: Ollama, LM Studio, vLLM, **FreeToken** (for users with NVIDIA GPUs and huge MoE models), a team inference box.
 4. Remote BYOK providers live in `dn-providers` behind the same `ChatRequest`/`TokenStream` types.
 
-**"Bigger models on small laptops"** is delivered by: GGUF K/IQ quants; mmap loading; **MoE expert offload to CPU RAM** (keep attention + shared layers on GPU — the FreeToken idea, available in llama.cpp); KV-cache quantisation (q8/q4); context sizing from the fit estimator; speculative decoding with a small draft model (Demios Edge already pairs drafts); idle unload. The fit estimator (ported from `ModelFootprintEstimator.swift`) recommends quant + context + offload per machine.
+**"Bigger models on small laptops"** is delivered by: GGUF K/IQ quants; mmap loading; **MoE expert offload to CPU RAM** (keep attention + shared layers on GPU — the FreeToken idea, available in llama.cpp); KV-cache quantisation (q8/q4); context sizing from the fit estimator; speculative decoding with a small draft model (Almend Edge already pairs drafts); idle unload. The fit estimator (ported from `ModelFootprintEstimator.swift`) recommends quant + context + offload per machine.
 
 ## Options considered
 

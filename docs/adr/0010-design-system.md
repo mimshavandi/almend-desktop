@@ -3,7 +3,7 @@
 **Status:** Accepted (2026-11-24) · **Date:** 2026-11-24 · **Deciders:** project owner
 
 ## Context
-The app shell (W-shell) and the artifact sandbox chrome (W-artifacts) are built in parallel by different sessions. Demios had a design-system folder but hard-coded values and three overlapping UI libraries crept in. The owner asked for one standard design based on best practice before UI work starts.
+The app shell (W-shell) and the artifact sandbox chrome (W-artifacts) are built in parallel by different sessions. Almend had a design-system folder but hard-coded values and three overlapping UI libraries crept in. The owner asked for one standard design based on best practice before UI work starts.
 
 ## Decision
 - A framework-neutral token package `ui/design-tokens` (JSON source → generated CSS variables + TS helpers) with light/dark themes and a contrast check in CI.

@@ -1,6 +1,6 @@
 # ADR-0032: The inference queue on the Node: one in-process scheduler for the person, paired apps and long jobs
 
-**Status:** Accepted (owner, 2026-12-18) · **Date:** 2026-12-17 · **Deciders:** project owner, lead · **Extends:** [ADR-0003](0003-inference-layer.md), [ADR-0013](0013-plugin-api.md) (§2, jobs), [ADR-0014](0014-demios-node.md), [ADR-0025](0025-node-is-a-role.md), [ADR-0026](0026-voice.md) · **Relates to:** [ADR-0030](0030-open-model-link-host.md), [ADR-0031](0031-audio-artifacts.md)
+**Status:** Accepted (owner, 2026-12-18) · **Date:** 2026-12-17 · **Deciders:** project owner, lead · **Extends:** [ADR-0003](0003-inference-layer.md), [ADR-0013](0013-plugin-api.md) (§2, jobs), [ADR-0014](0014-almend-node.md), [ADR-0025](0025-node-is-a-role.md), [ADR-0026](0026-voice.md) · **Relates to:** [ADR-0030](0030-open-model-link-host.md), [ADR-0031](0031-audio-artifacts.md)
 
 This is a design. No product code changes with it. The owner decided O1 to O3 on 2026-12-18 (Decisions for the owner). The Activity panel and the long-job question go to the Design System before any code.
 

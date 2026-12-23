@@ -271,7 +271,7 @@ function main() {
   run(makepri, ["createconfig", "/cf", priconfig, "/dq", "en-US", "/o"]);
   run(makepri, ["new", "/pr", layout, "/cf", priconfig, "/of", join(layout, "resources.pri"), "/o"]);
 
-  const msix = join(args.out, `DemiosDesktop_${values.VERSION}_${values.ARCH}.msix`);
+  const msix = join(args.out, `AlmendDesktop_${values.VERSION}_${values.ARCH}.msix`);
   run(sdkTool("makeappx"), ["pack", "/d", layout, "/p", msix, "/o"]);
   console.log(`MSIX (unsigned): ${msix}`);
 }
