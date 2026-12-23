@@ -73,6 +73,10 @@ jobs:
     needs: meta
     runs-on: ubuntu-latest
     environment: release
+    # The public key, for the `draft` job (which has no environment, so it can't read an
+    # environment variable itself).
+    outputs:
+      pubkey: ${{ steps.key.outputs.pubkey }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: The updater's private key, its password and its public key are set
@@ -81,6 +85,16 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           ALMEND_UPDATER_PUBKEY: ${{ vars.ALMEND_UPDATER_PUBKEY }}
         run: node scripts/release/signing-check.mjs updater
+      - name: Pass the public key on
+        id: key
+        env:
+          ALMEND_UPDATER_PUBKEY: ${{ vars.ALMEND_UPDATER_PUBKEY }}
+        run: |
+          {
+            echo "pubkey<<EOF_PUBKEY"
+            printf '%s\n' "$ALMEND_UPDATER_PUBKEY"
+            echo "EOF_PUBKEY"
+          } >> "$GITHUB_OUTPUT"
 
   macos:
     needs: [meta, updater-key]
@@ -115,7 +129,7 @@ jobs:
   # The draft release. Only after every build and its smoke test passed. It holds no signing
   # secret and never publishes: `gh release create --draft`, nothing that edits it afterwards.
   draft:
-    needs: [meta, macos, windows, linux]
+    needs: [meta, updater-key, macos, windows, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -135,7 +149,7 @@ jobs:
           TAG: ${{ github.ref_name }}
           VERSION: ${{ needs.meta.outputs.version }}
           PRERELEASE: ${{ needs.meta.outputs.prerelease }}
-          ALMEND_UPDATER_PUBKEY: ${{ vars.ALMEND_UPDATER_PUBKEY }}
+          ALMEND_UPDATER_PUBKEY: ${{ needs.updater-key.outputs.pubkey }}
           MAC_MODE: ${{ needs.macos.outputs.mode }}
           WIN_MODE: ${{ needs.windows.outputs.mode }}
         run: |
