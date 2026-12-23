@@ -818,6 +818,8 @@ impl McpClient {
                     .serve(stdio_transport(stdout, stdin, MAX_STDIO_LINE))
                     .await
                 {
+                    // No version floor on stdio: the program is one the person chose and runs
+                    // here, and a floor would only stop servers still on 2024-11-05.
                     Ok(service) => Ok(Conn {
                         service,
                         child: Some(guard),
@@ -876,23 +878,25 @@ impl McpClient {
                         .serve(StreamableHttpClientTransport::with_client(http, cfg))
                         .await
                 };
-                result
-                    .map(|service| Conn {
-                        service,
-                        child: None,
-                        _memory_watch: None,
-                        _proxy: None,
-                    })
-                    .map_err(|e| {
-                        if e.is_authorization_required() {
-                            self.err(
-                                ToolErrorKind::AuthRequired,
-                                format!("server requires authorization: {e}"),
-                            )
-                        } else {
-                            self.err(ToolErrorKind::Connection, format!("initialize failed: {e}"))
-                        }
-                    })
+                let service = result.map_err(|e| {
+                    if e.is_authorization_required() {
+                        self.err(
+                            ToolErrorKind::AuthRequired,
+                            format!("server requires authorization: {e}"),
+                        )
+                    } else {
+                        self.err(ToolErrorKind::Connection, format!("initialize failed: {e}"))
+                    }
+                })?;
+                if let Some(why) = protocol_too_old(&service) {
+                    return Err(self.err(ToolErrorKind::Connection, why));
+                }
+                Ok(Conn {
+                    service,
+                    child: None,
+                    _memory_watch: None,
+                    _proxy: None,
+                })
             }
         }
     }
@@ -1096,6 +1100,54 @@ fn scrub_in(v: &mut serde_json::Value, secrets: &[&str]) {
     }
 }
 
+/// The oldest protocol version a Streamable HTTP server may settle on in the handshake:
+/// 2025-03-26, the first with that transport, tool annotations and the authorization rules
+/// the sign-in relies on. A remote server that answers with an older one, with no version, or
+/// with something that isn't a date is refused with a clear error. Not applied to stdio, where
+/// the program is the person's own choice and a floor would only break servers still on
+/// 2024-11-05.
+const PROTOCOL_FLOOR: (u16, u8, u8) = (2025, 3, 26);
+
+/// `YYYY-MM-DD` as numbers; anything else (`latest`, `2025-3-26`, a time) is not a version.
+fn version_date(v: &str) -> Option<(u16, u8, u8)> {
+    let b = v.as_bytes();
+    let digits = |r: std::ops::Range<usize>| b[r].iter().all(u8::is_ascii_digit);
+    if b.len() != 10
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || !digits(0..4)
+        || !digits(5..7)
+        || !digits(8..10)
+    {
+        return None;
+    }
+    Some((
+        v[0..4].parse().ok()?,
+        v[5..7].parse().ok()?,
+        v[8..10].parse().ok()?,
+    ))
+}
+
+/// Why a connection is refused for its negotiated version: below the floor, not a date, or
+/// not known at all (`None`).
+fn too_old(version: Option<&str>) -> Option<String> {
+    let Some(version) = version else {
+        return Some("the server didn't say which protocol version it uses".into());
+    };
+    match version_date(version) {
+        Some(d) if d >= PROTOCOL_FLOOR => None,
+        Some(_) => Some(format!(
+            "the server speaks protocol version {version}, older than 2025-03-26, the oldest this app accepts from a remote server"
+        )),
+        None => Some("the server's protocol version isn't a date".into()),
+    }
+}
+
+fn protocol_too_old(service: &Service) -> Option<String> {
+    let info = service.peer_info();
+    too_old(info.as_ref().map(|i| i.protocol_version.as_str()))
+}
+
 /// The longest message (one line of JSON) read from a stdio server: 16 MiB, as for a Streamable
 /// HTTP event. A longer line is dropped and the connection stays open; without a limit a
 /// server that never ends a line makes the app's buffer grow until it runs out of memory.
@@ -1167,6 +1219,26 @@ mod tests {
         let got = transport.receive().await;
         assert!(got.is_some(), "the message after the long line is read");
         let _ = writer.await;
+    }
+
+    #[test]
+    fn a_remote_server_below_the_floor_without_a_version_or_with_a_non_date_is_refused() {
+        assert!(too_old(Some("2024-11-05")).is_some_and(|m| m.contains("2024-11-05")));
+        assert!(too_old(None).is_some_and(|m| m.contains("didn't say")));
+        // `latest` sorts above `2025-` as text; as a date it isn't one.
+        for bad in [
+            "latest",
+            "2025-3-26",
+            "2025-03-26T00",
+            "",
+            "9999",
+            "2026-07-28x",
+        ] {
+            assert!(too_old(Some(bad)).is_some(), "{bad}");
+        }
+        for ok in ["2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"] {
+            assert_eq!(too_old(Some(ok)), None, "{ok}");
+        }
     }
 
     #[test]
