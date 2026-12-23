@@ -26,3 +26,10 @@ crates/xtask-unsafe/src/approved/winfile.rs.txt text eol=lf
 crates/dn-sandbox/src/bin/dn-sandbox-launch.rs text eol=lf
 apps/desktop/build.rs text eol=lf
 crates/dn-tools/examples/fixture_server.rs text eol=lf
+
+# The list of blocked models and its signatures are signed bytes (#1248): never convert line endings.
+apps/desktop/models/denylist.json -text
+apps/desktop/models/denylist.json.sig -text
+apps/desktop/models/denylist.json.test-sig -text
+apps/desktop/models/denylist.pub -text
+apps/desktop/models/test-key.pub -text

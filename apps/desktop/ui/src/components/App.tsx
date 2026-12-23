@@ -28,6 +28,7 @@ import {
   type AddModelLink,
   type AddonConsentRequest,
   type Settings,
+  type StartNotice,
   type UnknownOutcome,
   type UpdateCheck,
 } from "../ipc/types";
@@ -45,6 +46,7 @@ import { AddonView } from "./AddonView";
 import { resetAt, type RateLimit } from "./RateLimited";
 import { ChatView, type ArtifactCardInfo } from "./ChatView";
 import { ChatModelPicker } from "./ChatModelPicker";
+import { ChatTitle } from "./ChatTitle";
 import { usePresets } from "./FreePlans";
 import { ProjectHome, type SettingsTarget } from "./ProjectHome";
 import { ProjectsPage } from "./ProjectsPage";
@@ -59,23 +61,43 @@ import { StopEverythingButton, useStopEverything } from "./StopEverything";
 import { downloadFacts, hasAnswer, hasChatModel } from "../tour/facts";
 import type { Facts, ItemId } from "../tour/model";
 import { TourProvider } from "../tour/TourProvider";
+import { RecoveryKeyDialog } from "./RecoveryKeyDialog";
+import { StartActions } from "./StartGate";
 
 type View =
   | { kind: "chat" }
   | { kind: "settings"; route: SettingsRoute }
   | { kind: "projects" }
-  | { kind: "project"; id: Id | "new"; settings?: { focus?: SettingsTarget } }
+  | {
+      kind: "project";
+      id: Id | "new";
+      settings?: { focus?: SettingsTarget };
+      /**
+       * "New project…" from a chat menu: the chat that moves into the project once it is
+       * created (`null`: the new chat, before its first message). Part of the view, so leaving
+       * the form drops it and a project created later from elsewhere moves nothing.
+       */
+      into?: Id | null;
+    }
   | { kind: "addon"; addon: string; view: string };
 
 /** Errors that mean the chat's model can't answer now; they offer "Choose another model". */
 const MODEL_GONE = ["model_unavailable", "model_source_required"];
 
-export function App({ api = realApi }: { api?: Api }) {
+export function App({
+  api = realApi,
+  startNotice = null,
+  offerRecovery = false,
+}: {
+  api?: Api;
+  startNotice?: StartNotice | null;
+  offerRecovery?: boolean;
+}) {
   configureSources(api.messageSources, api.knowledgeStatus);
   return (
     <TooltipProvider>
       <ToastProvider>
-        <Shell api={api} />
+        <Shell api={api} startNotice={startNotice} offerRecovery={offerRecovery} />
       </ToastProvider>
     </TooltipProvider>
   );
@@ -108,8 +130,24 @@ function writePref(key: string, v: boolean) {
   }
 }
 
-function Shell({ api }: { api: Api }) {
+function Shell({
+  api,
+  startNotice,
+  offerRecovery,
+}: {
+  api: Api;
+  startNotice: StartNotice | null;
+  offerRecovery: boolean;
+}) {
   const toast = useToast();
+  // What the start says about the data (encrypted now, or why it isn't), said once.
+  const [noticeOpen, setNoticeOpen] = useState(startNotice?.kind === "not_encrypted");
+  // The recovery key's dialog opens by itself once, after the first encrypted start.
+  const [recoveryOpen, setRecoveryOpen] = useState(offerRecovery);
+  useEffect(() => {
+    if (startNotice?.kind === "encrypted") toast({ tone: "success", title: "Your data is encrypted." });
+    // Once, when the app opens: the notice is the start's, not this render's.
+  }, []);
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -983,12 +1021,47 @@ function Shell({ api }: { api: Api }) {
     [api, refreshConversations],
   );
 
+  // "New project…" in the chat menu: the chat (or a new chat, `null`) moves into the project
+  // once it is created (ChatMenu). The target travels with the view (see `View`).
+  const newProjectFor = useCallback((conversationId: Id | null) => {
+    setView({ kind: "project", id: "new", into: conversationId });
+  }, []);
+
   const projectCreated = useCallback(
-    (p: Project) => {
-      void refreshProjects();
+    async (p: Project, into: Id | null | undefined) => {
+      await refreshProjects();
+      if (into === null) {
+        // A chat with nothing sent yet starts in the new project.
+        setNewChatProject(p.id);
+        setView({ kind: "chat" });
+        return;
+      }
+      if (into !== undefined) {
+        try {
+          const before = await api.moveConversation(into, p.id);
+          toast({
+            tone: "info",
+            title: `Moved to “${p.name}”`,
+            duration: 10_000,
+            action: {
+              label: "Undo",
+              onAction: () => {
+                void api
+                  .moveConversation(into, before)
+                  .then(() => Promise.all([refreshConversations(), refreshProjects()]))
+                  .catch((e: unknown) => toast({ tone: "error", title: `Couldn't move the chat back. ${errorMessage(e)}` }));
+              },
+            },
+          });
+        } catch (e) {
+          toast({ tone: "error", title: `Couldn't move the chat. ${errorMessage(e)}` });
+        }
+        // The lists show their own load errors; a failed refresh isn't a failed move.
+        await Promise.all([refreshConversations(), refreshProjects()]);
+      }
       setView({ kind: "project", id: p.id });
     },
-    [refreshProjects],
+    [api, refreshConversations, refreshProjects, toast],
   );
 
   const projectSaved = useCallback((p: Project) => {
@@ -1252,9 +1325,25 @@ function Shell({ api }: { api: Api }) {
           </IconButton>
         </div>
         <div className="titlebar-main" data-tauri-drag-region>
-          <div className="titlebar-title" data-tauri-drag-region>
-            {title}
-          </div>
+          {view.kind === "chat" ? (
+            <ChatTitle
+              title={chatTitle}
+              project={chatProject}
+              projects={projects}
+              saved={activeConversation !== undefined}
+              onOpenProject={(id) => setView({ kind: "project", id })}
+              onRename={(t) => (activeConversation === undefined ? Promise.resolve() : renameChat(activeConversation, t))}
+              onMove={(pid) => moveChat(pid)}
+              onNewProject={() => newProjectFor(chat.conversationId)}
+              onDelete={() => {
+                if (activeConversation !== undefined) void remove(activeConversation);
+              }}
+            />
+          ) : (
+            <div className="titlebar-title" data-tauri-drag-region>
+              {title}
+            </div>
+          )}
           <div className="titlebar-chip">
             <StopEverythingButton
               running={stopAll.running}
@@ -1313,11 +1402,30 @@ function Shell({ api }: { api: Api }) {
           onDelete={(c) => void remove(c)}
           onMove={(c, pid) => moveChat(pid, c.id)}
           onRename={renameChat}
+          onNewProject={(c) => newProjectFor(c.id)}
           onRetry={() => void refreshConversations()}
           onSettings={goSettings}
         />
       )}
       <main className="main">
+        {startNotice?.kind === "not_encrypted" && noticeOpen && (
+          <div className="approval-elsewhere" data-testid="start-notice">
+            <InlineMessage
+              tone="warning"
+              action={
+                <StartActions api={api} details={startNotice.details}>
+                  <Button size="sm" variant="ghost" onClick={() => setNoticeOpen(false)}>
+                    Dismiss
+                  </Button>
+                </StartActions>
+              }
+            >
+              {startNotice.reason === "encryption_failed"
+                ? "Almend couldn't encrypt your data, so it is still stored as before. Nothing was lost."
+                : "Almend couldn't use your system's password store to keep a key, so your data is still stored as before."}
+            </InlineMessage>
+          </div>
+        )}
         {info?.agent_error != null && (
           <div className="approval-elsewhere" data-testid="agent-error">
             <InlineMessage
@@ -1470,9 +1578,6 @@ function Shell({ api }: { api: Api }) {
             skill={skill}
             answerSkills={answerSkills}
             onSkill={(n) => void chooseSkill(n)}
-            projects={projects}
-            projectId={chatProjectId}
-            onProject={(pid) => void moveChat(pid)}
             attachments={attachments}
           />
         ) : view.kind === "projects" ? (
@@ -1490,7 +1595,7 @@ function Shell({ api }: { api: Api }) {
           />
         ) : view.kind === "project" ? (
           view.id === "new" ? (
-            <NewProjectView api={api} onCreated={projectCreated} />
+            <NewProjectView api={api} onCreated={(p) => void projectCreated(p, view.into)} />
           ) : openProject === undefined ? (
             <section className="settings" aria-label="Project">
               <div className="settings-column">
@@ -1605,6 +1710,7 @@ function Shell({ api }: { api: Api }) {
           />
         )}
       </main>
+      <RecoveryKeyDialog api={api} open={recoveryOpen} onOpenChange={setRecoveryOpen} onMade={() => {}} />
       {showArtifacts && (
         <ArtifactPane
           api={api}

@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it } from "vitest";
 import type { Api } from "../ipc/commands";
 import type { JoinStarted, NodeOverview } from "../ipc/types";
-import { LOST_COMPUTER_URL, daysLeft, isolate, lastSyncedText, NodeSettings, PRO_URL, thisDeviceSyncText, whenText } from "./NodeSettings";
+import { LOST_COMPUTER_URL, daysLeft, isolate, lastSyncedText, NodeSettings, FOR_TEAMS_URL, thisDeviceSyncText, whenText } from "./NodeSettings";
 import { TooltipProvider } from "./primitives";
 import { ToastProvider } from "./toast";
 
@@ -208,6 +208,43 @@ describe("Settings › Devices (ADR-0014)", () => {
     expect(screen.getByRole("button", { name: `More for ${isolate("Work phone")}` })).toBeTruthy();
   });
 
+  it("Pair a device asks the Node for a code and shows it in a dialog", async () => {
+    const f = fake(paired, {
+      nodePairStart: async () => ({ link: "almend://pair?x", expires_at: SECS + 600, qr: ["10", "01"] }),
+      nodePairProgress: async () => ({ state: "waiting", expires_at: SECS + 600 }),
+      nodePairCancel: async () => null,
+    } as Partial<Api>);
+    show(f.api);
+    await screen.findByText("Online");
+    fireEvent.click(screen.getByRole("button", { name: "Pair a device" }));
+    expect(await screen.findByRole("dialog", { name: "Pair a device" })).toBeTruthy();
+    expect(await screen.findByRole("img", { name: /Pairing code for your phone/ })).toBeTruthy();
+  });
+
+  it("Pair a device waits for the Node to answer, and says why", async () => {
+    show(fake({ ...paired, online: false, status: null, devices: [] }).api);
+    await screen.findByText("Offline");
+    const card = screen.getByRole("heading", { name: "Pair a new device" }).closest("section")!;
+    expect((within(card).getByRole("button", { name: "Pair a device" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(card).getByText("Pairing needs your Node to answer.")).toBeTruthy();
+  });
+
+  it("Pair a device is off while the Node's licence can't be used, and says why", async () => {
+    show(
+      fake({
+        ...paired,
+        status: {
+          ...paired.status!,
+          licence: { state: "ended", kind: "pro", licensee: "Jo Rivera", ended_at: SECS - 86_400 },
+        },
+      }).api,
+    );
+    await screen.findByText("Licence ended");
+    const card = screen.getByRole("heading", { name: "Pair a new device" }).closest("section")!;
+    expect((within(card).getByRole("button", { name: "Pair a device" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(card).getByText("Pairing is off while the Node's licence can't be used.")).toBeTruthy();
+  });
+
   it("Paired devices links to the help for a lost or broken computer, and only when asked", async () => {
     const opened: string[] = [];
     show(
@@ -336,7 +373,7 @@ describe("Settings › Devices (ADR-0014)", () => {
     );
     expect(await screen.findByText("Trial ends in 2 days")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "See licences" }));
-    await waitFor(() => expect(opened).toEqual([PRO_URL]));
+    await waitFor(() => expect(opened).toEqual([FOR_TEAMS_URL]));
   });
 
   it("licence ended: says sync and jobs stopped, nothing deleted, and how to add one", async () => {

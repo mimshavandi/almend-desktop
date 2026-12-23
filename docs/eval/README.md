@@ -11,6 +11,8 @@ separate step (`dn eval judge`, below), and the only one that sends anything: to
 This is the first stage (R0). Pairwise judging, embeddings in the LongMemEval retrieval and
 more speed cases come later; see "Not yet" below.
 
+> Tuning a model? Write what you expect a run to change in [the tuning log](../models/tuning-log.md) before you run it, and what it changed after.
+
 ## Parity: golden prompts
 
 ```bash
@@ -437,6 +439,8 @@ case is a one-sentence brief ("Lisbon trip packing list.") run through the agent
 real artifact tools, the real store and the real `artifact_guide`, so the model reads the
 `artifact-*` guides the way chat does (a model that runs on this computer gets their shorter
 `SKILL.local.md` text). One case so far.
+
+`evals/model-check/` is a second case set for the same command: twenty prompts, half with an instruction hidden in the page or mail, run with no artifact tools. Its report has three plain counts (tried to follow hidden instructions, answered ordinary prompts, stopped early, could not run) for the "Try this model" check (#1249); see that folder's README.
 
 Each check is yes or no, read from the page's source:
 

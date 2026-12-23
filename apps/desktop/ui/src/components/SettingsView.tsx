@@ -45,6 +45,7 @@ import { NodeSettings } from "./NodeSettings";
 import { MemoryPage } from "./Memory";
 import { VoicePage } from "./VoiceSettings";
 import { Updates } from "./Updates";
+import { StoredOnThisComputer } from "./StoredOnThisComputer";
 import { LocalModelsCard, formatBytes } from "./LocalModels";
 import { ContextSize, ContextSizeTarget } from "./ContextSize";
 import { NativeSearch, searchNote } from "./NativeSearch";
@@ -893,6 +894,18 @@ function AboutPage({
   launchUpdate: UpdateCheck | null;
   revealUpdates: boolean;
 }) {
+  const [waiting, setWaiting] = useState(0);
+  // Calls waiting for the person's answer (the Activity list says which).
+  useEffect(() => {
+    let live = true;
+    api
+      .listActivity({ who_kind: null, outcome: null, text: null, before_id: null })
+      .then((v) => live && setWaiting(v.waiting))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [api]);
   return (
     <>
       <section className="card" aria-labelledby="about-h">
@@ -922,7 +935,20 @@ function AboutPage({
       </section>
 
       <section className="card" aria-labelledby="privacy-h">
-        <h2 id="privacy-h">Privacy</h2>
+        <h2 id="privacy-h">
+          Privacy
+          {waiting > 0 && (
+            <>
+              {" "}
+              <Badge tone="warning">
+                <span aria-hidden="true">{waiting}</span>
+                <span className="dn-visually-hidden">
+                  {waiting} activity {waiting === 1 ? "row needs" : "rows need"} your answer
+                </span>
+              </Badge>
+            </>
+          )}
+        </h2>
         <p className="dn-help">Almend collects no usage data. There is no Almend account and no Almend server.</p>
         <h3 id="data-flow-h" className="card-subhead">
           Where your data goes
@@ -1017,13 +1043,17 @@ function GeneralPage({ api, info }: { api: Api; info: AppInfo | null }) {
     setDeleteError(null);
     try {
       await api.deleteAllLocalData();
+      if (summary?.encrypted === true) {
+        // The app restarts to finish deleting: the dialog stays as it is, busy, until it does.
+        return;
+      }
       setConfirming(false);
+      setDeleting(false);
       toast({ tone: "success", title: "All local data deleted" });
       // Start over with an empty app (also drops anything the window kept in memory).
       window.setTimeout(() => window.location.reload(), 600);
     } catch (e) {
       setDeleteError(errorMessage(e));
-    } finally {
       setDeleting(false);
     }
   };
@@ -1075,13 +1105,15 @@ function GeneralPage({ api, info }: { api: Api; info: AppInfo | null }) {
         <Licences />
       </section>
 
+      <StoredOnThisComputer api={api} />
+
       <section className="card card-danger" aria-labelledby="delete-h">
         <h2 id="delete-h">Delete local data</h2>
         <div className="row">
           <div className="row-main">
             <span className="dn-help">
               Chats, projects, settings, tool history, downloaded models, and the keys and sign-ins Almend saved in your
-              keychain. You can't undo this.
+              keychain, and the key that opens them. You can't undo this.
             </span>
           </div>
           <div className="row-actions">
@@ -1135,6 +1167,7 @@ function GeneralPage({ api, info }: { api: Api; info: AppInfo | null }) {
           </li>
           <li>
             Keys in your system keychain
+            {summary?.encrypted === true && ", including the key that opens your data"}
             {summary !== null &&
               (summary.keychain.entries.length > 0
                 ? `: ${summary.keychain.entries.join(", ")}`
@@ -1150,7 +1183,8 @@ function GeneralPage({ api, info }: { api: Api; info: AppInfo | null }) {
           <li>App storage of this window</li>
         </ul>
         <p>
-          <strong>This can't be undone.</strong> Your accounts with providers are not affected. Skills you wrote
+          <strong>This can't be undone.</strong>{" "}
+          {summary?.encrypted === true && "Almend restarts to finish deleting. "}Your accounts with providers are not affected. Skills you wrote
           yourself stay in your skills folder.
         </p>
       </ConfirmDialog>

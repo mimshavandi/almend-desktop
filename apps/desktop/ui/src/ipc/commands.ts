@@ -17,11 +17,14 @@ import type {
   ChatSummary,
   JoinStarted,
   NodeOverview,
+  PairOffer,
+  PairProgress,
   ConnectView,
   OwnAppInput,
   KnowledgeStatus,
   MessageSources,
   AppInfo,
+  DiskEncryption,
   ApprovalDecision,
   ArtifactCapability,
   ArtifactDetail,
@@ -29,6 +32,9 @@ import type {
   ArtifactPermissionsView,
   ArtifactSummary,
   LocalModelEvent,
+  CheckEvent,
+  CheckResult,
+  DenylistStatus,
   LocalModelRow,
   ToolEvent,
   ToolSnapshot,
@@ -94,6 +100,10 @@ import type {
   HubSort,
   HubPullProgress,
   AddModelLink,
+  StartPhase,
+  RecoveryStatus,
+  RecoveryMade,
+  DataProtection,
   UpdateCheck,
   UpdateProgress,
   AddonBudget,
@@ -145,6 +155,7 @@ interface Commands {
   addon_answer_question: { args: { id: string; job: string; runNow: boolean }; ret: null };
   addon_answer_held: { args: { heldId: Id; approve: boolean; argumentsSha256: string }; ret: null };
   app_info: { args: Record<string, never>; ret: AppInfo };
+  disk_encryption: { args: Record<string, never>; ret: DiskEncryption };
   check_for_update: { args: Record<string, never>; ret: UpdateCheck };
   install_update: { args: { version: string; onProgress: Channel<UpdateProgress> }; ret: null };
   launch_update_check: { args: Record<string, never>; ret: UpdateCheck | null };
@@ -186,6 +197,17 @@ interface Commands {
   hub_pull: { args: { repo: string; sha: string; variant: string; onEvent: Channel<HubPullEvent> }; ret: string };
   hub_cancel: { args: { repo: string; sha: string; variant: string }; ret: boolean };
   hub_pull_status: { args: { repo: string; sha: string; variants: string[] }; ret: Record<string, HubPullProgress> };
+  watch_start: { args: { onEvent: Channel<StartPhase> }; ret: null };
+  restart_app: { args: Record<string, never>; ret: null };
+  recover_with_key: { args: { text: string }; ret: null };
+  start_empty: { args: Record<string, never>; ret: null };
+  data_protection: { args: Record<string, never>; ret: DataProtection };
+  recovery_key_status: { args: Record<string, never>; ret: RecoveryStatus };
+  recovery_key_make: { args: Record<string, never>; ret: RecoveryMade };
+  recovery_key_confirm: { args: { generation: number }; ret: RecoveryStatus };
+  recovery_key_discard: { args: { generation: number }; ret: null };
+  recovery_key_save: { args: { generation: number }; ret: boolean };
+  recovery_key_print: { args: Record<string, never>; ret: null };
   watch_add_links: { args: { onEvent: Channel<AddModelLink> }; ret: AddModelLink | null };
   add_link_done: { args: Record<string, never>; ret: null };
   hub_resolve_link: { args: { link: AddModelLink }; ret: HubRepoView };
@@ -299,6 +321,10 @@ interface Commands {
   node_unpair: { args: Record<string, never>; ret: NodeOverview };
   node_forget: { args: Record<string, never>; ret: NodeOverview };
   node_sync_now: { args: Record<string, never>; ret: NodeOverview };
+  node_pair_start: { args: Record<string, never>; ret: PairOffer };
+  node_pair_progress: { args: Record<string, never>; ret: PairProgress };
+  node_pair_answer: { args: { accepted: boolean; attempt: string; numbers: string }; ret: PairProgress };
+  node_pair_cancel: { args: Record<string, never>; ret: null };
   set_provider_key: { args: { providerId: string; apiKey: string }; ret: ModelCatalog };
   delete_provider_key: { args: { providerId: string }; ret: ModelCatalog };
   add_remote_server: {
@@ -321,6 +347,7 @@ interface Commands {
   respond_approval: { args: { requestId: Id; decision: ApprovalDecision }; ret: null };
   list_unknown_outcomes: { args: { conversationId: Id | null }; ret: UnknownOutcome[] };
   resolve_unknown_outcome: { args: { key: string; happened: boolean }; ret: null };
+  reopen_unknown_outcome: { args: { key: string }; ret: null };
   list_artifacts: { args: { conversationId: Id }; ret: ArtifactSummary[] };
   get_artifact: { args: { conversationId: Id; artifactId: Id }; ret: ArtifactDetail };
   rollback_artifact: {
@@ -345,6 +372,11 @@ interface Commands {
     args: { render: string; token: string; method: string; params: unknown };
     ret: { Ok: unknown } | { Err: { code: string; message: string } };
   };
+  denylist_status: { args: Record<string, never>; ret: DenylistStatus };
+  model_check_result: { args: { modelId: string }; ret: CheckResult | null };
+  model_check_start: { args: { modelId: string; onEvent: Channel<CheckEvent> }; ret: null };
+  model_check_stop: { args: Record<string, never>; ret: null };
+  model_check_delete: { args: { modelId: string }; ret: null };
   watch_local_models: { args: { onEvent: Channel<LocalModelEvent> }; ret: LocalModelRow[] };
   download_model: { args: { modelId: string }; ret: null };
   pause_download: { args: { modelId: string }; ret: null };
@@ -411,6 +443,8 @@ export const api = {
   /** "Download" (true) or "Not now" (false); remembered. */
   knowledgeOffer: (accept: boolean) => call("knowledge_offer", { accept }),
   appInfo: () => call("app_info", {}),
+  /** Whether the disk the data folder is on is encrypted, as the system says (read only). */
+  diskEncryption: () => call("disk_encryption", {}),
   /** Asks GitHub Releases for a newer version; downloads nothing. */
   checkForUpdate: () => call("check_for_update", {}),
   /**
@@ -484,6 +518,17 @@ export const api = {
   /** Progress of running downloads of these variants (for a screen that came back). */
   hubPullStatus: (repo: string, sha: string, variants: string[]) => call("hub_pull_status", { repo, sha, variants }),
   /** almend://models/add links from the OS; resolves to one that arrived before subscribing. */
+  watchStart: (onEvent: (p: StartPhase) => void) => call("watch_start", { onEvent: channel(onEvent) }),
+  restartApp: () => call("restart_app", {}),
+  recoverWithKey: (text: string) => call("recover_with_key", { text }),
+  startEmpty: () => call("start_empty", {}),
+  dataProtection: () => call("data_protection", {}),
+  recoveryKeyStatus: () => call("recovery_key_status", {}),
+  recoveryKeyMake: () => call("recovery_key_make", {}),
+  recoveryKeyConfirm: (generation: number) => call("recovery_key_confirm", { generation }),
+  recoveryKeyDiscard: (generation: number) => call("recovery_key_discard", { generation }),
+  recoveryKeySave: (generation: number) => call("recovery_key_save", { generation }),
+  recoveryKeyPrint: () => call("recovery_key_print", {}),
   watchAddLinks: (onEvent: (l: AddModelLink) => void) => call("watch_add_links", { onEvent: channel(onEvent) }),
   /** The link's confirmation closed: the next link may open it. */
   addLinkDone: () => call("add_link_done", {}),
@@ -661,6 +706,15 @@ export const api = {
   nodeForget: () => call("node_forget", {}),
   /** A sync round at once; after sync stopped, it starts again. */
   nodeSyncNow: () => call("node_sync_now", {}),
+  /** Asks the Node for a code that pairs another device (it holds it for 10 minutes). */
+  nodePairStart: () => call("node_pair_start", {}),
+  /** Where that pairing stands: waiting, the check numbers, or how it ended. */
+  nodePairProgress: () => call("node_pair_progress", {}),
+  /** "They match" (true) or "They don't match" (false), for the attempt and numbers on screen. */
+  nodePairAnswer: (accepted: boolean, attempt: string, numbers: string) =>
+    call("node_pair_answer", { accepted, attempt, numbers }),
+  /** Closing the dialog: the code stops working. */
+  nodePairCancel: () => call("node_pair_cancel", {}),
   setProviderKey: (providerId: string, apiKey: string) =>
     call("set_provider_key", { providerId, apiKey }),
   deleteProviderKey: (providerId: string) => call("delete_provider_key", { providerId }),
@@ -688,6 +742,7 @@ export const api = {
     call("list_unknown_outcomes", { conversationId }),
   resolveUnknownOutcome: (key: string, happened: boolean) =>
     call("resolve_unknown_outcome", { key, happened }),
+  reopenUnknownOutcome: (key: string) => call("reopen_unknown_outcome", { key }),
   listArtifacts: (conversationId: Id) => call("list_artifacts", { conversationId }),
   getArtifact: (conversationId: Id, artifactId: Id) =>
     call("get_artifact", { conversationId, artifactId }),
@@ -709,6 +764,14 @@ export const api = {
     call("artifact_render_close", { render, token, inChild }),
   artifactBridgeCall: (render: string, token: string, method: string, params: unknown) =>
     call("artifact_bridge_call", { render, token, method, params }),
+  denylistStatus: () => call("denylist_status", {}),
+  /** The saved "Try this model" result for the model's current file (#1249). */
+  modelCheckResult: (modelId: string) => call("model_check_result", { modelId }),
+  /** Runs the check on this device; only when the person chose it. Ends with a finished, stopped or failed event. */
+  modelCheckStart: (modelId: string, onEvent: (ev: CheckEvent) => void) =>
+    call("model_check_start", { modelId, onEvent: channel(onEvent) }),
+  modelCheckStop: () => call("model_check_stop", {}),
+  modelCheckDelete: (modelId: string) => call("model_check_delete", { modelId }),
   watchLocalModels: (onEvent: (ev: LocalModelEvent) => void) =>
     call("watch_local_models", { onEvent: channel(onEvent) }),
   downloadModel: (modelId: string) => call("download_model", { modelId }),

@@ -84,6 +84,16 @@ If the digits don't match, choose **They don't match** in the app and type `no` 
 
 The Node runs one pairing at a time. After 5 wrong attempts with a link, that link stops working. To pair another device, run `dn node pair` again for a new link.
 
+### Pair a phone or another computer from this app
+
+Once this computer is paired with your Node, you can pair more devices from **Settings → Devices → Pair a new device → Pair a device**. The button is off while the Node isn't answering, or while its licence can't be used, and the card says which.
+
+1. Choose **Phone** or **Computer**.
+2. For a phone, scan the code with the phone app, which isn't available yet; the app's scan screen is its own. **Can't scan? Show the link** shows the link to type in. The link works once, so it isn't copyable here. For a computer, choose **Copy link** and paste it in **Settings → Devices → Pair a Node** on that computer.
+3. When the device connects, this app shows its name and 12 check digits. Compare them with the ones on the device. Choose **They match** to add it, or **They don't match** to stop; nothing is added.
+
+The code works once and for 10 minutes. If it expires, or is tried wrongly 5 times, choose **Show a new code**. Closing the dialog closes the code. Only the computer that opened the pairing sees the numbers and answers them; if you don't answer within 5 minutes the device is turned away. Only a computer can pair another device, not a phone, and the Node still opens one pairing at a time, from here or from `dn node pair`. Your answer is tied to the numbers on screen: an old answer can't confirm a later attempt. The code holds the address this computer uses to reach the Node, so use this from a computer that reaches it by an address your other devices can reach too (not `127.0.0.1`).
+
 ## What syncs
 
 - **Synced:** chats, with their titles and messages, and projects, with their names and instructions. Whatever is already on this computer syncs once you pair it.
@@ -205,5 +215,4 @@ Uninstalling the Node doesn't delete its data folder; `dn node delete-all` does.
 
 - **Your devices reach the Node directly.** That means on its network, or over a VPN, a forwarded port or a proxy (see [Where to run it](#where-to-run-it)). There's no relay for devices away from home yet. Settings → Devices shows **Relay: None**.
 - **On Windows, the Node's own commands aren't there yet.** `dn node pair`, `devices`, `remove-device`, `delete-all` and `rotate-records-key` aren't available, and the Node turns away devices that aren't paired.
-- **Pair from the Node only.** You can't pair another device from this computer yet; use `dn node pair`.
 - **Not there yet:** a passphrase-protected secret store (`dn node unlock`), a QR code in the terminal and the phone app.

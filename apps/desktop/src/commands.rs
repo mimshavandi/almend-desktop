@@ -121,6 +121,8 @@ pub struct LocalDataSummary {
     /// Keychain entries in the user's words ("OpenAI key", "Hugging Face token", …), and
     /// why the list may be incomplete when the keychain failed.
     pub keychain: crate::state::KeychainEntries,
+    /// The database is encrypted: deleting ends with a restart, and the key goes too.
+    pub encrypted: bool,
 }
 
 #[tauri::command]
@@ -148,6 +150,7 @@ pub async fn local_data_summary(state: AppStateRef<'_>) -> IpcResult<LocalDataSu
             models_dir: local.map(|l| l.dir().display().to_string()),
             models_bytes: local.map(|l| l.disk_usage()).unwrap_or(0),
             keychain: s.keychain_entries(),
+            encrypted: s.encrypted_db_path().is_some(),
         })
     })
     .await
@@ -158,6 +161,7 @@ pub async fn local_data_summary(state: AppStateRef<'_>) -> IpcResult<LocalDataSu
 /// keeps going after a failure and reports what could not be deleted. The UI reloads after.
 #[tauri::command]
 pub async fn delete_all_local_data(
+    app: tauri::AppHandle,
     state: AppStateRef<'_>,
     webview: tauri::Webview,
 ) -> IpcResult<()> {
@@ -167,6 +171,39 @@ pub async fn delete_all_local_data(
         failed.push("window storage");
     }
     if failed.is_empty() {
+        // The encrypted database and its keys file are open here: with the key removed,
+        // they are deleted by the next start, which is a new install. Only when nothing
+        // else failed: otherwise the person tries again and the app goes on as it is.
+        if let Some(db) = state.encrypted_db_path() {
+            let st = Arc::clone(state.inner());
+            let more = tauri::async_runtime::spawn_blocking(move || {
+                crate::data_key::delete_live(&db, st.keys.store.as_ref())
+            })
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!("delete task failed: {e}");
+                vec!["your data file and its key file"]
+            });
+            if more.contains(&crate::data_key::DELETE_PENDING) {
+                return Err(IpcError::new(
+                    "partial",
+                    "Almend couldn't undo the deletion it started. Close Almend now; the next time it opens, it finishes deleting your data.",
+                ));
+            }
+            if !more.is_empty() {
+                return Err(IpcError::new(
+                    "partial",
+                    format!(
+                        "Some data could not be deleted: {}. Try again.",
+                        more.join(", ")
+                    ),
+                ));
+            }
+            // It has no result to check: the app exits at once, and if the runtime can't be
+            // asked to, Tauri restarts the process itself. The page stays on its busy dialog
+            // until then (the summary's `encrypted`), so nothing is written meanwhile.
+            app.request_restart();
+        }
         Ok(())
     } else {
         Err(IpcError::new(
@@ -869,6 +906,8 @@ pub struct ActivityView {
     pub keep_full_text: bool,
     /// Calls since Almend started that couldn't be listed.
     pub unrecorded: u64,
+    /// Calls whose outcome is unknown, waiting for the person's answer.
+    pub waiting: u32,
 }
 
 #[derive(Serialize)]
@@ -927,6 +966,7 @@ pub async fn list_activity(
             more,
             keep_full_text: exec.activity_keep_full_text().map_err(activity_error)?,
             unrecorded: exec.activity_unrecorded(),
+            waiting: exec.waiting_count().map_err(activity_error)?,
         })
     })
     .await
@@ -1039,6 +1079,21 @@ pub async fn resolve_unknown_outcome(
         {
             tracing::warn!("could not clear a resolved tool call: {e}");
         }
+        Ok(())
+    })
+    .await
+}
+
+/// "Change answer": the person takes back what they said about a call whose outcome was
+/// unknown, so it waits for an answer again. Nothing runs.
+#[tauri::command]
+pub async fn reopen_unknown_outcome(state: AppStateRef<'_>, key: String) -> IpcResult<()> {
+    blocking(&state, move |s| {
+        let exec = s
+            .executor
+            .as_ref()
+            .ok_or_else(|| IpcError::new("unavailable", "Tools are not available."))?;
+        exec.reopen_unknown(&key).map_err(activity_error)?;
         Ok(())
     })
     .await
@@ -1164,6 +1219,58 @@ pub async fn watch_local_models(
     Ok(local(&state)?.watch_and_refresh(Arc::new(move |ev| {
         let _ = on_event.send(ev);
     })))
+}
+
+/// What this build knows about Almend's list of blocked models (#1248).
+#[tauri::command]
+pub async fn denylist_status(state: AppStateRef<'_>) -> IpcResult<crate::denylist::StatusView> {
+    Ok(local(&state)?
+        .denylist_status()
+        .view(&dn_models::denylist::today()))
+}
+
+/// The saved "Try this model" result for the model's current file (#1249), if any.
+#[tauri::command]
+pub async fn model_check_result(
+    state: AppStateRef<'_>,
+    model_id: String,
+) -> IpcResult<Option<crate::model_check::CheckResult>> {
+    let local = local(&state)?;
+    crate::model_check::result(&state, &local, &model_id)
+        .await
+        .map_err(IpcError::invalid)
+}
+
+/// Runs "Try this model" on a local model. Only when the person chose it; the events say how far
+/// it is and how it ended, and a stopped or failed run saves nothing.
+#[tauri::command]
+pub async fn model_check_start(
+    state: AppStateRef<'_>,
+    model_id: String,
+    on_event: Channel<crate::model_check::CheckEvent>,
+) -> IpcResult<()> {
+    let local = local(&state)?;
+    crate::model_check::start(&state, &local, &model_id, move |ev| {
+        let _ = on_event.send(ev);
+    })
+    .await;
+    Ok(())
+}
+
+/// Stops the running check; nothing is saved.
+#[tauri::command]
+pub async fn model_check_stop() -> IpcResult<()> {
+    crate::model_check::stop();
+    Ok(())
+}
+
+/// Deletes the saved result of the model's current file.
+#[tauri::command]
+pub async fn model_check_delete(state: AppStateRef<'_>, model_id: String) -> IpcResult<()> {
+    let local = local(&state)?;
+    crate::model_check::delete(&state, &local, &model_id)
+        .await
+        .map_err(IpcError::invalid)
 }
 
 /// Starts or resumes a catalogue download (resumable, SHA-256 verified).
@@ -2046,6 +2153,39 @@ pub async fn node_unpair(state: AppStateRef<'_>) -> IpcResult<crate::node::NodeO
     crate::node::unpair(state.inner()).await
 }
 
+/// Asks the paired Node for a code that pairs another device; the Node holds it for ten
+/// minutes (ADR-0014 §2).
+#[tauri::command]
+pub async fn node_pair_start(state: AppStateRef<'_>) -> IpcResult<crate::node_pair::PairOffer> {
+    crate::node_pair::start(state.inner()).await
+}
+
+/// Where the pairing this computer opened stands: waiting, the check numbers, or how it ended.
+#[tauri::command]
+pub async fn node_pair_progress(
+    state: AppStateRef<'_>,
+) -> IpcResult<dn_sync::transport::PairProgress> {
+    crate::node_pair::progress(state.inner()).await
+}
+
+/// "They match" or "They don't match" for the numbers the other device shows; `attempt` and
+/// `numbers` are the ones the dialog was showing.
+#[tauri::command]
+pub async fn node_pair_answer(
+    state: AppStateRef<'_>,
+    accepted: bool,
+    attempt: String,
+    numbers: String,
+) -> IpcResult<dn_sync::transport::PairProgress> {
+    crate::node_pair::answer(state.inner(), accepted, &attempt, &numbers).await
+}
+
+/// Closing the dialog: the code stops working.
+#[tauri::command]
+pub async fn node_pair_cancel(state: AppStateRef<'_>) -> IpcResult<()> {
+    crate::node_pair::cancel(state.inner()).await
+}
+
 /// "Sync now": a sync round at once (and sync starts again after it stopped).
 #[tauri::command]
 pub async fn node_sync_now(state: AppStateRef<'_>) -> IpcResult<crate::node::NodeOverview> {
@@ -2076,7 +2216,7 @@ pub async fn node_role(state: AppStateRef<'_>) -> IpcResult<crate::node_role::Ro
     crate::node_role::status(state.inner()).await
 }
 
-/// Makes this computer the Node, if the licence file's text is a Pro or trial licence in
+/// Makes this computer the Node, if the licence file's text is a For teams or trial licence in
 /// force. Nothing is created otherwise.
 #[tauri::command]
 pub async fn node_role_activate(
