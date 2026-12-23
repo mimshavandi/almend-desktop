@@ -180,7 +180,7 @@ export const MODEL_FAILED_PREFIX = "This model couldn't finish after ";
  * the calls don't point to (an artifact from the stored versions only) come last.
  */
 /**
- * Tries of one call (design ToolCallAttempts, approved 2026-12-19): calls to the same tool, one
+ * Tries of one call (design ToolCallAttempts): calls to the same tool, one
  * after another, where every call but the last failed, are one call with earlier tries. A call to
  * another tool ends the group. A call the person declined, or that was refused before it ran,
  * is never a try: it keeps its own card and ends the group, so no try is approved or hidden.
@@ -691,7 +691,7 @@ function skillOptions(skills: SkillInfo[]): MenuOption[] {
 }
 
 /**
- * The composer's "+" (design ComposerPlus, approved 2026-12-19): attaching files and choosing
+ * The composer's "+" (design ComposerPlus): attaching files and choosing
  * the chat's skill, behind one button; the chosen skill shows as a chip after it. The Role entry
  * waits for Roles. The file types are the attach command's: the menu lists none.
  */

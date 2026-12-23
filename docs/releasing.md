@@ -51,7 +51,7 @@ If a pull request misses its line, a maintainer adds it in a follow-up pull requ
 7. **Sign the Connect catalogue (owner).** If `apps/desktop/connect/catalogue.json` changed since it was last signed, sign it on your own computer with your catalogue key, in the release pull request:
 
    ```sh
-   node scripts/connect/sign-catalogue.mjs ~/path/to/demios-catalogue-key.pem
+   node scripts/connect/sign-catalogue.mjs ~/path/to/almend-catalogue-key.pem
    git add apps/desktop/connect/catalogue.json.sig
    ```
 
@@ -81,7 +81,7 @@ If a pull request misses its line, a maintainer adds it in a follow-up pull requ
 The Connect list (ADR-0018) is used only if the catalogue is signed with the owner's key. The key stays on the owner's own hardware: it is never in the repository, in CI or in repo secrets. To make it, once:
 
 ```sh
-node scripts/connect/new-key.mjs ~/path/outside/the/repo/demios-catalogue-key.pem
+node scripts/connect/new-key.mjs ~/path/outside/the/repo/almend-catalogue-key.pem
 ```
 
 It writes the private key where you say (it refuses a path inside the repository) and the public key to `apps/desktop/connect/catalogue.pub`, which you commit; release builds compile it in. Then sign the catalogue (step 7 above). Anyone who edits the catalogue signs it again with the test key (`node scripts/connect/sign-catalogue.mjs --test`) so debug builds with the `connect-test-key` feature can read it; a test fails until they do.
@@ -98,14 +98,17 @@ It writes the private key where you say (it refuses a path inside the repository
 
 ## Signed releases
 
-What exists today is the preview workflow, `.github/workflows/release-preview.yml`. It signs only the Mac builds, and only in a run started by hand from `main`:
+What exists today is the preview workflow, `.github/workflows/release-preview.yml`. It signs the Mac and Windows builds, and only in a run started by hand from `main`:
 
 - **Run by hand from `main`** (job `macos-signed`): the job uses the GitHub Environment **`release`**, which only `main` may use. If the environment has every Apple secret and variable in the table below, Tauri imports the certificate into a temporary keychain, signs the app and its external binaries (`dn-sandbox-launch`, `almend-whisper`) with the Developer ID, the hardened runtime and `Entitlements.plist`, and notarizes and staples the app. The workflow then notarizes and staples the `.dmg`. The smoke tests also run `spctl --assess --type execute -vv` on the app, `xcrun stapler validate` on the app and the `.dmg`, and `codesign --verify --strict` on both external binaries, and check that they carry the app's team and the hardened runtime.
 - **If the environment has none of the Apple secrets**, the build keeps its ad-hoc signature, and the run summary says "not notarized".
 - **If it has only some of them**, the run fails and names the missing ones, never their values (`scripts/release/signing-check.mjs`).
 - **A `release-preview-check-*` tag, or a run from another branch** (job `macos`), never uses the environment and always builds with an ad-hoc signature.
+- **Windows, run by hand from `main`** (job `windows-signed`, same environment): with every eSigner secret in the table below, the app, the speech helper (`almend-whisper.exe`), the Vulkan loader (`vulkan-1.dll`) and the NSIS installer are signed with the owner's SSL.com certificate and time-stamped. See [Windows code signing](#windows-code-signing-owner). The smoke tests run `signtool verify /pa /v` on the installer and on the installed app, helper and loader, and fail if one isn't signed or has no timestamp.
+- **Windows, without any eSigner secret, or from a tag or another branch** (job `windows`): the build is unsigned, and the run summary and the release notes say so.
+- **Windows, with only some eSigner secrets**: the run fails and names the missing ones, never their values.
 
-The App Store Connect key for notarization is written to the runner's temporary folder with mode 600 and deleted at the end of the job, whatever its result. Windows and Linux preview builds stay unsigned.
+The App Store Connect key for notarization is written to the runner's temporary folder with mode 600 and deleted at the end of the job, whatever its result. Linux preview builds stay unsigned.
 
 > **Planned, not built yet:** a release workflow for `v*` tags (#120) that signs every platform, writes the updater manifest and creates a draft release, as steps 8 to 10 above describe. It would use the same `release` environment and the secrets below. Until it exists, there are no signed releases for Windows or Linux and no self-updating builds.
 
@@ -116,10 +119,33 @@ Set these in **Settings › Environments › release**, or with `gh secret set <
 | Platform | Secrets | Variables |
 |---|---|---|
 | macOS (Developer ID + notarization) | `APPLE_CERTIFICATE` (base64 `.p12`), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_API_KEY_P8` (contents of the App Store Connect `.p8`), `APPLE_API_KEY` (its Key ID), `APPLE_API_ISSUER` | `APPLE_SIGNING_IDENTITY` (`Developer ID Application: … (TEAMID)`), `APPLE_TEAM_ID` |
-| Windows (Azure Artifact Signing) | `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_CLIENT_SECRET` | `AZURE_SIGNING_ENDPOINT` (`https://<region>.codesigning.azure.net`), `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE` |
+| Windows (SSL.com eSigner, through jsign) | `ES_USERNAME`, `ES_PASSWORD`, `ES_CREDENTIAL_ID`, `ES_TOTP_SECRET` | none |
 | Updater (all platforms) | `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | `ALMEND_UPDATER_PUBKEY` |
 
-The Windows and updater secrets are for the planned release workflow. The updater secrets can also stay at repository level; the release jobs will read them either way. See [Signed updates](store/updates.md) for how to make the updater key.
+The updater secrets are for the planned release workflow. They can also stay at repository level; the release jobs will read them either way. See [Signed updates](store/updates.md) for how to make the updater key.
+
+### Windows code signing (owner)
+
+The certificate is an SSL.com individual-validation ("Personal ID") code-signing certificate, valid until 2027-12-23, used through eSigner cloud signing: the private key stays at SSL.com and each signing is an API call. The plan allows 240 signings a year and one credential. Put these four secrets in the `release` environment (Settings › Environments › release, or `gh secret set <NAME> --env release`). Nobody but you needs to see their values, and the workflow never prints them.
+
+| Secret | What it is |
+|---|---|
+| `ES_USERNAME` | Your SSL.com account user name (it can't contain `\|`). |
+| `ES_PASSWORD` | Your SSL.com account password. |
+| `ES_CREDENTIAL_ID` | The credential ID of the certificate's eSigner credential (a UUID). |
+| `ES_TOTP_SECRET` | The base64 secret SSL.com shows when you set up the authenticator app for eSigner (the text under the QR code). It is the secret itself, not a six-digit code: jsign makes the codes. Copy it when SSL.com shows it. |
+
+To get them, once, after SSL.com has issued the certificate:
+
+1. In your SSL.com account, activate eSigner for the certificate's order, and set up its authenticator. Copy the TOTP secret it shows, for `ES_TOTP_SECRET`.
+2. Open the order again. The eSigner section lists the credential ID, for `ES_CREDENTIAL_ID`. If you can't find it there, SSL.com support can tell you, or you can list your credentials with SSL.com's eSigner API (`credentials/list`).
+3. Create the four secrets. Then run **release-preview** by hand from `main`: the run summary says "N eSigner signings in this run", and the Windows smoke test lists each signed file. Without all four, the Windows installer is built unsigned and labelled so; with only some of them the run fails and names the missing ones.
+
+**What is signed, and how often.** One signed run makes four signings: the app, the speech helper, the Vulkan loader and the installer. 240 a year is about 60 signed runs, so run the workflow by hand from `main` for a release or a check that needs a signed build, not for a look. A tag or another branch never signs and never counts. The signing command (`scripts/release/sign-windows.mjs`) writes each signing to a log and never signs a file it already signed in the same run; the count is in the run summary and in `smoke-windows-signing.txt` in the artifact. The uninstaller `uninstall.exe` is reported in the smoke text, not required.
+
+**How it signs.** jsign (Apache-2.0, `JSIGN_VERSION` and `JSIGN_SHA256` in the workflow) runs on the runner's Java and calls SSL.com's eSigner API at `https://cs.ssl.com`. The password and the TOTP secret reach jsign only through environment variables, not its command line. Each signature is time-stamped by SSL.com's RFC 3161 server (`http://ts.ssl.com`), so it stays valid after the certificate expires. To move to a newer jsign, change the two values together: the SHA-256 is the one GitHub shows next to `jsign-<version>.jar` on [the release page](https://github.com/ebourg/jsign/releases).
+
+**Renewal.** The certificate ends on 2027-12-23. Before then, get the new certificate, activate eSigner for it, and replace `ES_CREDENTIAL_ID` (and `ES_TOTP_SECRET` if SSL.com gives a new one).
 
 ### What happens without them (planned release workflow)
 

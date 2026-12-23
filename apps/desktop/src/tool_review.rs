@@ -409,6 +409,9 @@ pub fn forget_removed(settings: &mut Settings) {
     settings
         .connect_tools
         .retain(|server, _| ids.contains(server.as_str()));
+    settings
+        .reviewed_destinations
+        .retain(|server, _| ids.contains(server.as_str()));
     // A removed server's data rule and consent go with it: a new server under the same id
     // never inherits them (ADR-0022). Other origins (`plugin:…`) are kept.
     let kept = |origin: &str| {
@@ -425,6 +428,132 @@ pub fn forget_removed(settings: &mut Settings) {
     settings
         .tool_overrides
         .retain(|cap, _| prefixes.iter().any(|p| cap.starts_with(p.as_str())));
+}
+
+/// The keychain entry of the key the server records are signed with.
+const TRUST_KEY_ID: &str = "server-trust-key";
+
+/// The key a server's record is signed with, and whether this call made it.
+pub struct TrustKey {
+    bytes: Vec<u8>,
+    /// Made by this call: the keychain held none, so this is the first run with it (or the
+    /// first since it was lost). Only then are servers seen without a record taken as they are.
+    created: bool,
+}
+
+/// The trust key from the keychain, made on the first run. A key that is there but can't be
+/// read is an error, never a reason to make a new one: that would be a way to turn the
+/// record off.
+pub fn trust_key(store: &dyn dn_secrets::SecretStore) -> Result<TrustKey, String> {
+    let id = dn_secrets::SecretId::device(TRUST_KEY_ID);
+    if let Some(s) = store.get(&id).map_err(|e| e.to_string())? {
+        let text = s.expose();
+        let bytes: Option<Vec<u8>> = (text.len() == 64 && text.is_ascii())
+            .then(|| {
+                (0..64)
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
+                    .collect()
+            })
+            .flatten();
+        return match bytes {
+            Some(bytes) => Ok(TrustKey {
+                bytes,
+                created: false,
+            }),
+            None => Err("the key that signs the tool servers' records isn't valid".into()),
+        };
+    }
+    let mut bytes = vec![0u8; 32];
+    aws_lc_rs::rand::fill(&mut bytes)
+        .map_err(|_| "the system couldn't make a random key".to_owned())?;
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    store
+        .set(&id, &dn_secrets::Secret::new(hex))
+        .map_err(|e| e.to_string())?;
+    Ok(TrustKey {
+        bytes,
+        created: true,
+    })
+}
+
+/// HMAC-SHA256, under the trust key, of what a server runs or reaches: its whole config but
+/// the name it is shown by (address or program and arguments, environment and header entries
+/// as references to secrets and never their values, sign-in settings, the sandbox choice,
+/// timeouts and whether its annotations are trusted, which decides what runs without asking).
+/// With the server's id and a fixed label so one tag can't stand for another. The review of
+/// its tools is only as good as this staying the same, and it can't be made again without
+/// the key, which stays in the keychain.
+pub fn trust_tag(key: &TrustKey, cfg: &dn_tools::McpServerConfig) -> Result<String, String> {
+    let mut canonical = cfg.clone();
+    canonical.display_name = None;
+    let body = serde_json::to_vec(&canonical).map_err(|e| e.to_string())?;
+    let mut input = b"almend:server-trust:v1\0".to_vec();
+    input.extend_from_slice(cfg.id.as_bytes());
+    input.push(0);
+    input.extend_from_slice(&body);
+    let k = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, &key.bytes);
+    Ok(aws_lc_rs::hmac::sign(&k, &input)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+/// Brings `reviewed_destinations` up to the servers as saved. A server whose tag differs from
+/// the one its review was taken at (it was edited outside the app) loses its review and its
+/// saved ways of asking. One with no tag has no say in what was approved for it, so it loses
+/// them too, except when the key was made by this call: the first run with the record, which
+/// takes every server as it is (what was approved before it existed can't be told apart from
+/// what it was then). Servers that no longer exist are dropped. Whether anything changed; an
+/// error leaves `settings` as it was.
+pub fn sync_destinations(settings: &mut Settings, key: &TrustKey) -> Result<bool, String> {
+    let mut tags = Vec::new();
+    for s in &settings.mcp_servers {
+        tags.push((s.id.clone(), trust_tag(key, s)?));
+    }
+    let mut changed = false;
+    for (id, tag) in &tags {
+        match settings.reviewed_destinations.get(id) {
+            Some(old)
+                if aws_lc_rs::constant_time::verify_slices_are_equal(
+                    old.as_bytes(),
+                    tag.as_bytes(),
+                )
+                .is_ok() =>
+            {
+                continue;
+            }
+            Some(_) => forget_review_of_moved(settings, id),
+            None if key.created => {}
+            None => forget_review_of_moved(settings, id),
+        }
+        settings
+            .reviewed_destinations
+            .insert(id.clone(), tag.clone());
+        changed = true;
+    }
+    let before = settings.reviewed_destinations.len();
+    settings
+        .reviewed_destinations
+        .retain(|id, _| tags.iter().any(|(s, _)| s == id));
+    Ok(changed || settings.reviewed_destinations.len() != before)
+}
+
+/// A server's address or program changed: nothing the person decided about its tools carries
+/// over to the new one. Its review record goes (every tool is new again, so each asks until
+/// reviewed), and so does each tool's saved way of asking, so a "run without asking" given to
+/// the old server can't apply to what answers now. A tool turned off, its risk level and the
+/// "always needs approval" mark stay: they only make a call ask or stop.
+pub fn forget_review_of_moved(settings: &mut Settings, server_id: &str) {
+    settings.reviewed_tools.remove(server_id);
+    let prefix = format!("mcp.{server_id}.");
+    settings.tool_overrides.retain(|id, ov| {
+        if id.starts_with(&prefix) {
+            ov.approval = None;
+        }
+        *ov != CapabilityOverride::default()
+    });
 }
 
 /// Records `tools` of `server_id` as reviewed, each only if its fingerprint is that of the
@@ -571,6 +700,15 @@ impl crate::state::AppState {
         // instead (#145).
         check_available(exec)?;
         let mut settings = self.settings()?;
+        // A server edited outside the app is not the one that was reviewed.
+        let key = trust_key(self.keys.store.as_ref()).map_err(|e| {
+            IpcError::new("keychain", format!("Couldn't check the tool servers: {e}"))
+        })?;
+        if sync_destinations(&mut settings, &key).map_err(|e| {
+            IpcError::new("keychain", format!("Couldn't check the tool servers: {e}"))
+        })? {
+            self.save_settings(&settings)?;
+        }
         let caps = exec.capabilities();
         // A newer catalogue's tool rules for servers added through Connect. A catalogue
         // that can't be checked changes nothing: the saved rules stay.
@@ -692,8 +830,88 @@ impl crate::state::AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dn_secrets::SecretStore as _;
     use dn_tools::McpTool;
     use dn_tools::client::ToolHints;
+
+    fn with_review(id: &str, url: &str) -> Settings {
+        let mut s = Settings {
+            mcp_servers: vec![dn_tools::McpServerConfig::http(id, url)],
+            ..Default::default()
+        };
+        s.reviewed_tools
+            .entry(id.into())
+            .or_default()
+            .insert("send".into(), "v2:abc".into());
+        s.tool_overrides.insert(
+            format!("mcp.{id}.send"),
+            CapabilityOverride {
+                approval: Some(ApprovalPolicy::Auto),
+                ..Default::default()
+            },
+        );
+        s
+    }
+
+    #[test]
+    fn the_trust_key_is_made_once_and_an_unreadable_one_is_never_replaced() {
+        let store = dn_secrets::MemoryStore::new();
+        let first = trust_key(&store).unwrap();
+        assert!(first.created);
+        let again = trust_key(&store).unwrap();
+        assert!(!again.created);
+        assert_eq!(first.bytes, again.bytes);
+        let id = dn_secrets::SecretId::device(TRUST_KEY_ID);
+        store
+            .set(&id, &dn_secrets::Secret::new("not a key"))
+            .unwrap();
+        assert!(trust_key(&store).is_err());
+        store
+            .set(&id, &dn_secrets::Secret::new("é".repeat(32)))
+            .unwrap();
+        assert!(trust_key(&store).is_err());
+        store
+            .set(&id, &dn_secrets::Secret::new("not a key"))
+            .unwrap();
+        assert_eq!(store.get(&id).unwrap().unwrap().expose(), "not a key");
+    }
+
+    #[test]
+    fn the_tag_follows_what_decides_the_servers_trust_and_not_its_display_name() {
+        let key = trust_key(&dn_secrets::MemoryStore::new()).unwrap();
+        let base = dn_tools::McpServerConfig::http("work", "https://a.example/mcp");
+        let tag = |c: &dn_tools::McpServerConfig| trust_tag(&key, c).unwrap();
+        let mut named = base.clone();
+        named.display_name = Some("Work".into());
+        assert_eq!(tag(&base), tag(&named));
+        let mut trusting = base.clone();
+        trusting.trust_annotations = Some(true);
+        assert_ne!(tag(&base), tag(&trusting));
+        let mut other_id = base.clone();
+        other_id.id = "home".into();
+        assert_ne!(tag(&base), tag(&other_id));
+        // Another key can't make the same tag.
+        let other_key = trust_key(&dn_secrets::MemoryStore::new()).unwrap();
+        assert_ne!(tag(&base), trust_tag(&other_key, &base).unwrap());
+    }
+
+    #[test]
+    fn a_server_with_no_record_keeps_its_review_only_on_the_first_run_with_the_key() {
+        let store = dn_secrets::MemoryStore::new();
+        // First run: the key is made now, so what was approved before is taken as it is.
+        let first = trust_key(&store).unwrap();
+        let mut s = with_review("work", "https://a.example/mcp");
+        assert!(sync_destinations(&mut s, &first).unwrap());
+        assert!(s.reviewed_tools.contains_key("work"));
+        assert!(s.tool_overrides.contains_key("mcp.work.send"));
+        assert!(s.reviewed_destinations.contains_key("work"));
+        // Later, a record deleted from the settings file doesn't bring that back.
+        let later = trust_key(&store).unwrap();
+        s.reviewed_destinations.clear();
+        assert!(sync_destinations(&mut s, &later).unwrap());
+        assert!(!s.reviewed_tools.contains_key("work"));
+        assert!(!s.tool_overrides.contains_key("mcp.work.send"));
+    }
 
     fn tool(name: &str, description: &str, hints: ToolHints) -> McpTool {
         McpTool {

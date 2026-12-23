@@ -58,7 +58,7 @@ pub struct LoopConfig {
 pub const MAX_IDENTICAL_CALLS: u32 = 3;
 /// How the stop note starts when the model's own calls to the app's tools kept failing. The UI
 /// shows its Choose model and Try again buttons for a note that starts with it (design
-/// ToolCallCard, approved 2026-12-17).
+/// ToolCallCard).
 pub const MODEL_FAILED_PREFIX: &str = "This model couldn't finish after ";
 
 /// How the stop note of a run that used up its tokens starts. The UI shows **Change limit**
@@ -82,6 +82,11 @@ pub fn token_limit_note(limit: u64) -> String {
 /// What a streamed piece of text is counted as while its step has not reported its usage
 /// yet: one token for every four bytes.
 const BYTES_PER_TOKEN: u64 = 4;
+/// What one image in a tool result counts against the answer limit. The bytes aren't in the
+/// message, so this is a flat figure: about what a large image costs on the hosted providers
+/// (Anthropic's documented maximum is about 1,600 tokens an image; OpenAI's high detail is
+/// 765 for 1024×1024).
+const IMAGE_TOKENS: u64 = 1_600;
 
 /// The default for [`LoopConfig::max_tool_error_streak`].
 pub const MAX_TOOL_ERROR_STREAK: u32 = 3;
@@ -388,11 +393,10 @@ async fn run(
     let mut call_counts: std::collections::HashMap<(String, String), u32> =
         std::collections::HashMap::new();
     let mut error_streak = 0u32;
-    // Tokens the finished steps added to the chat (#1252): their output, and the prompt's
-    // growth since the step before (what the tools returned). `last_total` is the step
-    // before's input and output, which the next prompt contains.
+    // Tokens this answer has added (#1252, #1292): each step's output, and each tool result
+    // as it is added to the run. Not inferred from prompt growth, which a trimmed context
+    // or reasoning left out of the next prompt would hide.
     let mut spent: u64 = 0;
-    let mut last_total: Option<u64> = None;
     let token_limit = cfg.max_total_tokens;
     // Set once a step of this run has called one of `cfg.low_after_tools`.
     let mut low_now = false;
@@ -472,10 +476,7 @@ async fn run(
         let mut cancelled = false;
         let mut timed_out = false;
         let mut over_limit = false;
-        // What this step has used before it reports its own usage: the prompt as built, and
-        // the bytes streamed so far (text, reasoning, tool calls being written) as tokens.
-        let step_input = last.0.map_or(0, |c| u64::from(c.used_tokens));
-        let grown = last_total.map_or(0, |t| step_input.saturating_sub(t));
+        // What this step has written before it reports its own usage: the bytes streamed so far (text, reasoning, tool calls being written) as tokens.
         let mut streamed: u64 = 0;
         // The size of the tool call being written, and of the ones written before it.
         let (mut calls_before, mut call_now) = (0u64, 0u64);
@@ -560,18 +561,10 @@ async fn run(
                         }
                     }
                     builder.reported(u.input_tokens);
-                    let (input, output) = if u.input_tokens == 0 && u.output_tokens == 0 {
-                        // A server that reports no usage: what the step is known to have used,
-                        // so the limit still adds up over steps.
-                        (
-                            step_input,
-                            (streamed + calls_before + call_now) / BYTES_PER_TOKEN,
-                        )
-                    } else {
-                        (u64::from(u.input_tokens), u64::from(u.output_tokens))
-                    };
-                    spent += output + last_total.map_or(0, |t| input.saturating_sub(t));
-                    last_total = Some(input + output);
+                    // What the step is known to have written, unless the server reports more: a
+                    // server that reports no output (or no usage at all) still counts.
+                    spent += u64::from(u.output_tokens)
+                        .max((streamed + calls_before + call_now) / BYTES_PER_TOKEN);
                     on_event(AgentEvent::StepFinished {
                         step,
                         finish_reason,
@@ -583,7 +576,7 @@ async fn run(
             // loop inside one answer is stopped without waiting for the step to end.
             if !got_done
                 && let Some(limit) = token_limit
-                && spent + grown + (streamed + calls_before + call_now) / BYTES_PER_TOKEN > limit
+                && spent + (streamed + calls_before + call_now) / BYTES_PER_TOKEN > limit
             {
                 over_limit = true;
                 break;
@@ -790,7 +783,9 @@ async fn run(
                 }
                 Err(e) => return Err(e),
             };
-            messages.push(tool_message(call, &output));
+            let msg = tool_message(call, &output);
+            spent += result_tokens(&msg);
+            messages.push(msg);
             let failed = output.is_error;
             on_event(AgentEvent::ToolCallFinished {
                 step,
@@ -916,6 +911,18 @@ fn tool_message(call: &ToolCall, out: &ToolOutput) -> ChatMessage {
         web_citations: vec![],
         search_suggestions: None,
     }
+}
+
+/// What a tool result adds to the answer: its text at `BYTES_PER_TOKEN`, and `IMAGE_TOKENS`
+/// for each image.
+fn result_tokens(m: &ChatMessage) -> u64 {
+    m.content
+        .iter()
+        .map(|p| match p {
+            ContentPart::Text { text } => text.len() as u64 / BYTES_PER_TOKEN,
+            ContentPart::Image { .. } => IMAGE_TOKENS,
+        })
+        .sum()
 }
 
 async fn next(s: &mut EventStream) -> Option<Result<StreamEvent, CoreError>> {

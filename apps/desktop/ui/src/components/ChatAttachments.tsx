@@ -3,7 +3,7 @@ import type { ChatFile } from "../ipc/types";
 import { ICON, IconButton, InlineMessage, Skeleton } from "./primitives";
 
 /**
- * Data files attached to a chat (#370; design: ChatAttachments, approved 2026-11-28).
+ * Data files attached to a chat (#370; design: ChatAttachments).
  * The files belong to the chat, not to one message: sending doesn't clear them.
  */
 

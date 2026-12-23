@@ -2009,6 +2009,7 @@ dependencies = [
  "dn-store",
  "dn-tools",
  "fancy-regex",
+ "jsonschema",
  "process-wrap",
  "reqwest",
  "rmcp",
