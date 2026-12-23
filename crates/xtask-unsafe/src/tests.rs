@@ -364,12 +364,11 @@ fn winjob_is_exactly_the_approved_file() {
     // The same text anywhere else in dn-sandbox is refused: only that path is pinned.
     bad("crates/dn-sandbox/src/other.rs", job);
     // The file in the repository is the approved one.
-    // (The file may not exist yet: the check is landed before the code it pins.)
-    if let Ok(real) = std::fs::read_to_string(
+    let real = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../dn-sandbox/src/winjob.rs"),
-    ) {
-        ok(WINJOB, &real);
-    }
+    )
+    .unwrap();
+    ok(WINJOB, &real);
 }
 
 #[test]
