@@ -6,7 +6,7 @@ The iPhone companion app (ADR-0019): pair with your Almend Node and see what's w
 - **`crates/dn-mobile`**, the Rust core. It handles pairing (the same TLS channel with pinned keys, and the same check numbers as the desktop), the Node's status, the held calls waiting for you (read-only), and unpairing. Its keys live in the iOS Keychain, through a Swift `KeyStore`.
 - **`build-xcframework.sh`** builds the core as `build/AlmendCore.xcframework`, for the device and the Simulator (arm64), and writes the Swift bindings to `build/Swift/`.
 
-- **`Almend.xcodeproj`** and **`Almend/`**, the SwiftUI app, read-only for now. Its screens follow the design system's PhoneCompanion, approved by the owner on 27 Nov:
+- **`Almend.xcodeproj`** and **`Almend/`**, the SwiftUI app, read-only for now. Its screens follow the design system's PhoneCompanion:
   - **Welcome**, then **Pair**: scan the code your Node shows (or paste the link), compare the check numbers, and confirm on the Node.
   - **Waiting**: the held calls on the Node, oldest first, with loading, empty and offline states. When the Node doesn't answer, the last list stays, marked with its time.
   - **A held call**: every argument in full. There's no Approve or Deny yet.
