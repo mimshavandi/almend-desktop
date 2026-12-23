@@ -983,6 +983,7 @@ mod tests {
                     arguments: serde_json::json!({}),
                     origins: Default::default(),
                     via_device: None,
+                    ledger_key: None,
                 },
                 now,
                 None,

@@ -1790,6 +1790,7 @@ mod tests {
             arguments: serde_json::json!({"q": title}),
             origins: Default::default(),
             via_device: Some("Work laptop".into()),
+            ledger_key: None,
         };
         let node_key = {
             let node = started(&dir.0).await;
@@ -2486,7 +2487,7 @@ mod tests {
         let Err(e) = Node::start(&dir.0, Vec::new(), &no_env).await else {
             panic!("expected a refusal");
         };
-        assert!(e.starts_with("The Node is part of Almend Pro"), "{e}");
+        assert!(e.starts_with("The Node is part of For teams"), "{e}");
         assert!(e.contains("dn node licence add"), "{e}");
         let store =
             server::open(&SecretsConfig::InsecurePlaintext.choice(), &dir.0, &no_env).unwrap();
@@ -3461,6 +3462,7 @@ mod tests {
                 arguments: serde_json::json!({}),
                 origins: Default::default(),
                 via_device: None,
+                ledger_key: None,
             });
         // The writer has the row and is stuck behind the lock.
         waiting
@@ -3525,6 +3527,7 @@ mod tests {
                 arguments: serde_json::json!({}),
                 origins: Default::default(),
                 via_device: None,
+                ledger_key: None,
             });
         assert!(
             tools
@@ -3571,6 +3574,7 @@ mod tests {
                 arguments: serde_json::json!({}),
                 origins: Default::default(),
                 via_device: None,
+                ledger_key: None,
             });
         assert_eq!(tools.executor().activity_unrecorded(), 1);
     }

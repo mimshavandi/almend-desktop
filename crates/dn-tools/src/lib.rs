@@ -18,6 +18,7 @@ pub mod activity;
 mod activity_writer;
 pub mod agent;
 pub mod approval;
+pub mod blocked_models;
 pub mod capability;
 pub mod catalogue;
 pub mod client;

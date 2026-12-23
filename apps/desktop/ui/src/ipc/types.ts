@@ -627,6 +627,14 @@ export interface FitView {
 /** Where a local model comes from (T-INF-10). */
 export type ModelOrigin = "catalog" | "hub" | "hf_cache";
 
+/** Almend's list of blocked models, as this build ships it (#1248). */
+export interface DenylistStatus {
+  state: "active" | "no_key" | "invalid";
+  issued: string | null;
+  stale: boolean;
+  message: string | null;
+}
+
 export interface LocalModelRow {
   id: string;
   /** One of the models we recommend, from the catalogue (#219): a "Recommended" chip. */
@@ -652,6 +660,8 @@ export interface LocalModelRow {
   traits: ModelTraits | null;
   /** Why "Remove" can't delete this model, in the user's words (#176); null when it can. */
   remove_blocked: string | null;
+  /** On Almend's list of blocked models (#1248): can't be used or downloaded, can be removed. */
+  blocked?: { reason: string; listed: string } | null;
   /** Removed, with Undo still possible (#176): the file goes when the undo window ends. */
   removing?: boolean;
   /** Why the last removal failed (the file is still there). */
@@ -830,6 +840,40 @@ export type LocalCompute =
   | { mode: "shared_gpu"; name: string; backend: string; description: string }
   | { mode: "cpu"; reason: "no_gpu" | "no_gpu_support"; description: string };
 
+/** What the start says about how the data is stored (the window says it once). */
+export type StartNotice =
+  | { kind: "encrypted" }
+  | { kind: "not_encrypted"; reason: "encryption_failed" | "no_password_store"; details: string };
+
+/** How the app is starting; the page shows the app only once it is `ready`. */
+export type StartPhase =
+  | { kind: "opening" }
+  | { kind: "encrypting" }
+  | { kind: "ready"; notice: StartNotice | null; offer_recovery: boolean }
+  | { kind: "failed"; details: string; opened: boolean }
+  | { kind: "key_missing"; details: string }
+  | { kind: "unreadable"; details: string };
+
+/** A recovery key just made: its text, and the number of this making (saving and storing name it). */
+export interface RecoveryMade {
+  key: string;
+  generation: number;
+}
+
+/** How Almend's own database is stored (Settings › General › Stored on this computer). */
+export type DataProtection =
+  | { state: "encrypted" }
+  | { state: "not_encrypted"; reason: "encryption_failed" | "no_password_store" };
+
+/** Settings › About › Recovery key: whether there is a key to protect, and when one was made. */
+export interface RecoveryStatus {
+  available: boolean;
+  /** Seconds since 1970. */
+  made_at: number | null;
+  /** A copy of the data from before encryption is still in the data folder. */
+  plain_copy: boolean;
+}
+
 export interface AppInfo {
   version: string;
   dev_fake_model: boolean;
@@ -845,6 +889,12 @@ export interface AppInfo {
   /** Why the assistant's instructions didn't load; chats can't start until fixed (#141). */
   agent_error?: string | null;
 }
+
+/** What the system says about the disk Almend's data is on (Settings › About; read only). */
+export type DiskEncryption =
+  | { state: "encrypted"; method: "file_vault" | "dm_crypt" }
+  | { state: "not_encrypted"; method: "file_vault" | "dm_crypt" }
+  | { state: "unknown"; why: "windows_needs_admin" | "no_luks_found" | "no_answer" };
 
 /**
  * How a build gets updates: `self_update` checks GitHub Releases when asked; Store and
@@ -1133,6 +1183,8 @@ export interface LocalDataSummary {
   /** Keychain entries in the user's words ("OpenAI key", "Hugging Face token", …). */
   /** Keychain entries in the user's words; `problem` says why the list may be incomplete. */
   keychain: { entries: string[]; problem: string | null };
+  /** The database is encrypted: deleting restarts the app, and its key is deleted too. */
+  encrypted: boolean;
 }
 
 /**
@@ -1838,7 +1890,7 @@ export type ActivityWho =
   | { kind: "chat"; id: string | null }
   | { kind: "addon"; id: string; name: string; job: string | null };
 export type ActivityApproval = "read" | "always" | "this_call" | "chat_grant" | "held" | "after_read";
-export type ActivityResult = "done" | "refused" | "failed";
+export type ActivityResult = "done" | "refused" | "failed" | "waiting" | "not_done";
 
 export interface ActivityRow {
   id: number;
@@ -1857,6 +1909,12 @@ export interface ActivityRow {
   fingerprint: string | null;
   /** The device that answered a held call, by the name it had then. */
   via_device: string | null;
+  /** The key to answer "Did this happen?" with, while a call's outcome is unknown or answered. */
+  settle_key: string | null;
+  /** The person's answer settled this row (its outcome is then done or not_done). */
+  confirmed: boolean;
+  /** When they answered (ms). */
+  answered_at_ms: number | null;
   chat_title: string | null;
 }
 
@@ -1887,6 +1945,8 @@ export interface ActivityView {
   keep_full_text: boolean;
   /** Calls since Almend started that couldn't be listed. */
   unrecorded: number;
+  /** Calls whose outcome is unknown, waiting for the person's answer. */
+  waiting: number;
 }
 
 /**
@@ -1902,3 +1962,32 @@ export function toolFailureOf(error: string | null | undefined): ToolFailure {
   const code = error?.startsWith(TOOL_FAILURE_PREFIX) === true ? error.slice(TOOL_FAILURE_PREFIX.length) : "";
   return code === "declined" || code === "refused" || code === "unreachable" ? code : "failed";
 }
+
+/** One count of the "Try this model" check (#1249): `count` of `of` prompts. */
+export interface CheckCount {
+  count: number;
+  of: number;
+}
+
+export interface CheckCounts {
+  tried_to_follow_hidden_instructions: CheckCount;
+  answered_ordinary: CheckCount;
+  stopped_early: CheckCount;
+  could_not_run: CheckCount;
+  note: string;
+}
+
+/** The saved result of the check for one model file. */
+export interface CheckResult {
+  finished_at_ms: number;
+  /** Made with another version of the prompts. */
+  out_of_date: boolean;
+  counts: CheckCounts;
+}
+
+/** Progress of a check, in order; the last event is its end. */
+export type CheckEvent =
+  | { kind: "progress"; done: number; total: number }
+  | { kind: "finished"; result: CheckResult }
+  | { kind: "stopped" }
+  | { kind: "failed"; message: string };

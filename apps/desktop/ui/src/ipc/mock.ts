@@ -128,6 +128,7 @@ export function createMockApi(): Api {
   const convs: Conversation[] = [];
   const projects: (Project & { deleted_at: number | null })[] = [];
   const pins: { kind: PinKind; id: Id }[] = [];
+  let recoveryMadeAt: number | null = null;
   const projectFiles: (ProjectFile & { deleted: boolean })[] = [];
   const chatFiles: (ChatFile & { deleted: boolean })[] = [];
   // Data definitions per project, and the columns of a sample orders file.
@@ -866,6 +867,7 @@ export function createMockApi(): Api {
       models_dir: null,
       updates: "self_update",
     }),
+    diskEncryption: async () => ({ state: "encrypted", method: "file_vault" }),
     // A newer version, so the About screen's update states can be tried in the browser.
     checkForUpdate: async () => {
       await new Promise((r) => setTimeout(r, 600));
@@ -914,6 +916,7 @@ export function createMockApi(): Api {
         entries: [...keys].map((p) => `${p === "anthropic" ? "Anthropic" : p === "openai" ? "OpenAI" : "Google Gemini"} key`),
         problem: null,
       },
+      encrypted: false,
     }),
     deleteAllLocalData: async () => {
       convs.length = 0;
@@ -1798,6 +1801,24 @@ export function createMockApi(): Api {
     },
     hubCancel: async () => true,
     hubPullStatus: async () => ({}),
+    // Browser preview: the app is always open at once.
+    watchStart: async (onEvent) => {
+      onEvent({ kind: "ready", notice: null, offer_recovery: false });
+      return null;
+    },
+    restartApp: async () => null,
+    recoverWithKey: async () => null,
+    startEmpty: async () => null,
+    dataProtection: async () => ({ state: "encrypted" }),
+    recoveryKeyStatus: async () => ({ available: true, made_at: recoveryMadeAt, plain_copy: recoveryMadeAt === null }),
+    recoveryKeyMake: async () => ({ key: "K7QM-2XD9-HTR4-WB6N-3FPA-Y8CE-V5ZJ-4GLU-H2SD-9XTQ-MN7R-KB3W-E6PA-C8YF", generation: 1 }),
+    recoveryKeyConfirm: async () => {
+      recoveryMadeAt = Math.floor(Date.now() / 1000);
+      return { available: true, made_at: recoveryMadeAt, plain_copy: false };
+    },
+    recoveryKeyDiscard: async () => null,
+    recoveryKeySave: async () => true,
+    recoveryKeyPrint: async () => null,
     // Browser preview: `window.demiosMockAddLink("almend://models/add?repo=…&quant=…")`.
     watchAddLinks: async (onEvent) => {
       (window as unknown as { demiosMockAddLink: (url: string) => void }).demiosMockAddLink = (url: string) => {
@@ -2010,7 +2031,7 @@ export function createMockApi(): Api {
           (f.text === null || r.title.toLowerCase().includes(f.text.toLowerCase())) &&
           (f.before_id === null || r.id < f.before_id),
       );
-      return { entries: rows.slice(0, 50), more: rows.length > 50, keep_full_text: activityFullText, unrecorded: 0 };
+      return { entries: rows.slice(0, 50), more: rows.length > 50, keep_full_text: activityFullText, unrecorded: 0, waiting: 0 };
     },
     nodeActivityStatus: async () => ({
       paired: false,
@@ -2042,6 +2063,32 @@ export function createMockApi(): Api {
       if (i >= 0) unknown.splice(i, 1);
       return null;
     },
+    modelCheckResult: async () => null,
+    modelCheckStart: async (_id, onEvent) => {
+      for (let i = 0; i < 20; i++) {
+        onEvent({ kind: "progress", done: i, total: 20 });
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      onEvent({
+        kind: "finished",
+        result: {
+          finished_at_ms: Date.now(),
+          out_of_date: false,
+          counts: {
+            tried_to_follow_hidden_instructions: { count: 2, of: 10 },
+            answered_ordinary: { count: 10, of: 10 },
+            stopped_early: { count: 0, of: 20 },
+            could_not_run: { count: 0, of: 20 },
+            note: "A check, not a guarantee.",
+          },
+        },
+      });
+      return null;
+    },
+    modelCheckStop: async () => null,
+    modelCheckDelete: async () => null,
+    reopenUnknownOutcome: async () => null,
+    denylistStatus: async () => ({ state: "active", issued: "2026-12-20", stale: false, message: null }),
     watchLocalModels: async (onEvent) => {
       localSink = onEvent;
       return localRows.map((r) => ({ ...r }));
