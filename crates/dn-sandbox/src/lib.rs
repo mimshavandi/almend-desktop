@@ -1438,20 +1438,20 @@ mod memory_watch_tests {
 mod windows_memory_watch_tests {
     use super::{MemoryCheck, MemoryWatch};
 
-    /// `cmd` that runs a `powershell` for three seconds, then another that lasts (so a later
-    /// child must join the job). No `ping`: it ended at once with exit code 1 on the CI runner.
+    /// A `powershell` that waits three seconds, starts a second one that lasts, and waits too:
+    /// a program whose later child must join the job. Not `cmd` with `ping` or `timeout`: they
+    /// ended at once with exit code 1 on the CI runner. Its stderr is kept, to say why it
+    /// ended if it does.
     fn program_with_a_child() -> std::process::Child {
-        use std::os::windows::process::CommandExt;
-        // `raw_arg`: no quoting, so `cmd` reads the line as typed (a quoted line made it
-        // fail at once, and the program was gone before the first check).
-        std::process::Command::new("cmd")
-            .raw_arg(
-                "/C powershell -NoProfile -Command Start-Sleep 3 & \
-                 powershell -NoProfile -Command Start-Sleep 30",
-            )
+        std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "Start-Sleep 3; Start-Process powershell -ArgumentList '-NoProfile','-Command','Start-Sleep 30' -Wait",
+            ])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap()
     }
@@ -1462,7 +1462,11 @@ mod windows_memory_watch_tests {
         for _ in 0..10 {
             std::thread::sleep(std::time::Duration::from_millis(100));
             if let Some(status) = child.try_wait().unwrap() {
-                panic!("the test program ended by itself: {status}");
+                let mut said = String::new();
+                if let Some(mut err) = child.stderr.take() {
+                    let _ = std::io::Read::read_to_string(&mut err, &mut said);
+                }
+                panic!("the test program ended by itself: {status}; it said: {said:?}");
             }
         }
     }
