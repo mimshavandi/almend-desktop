@@ -10,7 +10,7 @@ This ADR lists what grows (from `main`), proposes a keep rule for each, and sets
 
 ### What was measured
 
-On the maintainer's Mac, the only large store is the models folder (about 58 GB: ten models, plus one unfinished 14 GB download left as a `.part` file). The older `demios` folder from before the rename still holds one 1.9 GB model. The webview cache is 12 MB. No chat database or Node database exists on that machine, so there are no real sizes for the tables below; the growth notes come from reading the code, and the first build of §6 should record real sizes from long-lived installs before the defaults in §8 are fixed. Models aside, nothing on the machine was over 15 MB.
+On the maintainer's Mac, the only large store is the models folder (about 58 GB: ten models, plus one unfinished 14 GB download left as a `.part` file). The older folder from before the rename still holds one 1.9 GB model. The webview cache is 12 MB. No chat database or Node database exists on that machine, so there are no real sizes for the tables below; the growth notes come from reading the code, and the first build of §6 should record real sizes from long-lived installs before the defaults in §8 are fixed. Models aside, nothing on the machine was over 15 MB.
 
 ## 1. What grows today
 
@@ -195,7 +195,7 @@ The project owner answered all ten as recommended on 2026-12-14. Each default in
 5. **Should the Node make backups?** It makes none today. The proposal is a command plus an optional schedule, off by default, keeping three. Is that a feature you want in the first version, or later?
 6. **The log file and support.** May a log file be kept on the person's computer at all (no message text, 14 days, 25 MB)? And is "the person looks at it and attaches it themselves" the only way it leaves the computer?
 7. **Unfinished downloads.** Delete a stopped `.part` file after 30 days (with a notice at 14), or never delete one without asking?
-8. **The old `demios` folder.** After the rename, a computer can hold two folders. Should the app offer to move or delete the old one (it can hold gigabytes) once the new one is working, and never do it by itself?
+8. **The old folder.** After the rename, a computer can hold two folders. Should the app offer to move or delete the old one (it can hold gigabytes) once the new one is working, and never do it by itself?
 9. **Artifact versions.** Keep all versions up to the cap and then ask, as proposed, or trim old unpinned versions by age?
 10. **Clear buttons.** Is it right that the Storage page never deletes chats, projects or memories, and only offers to clear derived or disposable data?
 

@@ -51,7 +51,7 @@ If a pull request misses its line, a maintainer adds it in a follow-up pull requ
 7. **Sign the Connect catalogue (owner).** If `apps/desktop/connect/catalogue.json` changed since it was last signed, sign it on your own computer with your catalogue key, in the release pull request:
 
    ```sh
-   node scripts/connect/sign-catalogue.mjs ~/path/to/demios-catalogue-key.pem
+   node scripts/connect/sign-catalogue.mjs ~/path/to/almend-catalogue-key.pem
    git add apps/desktop/connect/catalogue.json.sig
    ```
 
@@ -81,7 +81,7 @@ If a pull request misses its line, a maintainer adds it in a follow-up pull requ
 The Connect list (ADR-0018) is used only if the catalogue is signed with the owner's key. The key stays on the owner's own hardware: it is never in the repository, in CI or in repo secrets. To make it, once:
 
 ```sh
-node scripts/connect/new-key.mjs ~/path/outside/the/repo/demios-catalogue-key.pem
+node scripts/connect/new-key.mjs ~/path/outside/the/repo/almend-catalogue-key.pem
 ```
 
 It writes the private key where you say (it refuses a path inside the repository) and the public key to `apps/desktop/connect/catalogue.pub`, which you commit; release builds compile it in. Then sign the catalogue (step 7 above). Anyone who edits the catalogue signs it again with the test key (`node scripts/connect/sign-catalogue.mjs --test`) so debug builds with the `connect-test-key` feature can read it; a test fails until they do.

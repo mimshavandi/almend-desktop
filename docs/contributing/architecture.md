@@ -4,7 +4,7 @@ How Almend Desktop is put together, for someone about to change it. The decision
 
 ## The shape
 
-- **One Rust engine, several ways to run it.** The desktop app (`apps/desktop`), the `dn` command-line tool (`apps/cli`) and the Almend Node (`dn node`, or inside the app) share the same crates ([ADR-0014](../adr/0014-demios-node.md)). The iPhone app uses `dn-mobile`.
+- **One Rust engine, several ways to run it.** The desktop app (`apps/desktop`), the `dn` command-line tool (`apps/cli`) and the Almend Node (`dn node`, or inside the app) share the same crates ([ADR-0014](../adr/0014-almend-node.md)). The iPhone app uses `dn-mobile`.
 - **The Rust side owns all state and logic.** The web UI in `apps/desktop/ui` (React 19, strict TypeScript, Radix, design tokens from `ui/design-tokens`) renders and calls typed commands. It has no logic of its own to decide what is allowed ([ADR-0002](../adr/0002-desktop-shell.md)).
 - **Everything is local.** There is no Almend server. Chats, projects, memory, artifacts and tool history live in one SQLite database on the person's computer, encrypted with a key kept in the system keychain ([ADR-0007](../adr/0007-local-storage-and-secrets.md), [ADR-0038](../adr/0038-local-data-encryption.md)).
 
@@ -37,7 +37,7 @@ Stopping an answer, or everything (`stop_generation`, `stop_everything`), cancel
 - **Artifacts** ([ADR-0004](../adr/0004-artifacts-runtime.md), [ADR-0024](../adr/0024-artifacts-target-architecture.md), [docs/security/artifact-sandbox.md](../security/artifact-sandbox.md)): models make them only through tool calls. They render in a sandboxed frame served from the `artifact` URI scheme, built from `ui/artifact-sandbox`, with no network unless the person allows it for one artifact. On Windows the frame is a separate webview ([ADR-0012](../adr/0012-windows-artifact-webview.md)).
 - **Where content came from** ([ADR-0022](../adr/0022-data-origin-and-retention.md), [data-origin.md](../design/data-origin.md)): content from a connected service carries its origin, expires after 30 days and goes to a cloud model only with consent.
 - **Local tool servers** run in an OS sandbox by default (`dn-sandbox`, [ADR-0021](../adr/0021-skill-scripts.md)).
-- **Devices and the Node** ([ADR-0014](../adr/0014-demios-node.md), [ADR-0016](../adr/0016-demios-relay.md), [dn-sync design](../design/dn-sync.md)): devices pair over a TLS 1.3 channel with device keys and check numbers, sync records encrypted end to end, and answer held approvals with signed messages. The Relay only forwards ciphertext.
+- **Devices and the Node** ([ADR-0014](../adr/0014-almend-node.md), [ADR-0016](../adr/0016-almend-relay.md), [dn-sync design](../design/dn-sync.md)): devices pair over a TLS 1.3 channel with device keys and check numbers, sync records encrypted end to end, and answer held approvals with signed messages. The Relay only forwards ciphertext.
 - **Model files** ([ADR-0003](../adr/0003-inference-layer.md), [ADR-0011](../adr/0011-model-sources.md)): downloads are verified; a model is checked for known problems before it first loads; a signed list of blocked models ships with the app.
 
 ## Rules that apply to every change

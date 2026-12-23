@@ -1,4 +1,4 @@
-# Demios Desktop (Tauri 2 shell)
+# Almend Desktop (Tauri 2 shell)
 
 Rust side in `src/` (typed IPC commands, chat streaming, settings), UI in `ui/` (React 19 + strict TypeScript, Radix primitives, `--dn-*` design tokens from `ui/design-tokens`). ADR-0002, design standard `docs/design/design-system.md`.
 

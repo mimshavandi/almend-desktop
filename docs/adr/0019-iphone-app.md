@@ -1,9 +1,9 @@
 # ADR-0019: The iPhone app: a companion for approvals and add-on views, paired with a Node
 
-**Status:** Accepted (owner, 2026-11-26) · **Date:** 2026-11-26 · **Deciders:** project owner, lead · **Extends:** [ADR-0009](0009-security-baseline.md), [ADR-0010](0010-design-system.md), [ADR-0013](0013-plugin-api.md) (§9), [ADR-0014](0014-demios-node.md) (§4a), [ADR-0016](0016-demios-relay.md) · **Issue:** #264
+**Status:** Accepted (owner, 2026-11-26) · **Date:** 2026-11-26 · **Deciders:** project owner, lead · **Extends:** [ADR-0009](0009-security-baseline.md), [ADR-0010](0010-design-system.md), [ADR-0013](0013-plugin-api.md) (§9), [ADR-0014](0014-almend-node.md) (§4a), [ADR-0016](0016-almend-relay.md) · **Issue:** #264
 
 ## Context
-A Demios Node runs jobs while nobody is at the desk (ADR-0014). Anything risky a job prepares is **held** until a person answers (ADR-0013 §2, ADR-0014 §6). Today, the only place to answer is the desktop app. So a reply prepared at 08:00 waits until the person sits down, and an answer given "on the go" doesn't exist.
+An Almend Node runs jobs while nobody is at the desk (ADR-0014). Anything risky a job prepares is **held** until a person answers (ADR-0013 §2, ADR-0014 §6). Today, the only place to answer is the desktop app. So a reply prepared at 08:00 waits until the person sits down, and an answer given "on the go" doesn't exist.
 
 The pieces a phone needs are already decided:
 - **Pairing and the device group** (ADR-0014 §2). The paired transport is merged (#243): TLS 1.3 in `rustls` with **RFC 7250 raw public keys**, not certificates.
@@ -99,7 +99,7 @@ Those stay on the desktop and the Node for now. **The app contains no add-on cod
 - **The phone never listens for connections.**
 
 ### 6. Notifications
-- **Push** (after a paid Apple Developer membership, §7): the Node asks the hosted Relay to send a **content-free alert** through APNs ("Something is waiting in Demios"), as ADR-0016 §4.2 describes.
+- **Push** (after a paid Apple Developer membership, §7): the Node asks the hosted Relay to send a **content-free alert** through APNs ("Something is waiting in Almend"), as ADR-0016 §4.2 describes.
   - Tapping it opens the app, which fetches and decrypts.
   - Push is opt-in per phone, and the opt-in screen says what the Relay and Apple see (that a wake-up was sent, and when).
   - A self-hosted Relay can't send official app pushes.
