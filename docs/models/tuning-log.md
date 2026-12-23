@@ -93,10 +93,13 @@ and min-p 0.05 for every model (#1364). Publishers recommend other settings. The
   gives none.
 - **Why:** these are the settings the publishers tuned and evaluated with. A request that sets its
   own temperature (extraction, the evals) is unchanged.
-- **How it's measured:** `dn eval artifacts --repeats 3` with reasoning off, before
-  (`--temperature 0.7`, the old settings exactly) and after (`--model-sampling`). A model
-  *regresses* when its mean pass rate after is below its lowest single run before. It ships only
-  if it doesn't regress.
+- **How it's measured:** `dn eval artifacts --cases evals/artifact-tools/cases.json --repeats 3`
+  (20 prompts) with reasoning off, before (`--temperature 0.7`, the old settings exactly) and
+  after (`--model-sampling`). Scores: prompts that made an artifact, and artifact calls accepted.
+  A model *regresses* when its mean made-an-artifact count after is below its lowest single
+  repeat before. It ships only if it doesn't regress. (The first try used the built-in set: one
+  prompt, which no run of Llama 3.2 3B or gpt-oss 20B passed, before or after, so it couldn't
+  tell the settings apart. Changed before any comparison was made.)
 - **Predicted (before the run):**
   - Llama 3.2 3B, Llama 3.1 8B, Qwen2.5 0.5B, and the Qwen3 models without thinking: no change
     beyond noise (within ±1 case).
