@@ -685,7 +685,7 @@ fn the_third_reviews_findings() {
             &format!("{PKG}[dependencies]\n{d}\n[lints]\nworkspace = true\n"),
         )
     };
-    assert!(!dep("evil = { git = \"https://x/demios-desktop\", branch = \"evil\" }").is_empty());
+    assert!(!dep("evil = { git = \"https://x/almend-desktop\", branch = \"evil\" }").is_empty());
     assert!(!dep("evil = { version = \"1\", registry = \"other\" }").is_empty());
     assert!(dep("serde = \"1\"").is_empty());
     assert!(!workspace_problems("[workspace.dependencies]\nevil = { git = \"https://x\" }\n[workspace.lints.rust]\nunsafe_code = \"forbid\"\n").is_empty());

@@ -1,4 +1,4 @@
-# @demios-desktop/artifact-sandbox
+# @almend-desktop/artifact-sandbox
 
 Sandboxed renderer for Claude-style artifacts (ADR-0004): `html`, `svg`, `mermaid`, `markdown`, `code` and single-file `react` (JSX/TSX), each in an opaque-origin iframe with no network, a `postMessage` bridge for size, runtime and console errors, and a older-version banner (Back to latest, Restore), a bar slot for the host's version menu, and "Fix this".
 
@@ -7,7 +7,7 @@ Strict TypeScript, framework-agnostic DOM (the desktop shell can wrap it in any 
 ## Use
 
 ```ts
-import { ArtifactView } from "@demios-desktop/artifact-sandbox";
+import { ArtifactView } from "@almend-desktop/artifact-sandbox";
 
 const view = new ArtifactView(panelElement, {
   frameUrl: "artifact://localhost/frame/", // the frame shell, served on its own origin (see below)

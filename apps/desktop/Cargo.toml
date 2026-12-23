@@ -1,5 +1,5 @@
 [package]
-name = "demios-desktop"
+name = "almend-desktop"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,7 +10,7 @@ publish = false
 default-run = "almend-desktop"
 
 [lib]
-name = "demios_desktop_lib"
+name = "almend_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [[bin]]

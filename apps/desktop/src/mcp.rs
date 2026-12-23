@@ -2135,7 +2135,7 @@ mod tests {
     fn a_restart_during_the_window_finishes_the_removal() {
         let dir = std::env::temp_dir().join(format!("dn-mcp-undo-{}", dn_core::Id::new()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("demios.db");
+        let path = dir.join("almend.db");
         let keys = crate::secrets::Keys::memory();
         let start = || {
             let conn = dn_store::open(&path, &crate::state::migration_sets()).unwrap();
@@ -2318,7 +2318,7 @@ mod tests {
         // A program that doesn't exist: connecting fails fast after the approval step.
         McpServerConfig::stdio(
             id,
-            "/nonexistent/demios-test-mcp",
+            "/nonexistent/almend-test-mcp",
             args.iter().map(|a| a.to_string()).collect(),
         )
         .unsandboxed()
@@ -2503,7 +2503,7 @@ mod tests {
         }
         let r = LaunchRequest::of(&cfg).unwrap();
         let t = r.dialog_text();
-        assert!(t.contains("\"/nonexistent/demios-test-mcp\""));
+        assert!(t.contains("\"/nonexistent/almend-test-mcp\""));
         assert!(t.contains("\"/tmp; rm -rf ~\""), "{t}");
         assert!(t.contains("\"\""), "an empty argument is visible");
         assert!(t.contains("API_TOKEN (secret, not shown)"), "{t}");
@@ -3217,7 +3217,7 @@ mod tests {
         let edited = |args: &[&str], sb: dn_tools::StdioSandbox| {
             let mut c = McpServerConfig::stdio(
                 "notes",
-                "/nonexistent/demios-test-mcp",
+                "/nonexistent/almend-test-mcp",
                 args.iter().map(|a| a.to_string()).collect(),
             );
             if let McpTransport::Stdio { sandbox, .. } = &mut c.transport {
