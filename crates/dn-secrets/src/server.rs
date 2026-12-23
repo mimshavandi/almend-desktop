@@ -417,7 +417,7 @@ fn passphrase_master(
 }
 
 /// Derives the master key from the file's round count and salt.
-type MasterKey = dyn Fn(u32, &[u8; SALT_LEN]) -> Result<Zeroizing<[u8; 32]>, SecretError>;
+type MasterKey<'a> = dyn Fn(u32, &[u8; SALT_LEN]) -> Result<Zeroizing<[u8; 32]>, SecretError> + 'a;
 
 type Entries = HashMap<String, Zeroizing<String>>;
 
@@ -700,7 +700,7 @@ impl EncryptedFileStore {
         &self,
         bytes: &[u8],
         expected_kdf: u8,
-        master: &MasterKey,
+        master: &MasterKey<'_>,
         allow_legacy: bool,
     ) -> Result<(Unlocked, bool), SecretError> {
         if bytes.len() < HEADER_LEN + NONCE_LEN + AES_256_GCM.tag_len()
@@ -781,7 +781,7 @@ impl EncryptedFileStore {
         &self,
         unlocked: &Unlocked,
         expected_kdf: u8,
-        master: &MasterKey,
+        master: &MasterKey<'_>,
     ) -> Result<(), SecretError> {
         let file = Self::sealed_file(unlocked)?;
         write_atomic_checked(&self.path, &file, &|written| {
