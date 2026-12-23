@@ -374,7 +374,7 @@ fn winjob_is_exactly_the_approved_file() {
 #[test]
 fn windows_sys_features_and_place_are_pinned() {
     let m = |rel: &str, body: &str| manifest_problems(rel, &format!("{PKG}{body}{DENY}"));
-    let feats = "[\"Win32_Foundation\", \"Win32_System_JobObjects\", \"Win32_System_Threading\"]";
+    let feats = "[\"Win32_Foundation\", \"Win32_System_IO\", \"Win32_System_JobObjects\", \"Win32_System_Threading\"]";
     let ok_dep = format!(
         "[target.'cfg(windows)'.dependencies]\nwindows-sys = {{ version = \"0.61\", features = {feats} }}\n"
     );

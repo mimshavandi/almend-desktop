@@ -71,6 +71,7 @@ const WINDOWS_SYS_FEATURES: [(&str, &[&str]); 2] = [
         SANDBOX,
         &[
             "Win32_Foundation",
+            "Win32_System_IO",
             "Win32_System_JobObjects",
             "Win32_System_Threading",
         ],
