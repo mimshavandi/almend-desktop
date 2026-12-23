@@ -298,6 +298,15 @@ pub fn copy_keys(
         let value = match old.get(id) {
             Ok(Some(value)) => value,
             Ok(None) => continue,
+            // The keys the data needs to open (the database's, the device's) can't be skipped:
+            // the start fails, nothing is put in place, and the next start tries again.
+            Err(_) if id.account().starts_with("device/") => {
+                return Err(MoveError(
+                    "Almend needs access to your saved key from the earlier version to open \
+                     your data. Allow access when asked, then start again."
+                        .into(),
+                ));
+            }
             Err(_) => {
                 out.skipped.push(id.clone());
                 continue;
@@ -356,12 +365,16 @@ fn check_trusted(old: &Path, mine: &Path) -> Result<(), MoveError> {
     fs::create_dir_all(mine).map_err(|e| fail(mine.display(), e))?;
     let probe = mine.join(".almend-owner-probe");
     fs::write(&probe, b"").map_err(|e| fail(probe.display(), e))?;
-    let me = fs::metadata(&probe).map(|m| m.uid());
+    let me = fs::metadata(&probe).map(|m| (m.uid(), m.gid()));
     let _ = fs::remove_file(&probe);
     let me = me.map_err(|e| fail(probe.display(), e))?;
+    let (me, my_group) = me;
+    // World-write is never trusted; group-write only where the group is the person's own
+    // (a umask of 002 makes 0775 and 0664 the usual modes on some systems).
     let untrusted = |path: &Path| -> Result<bool, MoveError> {
         let m = fs::symlink_metadata(path).map_err(|e| fail(path.display(), e))?;
-        Ok(m.uid() != me || m.mode() & 0o022 != 0)
+        let group_ok = m.mode() & 0o020 == 0 || m.gid() == my_group;
+        Ok(m.uid() != me || m.mode() & 0o002 != 0 || !group_ok)
     };
     let refuse = |path: &Path| {
         MoveError(format!(
@@ -853,6 +866,54 @@ mod tests {
             load(&d.0.join("new")).unwrap().skipped,
             vec![id("anthropic").account()]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn group_write_is_accepted_in_the_persons_own_group_and_world_write_never() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = Dir::new();
+        old_install(&d);
+        fs::set_permissions(d.0.join("old"), fs::Permissions::from_mode(0o775)).unwrap();
+        fs::set_permissions(d.0.join("old/files"), fs::Permissions::from_mode(0o775)).unwrap();
+        bring_over(&places(&d), &MemoryStore::new(), &MemoryStore::new())
+            .unwrap()
+            .unwrap();
+        let d = Dir::new();
+        old_install(&d);
+        fs::set_permissions(d.0.join("old"), fs::Permissions::from_mode(0o757)).unwrap();
+        assert!(bring_over(&places(&d), &MemoryStore::new(), &MemoryStore::new()).is_err());
+        fs::set_permissions(d.0.join("old"), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn a_denied_database_key_fails_with_no_data_folder_and_the_next_start_retries() {
+        let d = Dir::new();
+        old_install(&d);
+        put(
+            &d.0.join("old/almend.keys"),
+            br#"{"version":1,"keychain_id":"abc","database_id":"x","keychain":""}"#,
+        );
+        let main_db = SecretId::device("main-db.abc");
+        let store = MemoryStore::with([(main_db.clone(), Secret::new("wrap"))]);
+        let denied = Denying(store, "main-db");
+        let Err(e) = bring_over(&places(&d), &denied, &MemoryStore::new()) else {
+            panic!("a denied database key must fail the start");
+        };
+        assert!(e.0.contains("Allow access when asked"), "{e}");
+        assert!(!d.0.join("new").exists() && !d.0.join(".new.moving").exists());
+        let new = MemoryStore::new();
+        let r = bring_over(
+            &places(&d),
+            &Denying(
+                MemoryStore::with([(main_db.clone(), Secret::new("wrap"))]),
+                "zzz",
+            ),
+            &new,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(r.keys.contains(&main_db.account()));
     }
 
     #[cfg(unix)]
