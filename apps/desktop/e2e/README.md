@@ -18,7 +18,7 @@ WebDriver (WebKitWebDriver on Linux, msedgedriver on Windows).
 ## Scenario (`specs/artifacts.e2e.mjs`, T-ART-06)
 1. "Make an HTML artifact" → the dev fake model calls `artifact_create`. Assert the answer has an artifact card (title, `v1`) and the pane renders v1 in the sandboxed frame. The version label reads `v1 · model` and the pane says "Made by …".
 2. "Please update the artifact" → `artifact_update` (exact match). Assert the frame shows v2.
-3. Go back to v1 and press **Restore this version**. Assert `v3 — restored from v1 · you` and v1's content.
+3. Go back to v1 and press **Restore v1**. Assert `v3 — restored from v1 · you` and v1's content.
 4. **In-app escape cases** (threat model S6). Run as artifact code inside the frame, judged from outside it:
    - the frame is on `artifact://localhost/frame/` with `sandbox="allow-scripts"` and origin `null`;
    - no `__TAURI_INTERNALS__` or `ipc` in the frame;
