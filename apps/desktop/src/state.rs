@@ -2733,6 +2733,10 @@ mod tests {
             let (tx_busy, busy) = std::sync::mpsc::channel();
             *WRITER_BUSY.lock().unwrap() = Some(tx_busy);
             exec.set_activity_busy_handler_for_test(tell_busy);
+            // The row's retry budget (5 s from when it is queued) is not what this test
+            // measures: a loaded runner can starve the writer thread past it, and the row is
+            // then counted unrecorded, as it should be (#1410).
+            exec.set_activity_budget_for_test(std::time::Duration::from_secs(600));
             for i in 0..CALLS {
                 let mut c = st.db().unwrap();
                 let tx = c.transaction().unwrap();
@@ -2753,8 +2757,15 @@ mod tests {
             *WRITER_BUSY.lock().unwrap() = None;
             let written = exec.with_activity_connection(activity_count);
             // The lock was let go within each row's budget: all written, none counted.
+            // Written or counted, never lost; then, with the long budget, all written.
+            let unrecorded = exec.activity_unrecorded() as i64;
+            assert_eq!(
+                written + unrecorded,
+                CALLS as i64,
+                "written {written}, unrecorded {unrecorded}"
+            );
             assert_eq!(written, CALLS as i64);
-            assert_eq!(exec.activity_unrecorded(), 0);
+            assert_eq!(unrecorded, 0);
             let probes: i64 = st
                 .db()
                 .unwrap()

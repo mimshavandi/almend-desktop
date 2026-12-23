@@ -2,11 +2,15 @@
 # Each installer is smoke-tested on its OS. The workflow artifact holds all of them plus
 # SHA256SUMS.txt.
 #
-# Signing: Windows and Linux are unsigned. macOS has an ad-hoc signature, except in a run
-# started by hand from `main` (job `macos-signed`, GitHub Environment `release`): there, if
-# the environment has every Apple secret, Tauri signs with the Developer ID and notarizes
-# and staples the app, and this workflow notarizes and staples the dmg. Tag runs and runs
-# from other branches use job `macos` and never touch the environment.
+# Signing: Linux is unsigned. macOS has an ad-hoc signature, except in a run started by hand
+# from `main` (job `macos-signed`, GitHub Environment `release`): there, if the environment
+# has every Apple secret, Tauri signs with the Developer ID and notarizes and staples the
+# app, and this workflow notarizes and staples the dmg. Windows is unsigned, except in the
+# same kind of run (job `windows-signed`, same environment): there, if the environment has
+# every SSL.com eSigner secret, the app, the speech helper, the Vulkan loader and the
+# installer are signed with jsign (scripts/release/sign-windows.mjs; docs/releasing.md).
+# Tag runs and runs from other branches use jobs `macos` and `windows` and never touch the
+# environment.
 #
 # Release builds only: no `--features`, so there is no dev fake model (it is debug-only
 # anyway), no self-updater (`updater` is off) and no e2e WebView2 flags. A guard step
@@ -43,6 +47,11 @@ env:
   VULKAN_SDK_VERSION: 1.4.363.1
   VULKAN_SDK_SHA256_WINDOWS: c02932bd9a968b22d404536108adaacac908c081cd6b0113f5bfefc523dd0a6a
   VULKAN_SDK_SHA256_LINUX: b7867d8ca658563813af666f34b93db87f1b1c7d9d69d97e924c210c7ba33eb8
+  # Windows signing (#55): jsign, a Java program (Apache-2.0), signs through SSL.com eSigner.
+  # The jar is pinned by version and by the SHA-256 GitHub shows for the 7.7 release asset
+  # (`gh api repos/ebourg/jsign/releases/tags/7.7`, asset `jsign-7.7.jar`, field `digest`).
+  JSIGN_VERSION: "7.7"
+  JSIGN_SHA256: 61045bff112a523422fc0a8aa90b45c3606666608ad07b180809adc25dea4db1
   # Shown on the About screen (apps/desktop/src/commands.rs, `app_info`).
   ALMEND_BUILD_CHANNEL: preview
   # Release builds must ship the licences screen (apps/desktop/scripts/licenses.mjs).
@@ -96,8 +105,8 @@ jobs:
       ALMEND_BUILD_COMMIT: ${{ needs.meta.outputs.short }}
       NAME: ${{ needs.meta.outputs.prefix }}-macos-${{ matrix.arch }}
     steps: &macos-steps
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -126,7 +135,8 @@ jobs:
         run: |
           echo "::error::APPLE_TEAM_ID is set in the release environment, but the Apple signing secrets aren't all there. Fix them, or run without publish."
           exit 1
-      # Pinned in the Mac jobs, which can hold the signing secrets.
+      # Every action in the jobs that can hold signing secrets (`macos-signed`, `windows-signed`,
+      # and so the steps `macos` and `windows` share with them) is pinned by full commit SHA.
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -135,7 +145,7 @@ jobs:
       - &cargo-about-cache
         name: Cache cargo-about
         id: cargo-about-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cargo/bin/cargo-about*
           key: cargo-about-${{ env.CARGO_ABOUT_VERSION }}-${{ runner.os }}-${{ runner.arch }}
@@ -328,7 +338,7 @@ jobs:
       - name: Delete the notarization key
         if: always()
         run: rm -f "$RUNNER_TEMP/notary-api-key.p8"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: installer-macos-${{ matrix.arch }}
           path: out/
@@ -351,27 +361,45 @@ jobs:
     env: *macos-env
     steps: *macos-steps
 
+  # Two jobs share one definition through YAML anchors, as the Mac jobs do: `windows` (never
+  # touches the `release` environment, so its builds are unsigned) and `windows-signed` (a run
+  # started by hand from main). Exactly one of them runs. With every eSigner secret in the
+  # environment the exe, the programs next to it, the Vulkan loader and the installer are
+  # signed with the owner's SSL.com certificate through jsign (#55); with none the build is
+  # unsigned and says so; with some the run fails and names the missing ones.
   windows:
     needs: meta
+    if: ${{ !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
     runs-on: windows-latest
     timeout-minutes: 75
-    env:
+    env: &windows-env
       ALMEND_BUILD_COMMIT: ${{ needs.meta.outputs.short }}
       PREFIX: ${{ needs.meta.outputs.prefix }}
       # llama.cpp's nested Vulkan shader-generator build goes past Windows' 260-character path
       # limit under the default target dir (C1083); a short one keeps it under.
       CARGO_TARGET_DIR: C:\t
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+    steps: &windows-steps
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: |
             apps/desktop/package-lock.json
             ui/artifact-sandbox/package-lock.json
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      # Only in `windows-signed`. All four eSigner secrets → mode=signed; none → mode=unsigned;
+      # some → the run fails naming the missing ones (names only, never values).
+      - name: Signing mode (SSL.com eSigner if the release environment has its secrets)
+        id: sign
+        if: github.job == 'windows-signed'
+        env:
+          ES_USERNAME: ${{ secrets.ES_USERNAME }}
+          ES_PASSWORD: ${{ secrets.ES_PASSWORD }}
+          ES_CREDENTIAL_ID: ${{ secrets.ES_CREDENTIAL_ID }}
+          ES_TOTP_SECRET: ${{ secrets.ES_TOTP_SECRET }}
+        run: node scripts/release/signing-check.mjs windows
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1-ggml-baseline
           key: release-preview
@@ -424,9 +452,62 @@ jobs:
         run: packaging/vulkan-loader/build.sh target/vulkan-loader | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Stage the speech helper (ADR-0026 §2.1)
         run: node scripts/package/stage-whisper.mjs
-      - name: tauri build (release)
+      # jsign is a Java program; its jar is pinned by version and SHA-256 (the digest GitHub
+      # shows for the release asset). Java is the runner's own Temurin.
+      - name: Java (Temurin 17)
+        if: steps.sign.outputs.mode == 'signed'
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: jsign (pinned, checksum verified)
+        if: steps.sign.outputs.mode == 'signed'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $jar = Join-Path $env:RUNNER_TEMP "jsign-$env:JSIGN_VERSION.jar"
+          Invoke-WebRequest "https://github.com/ebourg/jsign/releases/download/$env:JSIGN_VERSION/jsign-$env:JSIGN_VERSION.jar" -OutFile $jar
+          $h = (Get-FileHash $jar -Algorithm SHA256).Hash.ToLower()
+          if ($h -ne $env:JSIGN_SHA256) { throw "jsign sha256 $h does not match" }
+          "JSIGN_JAR=$jar" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "ES_SIGN_LOG=$(Join-Path $env:RUNNER_TEMP 'windows-signing.log')" | Out-File -FilePath $env:GITHUB_ENV -Append
+      # The loader and the speech helper are staged files that Tauri copies into the installer,
+      # so they are signed here, before the build, whatever Tauri's sign command does with
+      # them. The command skips a file this run already signed.
+      - name: Sign the Vulkan loader and the speech helper
+        if: steps.sign.outputs.mode == 'signed'
+        shell: bash
+        env:
+          ES_USERNAME: ${{ secrets.ES_USERNAME }}
+          ES_PASSWORD: ${{ secrets.ES_PASSWORD }}
+          ES_CREDENTIAL_ID: ${{ secrets.ES_CREDENTIAL_ID }}
+          ES_TOTP_SECRET: ${{ secrets.ES_TOTP_SECRET }}
+        run: |
+          set -euo pipefail
+          node scripts/release/sign-windows.mjs target/vulkan-loader/vulkan-1.dll
+          node scripts/release/sign-windows.mjs apps/desktop/binaries/almend-whisper-x86_64-pc-windows-msvc.exe
+      - name: tauri build (release, unsigned)
+        if: steps.sign.outputs.mode != 'signed'
         working-directory: apps/desktop
         run: npx tauri build --ci --features vulkan --config tauri.vulkan-windows.conf.json --bundles nsis
+      # Tauri calls the sign command for the app and the installer (and for the files above,
+      # which it skips). The config is written here so the command's path is absolute.
+      - name: tauri build (release, signed with SSL.com eSigner)
+        if: steps.sign.outputs.mode == 'signed'
+        working-directory: apps/desktop
+        env:
+          ES_USERNAME: ${{ secrets.ES_USERNAME }}
+          ES_PASSWORD: ${{ secrets.ES_PASSWORD }}
+          ES_CREDENTIAL_ID: ${{ secrets.ES_CREDENTIAL_ID }}
+          ES_TOTP_SECRET: ${{ secrets.ES_TOTP_SECRET }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $script = (Resolve-Path ../../scripts/release/sign-windows.mjs).Path -replace '\\', '/'
+          $cfg = Join-Path $env:RUNNER_TEMP 'tauri.windows-sign.conf.json'
+          @{ bundle = @{ windows = @{ signCommand = @{ cmd = 'node'; args = @($script, '%1') } } } } | ConvertTo-Json -Depth 8 | Set-Content $cfg
+          npx tauri build --ci --features vulkan --config tauri.vulkan-windows.conf.json --config $cfg --bundles nsis
+          if ($LASTEXITCODE -ne 0) { throw "tauri build failed ($LASTEXITCODE)" }
       - name: Collect
         id: c
         shell: bash
@@ -437,19 +518,59 @@ jobs:
           cp "$(ls "$t"/release/bundle/nsis/*-setup.exe | head -n1)" "out/$PREFIX-windows-x64-setup.exe"
           echo "- Windows installer (Vulkan build): $(du -k "out/$PREFIX-windows-x64-setup.exe" | cut -f1) KiB" >> "$GITHUB_STEP_SUMMARY"
           echo "bin=$t/release/almend-desktop.exe" >> "$GITHUB_OUTPUT"
+      # The installer is signed by Tauri's sign command; if it wasn't, it is signed now (a
+      # file this run already signed is skipped). The smoke test then checks it.
+      - name: Sign the installer if Tauri didn't
+        if: steps.sign.outputs.mode == 'signed'
+        shell: bash
+        env:
+          ES_USERNAME: ${{ secrets.ES_USERNAME }}
+          ES_PASSWORD: ${{ secrets.ES_PASSWORD }}
+          ES_CREDENTIAL_ID: ${{ secrets.ES_CREDENTIAL_ID }}
+          ES_TOTP_SECRET: ${{ secrets.ES_TOTP_SECRET }}
+        run: node scripts/release/sign-windows.mjs "out/$PREFIX-windows-x64-setup.exe"
       - *guard
+      # The count of signings goes to the summary and the smoke text: the certificate allows 240 a year.
+      - name: Signing summary
+        shell: bash
+        env:
+          SIGNED: ${{ steps.sign.outputs.mode == 'signed' }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          if [ "$SIGNED" = true ]; then
+            node scripts/release/sign-windows.mjs --summary | tee out/smoke-windows-signing.txt
+          else
+            echo "Windows: not signed (the release environment has no eSigner secrets, or this run isn't a hand-run from main)" | tee out/smoke-windows-signing.txt >> "$GITHUB_STEP_SUMMARY"
+          fi
       # tauri-driver can't attach here: msedgedriver needs WebView2 remote debugging, which
       # only the e2e build's window config turns on (apps/desktop/e2e/README.md, T-SHELL-06),
       # and the shipped build must not have it. UI Automation reads the rendered page
       # instead: the main UI's "New chat" button must be in the WebView2 accessibility tree.
-      - name: Smoke test (silent install, UI renders, reinstall keeps data, uninstall)
+      - name: Smoke test (silent install, signatures, UI renders, reinstall keeps data, uninstall)
         shell: pwsh
+        env:
+          SIGNED: ${{ steps.sign.outputs.mode == 'signed' }}
         run: |
           $ErrorActionPreference = 'Stop'
           Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
           $data = Join-Path $env:LOCALAPPDATA 'ai.almend.app'
           Remove-Item -Recurse -Force $data -ErrorAction SilentlyContinue
           $log = @()
+          $signed = $env:SIGNED -eq 'true'
+          $signtool = $null
+          if ($signed) {
+            $signtool = (Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\10.*\x64\signtool.exe' | Sort-Object FullName | Select-Object -Last 1).FullName
+            if (-not $signtool) { throw 'signtool.exe not found on this runner' }
+          }
+          # `signtool verify /pa`: a valid Authenticode signature that chains to a trusted root,
+          # and it must carry a timestamp (so it outlives the certificate).
+          function Verify-Signed([string]$path) {
+            $o = (& $signtool verify /pa /v $path 2>&1 | Out-String)
+            if ($LASTEXITCODE -ne 0) { throw "signtool verify /pa failed on ${path}: $o" }
+            if ($o -notmatch 'The signature is timestamped') { throw "$path is signed but has no timestamp: $o" }
+            $script:log += "signed: $(Split-Path $path -Leaf) (signtool verify /pa ok, timestamped)"
+          }
           function Launch([string]$exe, [string]$tag) {
             $p = Start-Process -FilePath $exe -PassThru
             $deadline = (Get-Date).AddSeconds(90)
@@ -462,7 +583,18 @@ jobs:
               $win = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
               # The button's accessible name may carry its shortcut ("New chat Ctrl+N").
               $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
-              $names = @($win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond) | ForEach-Object { $_.Current.Name })
+              $buttons = @($win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond))
+              $names = @($buttons | ForEach-Object { $_.Current.Name })
+              # The first start on new data opens the recovery key's dialog by itself (ADR-0038),
+              # and it covers the whole window, so "New chat" isn't in the tree until the person
+              # answers. Nobody is saving a key here: do what they would, press Not now. It is the
+              # dialog's own Not now (the one just before I saved it), not the tour offer's.
+              $saved = [array]::IndexOf($names, 'I saved it')
+              if ($saved -gt 0 -and $names[$saved - 1] -eq 'Not now') {
+                $buttons[$saved - 1].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                $script:log += "${tag}: first start opened the recovery key dialog; chose Not now"
+                continue
+              }
               $button = $names | Where-Object { $_ -match '^New chat' } | Select-Object -First 1
             }
             $shot = "out/smoke-windows-$tag.png"
@@ -483,6 +615,7 @@ jobs:
           $setup = (Resolve-Path "out/$env:PREFIX-windows-x64-setup.exe").Path
 
           trap { $log + "FAILED: $_" | Set-Content out/smoke-windows.txt; break }
+          if ($signed) { Verify-Signed $setup } else { $log += 'unsigned: this build is not signed (labelled so in the run summary)' }
           # NSIS, per-user, silent.
           Start-Process -Wait -FilePath $setup -ArgumentList '/S'
           $exe = Find-Exe (Join-Path $env:LOCALAPPDATA 'Almend Desktop')
@@ -492,10 +625,25 @@ jobs:
           # DLLs from the app's own folder first), and is the one built from the pinned release.
           $dll = Join-Path (Split-Path $exe) 'vulkan-1.dll'
           if (-not (Test-Path $dll)) { throw "vulkan-1.dll not installed next to $exe" }
-          $want = (Select-String -Path target/vulkan-loader/SOURCE.txt -Pattern 'sha256 ([0-9a-f]{64})').Matches[0].Groups[1].Value
+          # A signed build ships the loader we signed (its hash changed by the signature); an
+          # unsigned one ships the file as built, whose hash SOURCE.txt records.
+          if ($signed) { $want = (Get-FileHash target/vulkan-loader/vulkan-1.dll -Algorithm SHA256).Hash.ToLower() }
+          else { $want = (Select-String -Path target/vulkan-loader/SOURCE.txt -Pattern 'sha256 ([0-9a-f]{64})').Matches[0].Groups[1].Value }
           $got = (Get-FileHash $dll -Algorithm SHA256).Hash.ToLower()
           if ($got -ne $want) { throw "installed vulkan-1.dll is $got, built $want" }
           $log += "nsis: vulkan-1.dll next to the exe (sha256 $got); no GPU on this runner, so the app must start in CPU mode"
+          if ($signed) {
+            # Everything Windows runs from the install that we ship: the app, the speech
+            # helper, the loader. (dn-sandbox-launch isn't shipped on Windows yet.)
+            foreach ($f in @($exe, (Join-Path (Split-Path $exe) 'almend-whisper.exe'), $dll)) {
+              if (-not (Test-Path $f)) { throw "$f is not in the install" }
+              Verify-Signed $f
+            }
+            # Reported, not required: whether Tauri's NSIS template signs the uninstaller.
+            $un = Join-Path (Split-Path $exe) 'uninstall.exe'
+            $s = (Get-AuthenticodeSignature $un).Status
+            $log += "uninstall.exe signature: $s"
+          }
           Launch $exe 'nsis-1'
           if (-not (Test-Path (Join-Path $data 'almend.sqlite3'))) { throw "no database in $data" }
           Set-Content (Join-Path $data 'reinstall-check.txt') 'keep'
@@ -511,13 +659,28 @@ jobs:
           $log += "nsis silent uninstall: app removed=$(-not (Test-Path $exe)), local data kept=$kept"
 
           $log | Tee-Object -FilePath out/smoke-windows.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: installer-windows-x64
           path: out/
           retention-days: 1
           if-no-files-found: error
+
+  # The same build, only for a run started by hand from main. The `release` environment
+  # (which only main may use) holds the eSigner secrets; without any of them the build is
+  # unsigned as in `windows`, and the summary says so.
+  windows-signed:
+    needs: meta
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    environment: release
+    outputs:
+      # signed, or unsigned.
+      mode: ${{ steps.sign.outputs.mode }}
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env: *windows-env
+    steps: *windows-steps
 
   linux:
     needs: meta
@@ -692,11 +855,12 @@ jobs:
           if-no-files-found: error
 
   checksums:
-    needs: [meta, macos, macos-signed, windows, linux]
-    # One of `macos` and `macos-signed` is skipped, so state what must have succeeded.
+    needs: [meta, macos, macos-signed, windows, windows-signed, linux]
+    # One of `macos` and `macos-signed` is skipped, and one of `windows` and `windows-signed`,
+    # so state what must have succeeded.
     if: >-
-      ${{ !cancelled() && needs.meta.result == 'success' && needs.windows.result == 'success'
-      && needs.linux.result == 'success'
+      ${{ !cancelled() && needs.meta.result == 'success' && needs.linux.result == 'success'
+      && (needs.windows.result == 'success' || needs.windows-signed.result == 'success')
       && (needs.macos.result == 'success' || needs.macos-signed.result == 'success') }}
     runs-on: ubuntu-latest
     steps:
@@ -714,7 +878,7 @@ jobs:
           sha256sum -- * > SHA256SUMS.txt
           cat SHA256SUMS.txt
           {
-            echo "## Almend Desktop ${{ needs.meta.outputs.version }} preview installers (Windows and Linux unsigned; macOS signing: see the smoke tests)"
+            echo "## Almend Desktop ${{ needs.meta.outputs.version }} preview installers (Linux unsigned; macOS and Windows signing: see the smoke tests)"
             echo
             echo "Commit \`$GITHUB_SHA\` (About shows \`${{ needs.meta.outputs.short }}\`). Artifact: **${{ needs.meta.outputs.prefix }}-${{ needs.meta.outputs.short }}**, kept 14 days."
             echo
@@ -740,10 +904,11 @@ jobs:
   # A GitHub pre-release with the installers. Off unless started by hand from main with
   # `publish: true`.
   publish:
-    needs: [meta, checksums, macos-signed]
-    # A skipped macOS job upstream would skip this job too without an explicit condition.
+    needs: [meta, checksums, macos-signed, windows-signed]
+    # A skipped macOS or Windows job upstream would skip this job too without an explicit condition.
     if: >-
       ${{ !cancelled() && needs.checksums.result == 'success' && needs.macos-signed.result == 'success'
+      && needs.windows-signed.result == 'success'
       && github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     permissions:
@@ -764,14 +929,20 @@ jobs:
           SHORT: ${{ needs.meta.outputs.short }}
           TAG: ${{ needs.meta.outputs.tag }}
           MAC_MODE: ${{ needs.macos-signed.outputs.mode }}
+          WIN_MODE: ${{ needs.windows-signed.outputs.mode }}
         run: |
           set -euo pipefail
           if gh release view "$TAG" > /dev/null 2>&1; then echo "::error::release $TAG already exists"; exit 1; fi
-          # notes.md has a `mac:signed` and a `mac:unsigned` variant of each Mac passage; keep
-          # the one for this run's Mac signing mode.
-          if [ "$MAC_MODE" = signed ]; then drop=unsigned; title="Preview; macOS signed and notarized"
-          else drop=signed; title="Preview, unsigned"; fi
-          sed -E -e "/<!-- mac:$drop -->/,/<!-- \/mac:$drop -->/d" -e '/<!-- \/?mac:(signed|unsigned) -->/d' \
+          # notes.md has a `mac:signed` and a `mac:unsigned` variant of each Mac passage, and
+          # `win:signed` and `win:unsigned` ones for Windows; keep the ones for this run's modes.
+          if [ "$MAC_MODE" = signed ]; then mac_drop=unsigned; else mac_drop=signed; fi
+          if [ "$WIN_MODE" = signed ]; then win_drop=unsigned; else win_drop=signed; fi
+          if [ "$MAC_MODE" = signed ] && [ "$WIN_MODE" = signed ]; then title="Preview; macOS and Windows signed"
+          elif [ "$MAC_MODE" = signed ]; then title="Preview; macOS signed and notarized"
+          elif [ "$WIN_MODE" = signed ]; then title="Preview; Windows signed"
+          else title="Preview, unsigned"; fi
+          sed -E -e "/<!-- mac:$mac_drop -->/,/<!-- \/mac:$mac_drop -->/d" -e "/<!-- win:$win_drop -->/,/<!-- \/win:$win_drop -->/d" \
+            -e '/<!-- \/?(mac|win):(signed|unsigned) -->/d' \
             -e "s/{{VERSION}}/$VERSION/g" -e "s/{{COMMIT}}/$GITHUB_SHA/g" -e "s/{{SHORT}}/$SHORT/g" \
             .github/release-preview/notes.md > notes.md
           gh release create "$TAG" release/dist/* \

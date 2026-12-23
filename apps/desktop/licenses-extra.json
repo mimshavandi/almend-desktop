@@ -34,7 +34,7 @@
     {
       "name": "robust-predicates",
       "accepted": ["Unlicense"],
-      "reason": "Permissive public-domain dedication; comes in via mermaid in the artifact sandbox (lead approved)."
+      "reason": "Permissive public-domain dedication; comes in via mermaid in the artifact sandbox."
     }
   ],
   "packages": [

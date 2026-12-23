@@ -106,6 +106,7 @@ vi.mock("@dn-artifacts", () => ({
     }
     destroy() {}
   },
+  versionLabel: (v: { n: number }) => `v${v.n}`,
 }));
 
 // Radix Select (the skill picker) calls these on open; jsdom lacks them.
@@ -134,6 +135,32 @@ async function chatMenu(title: string) {
   fireEvent.keyDown(trigger, { key: "Enter" });
   await screen.findByRole("menu");
   return trigger;
+}
+
+/** Opens the composer's "+" menu (design ComposerPlus). */
+async function openPlus() {
+  const plus = await screen.findByRole("button", { name: "Add files and skills" });
+  plus.focus();
+  fireEvent.keyDown(plus, { key: "Enter" });
+  await screen.findByRole("menu");
+  return plus;
+}
+
+/** "+" → Attach files…, as the paperclip did before. */
+async function attachFiles() {
+  await openPlus();
+  const item = await screen.findByRole("menuitem", { name: /^Attach files…/ });
+  // Disabled while the last pick is still being added.
+  await waitFor(() => expect(item.getAttribute("aria-disabled")).toBeNull());
+  fireEvent.click(item);
+}
+
+/** "+" → Skill ▸ → the named choice. */
+async function chooseSkill(name: string | RegExp) {
+  await openPlus();
+  const sub = await screen.findByRole("menuitem", { name: /^Skill/ });
+  fireEvent.keyDown(sub, { key: "ArrowRight" });
+  fireEvent.click(await screen.findByRole("menuitemradio", { name }));
 }
 
 async function chatMenuItem(title: string, item: string) {
@@ -1043,16 +1070,20 @@ describe("App", () => {
     expect(await screen.findByText("What can I help with?")).toBeTruthy();
   });
 
-  it("picks a skill in the composer with the keyboard and keeps it with the new chat", async () => {
+  it("picks a skill from the composer's + with the keyboard and keeps it with the new chat", async () => {
     const { api, chatSkills } = fakeApi();
     render(<App api={api} />);
-    const picker = await screen.findByRole("combobox", { name: "Skill" });
-    expect(picker.textContent).toContain("No skill");
-    expect(picker.getAttribute("aria-describedby")).toBe("composer-skill-d");
-    picker.focus();
-    fireEvent.keyDown(picker, { key: "ArrowDown" });
-    fireEvent.click(await screen.findByRole("option", { name: /^Proofread/ }));
-    await waitFor(() => expect(screen.getByRole("combobox", { name: "Skill" }).textContent).toContain("Proofread"));
+    await openPlus();
+    const sub = await screen.findByRole("menuitem", { name: /^Skill/ });
+    expect(sub.textContent).toContain("No skill");
+    fireEvent.keyDown(sub, { key: "ArrowRight" });
+    const group = await screen.findByRole("group", { name: "Skill" });
+    expect(group.getAttribute("aria-describedby")).not.toBeNull();
+    expect(within(group).getByRole("menuitemradio", { name: "No skill" }).getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(within(group).getByRole("menuitemradio", { name: /^Proofread/ }));
+    const chip = await screen.findByTestId("skill-chip");
+    expect(chip.textContent).toContain("Skill: Proofread");
+    expect(screen.getByTestId("skill-status").textContent).toBe("Skill Proofread chosen");
     expect(document.getElementById("composer-skill-d")?.textContent).toContain("never skips a tool approval");
 
     // The chat doesn't exist yet: the first message creates it with the chosen skill.
@@ -1062,10 +1093,11 @@ describe("App", () => {
     await waitFor(() => expect(chatSkills.get("id-1")).toBe("proofread"));
 
 
-    // Switching back to no skill saves at once for an existing chat.
-    fireEvent.keyDown(screen.getByRole("combobox", { name: "Skill" }), { key: "ArrowDown" });
-    fireEvent.click(await screen.findByRole("option", { name: "No skill" }));
+    // Removing the chip saves no skill at once for an existing chat; focus goes to the +.
+    fireEvent.click(within(chip).getByRole("button", { name: "Remove skill Proofread" }));
     await waitFor(() => expect(chatSkills.get("id-1")).toBeNull());
+    expect(screen.queryByTestId("skill-chip")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Add files and skills" }));
   });
 
   it("stops everything from the title bar, with Ctrl+Shift+., and the Mac menu's request", async () => {
@@ -1463,7 +1495,7 @@ describe("App", () => {
       const menu = await openPicker();
       fireEvent.click(within(menu).getByRole("menuitemradio", { name: /gpt-5/ }));
       chat.pick = [{ name: "orders.csv", size: 676 }];
-      fireEvent.click(await screen.findByRole("button", { name: "Attach a data file" }));
+      await attachFiles();
       expect(await screen.findByText("orders.csv")).toBeTruthy();
       await waitFor(() => expect(modelCalls).toEqual([["id-1", "byok:openai:gpt-5"]]));
       expect(screen.getByText(/OpenAI gets what the data tools compute/)).toBeTruthy();
@@ -2129,12 +2161,59 @@ describe("App", () => {
     await waitFor(() => expect(screen.queryByText("Did this go through?")).toBeNull());
   });
 
+  it("the skill chip's name opens the skill choices, and Manage skills opens the library", async () => {
+    const { api, chatSkills } = fakeApi();
+    const c = await api.createConversation();
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByTestId("new-chat"));
+    await chooseSkill(/^Proofread/);
+    const name = within(await screen.findByTestId("skill-chip")).getByRole("button", { name: "Skill: Proofread. Change skill" });
+    name.focus();
+    fireEvent.keyDown(name, { key: "Enter" });
+    const group = await screen.findByRole("group", { name: "Skill" });
+    expect(within(group).getByRole("menuitemradio", { name: /^Proofread/ }).getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Manage skills" }));
+    expect((await screen.findAllByRole("heading", { name: "Skills" })).length).toBeGreaterThan(0);
+    expect(screen.queryByLabelText("Message")).toBeNull();
+    expect(chatSkills.get(c.id)).toBeUndefined();
+  });
+
+  it("the + says a change applies to the next message while an answer is written", async () => {
+    const { api } = fakeApi();
+    api.sendMessage = () => new Promise(() => {});
+    render(<App api={api} />);
+    const plus = await screen.findByRole("button", { name: "Add files and skills" });
+    expect(plus.getAttribute("aria-description")).toBeNull();
+    const box = screen.getByLabelText("Message");
+    fireEvent.change(box, { target: { value: "Hello" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(plus.getAttribute("aria-description")).toBe("Applies to your next message"));
+    expect((plus as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("Esc closes the + menu and returns focus to it, leaving the pane, the chat and its draft as they were", async () => {
+    const { api } = fakeApi();
+    render(<App api={api} />);
+    expect(await screen.findByTestId("artifact-pane")).toBeTruthy();
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "half a thought" } });
+    const plus = await openPlus();
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(document.activeElement).toBe(plus);
+    expect(screen.getByTestId("artifact-pane")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Conversation" })).toBeTruthy();
+    expect((screen.getByLabelText("Message") as HTMLTextAreaElement).value).toBe("half a thought");
+  });
+
   it("says when the chat's saved skill is no longer available instead of hiding it", async () => {
     const f = fakeApi();
     const c = await f.api.createConversation();
     f.chatSkills.set(c.id, "removed-skill");
     render(<App api={f.api} />);
-    expect((await screen.findByTestId("skill-missing")).textContent).toContain("“removed-skill” isn't available");
+    const chip = await screen.findByTestId("skill-chip");
+    expect(within(chip).getByRole("button", { name: /Change skill/ }).textContent).toBe("Skill: removed-skill · missing");
+    expect(chip.className).toContain("is-missing");
     expect(document.getElementById("composer-skill-d")?.textContent).toContain("Choose another skill or No skill");
   });
 
@@ -2163,7 +2242,7 @@ describe("App", () => {
     const answers = await screen.findAllByTestId("message-assistant");
     await waitFor(() => expect(within(answers[0]!).getByTestId("answer-skill").textContent).toBe("Skill: Proofread"));
     expect(within(answers[1]!).queryByTestId("answer-skill")).toBeNull();
-    expect(screen.getByRole("combobox", { name: "Skill" }).textContent).toContain("No skill");
+    expect(screen.queryByTestId("skill-chip")).toBeNull();
   });
 
   it("renders stored tool calls as cards with their results", async () => {
@@ -2373,15 +2452,14 @@ describe("Data files attached to a chat (#370)", () => {
   it("a new chat is created only after a real pick, and cancelling creates nothing", async () => {
     const { api, chat, convs } = fakeApi();
     render(<App api={api} />);
-    const attach = await screen.findByRole("button", { name: "Attach a data file" });
     // The picker was closed: no chat, no files.
-    fireEvent.click(attach);
+    await attachFiles();
     await waitFor(() => expect(chat.addCalls).toEqual([[null, null]]));
     expect(convs).toHaveLength(0);
     expect(screen.queryByText("Files in this chat")).toBeNull();
 
     chat.pick = [{ name: "orders.csv", size: 676 }];
-    fireEvent.click(attach);
+    await attachFiles();
     expect(await screen.findByText("orders.csv")).toBeTruthy();
     expect(convs).toHaveLength(1);
     expect(screen.getByText("Files in this chat")).toBeTruthy();
@@ -2391,7 +2469,7 @@ describe("Data files attached to a chat (#370)", () => {
     expect(screen.queryByText("676 B")?.closest("li")?.getAttribute("aria-busy")).toBeNull();
     // The files belong to the chat: the next attach goes into it.
     chat.pick = [{ name: "budget.xlsx", size: 2_458 }];
-    fireEvent.click(attach);
+    await attachFiles();
     expect(await screen.findByText("budget.xlsx")).toBeTruthy();
     expect(chat.addCalls[2]?.[0]).toBe(convs[0]?.id);
     expect(screen.getByText("orders.csv")).toBeTruthy();
@@ -2410,7 +2488,7 @@ describe("Data files attached to a chat (#370)", () => {
     ];
     // A refused file's chip goes as soon as it's skipped; its reason comes with the result.
     chat.skipped = [{ name: "notes.pdf", reason: "only tables (CSV, TSV, TXT) and spreadsheets can be attached for now." }];
-    fireEvent.click(await screen.findByRole("button", { name: "Attach a data file" }));
+    await attachFiles();
     const copying = await screen.findByText("orders.csv");
     expect(screen.queryByText("notes.pdf")).toBeNull();
     expect(copying.closest("li")?.getAttribute("aria-busy")).toBe("true");
@@ -2426,9 +2504,8 @@ describe("Data files attached to a chat (#370)", () => {
   it("says why files weren't attached: one sentence, or a list for several", async () => {
     const { api, chat } = fakeApi();
     render(<App api={api} />);
-    const attach = await screen.findByRole("button", { name: "Attach a data file" });
     chat.skipped = [{ name: "notes.pdf", reason: "only tables (CSV, TSV, TXT) and spreadsheets can be attached for now." }];
-    fireEvent.click(attach);
+    await attachFiles();
     expect(
       await screen.findByText("notes.pdf wasn't attached: only tables (CSV, TSV, TXT) and spreadsheets can be attached for now."),
     ).toBeTruthy();
@@ -2436,7 +2513,7 @@ describe("Data files attached to a chat (#370)", () => {
       { name: "notes.pdf", reason: "only tables (CSV, TSV, TXT) and spreadsheets can be attached for now." },
       { name: "big.xlsx", reason: "it's larger than 50 MB." },
     ];
-    fireEvent.click(attach);
+    await attachFiles();
     expect(await screen.findByText("These files weren't attached:")).toBeTruthy();
     expect(screen.getByText("big.xlsx: it's larger than 50 MB.")).toBeTruthy();
     fireEvent.click(within(screen.getByTestId("not-attached")).getByRole("button", { name: "Dismiss" }));
@@ -2446,9 +2523,11 @@ describe("Data files attached to a chat (#370)", () => {
   it("removing takes the chip away at once, with Undo and no confirmation", async () => {
     const { api, chat } = fakeApi();
     render(<App api={api} />);
-    const attach = await screen.findByRole("button", { name: "Attach a data file" });
     chat.pick = [{ name: "orders.csv", size: 676 }];
-    fireEvent.click(attach);
+    await attachFiles();
+    const attach = screen.getByRole("button", { name: "Add files and skills" });
+    // Focus goes back to the text once the files are chosen, so typing goes on.
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("Message")));
     fireEvent.click(await screen.findByRole("button", { name: "Remove orders.csv" }));
     await waitFor(() => expect(screen.queryByText("Files in this chat")).toBeNull());
     expect(screen.queryByRole("alertdialog")).toBeNull();

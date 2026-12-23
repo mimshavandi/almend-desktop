@@ -9,11 +9,11 @@ import { REQUIRED, signingMode } from "./signing-check.mjs";
 
 const all = (p, extra = {}) => ({ ...Object.fromEntries(REQUIRED[p].map((k) => [k, "x"])), ...extra });
 const mac = (extra = {}) => all("macos", { APPLE_SIGNING_IDENTITY: "Developer ID Application: DigiNote Inc. (ABCDE12345)", ...extra });
-const win = (extra = {}) => all("windows", { AZURE_SIGNING_ENDPOINT: "https://weu.codesigning.azure.net/", ...extra });
+const win = (extra = {}) => all("windows", extra);
 
 test("no secrets: a labelled unsigned build", () => {
   assert.deepEqual(signingMode("macos", {}), { mode: "unsigned", suffix: "-unsigned" });
-  assert.deepEqual(signingMode("windows", { AZURE_CLIENT_ID: "  " }), { mode: "unsigned", suffix: "-unsigned" });
+  assert.deepEqual(signingMode("windows", { ES_USERNAME: "  " }), { mode: "unsigned", suffix: "-unsigned" });
 });
 
 test("every secret: signed", () => {
@@ -28,16 +28,14 @@ test("some secrets: the run fails and names only what is missing", () => {
   env.APPLE_API_KEY_P8 = "";
   assert.throws(() => signingMode("macos", env), /partly set up: missing APPLE_API_KEY_P8, APPLE_API_ISSUER/);
   const w = win();
-  delete w.AZURE_CLIENT_SECRET;
-  assert.throws(() => signingMode("windows", w), /missing AZURE_CLIENT_SECRET in the release environment/);
+  delete w.ES_TOTP_SECRET;
+  assert.throws(() => signingMode("windows", w), /missing ES_TOTP_SECRET in the release environment/);
 });
 
-test("identity and endpoint are checked", () => {
+test("identity and user name are checked", () => {
   assert.throws(() => signingMode("macos", mac({ APPLE_TEAM_ID: "ZZZZZ99999" })), /not an identity of APPLE_TEAM_ID/);
   assert.throws(() => signingMode("macos", mac({ APPLE_SIGNING_IDENTITY: "Apple Development: x (ABCDE12345)" })), /Developer ID Application/);
-  assert.throws(() => signingMode("windows", win({ AZURE_SIGNING_ENDPOINT: "http://weu.codesigning.azure.net" })), /https/);
-  assert.throws(() => signingMode("windows", win({ AZURE_SIGNING_ENDPOINT: "https://evil.example.com" })), /codesigning\.azure\.net/);
-  assert.throws(() => signingMode("windows", win({ AZURE_SIGNING_ENDPOINT: "not a url" })), /not a URL/);
+  assert.throws(() => signingMode("windows", win({ ES_USERNAME: "a|b" })), /can't contain/);
 });
 
 test("the updater key is required for a release", () => {
@@ -52,7 +50,7 @@ test("CLI writes GITHUB_OUTPUT and never prints a secret value", () => {
   const out = join(dir, "out");
   const secret = "SUPER-SECRET-VALUE-123";
   const stdout = execFileSync(process.execPath, [script, "windows"], {
-    env: { ...win({ AZURE_CLIENT_SECRET: secret }), GITHUB_OUTPUT: out, PATH: process.env.PATH },
+    env: { ...win({ ES_PASSWORD: secret }), GITHUB_OUTPUT: out, PATH: process.env.PATH },
     encoding: "utf8",
   });
   assert.equal(stdout.trim(), "windows: signed");
@@ -60,7 +58,7 @@ test("CLI writes GITHUB_OUTPUT and never prints a secret value", () => {
   let err = "";
   try {
     execFileSync(process.execPath, [script, "windows"], {
-      env: { AZURE_CLIENT_SECRET: secret, PATH: process.env.PATH },
+      env: { ES_PASSWORD: secret, PATH: process.env.PATH },
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     });
