@@ -78,3 +78,32 @@ and the UI showed only a fixed line.
 - **Observed:** not measured on a real model in the PR. The worker's reasoning-token count was
   left for the gpt-oss run that re-sets the output limit.
 - **Result:** accepted · #1178
+
+### Every local model sampled with the same settings, not its publisher's
+Seen on: every local catalogue model · First logged: 2026-12-23
+
+A chat request sets no temperature, so the in-process engine used 0.7 with top-k 40, top-p 0.95
+and min-p 0.05 for every model (#1364). Publishers recommend other settings. The table is in
+#1364: Mistral Small 0.15; Gemma 4 1.0 / 0.95 / 64; gpt-oss 1.0 / 1.0; Llama 3.x 0.6 / 0.9; Qwen3
+0.7 / 0.8 / 20 / 0 without thinking and 0.6 / 0.95 / 20 / 0 with it; Qwen2.5 0.7 / 0.8 / 20.
+
+#### 2026-12-23 · all local catalogue chat models · publisher sampling from the catalogue
+- **Change:** an optional `sampling` per entry in `crates/dn-models/catalog.json`, used by
+  dn-inference when a request sets no temperature. Phi-4 mini has none, because its publisher
+  gives none.
+- **Why:** these are the settings the publishers tuned and evaluated with. A request that sets its
+  own temperature (extraction, the evals) is unchanged.
+- **How it's measured:** `dn eval artifacts --repeats 3` with reasoning off, before
+  (`--temperature 0.7`, the old settings exactly) and after (`--model-sampling`). A model
+  *regresses* when its mean pass rate after is below its lowest single run before. It ships only
+  if it doesn't regress.
+- **Predicted (before the run):**
+  - Llama 3.2 3B, Llama 3.1 8B, Qwen2.5 0.5B, and the Qwen3 models without thinking: no change
+    beyond noise (within ±1 case).
+  - Mistral Small 24B (0.15): as good or better, steadier across repeats.
+  - Gemma 4 (1.0, top-k 64) and gpt-oss 20B (1.0, top-p 1.0, no min-p): more varied output;
+    pass rate the same or slightly lower, a drop of up to 1–2 cases. These are the most likely
+    to regress.
+- **Observed:** not measured yet.
+- **Result:** open
+
