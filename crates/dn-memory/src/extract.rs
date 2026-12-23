@@ -297,8 +297,9 @@ pub const QUOTE_MIN_WORDS: usize = 3;
 
 /// Whether `quote` occurs in `source` as whole words. Both are compared after NFKC, with
 /// curly and straight quotes and apostrophes taken as the same, the zero-width non-joiner
-/// (U+200C, as in Persian "می‌خواهم") ignored, runs of white space taken as one space and
-/// case ignored. Nothing looser: a reworded or partly made-up quote isn't found, and a quote
+/// (U+200C, as in Persian "می‌خواهم") ignored, Arabic yeh and kaf taken as the Persian
+/// forms, Persian and Arabic-Indic digits taken as 0-9, runs of white space taken as one
+/// space and case ignored. Nothing looser: a reworded or partly made-up quote isn't found, and a quote
 /// shorter than [`QUOTE_MIN_WORDS`] never is.
 ///
 /// This only shows the words are in the chat. It doesn't tie the suggested fact to them: a
@@ -314,6 +315,11 @@ pub fn quote_found(quote: &str, source: &str) -> bool {
             .map(|c| match c {
                 '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' | '\u{2032}' | '\u{02BC}' => '\'',
                 '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{201F}' | '\u{2033}' => '"',
+                // An Arabic keyboard types these for the Persian letters; NFKC keeps them apart.
+                '\u{064A}' => '\u{06CC}',
+                '\u{0643}' => '\u{06A9}',
+                '\u{06F0}'..='\u{06F9}' => char::from(b'0' + (c as u32 - 0x06F0) as u8),
+                '\u{0660}'..='\u{0669}' => char::from(b'0' + (c as u32 - 0x0660) as u8),
                 c => c,
             })
             .collect();
@@ -1270,6 +1276,33 @@ mod tests {
         assert!(quote_found("در تبریز زندگی میکنم", fa));
         assert!(quote_found("تبریز زندگی می\u{200C}کنم", fa));
         assert!(!quote_found("در تهران زندگی میکنم", fa));
+    }
+
+    #[test]
+    fn arabic_yeh_and_kaf_and_persian_or_arabic_digits_match_their_other_forms() {
+        // Persian yeh and kaf (U+06CC, U+06A9) in the chat, the Arabic ones (U+064A, U+0643)
+        // in the quote, and the other way round.
+        let fa = "من \u{06A9}تاب\u{06CC} \u{06CC}\u{06A9} روزه خواندم.";
+        assert!(quote_found(
+            "من \u{0643}تاب\u{064A} \u{064A}\u{0643} روزه",
+            fa
+        ));
+        let ar = "من \u{0643}تاب\u{064A} \u{064A}\u{0643} روزه خواندم.";
+        assert!(quote_found(
+            "\u{06A9}تاب\u{06CC} \u{06CC}\u{06A9} روزه خواندم",
+            ar
+        ));
+        // Persian digits (U+06F0-U+06F9), Arabic-Indic digits (U+0660-U+0669) and 0-9.
+        let n = "قرار ساعت \u{06F1}\u{06F2} روز \u{06F2}\u{06F5} است";
+        assert!(quote_found("ساعت 12 روز 25", n));
+        assert!(quote_found("ساعت \u{0661}\u{0662} روز \u{0662}\u{0665}", n));
+        assert!(quote_found(
+            "ساعت \u{06F1}\u{06F2} روز",
+            "قرار ساعت 12 روز 25 است"
+        ));
+        // Still whole words and the same digits.
+        assert!(!quote_found("ساعت 13 روز 25", n));
+        assert!(!quote_found("ساعت 1 روز 25", n));
     }
 
     fn one(quote: &str, source: &str) -> String {
