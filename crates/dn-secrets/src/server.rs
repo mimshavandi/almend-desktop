@@ -478,6 +478,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), SecretError> {
 /// new file is in place and valid, but the folder couldn't be synced).
 enum WriteError {
     Before(SecretError),
+    #[cfg_attr(not(unix), allow(dead_code))] // only a folder sync (unix) makes it
     Synced(SecretError),
 }
 
