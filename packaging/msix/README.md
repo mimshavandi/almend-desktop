@@ -1,6 +1,6 @@
 # Microsoft Store package (MSIX)
 
-How Demios Desktop is packaged for the Microsoft Store. There is no Partner Center account yet, so the identity values in [`identity.json`](identity.json) are **placeholders**. A package built with them installs for testing, but you can't upload it.
+How Almend Desktop is packaged for the Microsoft Store. There is no Partner Center account yet, so the identity values in [`identity.json`](identity.json) are **placeholders**. A package built with them installs for testing, but you can't upload it.
 
 | File | What it is |
 |---|---|
@@ -156,7 +156,7 @@ The app never runs `bash`, `reg` or `cdb` itself. Optional tests don't block cer
 ## What the owner has to do
 
 1. **Partner Center account.** Open a Microsoft Store developer account for DigiNote, Inc. (company account), and declare the DSA trader status (audit S-25).
-2. **Reserve the name.** Apps and games › New product › MSIX or PWA app › reserve "Demios Desktop", or the name you want listed.
+2. **Reserve the name.** Apps and games › New product › MSIX or PWA app › reserve "Almend Desktop", or the name you want listed.
 3. **Copy the identity values** from the product's *Product management › Product identity* page:
 
    | Partner Center field | Manifest | Set it as |
@@ -164,7 +164,7 @@ The app never runs `bash`, `reg` or `cdb` itself. Optional tests don't block cer
    | Package/Identity/Name | `Identity/@Name` | `MSIX_IDENTITY_NAME` |
    | Package/Identity/Publisher (`CN=…`) | `Identity/@Publisher` | `MSIX_PUBLISHER` |
    | Package/Properties/PublisherDisplayName | `Properties/PublisherDisplayName` | `MSIX_PUBLISHER_DISPLAY_NAME` (default `DigiNote, Inc.`) |
-   | The reserved app name | `DisplayName` (package and tile) | `MSIX_DISPLAY_NAME` (default `Demios Desktop`) |
+   | The reserved app name | `DisplayName` (package and tile) | `MSIX_DISPLAY_NAME` (default `Almend Desktop`) |
 
    - These values identify the product but aren't secret.
    - Keep them out of the repo anyway, so a fork can't build a package that claims our identity. Set them as CI variables, or in the shell when building locally.
