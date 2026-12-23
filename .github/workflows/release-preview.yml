@@ -1,6 +1,12 @@
-# Unsigned preview installers for macOS (arm64, x64), Windows (NSIS) and Linux
-# (AppImage, deb, rpm). Each installer is smoke-tested on its OS. The workflow artifact holds
-# all of them plus SHA256SUMS.txt.
+# Preview installers for macOS (arm64, x64), Windows (NSIS) and Linux (AppImage, deb, rpm).
+# Each installer is smoke-tested on its OS. The workflow artifact holds all of them plus
+# SHA256SUMS.txt.
+#
+# Signing: Windows and Linux are unsigned. macOS has an ad-hoc signature, except in a run
+# started by hand from `main` (job `macos-signed`, GitHub Environment `release`): there, if
+# the environment has every Apple secret, Tauri signs with the Developer ID and notarizes
+# and staples the app, and this workflow notarizes and staples the dmg. Tag runs and runs
+# from other branches use job `macos` and never touch the environment.
 #
 # Release builds only: no `--features`, so there is no dev fake model (it is debug-only
 # anyway), no self-updater (`updater` is off) and no e2e WebView2 flags. A guard step
@@ -55,6 +61,9 @@ jobs:
       # current key (catalogue.json.sig against catalogue.pub; no secret involved). With no
       # key yet it passes, and the release shows Connect as not available.
       - run: node scripts/connect/check-signature.mjs
+      # The list of blocked models (#1248): same rule, its own key (denylist.json.sig against
+      # denylist.pub; no secret). With no key yet it passes, and the release blocks no models.
+      - run: node scripts/models/denylist.mjs check
       - id: m
         run: |
           version="$(node -p "require('./apps/desktop/tauri.conf.json').version")"
@@ -66,9 +75,14 @@ jobs:
             echo "tag=v$version-preview.$short"
           } >> "$GITHUB_OUTPUT"
 
+  # Two jobs share one definition through YAML anchors: `macos` (ad-hoc signature) and
+  # `macos-signed` below. Exactly one of them runs. The split keeps the `release` environment,
+  # and so its secrets, out of every run that isn't a dispatch from main; an environment name
+  # chosen by an expression, with an empty value for "none", isn't documented behaviour.
   macos:
     needs: meta
-    strategy:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
+    strategy: &macos-strategy
       fail-fast: false
       matrix:
         include:
@@ -78,12 +92,10 @@ jobs:
             runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 75
-    env:
+    env: &macos-env
       ALMEND_BUILD_COMMIT: ${{ needs.meta.outputs.short }}
-      # Ad-hoc signature (`codesign -s -`): seals the bundle, no identity, not notarized.
-      APPLE_SIGNING_IDENTITY: "-"
       NAME: ${{ needs.meta.outputs.prefix }}-macos-${{ matrix.arch }}
-    steps:
+    steps: &macos-steps
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
@@ -92,8 +104,31 @@ jobs:
           cache-dependency-path: |
             apps/desktop/package-lock.json
             ui/artifact-sandbox/package-lock.json
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      # Only in `macos-signed`. All Apple secrets → mode=signed; none → mode=unsigned; some →
+      # the run fails naming the missing ones (scripts/release/signing-check.mjs prints names,
+      # never values). In `macos` this step is skipped and the build is ad-hoc.
+      - name: Signing mode (Developer ID if the release environment has the Apple secrets)
+        id: sign
+        if: github.job == 'macos-signed'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+        run: node scripts/release/signing-check.mjs macos
+      # Publishing from main while signing is configured (APPLE_TEAM_ID set) but not usable,
+      # for example a secret missing or expired, must not ship an unsigned Mac build.
+      - name: Publishing needs the Developer ID signature once signing is configured
+        if: github.job == 'macos-signed' && inputs.publish && steps.sign.outputs.mode != 'signed' && vars.APPLE_TEAM_ID != ''
+        run: |
+          echo "::error::APPLE_TEAM_ID is set in the release environment, but the Apple signing secrets aren't all there. Fix them, or run without publish."
+          exit 1
+      # Pinned in the Mac jobs, which can hold the signing secrets.
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1-ggml-baseline
           key: release-preview
@@ -115,8 +150,37 @@ jobs:
       # (ADR-0021 Amendment A, #515). Only release builds pass this config.
       - name: Stage the sandbox launcher
         run: node scripts/package/stage-sandbox-launcher.mjs && node scripts/package/stage-whisper.mjs
-      - name: tauri build (release)
+      - name: tauri build (release, ad-hoc signature)
+        if: steps.sign.outputs.mode != 'signed'
         working-directory: apps/desktop
+        env:
+          # Ad-hoc signature (`codesign -s -`): seals the bundle, no identity, not notarized.
+          APPLE_SIGNING_IDENTITY: "-"
+        run: npx tauri build --ci --bundles app,dmg --config tauri.sandbox.conf.json
+      # Notarization key for Tauri (APPLE_API_KEY_PATH) and the dmg step below; mode 600 in
+      # the runner's temp folder, deleted by the always() step at the end of the job.
+      - name: Notarization key
+        if: steps.sign.outputs.mode == 'signed'
+        env:
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          key="$RUNNER_TEMP/notary-api-key.p8"
+          (umask 077 && printf '%s\n' "$APPLE_API_KEY_P8" > "$key")
+          chmod 600 "$key"
+      # Tauri imports the certificate into a temporary keychain, signs the external binaries
+      # (dn-sandbox-launch, almend-whisper) and the app with the hardened runtime and
+      # Entitlements.plist, notarizes and staples the app, and signs the dmg.
+      - name: tauri build (release, Developer ID, notarized)
+        if: steps.sign.outputs.mode == 'signed'
+        working-directory: apps/desktop
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_PATH: ${{ runner.temp }}/notary-api-key.p8
         run: npx tauri build --ci --bundles app,dmg --config tauri.sandbox.conf.json
       - name: Collect
         id: c
@@ -127,6 +191,23 @@ jobs:
           cp "$(ls target/release/bundle/dmg/*.dmg | head -n1)" "out/$NAME.dmg"
           echo "app=$app" >> "$GITHUB_OUTPUT"
           echo "bin=$app/Contents/MacOS/almend-desktop" >> "$GITHUB_OUTPUT"
+      # Tauri notarizes the app inside the dmg, not the dmg itself; notarize and staple it so
+      # Gatekeeper can check it offline too.
+      - name: Notarize and staple the dmg
+        if: steps.sign.outputs.mode == 'signed'
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          set -euo pipefail
+          dmg="out/$NAME.dmg"
+          codesign --verify --strict "$dmg"
+          xcrun notarytool submit "$dmg" --key "$RUNNER_TEMP/notary-api-key.p8" --key-id "$APPLE_API_KEY" \
+            --issuer "$APPLE_API_ISSUER" --wait --timeout 30m --output-format json > notary-dmg.json
+          status="$(node -p "require('./notary-dmg.json').status")"
+          echo "dmg notarization: $status (submission $(node -p "require('./notary-dmg.json').id"))"
+          [ "$status" = "Accepted" ] || { echo "::error::dmg notarization: $status"; exit 1; }
+          xcrun stapler staple "$dmg"
       - &guard
         name: No dev-only code in the binary
         shell: bash
@@ -141,20 +222,57 @@ jobs:
           done
           grep -aqF -- "$ALMEND_BUILD_COMMIT" "$bin" || { echo "::error::commit $ALMEND_BUILD_COMMIT not embedded"; exit 1; }
           echo "ok: no dev-only strings, commit $ALMEND_BUILD_COMMIT embedded"
-      - name: The sandbox launcher is in the app and signed with it
+      - name: The sandbox launcher and the speech helper are in the app and signed with it
+        env:
+          SIGNED: ${{ steps.sign.outputs.mode == 'signed' }}
         run: |
           set -euo pipefail
-          l="${{ steps.c.outputs.app }}/Contents/MacOS/dn-sandbox-launch"
-          test -x "$l" || { echo "::error::no dn-sandbox-launch in the app"; exit 1; }
-          codesign --verify --strict "$l"
-          codesign -dv "$l" 2>&1 | tee -a smoke.txt
-          echo "dn-sandbox-launch: in Contents/MacOS, signature ok" | tee -a smoke.txt
-      - name: Signature (expected ad-hoc; Gatekeeper rejects)
+          app="${{ steps.c.outputs.app }}"
+          for b in dn-sandbox-launch almend-whisper; do
+            l="$app/Contents/MacOS/$b"
+            test -x "$l" || { echo "::error::no $b in the app"; exit 1; }
+            codesign --verify --strict "$l"
+            codesign -dvv "$l" > "sig-$b.txt" 2>&1
+            cat "sig-$b.txt" | tee -a smoke.txt
+            if [ "$SIGNED" = true ]; then
+              # Same identity (team) as the app, and the hardened runtime.
+              grep -q '^Authority=Developer ID Application:' "sig-$b.txt" || { echo "::error::$b is not signed with the Developer ID"; exit 1; }
+              grep -q '(runtime)' "sig-$b.txt" || { echo "::error::$b has no hardened runtime"; exit 1; }
+              [ "$(grep '^TeamIdentifier=' "sig-$b.txt")" = "$(codesign -dv "$app" 2>&1 | grep '^TeamIdentifier=')" ] \
+                || { echo "::error::$b is signed by another team than the app"; exit 1; }
+            fi
+            echo "$b: in Contents/MacOS, signature ok" | tee -a smoke.txt
+          done
+      - name: Signature (ad-hoc; Gatekeeper rejects)
+        if: steps.sign.outputs.mode != 'signed'
         run: |
+          set -euo pipefail
           app="${{ steps.c.outputs.app }}"
           codesign -dv "$app" 2>&1 | tee -a smoke.txt
-          codesign --verify --deep --strict "$app" && echo "codesign --verify: ok" | tee -a smoke.txt
+          codesign --verify --deep --strict "$app"
+          echo "codesign --verify: ok" | tee -a smoke.txt
           spctl -a -vv -t exec "$app" >> smoke.txt 2>&1 && echo "::warning::spctl accepted an unsigned app?" || echo "spctl: rejected (expected)" | tee -a smoke.txt
+          echo "macOS ${{ matrix.arch }}: ad-hoc signature, not notarized" | tee -a smoke.txt >> "$GITHUB_STEP_SUMMARY"
+      - name: Signature (Developer ID, notarized and stapled; Gatekeeper accepts)
+        if: steps.sign.outputs.mode == 'signed'
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          app="${{ steps.c.outputs.app }}"
+          codesign -dv "$app" > sig-app.txt 2>&1
+          tee -a smoke.txt < sig-app.txt
+          codesign --verify --deep --strict "$app"
+          echo "codesign --verify: ok" | tee -a smoke.txt
+          # The app's team is the one in APPLE_SIGNING_IDENTITY ("Developer ID Application: … (TEAMID)").
+          want="${APPLE_SIGNING_IDENTITY##*(}"; want="${want%)}"
+          got="$(sed -n 's/^TeamIdentifier=//p' sig-app.txt)"
+          [ -n "$want" ] && [ "$got" = "$want" ] || { echo "::error::the app's TeamIdentifier ($got) isn't the identity's team ($want)"; exit 1; }
+          echo "TeamIdentifier: $got, the identity's team" | tee -a smoke.txt
+          spctl --assess --type execute -vv "$app" 2>&1 | tee -a smoke.txt
+          xcrun stapler validate "$app" | tee -a smoke.txt
+          xcrun stapler validate "out/$NAME.dmg" | tee -a smoke.txt
+          echo "macOS ${{ matrix.arch }}: Developer ID, app and dmg notarized and stapled" | tee -a smoke.txt >> "$GITHUB_STEP_SUMMARY"
       - name: Smoke test (mount the dmg, launch, window, reinstall keeps data)
         shell: bash
         run: |
@@ -207,12 +325,31 @@ jobs:
           echo "reinstall: local data kept ($data)" | tee -a smoke.txt
           launch 2
           cp smoke.txt "out/smoke-macos-${{ matrix.arch }}.txt"
+      - name: Delete the notarization key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/notary-api-key.p8"
       - uses: actions/upload-artifact@v4
         with:
           name: installer-macos-${{ matrix.arch }}
           path: out/
           retention-days: 1
           if-no-files-found: error
+
+  # The same build, only for a run started by hand from main. The `release` environment
+  # (which only main may use) holds the Apple secrets; without any of them the build is
+  # ad-hoc as in `macos`, and the summary says "not notarized".
+  macos-signed:
+    needs: meta
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    environment: release
+    outputs:
+      # signed, or unsigned (both matrix legs decide the same from the same environment).
+      mode: ${{ steps.sign.outputs.mode }}
+    strategy: *macos-strategy
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env: *macos-env
+    steps: *macos-steps
 
   windows:
     needs: meta
@@ -555,7 +692,12 @@ jobs:
           if-no-files-found: error
 
   checksums:
-    needs: [meta, macos, windows, linux]
+    needs: [meta, macos, macos-signed, windows, linux]
+    # One of `macos` and `macos-signed` is skipped, so state what must have succeeded.
+    if: >-
+      ${{ !cancelled() && needs.meta.result == 'success' && needs.windows.result == 'success'
+      && needs.linux.result == 'success'
+      && (needs.macos.result == 'success' || needs.macos-signed.result == 'success') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -572,7 +714,7 @@ jobs:
           sha256sum -- * > SHA256SUMS.txt
           cat SHA256SUMS.txt
           {
-            echo "## Almend Desktop ${{ needs.meta.outputs.version }} preview installers (unsigned)"
+            echo "## Almend Desktop ${{ needs.meta.outputs.version }} preview installers (Windows and Linux unsigned; macOS signing: see the smoke tests)"
             echo
             echo "Commit \`$GITHUB_SHA\` (About shows \`${{ needs.meta.outputs.short }}\`). Artifact: **${{ needs.meta.outputs.prefix }}-${{ needs.meta.outputs.short }}**, kept 14 days."
             echo
@@ -598,8 +740,11 @@ jobs:
   # A GitHub pre-release with the installers. Off unless started by hand from main with
   # `publish: true`.
   publish:
-    needs: [meta, checksums]
-    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    needs: [meta, checksums, macos-signed]
+    # A skipped macOS job upstream would skip this job too without an explicit condition.
+    if: >-
+      ${{ !cancelled() && needs.checksums.result == 'success' && needs.macos-signed.result == 'success'
+      && github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -618,12 +763,18 @@ jobs:
           VERSION: ${{ needs.meta.outputs.version }}
           SHORT: ${{ needs.meta.outputs.short }}
           TAG: ${{ needs.meta.outputs.tag }}
+          MAC_MODE: ${{ needs.macos-signed.outputs.mode }}
         run: |
           set -euo pipefail
           if gh release view "$TAG" > /dev/null 2>&1; then echo "::error::release $TAG already exists"; exit 1; fi
-          sed -e "s/{{VERSION}}/$VERSION/g" -e "s/{{COMMIT}}/$GITHUB_SHA/g" -e "s/{{SHORT}}/$SHORT/g" \
+          # notes.md has a `mac:signed` and a `mac:unsigned` variant of each Mac passage; keep
+          # the one for this run's Mac signing mode.
+          if [ "$MAC_MODE" = signed ]; then drop=unsigned; title="Preview; macOS signed and notarized"
+          else drop=signed; title="Preview, unsigned"; fi
+          sed -E -e "/<!-- mac:$drop -->/,/<!-- \/mac:$drop -->/d" -e '/<!-- \/?mac:(signed|unsigned) -->/d' \
+            -e "s/{{VERSION}}/$VERSION/g" -e "s/{{COMMIT}}/$GITHUB_SHA/g" -e "s/{{SHORT}}/$SHORT/g" \
             .github/release-preview/notes.md > notes.md
           gh release create "$TAG" release/dist/* \
             --prerelease --latest=false --target "$GITHUB_SHA" \
-            --title "Almend Desktop $VERSION (Preview, unsigned)" \
+            --title "Almend Desktop $VERSION ($title)" \
             --notes-file notes.md

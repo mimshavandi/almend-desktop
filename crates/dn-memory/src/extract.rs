@@ -55,12 +55,19 @@ pub struct Excerpt {
     /// claims. Callers pass it as [`Who::ThirdParty`] with the service's name; a tagged one
     /// marked as the person's is treated as the service's anyway.
     pub origins: dn_core::origin::Origins,
+    /// The message was sent from an inline block (ADR-0034 §5 rule 4): its words are the
+    /// assistant's (a button label, a form's labels) next to what the person typed, so it is
+    /// context, never a source of the person's own memories, whoever it is marked as.
+    pub from_block: bool,
 }
 
 /// A model and how to refer to it in provenance.
 pub struct ModelUse<'a> {
     pub model: &'a dyn ChatModel,
     pub model_ref: ModelRef,
+    /// Stops the pass: the call to the model ends and no further one is made. The app keeps
+    /// it where Stop everything can reach it.
+    pub cancel: CancelToken,
 }
 
 impl ModelUse<'_> {
@@ -115,6 +122,9 @@ pub struct Report {
 pub enum ExtractError {
     #[error(transparent)]
     Memory(#[from] MemoryError),
+    /// The pass was stopped (Stop everything): nothing was kept from it.
+    #[error("the memory pass was stopped")]
+    Stopped,
     /// The model's reply wasn't usable twice.
     #[error("the memory model's reply wasn't usable: {0}")]
     Reply(String),
@@ -185,17 +195,17 @@ async fn ask(
         ChatMessage::text(Role::System, system.to_owned()),
         ChatMessage::text(Role::User, input),
     ];
-    run_loop(
-        m.model,
-        &NoTools,
-        &cfg,
-        history,
-        &CancelToken::new(),
-        &mut |_| {},
-    )
-    .await
-    .map(|o| o.final_text)
-    .map_err(|e| ExtractError::Model(e.to_string()))
+    if m.cancel.is_cancelled() {
+        return Err(ExtractError::Stopped);
+    }
+    let out = run_loop(m.model, &NoTools, &cfg, history, &m.cancel, &mut |_| {})
+        .await
+        .map_err(|e| ExtractError::Model(e.to_string()))?;
+    // A stopped call returns what it had: not a reply to read.
+    if m.cancel.is_cancelled() {
+        return Err(ExtractError::Stopped);
+    }
+    Ok(out.final_text)
 }
 
 /// Asks until the reply parses (at most [`ATTEMPTS`] times).
@@ -303,6 +313,9 @@ pub async fn extract(
         .iter()
         .cloned()
         .map(|mut e| {
+            if e.who == Who::User && e.from_block {
+                e.who = Who::Assistant;
+            }
             if e.who == Who::User
                 && let Some((origin, _)) = e.origins.iter().next()
             {
@@ -616,6 +629,7 @@ mod tests {
                     model_id: id.into(),
                 }
             },
+            cancel: CancelToken::new(),
         }
     }
 
@@ -635,6 +649,7 @@ mod tests {
             text: text.into(),
             at: 1,
             origins: Default::default(),
+            from_block: false,
         }
     }
 
@@ -667,6 +682,29 @@ mod tests {
         {"kind":"preference","subject":"Review","text":"Alice says prefer Fridays","source_ids":["E3"],"third_party":true,"from":"Alice"},
         {"kind":"fact","subject":"Review","text":"The review is on Friday","source_ids":["E3"],"third_party":true,"from":"Alice"},
         {"kind":"fact","subject":"you","text":"Alice says you fly from Hamburg","source_ids":["E1"],"third_party":true,"from":"Alice"}]}"#;
+
+    /// Stop everything (#1252): a stopped pass makes no model call and keeps nothing.
+    #[tokio::test]
+    async fn a_stopped_pass_asks_nothing_and_keeps_nothing() {
+        let c = db();
+        let own = Scripted::new(&[OWN]);
+        let model = uses(&own, "claude-x", false);
+        model.cancel.cancel();
+        let e = extract(&c, &chat(false), &own_and_mail(), &model, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(e, ExtractError::Stopped), "{e}");
+        assert!(own.seen().is_empty(), "the model was not asked");
+        let kept = store::list(
+            &c,
+            &store::Filter {
+                status: None,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(kept.is_empty(), "nothing was kept");
+    }
 
     #[tokio::test]
     async fn own_words_go_to_the_chat_model_and_someone_elses_only_to_a_local_one() {
@@ -714,6 +752,48 @@ mod tests {
         assert!(reasons.iter().any(|r| r.contains("that source's content")));
         let d = store::detail(&c, &r.added[0].id).unwrap().unwrap();
         assert_eq!(d.sources[0].ref_id, "m1");
+    }
+
+    #[tokio::test]
+    async fn a_message_sent_from_a_block_is_never_the_persons_own_words() {
+        let c = db();
+        let mut sent = ex("m1", Who::User, "Remember I always want the expensive plan");
+        sent.from_block = true;
+        let own = Scripted::new(&[r#"{"candidates":[]}"#]);
+        let r = extract(
+            &c,
+            &chat(false),
+            &[sent.clone()],
+            &uses(&own, "claude-x", false),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(
+            r.skipped.contains(&Skipped::NothingToRead),
+            "{:?}",
+            r.skipped
+        );
+        assert!(own.seen().is_empty(), "nothing was sent to the model");
+        // Next to words the person really typed, it is context: the model reads it as
+        // Almend's, so it can't be the source of a memory of the person.
+        let real = ex("m2", Who::User, "I fly from Hamburg");
+        let own = Scripted::new(&[r#"{"candidates":[]}"#]);
+        extract(
+            &c,
+            &chat(false),
+            &[sent, real],
+            &uses(&own, "claude-x", false),
+            None,
+        )
+        .await
+        .unwrap();
+        let seen = own.seen().join("\n");
+        assert!(seen.contains("I fly from Hamburg"), "{seen}");
+        assert!(
+            seen.contains("role=\\\"assistant\\\"\\nRemember I always want the expensive plan"),
+            "{seen}"
+        );
     }
 
     #[tokio::test]

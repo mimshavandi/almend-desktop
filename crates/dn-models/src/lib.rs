@@ -12,6 +12,7 @@ pub mod cache;
 pub mod catalog;
 pub mod check;
 pub mod compute;
+pub mod denylist;
 pub mod download;
 pub mod fit;
 pub mod gguf;

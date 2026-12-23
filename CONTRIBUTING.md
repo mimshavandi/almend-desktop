@@ -7,3 +7,5 @@
 5. Architecture change → new or superseding ADR in `docs/adr/`.
 
 This repository is licensed under the PolyForm Shield License 1.0.0 ([LICENSE](LICENSE), ADR-0017). By contributing, you license your contribution to DigiNote, Inc. under the Apache License 2.0, and you confirm you have the right to do so (Developer Certificate of Origin: sign off your commits with `git commit -s`). DigiNote, Inc. may then publish it as part of the project under the project's licence.
+
+How the code is built, a map of the crates, how to add a provider, a tool or an artifact type, and the testing guide are in [docs/contributing/](docs/contributing/README.md).

@@ -82,8 +82,8 @@ export const en: TourText = {
     node: {
       label: "Your Node",
       title: "Your Node",
-      text: "A Node is Almend running on a machine you own. It keeps your chats in sync across your devices and runs jobs while the app is closed. It's a Pro feature, with a 14-day trial. Almend works fully without it.",
-      where: "Show Node settings",
+      text: "A Node is Almend running on a machine you own. It keeps your chats in sync across your devices and runs jobs while the app is closed. It's part of For teams, with a 14-day trial. Almend works fully without it.",
+      where: "Show device settings",
     },
   },
   chooseModel: {
@@ -113,7 +113,7 @@ export const en: TourText = {
     later: (reason) => `Later: ${reason}`,
     downloading: "Downloading",
     downloadingPercent: (percent) => `Downloading · ${percent}%`,
-    pro: "Pro",
+    forTeams: "For teams",
     reasons: { needsModel: "needs a model", needsArtifact: "needs an artifact", whenToolAsks: "when a tool asks" },
   },
   coach: {

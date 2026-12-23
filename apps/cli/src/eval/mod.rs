@@ -23,6 +23,7 @@
 //! sends nothing anywhere: the model is a local GGUF or the endpoint you name.
 
 mod artifacts;
+mod blocks;
 mod cache;
 mod calibrate;
 mod compaction;
@@ -83,6 +84,9 @@ enum Suite {
     /// Tool choice with every tool schema against tool search (#512), over a catalogue of
     /// tools from many services; tools answer "done", so nothing runs.
     Tools(tools::ToolsArgs),
+    /// Whether a model shows an inline block (ADR-0034) when one helps and leaves it out when
+    /// plain text is better; reports false positives and how often a call is refused.
+    Blocks(blocks::BlocksArgs),
     /// Whether a long chat keeps working once its earlier messages are summarised: facts
     /// kept in the summary and recalled, against the whole chat (#510).
     Compaction(compaction::CompactionArgs),
@@ -109,6 +113,7 @@ pub async fn run(a: EvalArgs) -> Result<(), String> {
         Suite::Context(a) => context::run(a).await,
         Suite::Cache(a) => cache::run(a).await,
         Suite::Tools(a) => tools::run(a).await,
+        Suite::Blocks(a) => blocks::run(a).await,
         Suite::Compaction(a) => compaction::run(a).await,
         Suite::Artifacts(a) => artifacts::run(a).await,
         Suite::Roles(a) => roles::run(a).await,
@@ -125,15 +130,55 @@ pub struct ModelArgs {
     /// Use an OpenAI-compatible server at this base URL instead of loading in-process.
     #[arg(long)]
     endpoint: Option<String>,
-    /// Environment variable holding the endpoint's API key.
-    #[arg(long, requires = "endpoint")]
+    /// Use the app's own adapter for this provider (the model is then the provider's model id),
+    /// with the key read from `--api-key-env` (default `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or
+    /// `GEMINI_API_KEY`). The request is the one the app sends, unlike `--endpoint`.
+    #[arg(long, value_enum, conflicts_with = "endpoint")]
+    provider: Option<ProviderArg>,
+    /// Environment variable holding the API key (for `--endpoint` or `--provider`).
+    #[arg(long)]
     api_key_env: Option<String>,
     #[command(flatten)]
     load: LoadArgs,
 }
 
-/// The model, in-process or on a server.
+/// A provider the app has an adapter for.
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+pub enum ProviderArg {
+    Anthropic,
+    Openai,
+    Gemini,
+}
+
+impl ProviderArg {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Anthropic => "anthropic",
+            Self::Openai => "openai",
+            Self::Gemini => "gemini",
+        }
+    }
+
+    fn kind(self) -> dn_providers::ProviderKind {
+        match self {
+            Self::Anthropic => dn_providers::ProviderKind::Anthropic,
+            Self::Openai => dn_providers::ProviderKind::OpenAi,
+            Self::Gemini => dn_providers::ProviderKind::Gemini,
+        }
+    }
+
+    fn default_key_env(self) -> &'static str {
+        match self {
+            Self::Anthropic => "ANTHROPIC_API_KEY",
+            Self::Openai => "OPENAI_API_KEY",
+            Self::Gemini => "GEMINI_API_KEY",
+        }
+    }
+}
+
+/// The model, in-process, on a server, or through the app's adapter for a provider.
 pub enum Loaded {
+    Provider(Arc<dyn dn_providers::ProviderAdapter>),
     Local(LoadedModel<LlamaCppBackend>),
     Endpoint(LoadedModel<OpenAiCompatBackend>),
 }
@@ -141,6 +186,7 @@ pub enum Loaded {
 impl ChatModel for Loaded {
     fn chat(&self, req: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
         match self {
+            Self::Provider(m) => m.chat(req),
             Self::Local(m) => m.chat(req),
             Self::Endpoint(m) => m.chat(req),
         }
@@ -151,6 +197,7 @@ impl ChatModel for Loaded {
         req: &dn_core::chat::ChatRequest,
     ) -> Option<Result<u32, dn_core::CoreError>> {
         match self {
+            Self::Provider(m) => m.count_tokens(req),
             Self::Local(m) => m.count_tokens(req),
             Self::Endpoint(m) => m.count_tokens(req),
         }
@@ -160,6 +207,7 @@ impl ChatModel for Loaded {
 impl Loaded {
     pub async fn unload(self) -> Result<(), String> {
         match self {
+            Self::Provider(_) => Ok(()),
             Self::Local(m) => m.unload().await,
             Self::Endpoint(m) => m.unload().await,
         }
@@ -196,11 +244,33 @@ impl ModelArgs {
 
     /// Whether the model runs on this computer (a GGUF, not a server).
     pub fn is_local(&self) -> bool {
-        self.endpoint.is_none()
+        self.endpoint.is_none() && self.provider.is_none()
     }
 
     /// Loads the model. `min_ctx`: context the suite needs at least (in-process only).
     pub async fn load(&self, min_ctx: Option<u32>) -> Result<Model, String> {
+        if self.api_key_env.is_some() && self.endpoint.is_none() && self.provider.is_none() {
+            return Err("--api-key-env needs --endpoint or --provider".into());
+        }
+        if let Some(p) = self.provider {
+            let var = self
+                .api_key_env
+                .clone()
+                .unwrap_or_else(|| p.default_key_env().into());
+            let key = std::env::var(&var).map_err(|_| format!("${var} is not set"))?;
+            let mut cfg = dn_providers::ProviderConfig::new(p.id(), p.kind());
+            cfg.api_key = Some(dn_secrets::Secret::new(key));
+            return Ok(Model {
+                chat: Loaded::Provider(dn_providers::build(cfg).map_err(|e| e.to_string())?),
+                model_ref: ModelRef::Byok {
+                    provider_id: p.id().into(),
+                    model_id: self.model.clone(),
+                },
+                backend: "provider_adapter",
+                info: serde_json::json!({ "provider": p.id(), "model_id": self.model }),
+                load_ms: None,
+            });
+        }
         if let Some(ep) = &self.endpoint {
             let key = match &self.api_key_env {
                 Some(v) => Some(std::env::var(v).map_err(|_| format!("${v} is not set"))?),

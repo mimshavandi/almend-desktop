@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-reopen-unknown-outcome"
+description = "Enables the reopen_unknown_outcome command without any pre-configured scope."
+commands.allow = ["reopen_unknown_outcome"]
+
+[[permission]]
+identifier = "deny-reopen-unknown-outcome"
+description = "Denies the reopen_unknown_outcome command without any pre-configured scope."
+commands.deny = ["reopen_unknown_outcome"]

@@ -50,7 +50,7 @@ Artifacts of type `html` and `react` get no app CSS. That is stated in ADR-0024 
 6. **Read-only and no leak.** The values are constants compiled at build time. They are the same for every person and every chat. Nothing is read at run time: no user choice, locale, model, chat or file, and no JavaScript API. The one app fact that can reach the style is the theme (item 4), which the page can already learn from `prefers-color-scheme` when the app follows the OS. The artifact can override the variables in its own CSS but cannot change the app's: the frame stays sandboxed without `allow-same-origin` (ADR-0004, ADR-0024).
 7. **Guards against drift (all in the code PR; each fails CI):**
    - `build.mjs --check` covers `artifact-tokens.css` as it covers `tokens.css`: stale output fails.
-   - It fails if the allowlist names a token that does not exist, or lists a name outside the allowed prefixes,. The allowlist check is the guard: a new name is a reviewed change to that file.
+   - It fails if the allowlist names a token that does not exist, or lists a name outside the allowed prefixes. The allowlist check is the guard: a new name is a reviewed change to that file.
    - A test parses the emitted `artifact-tokens.css` and asserts the exact set of names, in both themes, equals the allowlist, and that `--dn-color-local*`, `sidebar`, `overlay`, `z-` and layout names are absent.
    - A document test asserts that only `html` and `react` documents receive the style, and `svg`, `mermaid`, `markdown`, `code` and typed documents do not.
    - A golden test asserts the style text is byte-identical whatever the app settings (accent, density, language, model, chat): the only input that may change it is the theme, and each theme's text is a fixed golden.

@@ -3,4 +3,4 @@
 /**
  * Whether the model should think before answering (port of Demios's caller-tagged policy).
  */
-export type Reasoning = "auto" | "on" | "off";
+export type Reasoning = "auto" | "on" | "low" | "off";

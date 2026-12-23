@@ -42,12 +42,12 @@ The Node needs a licence. The desktop app needs no licence, and neither does a R
   dn node licence add --data-dir /var/lib/almend ~/almend-licence.json
   ```
 
-  It checks the file, then keeps it in the Node's secret store. It says what it added, for example "Licence added: Pro for Jo Rivera until 31 Dec 2027." If the Node is running, it uses the licence at once.
+  It checks the file, then keeps it in the Node's secret store. It says what it added and when it ends. If the Node is running, it uses the licence at once.
 - **The check is offline.** The Node checks the file's signature itself, when it starts and at least once a day. It never sends anything to Almend to check a licence.
 - **Without a licence,** or with a file that can't be used, `dn node run` doesn't start and `dn node pair` refuses. Each says what's missing and how to fix it. Nothing on the Node is changed.
-- **When a licence ends,** the Node stops syncing, running jobs and pairing, and still answers your devices, so **Settings → Node** shows **Licence ended** and says why. Your data stays on the Node and on every device, nothing is deleted, and `dn node delete-all` still works. Add a new licence to go on.
+- **When a licence ends,** the Node stops syncing, running jobs and pairing, and still answers your devices, so **Settings → Devices** shows **Licence ended** and says why. Your data stays on the Node and on every device, nothing is deleted, and `dn node delete-all` still works. Add a new licence to go on.
 - **Your computer's clock matters.** The Node remembers the latest time it has seen. If the clock goes back by more than a day, it asks you to check your computer's date and time instead of accepting the licence.
-- **Settings → Node** shows the licence: "Pro until …", or for a trial how many days are left.
+- **Settings → Devices** shows the licence: "For teams licence until …", or for a trial how many days are left.
 
 ## Where the Node keeps secrets
 
@@ -76,13 +76,23 @@ You need the Node running, and a terminal on the Node's machine as the same user
    ```
 
    `--address` is the address your devices use to reach the Node. You can leave it out if `--listen` names one address. `dn node pair` shows a link that starts with `almend://pair`. It works once, for 10 minutes.
-2. In the app, open **Settings → Node**, choose **Pair a Node**, paste the link and choose **Connect**.
+2. In the app, open **Settings → Devices**, choose **Pair a Node**, paste the link and choose **Connect**.
 3. The app and `dn node pair` both show 12 check digits, in three groups of four. Compare them.
 4. If they match, type `yes` in `dn node pair`. The app says **Paired with** and the Node's name.
 
 If the digits don't match, choose **They don't match** in the app and type `no` in `dn node pair`. Someone may be between this computer and your Node. Nothing is added unless you type `yes`. Typing anything else, closing `dn node pair` or letting the link expire adds nothing.
 
 The Node runs one pairing at a time. After 5 wrong attempts with a link, that link stops working. To pair another device, run `dn node pair` again for a new link.
+
+### Pair a phone or another computer from this app
+
+Once this computer is paired with your Node, you can pair more devices from **Settings → Devices → Pair a new device → Pair a device**. The button is off while the Node isn't answering, or while its licence can't be used, and the card says which.
+
+1. Choose **Phone** or **Computer**.
+2. For a phone, scan the code with the phone app, which isn't available yet; the app's scan screen is its own. **Can't scan? Show the link** shows the link to type in. The link works once, so it isn't copyable here. For a computer, choose **Copy link** and paste it in **Settings → Devices → Pair a Node** on that computer.
+3. When the device connects, this app shows its name and 12 check digits. Compare them with the ones on the device. Choose **They match** to add it, or **They don't match** to stop; nothing is added.
+
+The code works once and for 10 minutes. If it expires, or is tried wrongly 5 times, choose **Show a new code**. Closing the dialog closes the code. Only the computer that opened the pairing sees the numbers and answers them; if you don't answer within 5 minutes the device is turned away. Only a computer can pair another device, not a phone, and the Node still opens one pairing at a time, from here or from `dn node pair`. Your answer is tied to the numbers on screen: an old answer can't confirm a later attempt. The code holds the address this computer uses to reach the Node, so use this from a computer that reaches it by an address your other devices can reach too (not `127.0.0.1`).
 
 ## What syncs
 
@@ -129,24 +139,24 @@ It makes a new key and uses it for new changes straight away. It re-encrypts the
 
 If the secret store no longer has the records key, for example after the Node moved to another machine without its keychain, the Node refuses to start and says which key is missing. It never makes a new key in its place.
 
-## Sync in Settings → Node
+## Sync in Settings → Devices
 
-Once paired, this computer syncs about once a minute while the app is open. **Settings → Node** shows the Node's name, whether it's online, its version, the address it's reached through, who can connect and where it keeps secrets. **Who can connect** says **Devices on its network**, or **Reachable from outside your network** if the Node was set up with `--reachable-from-outside`.
+Once paired, this computer syncs about once a minute while the app is open. **Settings → Devices** has four cards: **This computer**, **Your Node**, **Paired devices** and **Pair a new device**. **Your Node** shows the Node's name, whether it's online, its version, the address it's reached through, who can connect and where it keeps secrets. **Who can connect** says **Devices on its network**, or **Reachable from outside your network** if the Node was set up with `--reachable-from-outside`.
 
-Your row in **Devices** says where sync stands:
+The **This computer** card says where sync stands:
 
 - **Syncing now:** a sync is running.
 - **Up to date:** the last sync worked, with when it ran. The next one starts on its own.
-- **Trying again soon:** the last sync failed, and the reason shows above. The app tries again after a short pause that grows each time.
-- **Sync stopped:** sync failed 5 times in a row, or failed in a way that waiting won't fix, such as this computer being removed. The reason shows above. Fix it, then choose **Sync now**.
+- **Trying again soon:** the last sync failed, and the reason shows in the **Your Node** card. The app tries again after a short pause that grows each time.
+- **Sync stopped:** sync failed 5 times in a row, or failed in a way that waiting won't fix, such as this computer being removed. The reason shows in the **Your Node** card. Fix it, then choose **Sync now**.
 
-The other devices' rows say when each last reached the Node.
+**Paired devices** lists the other devices, not this computer and not the Node, and says when each last reached the Node.
 
 If the Node doesn't answer, the page says **Your Node isn't answering**, with when it last answered. Changes you make here are kept and sync when it's back.
 
 ## Remove a device
 
-In **Devices**, open a device's **More** menu (the … button) and choose **Remove device**.
+In **Paired devices**, open a device's **More** menu (the … button) and choose **Remove device**.
 
 You can also remove one on the Node, for example a device that's lost or one that has forgotten the Node. While the Node runs, as the same user:
 
@@ -165,9 +175,18 @@ Either way:
 
 You can't remove the Node itself this way. To delete it, see [Delete the Node](#delete-the-node).
 
+## Lost or broken computer?
+
+You don't need the computer to remove it.
+
+1. **Remove it from another paired device:** open **Settings → Devices**, then in **Paired devices** choose **More** (the … button), then **Remove device**. Or remove it on the Node with `dn node remove-device` (see [Remove a device](#remove-a-device)).
+2. **After that,** the computer can't sync, and changes it sends are refused. The Node makes a new key for the devices that remain, so the removed computer can't read anything that syncs afterwards.
+3. **It keeps the copy it already had.** Removing it can't reach into the computer. If it is lost or stolen, that copy is only as safe as the computer is, so turn on disk encryption on every computer you use: FileVault on a Mac, BitLocker on Windows, LUKS or the equivalent on Linux.
+4. **If it's only broken,** remove it, then pair the new computer (see [Pair this computer with the Node](#pair-this-computer-with-the-node)). Your chats and projects sync back from the Node. Artifacts, files you added to projects, settings, models, tool servers, skills and provider keys aren't synced (see [What syncs](#what-syncs)), so they're not on the new computer until you set them up again.
+
 ## Unpair, forget or delete
 
-- **Unpair this device:** in **Devices**, open this device's **More** menu and choose **Unpair this device**. The Node removes this computer, and this computer stops syncing. Your chats and projects stay here. This needs the Node to answer; if it doesn't, nothing changes and the app says so.
+- **Unpair this device:** on the **Your Node** card, choose **Unpair this device**. The Node removes this computer, and this computer stops syncing. Your chats and projects stay here. This needs the Node to answer; if it doesn't, nothing changes and the app says so.
 - **Forget this Node:** shown when the Node isn't answering or has refused this computer, for example after it was removed. This computer stops syncing with it and your data stays here. The Node still lists this computer until you run `dn node remove-device` on the Node, or remove it from another paired device.
 - **Delete all local data** (Settings → General) also ends sync and deletes this computer's device keys. See [Privacy and your data](privacy.md). Nothing is deleted on your other devices. The Node still lists this computer until you run `dn node remove-device` on the Node, or remove it from another paired device.
 
@@ -188,13 +207,12 @@ dn node delete-all --data-dir /var/lib/almend
   - `node.json`.
 - **Then it removes the data folder,** if nothing else is left in it. Files it didn't make are kept, and it names them.
 - **It refuses to run while the Node is running.**
-- **Your paired devices keep their own copies.** On each one, open **Settings → Node** and choose **Forget this Node**.
+- **Your paired devices keep their own copies.** On each one, open **Settings → Devices** and choose **Forget this Node**.
 
 Uninstalling the Node doesn't delete its data folder; `dn node delete-all` does.
 
 ## Current limits
 
-- **Your devices reach the Node directly.** That means on its network, or over a VPN, a forwarded port or a proxy (see [Where to run it](#where-to-run-it)). There's no relay for devices away from home yet. Settings → Node shows **Relay: None**.
+- **Your devices reach the Node directly.** That means on its network, or over a VPN, a forwarded port or a proxy (see [Where to run it](#where-to-run-it)). There's no relay for devices away from home yet. Settings → Devices shows **Relay: None**.
 - **On Windows, the Node's own commands aren't there yet.** `dn node pair`, `devices`, `remove-device`, `delete-all` and `rotate-records-key` aren't available, and the Node turns away devices that aren't paired.
-- **Pair from the Node only.** You can't pair another device from this computer yet; use `dn node pair`.
 - **Not there yet:** a passphrase-protected secret store (`dn node unlock`), a QR code in the terminal and the phone app.
