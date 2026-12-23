@@ -47,6 +47,64 @@ pub fn schema() -> &'static Value {
     S.get_or_init(|| generate_schema(catalog()))
 }
 
+/// The model-facing name of the tool that shows a block.
+pub const TOOL_NAME: &str = "show_block";
+
+/// What the model is told about `show_block`. The app and `dn eval blocks` both use it, so what
+/// is measured is what ships.
+pub const TOOL_DESCRIPTION: &str = "Shows one block in your answer. This is the only way to show a chart, \
+    table, number card, status, checklist, progress bar, button or form: never write one as a \
+    markdown table, list or ASCII picture. Call it when the person asks to see a chart, a headline number, a table, a status, a \
+    checklist or steps, a progress bar, a button, or a form to fill in. For anything else \
+    (explanations, advice, writing, code, chat) do not call it: answer in text. All text is \
+    plain text; a pie has at most 6 slices. If the call is refused, the reply lists what to \
+    fix. \"version\" is the text \"1.0\" in quotes, never the number 1.0. Always send {\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"b1\",\"catalogId\":\
+    \"almend.app:inline-blocks/v1\",\"components\":[ONE]}} where ONE has id \"root\" and is one of: \
+    {\"component\":\"Chart\",\"kind\":\"bar\",\"title\":\"Tickets\",\"points\":[{\"label\":\"Mon\",\"value\":41}]} (kind bar, line or pie); \
+    {\"component\":\"KPI\",\"label\":\"Revenue\",\"value\":\"12,400\",\"delta\":\"+4%\",\"trend\":\"up\"}; \
+    {\"component\":\"Table\",\"columns\":[\"Name\",\"Price\"],\"rows\":[[\"A\",\"10\"]]}; \
+    {\"component\":\"Status\",\"level\":\"ok\",\"title\":\"Done\"}; \
+    {\"component\":\"List\",\"kind\":\"numbered\",\"items\":[\"Unplug\",\"Wait\"]}; \
+    {\"component\":\"ProgressBar\",\"label\":\"Pages\",\"value\":120,\"max\":300}; \
+    {\"component\":\"ActionButton\",\"label\":\"More examples\",\"action\":{\"event\":{\"name\":\"send_message\"}}} (its label is sent as the person's next message); \
+    {\"component\":\"Form\",\"fields\":[{\"name\":\"city\",\"label\":\"City\",\"kind\":\"text\",\"required\":true}],\"submitLabel\":\"Send\",\"action\":{\"event\":{\"name\":\"submit_form\"}}} (field kind text, email, number or choice; choice needs options).";
+
+/// Requests in `dn eval blocks`'s built-in set that want a block, and that should be answered
+/// in text.
+pub const EVAL_WANTED: u32 = 14;
+pub const EVAL_PLAIN: u32 = 12;
+/// A model is offered the tool only if it gets the right block at least this often (of
+/// [`EVAL_WANTED`])…
+pub const MIN_RIGHT: u32 = 8;
+/// …and calls it for a request that wants text at most this often (of [`EVAL_PLAIN`]).
+pub const MAX_FALSE_POSITIVES: u32 = 2;
+
+/// Whether a measured run is good enough for the tool to be offered to that model: `right` of
+/// `wanted` runs got the right block and `false_positives` of `plain` runs called the tool when
+/// text was better. The thresholds are rates, so a run of several repeats counts the same as one
+/// pass (`wanted` = 14 × repeats, `plain` = 12 × repeats).
+pub fn qualifies(right: u32, wanted: u32, false_positives: u32, plain: u32) -> bool {
+    wanted > 0
+        && right * EVAL_WANTED >= MIN_RIGHT * wanted
+        && false_positives * EVAL_PLAIN <= MAX_FALSE_POSITIVES * plain
+}
+
+/// The result of a `show_block` call: a short text when the block passed, or the refusal the
+/// model reads, listing what to fix.
+pub fn reply(arguments: &Value) -> Result<String, String> {
+    match check_value(arguments) {
+        Ok(_) => Ok("The block is shown.".into()),
+        Err(problems) => Err(format!(
+            "The block was not shown. Fix these and call {TOOL_NAME} again:\n{}",
+            problems
+                .iter()
+                .map(|p| format!("- {p}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        )),
+    }
+}
+
 /// The schema for the `show_block` tool's argument: [`schema`] with every reference resolved in
 /// place and the bookkeeping keywords removed, so a grammar converter or a provider's
 /// structured-output mode that does not follow `#/components/…` pointers still gets the whole

@@ -1539,6 +1539,7 @@ dependencies = [
  "clap",
  "dn-agent",
  "dn-artifacts",
+ "dn-blocks",
  "dn-core",
  "dn-data",
  "dn-inference",

@@ -17,7 +17,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// The model-facing tool name.
-pub const TOOL_NAME: &str = "show_block";
+pub const TOOL_NAME: &str = dn_blocks::TOOL_NAME;
 /// Its capability id in the agent manifest.
 pub const CAPABILITY_ID: &str = "blocks.show";
 
@@ -28,12 +28,7 @@ const MAX_ANSWER: usize = 500;
 pub fn tool_spec() -> ToolSpec {
     ToolSpec {
         name: TOOL_NAME.into(),
-        description: "Shows one block in your answer: a chart, KPI, table, status, list, \
-            progress bar, a button that sends its label as the person's next message, or a short \
-            form. Use it for a number, a list, a small chart or a question with a few answers; \
-            write everything else as text. A pie has at most 6 slices. All text is plain text. \
-            If the call is refused, the reply lists what to fix."
-            .into(),
+        description: dn_blocks::TOOL_DESCRIPTION.into(),
         input_schema: dn_blocks::tool_schema().clone(),
     }
 }
@@ -41,39 +36,76 @@ pub fn tool_spec() -> ToolSpec {
 /// Runs one call: checks the block. The block itself is drawn from the call's stored
 /// arguments, so the result only says whether it was accepted.
 pub fn call(arguments: &Value) -> Result<String, String> {
-    match dn_blocks::check_value(arguments) {
-        Ok(_) => Ok("The block is shown.".into()),
-        Err(problems) => Err(format!(
-            "The block was not shown. Fix these and call {TOOL_NAME} again:\n{}",
-            problems
-                .iter()
-                .map(|p| format!("- {p}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        )),
-    }
+    dn_blocks::reply(arguments)
 }
 
-/// The models the block tool is offered to: only ones it was measured on (`dn eval blocks`).
-/// None yet. A model that was not measured does not get it: the tool's description and schema
-/// take about 1,200 tokens, which a small context cannot spare, and a block shown for every
-/// request makes chats worse.
-const MEASURED: &[&str] = &[];
+/// A model the block tool was measured on (`dn eval blocks`; the results are in
+/// `evals/inline-blocks`), with the counts of that run.
+pub struct Measured {
+    /// The model ref and quant as the chat names it, e.g. `local:<catalogue id>`.
+    pub model: &'static str,
+    /// Runs that wanted a block and ended with the right component accepted, of `wanted`.
+    pub right: u32,
+    pub wanted: u32,
+    /// Runs that should be answered in text and got a `show_block` call anyway, of `plain`.
+    pub false_positives: u32,
+    pub plain: u32,
+}
+
+#[cfg(test)]
+use dn_blocks::{EVAL_PLAIN as PLAIN, EVAL_WANTED as WANTED};
+
+/// The models that qualify. A model that was not measured does not get the tool, and neither
+/// does one that was measured and fell short: a block shown for every request makes chats
+/// worse. Not listed because they fell short: Llama 3.2 3B Q4_K_M (10 of 14 right, 12 of 12
+/// false positives) and gpt-oss 20B Q4_K_M (5 of 14 right). The two below were measured with
+/// `dn eval blocks --repeats 3` through Anthropic's OpenAI-compatible endpoint, not the app's
+/// own Anthropic adapter (`evals/inline-blocks`): re-check them through the adapter (#1203)
+/// before the next preview release.
+pub const MEASURED: &[Measured] = &[
+    Measured {
+        model: "byok:anthropic:claude-haiku-5-5",
+        right: 37,
+        wanted: 42,
+        false_positives: 0,
+        plain: 36,
+    },
+    Measured {
+        model: "byok:anthropic:claude-sonnet-5-5",
+        right: 42,
+        wanted: 42,
+        false_positives: 0,
+        plain: 36,
+    },
+];
+
+impl Measured {
+    pub fn qualifies(&self) -> bool {
+        dn_blocks::qualifies(self.right, self.wanted, self.false_positives, self.plain)
+    }
+}
 
 /// A model of the tests, so the rest of the tool can be tested without a real measurement.
 #[cfg(test)]
-pub const TEST_MODEL: &str = "local:scripted";
+pub const TEST_MODEL: Measured = Measured {
+    model: "local:scripted",
+    right: WANTED,
+    wanted: WANTED,
+    false_positives: 0,
+    plain: PLAIN,
+};
 
 fn measured_ok(model: &str) -> bool {
     #[cfg(test)]
-    if model == TEST_MODEL {
+    if TEST_MODEL.model == model && TEST_MODEL.qualifies() {
         return true;
     }
-    MEASURED.contains(&model)
+    MEASURED.iter().any(|m| m.model == model && m.qualifies())
 }
 
 /// Whether a run offers `show_block`: the model calls tools and was measured to use blocks
-/// well, the agent manifest allows `blocks.show`, and the chat's skill, if it has one, does too.
+/// well ([`MEASURED`]), the agent manifest allows `blocks.show`, and the chat's skill, if it
+/// has one, does too.
 pub fn offered(
     state: &crate::state::AppState,
     mode: crate::artifacts::ArtifactMode,
@@ -319,6 +351,67 @@ mod tests {
             arguments: serde_json::json!({"version":"1.0","createSurface":{"surfaceId":"s","catalogId":dn_blocks::CATALOG_ID,"components":[{"id":"root","component":"ActionButton","label":"Go","action":{"event":{"name":"send_message"}}}]}}),
         }];
         m
+    }
+
+    /// What each hosted adapter sends for the tool is `flat_schema(input_schema)`: it drops a
+    /// top-level `oneOf`/`anyOf` that sits beside `properties` (Anthropic and OpenAI's strict
+    /// mode refuse one). The block schema must lose nothing there, and stay a size a tool list
+    /// can carry.
+    #[test]
+    fn only_a_model_that_was_measured_and_passed_gets_the_tool() {
+        let m = |right, false_positives| Measured {
+            model: "x",
+            right,
+            wanted: WANTED,
+            false_positives,
+            plain: PLAIN,
+        };
+        // Three repeats count as the same rate as one pass.
+        let triple = |right, false_positives| Measured {
+            model: "x",
+            right,
+            wanted: WANTED * 3,
+            false_positives,
+            plain: PLAIN * 3,
+        };
+        assert!(triple(dn_blocks::MIN_RIGHT * 3, dn_blocks::MAX_FALSE_POSITIVES * 3).qualifies());
+        assert!(!triple(dn_blocks::MIN_RIGHT * 3 - 1, 0).qualifies());
+        assert!(m(dn_blocks::MIN_RIGHT, dn_blocks::MAX_FALSE_POSITIVES).qualifies());
+        assert!(!m(dn_blocks::MIN_RIGHT - 1, 0).qualifies(), "too few right");
+        assert!(
+            !m(WANTED, dn_blocks::MAX_FALSE_POSITIVES + 1).qualifies(),
+            "too many false positives"
+        );
+        // The two models measured so far fell short, and nothing unmeasured is offered.
+        assert!(!measured_ok("local:llama-3.2-3b-instruct-q4_k_m"));
+        assert!(measured_ok("byok:anthropic:claude-sonnet-5-5"));
+        assert!(measured_ok("byok:anthropic:claude-haiku-5-5"));
+        assert!(
+            !measured_ok("byok:anthropic:claude-opus-5-5"),
+            "not measured"
+        );
+        assert!(!measured_ok("local:unmeasured"));
+        for e in MEASURED {
+            assert!(e.qualifies(), "{} is listed but does not pass", e.model);
+            assert!(e.right <= e.wanted && e.false_positives <= e.plain);
+        }
+    }
+
+    #[test]
+    fn the_tool_schema_goes_to_every_provider_unchanged_and_small() {
+        let spec = tool_spec();
+        assert_eq!(
+            dn_core::chat::flat_schema(&spec.input_schema),
+            spec.input_schema
+        );
+        let o = spec.input_schema.as_object().expect("an object schema");
+        assert_eq!(o.get("type"), Some(&serde_json::json!("object")));
+        for k in ["oneOf", "anyOf", "allOf", "$ref", "$defs", "$schema"] {
+            assert!(!o.contains_key(k), "top level has {k}");
+        }
+        let bytes = serde_json::to_string(&spec).unwrap().len();
+        eprintln!("show_block tool spec: {bytes} bytes");
+        assert!(bytes < 16_000, "{bytes} bytes");
     }
 
     #[test]
