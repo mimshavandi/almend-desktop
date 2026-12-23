@@ -212,7 +212,11 @@ fn copy_into(from: &Path, to: &Path, link: bool) -> Result<Counts, MoveError> {
         mode.set_mode(mode.mode() | 0o200);
     }
     #[cfg(not(unix))]
-    mode.set_readonly(false);
+    {
+        // Windows: only the read-only attribute exists; clippy's warning is about unix modes.
+        #[allow(clippy::permissions_set_readonly_false)]
+        mode.set_readonly(false);
+    }
     fs::set_permissions(to, mode).map_err(|e| fail(to.display(), e))?;
     Ok(counts)
 }
