@@ -132,7 +132,7 @@ async fn a_schema_that_cant_be_checked_refuses_the_call() {
     // Which tool and server, and why, in the tool's words only.
     assert!(
         m.contains("`t`")
-            && m.contains("`plugin.acme`")
+            && m.contains("`plugin:acme`")
             && m.contains("because its schema is too large, so its input can't be checked"),
         "{m}"
     );
