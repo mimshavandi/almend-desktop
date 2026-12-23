@@ -466,6 +466,17 @@ fn decode_entries(bytes: &[u8]) -> Option<Entries> {
 
 /// Writes `bytes` to `path` through a temporary file and a rename, owner-only on Unix.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), SecretError> {
+    write_atomic_checked(path, bytes, &|_| Ok(()))
+}
+
+/// Like [`write_atomic`], but reads the temp file back and passes it to `check` before the
+/// rename; if the check fails the temp file is removed and the real file is untouched. The
+/// folder is synced after the rename, so the new name survives a crash.
+fn write_atomic_checked(
+    path: &Path,
+    bytes: &[u8],
+    check: &dyn Fn(&[u8]) -> Result<(), SecretError>,
+) -> Result<(), SecretError> {
     let fail = |e: std::io::Error| SecretError::Backend {
         id: "store".into(),
         message: format!("couldn't write {}: {e}", path.display()),
@@ -497,7 +508,16 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), SecretError> {
     file.write_all(bytes).map_err(fail)?;
     file.sync_all().map_err(fail)?;
     drop(file);
+    let written = fs::read(&tmp).map_err(fail)?;
+    if let Err(e) = check(&written) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
     fs::rename(&tmp, path).map_err(fail)?;
+    #[cfg(unix)]
+    fs::File::open(dir)
+        .and_then(|d| d.sync_all())
+        .map_err(fail)?;
     Ok(())
 }
 
@@ -585,11 +605,11 @@ impl EncryptedFileStore {
         };
         let unlocked = match store.read_file()? {
             Some(bytes) => {
-                let (unlocked, legacy) = store.decrypt(&bytes, KDF_EXTERNAL, |_, salt, info| {
-                    file_key_under(master, salt, info)
-                })?;
+                let from_manager = |_: u32, _: &[u8; SALT_LEN]| Ok(Zeroizing::new(*master));
+                let (unlocked, legacy) =
+                    store.decrypt(&bytes, KDF_EXTERNAL, &from_manager, true)?;
                 if legacy {
-                    store.write(&unlocked)?;
+                    store.resave_legacy(&unlocked, KDF_EXTERNAL, &from_manager)?;
                 }
                 unlocked
             }
@@ -677,7 +697,8 @@ impl EncryptedFileStore {
         &self,
         bytes: &[u8],
         expected_kdf: u8,
-        derive: impl Fn(u32, &[u8; SALT_LEN], &[u8]) -> Result<Zeroizing<[u8; 32]>, SecretError>,
+        master: &dyn Fn(u32, &[u8; SALT_LEN]) -> Result<Zeroizing<[u8; 32]>, SecretError>,
+        allow_legacy: bool,
     ) -> Result<(Unlocked, bool), SecretError> {
         if bytes.len() < HEADER_LEN + NONCE_LEN + AES_256_GCM.tag_len()
             || &bytes[..8] != MAGIC_ENCRYPTED
@@ -704,7 +725,9 @@ impl EncryptedFileStore {
         }
         let mut salt = [0u8; SALT_LEN];
         salt.copy_from_slice(&head[13..]);
-        let key = aead_key(&*derive(iterations, &salt, HKDF_INFO)?)?;
+        // The master key is derived once (a passphrase costs PBKDF2 rounds); both labels use it.
+        let master = master(iterations, &salt)?;
+        let key = aead_key(&*file_key_under(&master, &salt, HKDF_INFO)?)?;
         let open = |key: &LessSafeKey| {
             let nonce =
                 Nonce::try_assume_unique_for_key(&bytes[HEADER_LEN..HEADER_LEN + NONCE_LEN])
@@ -725,13 +748,14 @@ impl EncryptedFileStore {
         // that, is held under the new key, and the caller saves it again.
         let (entries, legacy) = match open(&key) {
             Ok(entries) => (entries, false),
-            Err(first) => {
-                let old = aead_key(&*derive(iterations, &salt, HKDF_INFO_LEGACY)?)?;
+            Err(first) if allow_legacy => {
+                let old = aead_key(&*file_key_under(&master, &salt, HKDF_INFO_LEGACY)?)?;
                 match open(&old) {
                     Ok(entries) => (entries, true),
                     Err(_) => return Err(first),
                 }
             }
+            Err(first) => return Err(first),
         };
         Ok((
             Unlocked {
@@ -744,6 +768,35 @@ impl EncryptedFileStore {
     }
 
     fn write(&self, unlocked: &Unlocked) -> Result<(), SecretError> {
+        write_atomic(&self.path, &Self::sealed_file(unlocked)?)
+    }
+
+    /// Saves a file that was opened under the old key label again under the new one. The
+    /// temp file is opened again under the new label alone before it replaces the real one,
+    /// so a bad write never costs the secrets.
+    fn resave_legacy(
+        &self,
+        unlocked: &Unlocked,
+        expected_kdf: u8,
+        master: &dyn Fn(u32, &[u8; SALT_LEN]) -> Result<Zeroizing<[u8; 32]>, SecretError>,
+    ) -> Result<(), SecretError> {
+        let file = Self::sealed_file(unlocked)?;
+        write_atomic_checked(&self.path, &file, &|written| {
+            self.decrypt(written, expected_kdf, master, false)
+                .map(|_| ())
+        })
+        .map_err(|e| SecretError::Backend {
+            id: "store".into(),
+            message: format!(
+                "{} opened, but couldn't be saved again under the current key label ({e}). \
+                 The file is unchanged. Free some disk space or allow writing to its folder, \
+                 then open it again.",
+                self.path.display()
+            ),
+        })
+    }
+
+    fn sealed_file(unlocked: &Unlocked) -> Result<Vec<u8>, SecretError> {
         let nonce_bytes = random::<NONCE_LEN>()?;
         let mut sealed = encode_entries(&unlocked.entries);
         unlocked
@@ -758,7 +811,7 @@ impl EncryptedFileStore {
         file.extend_from_slice(&unlocked.header);
         file.extend_from_slice(&nonce_bytes);
         file.extend_from_slice(&sealed);
-        write_atomic(&self.path, &file)
+        Ok(file)
     }
 
     fn with_unlocked<T>(
@@ -837,15 +890,12 @@ impl ServerStore for EncryptedFileStore {
         let bytes = self.read_file()?.ok_or_else(|| {
             unavailable("there's no secrets file yet; create one with `dn node unlock --new`")
         })?;
-        let (unlocked, legacy) = self.decrypt(&bytes, KDF_PBKDF2, |iterations, salt, info| {
-            file_key_under(
-                &*passphrase_master(passphrase, salt, iterations)?,
-                salt,
-                info,
-            )
-        })?;
+        let from_passphrase = |iterations: u32, salt: &[u8; SALT_LEN]| {
+            passphrase_master(passphrase, salt, iterations)
+        };
+        let (unlocked, legacy) = self.decrypt(&bytes, KDF_PBKDF2, &from_passphrase, true)?;
         if legacy {
-            self.write(&unlocked)?;
+            self.resave_legacy(&unlocked, KDF_PBKDF2, &from_passphrase)?;
         }
         *self.lock() = Some(unlocked);
         Ok(())
@@ -1001,24 +1051,28 @@ mod tests {
             .unwrap();
     }
 
-    /// Whether the file opens with the current label alone.
-    fn opens_under_the_current_label_only(path: &std::path::Path, master: &[u8; 32]) -> bool {
-        let store = EncryptedFileStore {
+    fn bare_store(path: &std::path::Path) -> EncryptedFileStore {
+        EncryptedFileStore {
             path: path.to_path_buf(),
             source: ext(),
             state: Mutex::new(None),
-        };
+        }
+    }
+
+    /// Opens the file with the current label alone: Ok(legacy flag), or the exact error.
+    fn open_under_the_current_label_only(
+        path: &std::path::Path,
+        master: &[u8; 32],
+    ) -> Result<bool, SecretError> {
         let bytes = fs::read(path).unwrap();
-        store
-            .decrypt(&bytes, KDF_EXTERNAL, |_, salt, info| {
-                if info == HKDF_INFO {
-                    file_key_under(master, salt, info)
-                } else {
-                    Err(unavailable("no old label"))
-                }
-            })
-            .map(|(_, legacy)| !legacy)
-            .unwrap_or(false)
+        bare_store(path)
+            .decrypt(
+                &bytes,
+                KDF_EXTERNAL,
+                &|_, _| Ok(Zeroizing::new(*master)),
+                false,
+            )
+            .map(|(_, legacy)| legacy)
     }
 
     #[test]
@@ -1029,7 +1083,10 @@ mod tests {
         store.set(&id(), &"sk-test-not-real-1234".into()).unwrap();
         rewrite_under_the_old_label(&store, &KEY);
         drop(store);
-        assert!(!opens_under_the_current_label_only(&path, &KEY));
+        assert!(matches!(
+            open_under_the_current_label_only(&path, &KEY),
+            Err(SecretError::Denied(_))
+        ));
 
         let again = EncryptedFileStore::open_with_key(path.clone(), ext(), &KEY).unwrap();
         assert_eq!(
@@ -1037,9 +1094,91 @@ mod tests {
             "sk-test-not-real-1234"
         );
         drop(again);
-        assert!(opens_under_the_current_label_only(&path, &KEY));
+        assert!(!open_under_the_current_label_only(&path, &KEY).unwrap());
         // A wrong key still opens nothing, under either label.
         assert!(EncryptedFileStore::open_with_key(path, ext(), &[1; 32]).is_err());
+    }
+
+    #[test]
+    fn a_changed_file_fails_under_both_labels_and_is_left_byte_for_byte_as_it_was() {
+        for legacy in [false, true] {
+            // A flipped byte in the header (the salt, then the round count) and in the ciphertext.
+            for at in [13, 9, HEADER_LEN + NONCE_LEN + 2] {
+                let dir = TempDir::new();
+                let path = dir.0.join(ENCRYPTED_FILE);
+                let store = EncryptedFileStore::open_with_key(path.clone(), ext(), &KEY).unwrap();
+                store.set(&id(), &"sk-test-not-real-1234".into()).unwrap();
+                if legacy {
+                    rewrite_under_the_old_label(&store, &KEY);
+                }
+                drop(store);
+                let mut bytes = fs::read(&path).unwrap();
+                bytes[at] ^= 0x01;
+                fs::write(&path, &bytes).unwrap();
+
+                let opened = EncryptedFileStore::open_with_key(path.clone(), ext(), &KEY);
+                assert!(
+                    matches!(
+                        opened,
+                        Err(SecretError::Denied(_)) | Err(SecretError::Backend { .. })
+                    ),
+                    "legacy={legacy} byte {at}: {opened:?}"
+                );
+                assert_eq!(fs::read(&path).unwrap(), bytes, "the file was rewritten");
+            }
+        }
+    }
+
+    #[test]
+    fn a_save_that_fails_after_a_legacy_open_says_the_file_is_unchanged_and_what_to_do() {
+        let dir = TempDir::new();
+        let path = dir.0.join(ENCRYPTED_FILE);
+        let store = EncryptedFileStore::open_with_key(path.clone(), ext(), &KEY).unwrap();
+        store.set(&id(), &"sk-test-not-real-1234".into()).unwrap();
+        rewrite_under_the_old_label(&store, &KEY);
+        drop(store);
+        let before = fs::read(&path).unwrap();
+        // A folder where the temp file goes makes the save fail, as a full disk would.
+        fs::create_dir(dir.0.join(format!(".{ENCRYPTED_FILE}.tmp"))).unwrap();
+
+        let Err(SecretError::Backend { message, .. }) =
+            EncryptedFileStore::open_with_key(path.clone(), ext(), &KEY)
+        else {
+            panic!("a failed save must be an error");
+        };
+        assert!(message.contains("The file is unchanged"), "{message}");
+        assert!(message.contains("disk space"), "{message}");
+        assert!(message.contains("allow writing"), "{message}");
+        assert_eq!(fs::read(&path).unwrap(), before);
+
+        // Once the cause is gone, the same file opens and is saved again.
+        fs::remove_dir(dir.0.join(format!(".{ENCRYPTED_FILE}.tmp"))).unwrap();
+        EncryptedFileStore::open_with_key(path.clone(), ext(), &KEY).unwrap();
+        assert!(!open_under_the_current_label_only(&path, &KEY).unwrap());
+    }
+
+    #[test]
+    fn a_wrong_passphrase_derives_the_master_key_once() {
+        let dir = TempDir::new();
+        let path = dir.0.join(ENCRYPTED_FILE);
+        let pass = Secret::new("correct horse battery");
+        let store = EncryptedFileStore::locked(path.clone());
+        store.initialize_with(&pass, TEST_ROUNDS).unwrap();
+        drop(store);
+        let bytes = fs::read(&path).unwrap();
+        let calls = std::cell::Cell::new(0);
+        let wrong = Secret::new("wrong horse battery!!");
+        let result = EncryptedFileStore::locked(path).decrypt(
+            &bytes,
+            KDF_PBKDF2,
+            &|iterations, salt| {
+                calls.set(calls.get() + 1);
+                passphrase_master(&wrong, salt, iterations)
+            },
+            true,
+        );
+        assert!(matches!(result, Err(SecretError::Denied(_))));
+        assert_eq!(calls.get(), 1);
     }
 
     #[test]
@@ -1072,10 +1211,12 @@ mod tests {
         let bytes = fs::read(&path).unwrap();
         let fresh = EncryptedFileStore::locked(path);
         let (_, legacy) = fresh
-            .decrypt(&bytes, KDF_PBKDF2, |iterations, salt, info| {
-                assert_eq!(info, HKDF_INFO, "the file opened without the old label");
-                file_key_under(&*passphrase_master(&pass, salt, iterations)?, salt, info)
-            })
+            .decrypt(
+                &bytes,
+                KDF_PBKDF2,
+                &|iterations, salt| passphrase_master(&pass, salt, iterations),
+                false,
+            )
             .unwrap();
         assert!(!legacy);
     }

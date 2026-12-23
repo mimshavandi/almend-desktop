@@ -2104,6 +2104,65 @@ mod tests {
         assert_eq!(node_ch.unwrap().protocol, PROTOCOL);
     }
 
+    /// A device that negotiates `alpn` and then says `hello_name` in its hello; what the Node does.
+    async fn node_result_for(alpn: &[&str], hello_name: &str) -> Result<()> {
+        let node = DeviceKeys::generate().unwrap();
+        let node_key = node.public().ed25519;
+        let laptop = DeviceKeys::generate().unwrap();
+        let (a, b) = pipe();
+        let device = async {
+            let (config, _) = client_config_offering(&laptop, &node_key, alpn).unwrap();
+            let tls = TlsConnector::from(Arc::new(config))
+                .connect(ServerName::try_from(PROTOCOL).unwrap(), a)
+                .await
+                .ok()?;
+            let mut ch = Channel::open(TlsStream::Client(tls)).ok()?;
+            ch.send(&Message::Hello {
+                protocol: hello_name.into(),
+                major: PROTOCOL_MAJOR,
+                minor: PROTOCOL_MINOR,
+            })
+            .await
+            .ok()?;
+            let _ = ch.recv().await;
+            Some(())
+        };
+        let (result, _) = tokio::join!(accept(b, &node), device);
+        result.map(|_| ())
+    }
+
+    #[tokio::test]
+    async fn a_hello_that_names_a_different_protocol_than_the_one_agreed_is_refused() {
+        // ALPN new, hello legacy.
+        let r = node_result_for(&[PROTOCOL], PROTOCOL_LEGACY).await;
+        assert!(
+            matches!(r, Err(SyncError::Protocol("not an Almend Node connection"))),
+            "{r:?}"
+        );
+        // ALPN legacy, hello new.
+        let r = node_result_for(&[PROTOCOL_LEGACY], PROTOCOL).await;
+        assert!(
+            matches!(r, Err(SyncError::Protocol("not an Almend Node connection"))),
+            "{r:?}"
+        );
+        // Matching names are fine, either way.
+        node_result_for(&[PROTOCOL], PROTOCOL).await.unwrap();
+        node_result_for(&[PROTOCOL_LEGACY], PROTOCOL_LEGACY)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_unknown_or_missing_protocol_name_is_refused() {
+        let r = node_result_for(&["something-else"], PROTOCOL).await;
+        assert!(r.is_err(), "an unknown ALPN was accepted");
+        let r = node_result_for(&[], PROTOCOL).await;
+        assert!(
+            matches!(r, Err(SyncError::Protocol("not an Almend Node connection"))),
+            "{r:?}"
+        );
+    }
+
     #[tokio::test]
     async fn a_different_major_version_refuses_to_sync_and_names_the_side_to_update() {
         let node = DeviceKeys::generate().unwrap();
