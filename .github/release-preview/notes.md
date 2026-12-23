@@ -1,18 +1,33 @@
-<!-- mac:unsigned -->
-**Preview build, unsigned.**
-<!-- /mac:unsigned -->
+**Preview build.**
 <!-- mac:signed -->
-**Preview build. The macOS installers are signed and notarized; the Windows and Linux ones are unsigned.**
+The macOS installers are signed and notarized.
 <!-- /mac:signed -->
+<!-- mac:unsigned -->
+The macOS installers are not signed.
+<!-- /mac:unsigned -->
+<!-- win:signed -->
+The Windows installer is signed.
+<!-- /win:signed -->
+<!-- win:unsigned -->
+The Windows installer is not signed.
+<!-- /win:unsigned -->
+The Linux packages are not signed.
 Almend Desktop {{VERSION}}, from commit {{COMMIT}}. Settings › About shows "Preview build (unsigned), commit {{SHORT}}".
 
 These installers are for trying the app early. Please know that:
 <!-- mac:unsigned -->
-- **They are not signed or notarized.** Your operating system will warn you before the first launch; see "Opening the app" below.
+- **The macOS installers are not signed or notarized.** macOS will warn you before the first launch; see "Opening the app" below.
 <!-- /mac:unsigned -->
 <!-- mac:signed -->
-- **The macOS installers are signed with a Developer ID and notarized by Apple**, so macOS opens them without a warning. The Windows and Linux installers are not signed: your system will warn you before the first launch; see "Opening the app" below.
+- **The macOS installers are signed with a Developer ID and notarized by Apple**, so macOS opens them without a warning.
 <!-- /mac:signed -->
+<!-- win:unsigned -->
+- **The Windows installer is not signed.** Windows will warn you before the first launch; see "Opening the app" below.
+<!-- /win:unsigned -->
+<!-- win:signed -->
+- **The Windows installer, the app and the programs next to it are signed** with the publisher's code-signing certificate. Windows shows the publisher's name, and may still ask you to confirm the first launch until enough people have installed this app; see "Opening the app" below.
+<!-- /win:signed -->
+- **The Linux packages are not signed.** Your system may warn you when you install them.
 - **They don't update themselves.** A preview build never checks for updates. To get a newer preview, download it and install it over this one.
 - **Reinstall once signed builds arrive.** Signed releases will be able to update themselves; a preview can't move to them on its own. When they are out, install the signed build over the preview.
 - **Your chats and settings are kept** when you install a newer preview or a signed build over this one, on every OS (tested on each installer before this release). They live outside the app:
@@ -58,7 +73,12 @@ Or, in Terminal: `xattr -dr com.apple.quarantine "/Applications/Almend Desktop.a
 
 **Windows**
 1. Run the `-setup.exe`. It installs for you only and doesn't need an administrator.
+<!-- win:unsigned -->
 2. If SmartScreen says "Windows protected your PC", click **More info › Run anyway**.
+<!-- /win:unsigned -->
+<!-- win:signed -->
+2. The installer shows the publisher's name. If SmartScreen still says "Windows protected your PC" (it can for an app few people have installed), click **More info › Run anyway**.
+<!-- /win:signed -->
 
 The app needs Microsoft Edge WebView2, which Windows 10 and 11 already have. The installer gets it if it's missing.
 

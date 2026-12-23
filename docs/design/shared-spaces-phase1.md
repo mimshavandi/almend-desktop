@@ -485,7 +485,7 @@ Each step is one PR with its tests, in the existing `dn-sync` style (seeded rand
 | **The removal window is misunderstood** | Screen 6's wording and live count; the epoch signal shortens the window |
 | **Metadata** | The clear space id and epoch tie mailboxes to a space (ADR-0035 §9). **Descriptors show each member's Relay address to every co-member,** so a person on a personal Relay can be linked across spaces by people who share two spaces with them. Both are stated on screen 1 |
 | **Prerequisites slip** | Steps 0 to 6 need none of them |
-| **Amendment C undecided** | An owner decision before step 7, or one Relay per space as the ADR states |
+| **Amendment C undecided** | A decision before step 7, or one Relay per space as the ADR states |
 
 ## 9. Open questions for the owner
 
