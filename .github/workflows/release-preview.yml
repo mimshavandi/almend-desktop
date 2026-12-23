@@ -61,7 +61,7 @@ jobs:
             echo "version=$version"
             echo "short=$short"
             echo "prefix=Almend-Desktop-$version-preview"
-            echo "tag=v$version-preview.$short"
+            echo "tag=preview-v$version.$short"
           } >> "$GITHUB_OUTPUT"
 
   # On a run started by hand from `main` the macOS and Windows builds run in the Environment

@@ -101,7 +101,7 @@ It writes the private key where you say (it refuses a path inside the repository
 Two workflows build installers, and both call the same build workflows (`build-macos.yml`, `build-windows.yml`, `build-linux.yml` in `.github/workflows/`):
 
 - **`release.yml`** runs for a `v<version>` tag and makes the release (see [The release workflow](#the-release-workflow)).
-- **`release-preview.yml`** makes preview builds, signed only in a run started by hand from `main`.
+- **`release-preview.yml`** makes preview builds, signed only in a run started by hand from `main`. Its published pre-release is tagged `preview-v<version>.<short commit>`, outside `v*`, so it is never mistaken for a release tag (older previews keep their `v<version>-preview.<short>` tags).
 
 Signing in both (the jobs `macos-signed` and `windows-signed` run in the Environment `release`; in the release workflow they always run):
 
