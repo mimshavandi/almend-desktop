@@ -8,11 +8,14 @@
 # release is built (scripts/release/signing-check.mjs updater).
 #
 # - macOS: Developer ID, notarized and stapled, with every Apple secret in the environment.
+#   With none of them, the Mac files end in `-unsigned` and are left out of latest.json, so an
+#   installed app is never offered them (but a release fails if APPLE_TEAM_ID says signing is
+#   set up and the secrets aren't all there).
 # - Windows: Authenticode through SSL.com eSigner and jsign (10 signings), with every eSigner
-#   secret in the environment.
-# - A platform with none of its signing secrets is built unsigned, its files end in
-#   `-unsigned`, and it is left out of latest.json, so an installed app is never offered it.
-#   A platform with only some of them fails the run, naming the missing ones.
+#   secret in the environment. A release without them fails: there is no unsigned Windows
+#   release.
+# - A platform with only some of its signing secrets fails the run, naming the missing ones.
+# - No secret is passed to the builds: the signed jobs read the Environment `release`'s.
 # - Linux packages are not code-signed; the AppImage carries the updater's own signature.
 #
 # The tag must be `v<version>` for the version in tauri.conf.json, package.json and
@@ -89,7 +92,6 @@ jobs:
       updater: true
       label-unsigned: true
       publishing: true
-    secrets: inherit
 
   windows:
     needs: [meta, updater-key]
@@ -99,9 +101,7 @@ jobs:
       commit: ${{ needs.meta.outputs.short }}
       release-env: true
       updater: true
-      label-unsigned: true
       publishing: true
-    secrets: inherit
 
   linux:
     needs: [meta, updater-key]
@@ -111,7 +111,6 @@ jobs:
       commit: ${{ needs.meta.outputs.short }}
       release-env: true
       updater: true
-    secrets: inherit
 
   # The draft release. Only after every build and its smoke test passed. It holds no signing
   # secret and never publishes: `gh release create --draft`, nothing that edits it afterwards.
@@ -136,13 +135,22 @@ jobs:
           TAG: ${{ github.ref_name }}
           VERSION: ${{ needs.meta.outputs.version }}
           PRERELEASE: ${{ needs.meta.outputs.prerelease }}
+          ALMEND_UPDATER_PUBKEY: ${{ vars.ALMEND_UPDATER_PUBKEY }}
           MAC_MODE: ${{ needs.macos.outputs.mode }}
           WIN_MODE: ${{ needs.windows.outputs.mode }}
         run: |
           set -euo pipefail
           if gh release view "$TAG" > /dev/null 2>&1; then echo "::error::release $TAG already exists"; exit 1; fi
+          # The tag still points at the commit this run built: a tag moved since would
+          # release other code than the one that was built and tested.
+          line="$(git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}" | tail -n1)"
+          [ "${line%%[[:space:]]*}" = "$GITHUB_SHA" ] \
+            || { echo "::error::$TAG no longer points at $GITHUB_SHA, the commit this run built"; exit 1; }
           mkdir -p smoke
           mv dist/smoke-* smoke/
+          # Every update signature is made with the key pair of ALMEND_UPDATER_PUBKEY, so the
+          # installed apps accept the updates (scripts/release/verify-sigs.mjs).
+          node scripts/release/verify-sigs.mjs dist
           # Only platforms whose installers are code-signed get an entry (and Linux, whose
           # AppImage is signed by the updater key only): an installed app is never offered an
           # unsigned update. A listed platform without its bundle and .sig fails the run.
@@ -158,7 +166,7 @@ jobs:
           cat dist/SHA256SUMS.txt
           flags=(--draft --verify-tag)
           [ "$PRERELEASE" = true ] && flags+=(--prerelease)
-          gh release create "$TAG" dist/* "${flags[@]}" --title "Almend Desktop $VERSION" --notes-file notes.md
+          gh release create "$TAG" dist/* "${flags[@]}" --target "$GITHUB_SHA" --title "Almend Desktop $VERSION" --notes-file notes.md
           {
             echo "## Almend Desktop $VERSION: draft release created (not published)"
             echo

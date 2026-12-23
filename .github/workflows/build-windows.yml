@@ -28,12 +28,8 @@ on:
         description: "Build with the self-updater and write the update bundles and their signatures (a release)"
         type: boolean
         default: false
-      label-unsigned:
-        description: "Name a platform's files `-unsigned` when the environment has none of its signing secrets"
-        type: boolean
-        default: false
       publishing:
-        description: "The run publishes: signing that is configured but unusable fails it"
+        description: "A release: a build without the eSigner secrets fails instead of being unsigned"
         type: boolean
         default: false
       channel:
@@ -95,12 +91,14 @@ jobs:
           ES_CREDENTIAL_ID: ${{ secrets.ES_CREDENTIAL_ID }}
           ES_TOTP_SECRET: ${{ secrets.ES_TOTP_SECRET }}
         run: node scripts/release/signing-check.mjs windows
-      # The installer's name: with `label-unsigned`, a build without signing secrets says so in it.
-      - name: File names
-        shell: bash
-        env:
-          SUFFIX: ${{ inputs.label-unsigned && steps.sign.outputs.suffix || '' }}
-        run: echo "SETUP=$PREFIX-windows-x64$SUFFIX-setup.exe" >> "$GITHUB_ENV"
+      # A release has a signed Windows installer: with no eSigner secret in the environment it
+      # fails here, not after an hour of builds. (A preview doesn't pass `publishing` for
+      # Windows: its unsigned build is labelled in the run summary and the notes.)
+      - name: A release needs the Windows signature
+        if: github.job == 'windows-signed' && inputs.publishing && steps.sign.outputs.mode != 'signed'
+        run: |
+          echo "::error::this release needs Windows signing, but the release environment has none of the eSigner secrets (ES_USERNAME, ES_PASSWORD, ES_CREDENTIAL_ID, ES_TOTP_SECRET). Add them (docs/releasing.md)."
+          exit 1
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -243,11 +241,11 @@ jobs:
           mkdir -p out
           t="$(cygpath -u "$CARGO_TARGET_DIR")"
           setup="$(ls "$t"/release/bundle/nsis/*-setup.exe | head -n1)"
-          cp "$setup" "out/$SETUP"
+          cp "$setup" "out/$PREFIX-windows-x64-setup.exe"
           # The update signature, only for a build whose platform is signed (an unsigned build
           # is never offered to an installed app). The installer is the update bundle.
-          if [ "$UPDATER" = true ] && [ "$SIGNED" = true ]; then cp "$setup.sig" "out/$SETUP.sig"; fi
-          echo "- Windows installer (Vulkan build): $(du -k "out/$SETUP" | cut -f1) KiB" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$UPDATER" = true ] && [ "$SIGNED" = true ]; then cp "$setup.sig" "out/$PREFIX-windows-x64-setup.exe.sig"; fi
+          echo "- Windows installer (Vulkan build): $(du -k "out/$PREFIX-windows-x64-setup.exe" | cut -f1) KiB" >> "$GITHUB_STEP_SUMMARY"
           echo "bin=$t/release/almend-desktop.exe" >> "$GITHUB_OUTPUT"
       # The installer is signed by Tauri's sign command; if it wasn't, it is signed now (a
       # file this run already signed is skipped). The smoke test then checks it. Not in an
@@ -261,7 +259,7 @@ jobs:
           ES_PASSWORD: ${{ secrets.ES_PASSWORD }}
           ES_CREDENTIAL_ID: ${{ secrets.ES_CREDENTIAL_ID }}
           ES_TOTP_SECRET: ${{ secrets.ES_TOTP_SECRET }}
-        run: node scripts/release/sign-windows.mjs "out/$SETUP"
+        run: node scripts/release/sign-windows.mjs "out/$PREFIX-windows-x64-setup.exe"
       - name: No dev-only code in the binary
         uses: ./.github/actions/no-dev-code
         with:
@@ -350,7 +348,7 @@ jobs:
           function Find-Exe([string]$root) {
             (Get-ChildItem -Path $root -Recurse -Filter almend-desktop.exe -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
           }
-          $setup = (Resolve-Path "out/$env:SETUP").Path
+          $setup = (Resolve-Path "out/$env:PREFIX-windows-x64-setup.exe").Path
 
           trap { $log + "FAILED: $_" | Set-Content out/smoke-windows.txt; break }
           if ($signed) { Verify-Signed $setup } else { $log += 'unsigned: this build is not signed (labelled so in the run summary)' }

@@ -110,7 +110,7 @@ Signing in both (the jobs `macos-signed` and `windows-signed` run in the Environ
 - **If it has only some of them**, the run fails and names the missing ones, never their values (`scripts/release/signing-check.mjs`).
 - **A `release-preview-check-*` tag, or a run from another branch** (job `macos`), never uses the environment and always builds with an ad-hoc signature.
 - **Windows, run by hand from `main`** (or for a release tag; job `windows-signed`): with every eSigner secret in the table below, the app, the speech helper (`almend-whisper.exe`), the Vulkan loader (`vulkan-1.dll`) and the NSIS installer are signed with the owner's SSL.com certificate and time-stamped. See [Windows code signing](#windows-code-signing-owner). The smoke tests run `signtool verify /pa /v` on the installer and on the installed app, helper and loader, and fail if one isn't signed or has no timestamp.
-- **Windows, without any eSigner secret in the environment**: the build is unsigned, and the run summary and the release notes say so. In `release-preview`, a `release-preview-check-*` tag or a run from another branch (job `windows`) never uses the environment and is always unsigned.
+- **Windows, without any eSigner secret in the environment**: a preview build is unsigned, and the run summary and the release notes say so. A release (`release.yml`) fails at once, before building: there is no unsigned Windows release. In `release-preview`, a `release-preview-check-*` tag or a run from another branch (job `windows`) never uses the environment and is always unsigned.
 - **Windows, with only some eSigner secrets**: the run fails and names the missing ones, never their values.
 
 The App Store Connect key for notarization is written to the runner's temporary folder with mode 600 and deleted at the end of the job, whatever its result. Linux preview builds stay unsigned.
@@ -122,9 +122,9 @@ Tag the merge commit of the release pull request `v<version>` and push the tag (
 1. **Checks the tag, before building anything** (`scripts/release/tag-check.mjs`): it is `v` and the version in `apps/desktop/tauri.conf.json`, `apps/desktop/package.json` and the workspace `Cargo.toml`, `CHANGELOG.md` has a section for it, and the tagged commit is on `main`. It also runs the catalogue and blocked-models signature checks (step 7). A version with a `-` part (`0.2.0-rc.1`) is a pre-release.
 2. **Checks the updater key** (job `updater-key`, in the Environment `release`): without `TAURI_SIGNING_PRIVATE_KEY`, its password and `ALMEND_UPDATER_PUBKEY`, no release is built, because every release has to be able to update itself.
 3. **Builds, signs and tests** macOS (arm64 and x64), Windows and Linux, with the self-updater on, in the Environment `release`. The smoke tests are the same as the preview's. A platform's signing is decided from the environment as described under [What happens without them](#what-happens-without-them).
-4. **Creates a draft GitHub release** (job `draft`, only if every build passed) with the installers, the update bundles and their `.sig` files, `latest.json` and `SHA256SUMS.txt`. Its notes are the version's section of `CHANGELOG.md`, as written. A pre-release version makes a draft marked as pre-release. The workflow **never publishes**: you check the draft (step 10) and select **Publish release**.
+4. **Creates a draft GitHub release** (job `draft`, only if every build passed) with the installers, the update bundles and their `.sig` files, `latest.json` and `SHA256SUMS.txt`. Its notes are the version's section of `CHANGELOG.md`, as written. Before it creates the draft, it checks that the tag still points at the commit the run built, and that every `.sig` file is a signature, made with the key pair of `ALMEND_UPDATER_PUBKEY`, of the file beside it (`scripts/release/verify-sigs.mjs`): a key pair that doesn't match fails the run here, not on every installed app. The draft's tag is the built commit. A pre-release version makes a draft marked as pre-release. The workflow **never publishes**: you check the draft (step 10) and select **Publish release**.
 
-The release names its files `Almend-Desktop-<version>-<os>-<arch>.<ext>`. Without a platform's signing secrets its files get `-unsigned` before the extension (`…-macos-arm64-unsigned.dmg`, `…-windows-x64-unsigned-setup.exe`) and have no update bundle. `latest.json` lists macOS and Windows only when they are signed, and always the Linux AppImage (`linux-x86_64-appimage`). Linux packages aren't code-signed; deb and rpm installs aren't offered updates, and the AppImage's update is signed with the updater key.
+The release names its files `Almend-Desktop-<version>-<os>-<arch>.<ext>`. Without the Apple secrets the Mac files get `-unsigned` before the extension (`…-macos-arm64-unsigned.dmg`) and have no update bundle. `latest.json` lists macOS only when it is signed, Windows always (a release without Windows signing doesn't get this far), and the Linux AppImage (`linux-x86_64-appimage`). Linux packages aren't code-signed; deb and rpm installs aren't offered updates, and the AppImage's update is signed with the updater key.
 
 **Owner settings the workflow needs**, in GitHub (not in the repository):
 
@@ -142,7 +142,7 @@ Set these in **Settings › Environments › release**, or with `gh secret set <
 | Windows (SSL.com eSigner, through jsign) | `ES_USERNAME`, `ES_PASSWORD`, `ES_CREDENTIAL_ID`, `ES_TOTP_SECRET` | none |
 | Updater (all platforms) | `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | `ALMEND_UPDATER_PUBKEY` |
 
-The updater secrets and `ALMEND_UPDATER_PUBKEY` are for the release workflow. Keep the two secrets in the `release` environment only: a repository-level secret can be read by a workflow on any branch, and the workflows pass repository secrets to every build job. (The public key is not secret and may be a repository variable.) See [Signed updates](store/updates.md) for how to make the updater key.
+The updater secrets and `ALMEND_UPDATER_PUBKEY` are for the release workflow. Keep the two secrets in the `release` environment only: a repository-level secret can be read by a workflow on any branch. The release workflows pass no secret to the build workflows they call (no `secrets: inherit`): only the jobs that name the Environment `release` read its secrets. (The public key is not secret and may be a repository variable.) See [Signed updates](store/updates.md) for how to make the updater key.
 
 ### Windows code signing (owner)
 
@@ -170,11 +170,11 @@ To get them, once, after SSL.com has issued the certificate:
 ### What happens without them
 
 - **A platform with all its secrets** is signed: notarized and stapled on macOS, Authenticode-signed (the exe inside and the installer) on Windows.
-- **A platform with none of its secrets** is built unsigned and labelled so: its file names end in `-unsigned`, the run summary says so, and it isn't listed in `latest.json`, so an installed app is never offered an unsigned update.
+- **A platform with none of its secrets** is built unsigned and labelled so in a preview. In a release, macOS is labelled the same way (its file names end in `-unsigned`, the run summary says so, and it isn't listed in `latest.json`, so an installed app is never offered an unsigned update); Windows fails the run.
 - **A platform with only some of them** fails the run and names the missing ones (never their values). A half-set-up account never ships unsigned by accident.
 - **Without the updater key** no release is built: every release must be able to update itself.
 
-`scripts/release/signing-check.mjs` makes these decisions, `scripts/release/tag-check.mjs` checks the tag, and `scripts/release/latest-json.mjs` writes the updater manifest from the signed bundles. All three have tests in CI.
+`scripts/release/signing-check.mjs` makes these decisions, `scripts/release/tag-check.mjs` checks the tag, `scripts/release/latest-json.mjs` writes the updater manifest from the signed bundles, and `scripts/release/verify-sigs.mjs` checks the update signatures against the public key. All four have tests in CI.
 ### The sandbox launcher
 
 Local tool servers and skill scripts run through `dn-sandbox-launch` (ADR-0021, Amendment A). Every release build stages it first, with `node scripts/package/stage-sandbox-launcher.mjs`, and passes `--config tauri.sandbox.conf.json` to `tauri build`. Tauri then puts the launcher next to the app's own executable:

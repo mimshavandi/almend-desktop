@@ -45,7 +45,7 @@ jobs:
       prefix: ${{ steps.m.outputs.prefix }}
       tag: ${{ steps.m.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Connect (ADR-0018): refuse a release whose catalogue isn't signed with the owner's
       # current key (catalogue.json.sig against catalogue.pub; no secret involved). With no
       # key yet it passes, and the release shows Connect as not available.
@@ -76,7 +76,6 @@ jobs:
       channel: preview
       release-env: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
       publishing: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == true }}
-    secrets: inherit
 
   windows:
     needs: meta
@@ -86,7 +85,6 @@ jobs:
       commit: ${{ needs.meta.outputs.short }}
       channel: preview
       release-env: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
-    secrets: inherit
 
   linux:
     needs: meta
@@ -103,7 +101,7 @@ jobs:
       && needs.windows.result == 'success' && needs.macos.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: installer-*
           path: dist
@@ -130,7 +128,7 @@ jobs:
             cat ../smoke/*.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ needs.meta.outputs.prefix }}-${{ needs.meta.outputs.short }}
           path: |
@@ -153,11 +151,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # Only notes.md is needed; don't leave the write token in .git/config.
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: ${{ needs.meta.outputs.prefix }}-${{ needs.meta.outputs.short }}
           path: release

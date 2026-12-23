@@ -24,14 +24,6 @@ on:
         description: "Build with the self-updater and write the update bundles and their signatures (a release)"
         type: boolean
         default: false
-      label-unsigned:
-        description: "Name a platform's files `-unsigned` when the environment has none of its signing secrets"
-        type: boolean
-        default: false
-      publishing:
-        description: "The run publishes: signing that is configured but unusable fails it"
-        type: boolean
-        default: false
       channel:
         description: "ALMEND_BUILD_CHANNEL, shown on About (preview); empty for a release"
         type: string
