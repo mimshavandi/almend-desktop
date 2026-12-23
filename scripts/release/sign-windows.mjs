@@ -22,7 +22,14 @@ import { fileURLToPath } from "node:url";
 
 export const REQUIRED = ["JSIGN_JAR", "ES_USERNAME", "ES_PASSWORD", "ES_CREDENTIAL_ID", "ES_TOTP_SECRET", "ES_SIGN_LOG"];
 
-/** SSL.com's eSigner API, and its RFC 3161 time-stamp server (a signature outlives the certificate only with one). */
+/**
+ * SSL.com's eSigner API (jsign's eSigner documentation, https://ebourg.github.io/jsign/, names it;
+ * its test service is https://cs-try.ssl.com), and its time-stamp server: a signature outlives
+ * the certificate only with one. SSL.com's own page gives the server as `/tr http://ts.ssl.com`:
+ * https://ssl.com/how-to/automate-ev-code-signing-with-signtool-or-certutil-esigner/ (read
+ * 2026-12-23; it offers no https URL). That is `signtool /tr`, an RFC 3161 request, so jsign
+ * is told `--tsmode RFC3161`.
+ */
 export const ESIGNER_URL = "https://cs.ssl.com";
 export const TIMESTAMP_URL = "http://ts.ssl.com";
 
