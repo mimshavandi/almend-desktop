@@ -1,0 +1,409 @@
+# The Windows build (NSIS installer, Vulkan), shared by release-preview.yml and release.yml.
+#
+# Two jobs share one definition through YAML anchors: `windows` (never touches the `release`
+# environment, so its builds are unsigned) and `windows-signed` (in the Environment `release`).
+# `release-env` picks the one that runs. With every eSigner secret in the environment the exe,
+# the programs next to it, the Vulkan loader and the installer are signed with the owner's
+# SSL.com certificate through jsign (#55); with none the build is unsigned and says so; with
+# some the run fails and names the missing ones.
+#
+# Every action in the jobs that can hold signing secrets is pinned by full commit SHA.
+name: build-windows
+on:
+  workflow_call:
+    inputs:
+      prefix:
+        description: "File name start, e.g. Almend-Desktop-0.2.0 (the installers are <prefix>-<os>-<arch>…)"
+        type: string
+        required: true
+      commit:
+        description: "The short commit the build embeds (About shows it)"
+        type: string
+        required: true
+      release-env:
+        description: "Run in the GitHub Environment `release` (its signing secrets); false builds unsigned and never touches it"
+        type: boolean
+        default: false
+      updater:
+        description: "Build with the self-updater and write the update bundles and their signatures (a release)"
+        type: boolean
+        default: false
+      label-unsigned:
+        description: "Name a platform's files `-unsigned` when the environment has none of its signing secrets"
+        type: boolean
+        default: false
+      publishing:
+        description: "The run publishes: signing that is configured but unusable fails it"
+        type: boolean
+        default: false
+      channel:
+        description: "ALMEND_BUILD_CHANNEL, shown on About (preview); empty for a release"
+        type: string
+        default: ""
+    outputs:
+      mode:
+        description: "signed or unsigned; empty without `release-env`"
+        value: ${{ jobs.windows-signed.outputs.mode }}
+permissions:
+  contents: read
+env:
+  GGML_NATIVE: "OFF"
+  CARGO_ABOUT_VERSION: 0.9.3
+  # Windows runs local models on the GPU through Vulkan (T-INF-24). The LunarG SDK builds
+  # llama.cpp's Vulkan backend; the loader the installer ships is built from a pinned Khronos
+  # release (packaging/vulkan-loader/build.sh). Same pins as vulkan.yml.
+  VULKAN_SDK_VERSION: 1.4.363.1
+  VULKAN_SDK_SHA256_WINDOWS: c02932bd9a968b22d404536108adaacac908c081cd6b0113f5bfefc523dd0a6a
+  # Windows signing (#55): jsign, a Java program (Apache-2.0), signs through SSL.com eSigner.
+  # The jar is pinned by version and by the SHA-256 GitHub shows for the 7.7 release asset
+  # (`gh api repos/ebourg/jsign/releases/tags/7.7`, asset `jsign-7.7.jar`, field `digest`).
+  JSIGN_VERSION: "7.7"
+  JSIGN_SHA256: 61045bff112a523422fc0a8aa90b45c3606666608ad07b180809adc25dea4db1
+  # Release builds must ship the licences screen (apps/desktop/scripts/licenses.mjs).
+  ALMEND_REQUIRE_LICENSES: "1"
+jobs:
+  windows:
+    if: ${{ !inputs.release-env }}
+    runs-on: windows-latest
+    timeout-minutes: 75
+    env: &windows-env
+      ALMEND_BUILD_COMMIT: ${{ inputs.commit }}
+      ALMEND_BUILD_CHANNEL: ${{ inputs.channel }}
+      PREFIX: ${{ inputs.prefix }}
+      UPDATER: ${{ inputs.updater }}
+      ALMEND_FEATURES: ${{ inputs.updater && 'updater' || '' }}
+      # llama.cpp's nested Vulkan shader-generator build goes past Windows' 260-character path
+      # limit under the default target dir (C1083); a short one keeps it under.
+      CARGO_TARGET_DIR: C:\t
+    steps: &windows-steps
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            apps/desktop/package-lock.json
+            ui/artifact-sandbox/package-lock.json
+      # Only in `windows-signed`. All four eSigner secrets → mode=signed; none → mode=unsigned;
+      # some → the run fails naming the missing ones (names only, never values).
+      - name: Signing mode (SSL.com eSigner if the release environment has its secrets)
+        id: sign
+        if: github.job == 'windows-signed'
+        env:
+          ES_USERNAME: ${{ secrets.ES_USERNAME }}
+          ES_PASSWORD: ${{ secrets.ES_PASSWORD }}
+          ES_CREDENTIAL_ID: ${{ secrets.ES_CREDENTIAL_ID }}
+          ES_TOTP_SECRET: ${{ secrets.ES_TOTP_SECRET }}
+        run: node scripts/release/signing-check.mjs windows
+      # The installer's name: with `label-unsigned`, a build without signing secrets says so in it.
+      - name: File names
+        shell: bash
+        env:
+          SUFFIX: ${{ inputs.label-unsigned && steps.sign.outputs.suffix || '' }}
+        run: echo "SETUP=$PREFIX-windows-x64$SUFFIX-setup.exe" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v1-ggml-baseline
+          key: release-preview
+          workspaces: ". -> C:\\t"
+      - name: Cache cargo-about
+        id: cargo-about-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cargo/bin/cargo-about*
+          key: cargo-about-${{ env.CARGO_ABOUT_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Install cargo-about
+        if: steps.cargo-about-cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-about --version ${{ env.CARGO_ABOUT_VERSION }} --locked --features cli --force
+      - run: cargo fetch --locked
+      - run: npm ci
+        working-directory: apps/desktop
+      - name: Vulkan SDK (pinned, checksum verified)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $f = "vulkansdk-windows-X64-$env:VULKAN_SDK_VERSION.exe"
+          $p = Join-Path $env:RUNNER_TEMP $f
+          Invoke-WebRequest "https://sdk.lunarg.com/sdk/download/$env:VULKAN_SDK_VERSION/windows/$f" -OutFile $p
+          $h = (Get-FileHash $p -Algorithm SHA256).Hash.ToLower()
+          if ($h -ne $env:VULKAN_SDK_SHA256_WINDOWS) { throw "Vulkan SDK sha256 $h does not match" }
+          $root = "C:\VulkanSDK\$env:VULKAN_SDK_VERSION"
+          & $p --root $root --accept-licenses --default-answer --confirm-command install | Out-Host
+          "VULKAN_SDK=$root" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "$root\Bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+      # llama.cpp's Vulkan shader generator is a nested CMake project; with the Visual Studio
+      # generator, MSBuild runs its install step before its build finishes. Ninja inside the
+      # MSVC developer environment builds it in order (and faster).
+      - name: MSVC developer environment and Ninja for CMake
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * `
+            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          # PATH goes through GITHUB_PATH (only the entries vcvars adds), so the shell tools
+          # later steps use stay on it; everything else through GITHUB_ENV.
+          $before = $env:PATH -split ';'
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" > nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') {
+              if ($matches[1] -ieq 'PATH') {
+                $matches[2] -split ';' | Where-Object { $_ -and ($before -notcontains $_) } |
+                  Out-File -FilePath $env:GITHUB_PATH -Append
+              } else {
+                "$($matches[1])=$($matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append
+              }
+            }
+          }
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { choco install ninja -y --no-progress | Out-Host }
+          "CMAKE_GENERATOR=Ninja" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Vulkan loader (pinned Khronos release, shipped next to the app)
+        shell: bash
+        run: packaging/vulkan-loader/build.sh target/vulkan-loader | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Stage the speech helper (ADR-0026 §2.1)
+        run: node scripts/package/stage-whisper.mjs
+      # jsign is a Java program; its jar is pinned by version and SHA-256 (the digest GitHub
+      # shows for the release asset). Java is the runner's own Temurin.
+      - name: Java (Temurin 17)
+        if: steps.sign.outputs.mode == 'signed'
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: jsign (pinned, checksum verified)
+        if: steps.sign.outputs.mode == 'signed'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $jar = Join-Path $env:RUNNER_TEMP "jsign-$env:JSIGN_VERSION.jar"
+          Invoke-WebRequest "https://github.com/ebourg/jsign/releases/download/$env:JSIGN_VERSION/jsign-$env:JSIGN_VERSION.jar" -OutFile $jar
+          $h = (Get-FileHash $jar -Algorithm SHA256).Hash.ToLower()
+          if ($h -ne $env:JSIGN_SHA256) { throw "jsign sha256 $h does not match" }
+          "JSIGN_JAR=$jar" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "ES_SIGN_LOG=$(Join-Path $env:RUNNER_TEMP 'windows-signing.log')" | Out-File -FilePath $env:GITHUB_ENV -Append
+      # The loader and the speech helper are staged files that Tauri copies into the installer,
+      # so they are signed here, before the build, whatever Tauri's sign command does with
+      # them. The command skips a file this run already signed.
+      - name: Sign the Vulkan loader and the speech helper
+        if: steps.sign.outputs.mode == 'signed'
+        shell: bash
+        env:
+          ES_USERNAME: ${{ secrets.ES_USERNAME }}
+          ES_PASSWORD: ${{ secrets.ES_PASSWORD }}
+          ES_CREDENTIAL_ID: ${{ secrets.ES_CREDENTIAL_ID }}
+          ES_TOTP_SECRET: ${{ secrets.ES_TOTP_SECRET }}
+        run: |
+          set -euo pipefail
+          node scripts/release/sign-windows.mjs target/vulkan-loader/vulkan-1.dll
+          node scripts/release/sign-windows.mjs apps/desktop/binaries/almend-whisper-x86_64-pc-windows-msvc.exe
+      - name: tauri build (release, unsigned)
+        if: steps.sign.outputs.mode != 'signed'
+        working-directory: apps/desktop
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.updater && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.updater && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+          ALMEND_UPDATER_PUBKEY: ${{ inputs.updater && vars.ALMEND_UPDATER_PUBKEY || '' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $features = 'vulkan'; $updater = @()
+          if ($env:UPDATER -eq 'true') { $features = 'vulkan,updater'; $updater = @('--config', 'tauri.updater.conf.json') }
+          npx tauri build --ci --features $features --config tauri.vulkan-windows.conf.json @updater --bundles nsis
+          if ($LASTEXITCODE -ne 0) { throw "tauri build failed ($LASTEXITCODE)" }
+      # Tauri calls the sign command for the app and the installer (and for the files above,
+      # which it skips). The config is written here so the command's path is absolute.
+      - name: tauri build (release, signed with SSL.com eSigner)
+        if: steps.sign.outputs.mode == 'signed'
+        working-directory: apps/desktop
+        env:
+          ES_USERNAME: ${{ secrets.ES_USERNAME }}
+          ES_PASSWORD: ${{ secrets.ES_PASSWORD }}
+          ES_CREDENTIAL_ID: ${{ secrets.ES_CREDENTIAL_ID }}
+          ES_TOTP_SECRET: ${{ secrets.ES_TOTP_SECRET }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.updater && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.updater && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+          ALMEND_UPDATER_PUBKEY: ${{ inputs.updater && vars.ALMEND_UPDATER_PUBKEY || '' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $features = 'vulkan'; $updater = @()
+          if ($env:UPDATER -eq 'true') { $features = 'vulkan,updater'; $updater = @('--config', 'tauri.updater.conf.json') }
+          $script = (Resolve-Path ../../scripts/release/sign-windows.mjs).Path -replace '\\', '/'
+          $cfg = Join-Path $env:RUNNER_TEMP 'tauri.windows-sign.conf.json'
+          @{ bundle = @{ windows = @{ signCommand = @{ cmd = 'node'; args = @($script, '%1') } } } } | ConvertTo-Json -Depth 8 | Set-Content $cfg
+          npx tauri build --ci --features $features --config tauri.vulkan-windows.conf.json @updater --config $cfg --bundles nsis
+          if ($LASTEXITCODE -ne 0) { throw "tauri build failed ($LASTEXITCODE)" }
+      - name: Collect
+        id: c
+        shell: bash
+        env:
+          UPDATER: ${{ inputs.updater }}
+          SIGNED: ${{ steps.sign.outputs.mode == 'signed' }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          t="$(cygpath -u "$CARGO_TARGET_DIR")"
+          setup="$(ls "$t"/release/bundle/nsis/*-setup.exe | head -n1)"
+          cp "$setup" "out/$SETUP"
+          # The update signature, only for a build whose platform is signed (an unsigned build
+          # is never offered to an installed app). The installer is the update bundle.
+          if [ "$UPDATER" = true ] && [ "$SIGNED" = true ]; then cp "$setup.sig" "out/$SETUP.sig"; fi
+          echo "- Windows installer (Vulkan build): $(du -k "out/$SETUP" | cut -f1) KiB" >> "$GITHUB_STEP_SUMMARY"
+          echo "bin=$t/release/almend-desktop.exe" >> "$GITHUB_OUTPUT"
+      # The installer is signed by Tauri's sign command; if it wasn't, it is signed now (a
+      # file this run already signed is skipped). The smoke test then checks it. Not in an
+      # updater build: its update signature is over the installer Tauri signed, so a later
+      # change would break it, and the smoke test fails if the installer isn't signed.
+      - name: Sign the installer if Tauri didn't
+        if: steps.sign.outputs.mode == 'signed' && !inputs.updater
+        shell: bash
+        env:
+          ES_USERNAME: ${{ secrets.ES_USERNAME }}
+          ES_PASSWORD: ${{ secrets.ES_PASSWORD }}
+          ES_CREDENTIAL_ID: ${{ secrets.ES_CREDENTIAL_ID }}
+          ES_TOTP_SECRET: ${{ secrets.ES_TOTP_SECRET }}
+        run: node scripts/release/sign-windows.mjs "out/$SETUP"
+      - name: No dev-only code in the binary
+        uses: ./.github/actions/no-dev-code
+        with:
+          bin: ${{ steps.c.outputs.bin }}
+          commit: ${{ inputs.commit }}
+          updater: ${{ inputs.updater }}
+      # The count of signings goes to the summary and the smoke text: the certificate allows 240 a year.
+      - name: Signing summary
+        shell: bash
+        env:
+          SIGNED: ${{ steps.sign.outputs.mode == 'signed' }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          if [ "$SIGNED" = true ]; then
+            node scripts/release/sign-windows.mjs --summary | tee out/smoke-windows-signing.txt
+          else
+            echo "Windows: not signed (the release environment has no eSigner secrets, or this run isn't a hand-run from main)" | tee out/smoke-windows-signing.txt >> "$GITHUB_STEP_SUMMARY"
+          fi
+      # tauri-driver can't attach here: msedgedriver needs WebView2 remote debugging, which
+      # only the e2e build's window config turns on (apps/desktop/e2e/README.md, T-SHELL-06),
+      # and the shipped build must not have it. UI Automation reads the rendered page
+      # instead: the main UI's "New chat" button must be in the WebView2 accessibility tree.
+      - name: Smoke test (silent install, signatures, UI renders, reinstall keeps data, uninstall)
+        shell: pwsh
+        env:
+          SIGNED: ${{ steps.sign.outputs.mode == 'signed' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
+          $data = Join-Path $env:LOCALAPPDATA 'ai.almend.app'
+          Remove-Item -Recurse -Force $data -ErrorAction SilentlyContinue
+          $log = @()
+          $signed = $env:SIGNED -eq 'true'
+          $signtool = $null
+          if ($signed) {
+            $signtool = (Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\10.*\x64\signtool.exe' | Sort-Object FullName | Select-Object -Last 1).FullName
+            if (-not $signtool) { throw 'signtool.exe not found on this runner' }
+          }
+          # `signtool verify /pa`: a valid Authenticode signature that chains to a trusted root,
+          # and it must carry a timestamp (so it outlives the certificate).
+          function Verify-Signed([string]$path) {
+            $o = (& $signtool verify /pa /v $path 2>&1 | Out-String)
+            if ($LASTEXITCODE -ne 0) { throw "signtool verify /pa failed on ${path}: $o" }
+            if ($o -notmatch 'The signature is timestamped') { throw "$path is signed but has no timestamp: $o" }
+            $script:log += "signed: $(Split-Path $path -Leaf) (signtool verify /pa ok, timestamped)"
+          }
+          function Launch([string]$exe, [string]$tag) {
+            $p = Start-Process -FilePath $exe -PassThru
+            $deadline = (Get-Date).AddSeconds(90)
+            $button = $null
+            while ((Get-Date) -lt $deadline -and -not $button) {
+              Start-Sleep 2
+              if ($p.HasExited) { throw "app exited ($tag), code $($p.ExitCode)" }
+              $p.Refresh()
+              if ($p.MainWindowHandle -eq 0) { continue }
+              $win = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+              # The button's accessible name may carry its shortcut ("New chat Ctrl+N").
+              $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+              $names = @($win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond) | ForEach-Object { $_.Current.Name })
+              $button = $names | Where-Object { $_ -match '^New chat' } | Select-Object -First 1
+            }
+            $shot = "out/smoke-windows-$tag.png"
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $bmp.Save($shot)
+            if (-not $button) { throw "main UI did not render ($tag): no 'New chat' button after 90 s. Buttons seen: $($names -join ' | ')" }
+            Start-Sleep 3
+            if ($p.HasExited) { throw "app exited after rendering ($tag)" }
+            $script:log += "${tag}: pid $($p.Id) alive, window '$($p.MainWindowTitle)', UI rendered (button '$button', $($names.Count) buttons)"
+            Stop-Process -Id $p.Id -Force
+            Start-Sleep 2
+          }
+          function Find-Exe([string]$root) {
+            (Get-ChildItem -Path $root -Recurse -Filter almend-desktop.exe -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          }
+          $setup = (Resolve-Path "out/$env:SETUP").Path
+
+          trap { $log + "FAILED: $_" | Set-Content out/smoke-windows.txt; break }
+          if ($signed) { Verify-Signed $setup } else { $log += 'unsigned: this build is not signed (labelled so in the run summary)' }
+          # NSIS, per-user, silent.
+          Start-Process -Wait -FilePath $setup -ArgumentList '/S'
+          $exe = Find-Exe (Join-Path $env:LOCALAPPDATA 'Almend Desktop')
+          if (-not $exe) { throw 'NSIS install: almend-desktop.exe not found' }
+          $log += "nsis: installed to $exe"
+          # The Vulkan loader the exe links against sits next to it (Windows loads an exe's
+          # DLLs from the app's own folder first), and is the one built from the pinned release.
+          $dll = Join-Path (Split-Path $exe) 'vulkan-1.dll'
+          if (-not (Test-Path $dll)) { throw "vulkan-1.dll not installed next to $exe" }
+          # A signed build ships the loader we signed (its hash changed by the signature); an
+          # unsigned one ships the file as built, whose hash SOURCE.txt records.
+          if ($signed) { $want = (Get-FileHash target/vulkan-loader/vulkan-1.dll -Algorithm SHA256).Hash.ToLower() }
+          else { $want = (Select-String -Path target/vulkan-loader/SOURCE.txt -Pattern 'sha256 ([0-9a-f]{64})').Matches[0].Groups[1].Value }
+          $got = (Get-FileHash $dll -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $want) { throw "installed vulkan-1.dll is $got, built $want" }
+          $log += "nsis: vulkan-1.dll next to the exe (sha256 $got); no GPU on this runner, so the app must start in CPU mode"
+          if ($signed) {
+            # Everything Windows runs from the install that we ship: the app, the speech
+            # helper, the loader. (dn-sandbox-launch isn't shipped on Windows yet.)
+            foreach ($f in @($exe, (Join-Path (Split-Path $exe) 'almend-whisper.exe'), $dll)) {
+              if (-not (Test-Path $f)) { throw "$f is not in the install" }
+              Verify-Signed $f
+            }
+            # Reported, not required: whether Tauri's NSIS template signs the uninstaller.
+            $un = Join-Path (Split-Path $exe) 'uninstall.exe'
+            $s = (Get-AuthenticodeSignature $un).Status
+            $log += "uninstall.exe signature: $s"
+          }
+          Launch $exe 'nsis-1'
+          if (-not (Test-Path (Join-Path $data 'almend.sqlite3'))) { throw "no database in $data" }
+          Set-Content (Join-Path $data 'reinstall-check.txt') 'keep'
+          $before = (Get-FileHash (Join-Path $data 'almend.sqlite3')).Hash
+          Start-Process -Wait -FilePath $setup -ArgumentList '/S'
+          if (-not (Test-Path (Join-Path $data 'reinstall-check.txt')) -or (Get-FileHash (Join-Path $data 'almend.sqlite3')).Hash -ne $before) { throw 'NSIS reinstall changed local data' }
+          $log += "nsis reinstall: local data kept ($data)"
+          Launch $exe 'nsis-2'
+          $uninstaller = Join-Path (Split-Path $exe) 'uninstall.exe'
+          Start-Process -Wait -FilePath $uninstaller -ArgumentList '/S'
+          Start-Sleep 3
+          $kept = Test-Path (Join-Path $data 'reinstall-check.txt')
+          $log += "nsis silent uninstall: app removed=$(-not (Test-Path $exe)), local data kept=$kept"
+
+          $log | Tee-Object -FilePath out/smoke-windows.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: installer-windows-x64
+          path: out/
+          retention-days: 1
+          if-no-files-found: error
+
+  # The same build, only for a run started by hand from main. The `release` environment
+  # (which only main may use) holds the eSigner secrets; without any of them the build is
+  # unsigned as in `windows`, and the summary says so.
+  windows-signed:
+    if: ${{ inputs.release-env }}
+    environment: release
+    outputs:
+      # signed, or unsigned.
+      mode: ${{ steps.sign.outputs.mode }}
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env: *windows-env
+    steps: *windows-steps

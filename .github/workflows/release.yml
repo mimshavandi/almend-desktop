@@ -1,0 +1,177 @@
+# The release: a `v<version>` tag builds, signs, notarizes and tests the installers and creates
+# a DRAFT GitHub release with them and the updater's `latest.json` (#120). It never publishes:
+# the owner checks the draft and selects Publish (docs/releasing.md, steps 8 to 10).
+#
+# The builds are the reusable workflows build-macos.yml, build-windows.yml and build-linux.yml,
+# which release-preview.yml calls too. Here they run in the Environment `release`, with
+# updates on: every build needs the updater's private key and public key, and without them no
+# release is built (scripts/release/signing-check.mjs updater).
+#
+# - macOS: Developer ID, notarized and stapled, with every Apple secret in the environment.
+# - Windows: Authenticode through SSL.com eSigner and jsign (10 signings), with every eSigner
+#   secret in the environment.
+# - A platform with none of its signing secrets is built unsigned, its files end in
+#   `-unsigned`, and it is left out of latest.json, so an installed app is never offered it.
+#   A platform with only some of them fails the run, naming the missing ones.
+# - Linux packages are not code-signed; the AppImage carries the updater's own signature.
+#
+# The tag must be `v<version>` for the version in tauri.conf.json, package.json and
+# Cargo.toml, with a CHANGELOG section, on a commit that is on `main`
+# (scripts/release/tag-check.mjs). The Environment `release` must allow `v*` tags, and who may
+# create `v*` tags is for a repository ruleset to limit (docs/releasing.md).
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.t.outputs.version }}
+      prerelease: ${{ steps.t.outputs.prerelease }}
+      short: ${{ steps.m.outputs.short }}
+      prefix: ${{ steps.m.outputs.prefix }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The whole history: the tagged commit must be on main.
+          fetch-depth: 0
+      # A tag on a commit that isn't on main is a mistake (a release from an unmerged branch).
+      # This is a check for mistakes, not a boundary: a tag on a commit whose workflow files
+      # were edited runs those files. Who may create `v*` tags is a repository ruleset.
+      - name: The tagged commit is on main
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "::error::$GITHUB_REF_NAME is not on main: merge the release pull request, then tag the merge commit"; exit 1; }
+      - id: t
+        name: The tag, the versions and the CHANGELOG agree
+        run: node scripts/release/tag-check.mjs "$GITHUB_REF_NAME"
+      # Connect (ADR-0018): refuse a release whose catalogue isn't signed with the owner's
+      # current key (no secret involved). With no key yet it passes.
+      - run: node scripts/connect/check-signature.mjs
+      # The list of blocked models: same rule, its own key.
+      - run: node scripts/models/denylist.mjs check
+      - id: m
+        run: |
+          {
+            echo "short=${GITHUB_SHA::7}"
+            echo "prefix=Almend-Desktop-${{ steps.t.outputs.version }}"
+          } >> "$GITHUB_OUTPUT"
+
+  # No release without its update key: fail here, before any build. Names only, never values.
+  updater-key:
+    needs: meta
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: The updater's private key, its password and its public key are set
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          ALMEND_UPDATER_PUBKEY: ${{ vars.ALMEND_UPDATER_PUBKEY }}
+        run: node scripts/release/signing-check.mjs updater
+
+  macos:
+    needs: [meta, updater-key]
+    uses: ./.github/workflows/build-macos.yml
+    with:
+      prefix: ${{ needs.meta.outputs.prefix }}
+      commit: ${{ needs.meta.outputs.short }}
+      release-env: true
+      updater: true
+      label-unsigned: true
+      publishing: true
+    secrets: inherit
+
+  windows:
+    needs: [meta, updater-key]
+    uses: ./.github/workflows/build-windows.yml
+    with:
+      prefix: ${{ needs.meta.outputs.prefix }}
+      commit: ${{ needs.meta.outputs.short }}
+      release-env: true
+      updater: true
+      label-unsigned: true
+      publishing: true
+    secrets: inherit
+
+  linux:
+    needs: [meta, updater-key]
+    uses: ./.github/workflows/build-linux.yml
+    with:
+      prefix: ${{ needs.meta.outputs.prefix }}
+      commit: ${{ needs.meta.outputs.short }}
+      release-env: true
+      updater: true
+    secrets: inherit
+
+  # The draft release. Only after every build and its smoke test passed. It holds no signing
+  # secret and never publishes: `gh release create --draft`, nothing that edits it afterwards.
+  draft:
+    needs: [meta, macos, windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # Only scripts and CHANGELOG.md are needed; don't leave the write token in .git/config.
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: installer-*
+          path: dist
+          merge-multiple: true
+      - name: latest.json, SHA256SUMS.txt and the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          PRERELEASE: ${{ needs.meta.outputs.prerelease }}
+          MAC_MODE: ${{ needs.macos.outputs.mode }}
+          WIN_MODE: ${{ needs.windows.outputs.mode }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" > /dev/null 2>&1; then echo "::error::release $TAG already exists"; exit 1; fi
+          mkdir -p smoke
+          mv dist/smoke-* smoke/
+          # Only platforms whose installers are code-signed get an entry (and Linux, whose
+          # AppImage is signed by the updater key only): an installed app is never offered an
+          # unsigned update. A listed platform without its bundle and .sig fails the run.
+          platforms=linux-x86_64-appimage
+          [ "$MAC_MODE" = signed ] && platforms="$platforms,darwin-aarch64,darwin-x86_64"
+          [ "$WIN_MODE" = signed ] && platforms="$platforms,windows-x86_64"
+          node scripts/release/latest-json.mjs --tag "$TAG" --dir dist --repo "$GITHUB_REPOSITORY" --platforms "$platforms" > latest.json
+          mv latest.json dist/latest.json
+          # The notes are the version's section of CHANGELOG.md, as written.
+          node -p "require('./dist/latest.json').notes" > notes.md
+          (cd dist && sha256sum -- * > ../SHA256SUMS.txt)
+          mv SHA256SUMS.txt dist/
+          cat dist/SHA256SUMS.txt
+          flags=(--draft --verify-tag)
+          [ "$PRERELEASE" = true ] && flags+=(--prerelease)
+          gh release create "$TAG" dist/* "${flags[@]}" --title "Almend Desktop $VERSION" --notes-file notes.md
+          {
+            echo "## Almend Desktop $VERSION: draft release created (not published)"
+            echo
+            echo "macOS: $MAC_MODE, Windows: $WIN_MODE, Linux: not code-signed. latest.json lists: $platforms"
+            echo
+            echo "### Smoke tests"
+            echo '```'
+            cat smoke/*.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-${{ needs.meta.outputs.version }}-smoke
+          path: smoke/
+          retention-days: 14
+          if-no-files-found: error
