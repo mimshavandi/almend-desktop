@@ -1628,6 +1628,7 @@ function Shell({
             skill={skill}
             answerSkills={answerSkills}
             onSkill={(n) => void chooseSkill(n)}
+            onManageSkills={() => setView({ kind: "settings", route: { section: "skills" } })}
             attachments={attachments}
           />
         ) : view.kind === "projects" ? (
