@@ -7,8 +7,8 @@ Last updated: 23 December 2026
 Almend Desktop ("the app") is a source-available desktop app licensed under the PolyForm Shield License 1.0.0 (earlier versions under Apache-2.0). It is published by **Mahdi Shavandi**, who is responsible for this policy and is the controller for the processing described in [Data protection (GDPR)](#data-protection-gdpr). Mahdi Shavandi is also the provider of the app under the EU AI Act. App id: `ai.almend.app`.
 
 Mahdi Shavandi
-Niederkasseler Kirchweg 85
-40547 Düsseldorf
+Bilker Allee 165
+40217 Düsseldorf
 Germany
 
 Email: hello@almend.ai
@@ -270,7 +270,7 @@ If the app starts sending any data to us (for example optional crash reports), w
 
 ## Contact
 
-Mahdi Shavandi · Niederkasseler Kirchweg 85, 40547 Düsseldorf, Germany · hello@almend.ai · [GitHub issues](https://github.com/mimshavandi/almend-desktop/issues)
+Mahdi Shavandi · Bilker Allee 165, 40217 Düsseldorf, Germany · hello@almend.ai · [GitHub issues](https://github.com/mimshavandi/almend-desktop/issues)
 
 Legal notice (Impressum): https://almend.ai/impressum
 

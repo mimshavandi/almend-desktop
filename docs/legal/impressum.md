@@ -5,8 +5,8 @@ Information under § 5 of the German Digital Services Act (Digitale-Dienste-Gese
 ## Provider
 
 Mahdi Shavandi
-Niederkasseler Kirchweg 85
-40547 Düsseldorf
+Bilker Allee 165
+40217 Düsseldorf
 Germany
 
 ## Contact
