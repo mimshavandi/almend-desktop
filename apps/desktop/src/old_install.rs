@@ -93,6 +93,13 @@ struct Counts {
 /// `link`: hard-link files instead of copying them (for files that are never changed in
 /// place), falling back to a copy where the file system can't link.
 fn copy_tree(old: &Path, new: &Path, link: bool) -> Result<Counts, MoveError> {
+    let (tmp, counts) = stage_tree(old, new, link)?;
+    commit_tree(&tmp, new)?;
+    Ok(counts)
+}
+
+/// The checked copy, still beside its place (`.name.moving`); [`commit_tree`] puts it there.
+fn stage_tree(old: &Path, new: &Path, link: bool) -> Result<(PathBuf, Counts), MoveError> {
     let name = new
         .file_name()
         .and_then(|n| n.to_str())
@@ -111,15 +118,16 @@ fn copy_tree(old: &Path, new: &Path, link: bool) -> Result<Counts, MoveError> {
         Ok(counts)
     });
     match done {
-        Ok(counts) => {
-            fs::rename(&tmp, new).map_err(|e| fail(new.display(), e))?;
-            Ok(counts)
-        }
+        Ok(counts) => Ok((tmp, counts)),
         Err(e) => {
             let _ = fs::remove_dir_all(&tmp);
             Err(e)
         }
     }
+}
+
+fn commit_tree(tmp: &Path, new: &Path) -> Result<(), MoveError> {
+    fs::rename(tmp, new).map_err(|e| fail(new.display(), e))
 }
 
 fn copy_into(from: &Path, to: &Path, link: bool) -> Result<Counts, MoveError> {
@@ -140,11 +148,20 @@ fn copy_into(from: &Path, to: &Path, link: bool) -> Result<Counts, MoveError> {
             // A link or another special file isn't followed out of the folder; it is left
             // where it was, and the check below says so if it matters.
             return Err(MoveError(format!(
-                "{} is a link or a special file, which isn't copied",
+                "{} is a link or a special file, which isn't copied. Remove or move it, then \
+                 start Almend again",
                 src.display()
             )));
         }
     }
+    // A folder keeps the mode it had (the data is the person's alone where it was).
+    fs::set_permissions(
+        to,
+        fs::metadata(from)
+            .map_err(|e| fail(from.display(), e))?
+            .permissions(),
+    )
+    .map_err(|e| fail(to.display(), e))?;
     Ok(counts)
 }
 
@@ -258,8 +275,42 @@ fn label(id: &SecretId) -> String {
     id.account()
 }
 
+/// An old folder somebody else could have written to isn't trusted: what is in it would be
+/// opened as the person's own data, and what its settings name would be copied from the
+/// keychain. It must belong to the person who owns the folder it sits in, and not be writable
+/// by a group or others. Where the file system has no such modes (Windows) the folder's
+/// place under the person's own profile is what is relied on.
+#[cfg(unix)]
+fn check_trusted(old: &Path) -> Result<(), MoveError> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::metadata(old).map_err(|e| fail(old.display(), e))?;
+    let mine = old
+        .parent()
+        .map(|p| fs::metadata(p).map(|m| m.uid()))
+        .transpose()
+        .map_err(|e| fail(old.display(), e))?;
+    if mine.is_some_and(|uid| uid != meta.uid()) || meta.mode() & 0o022 != 0 {
+        return Err(MoveError(format!(
+            "{} isn't owned by you alone (it belongs to someone else, or others can write to it), \
+             so it isn't copied. Fix its owner and permissions (for example `chmod go-w`), then \
+             start Almend again",
+            old.display()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn check_trusted(_old: &Path) -> Result<(), MoveError> {
+    Ok(())
+}
+
 /// Brings the earlier install over, if there is one and this folder is new. `None`: nothing
 /// to do (this start isn't the first, or there was nothing to bring).
+///
+/// The data folder is put in its place last, after the models and the keys: a start that
+/// stops part way finds no data folder, and does it all again. (A copy of the models, or
+/// a key, already in place is left as it is.)
 pub fn bring_over(
     places: &Places,
     old_keys: &dyn SecretStore,
@@ -268,20 +319,35 @@ pub fn bring_over(
     if places.new_data.exists() || !places.old_data.is_dir() {
         return Ok(None);
     }
-    let mut report = Report {
-        data_files: copy_tree(&places.old_data, &places.new_data, false)?.files,
-        ..Report::default()
-    };
-    if let Some((old, new)) = &places.models
-        && old.is_dir()
-        && !new.exists()
-    {
-        report.model_files = copy_tree(old, new, true)?.files;
+    check_trusted(&places.old_data)?;
+    let (staged, counts) = stage_tree(&places.old_data, &places.new_data, false)?;
+    let rest = (|| {
+        let mut report = Report {
+            data_files: counts.files,
+            ..Report::default()
+        };
+        if let Some((old, new)) = &places.models
+            && old.is_dir()
+            && !new.exists()
+        {
+            check_trusted(old)?;
+            report.model_files = copy_tree(old, new, true)?.files;
+        }
+        let copied = copy_keys(old_keys, new_keys, &first_key_ids(&staged))?;
+        report.keys = copied.iter().map(label).collect();
+        save(&staged, &report)?;
+        Ok(report)
+    })();
+    match rest {
+        Ok(report) => {
+            commit_tree(&staged, &places.new_data)?;
+            Ok(Some(report))
+        }
+        Err(e) => {
+            let _ = fs::remove_dir_all(&staged);
+            Err(e)
+        }
     }
-    let copied = copy_keys(old_keys, new_keys, &first_key_ids(&places.new_data))?;
-    report.keys = copied.iter().map(label).collect();
-    save(&places.new_data, &report)?;
-    Ok(Some(report))
 }
 
 /// Keys that need the open database to be known (tool servers, remote servers, add-ons):
@@ -311,7 +377,18 @@ pub fn load(data: &Path) -> Option<Report> {
 fn save(data: &Path, report: &Report) -> Result<(), MoveError> {
     let path = data.join(REPORT_FILE);
     let bytes = serde_json::to_vec_pretty(report).map_err(|e| fail(path.display(), e))?;
-    fs::write(&path, bytes).map_err(|e| fail(path.display(), e))
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    std::io::Write::write_all(
+        &mut options.open(&path).map_err(|e| fail(path.display(), e))?,
+        &bytes,
+    )
+    .map_err(|e| fail(path.display(), e))
 }
 
 /// The report the window hasn't said yet; marks it said, so it is said once.
@@ -484,6 +561,64 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!d.0.join("new/stale").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_old_folder_others_can_write_to_is_refused_and_nothing_is_made() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = Dir::new();
+        old_install(&d);
+        fs::set_permissions(d.0.join("old"), fs::Permissions::from_mode(0o777)).unwrap();
+        let Err(e) = bring_over(&places(&d), &MemoryStore::new(), &MemoryStore::new()) else {
+            panic!("a folder others can write to must be refused");
+        };
+        assert!(e.0.contains("chmod go-w"), "{e}");
+        assert!(!d.0.join("new").exists() && !d.0.join(".new.moving").exists());
+        fs::set_permissions(d.0.join("old"), fs::Permissions::from_mode(0o755)).unwrap();
+        bring_over(&places(&d), &MemoryStore::new(), &MemoryStore::new())
+            .unwrap()
+            .unwrap();
+    }
+
+    #[test]
+    fn a_start_that_fails_after_the_data_was_staged_leaves_no_data_folder_and_runs_again() {
+        let d = Dir::new();
+        old_install(&d);
+        put(
+            &d.0.join("old/almend.keys"),
+            br#"{"version":1,"keychain_id":"abc","database_id":"x","keychain":""}"#,
+        );
+        let main_db = SecretId::device("main-db.abc");
+        let old = MemoryStore::with([(main_db.clone(), Secret::new("wrap"))]);
+        // The new store refuses to keep keys: the start fails with the reason.
+        struct Refusing;
+        impl SecretStore for Refusing {
+            fn get(&self, _: &SecretId) -> Result<Option<Secret>, dn_secrets::SecretError> {
+                Ok(None)
+            }
+            fn set(&self, _: &SecretId, _: &Secret) -> Result<(), dn_secrets::SecretError> {
+                Err(dn_secrets::SecretError::Denied(
+                    "the keychain said no".into(),
+                ))
+            }
+            fn delete(&self, _: &SecretId) -> Result<bool, dn_secrets::SecretError> {
+                Ok(false)
+            }
+        }
+        let Err(e) = bring_over(&places(&d), &old, &Refusing) else {
+            panic!("a key that can't be kept must fail the start");
+        };
+        assert!(e.0.contains("keychain said no"), "{e}");
+        assert!(!d.0.join("new").exists(), "no half-made data folder");
+        assert!(!d.0.join(".new.moving").exists());
+        assert!(d.0.join("old/almend.keys").exists());
+        // The models that were put in place stay, and the next start does the rest.
+        let new = MemoryStore::new();
+        let r = bring_over(&places(&d), &old, &new).unwrap().unwrap();
+        assert!(r.keys.contains(&main_db.account()));
+        assert_eq!(new.get(&main_db).unwrap().unwrap().expose(), "wrap");
+        assert!(d.0.join("new/almend.keys").exists());
     }
 
     #[test]
