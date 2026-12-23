@@ -54,14 +54,34 @@ pub fn call(arguments: &Value) -> Result<String, String> {
     }
 }
 
-/// Whether a run offers `show_block`: the model calls tools, the agent manifest allows
-/// `blocks.show`, and the chat's skill, if it has one, does too.
+/// The models the block tool is offered to: only ones it was measured on (`dn eval blocks`).
+/// None yet. A model that was not measured does not get it: the tool's description and schema
+/// take about 1,200 tokens, which a small context cannot spare, and a block shown for every
+/// request makes chats worse.
+const MEASURED: &[&str] = &[];
+
+/// A model of the tests, so the rest of the tool can be tested without a real measurement.
+#[cfg(test)]
+pub const TEST_MODEL: &str = "local:scripted";
+
+fn measured_ok(model: &str) -> bool {
+    #[cfg(test)]
+    if model == TEST_MODEL {
+        return true;
+    }
+    MEASURED.contains(&model)
+}
+
+/// Whether a run offers `show_block`: the model calls tools and was measured to use blocks
+/// well, the agent manifest allows `blocks.show`, and the chat's skill, if it has one, does too.
 pub fn offered(
     state: &crate::state::AppState,
     mode: crate::artifacts::ArtifactMode,
+    model: &dn_core::model::ModelRef,
     skill: Option<&crate::skills::Skill>,
 ) -> bool {
     mode == crate::artifacts::ArtifactMode::Tools
+        && measured_ok(&model.to_string())
         && state.agent.manifest.allows_tool(CAPABILITY_ID)
         && skill.is_none_or(|s| s.allows(CAPABILITY_ID))
 }

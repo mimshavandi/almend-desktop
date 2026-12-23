@@ -1002,7 +1002,7 @@ fn start(
     }
     // Artifacts only through tool calls (ADR-0004): a model without tool calling gets none.
     let contrast = crate::artifacts::contrast_offered(&state, mode, skill.as_deref());
-    let blocks = crate::blocks::offered(&state, mode, skill.as_deref());
+    let blocks = crate::blocks::offered(&state, mode, &model, skill.as_deref());
     // What the run reads (ADR-0022): the chat's stored content to start with, then every
     // tool result's origins. Everything the run writes inherits them.
     let gate = crate::artifacts::OriginGate {
@@ -5080,6 +5080,12 @@ mod tests {
         assert!(tool_names(&rec.requests.lock().unwrap()[0]).contains(&"show_block".to_string()));
         let rec = Arc::new(Recorder::default());
         let st = artifact_state("local:scripted", rec.clone(), false);
+        let conv = st.create_conversation().unwrap();
+        turn(&st, conv.id, "hi").await;
+        assert!(!tool_names(&rec.requests.lock().unwrap()[0]).contains(&"show_block".to_string()));
+        // A model that was not measured gets no block tool, even with tool calling.
+        let rec = Arc::new(Recorder::default());
+        let st = artifact_state("local:unmeasured", rec.clone(), true);
         let conv = st.create_conversation().unwrap();
         turn(&st, conv.id, "hi").await;
         assert!(!tool_names(&rec.requests.lock().unwrap()[0]).contains(&"show_block".to_string()));
