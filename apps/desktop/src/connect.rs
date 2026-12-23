@@ -97,7 +97,15 @@ impl EntryExt for Entry {
                 .iter()
                 .map(|h| h.to_string())
                 .collect(),
-            SignIn::Oauth => Vec::new(),
+            // A server that registers itself signs in only at the host of its own signed
+            // address, as the Node does (`dn_connect::mcp_config`): an address the person
+            // can't have meant gets no sign-in at all.
+            SignIn::Oauth => vec![dn_connect::server_host(&self.server.url).ok_or_else(|| {
+                crate::error::IpcError::invalid(format!(
+                    "{}'s address isn't a plain https address, so it can't be added.",
+                    self.service
+                ))
+            })?],
         };
         let client_id = match (&self.sign_in, own_client_id.map(str::trim)) {
             (SignIn::Oauth, None) => None,
@@ -610,9 +618,10 @@ mod tests {
                 auth_hosts,
             } => {
                 assert_eq!(client_secret, None);
-                assert!(
-                    auth_hosts.is_empty(),
-                    "no pin for a self-registering server"
+                assert_eq!(
+                    auth_hosts,
+                    ["mcp.northwind.example"],
+                    "a self-registering server signs in at its own host only"
                 );
                 assert_eq!(url, "https://mcp.northwind.example/mcp");
                 assert!(headers.is_empty());

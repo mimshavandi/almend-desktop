@@ -1030,11 +1030,11 @@ impl AppState {
             // So was the person's answer about cloud models: a new address asks again.
             let mut settings = self.settings()?;
             let origin = format!("mcp:{}", cfg.id);
-            let allowed = settings.cloud_consent.remove(&origin);
-            let asked = settings.cloud_consent_asked.remove(&origin);
-            if allowed || asked {
-                self.save_settings(&settings)?;
-            }
+            settings.cloud_consent.remove(&origin);
+            settings.cloud_consent_asked.remove(&origin);
+            // The review of its tools and their saved ways of asking were for the old one.
+            crate::tool_review::forget_review_of_moved(&mut settings, &cfg.id);
+            self.save_settings(&settings)?;
         }
         Ok(cfg)
     }
@@ -1784,6 +1784,72 @@ mod tests {
         assert!(!has(&keys, "mcp.work.oauth"));
         assert!(!granted(&exec, "conv:a", "mcp.work.write"));
         responder.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_address_forgets_the_review_and_the_run_without_asking_of_its_tools() {
+        use dn_core::capability::ApprovalPolicy;
+        let (st, _exec, _keys, _rx) = app_with_exec();
+        st.save_mcp_server(&http("work", vec![], false), None)
+            .unwrap();
+        st.save_mcp_server(&http("other", vec![], false), None)
+            .unwrap();
+        {
+            let mut s = st.settings().unwrap();
+            for server in ["work", "other"] {
+                s.reviewed_tools
+                    .entry(server.into())
+                    .or_default()
+                    .insert("send".into(), "v2:abc".into());
+                s.tool_overrides.insert(
+                    format!("mcp.{server}.send"),
+                    dn_tools::CapabilityOverride {
+                        approval: Some(ApprovalPolicy::Auto),
+                        disabled: true,
+                        ..Default::default()
+                    },
+                );
+                s.tool_overrides.insert(
+                    format!("mcp.{server}.read"),
+                    dn_tools::CapabilityOverride {
+                        approval: Some(ApprovalPolicy::Auto),
+                        ..Default::default()
+                    },
+                );
+            }
+            st.save_settings(&s).unwrap();
+        }
+        let moved = ServerInput {
+            id: "work".into(),
+            name: None,
+            transport: TransportInput::StreamableHttp {
+                url: "https://elsewhere.example/mcp".into(),
+                headers: vec![],
+                oauth: false,
+                scopes: vec![],
+                client_id: None,
+                client_secret: None,
+                auth_hosts: Vec::new(),
+            },
+        };
+        st.save_mcp_server(&moved, Some("work")).unwrap();
+        let s = st.settings().unwrap();
+        // The moved server: no review record, no saved way of asking; "off" stays.
+        assert!(!s.reviewed_tools.contains_key("work"));
+        assert_eq!(
+            s.tool_overrides["mcp.work.send"],
+            dn_tools::CapabilityOverride {
+                disabled: true,
+                ..Default::default()
+            }
+        );
+        assert!(!s.tool_overrides.contains_key("mcp.work.read"));
+        // Another server is untouched.
+        assert_eq!(s.reviewed_tools["other"]["send"], "v2:abc");
+        assert_eq!(
+            s.tool_overrides["mcp.other.read"].approval,
+            Some(ApprovalPolicy::Auto)
+        );
     }
 
     /// Removing a remote model server ends the grants of every chat that used it, so a server

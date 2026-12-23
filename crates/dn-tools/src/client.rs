@@ -814,12 +814,18 @@ impl McpClient {
                     return Err(self.err(kind, format!("{e}; stderr: {tail}")));
                 }
                 match self.notifications().serve((stdout, stdin)).await {
-                    Ok(service) => Ok(Conn {
-                        service,
-                        child: Some(guard),
-                        _proxy: proxy,
-                        _memory_watch: Some(memory_watch),
-                    }),
+                    Ok(service) => {
+                        if let Some(why) = protocol_too_old(&service) {
+                            guard.terminate().await;
+                            return Err(self.err(ToolErrorKind::Connection, why));
+                        }
+                        Ok(Conn {
+                            service,
+                            child: Some(guard),
+                            _proxy: proxy,
+                            _memory_watch: Some(memory_watch),
+                        })
+                    }
                     Err(e) => {
                         guard.terminate().await;
                         let tail = self.diagnostic_tail();
@@ -872,23 +878,25 @@ impl McpClient {
                         .serve(StreamableHttpClientTransport::with_client(http, cfg))
                         .await
                 };
-                result
-                    .map(|service| Conn {
-                        service,
-                        child: None,
-                        _memory_watch: None,
-                        _proxy: None,
-                    })
-                    .map_err(|e| {
-                        if e.is_authorization_required() {
-                            self.err(
-                                ToolErrorKind::AuthRequired,
-                                format!("server requires authorization: {e}"),
-                            )
-                        } else {
-                            self.err(ToolErrorKind::Connection, format!("initialize failed: {e}"))
-                        }
-                    })
+                let service = result.map_err(|e| {
+                    if e.is_authorization_required() {
+                        self.err(
+                            ToolErrorKind::AuthRequired,
+                            format!("server requires authorization: {e}"),
+                        )
+                    } else {
+                        self.err(ToolErrorKind::Connection, format!("initialize failed: {e}"))
+                    }
+                })?;
+                if let Some(why) = protocol_too_old(&service) {
+                    return Err(self.err(ToolErrorKind::Connection, why));
+                }
+                Ok(Conn {
+                    service,
+                    child: None,
+                    _memory_watch: None,
+                    _proxy: None,
+                })
             }
         }
     }
@@ -1092,6 +1100,26 @@ fn scrub_in(v: &mut serde_json::Value, secrets: &[&str]) {
     }
 }
 
+/// The oldest protocol version a server may settle on in the handshake: 2025-03-26, the first
+/// with Streamable HTTP, tool annotations and the authorization rules the sign-in relies on.
+/// A server that answers with an older one is refused with a clear error, not used with
+/// fewer protections than the app assumes.
+const PROTOCOL_FLOOR: rmcp::model::ProtocolVersion = rmcp::model::ProtocolVersion::V_2025_03_26;
+
+/// Why a connection is refused because the server settled on a version below
+/// [`PROTOCOL_FLOOR`] (versions are dates, so they order as text).
+fn too_old(version: &rmcp::model::ProtocolVersion) -> Option<String> {
+    (*version < PROTOCOL_FLOOR).then(|| {
+        format!(
+            "the server speaks protocol version {version}, older than {PROTOCOL_FLOOR}, the oldest this app accepts"
+        )
+    })
+}
+
+fn protocol_too_old(service: &Service) -> Option<String> {
+    too_old(&service.peer_info()?.protocol_version)
+}
+
 fn tool_from_json(v: &serde_json::Value) -> McpTool {
     let s = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_owned);
     let ann = v.get("annotations");
@@ -1121,6 +1149,15 @@ fn tool_from_json(v: &serde_json::Value) -> McpTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_that_settles_on_a_version_below_the_floor_is_refused() {
+        use rmcp::model::ProtocolVersion as V;
+        assert!(too_old(&V::V_2024_11_05).is_some_and(|m| m.contains("2024-11-05")));
+        for ok in [V::V_2025_03_26, V::V_2025_06_18, V::V_2025_11_25, V::LATEST] {
+            assert_eq!(too_old(&ok), None, "{ok}");
+        }
+    }
 
     #[test]
     fn nothing_is_scrubbed_into_the_activity_list_before_the_secrets_are_known() {
