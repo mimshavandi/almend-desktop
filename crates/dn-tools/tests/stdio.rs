@@ -240,7 +240,14 @@ async fn a_server_over_its_memory_limit_is_stopped_and_says_so() {
     // Any running program uses more than 1 MB.
     cfg.memory_limit_mb = 1;
     let c = client(cfg);
-    c.connect().await.unwrap();
+    // The limit can stop the program before the handshake ends: then `connect` fails, and
+    // its error says why (#1426).
+    if let Err(e) = c.connect().await {
+        assert!(
+            e.developer_message.contains("It was stopped: it used"),
+            "{e:?}"
+        );
+    }
     let mut said = false;
     for _ in 0..40 {
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
