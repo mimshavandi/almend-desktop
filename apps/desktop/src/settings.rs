@@ -112,8 +112,8 @@ pub struct SlotInfo {
 pub const SLOTS: &[SlotInfo] = &[
     SlotInfo {
         slot_id: "chat",
-        label: "Chat",
-        description: "Answers in conversations.",
+        label: "New chats",
+        description: "The model a new chat starts with. You can change it in any chat's model picker.",
         capability: Capability::Chat,
         shown: true,
     },
@@ -166,6 +166,11 @@ pub struct Settings {
     /// recorded on first connect, #567). Tools that are new or differ always ask until reviewed (T-SHELL-11).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub reviewed_tools: BTreeMap<String, BTreeMap<String, String>>,
+    /// server id → hash of what the server runs or reaches (`tool_review::trust_hash`) when
+    /// its tools were last taken as reviewed. A server whose hash differs now (it was edited
+    /// outside the app) loses its review and its saved ways of asking.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reviewed_destinations: BTreeMap<String, String>,
     /// Per server added through Connect, what its catalogue entry says about its tools
     /// (risk levels, approval-required marks, only listed tools). #245, #332.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -199,7 +204,17 @@ pub struct Settings {
     /// guessed; `None` until answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gemini_region: Option<dn_providers::presets::Region>,
+    /// Settings › General › Limits: the most tokens one answer may add to the chat: what it
+    /// writes plus what its tools return (#1252), not the chat it was given. `None`: [`DEFAULT_ANSWER_TOKEN_LIMIT`]. Read when an
+    /// answer starts, so a change applies to the next answer only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_token_limit: Option<u32>,
 }
+
+/// The default of [`Settings::answer_token_limit`].
+pub const DEFAULT_ANSWER_TOKEN_LIMIT: u32 = 200_000;
+/// What the person may set it to (the same range as a model's context size).
+pub const ANSWER_TOKEN_LIMIT: std::ops::RangeInclusive<u32> = 1_024..=10_000_000;
 
 /// An OpenAI-compatible server (Ollama, LM Studio, llama.cpp, vLLM, a hosted gateway). Its
 /// models are `remote:<id>:<model>`.
@@ -275,8 +290,23 @@ pub fn valid_server_id(id: &str) -> bool {
 }
 
 impl Settings {
+    /// The most tokens one answer may use now.
+    pub fn answer_token_limit(&self) -> u32 {
+        self.answer_token_limit
+            .unwrap_or(DEFAULT_ANSWER_TOKEN_LIMIT)
+    }
+
     pub fn validate(&self) -> std::result::Result<(), String> {
         self.voice.validate()?;
+        if let Some(n) = self.answer_token_limit
+            && !ANSWER_TOKEN_LIMIT.contains(&n)
+        {
+            return Err(format!(
+                "The limit for one answer is a whole number of tokens, from {} to {}.",
+                ANSWER_TOKEN_LIMIT.start(),
+                ANSWER_TOKEN_LIMIT.end()
+            ));
+        }
         for (slot, model) in &self.slots {
             if !SLOTS.iter().any(|s| s.slot_id == slot) {
                 return Err(format!("unknown slot `{slot}`"));
@@ -307,6 +337,7 @@ impl Settings {
         self.mcp_servers = stored.mcp_servers;
         self.tool_overrides = stored.tool_overrides;
         self.reviewed_tools = stored.reviewed_tools;
+        self.reviewed_destinations = stored.reviewed_destinations;
         self.remote_servers = stored.remote_servers;
         self.context_sizes = stored.context_sizes;
         self.native_web_search = stored.native_web_search;
@@ -568,6 +599,9 @@ mod tests {
             .reviewed_tools
             .insert("work".into(), [("write".into(), "fp".into())].into());
         stored
+            .reviewed_destinations
+            .insert("work".into(), "h".into());
+        stored
             .context_sizes
             .insert("byok:openai:gpt-new".into(), 128_000);
         // What the UI sends: its own fields only, or an edited copy of the stored ones.
@@ -583,6 +617,7 @@ mod tests {
         assert_eq!(from_ui.mcp_servers, stored.mcp_servers);
         assert_eq!(from_ui.tool_overrides, stored.tool_overrides);
         assert_eq!(from_ui.reviewed_tools, stored.reviewed_tools);
+        assert_eq!(from_ui.reviewed_destinations, stored.reviewed_destinations);
         assert_eq!(from_ui.context_sizes, stored.context_sizes);
     }
 

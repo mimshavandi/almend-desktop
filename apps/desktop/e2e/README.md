@@ -18,7 +18,7 @@ WebDriver (WebKitWebDriver on Linux, msedgedriver on Windows).
 ## Scenario (`specs/artifacts.e2e.mjs`, T-ART-06)
 1. "Make an HTML artifact" → the dev fake model calls `artifact_create`. Assert the answer has an artifact card (title, `v1`) and the pane renders v1 in the sandboxed frame. The version label reads `v1 · model` and the pane says "Made by …".
 2. "Please update the artifact" → `artifact_update` (exact match). Assert the frame shows v2.
-3. Go back to v1 and press **Restore this version**. Assert `v3 — restored from v1 · you` and v1's content.
+3. Go back to v1 and press **Restore v1**. Assert `v3 — restored from v1 · you` and v1's content.
 4. **In-app escape cases** (threat model S6). Run as artifact code inside the frame, judged from outside it:
    - the frame is on `artifact://localhost/frame/` with `sandbox="allow-scripts"` and origin `null`;
    - no `__TAURI_INTERNALS__` or `ipc` in the frame;
@@ -99,7 +99,7 @@ macOS has no WebDriver for WKWebView, so run this before every release, on a sig
 For testing real models before releases are signed (#51). The `preview` workflow (`.github/workflows/preview.yml`) makes a release build for Apple silicon: `tauri build`, with local inference (llama.cpp + Metal) on, no dev fake model and no e2e flags. A step checks that the binary contains no dev-only strings. The build is **not signed or notarized** and **not published**: it's a workflow artifact, kept 14 days and visible to repo collaborators only.
 
 - **Run it:** Actions › preview › Run workflow (on any branch), or push a tag `preview-*`. From a terminal: `gh workflow run preview --ref <branch>`.
-- **Get it:** the run's Artifacts list has `Demios-Desktop-<version>-preview-<sha>-macos-arm64` (a `.dmg` and an `.app.zip`), or use `gh run download <run-id>`. The run summary lists the commit, version and sizes. Settings › General › About shows "Preview build (unsigned), commit <sha>".
+- **Get it:** the run's Artifacts list has `Demios-Desktop-<version>-preview-<sha>-macos-arm64` (a `.dmg` and an `.app.zip`), or use `gh run download <run-id>`. The run summary lists the commit, version and sizes. Settings › About shows "Preview build (unsigned), commit <sha>".
 - **Open it:** macOS blocks unsigned apps the first time. Right-click (Control-click) the app › **Open** › **Open**. On macOS 15 and later, if there is no Open button, try to open the app once, then use **System Settings › Privacy & Security › Open Anyway**. Or run `xattr -dr com.apple.quarantine "/Applications/Almend Desktop.app"`.
 - **Expected:** `codesign -dv` reports an ad-hoc signature (or none), and `spctl -a -vv` reports *rejected*. Keychain prompts name the app as unsigned, and you'll be asked again after each new build.
 

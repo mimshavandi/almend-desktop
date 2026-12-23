@@ -15,10 +15,14 @@ test-support = []
 # The workspace no-leftovers test seeds stored tool results through this (ADR-0022 §4);
 # never in a build.
 test-seams = []
+# Trust the throwaway TEST key (apps/desktop/models/test-key.pub) for the shipped list of
+# blocked models. Debug builds only.
+test-key = []
 
 [dependencies]
 zeroize.workspace = true
 dn-core.workspace = true
+dn-models.workspace = true
 dn-agent.workspace = true
 # Stored full tool results refuse revoked origins (`retention::check_writable`, ADR-0022).
 dn-store.workspace = true
@@ -33,6 +37,8 @@ aws-lc-rs.workspace = true
 fancy-regex = "0.20.2"
 serde.workspace = true
 serde_json.workspace = true
+# A tool call is checked against the schemas its server declared (#1245).
+jsonschema.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "sync", "time", "process", "net", "io-util"] }
 rusqlite.workspace = true

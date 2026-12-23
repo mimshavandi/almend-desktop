@@ -1,0 +1,21 @@
+dn-blocks
+=========
+
+This crate is part of Almend Desktop and is licensed under the PolyForm Shield
+License 1.0.0 (see the repository's LICENSE), except for the parts listed below.
+
+A2UI specification files
+------------------------
+
+The files in `tests/upstream/` are copied unchanged from the A2UI project,
+https://github.com/a2ui-project/a2ui, at commit e2f96e735fae (specification v1.0),
+which is licensed under the Apache License, Version 2.0
+(https://www.apache.org/licenses/LICENSE-2.0). They are used only as test inputs:
+
+- `agent_to_renderer.json`, `common_types.json`, `catalog_definition.json`
+  (from `specification/v1_0/json/`);
+- `cases/catalog_schema_relaxation.json`, `cases/composition_constraints.json`
+  (from `specification/v1_0/test/cases/`).
+
+`catalog.json` is our own catalog for the A2UI v1.0 catalog format; it is not
+derived from the upstream basic catalog.

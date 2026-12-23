@@ -476,7 +476,7 @@ fn bridge_response<R: tauri::Runtime>(app: &tauri::AppHandle<R>, body: &[u8]) ->
     // answers at once. Files wait for a dialog and aren't carried in this window yet.
     if matches!(
         r.method.as_str(),
-        "model.complete" | "files.open" | "files.save"
+        "model.complete" | "files.open" | "files.save" | "network.fetch"
     ) {
         let error = crate::artifact_bridge::BridgeError::new(
             "unavailable",

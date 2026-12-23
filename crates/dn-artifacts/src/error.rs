@@ -23,6 +23,12 @@ pub enum ArtifactError {
     #[error("there is no artifact {id} in this chat. {}", known_ids(.known))]
     NotInChat { id: Id, known: Vec<(Id, String)> },
 
+    #[error("That site is already on the list.")]
+    SiteListed,
+
+    #[error("That's the most an artifact can reach. Remove one to add another.")]
+    SiteLimit,
+
     #[error("artifact {id} has no version {n}")]
     VersionNotFound { id: Id, n: u32 },
 
@@ -49,6 +55,13 @@ pub enum ArtifactError {
         what: &'static str,
         max: usize,
         actual: usize,
+    },
+
+    #[error("this write is {actual} characters; one write may be at most {max}. {advice}")]
+    WriteTooLarge {
+        max: usize,
+        actual: usize,
+        advice: &'static str,
     },
 
     #[error(

@@ -16,5 +16,7 @@ How to use Almend Desktop. This guide covers only what the app does today. Almen
 12. [Dictation](dictation.md): speak instead of typing
 13. [Keyboard shortcuts](keyboard-shortcuts.md)
 14. [Troubleshooting](troubleshooting.md)
+15. [Turn on disk encryption](disk-encryption.md): protect everything on your computer if it is lost or stolen
+16. [Encrypted data](encrypted-data.md): what Almend encrypts, your recovery key, and what to do if it can't open your data
 
 Using the `dn` command-line tool instead? See [The dn command-line tool](dn-cli.md).

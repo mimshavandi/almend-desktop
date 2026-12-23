@@ -1,6 +1,6 @@
 # dn-sync: how devices and the Node keep one data set
 
-**Status:** Draft for review · **Date:** 2026-11-26 · **Implements:** [ADR-0014](../adr/0014-demios-node.md) §2, §3, §6 and §8 (action 1), with [ADR-0016](../adr/0016-demios-relay.md) §4.3 · **Crate:** `dn-sync`
+**Status:** Draft for review · **Date:** 2026-11-26 · **Implements:** [ADR-0014](../adr/0014-almend-node.md) §2, §3, §6 and §8 (action 1), with [ADR-0016](../adr/0016-almend-relay.md) §4.3 · **Crate:** `dn-sync`
 
 This note specifies sync before any sync code is written. It covers:
 - what a record is;
@@ -223,6 +223,44 @@ A message from a peer below minor 10, like any message written before this chang
 - **The decision (owner, 2026-12-19):** versions switch on once every device is at 10. It's simpler, nothing is kept on one device only, and no device ever shows versions inline. The cost: nobody gets versions until the last device updates or is removed.
 
 Before minor 10, and until versions are on, messages are shown in order of `(created_at, id)`, as the store orders them today. All devices then show the same order, even if it interleaves two conversations, and the chat shows a one-line notice where that happens: "Messages from two devices at the same time."
+
+#### 6.3.1 The message tree and versions (protocol minor 10)
+With message versions on, Edit keeps the old message and its answers, and the chat switches between versions with arrows (ADR-0007 Amendment A). Sync carries that as a tree of messages.
+
+**The tree**
+- Each message names the message it follows in `parent_id`. `''` marks a chat's first message. NULL means "not stored": the parent is worked out when the chat is read, as the message before it in (time, id) order. Rows written before versions keep NULL.
+- A stored parent is used only if it sorts before the message; otherwise the parent is worked out as for NULL. So a bad or clamped time can't make a loop.
+- Two or more messages that follow the same one are its **versions**. The newest is shown, unless this device chose another one. That choice stays on this device and is never synced.
+- Hidden versions never reach a model, the search index, memory or an export. Sync, retention, purge, expiry and redaction see every message.
+- A message keeps at most 20 versions. Edit refuses more, but sync doesn't count versions that arrive from other devices.
+
+**Checks when a message arrives.** A message can't follow itself, and a parent already held here must be in the same chat. A new message that fails is skipped and counted, never an error that stops the inbox. A move (below) that names another chat than the one the message is held in is skipped the same way, and its write isn't recorded.
+
+**Putting content back** (`add_message_after`, #484). Content put back after the marker that replaced it takes the marker's id + 1 and the marker's time, so nothing can sort between them. Messages whose stored parent was the marker now follow the put-back. That change to their `parent_id` is the only change ever made to an appended record. It syncs as a field write named `parent_id`, and the later write by (HLC, author) wins, on devices and on the Node alike. If two devices put content back after the same marker, both copies get the same id, and every device keeps the first one it gets.
+
+**Message times stay close to the clock**
+- A new message is dated at most `max(now, clock floor) + 10 minutes + 1 ms`. The clock floor is the latest HLC this device has applied. Every applied change raises it, and so does a snapshot install (each write counted no later than the snapshot's own HLC).
+- When a change is applied, its messages' times are clamped to the change's HLC + 10 minutes.
+- Before each scan, this device's own unsent messages dated past the bound are dated again, parent first, still within the bound. A put-back takes the new time of the message it follows.
+- The Node writes no messages of its own, so the bound doesn't apply there.
+
+**When versions turn on.** A device below minor 10 orders a chat by time only. It would show a new version right after the old one's answer and give both to its model. So versions start off in a group, and turn on only once every member is at minor 10.
+- **The Node:**
+  - It records the minor each member reports at every sync start, in one transaction with the switch.
+  - It counts every chain member and every device on its list that isn't removed, so a device that has paired but isn't in the chain yet counts too. A member it hasn't seen counts as below 10.
+  - Pairing through a Relay records the new device at 0. A Relay request can't carry a minor, because older Nodes refuse unknown fields in it.
+  - It checks at every sync start, at pairing and at removal. Once every member is at 10 it switches versions on, and from then on it refuses any device below 10 ("update Almend on this device").
+- **Devices:**
+  - A device reads `SyncState.versions_on` before it sends anything. If it's on, the device turns versions on and remembers it. If it's off, the device turns versions off, but only if it holds no versions.
+  - A device that already holds versions sends nothing and names the member to update or remove ("Update *Work laptop*, or remove it, first."). A Node below minor 10 sends no minors, so it is the member named.
+  - With no Node paired, versions are on.
+- **A restored Node:** a device that has seen versions on sends `SyncStart.versions_on`. The Node accepts that claim only from a device at minor 10, and never while a member is recorded below 10. A Node restored from a backup has no minors recorded yet, so the claim is accepted, and a device below 10 is refused at its next sync.
+
+**What devices keep for the chat**
+- Every member's minor from the Node's `SyncState.minors`, so a chat with versions off can say which device to update.
+- **Forks made on two devices at the same time:** when two devices continue the same message without knowing of each other's message, each device notes the fork as it applies the other's message. That is the case when the other device's change doesn't include the message already held here (by its `deps`), or when that message is this device's own and not sent yet. A version made after seeing the other one, such as an edit, isn't a fork.
+- The chat marks such versions "Continued on two devices" and names the devices. The marker is only a hint, since a member chooses its own `deps`.
+- Leaving the group clears both.
 
 ### 6.4 Artifact versions
 Today a version is numbered `n` inside its artifact, so two devices that each add a version would both create the same `n`. Before artifacts sync, `dn-artifacts` needs a migration:

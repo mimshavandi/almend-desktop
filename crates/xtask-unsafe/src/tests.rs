@@ -333,6 +333,63 @@ fn winfile_is_exactly_the_approved_file() {
     ok(WINFILE, &real);
 }
 
+#[test]
+fn winjob_is_exactly_the_approved_file() {
+    let job = WINJOB_APPROVED;
+    ok(WINJOB, job);
+    ok(
+        WINJOB,
+        &job.replace(
+            "    let mut info",
+            "    // a comment\n    /* another */ let mut info",
+        ),
+    );
+    for (from, to) in [
+        ("JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;", "0;"),
+        (
+            "TerminateJobObject(self.raw(), 1);",
+            "TerminateJobObject(null_mut(), 1);",
+        ),
+        ("PROCESS_SET_QUOTA | PROCESS_TERMINATE", "0x1FFFFF"),
+        (
+            "    fn raw(&self)",
+            "    #[allow(unsafe_code)]\n    fn extra(&self) { unsafe { core::ptr::null_mut::<u8>().write(0) } }\n    fn raw(&self)",
+        ),
+        ("use std::io;", "use std::io;\nmod m {}"),
+    ] {
+        assert!(job.contains(from), "test change not found: {from:?}");
+        bad(WINJOB, &job.replace(from, to));
+    }
+    bad(WINJOB, &format!("{job}\nfn extra() {{}}\n"));
+    // The same text anywhere else in dn-sandbox is refused: only that path is pinned.
+    bad("crates/dn-sandbox/src/other.rs", job);
+    // The file in the repository is the approved one.
+    let real = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../dn-sandbox/src/winjob.rs"),
+    )
+    .unwrap();
+    ok(WINJOB, &real);
+}
+
+#[test]
+fn windows_sys_features_and_place_are_pinned() {
+    let m = |rel: &str, body: &str| manifest_problems(rel, &format!("{PKG}{body}{DENY}"));
+    let feats = "[\"Win32_Foundation\", \"Win32_System_JobObjects\", \"Win32_System_Threading\"]";
+    let ok_dep = format!(
+        "[target.'cfg(windows)'.dependencies]\nwindows-sys = {{ version = \"0.61\", features = {feats} }}\n"
+    );
+    assert!(m(SANDBOX, &ok_dep).is_empty(), "{:?}", m(SANDBOX, &ok_dep));
+    let more = ok_dep.replace(
+        "\"Win32_Foundation\"",
+        "\"Win32_Foundation\", \"Win32_Security\"",
+    );
+    assert!(!m(SANDBOX, &more).is_empty());
+    let fewer = ok_dep.replace("\"Win32_Foundation\", ", "");
+    assert!(!m(SANDBOX, &fewer).is_empty());
+    let everywhere = ok_dep.replace("target.'cfg(windows)'.dependencies", "dependencies");
+    assert!(!m(SANDBOX, &everywhere).is_empty());
+}
+
 const DENY: &str = "\n[lints.rust]\nunsafe_code = \"deny\"\n";
 const PKG: &str = "[package]\nname = \"x\"\nedition.workspace = true\n";
 

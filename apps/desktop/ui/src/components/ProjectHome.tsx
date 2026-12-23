@@ -383,16 +383,24 @@ function ChatItem({
   const [saving, setSaving] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const openRef = useRef<HTMLButtonElement>(null);
+  // Focus goes back to the row once it is rendered again: the field replaces it while renaming.
+  const [backToRow, setBackToRow] = useState(false);
   const errorId = useId();
 
   useEffect(() => {
     if (renaming) inputRef.current?.select();
   }, [renaming]);
 
+  useEffect(() => {
+    if (renaming || !backToRow) return;
+    openRef.current?.focus();
+    setBackToRow(false);
+  }, [renaming, backToRow]);
+
   const stop = () => {
     setRenaming(false);
     setError(null);
-    requestAnimationFrame(() => openRef.current?.focus());
+    setBackToRow(true);
   };
   const save = async () => {
     const t = draft.trim();

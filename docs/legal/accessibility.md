@@ -1,6 +1,6 @@
 # Almend Desktop accessibility statement
 
-Last reviewed: set on publication · App version: 0.1.0
+Last reviewed: 23 December 2026 · App version: 0.1.0
 
 Almend Desktop is published by Mahdi Shavandi.
 
@@ -15,6 +15,8 @@ We want Almend Desktop to be usable by everyone, including people who use a keyb
 - Every control has an accessible name, role and state.
 - A streaming answer is announced once, politely, when it is finished, not word by word. The app uses a hidden `aria-live="polite"` status region for this.
 - Focus moves on purpose: a new chat puts focus in the message box, closing a dialog returns focus to the button that opened it, and a new approval card takes focus unless you are typing.
+- **First-run tour:** the card that offers the tour is a labelled section; its list can be collapsed or hidden, and **Esc** stops the tour. A coachmark points at the real control and is linked to it for screen readers; it waits while a dialog is open. The tour never does anything for you.
+- **Dictation:** the microphone button is named "Dictate" and has a keyboard shortcut (`⌘⇧Space`; `Ctrl+Shift+Space` on Windows and Linux), and a status message is announced politely. Dictation can also be turned off in Settings → Voice.
 - The interface language is declared (`lang="en"`).
 - Keyboard shortcuts (on Windows and Linux, use `Ctrl` instead of `⌘`):
 
@@ -24,9 +26,11 @@ We want Almend Desktop to be usable by everyone, including people who use a keyb
   | `⌘\` | Show or hide the sidebar |
   | `⌘,` | Settings |
   | `⌘.` | Stop the answer being written |
+  | `⇧⌘.` | Stop everything: every answer and background job |
   | `⌘⇧C` | Copy the last answer |
+  | `⌘⇧Space` | Dictate (hold to talk, or press to start and stop); `Esc` cancels |
 
-  On an approval card, `⌘↵` allows once and `Esc` denies. In Settings, the Left and Right arrow keys move between tabs.
+  On an approval card, `⌘↵` allows once and `Esc` denies. In Settings, the Up and Down arrow keys move between sections, and on **Models** the Left and Right arrow keys move between tabs.
 
 **Automated checks:**
 
@@ -45,6 +49,6 @@ We want Almend Desktop to be usable by everyone, including people who use a keyb
 
 ## Report a problem
 
-If something in the app is hard or impossible to use, please tell us at hello@almend.ai, or use **Report a problem** in **Settings → General → About**. Tell us your operating system, any assistive technology you use, and what you were trying to do. We aim to reply within 72 hours.
+If something in the app is hard or impossible to use, please tell us at hello@almend.ai, or use **Report a problem** in **Settings → General → Help and legal**. Tell us your operating system, any assistive technology you use, and what you were trying to do. We aim to reply within 72 hours.
 
 This statement is voluntary and is not a legal declaration of conformity.

@@ -1,12 +1,12 @@
-//! The Node's licence (ADR-0014 §9a, #377): a Pro or trial licence, checked offline.
+//! The Node's licence (ADR-0014 §9a, #377): a For teams or trial licence, checked offline.
 //!
 //! - The licence file is kept in the Node's secret store (ADR-0013 §6), with the latest time
 //!   the Node has seen, so moving the clock back never buys time ([`dn_licence::checked_now`]).
 //! - It's checked when the Node starts and again at least once a day, and at the moment it
 //!   ends. Nothing is ever sent anywhere.
 //! - Without a licence, or with one that can't be used, the Node doesn't start and pairing
-//!   refuses. A licence that ended keeps the Node answering devices' status requests (the
-//!   owner's choice, 2026-11-27) so they can say why, but it doesn't sync, run jobs or pair.
+//!   refuses. A licence that ended keeps the Node answering devices' status requests so
+//!   they can say why, but it doesn't sync, run jobs or pair.
 //!   Nothing is locked or deleted.
 
 use std::sync::RwLock;
@@ -28,7 +28,7 @@ pub fn seen_id() -> SecretId {
 pub const CHECK_SECS: i64 = 86_400;
 
 /// Where to get a licence, in every message that asks for one.
-pub const GET_ONE: &str = "Get one at demios.io/pro";
+pub const GET_ONE: &str = "Get one at almend.ai";
 
 /// The keys this build trusts. Tests use their own key.
 pub fn trusted() -> &'static [PublicKey] {
@@ -166,7 +166,7 @@ pub fn add(
     Ok(added(&licence, at))
 }
 
-/// "Licence added: Pro for Jo Rivera until 31 Dec 2027." and the like.
+/// "Licence added: For teams, licensed to Jo Rivera until 31 Dec 2027." and the like.
 fn added(l: &Licence, now: i64) -> String {
     let p = &l.payload;
     match (p.kind, p.expires_at) {
@@ -176,12 +176,16 @@ fn added(l: &Licence, now: i64) -> String {
             date(end)
         ),
         (kind, Some(end)) => format!(
-            "Licence added: {} for {} until {}.",
+            "Licence added: {}, licensed to {} until {}.",
             kind_name(kind),
             p.licensee,
             date(end)
         ),
-        (kind, None) => format!("Licence added: {} for {}.", kind_name(kind), p.licensee),
+        (kind, None) => format!(
+            "Licence added: {}, licensed to {}.",
+            kind_name(kind),
+            p.licensee
+        ),
     }
 }
 
@@ -191,7 +195,7 @@ pub fn refusal_to_start(status: &Status, store_label: &str) -> Option<String> {
     match status {
         Status::Valid { .. } | Status::Ended { .. } => None,
         Status::Missing => Some(format!(
-            "The Node is part of Almend Pro, and this Node has no licence. Add a Pro or trial \
+            "The Node is part of For teams, and this Node has no licence. Add a For teams or trial \
              licence with `dn node licence add --data-dir <dir> <file>`. {GET_ONE}. Nothing on \
              this Node was changed."
         )),
@@ -270,7 +274,7 @@ fn kind_name(kind: Kind) -> &'static str {
     match kind {
         Kind::Trial => "trial",
         Kind::Founding => "founding",
-        Kind::Pro => "Pro",
+        Kind::Pro => "For teams",
         Kind::Alpha => "alpha",
     }
 }
@@ -350,7 +354,7 @@ pub mod test_key {
         dn_licence::write_file(&payload, "test", sig.as_ref()).unwrap()
     }
 
-    /// A Pro licence for the Node that ends far in the future.
+    /// A For teams licence for the Node that ends far in the future.
     pub fn pro() -> String {
         file(Kind::Pro, &[dn_licence::NODE], 1_000_000_000, None)
     }
@@ -378,7 +382,7 @@ mod tests {
         let status = check(&store, test_key::keys(), T0, None);
         assert_eq!(status, Status::Missing);
         let msg = refusal_to_start(&status, "the system keychain").unwrap();
-        assert!(msg.starts_with("The Node is part of Almend Pro"), "{msg}");
+        assert!(msg.starts_with("The Node is part of For teams"), "{msg}");
         assert!(msg.contains("dn node licence add"));
     }
 
@@ -533,7 +537,7 @@ mod tests {
         let pro = test_key::file(Kind::Pro, &["node"], T0, Some(T0 + 400 * DAY));
         assert_eq!(
             add(&store, test_key::keys(), &pro, T0, None).unwrap(),
-            "Licence added: Pro for Jo Rivera until 23 Dec 2027."
+            "Licence added: For teams, licensed to Jo Rivera until 23 Dec 2027."
         );
     }
 
