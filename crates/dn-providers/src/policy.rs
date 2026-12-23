@@ -16,9 +16,29 @@ pub const DEFAULT_PROSE_CALLERS: &[&str] = &[
     "twin.reply",
 ];
 
+/// Callers that write long artifacts: they think, but at the lowest level, since reasoning
+/// shares the output limit with the file. Entries ending in `.*` match a prefix.
+pub const DEFAULT_LOW_CALLERS: &[&str] = &["artifact.*"];
+
+/// How hard a request asks the model to think.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effort {
+    Off,
+    Low,
+    Medium,
+}
+
+impl Effort {
+    /// Whether the model thinks at all.
+    pub fn on(self) -> bool {
+        self != Effort::Off
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ReasoningPolicy {
     pub prose_callers: Vec<String>,
+    pub low_callers: Vec<String>,
 }
 
 impl Default for ReasoningPolicy {
@@ -28,20 +48,36 @@ impl Default for ReasoningPolicy {
                 .iter()
                 .map(|s| s.to_string())
                 .collect(),
+            low_callers: DEFAULT_LOW_CALLERS.iter().map(|s| s.to_string()).collect(),
         }
     }
 }
 
 impl ReasoningPolicy {
     pub fn is_prose_caller(&self, caller: &str) -> bool {
-        self.prose_callers
-            .iter()
-            .any(|p| match p.strip_suffix(".*") {
-                Some(prefix) => caller
-                    .strip_prefix(prefix)
-                    .is_some_and(|rest| rest.starts_with('.')),
-                None => p == caller,
-            })
+        matches_caller(&self.prose_callers, caller)
+    }
+
+    /// How hard to think: off, the lowest level, or the usual one.
+    pub fn effort(&self, req: &ChatRequest) -> Effort {
+        if !self.thinking(req) {
+            Effort::Off
+        } else if self.low(req) {
+            Effort::Low
+        } else {
+            Effort::Medium
+        }
+    }
+
+    /// Whether a request that thinks should think at the lowest level: the request says so,
+    /// or (with `Reasoning::Auto`) its caller writes long artifacts.
+    pub fn low(&self, req: &ChatRequest) -> bool {
+        self.thinking(req)
+            && match req.reasoning {
+                Reasoning::Low => true,
+                Reasoning::Auto => matches_caller(&self.low_callers, &req.caller),
+                Reasoning::On | Reasoning::Off => false,
+            }
     }
 
     /// Whether to ask a reasoning-capable model to think for this request. Structured
@@ -51,11 +87,20 @@ impl ReasoningPolicy {
             return false;
         }
         match req.reasoning {
-            Reasoning::On => true,
+            Reasoning::On | Reasoning::Low => true,
             Reasoning::Off => false,
             Reasoning::Auto => self.is_prose_caller(&req.caller),
         }
     }
+}
+
+fn matches_caller(list: &[String], caller: &str) -> bool {
+    list.iter().any(|p| match p.strip_suffix(".*") {
+        Some(prefix) => caller
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with('.')),
+        None => p == caller,
+    })
 }
 
 /// Best-effort guess from the model id; `probe_capabilities` refines it per provider.
@@ -150,5 +195,36 @@ mod tests {
         ] {
             assert!(!is_reasoning_model(m), "{m}");
         }
+    }
+
+    #[test]
+    fn artifact_callers_and_an_explicit_low_think_at_the_lowest_level() {
+        let p = ReasoningPolicy::default();
+        assert_eq!(
+            p.effort(&req("chat.reply", Reasoning::Auto, false)),
+            Effort::Medium
+        );
+        assert_eq!(
+            p.effort(&req("artifact.update", Reasoning::Auto, false)),
+            Effort::Low
+        );
+        assert_eq!(
+            p.effort(&req("chat.reply", Reasoning::Low, false)),
+            Effort::Low
+        );
+        assert_eq!(
+            p.effort(&req("chat.reply", Reasoning::On, false)),
+            Effort::Medium
+        );
+        // Structured output and Off never think, whatever the caller.
+        assert_eq!(
+            p.effort(&req("artifact.update", Reasoning::Auto, true)),
+            Effort::Off
+        );
+        assert_eq!(
+            p.effort(&req("chat.reply", Reasoning::Off, false)),
+            Effort::Off
+        );
+        assert!(Effort::Low.on() && !Effort::Off.on());
     }
 }

@@ -92,7 +92,7 @@ function List({ title, items }: { title: string; items: Item[] }) {
                 <span className="tour-item-text">
                   <span className="tour-item-label">
                     {copy.label}
-                    {i.id === "node" && <span className="tour-pro">{` ${text.card.pro}`}</span>}
+                    {i.id === "node" && <span className="tour-teams">{` ${text.card.forTeams}`}</span>}
                   </span>
                   {note !== null && <span className="dn-help">{note}</span>}
                 </span>
