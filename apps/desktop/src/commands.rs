@@ -35,6 +35,30 @@ pub(crate) async fn blocking<T: Send + 'static>(
         })?
 }
 
+/// What the chat learns about an inline block (ADR-0034): the one component that passed, or
+/// why it did not. The UI draws only a component that came back here.
+#[derive(Debug, Serialize)]
+pub struct BlockCheck {
+    pub component: Option<serde_json::Value>,
+    pub problems: Vec<String>,
+}
+
+/// Checks the argument of one `show_block` call against the catalog. The same check ran when
+/// the model made the call; it runs again so the window never trusts what it was handed.
+#[tauri::command]
+pub fn block_check(arguments: serde_json::Value) -> BlockCheck {
+    match dn_blocks::check_value(&arguments) {
+        Ok(b) => BlockCheck {
+            component: Some(b.component),
+            problems: vec![],
+        },
+        Err(problems) => BlockCheck {
+            component: None,
+            problems,
+        },
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct AppInfo {
     pub version: &'static str,
@@ -495,6 +519,19 @@ pub async fn restore_conversation(state: AppStateRef<'_>, conversation_id: Id) -
     .await
 }
 
+/// The blocks of a chat that were already used, so a reloaded chat still shows them as sent.
+#[tauri::command]
+pub async fn list_block_sends(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+) -> IpcResult<Vec<crate::blocks::SentBlock>> {
+    blocking(&state, move |s| {
+        let db = s.db()?;
+        crate::blocks::sent_blocks(&db, conversation_id)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn list_messages(
     state: AppStateRef<'_>,
@@ -540,6 +577,24 @@ pub async fn send_message(
     }
     let sink = channel_sink(on_event);
     blocking(&state, move |s| chat::send(s, conversation_id, text, sink)).await
+}
+
+/// A click on a block (ADR-0034): the button of a block the assistant showed, or its form with
+/// the typed values. What is sent is built from the stored block, never from the window.
+#[tauri::command]
+pub async fn send_block_action(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    message_id: Id,
+    call_id: String,
+    action: crate::blocks::BlockAction,
+    on_event: Channel<ChatEvent>,
+) -> IpcResult<TurnStarted> {
+    let sink = channel_sink(on_event);
+    blocking(&state, move |s| {
+        chat::send_block(s, conversation_id, message_id, &call_id, &action, sink)
+    })
+    .await
 }
 
 #[tauri::command]

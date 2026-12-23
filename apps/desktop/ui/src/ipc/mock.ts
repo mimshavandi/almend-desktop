@@ -55,6 +55,7 @@ import type {
   DefinitionTarget,
   DefinitionView,
   Id,
+  SentBlock,
 } from "./types";
 
 const REPLY = (q: string, turn: number) =>
@@ -731,6 +732,7 @@ export function createMockApi(): Api {
       onEvent({ type: "done", message_id: a.id, finish_reason: "cancelled", usage: { input_tokens: 0, output_tokens: 0, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
     };
   };
+  const sentBlocks: (SentBlock & { cid: string })[] = [];
   const stops = new Map<string, () => void>();
   let approvalSink: ((e: ToolEvent) => void) | null = null;
   const waiting = new Map<string, { prompt: ApprovalPrompt; done: (d: ApprovalDecision) => void }>();
@@ -771,6 +773,46 @@ export function createMockApi(): Api {
       done: (d) => finish(d === "deny" ? "OK, I didn't write the file." : "Done: I added it to notes/todo.md.", d === "deny"),
     });
     window.setTimeout(() => approvalSink?.({ type: "requested", prompt }), 300);
+  };
+
+  // Inline blocks (ADR-0034): "inline blocks" shows every block as a `show_block` call. Browser
+  // preview only: the real check and the real send are Rust (dn-blocks, chat::send_block).
+  const blockCall = (c: object) => ({
+    id: id(),
+    name: "show_block",
+    arguments: { version: "1.0", createSurface: { surfaceId: "b", catalogId: "almend.app:inline-blocks/v1", components: [{ id: "root", ...c }] } },
+  });
+  const BLOCK_SAMPLES: object[] = [
+    { component: "Chart", kind: "bar", title: "Monthly costs", unit: "€", points: [{ label: "Rent", value: 900 }, { label: "Food", value: 350 }, { label: "Transport", value: 80 }, { label: "Phone", value: 25 }] },
+    { component: "Chart", kind: "line", title: "Steps this week", points: [{ label: "Mon", value: 6200 }, { label: "Tue", value: 8100 }, { label: "Wed", value: 7400 }, { label: "Thu", value: 9000 }, { label: "Fri", value: 5300 }] },
+    { component: "Chart", kind: "pie", title: "My day (hours)", points: [{ label: "Work", value: 8 }, { label: "Sleep", value: 7 }, { label: "Family", value: 4 }, { label: "Other", value: 5 }] },
+    { component: "KPI", label: "Revenue", value: "12,400", unit: "€", delta: "+8% on last month", trend: "up" },
+    { component: "Table", title: "Shopping", columns: ["Item", "Price"], rows: [["Apple", 0.5], ["Bread", 2.2], ["Milk", 1.1], ["Cheese", 4.8], ["Tea", 3]] },
+    { component: "Status", level: "warning", title: "Disk almost full", text: "92% of the disk is used." },
+    { component: "List", title: "Steps", kind: "numbered", items: ["Mix the dough", "Let it rest", "Bake"] },
+    { component: "ProgressBar", label: "Reading", value: 7, max: 10, unit: "chapters" },
+    { component: "ActionButton", label: "Summarise this chat", action: { event: { name: "send_message" } } },
+    { component: "Form", title: "About you", fields: [{ name: "name", label: "Name", kind: "text", required: true }, { name: "email", label: "Email", kind: "email" }, { name: "plan", label: "Plan", kind: "choice", options: ["Free", "Team"] }], submitLabel: "Send", action: { event: { name: "submit_form" } } },
+    { component: "Video", url: "https://example.com/x.mp4" },
+  ];
+  const blockTurn = (a: StoredMessage, onEvent: (e: ChatEvent) => void) => {
+    const calls = BLOCK_SAMPLES.map(blockCall);
+    const text = "Here are the inline blocks.";
+    for (const c of calls) {
+      onEvent({ type: "tool_call_started", message_id: a.id, call_id: c.id, name: c.name, arguments: c.arguments });
+      onEvent({ type: "tool_call_finished", message_id: a.id, call_id: c.id, is_error: false, summary: "The block is shown." });
+    }
+    for (const c of calls) {
+      const tool = message(a.conversation_id, "tool", "The block is shown.", "complete");
+      tool.tool_call_id = c.id;
+      msgs.get(a.conversation_id)?.push(tool);
+    }
+    a.tool_calls = calls;
+    a.content = [{ type: "text", text }];
+    a.status = "complete";
+    a.finish_reason = "stop";
+    onEvent({ type: "text_delta", message_id: a.id, offset: 0, text });
+    onEvent({ type: "done", message_id: a.id, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 }, stop: "completed" });
   };
 
   // Artifacts: "make an html artifact" creates one, "update the artifact" patches it
@@ -859,6 +901,15 @@ export function createMockApi(): Api {
       knowledge.offer = accept ? "accepted" : "declined";
       if (accept && knowledge.started === null) knowledge.started = Date.now();
       return null;
+    },
+    // Browser preview only: the real check is Rust (dn-blocks). This accepts what has the right
+    // shape so the blocks can be drawn; the app never uses it.
+    blockCheck: async (args: unknown) => {
+      const c = (args as { createSurface?: { components?: { component?: string }[] } } | null)?.createSurface?.components?.[0];
+      const known = ["Chart", "KPI", "Table", "Status", "List", "ProgressBar", "ActionButton", "Form"];
+      if (c === undefined) return { component: null, problems: ["no component"] };
+      if (!known.includes(String(c.component))) return { component: null, problems: [`/createSurface/components/0: \`${String(c.component)}\` is not in the catalog`] };
+      return { component: c as never, problems: [] };
     },
     appInfo: async () => ({
       version: "0.1.0 (browser mock)",
@@ -1464,13 +1515,36 @@ export function createMockApi(): Api {
       const u = message(cid, "user", text, "complete");
       const a = message(cid, "assistant", "", "streaming");
       msgs.get(cid)?.push(u, a);
-      if (/^write\b/i.test(text)) toolTurn(cid, a, text, onEvent);
+      if (/\binline blocks\b/i.test(text)) window.setTimeout(() => blockTurn(a, onEvent), 150);
+      else if (/^write\b/i.test(text)) toolTurn(cid, a, text, onEvent);
       else if (/html artifact|storage artifact|update the artifact/i.test(text)) artifactTurn(cid, a, text, onEvent);
       else stops.set(cid, stream(cid, a, text, onEvent));
       // IPC serialises; hand out copies so the UI never shares objects with the mock.
       const skill = skills.find((s) => s.name === chatSkills.get(cid)) ?? null;
       if (skill !== null) answerSkills.push({ message_id: a.id, name: skill.name, label: skill.label });
       return structuredClone({ user_message: u, assistant_message: a, title, skill: skill?.label ?? null, grants_reset: false });
+    },
+    listBlockSends: async (cid) => structuredClone(sentBlocks.filter((s) => s.cid === cid).map(({ cid: _c, ...s }) => s)),
+    sendBlockAction: async (cid, messageId, callId, action, onEvent) => {
+      const call = msgs.get(cid)?.find((m) => m.id === messageId)?.tool_calls.find((c) => c.id === callId);
+      const comp = (call?.arguments as { createSurface?: { components?: Record<string, unknown>[] } } | undefined)?.createSurface?.components?.[0];
+      if (comp === undefined) throw { code: "invalid_input", message: "That block isn't in this message." };
+      const text =
+        action.kind === "click"
+          ? String(comp["label"])
+          : (comp["fields"] as { name: string; label: string }[])
+              .filter((f) => (action.values[f.name] ?? "").trim() !== "")
+              .map((f) => `${f.label}: ${action.values[f.name]}`)
+              .join("\n");
+      if (sentBlocks.some((s) => s.holder_id === messageId && s.call_id === callId)) {
+        throw { code: "invalid_input", message: "That block was already used." };
+      }
+      sentBlocks.push({ cid, holder_id: messageId, call_id: callId, values: action.kind === "click" ? {} : { ...action.values } });
+      const u = message(cid, "user", text, "complete");
+      const a = message(cid, "assistant", "", "streaming");
+      msgs.get(cid)?.push(u, a);
+      stops.set(cid, stream(cid, a, text, onEvent));
+      return structuredClone({ user_message: u, assistant_message: a, title: null, skill: null, grants_reset: false });
     },
     regenerate: async (cid, onEvent) => {
       const list = msgs.get(cid) ?? [];

@@ -7,6 +7,8 @@
   ],
   "permissions": [
     "allow-app-info",
+    "allow-block-check",
+    "allow-list-block-sends",
     "allow-disk-encryption",
     "allow-delete-all-local-data",
     "allow-local-data-summary",
@@ -74,6 +76,7 @@
     "allow-get-chat-summary",
     "allow-send-message",
     "allow-regenerate",
+    "allow-send-block-action",
     "allow-edit-message",
     "allow-choose-version",
     "allow-chat-versions",

@@ -2,6 +2,7 @@
 // for it; only the ones granted in `capabilities/default.json` are callable (ADR-0009).
 const COMMANDS: &[&str] = &[
     "app_info",
+    "block_check",
     // Settings › General › Stored on this computer: is the disk encrypted (read only).
     "disk_encryption",
     "delete_all_local_data",
@@ -121,9 +122,11 @@ const COMMANDS: &[&str] = &[
     "add_project_files",
     "remove_project_file",
     "restore_project_file",
+    "list_block_sends",
     "list_messages",
     "get_chat_summary",
     "send_message",
+    "send_block_action",
     "regenerate",
     "edit_message",
     "choose_version",

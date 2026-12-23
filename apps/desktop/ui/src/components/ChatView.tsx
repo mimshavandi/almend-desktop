@@ -5,6 +5,8 @@ import {
   toolFailureOf,
   type ToolFailure,
   type ApprovalDecision,
+  type BlockAction,
+  type SentBlock,
   type ApprovalPrompt,
   type ArtifactType,
   type BehindDevice,
@@ -33,6 +35,7 @@ import type { Api } from "../ipc/commands";
 import { Sources } from "./Sources";
 import { NoSearchSuggestions, SearchSuggestions } from "./SearchSuggestions";
 import { WebSources } from "./WebSources";
+import { InlineBlock, SHOW_BLOCK } from "./InlineBlock";
 import { Markdown } from "./Markdown";
 import { RateLimitedMessage, type RateLimit } from "./RateLimited";
 import { ModelBadge } from "./ModelBadge";
@@ -94,6 +97,10 @@ interface Props {
   onConnect: () => void;
   /** Opens the chat's model picker (#878): from a provider's limit message. */
   onChooseModel?: () => void;
+  /** A click on an inline block of an answer (ADR-0034); false when it did not start. */
+  onBlockAction?: (messageId: Id, callId: string, action: BlockAction) => Promise<boolean>;
+  /** Blocks of this chat that were already used (from the engine's record). */
+  sentBlocks?: SentBlock[];
   /** The error is that the chat's model can't answer: it offers the picker. */
   modelGone?: boolean;
   /** Settings › Models › Providers, where the keychain problem is explained (#200). */
@@ -509,6 +516,8 @@ export function ChatView(p: Props) {
                   newChat={p.newChatFor?.includes(m.id) ? p.onNewChat : undefined}
                   rateLimited={p.rateLimited?.[m.id]}
                   onChooseModel={p.onChooseModel}
+                  onBlockAction={p.onBlockAction}
+                  sentBlocks={p.sentBlocks}
                   switched={m.model != null && p.model !== null && m.model !== p.model}
                   user={m.role === "user" ? userActions(m) : undefined}
                 />
@@ -737,6 +746,8 @@ export function Message({
   skill,
   rateLimited,
   onChooseModel,
+  onBlockAction,
+  sentBlocks,
   switched = false,
   user,
 }: {
@@ -758,6 +769,8 @@ export function Message({
   newChat: (() => void) | undefined;
   rateLimited?: { limit: RateLimit; at: number } | undefined;
   onChooseModel?: (() => void) | undefined;
+  onBlockAction?: ((messageId: Id, callId: string, action: BlockAction) => Promise<boolean>) | undefined;
+  sentBlocks?: SentBlock[] | undefined;
   /** The chat has another model than this answer's (#878). */
   switched?: boolean;
   /** This failed answer's model has no known context size (design ContextSize). */
@@ -793,7 +806,15 @@ export function Message({
         }))
       : live;
   // Artifact tool calls that worked are shown as artifact cards instead of tool cards.
-  const cards = orderCards(calls, artifacts);
+  // A `show_block` call that was accepted is drawn as its block, never as a tool card; one the
+  // engine refused stays a tool card with its error. Only stored calls can be clicked.
+  const isBlock = (c: { name: string; status: string }) =>
+    c.name === SHOW_BLOCK && c.status === "done" && m.tool_calls.length > 0;
+  const blocks = calls.filter(isBlock);
+  const cards = orderCards<LiveToolCall>(
+    calls.filter((c) => !isBlock(c)),
+    artifacts,
+  );
   const text = raw;
   const fix = m.role === "user" ? parseFixMessage(text) : null;
   if (fix !== null && chatArtifactIds?.has(fix.artifactId) === true) return <FixRow fix={fix} />;
@@ -826,6 +847,14 @@ export function Message({
           </div>
         )
       )}
+      {blocks.map((c) => (
+        <InlineBlock
+          key={c.call_id}
+          args={c.arguments}
+          used={sentBlocks?.find((s) => s.holder_id === m.id && s.call_id === c.call_id)?.values}
+          onAction={onBlockAction === undefined ? undefined : (a) => onBlockAction(m.id, c.call_id, a)}
+        />
+      ))}
       <Sources messageId={m.id} />
       <WebSources citations={m.web_citations ?? []} onOpenLink={onOpenLink} />
       {m.has_search_suggestions === true ? (

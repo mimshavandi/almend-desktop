@@ -47,6 +47,46 @@ pub fn schema() -> &'static Value {
     S.get_or_init(|| generate_schema(catalog()))
 }
 
+/// The schema for the `show_block` tool's argument: [`schema`] with every reference resolved in
+/// place and the bookkeeping keywords removed, so a grammar converter or a provider's
+/// structured-output mode that does not follow `#/components/…` pointers still gets the whole
+/// shape. It accepts exactly what [`schema`] accepts (a test checks this).
+pub fn tool_schema() -> &'static Value {
+    static S: OnceLock<Value> = OnceLock::new();
+    S.get_or_init(|| {
+        let root = schema();
+        let mut v = inline_refs(root, root, 0);
+        if let Some(o) = v.as_object_mut() {
+            for k in ["$schema", "$id", "$defs", "components"] {
+                o.remove(k);
+            }
+        }
+        v
+    })
+}
+
+fn inline_refs(v: &Value, root: &Value, depth: usize) -> Value {
+    // The catalog has no recursion; a deeper chain than any real one means a loop.
+    assert!(depth < 16, "reference loop in the catalog");
+    match v {
+        Value::Object(m) => {
+            if let Some(Value::String(r)) = m.get("$ref")
+                && let Some(path) = r.strip_prefix('#')
+                && let Some(target) = root.pointer(path)
+            {
+                return inline_refs(target, root, depth + 1);
+            }
+            Value::Object(
+                m.iter()
+                    .map(|(k, x)| (k.clone(), inline_refs(x, root, depth)))
+                    .collect(),
+            )
+        }
+        Value::Array(a) => Value::Array(a.iter().map(|x| inline_refs(x, root, depth)).collect()),
+        _ => v.clone(),
+    }
+}
+
 /// Builds the message schema for a catalog. The catalog's `components` and `$defs` are copied
 /// into the schema, so every `#/components/…` and `#/$defs/…` reference resolves inside it.
 pub fn generate_schema(catalog: &Value) -> Value {
@@ -297,6 +337,24 @@ mod tests {
         wrap(
             json!({"id":"root","component":"Form","fields":f,"submitLabel":"Ok","action":{"event":{"name":"submit_form"}}}),
         )
+    }
+
+    #[test]
+    fn the_tool_schema_has_no_references_and_accepts_what_the_message_schema_accepts() {
+        let s = tool_schema();
+        let text = s.to_string();
+        assert!(!text.contains("$ref"), "{text:.200}");
+        assert!(s.get("$defs").is_none() && s.get("components").is_none());
+        let v = jsonschema::validator_for(s).expect("compiles");
+        let good = json!({"version":"1.0","createSurface":{"surfaceId":"s","catalogId":CATALOG_ID,"components":[{"id":"root","component":"List","items":["a"]}]}});
+        assert!(v.is_valid(&good));
+        for bad in [
+            json!({"version":"1.0","createSurface":{"surfaceId":"s","catalogId":CATALOG_ID,"components":[{"id":"root","component":"Video"}]}}),
+            json!({"version":"1.0","createSurface":{"surfaceId":"s","catalogId":CATALOG_ID,"components":[{"id":"root","component":"ActionButton","label":"x","action":{"event":{"name":"submit_form"}}}]}}),
+        ] {
+            assert!(!v.is_valid(&bad));
+        }
+        assert_eq!(s["required"], schema()["required"]);
     }
 
     #[test]

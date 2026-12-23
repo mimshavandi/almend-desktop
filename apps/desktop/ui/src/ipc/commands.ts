@@ -24,6 +24,9 @@ import type {
   KnowledgeStatus,
   MessageSources,
   AppInfo,
+  BlockAction,
+  SentBlock,
+  BlockCheck,
   DiskEncryption,
   ApprovalDecision,
   ArtifactCapability,
@@ -155,6 +158,12 @@ interface Commands {
   addon_answer_question: { args: { id: string; job: string; runNow: boolean }; ret: null };
   addon_answer_held: { args: { heldId: Id; approve: boolean; argumentsSha256: string }; ret: null };
   app_info: { args: Record<string, never>; ret: AppInfo };
+  block_check: { args: { arguments: unknown }; ret: BlockCheck };
+  list_block_sends: { args: { conversationId: Id }; ret: SentBlock[] };
+  send_block_action: {
+    args: { conversationId: Id; messageId: Id; callId: string; action: BlockAction; onEvent: Channel<ChatEvent> };
+    ret: TurnStarted;
+  };
   disk_encryption: { args: Record<string, never>; ret: DiskEncryption };
   check_for_update: { args: Record<string, never>; ret: UpdateCheck };
   install_update: { args: { version: string; onProgress: Channel<UpdateProgress> }; ret: null };
@@ -443,6 +452,12 @@ export const api = {
   /** "Download" (true) or "Not now" (false); remembered. */
   knowledgeOffer: (accept: boolean) => call("knowledge_offer", { accept }),
   appInfo: () => call("app_info", {}),
+  /** The engine's verdict on one `show_block` call's argument (ADR-0034). */
+  blockCheck: (args: unknown) => call("block_check", { arguments: args }),
+  /** A click on a block: the engine builds the message from the stored block (ADR-0034 §5). */
+  listBlockSends: (conversationId: Id) => call("list_block_sends", { conversationId }),
+  sendBlockAction: (conversationId: Id, messageId: Id, callId: string, action: BlockAction, onEvent: (ev: ChatEvent) => void) =>
+    call("send_block_action", { conversationId, messageId, callId, action, onEvent: channel(onEvent) }),
   /** Whether the disk the data folder is on is encrypted, as the system says (read only). */
   diskEncryption: () => call("disk_encryption", {}),
   /** Asks GitHub Releases for a newer version; downloads nothing. */

@@ -15,6 +15,7 @@
 //! Other crates never open the database themselves: the app opens it with [`open`] and
 //! passes `&rusqlite::Connection` around.
 
+pub mod block_send;
 pub mod chat;
 pub mod key;
 #[cfg(feature = "sqlcipher")]

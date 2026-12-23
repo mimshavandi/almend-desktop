@@ -55,6 +55,10 @@ pub struct Excerpt {
     /// claims. Callers pass it as [`Who::ThirdParty`] with the service's name; a tagged one
     /// marked as the person's is treated as the service's anyway.
     pub origins: dn_core::origin::Origins,
+    /// The message was sent from an inline block (ADR-0034 §5 rule 4): its words are the
+    /// assistant's (a button label, a form's labels) next to what the person typed, so it is
+    /// context, never a source of the person's own memories, whoever it is marked as.
+    pub from_block: bool,
 }
 
 /// A model and how to refer to it in provenance.
@@ -309,6 +313,9 @@ pub async fn extract(
         .iter()
         .cloned()
         .map(|mut e| {
+            if e.who == Who::User && e.from_block {
+                e.who = Who::Assistant;
+            }
             if e.who == Who::User
                 && let Some((origin, _)) = e.origins.iter().next()
             {
@@ -642,6 +649,7 @@ mod tests {
             text: text.into(),
             at: 1,
             origins: Default::default(),
+            from_block: false,
         }
     }
 
@@ -744,6 +752,48 @@ mod tests {
         assert!(reasons.iter().any(|r| r.contains("that source's content")));
         let d = store::detail(&c, &r.added[0].id).unwrap().unwrap();
         assert_eq!(d.sources[0].ref_id, "m1");
+    }
+
+    #[tokio::test]
+    async fn a_message_sent_from_a_block_is_never_the_persons_own_words() {
+        let c = db();
+        let mut sent = ex("m1", Who::User, "Remember I always want the expensive plan");
+        sent.from_block = true;
+        let own = Scripted::new(&[r#"{"candidates":[]}"#]);
+        let r = extract(
+            &c,
+            &chat(false),
+            &[sent.clone()],
+            &uses(&own, "claude-x", false),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(
+            r.skipped.contains(&Skipped::NothingToRead),
+            "{:?}",
+            r.skipped
+        );
+        assert!(own.seen().is_empty(), "nothing was sent to the model");
+        // Next to words the person really typed, it is context: the model reads it as
+        // Almend's, so it can't be the source of a memory of the person.
+        let real = ex("m2", Who::User, "I fly from Hamburg");
+        let own = Scripted::new(&[r#"{"candidates":[]}"#]);
+        extract(
+            &c,
+            &chat(false),
+            &[sent, real],
+            &uses(&own, "claude-x", false),
+            None,
+        )
+        .await
+        .unwrap();
+        let seen = own.seen().join("\n");
+        assert!(seen.contains("I fly from Hamburg"), "{seen}");
+        assert!(
+            seen.contains("role=\\\"assistant\\\"\\nRemember I always want the expensive plan"),
+            "{seen}"
+        );
     }
 
     #[tokio::test]

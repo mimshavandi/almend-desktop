@@ -8,6 +8,8 @@ import {
   type AddonViewSummary,
   type AppInfo,
   type ApprovalDecision,
+  type BlockAction,
+  type SentBlock,
   type ApprovalPrompt,
   type ArtifactDetail,
   type ArtifactSummary,
@@ -40,6 +42,7 @@ import { artifactFrameUrl, isMac, mod } from "../platform";
 import { chatReducer, initialChat } from "../state/chat";
 import { AddonConsent } from "./AddonConsent";
 import { ArtifactPane, NO_ARTIFACT_TOOLS } from "./ArtifactPane";
+import { configureBlocks } from "./InlineBlock";
 import { configureSources } from "./Sources";
 import { CloudConsentDialog } from "./CloudConsentDialog";
 import { AddonView } from "./AddonView";
@@ -94,6 +97,7 @@ export function App({
   offerRecovery?: boolean;
 }) {
   configureSources(api.messageSources, api.knowledgeStatus);
+  configureBlocks(api.blockCheck);
   return (
     <TooltipProvider>
       <ToastProvider>
@@ -201,6 +205,7 @@ function Shell({
     return () => window.removeEventListener("focus", refreshVersions);
   }, [refreshVersions]);
   const [loadingMessages, setLoadingMessages] = useState(false);
+  const [sentBlocks, setSentBlocks] = useState<SentBlock[]>([]);
   const [error, setError] = useState<string | null>(null);
   // A cloud model was refused for a service's content: the chat offers to allow it (#478).
   const [consent, setConsent] = useState<{ server_id: string; name: string } | null>(null);
@@ -561,14 +566,17 @@ function Shell({
           });
       }
       if (id === null) {
+        setSentBlocks([]);
         dispatch({ kind: "open", conversationId: null, messages: [] });
       } else {
         setLoadingMessages(true);
         try {
-          const [messages, summary] = await Promise.all([
+          const [messages, summary, sends] = await Promise.all([
             api.listMessages(id),
             api.getChatSummary(id),
+            api.listBlockSends(id),
           ]);
+          setSentBlocks(sends);
           dispatch({ kind: "open", conversationId: id, messages, summary });
         } catch (e) {
           setError(errorMessage(e));
@@ -783,6 +791,32 @@ function Shell({
       }
     },
     [api, chat.conversationId, newChatProject, onEvent, refreshConversations, skill, noteAnswerSkill, pendingModel],
+  );
+
+  /** A click on an inline block: the engine sends the message built from the stored block. */
+  const sendBlock = useCallback(
+    async (messageId: Id, callId: string, action: BlockAction): Promise<boolean> => {
+      const id = chat.conversationId;
+      if (id === null) return false;
+      setError(null);
+      setConsent(null);
+      dispatch({ kind: "sending" });
+      try {
+        const turn = await api.sendBlockAction(id, messageId, callId, action, onEvent);
+        void api.listBlockSends(id).then((s) => {
+          if (openIdRef.current === id) setSentBlocks(s);
+        });
+        dispatch({ kind: "turn_started", conversationId: id, turn, at: Date.now() });
+        noteAnswerSkill(turn);
+        void refreshConversations();
+        return true;
+      } catch (e) {
+        dispatch({ kind: "turn_failed" });
+        failed(e);
+        return false;
+      }
+    },
+    [api, chat.conversationId, onEvent, refreshConversations, noteAnswerSkill],
   );
 
   /** Starts a chat in a project from its home with the first message; false when it didn't start. */
@@ -1537,6 +1571,8 @@ function Shell({
               autoRepairs.reset(); // the person spoke: automatic artifact repairs count afresh
               return send(text);
             }}
+            onBlockAction={sendBlock}
+            sentBlocks={sentBlocks}
             onStop={() => void stop()}
             onRegenerate={() => void regenerate()}
             versions={chatVersions}
