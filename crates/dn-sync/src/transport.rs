@@ -24,7 +24,7 @@
 
 use crate::devices::{Device, DeviceKind, DeviceList};
 use crate::identity::{DeviceKeys, PublicIdentity};
-use crate::pairing::{CheckNumbers, PairingLink, PairingOffer, join_proof};
+use crate::pairing::{CheckNumbers, LinkText, PairingLink, PairingOffer, join_proof};
 use crate::{Result, SyncError, VersionMismatch, b64};
 use rusqlite::Connection;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -66,7 +66,13 @@ pub const PROTOCOL_MAJOR: u16 = 1;
 ///   devices (ADR-0022); an older peer skips it.
 /// - 9: the Node's activity rows (`ActivityRequest`, `Activity`, `ActivityDrop`,
 ///   `ActivityDropped`; #940).
-pub const PROTOCOL_MINOR: u16 = 9;
+/// - 10: message versions (`docs/design/dn-sync.md` §6.3.1): `MessageRow.parent_id`,
+///   `SyncState.minors` and `versions_on`, and `SyncStart.versions_on`. Once every member is
+///   at 10 the Node switches versions on, and refuses a device below 10 from then on.
+/// - 11: a paired desktop opens a pairing on the Node and answers its check numbers
+///   (`PairStart`, `PairStatus`, `PairAnswer`, `PairCancel` and their answers; ADR-0014 §2:
+///   the device that started the pairing confirms).
+pub const PROTOCOL_MINOR: u16 = 11;
 /// The first minor that applies a removal sent after the message: a device sends its earlier
 /// removals again once the Node it talks to is at this minor or later.
 pub const REMOVAL_MINOR: u16 = 8;
@@ -87,6 +93,9 @@ pub const CONNECT_SIGNIN_MINOR: u16 = 7;
 /// The first minor with the activity messages ([`request_activity`],
 /// [`send_activity_drop`]).
 pub const ACTIVITY_MINOR: u16 = 9;
+/// The first minor with the pairing messages ([`send_pair_start`], [`request_pair_progress`],
+/// [`send_pair_answer`], [`send_pair_cancel`]).
+pub const PAIR_MINOR: u16 = 11;
 /// Most rows one `Activity` page carries, and the most bytes of them (a frame is
 /// [`MAX_FRAME`] until sync is allowed).
 pub const ACTIVITY_PAGE_ROWS: usize = 25;
@@ -463,6 +472,42 @@ pub enum Message {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
     },
+    /// A desktop asks the Node to open a pairing (minor 11, ADR-0014 §2): devices connect to
+    /// `address`, or through the Relay `relay` (https), with `address` as the optional direct
+    /// address. Answered `PairOffer` or `PairRefused`.
+    PairStart {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        address: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relay: Option<String>,
+    },
+    /// The pairing is open: the link (also the QR payload) and when it expires (Unix seconds).
+    PairOffer {
+        link: LinkText,
+        expires_at: u64,
+    },
+    /// The device that opened the pairing asks where it stands. Answered `PairProgress`.
+    PairStatus,
+    /// The device that opened the pairing answers the check numbers it was shown. `attempt`
+    /// and `numbers` are the ones from [`PairProgress::Joining`]: the Node acts only on an
+    /// answer for the exact attempt and numbers it is waiting on, so a stale or replayed
+    /// answer can't confirm another one. Answered `PairProgress`.
+    PairAnswer {
+        accepted: bool,
+        attempt: String,
+        numbers: String,
+    },
+    /// The device that opened the pairing closes it. Answered `Done`.
+    PairCancel,
+    /// Where the pairing stands.
+    PairProgress(PairProgress),
+    /// The pairing wasn't opened. `reason` is a code (`busy`, `licence`, `kind`,
+    /// [`UNAVAILABLE`]); `detail` is one plain sentence, absent for `unavailable`.
+    PairRefused {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
     /// The request was done.
     Done,
     /// A device starts a sync round: how much of the membership chain it has, and what it
@@ -473,6 +518,10 @@ pub enum Message {
         /// What the device has applied, for compaction (minor 1).
         #[serde(default)]
         applied: std::collections::BTreeMap<String, u64>,
+        /// The device has seen message versions on in this group (minor 10): a Node restored
+        /// from a backup records it before it admits anyone else.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        versions_on: bool,
     },
     /// The Node's answer: the chain entries the device lacks, and what the Node has applied.
     SyncState {
@@ -482,6 +531,13 @@ pub enum Message {
         /// any of them asks for a snapshot (minor 1).
         #[serde(default)]
         floor: std::collections::BTreeMap<String, u64>,
+        /// The protocol minor of each current member, by device id; 0 for one not seen since
+        /// it updated (minor 10).
+        #[serde(default)]
+        minors: std::collections::BTreeMap<String, u16>,
+        /// Message versions are on for the group (minor 10).
+        #[serde(default)]
+        versions_on: bool,
     },
     /// A device asks for the Node's current snapshot (minor 1).
     SnapshotRequest,
@@ -576,6 +632,42 @@ pub enum Message {
         detail: Option<String>,
     },
 }
+
+/// Where a pairing that a desktop opened on the Node stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum PairProgress {
+    /// No pairing of this device is open (it ended, or was never opened).
+    None,
+    /// The code is out; no device has used it yet.
+    Waiting { expires_at: u64 },
+    /// A device proved it has the code: compare the numbers (three groups of four digits)
+    /// and answer.
+    Joining {
+        name: String,
+        kind: String,
+        numbers: String,
+        /// Names this joining device's attempt; an answer must carry it with the numbers.
+        attempt: String,
+    },
+    /// The device was added to the group.
+    Paired { name: String },
+    /// The numbers didn't match, or the person said no. Nothing was added.
+    Declined,
+    /// The code ran out before a device used it.
+    Expired,
+    /// Too many wrong tries: the code stopped working.
+    Locked,
+    /// It failed after the numbers were answered, or the Node couldn't go on.
+    Failed { message: String },
+}
+
+/// The refusal code for a pairing another one is open for.
+pub const PAIR_BUSY: &str = "busy";
+/// The refusal code for a pairing the licence doesn't allow.
+pub const PAIR_LICENCE: &str = "licence";
+/// The refusal code for a pairing a device of this kind may not open.
+pub const PAIR_KIND: &str = "kind";
 
 /// The refusal code for a consent the Node couldn't check now; the same request may work
 /// later. The cause stays in the Node's log.
@@ -1082,6 +1174,102 @@ pub async fn send_activity_drop<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
+/// What the Node answered a pairing start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PairStartOutcome {
+    Offer {
+        link: LinkText,
+        expires_at: u64,
+    },
+    /// Refused, nothing opened: the code, and the sentence (none for [`UNAVAILABLE`]).
+    Refused {
+        reason: String,
+        detail: Option<String>,
+    },
+}
+
+fn pair_supported<S>(channel: &Channel<S>) -> Result<()> {
+    if channel.peer_minor < PAIR_MINOR {
+        return Err(SyncError::NodeTooOld {
+            major: PROTOCOL_MAJOR,
+            minor: channel.peer_minor,
+        });
+    }
+    Ok(())
+}
+
+/// A desktop asks the Node to open a pairing. A Node below [`PAIR_MINOR`] is never asked.
+pub async fn send_pair_start<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+    address: Option<String>,
+    relay: Option<String>,
+) -> Result<PairStartOutcome> {
+    pair_supported(channel)?;
+    channel.send(&Message::PairStart { address, relay }).await?;
+    match channel.recv().await? {
+        Message::PairOffer { link, expires_at } => Ok(PairStartOutcome::Offer { link, expires_at }),
+        Message::PairRefused { reason, detail } => Ok(PairStartOutcome::Refused { reason, detail }),
+        Message::Refused { reason } => Err(SyncError::Refused(reason)),
+        _ => Err(SyncError::Protocol(
+            "expected the Node's answer to a pairing start",
+        )),
+    }
+}
+
+async fn pair_progress_answer<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+) -> Result<PairProgress> {
+    match channel.recv().await? {
+        Message::PairProgress(p) => Ok(p),
+        Message::Refused { reason } => Err(SyncError::Refused(reason)),
+        _ => Err(SyncError::Protocol("expected where the pairing stands")),
+    }
+}
+
+/// The desktop that opened the pairing asks where it stands.
+pub async fn request_pair_progress<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+) -> Result<PairProgress> {
+    pair_supported(channel)?;
+    channel.send(&Message::PairStatus).await?;
+    pair_progress_answer(channel).await
+}
+
+/// The desktop that opened the pairing answers the check numbers it was shown: `attempt` and
+/// `numbers` are the ones the Node reported in [`PairProgress::Joining`]. An answer for any
+/// other attempt or numbers is ignored by the Node, which returns where the pairing stands.
+pub async fn send_pair_answer<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+    accepted: bool,
+    attempt: &str,
+    numbers: &str,
+) -> Result<PairProgress> {
+    pair_supported(channel)?;
+    channel
+        .send(&Message::PairAnswer {
+            accepted,
+            attempt: attempt.to_owned(),
+            numbers: numbers.to_owned(),
+        })
+        .await?;
+    pair_progress_answer(channel).await
+}
+
+/// The desktop that opened the pairing closes it.
+pub async fn send_pair_cancel<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+) -> Result<()> {
+    pair_supported(channel)?;
+    channel.send(&Message::PairCancel).await?;
+    match channel.recv().await? {
+        Message::Done => Ok(()),
+        Message::Refused { reason } => Err(SyncError::Refused(reason)),
+        _ => Err(SyncError::Protocol(
+            "expected the Node's answer to a pairing cancel",
+        )),
+    }
+}
+
 async fn send_connect<S: AsyncRead + AsyncWrite + Unpin>(
     channel: &mut Channel<S>,
     request: Message,
@@ -1524,6 +1712,7 @@ async fn check_join<S: AsyncRead + AsyncWrite + Unpin>(
     else {
         return Err(SyncError::Protocol("expected a pairing request"));
     };
+    crate::versions::admit(&lock_db(db), channel.peer_minor)?;
     let existing = DeviceList::by_signing_key(&lock_db(db), &channel.peer)?;
     if let Some(existing) = existing {
         return Err(if existing.is_member() {
@@ -1567,14 +1756,23 @@ pub async fn finish_join<S: AsyncRead + AsyncWrite + Unpin>(
             .await?;
         return Ok(None);
     }
-    let added = DeviceList::add(
-        &lock_db(db),
-        &request.identity,
-        &request.name,
-        request.kind,
-        confirmed_by,
-        now_ms,
-    );
+    // Added with the minor it spoke in, under one lock: until it syncs at 10 or later, it
+    // keeps message versions off for the group (dn-sync.md §6.3.1).
+    let added = {
+        let conn = lock_db(db);
+        crate::versions::admit(&conn, channel.peer_minor).and_then(|()| {
+            let d = DeviceList::add(
+                &conn,
+                &request.identity,
+                &request.name,
+                request.kind,
+                confirmed_by,
+                now_ms,
+            )?;
+            crate::versions::record_minor(&conn, d.id, channel.peer_minor, now_ms.max(0) as u64)?;
+            Ok(d)
+        })
+    };
     channel
         .send(&Message::JoinAnswer {
             accepted: added.is_ok(),
@@ -1597,6 +1795,31 @@ mod tests {
 
     fn pipe() -> (DuplexStream, DuplexStream) {
         duplex(256 * 1024)
+    }
+
+    /// The pairing link is a live one-time secret: no `{:?}` of a message or an outcome that
+    /// holds it (a log line, a panic, an error) shows it, and on the wire it is the plain string.
+    #[test]
+    fn a_pairing_link_is_hidden_from_debug_and_plain_on_the_wire() {
+        let secret = "almend://pair?v=1&a=192.168.1.20:7443&s=SECRETSECRET";
+        let message = Message::PairOffer {
+            link: LinkText::new(secret),
+            expires_at: NOW,
+        };
+        let outcome = PairStartOutcome::Offer {
+            link: LinkText::new(secret),
+            expires_at: NOW,
+        };
+        for shown in [format!("{message:?}"), format!("{outcome:?}")] {
+            assert!(
+                !shown.contains("SECRETSECRET") && !shown.contains("almend://"),
+                "{shown}"
+            );
+            assert!(shown.contains(&NOW.to_string()), "{shown}");
+        }
+        let wire = serde_json::to_string(&message).unwrap();
+        assert!(wire.contains(&format!("\"link\":\"{secret}\"")), "{wire}");
+        assert_eq!(serde_json::from_str::<Message>(&wire).unwrap(), message);
     }
 
     #[tokio::test]
@@ -1927,6 +2150,45 @@ mod tests {
     }
 
     #[test]
+    fn the_pairing_messages_keep_their_wire_shape() {
+        let start = Message::PairStart {
+            address: Some("192.168.1.20:7443".into()),
+            relay: None,
+        };
+        let text = serde_json::to_string(&start).unwrap();
+        assert_eq!(
+            text,
+            r#"{"type":"pair_start","address":"192.168.1.20:7443"}"#
+        );
+        assert_eq!(serde_json::from_str::<Message>(&text).unwrap(), start);
+        let joining = Message::PairProgress(PairProgress::Joining {
+            name: "Phone".into(),
+            kind: "phone".into(),
+            numbers: "4821 0937 5512".into(),
+            attempt: "a1".into(),
+        });
+        let text = serde_json::to_string(&joining).unwrap();
+        assert_eq!(
+            text,
+            r#"{"type":"pair_progress","state":"joining","name":"Phone","kind":"phone","numbers":"4821 0937 5512","attempt":"a1"}"#
+        );
+        assert_eq!(serde_json::from_str::<Message>(&text).unwrap(), joining);
+        assert_eq!(
+            serde_json::to_string(&Message::PairProgress(PairProgress::None)).unwrap(),
+            r#"{"type":"pair_progress","state":"none"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&Message::PairAnswer {
+                accepted: true,
+                attempt: "a1".into(),
+                numbers: "4821 0937 5512".into(),
+            })
+            .unwrap(),
+            r#"{"type":"pair_answer","accepted":true,"attempt":"a1","numbers":"4821 0937 5512"}"#
+        );
+    }
+
+    #[test]
     fn the_activity_messages_keep_their_wire_shape() {
         let req = Message::ActivityRequest {
             after: 7,
@@ -1999,6 +2261,51 @@ mod tests {
         };
         let (next, (asked, dropped)) = tokio::join!(old_node, device);
         for e in [asked, dropped] {
+            assert!(matches!(e, SyncError::NodeTooOld { .. }), "{e}");
+        }
+        assert!(next.is_err(), "nothing was sent: {next:?}");
+    }
+
+    /// A Node at minor 10 (message versions, no pairing messages) is never asked to open a
+    /// pairing: minor 11 includes everything at 10, and 10 is turned away with nothing sent.
+    #[tokio::test]
+    async fn a_node_without_the_pairing_messages_is_not_asked() {
+        const { assert!(PAIR_MINOR > 10 && PROTOCOL_MINOR >= PAIR_MINOR) };
+        let node = DeviceKeys::generate().unwrap();
+        let node_key = node.public().ed25519;
+        let laptop = DeviceKeys::generate().unwrap();
+        let (a, b) = pipe();
+        let old_node = async {
+            let tls = TlsAcceptor::from(Arc::new(server_config(&node).unwrap()))
+                .accept(b)
+                .await
+                .unwrap();
+            let mut ch = Channel::open(TlsStream::Server(tls)).unwrap();
+            ch.recv().await.unwrap();
+            ch.send(&Message::Hello {
+                protocol: PROTOCOL.into(),
+                major: PROTOCOL_MAJOR,
+                minor: PAIR_MINOR - 1,
+            })
+            .await
+            .unwrap();
+            ch.recv().await
+        };
+        let device = async {
+            let mut ch = connect(a, &laptop, &node_key).await.unwrap();
+            let started = send_pair_start(&mut ch, Some("192.168.1.20:7443".into()), None)
+                .await
+                .unwrap_err();
+            let looked = request_pair_progress(&mut ch).await.unwrap_err();
+            let answered = send_pair_answer(&mut ch, true, "a", "1 2 3")
+                .await
+                .unwrap_err();
+            let cancelled = send_pair_cancel(&mut ch).await.unwrap_err();
+            ch.close().await.unwrap();
+            [started, looked, answered, cancelled]
+        };
+        let (next, errors) = tokio::join!(old_node, device);
+        for e in errors {
             assert!(matches!(e, SyncError::NodeTooOld { .. }), "{e}");
         }
         assert!(next.is_err(), "nothing was sent: {next:?}");

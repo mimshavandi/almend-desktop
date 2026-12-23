@@ -1,0 +1,428 @@
+import { useCallback, useEffect, useId, useRef, useState, type RefObject } from "react";
+import type { Api } from "../ipc/commands";
+import { errorCode, errorMessage, type PairOffer, type PairProgress } from "../ipc/types";
+import { Dialog } from "./Dialog";
+import { isolate } from "./isolate";
+import { Button, InlineMessage } from "./primitives";
+import { useToast } from "./toast";
+
+/** How often the Node is asked where the pairing stands. */
+const POLL_MS = 1500;
+
+/** "9:05", or "0:42". */
+export function timeLeftText(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+type Code =
+  | { kind: "making" }
+  | { kind: "error"; message: string; code: string | null }
+  | { kind: "offer"; offer: PairOffer }
+  | { kind: "numbers"; offer: PairOffer; name: string; device: string; numbers: string; attempt: string }
+  | { kind: "ended"; message: string };
+
+/** The code as an image: black on white with a quiet zone in both themes, which a scanner needs (so no theme tokens). */
+function QrCode({ rows, label }: { rows: string[]; label: string }) {
+  const size = rows.length;
+  const quiet = 4;
+  const dark: string[] = [];
+  rows.forEach((row, y) => {
+    for (let x = 0; x < row.length; x++) {
+      if (row.charAt(x) === "1") dark.push(`M${x + quiet} ${y + quiet}h1v1h-1z`);
+    }
+  });
+  const side = size + quiet * 2;
+  return (
+    <svg
+      className="pd-qr"
+      role="img"
+      aria-label={label}
+      viewBox={`0 0 ${side} ${side}`}
+      width={200}
+      height={200}
+      shapeRendering="crispEdges"
+    >
+      <rect width={side} height={side} fill="white" />
+      <path d={dark.join("")} fill="black" />
+    </svg>
+  );
+}
+
+/**
+ * Settings › Devices › Pair a device (design: Devices page, "Pair a device"): this computer
+ * asks its Node for a code, shows it for a phone (a QR code) or another computer (a link),
+ * then shows the check numbers the new device shows too, and sends the person's answer.
+ * The code is the Node's: closing the dialog, or Esc, closes it there. The link is a live
+ * one-time secret, so on the phone path it stays hidden until asked for and has no Copy.
+ */
+export function PairDeviceDialog({
+  api,
+  open,
+  onOpenChange,
+  returnFocusTo,
+  onPaired,
+}: {
+  api: Api;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  returnFocusTo?: RefObject<HTMLElement | null>;
+  onPaired: (name: string) => void;
+}) {
+  const toast = useToast();
+  const [device, setDevice] = useState<"phone" | "computer">("phone");
+  const [code, setCode] = useState<Code>({ kind: "making" });
+  const [showLink, setShowLink] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  const [announce, setAnnounce] = useState("");
+  const [answering, setAnswering] = useState(false);
+  const live = useRef(0);
+  const opened = useRef(false);
+  const stepRef = useRef<HTMLHeadingElement>(null);
+  // The status line: where focus goes when the person asks for a code again, because the
+  // button they pressed is gone by then.
+  const statusRef = useRef<HTMLParagraphElement>(null);
+  const refocus = useRef(false);
+  const againRef = useRef<HTMLButtonElement>(null);
+  const radioName = useId();
+  const onPairedRef = useRef(onPaired);
+  onPairedRef.current = onPaired;
+
+  const make = useCallback(async () => {
+    const token = ++live.current;
+    setCode({ kind: "making" });
+    setShowLink(false);
+    setAnnounce("");
+    opened.current = true;
+    try {
+      const offer = await api.nodePairStart();
+      if (token !== live.current) {
+        void api.nodePairCancel().catch(() => undefined);
+        return;
+      }
+      setNow(Date.now());
+      setCode({ kind: "offer", offer });
+    } catch (e) {
+      if (token !== live.current) return;
+      setCode({ kind: "error", message: errorMessage(e), code: errorCode(e) });
+    }
+  }, [api]);
+
+  // A code is made when the dialog opens, and closed on the Node when it closes.
+  useEffect(() => {
+    if (open) {
+      setDevice("phone");
+      void make();
+      return () => {
+        live.current += 1;
+        if (opened.current) {
+          opened.current = false;
+          void api.nodePairCancel().catch(() => undefined);
+        }
+      };
+    }
+    return undefined;
+  }, [open, make, api]);
+
+  const offer = code.kind === "offer" || code.kind === "numbers" ? code.offer : null;
+  const active = code.kind === "offer" || code.kind === "numbers";
+
+  // Where the Node says the pairing stands.
+  useEffect(() => {
+    if (!open || !active) return;
+    const token = live.current;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const look = async () => {
+      try {
+        const p: PairProgress = await api.nodePairProgress();
+        if (token !== live.current) return;
+        if (p.state === "paired") {
+          // Seen here before the answer call came back (or when it failed): the same end.
+          live.current += 1;
+          opened.current = false;
+          onPairedRef.current(p.name);
+          return;
+        }
+        setCode((current) => next(current, p));
+      } catch (e) {
+        if (token !== live.current) return;
+        setCode({ kind: "ended", message: `Couldn't reach your Node. ${errorMessage(e)}` });
+        return;
+      }
+      timer = setTimeout(() => void look(), POLL_MS);
+    };
+    timer = setTimeout(() => void look(), POLL_MS);
+    return () => {
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, [open, active, api]);
+
+  // The time left, once a second while a code is shown.
+  useEffect(() => {
+    if (!open || offer === null) return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [open, offer]);
+
+  const left = offer === null ? 0 : offer.expires_at - now / 1000;
+  // Polite announcements at one minute left and at the end, not every second.
+  useEffect(() => {
+    if (code.kind !== "offer") return;
+    if (left <= 0) {
+      setCode({ kind: "ended", message: "This code expired." });
+      setAnnounce("This code expired.");
+    } else if (left <= 60 && left > 59) {
+      setAnnounce("One minute left on this code.");
+    }
+  }, [left, code.kind]);
+
+  // On a new step, focus its heading; never a button that answers.
+  useEffect(() => {
+    if (code.kind === "numbers") stepRef.current?.focus();
+  }, [code.kind]);
+
+  // After "Try again" or "Show a new code" the button is gone: focus follows to the status
+  // line, which stays on screen from "Making a code…" through "Waiting for your device to
+  // connect…", or to the new button if it fails again. Focused again on reaching "Waiting":
+  // anything that took focus while the code was being made (#1327) doesn't keep it.
+  useEffect(() => {
+    if (!refocus.current) return;
+    if (code.kind === "making") return statusRef.current?.focus();
+    refocus.current = false;
+    if (code.kind === "offer") statusRef.current?.focus();
+    else if (code.kind === "error" || code.kind === "ended") againRef.current?.focus();
+  }, [code.kind]);
+
+  const again = () => {
+    refocus.current = true;
+    void make();
+  };
+
+  const answer = async (accepted: boolean, shown: { attempt: string; numbers: string }) => {
+    const token = live.current;
+    setAnswering(true);
+    try {
+      const p = await api.nodePairAnswer(accepted, shown.attempt, shown.numbers);
+      if (token !== live.current) return;
+      if (p.state === "paired") {
+        opened.current = false;
+        onPaired(p.name);
+        return;
+      }
+      setCode((current) => next(current, p));
+    } catch (e) {
+      if (token !== live.current) return;
+      setCode({ kind: "ended", message: errorMessage(e) });
+    } finally {
+      setAnswering(false);
+    }
+  };
+
+  const copy = async () => {
+    if (offer === null) return;
+    try {
+      await navigator.clipboard.writeText(offer.link);
+      toast({ tone: "success", title: "Link copied." });
+    } catch (e) {
+      toast({ tone: "error", title: `Couldn't copy the link. ${errorMessage(e)}` });
+    }
+  };
+
+  const numbers = code.kind === "numbers" ? code : null;
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={numbers === null ? "Pair a device" : "Check the numbers"}
+      size="medium"
+      testId="pair-device-dialog"
+      {...(returnFocusTo !== undefined ? { returnFocusTo } : {})}
+    >
+      <div className="dn-dialog-body">
+        <p className="pd-sr" role="status" aria-live="polite">
+          {announce}
+        </p>
+        {numbers !== null ? (
+          <>
+            <h3 ref={stepRef} tabIndex={-1} className="pd-step">
+              <bdi>{numbers.name}</bdi> wants to join
+            </h3>
+            <div role="group" aria-label="Check numbers">
+              <p className="pd-numbers" aria-hidden="true" data-testid="check-numbers" dir="ltr">
+                {numbers.numbers}
+              </p>
+              {/* Read digit by digit, in the groups they are shown in. */}
+              <span className="pd-sr">
+                {numbers.numbers
+                  .split(" ")
+                  .map((group) => group.split("").join(" "))
+                  .join(", ")}
+              </span>
+            </div>
+            <p>
+              Check that your {deviceWord(numbers.device)} shows the same
+              numbers. If they match, the device is added and can reach your chats, files and
+              memory. If not, stop: someone may be between it and your Node.
+            </p>
+            <div className="dn-dialog-actions">
+              <Button disabled={answering} onClick={() => void answer(false, numbers)}>
+                They don't match
+              </Button>
+              <Button variant="primary" disabled={answering} onClick={() => void answer(true, numbers)}>
+                They match
+              </Button>
+            </div>
+          </>
+        ) : (
+          <>
+            <fieldset className="dn-field pd-choice">
+              <legend>Choose a device</legend>
+              {(
+                [
+                  ["phone", "Phone"],
+                  ["computer", "Computer"],
+                ] as const
+              ).map(([value, label]) => (
+                <label key={value}>
+                  <input
+                    type="radio"
+                    name={radioName}
+                    checked={device === value}
+                    autoFocus={value === "phone"}
+                    onChange={() => {
+                      setDevice(value);
+                      setShowLink(false);
+                    }}
+                  />{" "}
+                  {label}
+                </label>
+              ))}
+            </fieldset>
+
+            {code.kind === "error" && (
+              <InlineMessage
+                tone="error"
+                action={
+                  code.code === "node_pair_licence" ||
+                  code.code === "node_pair_kind" ||
+                  code.code === "node_version" ? undefined : (
+                    <Button ref={againRef} size="sm" onClick={again}>
+                      Try again
+                    </Button>
+                  )
+                }
+              >
+                {code.code === "node_pair_busy" ||
+                code.code === "node_pair_licence" ||
+                code.code === "node_pair_kind" ||
+                code.code === "node_version"
+                  ? code.message
+                  : `Couldn't make a code. ${code.message}`}
+              </InlineMessage>
+            )}
+            {code.kind === "ended" && (
+              <InlineMessage
+                tone="warning"
+                action={
+                  <Button ref={againRef} size="sm" onClick={again}>
+                    Show a new code
+                  </Button>
+                }
+              >
+                {code.message}
+              </InlineMessage>
+            )}
+            {code.kind === "offer" && device === "phone" && (
+              <>
+                <div className="pd-qr-wrap">
+                  <QrCode
+                    rows={code.offer.qr}
+                    label="Pairing code for your phone; the link is available under Can't scan?"
+                  />
+                </div>
+                <p>
+                  Open Almend on your phone, choose Pair a Node, and scan this code.
+                </p>
+                <p className="dn-help">
+                  The code works once and expires in 10 minutes. {timeLeftText(left)} left.
+                </p>
+                {showLink ? (
+                  <p className="pd-link" data-testid="pair-link">
+                    {code.offer.link}
+                  </p>
+                ) : (
+                  <div>
+                    <Button variant="ghost" size="sm" onClick={() => setShowLink(true)}>
+                      Can't scan? Show the link
+                    </Button>
+                  </div>
+                )}
+              </>
+            )}
+            {code.kind === "offer" && device === "computer" && (
+              <>
+                <p className="pd-link" data-testid="pair-link">
+                  {code.offer.link}
+                </p>
+                <div>
+                  <Button size="sm" onClick={() => void copy()}>
+                    Copy link
+                  </Button>
+                </div>
+                <p>On the other computer, open Settings › Devices, choose Pair a Node and paste it.</p>
+                <p className="dn-help">
+                  On a Node with no app, run <code>dn node pair</code> there instead. The link works
+                  once and expires in 10 minutes. {timeLeftText(left)} left.
+                </p>
+              </>
+            )}
+            <p ref={statusRef} tabIndex={-1} className="pd-live" role="status">
+              {code.kind === "making"
+                ? "Making a code…"
+                : code.kind === "offer"
+                  ? "Waiting for your device to connect…"
+                  : ""}
+            </p>
+          </>
+        )}
+        {numbers === null && (
+          <div className="dn-dialog-actions">
+            <Button variant="ghost" onClick={() => onOpenChange(false)}>
+              Cancel
+            </Button>
+          </div>
+        )}
+      </div>
+    </Dialog>
+  );
+}
+
+/** What the joining device is called in "Check that your … shows the same numbers". */
+function deviceWord(kind: string): string {
+  return kind === "phone" ? "phone" : kind === "node" ? "Node" : "computer";
+}
+
+/** What the Node's answer changes on screen. */
+function next(current: Code, p: PairProgress): Code {
+  if (current.kind !== "offer" && current.kind !== "numbers") return current;
+  const offer = current.offer;
+  switch (p.state) {
+    case "waiting":
+      return current.kind === "numbers" ? { kind: "offer", offer } : current;
+    case "joining":
+      return { kind: "numbers", offer, name: p.name, device: p.kind, numbers: p.numbers, attempt: p.attempt };
+    case "declined":
+      return { kind: "ended", message: "Pairing stopped. Nothing was shared. Start again with a new code." };
+    case "expired":
+      return { kind: "ended", message: "This code expired." };
+    case "locked":
+      return { kind: "ended", message: "Too many wrong attempts. This code stopped working." };
+    case "failed":
+      return { kind: "ended", message: p.message };
+    case "none":
+      return { kind: "ended", message: "This code stopped working." };
+    case "paired":
+      // The dialog that answered closes itself; a poll that sees it first does the same.
+      return { kind: "ended", message: `${isolate(p.name)} was added.` };
+  }
+}

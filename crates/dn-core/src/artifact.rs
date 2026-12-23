@@ -49,6 +49,9 @@ pub enum ArtifactCapability {
     #[serde(rename = "files.save")]
     #[cfg_attr(feature = "ts", ts(rename = "files.save"))]
     FilesSave,
+    /// The sites the person allowed for this artifact (`window.almend.fetch`, ADR-0024
+    /// Amendment E): exact host names, kept in `artifact_sites`; the grant says the list is on.
+    Network,
 }
 
 /// One file of a multi-file artifact (ADR-0024 §2): a relative path and its content.

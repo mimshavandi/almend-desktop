@@ -291,6 +291,7 @@ mod tests {
             redacted: false,
             web_citations: vec![],
             search_suggestions: None,
+            versions: None,
         };
         m.tool_calls = vec![dn_core::chat::ToolCall {
             id: "b1".into(),

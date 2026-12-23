@@ -1,7 +1,18 @@
-**Preview build, unsigned.** Almend Desktop {{VERSION}}, from commit {{COMMIT}}. Settings › General › About shows "Preview build (unsigned), commit {{SHORT}}".
+<!-- mac:unsigned -->
+**Preview build, unsigned.**
+<!-- /mac:unsigned -->
+<!-- mac:signed -->
+**Preview build. The macOS installers are signed and notarized; the Windows and Linux ones are unsigned.**
+<!-- /mac:signed -->
+Almend Desktop {{VERSION}}, from commit {{COMMIT}}. Settings › About shows "Preview build (unsigned), commit {{SHORT}}".
 
 These installers are for trying the app early. Please know that:
+<!-- mac:unsigned -->
 - **They are not signed or notarized.** Your operating system will warn you before the first launch; see "Opening the app" below.
+<!-- /mac:unsigned -->
+<!-- mac:signed -->
+- **The macOS installers are signed with a Developer ID and notarized by Apple**, so macOS opens them without a warning. The Windows and Linux installers are not signed: your system will warn you before the first launch; see "Opening the app" below.
+<!-- /mac:signed -->
 - **They don't update themselves.** A preview build never checks for updates. To get a newer preview, download it and install it over this one.
 - **Reinstall once signed builds arrive.** Signed releases will be able to update themselves; a preview can't move to them on its own. When they are out, install the signed build over the preview.
 - **Your chats and settings are kept** when you install a newer preview or a signed build over this one, on every OS (tested on each installer before this release). They live outside the app:
@@ -35,10 +46,15 @@ Check a download against `SHA256SUMS.txt`:
 ## Opening the app
 **macOS** (11 Big Sur or later)
 1. Open the `.dmg` and drag **Almend Desktop** to Applications.
+<!-- mac:unsigned -->
 2. Open it once. macOS says it can't check the app for malicious software. Click **Done** (or Cancel).
 3. Open **System Settings › Privacy & Security**, scroll down to "Almend Desktop was blocked", click **Open Anyway** and confirm. On macOS 14 and earlier you can also right-click (Control-click) the app › **Open** › **Open**.
 
 Or, in Terminal: `xattr -dr com.apple.quarantine "/Applications/Almend Desktop.app"`
+<!-- /mac:unsigned -->
+<!-- mac:signed -->
+2. Open it. macOS checks the app with Apple and opens it; it may ask you once to confirm opening an app downloaded from the internet.
+<!-- /mac:signed -->
 
 **Windows**
 1. Run the `-setup.exe`. It installs for you only and doesn't need an administrator.
