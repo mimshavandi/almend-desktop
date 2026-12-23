@@ -60,7 +60,7 @@ What the numbers say:
 
 ## Hosted models
 
-Anthropic: run (owner-approved key, three repeats each). **The first call was refused for almost
+Anthropic: run (three repeats each). **The first call was refused for almost
 every request, for the same reason:** the model wrote `"version": 1.0` (a number) where the catalog
 wants the text `"1.0"` (Haiku 29 of 64 first refusals, Sonnet 42 of 42; Haiku's other refusals left
 `version` out). The refusal names the problem and the model fixed it on the second call, which is
