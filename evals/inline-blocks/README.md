@@ -19,13 +19,17 @@ match the request.
 | gpt-oss 20B Q4_K_M, shipped wording | 5 / 14 | 5 / 14 | 0 / 12 | 1 | no |
 | Claude Haiku 5.5, hosted, 3 repeats | 37 / 42 | 1 / 42 | 0 / 36 | 64 | yes |
 | Claude Sonnet 5.5, hosted, 3 repeats | 42 / 42 | 0 / 42 | 0 / 36 | 64 | yes |
+| Claude Haiku 5.5, through the app's Anthropic adapter, 1 pass | 13 / 14 | 0 / 14 | 0 / 12 | 20 | yes |
+| Claude Sonnet 5.5, through the app's Anthropic adapter, 1 pass | 14 / 14 | 0 / 14 | 0 / 12 | 23 | yes |
 | gpt-oss 20B, before: one example call | 4 / 14 | 4 / 14 | 0 / 12 | 0 | |
 | gpt-oss 20B, before: no example call | 0 / 14 | 0 / 14 | 0 / 12 | 35 | |
 
-**The Claude rows were measured through Anthropic's OpenAI-compatible endpoint
-(`https://api.anthropic.com/v1`), not through the app's own Anthropic adapter.** They show the
-model and this schema, not the request the app sends. Both models are on `MEASURED` on that basis,
-and the native-path check (#1203) must land before the next preview release.
+**The three-repeat Claude rows were measured through Anthropic's OpenAI-compatible endpoint
+(`https://api.anthropic.com/v1`). The two "through the app's Anthropic adapter" rows were run with
+`dn eval blocks --provider anthropic` (#1203), which builds the same adapter the app uses.** Both
+ways give the same result: right component 13 to 14 of 14, 0 of 12 false positives, and the first
+call refused every time for the same reason (`version` written as a number, or left out). So the
+`version` mistake is the models' and not the compatibility endpoint's.
 
 **Wording provenance.** The Claude and gpt-oss "shipped wording" rows used the tool description
 committed in this PR, SHA-256 `5c2d68e6bab7d4d05c2a3f6e16cd386d6d7c0977099ae4bee0b687a132933290`
@@ -63,8 +67,8 @@ wants the text `"1.0"` (Haiku 29 of 64 first refusals, Sonnet 42 of 42; Haiku's 
 why the right-component counts are high and first-call acceptance near zero. Adding "never the
 number 1.0" to the tool description moved Haiku from 5 of 14 to 12 of 14 right on one pass but did
 not stop the first-call mistake; Sonnet with an older wording (not committed, so not in the result files) was about 41 of 42. In the app that
-mistake costs one extra model step per block. Whether the app's native Anthropic request has the
-same problem is not known; this run did not go through it. Not run: OpenAI and Gemini.
+mistake costs one extra model step per block. The app's own Anthropic adapter shows the same
+problem (`--provider anthropic`, the two result files ending in `-native`). Not run: OpenAI and Gemini.
 
 `dn eval blocks` takes any OpenAI-compatible endpoint:
 
@@ -73,10 +77,14 @@ OPENAI_API_KEY=... dn eval blocks <model-name> --endpoint https://api.openai.com
   --api-key-env OPENAI_API_KEY --repeats 3 --out report.json
 ```
 
-An Anthropic or Gemini model needs an endpoint that speaks the OpenAI chat format with tool
-calls; the same flags apply. That route was not tried here, and the provider-native request
-(structured-output mode) is a different code path from this one, so a run through it measures the
-model, not the adapter.
+To run through the app's own adapter instead, give a provider and the model's id:
+
+```
+ANTHROPIC_API_KEY=... dn eval blocks claude-haiku-5-5 --provider anthropic --out report.json
+```
+
+`--provider` is `anthropic`, `openai` or `gemini`; the key comes from `--api-key-env` (default
+`ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY`). OpenAI and Gemini were not run.
 
 Cost of the Anthropic runs: about 14 passes of 26 prompts across both models (including two
 exploratory passes and a rerun after changing the wording); I did not log token usage, and by my

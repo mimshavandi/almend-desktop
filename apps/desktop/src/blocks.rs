@@ -59,9 +59,9 @@ use dn_blocks::{EVAL_PLAIN as PLAIN, EVAL_WANTED as WANTED};
 /// does one that was measured and fell short: a block shown for every request makes chats
 /// worse. Not listed because they fell short: Llama 3.2 3B Q4_K_M (10 of 14 right, 12 of 12
 /// false positives) and gpt-oss 20B Q4_K_M (5 of 14 right). The two below were measured with
-/// `dn eval blocks --repeats 3` through Anthropic's OpenAI-compatible endpoint, not the app's
-/// own Anthropic adapter (`evals/inline-blocks`): re-check them through the adapter (#1203)
-/// before the next preview release.
+/// `dn eval blocks --repeats 3` through Anthropic's OpenAI-compatible endpoint, and once more
+/// through the app's own Anthropic adapter (`--provider anthropic`, #1203), with the same result
+/// (`evals/inline-blocks`).
 pub const MEASURED: &[Measured] = &[
     Measured {
         model: "byok:anthropic:claude-haiku-5-5",
