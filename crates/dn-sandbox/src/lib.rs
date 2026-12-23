@@ -699,14 +699,19 @@ impl MemoryWatch {
     /// Windows: whether the OS said a process reached the job's memory limit, which it
     /// enforces by refusing allocations, so the program fails without saying why. The job's
     /// completion port carries that message.
-    fn job_hit_its_limit(&self) -> bool {
+    fn job_hit_its_limit(&self) -> Result<bool, String> {
         #[cfg(windows)]
         {
-            self.job.as_ref().is_some_and(winjob::Job::limit_hit)
+            match &self.job {
+                Some(job) => job
+                    .limit_hit()
+                    .map_err(|e| format!("its job's events could not be read: {e}")),
+                None => Ok(false),
+            }
         }
         #[cfg(not(windows))]
         {
-            false
+            Ok(false)
         }
     }
 
@@ -714,10 +719,10 @@ impl MemoryWatch {
     fn gone(&self) -> MemoryCheck {
         let hit = self.job_hit_its_limit();
         self.end_job();
-        if hit {
-            MemoryCheck::LimitReached
-        } else {
-            MemoryCheck::Gone
+        match hit {
+            Ok(true) => MemoryCheck::LimitReached,
+            Ok(false) => MemoryCheck::Gone,
+            Err(why) => MemoryCheck::Unmeasurable(why),
         }
     }
 
@@ -778,10 +783,18 @@ impl MemoryWatch {
                 }
                 // Over the limit already (so the job refused it): the OS said so, or measure it
                 // plainly.
-                if self.job_hit_its_limit() {
-                    self.end_job();
-                    stop_tree(&sys, root, &[]);
-                    return MemoryCheck::LimitReached;
+                match self.job_hit_its_limit() {
+                    Ok(true) => {
+                        self.end_job();
+                        stop_tree(&sys, root, &[]);
+                        return MemoryCheck::LimitReached;
+                    }
+                    Ok(false) => {}
+                    Err(why) => {
+                        self.end_job();
+                        stop_tree(&sys, root, &[]);
+                        return MemoryCheck::Unmeasurable(why);
+                    }
                 }
                 let tree = tree_of(&sys, root, &[]);
                 let used: u64 = tree
@@ -798,10 +811,18 @@ impl MemoryWatch {
                 };
             }
         };
-        if self.job_hit_its_limit() {
-            self.end_job();
-            stop_tree(&sys, root, &members);
-            return MemoryCheck::LimitReached;
+        match self.job_hit_its_limit() {
+            Ok(true) => {
+                self.end_job();
+                stop_tree(&sys, root, &members);
+                return MemoryCheck::LimitReached;
+            }
+            Ok(false) => {}
+            Err(why) => {
+                self.end_job();
+                stop_tree(&sys, root, &members);
+                return MemoryCheck::Unmeasurable(why);
+            }
         }
         let tree = tree_of(&sys, root, &members);
         let used: u64 = tree
@@ -1548,7 +1569,7 @@ mod windows_memory_watch_tests {
         let job = super::winjob::Job::around(child.id(), 1, started_secs(child.id())).unwrap();
         let mut said = false;
         for _ in 0..50 {
-            if job.limit_hit() {
+            if job.limit_hit().unwrap() {
                 said = true;
                 break;
             }

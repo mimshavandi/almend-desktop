@@ -19,7 +19,9 @@
 use std::cell::Cell;
 use std::io;
 use std::ptr::{null, null_mut};
-use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
+};
 use windows_sys::Win32::System::IO::{
     CreateIoCompletionPort, GetQueuedCompletionStatus, OVERLAPPED,
 };
@@ -226,7 +228,7 @@ impl Job {
     /// Whether the OS has said a process hit the job's memory limit: reads what is waiting on
     /// the port, and remembers it, so the answer stays true once seen.
     #[allow(unsafe_code)]
-    pub(crate) fn limit_hit(&self) -> bool {
+    pub(crate) fn limit_hit(&self) -> io::Result<bool> {
         loop {
             let (mut message, mut key, mut overlapped): (u32, usize, *mut OVERLAPPED) =
                 (0, 0, null_mut());
@@ -242,8 +244,14 @@ impl Job {
                 )
             };
             if got == 0 {
-                // Nothing waiting (a timeout), or the port can't be read: either way, no news.
-                return self.limit_hit.get();
+                let error = io::Error::last_os_error();
+                // Nothing waiting is a timeout; anything else is the port failing, which is
+                // said, never taken for "no news".
+                return if error.raw_os_error() == Some(WAIT_TIMEOUT as i32) {
+                    Ok(self.limit_hit.get())
+                } else {
+                    Err(error)
+                };
             }
             if message == MSG_JOB_MEMORY_LIMIT || message == MSG_PROCESS_MEMORY_LIMIT {
                 self.limit_hit.set(true);
