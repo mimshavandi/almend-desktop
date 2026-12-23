@@ -5,8 +5,8 @@
 //! - It's checked when the Node starts and again at least once a day, and at the moment it
 //!   ends. Nothing is ever sent anywhere.
 //! - Without a licence, or with one that can't be used, the Node doesn't start and pairing
-//!   refuses. A licence that ended keeps the Node answering devices' status requests (the
-//!   owner's choice, 2026-11-27) so they can say why, but it doesn't sync, run jobs or pair.
+//!   refuses. A licence that ended keeps the Node answering devices' status requests so
+//!   they can say why, but it doesn't sync, run jobs or pair.
 //!   Nothing is locked or deleted.
 
 use std::sync::RwLock;

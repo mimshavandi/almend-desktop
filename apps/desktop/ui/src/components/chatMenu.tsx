@@ -1,4 +1,4 @@
-// The chat's actions (design: ChatMenu, approved 2026-12-19): one list of entries, opened from
+// The chat's actions (design: ChatMenu): one list of entries, opened from
 // the sidebar row's "…" and from the chat title in the top bar, so both always offer the same.
 
 import { FolderInput, FolderPlus, Pencil, Trash2 } from "lucide-react";
