@@ -104,7 +104,7 @@ fn lock(dest: &Path) -> Result<std::fs::File, DownloadError> {
 }
 
 /// Free bytes on the volume holding `dir` (`None` if it can't be told).
-fn free_space(dir: &Path) -> Option<u64> {
+pub fn free_space(dir: &Path) -> Option<u64> {
     let dir = strip_verbatim(std::fs::canonicalize(dir).ok()?);
     let disks = sysinfo::Disks::new_with_refreshed_list();
     disks

@@ -25,6 +25,9 @@ function row(over: Partial<ActivityRow>): ActivityRow {
     arguments: '{"title":"Bug"}',
     fingerprint: null,
     via_device: null,
+    settle_key: null,
+    confirmed: false,
+    answered_at_ms: null,
     chat_title: "Planning",
     ...over,
   };
@@ -46,7 +49,7 @@ const NODE: NodeActivityStatus = { ...NO_NODE, paired: true, name: "Home server"
 
 function api(view: Partial<ActivityView>, extra: Partial<Api> = {}): Api {
   return {
-    listActivity: vi.fn(async () => ({ entries: [], more: false, keep_full_text: false, unrecorded: 0, ...view })),
+    listActivity: vi.fn(async () => ({ entries: [], more: false, keep_full_text: false, unrecorded: 0, waiting: 0, ...view })),
     deleteActivity: vi.fn(async () => null),
     setActivityFullText: vi.fn(async () => null),
     nodeActivityStatus: vi.fn(async () => NO_NODE),
@@ -87,7 +90,7 @@ describe("ActivityLog", () => {
   });
 
   it("waits for a pause in typing before it searches", async () => {
-    const list = vi.fn(async () => ({ entries: [], more: false, keep_full_text: false, unrecorded: 0 }));
+    const list = vi.fn(async () => ({ entries: [], more: false, keep_full_text: false, unrecorded: 0, waiting: 0 }));
     render(<ActivityLog api={api({}, { listActivity: list } as Partial<Api>)} />);
     await screen.findByText("When a tool runs, it shows up here.");
     const box = screen.getByLabelText("Search tools and chats");
@@ -99,7 +102,7 @@ describe("ActivityLog", () => {
   });
 
   it("drops a late answer to an older filter", async () => {
-    const view = (title: string) => ({ entries: [row({ id: 1, title })], more: false, keep_full_text: false, unrecorded: 0 });
+    const view = (title: string) => ({ entries: [row({ id: 1, title })], more: false, keep_full_text: false, unrecorded: 0, waiting: 0 });
     let release: (v: ReturnType<typeof view>) => void = () => {};
     const list = vi
       .fn()
@@ -118,7 +121,7 @@ describe("ActivityLog", () => {
   });
 
   it("says when nothing was recorded, and when a filter matches nothing", async () => {
-    const list = vi.fn(async () => ({ entries: [], more: false, keep_full_text: false, unrecorded: 0 }));
+    const list = vi.fn(async () => ({ entries: [], more: false, keep_full_text: false, unrecorded: 0, waiting: 0 }));
     render(<ActivityLog api={api({}, { listActivity: list } as Partial<Api>)} />);
     expect(await screen.findByText("When a tool runs, it shows up here.")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Search tools and chats"), { target: { value: "zzz" } });
@@ -127,6 +130,25 @@ describe("ActivityLog", () => {
     await waitFor(() => expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ text: "zzz" })));
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
     await waitFor(() => expect(screen.queryByText("No activity matches.")).toBeNull());
+  });
+
+  it("the three filters share one pattern, a label above the control, and Delete sits in the header", async () => {
+    const { container } = render(<ActivityLog api={api({})} />);
+    await screen.findByText("When a tool runs, it shows up here.");
+    const filters = container.querySelector(".filter-bar")!;
+    const fields = [...filters.children];
+    expect(fields).toHaveLength(3);
+    for (const [i, label] of ["Search tools and chats", "Who asked", "Result"].entries()) {
+      // The search sits in a wrapper that also holds the magnifier, inside the input's box.
+      const field = i === 0 ? fields[0]!.querySelector(".dn-field")! : fields[i]!;
+      expect(field.classList.contains("dn-field")).toBe(true);
+      // The label is the field's first child, so it is drawn above the control.
+      expect(field.firstElementChild?.tagName).toBe("LABEL");
+      expect(field.firstElementChild?.textContent).toBe(label);
+    }
+    const del = screen.getByRole("button", { name: "Delete activity" });
+    expect(filters.contains(del)).toBe(false);
+    expect(del.closest(".card-head")).not.toBeNull();
   });
 
   it("warns when calls couldn't be recorded, with the count, and hides it at zero", async () => {
@@ -157,7 +179,7 @@ describe("ActivityLog", () => {
   });
 
   it("shows a load error with Retry", async () => {
-    const list = vi.fn().mockRejectedValueOnce({ code: "x", message: "Couldn't read activity." }).mockResolvedValue({ entries: [], more: false, keep_full_text: false, unrecorded: 0 });
+    const list = vi.fn().mockRejectedValueOnce({ code: "x", message: "Couldn't read activity." }).mockResolvedValue({ entries: [], more: false, keep_full_text: false, unrecorded: 0, waiting: 0 });
     render(<ActivityLog api={api({}, { listActivity: list } as Partial<Api>)} />);
     expect(await screen.findByText("Couldn't read activity.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -183,7 +205,7 @@ describe("ActivityLog", () => {
   it("says a Node isn't reachable, that it is tried again, and that a Delete is still to be heard; Retry asks again", async () => {
     const down = { ...NODE, failures: 1, delete_pending: true, last_copied_ms: NOW.getTime() - 2 * 3_600_000, problem: { code: "node_unreachable", message: "x" } };
     const retry = vi.fn(async () => NODE);
-    const list = vi.fn(async () => ({ entries: [], more: false, keep_full_text: false, unrecorded: 0 }));
+    const list = vi.fn(async () => ({ entries: [], more: false, keep_full_text: false, unrecorded: 0, waiting: 0 }));
     render(<ActivityLog now={() => NOW} api={withNode(down, { retryNodeActivity: retry, listActivity: list } as Partial<Api>)} />);
     expect(
       await screen.findByText(whole(/Home server isn't reachable, so its latest activity isn't shown \(last copied 2 hours ago\)\. We keep\s+trying\./)),
@@ -218,7 +240,7 @@ describe("ActivityLog", () => {
       via_device: "Work laptop",
     });
     Element.prototype.scrollIntoView = vi.fn();
-    const list = vi.fn(async () => ({ entries: [copied], more: false, keep_full_text: false, unrecorded: 0 }));
+    const list = vi.fn(async () => ({ entries: [copied], more: false, keep_full_text: false, unrecorded: 0, waiting: 0 }));
     render(<ActivityLog now={() => NOW} api={withNode(NODE, { listActivity: list } as Partial<Api>)} />);
     expect(await screen.findByText(whole(/Node · Home server · Digest · Morning · A held answer from Work laptop/))).toBeTruthy();
     fireEvent.click(screen.getByRole("combobox", { name: /Who asked/ }));
@@ -234,7 +256,7 @@ describe("ActivityLog", () => {
       fireEvent.click(screen.getByRole("button", { name: "Delete activity" }));
       await screen.findByText("Delete all activity?");
     };
-    await open(withNode(NODE, { listActivity: vi.fn(async () => ({ entries: [row({})], more: false, keep_full_text: false, unrecorded: 0 })) } as Partial<Api>));
+    await open(withNode(NODE, { listActivity: vi.fn(async () => ({ entries: [row({})], more: false, keep_full_text: false, unrecorded: 0, waiting: 0 })) } as Partial<Api>));
     expect(screen.getByText(/A paired Node keeps its own entries; Delete activity asks it to drop them too/)).toBeTruthy();
     expect(screen.getByText("If you unpair the Node before then, it keeps its entries until you delete them on it.")).toBeTruthy();
     expect(screen.getByText("A Node you pair later is also asked to drop its entries from before this Delete.")).toBeTruthy();
@@ -248,7 +270,7 @@ describe("ActivityLog", () => {
   it("isolates what the Node sent, so a right-to-left override can't reorder our words, and shows a long message whole", async () => {
     const evil = { ...NODE, name: "\u202Efdp.exe", failures: 1, problem: { code: "node_refused", message: "\u202Eboom ".repeat(10) + "y".repeat(10_000) } };
     const copied = row({ id: 5, source: "n1", who: { kind: "addon", id: "d", name: "\u202EDigest", job: "\u202EJob" }, approval: "held", via_device: "\u202EPhone" });
-    const list = vi.fn(async () => ({ entries: [copied], more: false, keep_full_text: false, unrecorded: 0 }));
+    const list = vi.fn(async () => ({ entries: [copied], more: false, keep_full_text: false, unrecorded: 0, waiting: 0 }));
     const { container } = render(<ActivityLog now={() => NOW} api={withNode(evil, { listActivity: list } as Partial<Api>)} />);
     await screen.findByText(whole(/Node · .*Digest/));
     const bdis = [...container.querySelectorAll("bdi")].map((b) => b.textContent);
@@ -271,8 +293,44 @@ describe("ActivityLog", () => {
 
   it("labels a Node's row with a single Node when its name isn't known", async () => {
     const copied = row({ id: 5, source: "n1", who: { kind: "addon", id: "d", name: "Digest", job: null } });
-    const list = vi.fn(async () => ({ entries: [copied], more: false, keep_full_text: false, unrecorded: 0 }));
+    const list = vi.fn(async () => ({ entries: [copied], more: false, keep_full_text: false, unrecorded: 0, waiting: 0 }));
     render(<ActivityLog now={() => NOW} api={api({}, { listActivity: list } as Partial<Api>)} />);
     expect(await screen.findByText(whole(/ · Node · Digest · You \(this call\)/))).toBeTruthy();
+  });
+
+  it("asks whether a call with an unknown outcome happened, saves the answer, and lets it be changed", async () => {
+    const waiting = row({ id: 5, title: "Send mail", outcome: "waiting", settle_key: "k1", arguments: null });
+    const answered = row({ id: 5, title: "Send mail", outcome: "done", settle_key: "k1", confirmed: true, answered_at_ms: at(14), arguments: null });
+    let current = waiting;
+    const resolve = vi.fn(async () => {
+      current = answered;
+      return null;
+    });
+    const reopen = vi.fn(async () => {
+      current = waiting;
+      return null;
+    });
+    const list = vi.fn(async () => ({ entries: [current], more: false, keep_full_text: false, unrecorded: 0, waiting: current === waiting ? 1 : 0 }));
+    render(<ActivityLog api={api({}, { listActivity: list, resolveUnknownOutcome: resolve, reopenUnknownOutcome: reopen } as Partial<Api>)} now={() => NOW} />);
+    expect(await screen.findByText(/1 call needs your answer/)).toBeTruthy();
+    expect(screen.getByText("Almend won't run it again by itself.")).toBeTruthy();
+    expect(screen.queryByText(/Retry|Run again/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Yes, it happened/ }));
+    await waitFor(() => expect(resolve).toHaveBeenCalledWith("k1", true));
+    expect(await screen.findByText(/You said this happened/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Change answer/ }));
+    await waitFor(() => expect(reopen).toHaveBeenCalledWith("k1"));
+    expect(await screen.findByRole("group", { name: "Did Send mail happen?" })).toBeTruthy();
+  });
+
+  it("says so when the answer didn't save, and keeps the buttons", async () => {
+    const waiting = row({ id: 5, title: "Send mail", outcome: "waiting", settle_key: "k1" });
+    const resolve = vi.fn(async () => {
+      throw new Error("no");
+    });
+    render(<ActivityLog api={api({ entries: [waiting], waiting: 1 }, { resolveUnknownOutcome: resolve } as Partial<Api>)} now={() => NOW} />);
+    fireEvent.click(await screen.findByRole("button", { name: /No, it didn't/ }));
+    expect(await screen.findByText("Couldn't save your answer. Try again.")).toBeTruthy();
+    expect((screen.getByRole("button", { name: /No, it didn't/ }) as HTMLButtonElement).disabled).toBe(false);
   });
 });

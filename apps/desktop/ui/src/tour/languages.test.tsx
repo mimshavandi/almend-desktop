@@ -123,7 +123,7 @@ describe.each(LANGS)("the tour in %s", (lang) => {
     expect(within(card).getByRole("button", { name: t.card.hide })).toBeTruthy();
     for (const id of ITEMS) {
       const row = screen.getByTestId(`tour-item-${id}`);
-      expect(text(row.querySelector(".tour-item-label")).trim()).toBe(id === "node" ? `${t.steps.node.label} ${t.card.pro}` : t.steps[id].label);
+      expect(text(row.querySelector(".tour-item-label")).trim()).toBe(id === "node" ? `${t.steps.node.label} ${t.card.forTeams}` : t.steps[id].label);
     }
     const note = (id: ItemId) => text(screen.getByTestId(`tour-item-${id}`).querySelector(".dn-help"));
     expect(note("get-model")).toBe(t.card.next);

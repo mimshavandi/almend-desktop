@@ -42,7 +42,7 @@ function fake(initial: McpServersView, activity: McpSandboxActivity[] = []) {
         ...view,
         servers: [
           ...view.servers.filter((s) => s.id !== input.id),
-          { id: input.id, name: input.name ?? input.id, status: null, transport: { type: "stdio", command: "x", args: [], env: [], sandbox: { mode: "unsandboxed" } } },
+          { id: input.id, name: input.name ?? input.id, status: null, transport: { type: "stdio", command: "x", args: [], env: [], sandbox: { mode: "unsandboxed" }, memory_mb: 1024, call_seconds: 120 } },
         ],
       };
       return view;
@@ -128,6 +128,8 @@ describe("McpServersCard", () => {
           env: [{ name: "API_TOKEN", secret: true, value: "s3cret" }],
           // A new server starts in the sandbox: no hosts, no folders.
           sandbox: { mode: "sandboxed", allow: [], read: [], executables: [] },
+          // The limits start at 1 GB and 2 minutes.
+          limits: { memory_mb: 1024, call_seconds: 120 },
         },
       },
     });
@@ -227,7 +229,7 @@ describe("McpServersCard", () => {
       id: "pkg",
       name: "Package",
       status: null,
-      transport: { type: "stdio", command: "npx", args: ["pkg-a"], env: [{ name: "API_TOKEN", secret: true, value: null, stored: true }], sandbox: { mode: "unsandboxed" } },
+      transport: { type: "stdio", command: "npx", args: ["pkg-a"], env: [{ name: "API_TOKEN", secret: true, value: null, stored: true }], sandbox: { mode: "unsandboxed" }, memory_mb: 1024, call_seconds: 120 },
     };
     const { api } = fake({ servers: [local], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } });
     ui(api);
@@ -298,7 +300,7 @@ describe("McpServersCard", () => {
     id,
     name,
     status: { server_id: id, name, state: "connected", message: null, tools: 3, review: 0, revision: 0 },
-    transport: { type: "stdio", command: "/usr/local/bin/mcp-" + id, args: [], env: [], sandbox: how },
+    transport: { type: "stdio", command: "/usr/local/bin/mcp-" + id, args: [], env: [], sandbox: how, memory_mb: 1024, call_seconds: 120 },
   });
   const sbx = { available: true, problem: null, state_root: "/data/mcp" };
 
@@ -382,8 +384,41 @@ describe("McpServersCard", () => {
     expect(calls.some(([k]) => k === "save")).toBe(false);
     expect(screen.queryByRole("button", { name: /Add invalid request/ })).toBeNull();
     fireEvent.click(screen.getByRole("radio", { name: /Run without sandbox/ }));
-    expect(screen.getByText(/can read your files and reach the internet/)).toBeTruthy();
+    expect(screen.getByText(/can read and change your files and reach the internet/)).toBeTruthy();
     expect(screen.queryByLabelText("Allowed hosts")).toBeNull();
+  });
+
+  it("full access shows the command and needs 'I trust this program' to save; the limits are sent", async () => {
+    const { api, calls } = fake({ servers: [], local_servers_allowed: true, sandbox: sbx });
+    ui(api);
+    fireEvent.click(await screen.findByRole("button", { name: "Add tool server" }));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Raw" } });
+    fireEvent.change(screen.getByLabelText("Command"), { target: { value: "/usr/bin/raw" } });
+    fireEvent.change(screen.getByLabelText("Memory limit (MB)"), { target: { value: "2048" } });
+    fireEvent.change(screen.getByLabelText("Longest a call may take (seconds)"), { target: { value: "30" } });
+    fireEvent.click(screen.getByRole("radio", { name: /Run without sandbox/ }));
+    expect(screen.getByTestId("full-access-confirm").textContent).toContain("/usr/bin/raw");
+    fireEvent.click(screen.getByRole("button", { name: "Add tool server" }));
+    expect(await screen.findByText(/tick “I trust this program”/)).toBeTruthy();
+    expect(calls.some(([k]) => k === "save")).toBe(false);
+    fireEvent.click(screen.getByRole("checkbox", { name: "I trust this program" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add tool server" }));
+    await waitFor(() => expect(calls.some(([k]) => k === "save")).toBe(true));
+    const sent = calls.find(([k]) => k === "save")?.[1] as { input: { transport: Record<string, unknown> } };
+    expect(sent.input.transport["sandbox"]).toEqual({ mode: "unsandboxed", trusted: true });
+    expect(sent.input.transport["limits"]).toEqual({ memory_mb: 2048, call_seconds: 30 });
+  });
+
+  it("refuses a memory or time limit that is not a whole number in range", async () => {
+    const { api, calls } = fake({ servers: [], local_servers_allowed: true, sandbox: sbx });
+    ui(api);
+    fireEvent.click(await screen.findByRole("button", { name: "Add tool server" }));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Notes" } });
+    fireEvent.change(screen.getByLabelText("Command"), { target: { value: "/usr/bin/notes" } });
+    fireEvent.change(screen.getByLabelText("Memory limit (MB)"), { target: { value: "0" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add tool server" }));
+    expect(await screen.findByText(/memory limit is a whole number of MB/)).toBeTruthy();
+    expect(calls.some(([k]) => k === "save")).toBe(false);
   });
 
   it("picks folders, removes them by name, and refuses a relative command or an IP address on Save", async () => {
@@ -414,7 +449,7 @@ describe("McpServersCard", () => {
       name: "Gmail",
       status: null,
       cloud_consent: { allowed: false, asked: true },
-      transport: { type: "stdio", command: "x", args: [], env: [], sandbox: { mode: "unsandboxed" } },
+      transport: { type: "stdio", command: "x", args: [], env: [], sandbox: { mode: "unsandboxed" }, memory_mb: 1024, call_seconds: 120 },
     };
     const plain: McpServersView["servers"][number] = { ...gmail, id: "plain", name: "Plain", cloud_consent: null };
     const { api, calls } = fake({ servers: [gmail, plain], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } });

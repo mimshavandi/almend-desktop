@@ -21,4 +21,9 @@ draft_tokens: number,
 /**
  * Of `draft_tokens`, those the model accepted.
  */
-draft_accepted_tokens: number, };
+draft_accepted_tokens: number, 
+/**
+ * Of `output_tokens`, those the model spent reasoning (a local model's thinking or
+ * analysis channel). 0 when there was none, or when the backend doesn't report it.
+ */
+reasoning_tokens: number, };
