@@ -1034,6 +1034,10 @@ impl AppState {
                 None => false,
             };
             let mut settings = self.settings()?;
+            // The servers as they are get their records first, as when the tools load: when
+            // this save makes the key, the one-time keep for what was approved before the
+            // record isn't lost to it.
+            crate::tool_review::sync_destinations(&mut settings, &key).map_err(keychain)?;
             if moved {
                 let origin = format!("mcp:{}", cfg.id);
                 settings.cloud_consent.remove(&origin);

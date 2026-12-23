@@ -448,7 +448,7 @@ pub fn trust_key(store: &dyn dn_secrets::SecretStore) -> Result<TrustKey, String
     let id = dn_secrets::SecretId::device(TRUST_KEY_ID);
     if let Some(s) = store.get(&id).map_err(|e| e.to_string())? {
         let text = s.expose();
-        let bytes: Option<Vec<u8>> = (text.len() == 64)
+        let bytes: Option<Vec<u8>> = (text.len() == 64 && text.is_ascii())
             .then(|| {
                 (0..64)
                     .step_by(2)
@@ -515,7 +515,15 @@ pub fn sync_destinations(settings: &mut Settings, key: &TrustKey) -> Result<bool
     let mut changed = false;
     for (id, tag) in &tags {
         match settings.reviewed_destinations.get(id) {
-            Some(old) if old == tag => continue,
+            Some(old)
+                if aws_lc_rs::constant_time::verify_slices_are_equal(
+                    old.as_bytes(),
+                    tag.as_bytes(),
+                )
+                .is_ok() =>
+            {
+                continue;
+            }
             Some(_) => forget_review_of_moved(settings, id),
             None if key.created => {}
             None => forget_review_of_moved(settings, id),
@@ -858,6 +866,13 @@ mod tests {
             .set(&id, &dn_secrets::Secret::new("not a key"))
             .unwrap();
         assert!(trust_key(&store).is_err());
+        store
+            .set(&id, &dn_secrets::Secret::new("é".repeat(32)))
+            .unwrap();
+        assert!(trust_key(&store).is_err());
+        store
+            .set(&id, &dn_secrets::Secret::new("not a key"))
+            .unwrap();
         assert_eq!(store.get(&id).unwrap().unwrap().expose(), "not a key");
     }
 
