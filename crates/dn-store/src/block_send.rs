@@ -325,6 +325,61 @@ mod tests {
         assert_eq!(chat::list_messages(&c, conv).unwrap().len(), before);
     }
 
+    fn shown_ids(c: &Connection, conv: Id) -> Vec<Id> {
+        chat::list_messages(c, conv)
+            .unwrap()
+            .iter()
+            .map(|m| m.id)
+            .collect()
+    }
+
+    #[test]
+    fn with_versions_on_a_send_goes_at_the_end_of_the_shown_path_and_a_used_block_stays_locked() {
+        let c = db();
+        chat::set_versions_on(&c, true).unwrap();
+        let conv = chat::create_conversation(&c, "t").unwrap().id;
+        let first = chat::add_message(&c, conv, NewMessage::user_text("one")).unwrap();
+        let old_answer =
+            chat::add_message(&c, conv, NewMessage::assistant_placeholder(None)).unwrap();
+        // An answer that is still streaming blocks an edit, so finish these.
+        c.execute("UPDATE store_messages SET status = 'complete'", [])
+            .unwrap();
+        // An edit makes a second version of the first message; its answer holds the block.
+        let edited = chat::edit_message(&c, conv, first.id, NewMessage::user_text("two")).unwrap();
+        let holder = chat::add_message(&c, conv, NewMessage::assistant_placeholder(None)).unwrap();
+        c.execute("UPDATE store_messages SET status = 'complete'", [])
+            .unwrap();
+        let sent = add_message(
+            &c,
+            conv,
+            NewMessage::user_text("City: Oslo"),
+            &mark(holder.id),
+        )
+        .unwrap();
+        assert_eq!(shown_ids(&c, conv), [edited.id, holder.id, sent.id]);
+        let parent: Option<String> = c
+            .query_row(
+                "SELECT parent_id FROM store_messages WHERE id = ?1",
+                [sent.id.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(parent, Some(holder.id.to_string()));
+
+        // Showing the other version hides the block and its send; the block stays used.
+        chat::choose_version(&c, conv, first.id).unwrap();
+        assert_eq!(shown_ids(&c, conv), [first.id, old_answer.id]);
+        assert!(already_sent(&c, holder.id, "call-1").unwrap());
+        let again = add_message(&c, conv, NewMessage::user_text("again"), &mark(holder.id));
+        assert!(matches!(again, Err(StoreError::Invalid(ref m)) if m == ALREADY_USED));
+        assert_eq!(shown_ids(&c, conv), [first.id, old_answer.id]);
+
+        // Back on the first one, the send is where it was, still marked.
+        chat::choose_version(&c, conv, edited.id).unwrap();
+        assert_eq!(shown_ids(&c, conv), [edited.id, holder.id, sent.id]);
+        assert_eq!(get(&c, sent.id).unwrap(), Some(mark(holder.id)));
+    }
+
     #[test]
     fn a_bad_handler_stores_nothing() {
         let c = db();
