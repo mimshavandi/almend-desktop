@@ -10,7 +10,7 @@ import {
   type NodeActivityStatus,
 } from "../ipc/types";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { Badge, Button, EmptyState, InlineMessage, Select, Skeleton, Switch, TextField } from "./primitives";
+import { Badge, Button, EmptyState, InlineMessage, SearchField, Select, Skeleton, Switch } from "./primitives";
 
 const APPROVED_BY: Record<ActivityApproval, string> = {
   read: "Not asked (read)",
@@ -18,12 +18,15 @@ const APPROVED_BY: Record<ActivityApproval, string> = {
   this_call: "You (this call)",
   chat_grant: "You (allowed for this chat)",
   held: "A held answer",
+  after_read: "You (asked first: the chat had read outside content)",
 };
 
-const RESULT: Record<ActivityResult, { label: string; tone: "success" | "warning" | "danger" }> = {
+const RESULT: Record<ActivityResult, { label: string; tone: "success" | "warning" | "danger" | "neutral" }> = {
   done: { label: "Done", tone: "success" },
   refused: { label: "Refused", tone: "warning" },
   failed: { label: "Failed", tone: "danger" },
+  not_done: { label: "Not done", tone: "neutral" },
+  waiting: { label: "Needs your answer", tone: "warning" },
 };
 
 const NO_FILTER: ActivityFilter = { who_kind: null, outcome: null, text: null, before_id: null };
@@ -129,6 +132,11 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
   const [node, setNode] = useState<NodeActivityStatus | null>(null);
   const [retrying, setRetrying] = useState(false);
   const copied = useRef<number | null>(null);
+  // Rows being answered (true) or whose answer didn't save (false), by row id.
+  const [answering, setAnswering] = useState<Map<number, boolean>>(new Map());
+  const [announce, setAnnounce] = useState("");
+  const showButtons = useRef(new Map<number, HTMLButtonElement>());
+  const firstWaiting = useRef<HTMLLIElement | null>(null);
   // Only the newest request may change what is shown: a late answer to an older filter, or
   // a "Show more" the filter has since left behind, is dropped.
   const seq = useRef(0);
@@ -153,6 +161,26 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
     },
     [api],
   );
+
+  // Saves the person's answer, or takes it back (`happened` null). Nothing is run by it.
+  const settle = async (r: ActivityRow, happened: boolean | null) => {
+    if (r.settle_key === null) return;
+    setAnswering((m) => new Map(m).set(r.id, true));
+    try {
+      if (happened === null) await api.reopenUnknownOutcome(r.settle_key);
+      else await api.resolveUnknownOutcome(r.settle_key, happened);
+      setAnswering((m) => {
+        const n = new Map(m);
+        n.delete(r.id);
+        return n;
+      });
+      await load({ ...filterRef.current, before_id: null }, false);
+      setAnnounce(happened === null ? "Answer taken back" : happened ? "Marked as done" : "Marked as not done");
+      showButtons.current.get(r.id)?.focus();
+    } catch {
+      setAnswering((m) => new Map(m).set(r.id, false));
+    }
+  };
 
   // The search waits for a pause in typing before it asks.
   useEffect(() => {
@@ -259,60 +287,77 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
   const empty = view !== null && rows.length === 0;
   return (
     <section className="card" aria-labelledby="activity-h">
-      <h2 id="activity-h">Activity</h2>
+      <div className="card-head">
+        <h2 id="activity-h">
+          Activity
+          {view !== null && view.waiting > 0 && (
+            <>
+              {" "}
+              <Badge tone="warning">{view.waiting} need your answer</Badge>
+            </>
+          )}
+        </h2>
+        <Button
+          ref={deleteRef}
+          variant="secondary"
+          disabled={view === null || (rows.length === 0 && !filtered && view.unrecorded === 0)}
+          onClick={() => setConfirming(true)}
+        >
+          Delete activity
+        </Button>
+      </div>
       <p className="dn-help">What your tools did, with who asked and who allowed it. Kept for 90 days on this computer.</p>
-      <div className="row">
-        <TextField
+      <div className="filter-bar">
+        <SearchField
+          wide
           label="Search tools and chats"
-          type="search"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
-        <label htmlFor="activity-who" className="dn-label">
-          Who asked
-        </label>
-        <Select
-          id="activity-who"
-          value={filter.who_kind ?? "all"}
-          placeholder="All"
-          emptyText="None"
-          groups={[
-            {
-              label: "Who asked",
-              options: [
-                { value: "all", label: "All" },
-                { value: "chat", label: "Chats" },
-                { value: "addon", label: "Add-ons" },
-                { value: "node", label: "Node" },
-              ],
-            },
-          ]}
-          onValueChange={(v) => setFilter({ ...filter, who_kind: v === "all" ? null : (v as "chat" | "addon" | "node") })}
-        />
-        <label htmlFor="activity-result" className="dn-label">
-          Result
-        </label>
-        <Select
-          id="activity-result"
-          value={filter.outcome ?? "all"}
-          placeholder="All"
-          emptyText="None"
-          groups={[
-            {
-              label: "Result",
-              options: [
-                { value: "all", label: "All" },
-                { value: "done", label: "Done" },
-                { value: "refused", label: "Refused" },
-                { value: "failed", label: "Failed" },
-              ],
-            },
-          ]}
-          onValueChange={(v) => setFilter({ ...filter, outcome: v === "all" ? null : (v as ActivityResult) })}
-        />
-        <Button ref={deleteRef} variant="ghost" disabled={view === null || (rows.length === 0 && !filtered && view.unrecorded === 0)} onClick={() => setConfirming(true)}>
-          Delete activity
-        </Button>
+        <div className="dn-field">
+          <label htmlFor="activity-who">Who asked</label>
+          <Select
+            id="activity-who"
+            value={filter.who_kind ?? "all"}
+            placeholder="All"
+            emptyText="None"
+            groups={[
+              {
+                label: "Who asked",
+                options: [
+                  { value: "all", label: "All" },
+                  { value: "chat", label: "Chats" },
+                  { value: "addon", label: "Add-ons" },
+                  { value: "node", label: "Node" },
+                ],
+              },
+            ]}
+            onValueChange={(v) => setFilter({ ...filter, who_kind: v === "all" ? null : (v as "chat" | "addon" | "node") })}
+          />
+        </div>
+        <div className="dn-field">
+          <label htmlFor="activity-result">Result</label>
+          <Select
+            id="activity-result"
+            value={filter.outcome ?? "all"}
+            placeholder="All"
+            emptyText="None"
+            groups={[
+              {
+                label: "Result",
+                options: [
+                  { value: "all", label: "All" },
+                  { value: "done", label: "Done" },
+                  { value: "refused", label: "Refused" },
+                  { value: "failed", label: "Failed" },
+                  { value: "not_done", label: "Not done" },
+                  { value: "waiting", label: "Needs your answer" },
+                ],
+              },
+            ]}
+            onValueChange={(v) => setFilter({ ...filter, outcome: v === "all" ? null : (v as ActivityResult) })}
+          />
+        </div>
       </div>
       <Switch
         label="Keep full text for sensitive tools"
@@ -325,6 +370,27 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
       {error !== null && (
         <InlineMessage tone="error" action={<Button onClick={() => void load({ ...filter, before_id: null }, false)}>Retry</Button>}>
           {error}
+        </InlineMessage>
+      )}
+      {view !== null && view.waiting > 0 && filter.outcome !== "waiting" && (
+        <InlineMessage
+          tone="warning"
+          action={
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setSearch("");
+                setFilter({ ...NO_FILTER, outcome: "waiting" });
+                window.setTimeout(() => firstWaiting.current?.querySelector("button")?.focus(), 300);
+              }}
+            >
+              Show them
+            </Button>
+          }
+        >
+          {view.waiting} {view.waiting === 1 ? "call needs" : "calls need"} your answer: Almend doesn't know whether{" "}
+          {view.waiting === 1 ? "it" : "they"} happened.
         </InlineMessage>
       )}
       {view !== null && view.unrecorded > 0 && (
@@ -366,7 +432,11 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
           <h3 className="card-subhead">{d.label}</h3>
           <ul className="link-list">
             {d.rows.map((r) => (
-              <li key={r.id} className="row">
+              <li
+                key={r.id}
+                className="row"
+                ref={r.outcome === "waiting" && r === rows.find((x) => x.outcome === "waiting") ? firstWaiting : undefined}
+              >
                 <span className="row-title">
                   <span>{r.title}</span> <span className="dn-help">{service(r)}</span>
                 </span>
@@ -375,9 +445,54 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
                   {r.approval !== null && <> · {approvedBy({ ...r, approval: r.approval })}</>}
                 </span>
                 <Badge tone={RESULT[r.outcome].tone}>{RESULT[r.outcome].label}</Badge>
-                {r.reason !== null && <span className="dn-help">{r.reason}</span>}
+                {r.confirmed && <span className="dn-help">you confirmed</span>}
+                {r.outcome === "waiting" && (
+                  <span className="dn-help">
+                    Almend closed, or lost the connection, before {service(r)} answered, so it isn't known whether this
+                    happened.
+                  </span>
+                )}
+                {r.reason !== null && r.outcome !== "waiting" && <span className="dn-help">{r.reason}</span>}
+                {r.confirmed && r.answered_at_ms !== null && (
+                  <span className="dn-help">
+                    {r.outcome === "done"
+                      ? `You said this happened, ${timeLabel(r.answered_at_ms)}.`
+                      : `You said this didn't happen, ${timeLabel(r.answered_at_ms)}. Almend hasn't run it again.`}
+                  </span>
+                )}
+                {r.outcome === "waiting" && r.settle_key !== null && (
+                  <div role="group" aria-label={`Did ${r.title} happen?`}>
+                    <span>Did {r.title} happen?</span>{" "}
+                    <Button variant="secondary" disabled={answering.get(r.id) === true} onClick={() => void settle(r, true)}>
+                      Yes, it happened
+                      <span className="dn-visually-hidden">: {r.title} happened</span>
+                    </Button>{" "}
+                    <Button variant="secondary" disabled={answering.get(r.id) === true} onClick={() => void settle(r, false)}>
+                      No, it didn't
+                      <span className="dn-visually-hidden">: {r.title} didn't happen</span>
+                    </Button>
+                    <span className="dn-help"> Almend won't run it again by itself.</span>
+                    {answering.get(r.id) === false && (
+                      <InlineMessage tone="error">Couldn't save your answer. Try again.</InlineMessage>
+                    )}
+                  </div>
+                )}
+                {r.confirmed && r.settle_key !== null && (
+                  <Button variant="ghost" disabled={answering.get(r.id) === true} onClick={() => void settle(r, null)}>
+                    Change answer
+                    <span className="dn-visually-hidden"> for {r.title}</span>
+                  </Button>
+                )}
                 {r.arguments !== null && !open.has(r.id) && <span className="dn-help">{preview(r.arguments)}</span>}
-                <Button variant="ghost" aria-expanded={open.has(r.id)} onClick={() => toggle(r.id)}>
+                <Button
+                  variant="ghost"
+                  aria-expanded={open.has(r.id)}
+                  ref={(el) => {
+                    if (el === null) showButtons.current.delete(r.id);
+                    else showButtons.current.set(r.id, el);
+                  }}
+                  onClick={() => toggle(r.id)}
+                >
                   {open.has(r.id) ? "Hide" : "Show"}
                   <span className="dn-visually-hidden"> what {r.title} was given</span>
                 </Button>
@@ -397,6 +512,9 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
       {view?.more === true && rows.length > 0 && (
         <Button disabled={loading} onClick={() => void load({ ...filter, before_id: rows[rows.length - 1]!.id }, true)}>Show more</Button>
       )}
+      <p className="dn-visually-hidden" role="status">
+        {announce}
+      </p>
       {toast !== null && (
         <p className="dn-help" role="status">
           {toast}
@@ -415,6 +533,13 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
         returnFocusTo={deleteRef}
       >
         <p>This removes the record of what your tools did on this computer. It doesn't undo anything the tools did.</p>
+        {view !== null && view.waiting > 0 && (
+          <p>
+            {view.waiting === 1
+              ? "1 call still needs your answer; deleting it means it stays unknown whether it happened."
+              : `${view.waiting} calls still need your answer; deleting them means it stays unknown whether they happened.`}
+          </p>
+        )}
         {node?.paired === true && (
           <>
             <p>

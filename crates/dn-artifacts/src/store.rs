@@ -211,6 +211,8 @@ ALTER TABLE artifact_grants ADD COLUMN paused INTEGER NOT NULL DEFAULT 0 CHECK (
 "#,
         // ADR-0024 Amendment A: the checked, re-encoded images of typed documents.
         crate::assets::MIGRATION,
+        // ADR-0024 Amendment E: the sites an artifact may reach.
+        crate::sites::MIGRATION,
     ]
 }
 
@@ -305,6 +307,62 @@ pub(crate) fn normalise_newlines(s: &str) -> std::borrow::Cow<'_, str> {
         std::borrow::Cow::Owned(s.replace("\r\n", "\n").replace('\r', "\n"))
     } else {
         std::borrow::Cow::Borrowed(s)
+    }
+}
+
+/// A diagram's content is the diagram itself. Models often wrap it in a Markdown fence
+/// (```` ```mermaid … ``` ````, with any info text, or `~~~`), which the renderer then reads as
+/// text and refuses. When the content opens with a fence line and closes with a fence line of
+/// the same kind (at least as long), both are taken off and the rest is trimmed. Never one half:
+/// a lone opener or closer is left for the renderer's error, which names the fix. It is a rule
+/// about the input's shape at the write boundary, not a repair of a failure, and the model is told
+/// exactly what was removed. Returns the cleaned text and the opener line that was removed.
+pub(crate) fn strip_diagram_fence(s: &str) -> Option<(String, String)> {
+    let t = s.trim();
+    let lines: Vec<&str> = t.lines().collect();
+    if lines.len() < 2 {
+        return None;
+    }
+    let opener = lines[0].trim();
+    let fence_char = opener.chars().next().filter(|c| *c == '`' || *c == '~')?;
+    let run = opener.chars().take_while(|c| *c == fence_char).count();
+    if run < 3 {
+        return None;
+    }
+    // A backtick fence's info text may not contain a backtick (so a one-line ```code``` is not one).
+    if fence_char == '`' && opener[run..].contains('`') {
+        return None;
+    }
+    let closer = lines[lines.len() - 1].trim();
+    let closer_run = closer.chars().take_while(|c| *c == fence_char).count();
+    if closer_run < run || closer_run != closer.len() {
+        return None;
+    }
+    let body = lines[1..lines.len() - 1].join("\n");
+    Some((body.trim().to_owned(), opener.to_owned()))
+}
+
+/// [`strip_diagram_fence`] for a diagram artifact; anything else passes through. Adds the note
+/// for the model, saying which fence was removed.
+fn unfence<'a>(
+    artifact_type: &ArtifactType,
+    content: std::borrow::Cow<'a, str>,
+    notes: &mut Vec<String>,
+) -> std::borrow::Cow<'a, str> {
+    if *artifact_type != ArtifactType::Mermaid {
+        return content;
+    }
+    match strip_diagram_fence(&content) {
+        Some((clean, opener)) => {
+            let shown: String = opener.chars().take(24).collect();
+            notes.push(format!(
+                "The fence around the diagram (`{shown}` and its closing line) was removed: a \
+                 diagram's content is the diagram only, starting with its type (for example \
+                 `graph TD`), with no fences."
+            ));
+            std::borrow::Cow::Owned(clean)
+        }
+        None => content,
     }
 }
 
@@ -501,6 +559,8 @@ impl<'c> ArtifactStore<'c> {
         } else {
             content
         };
+        let mut notes = Vec::new();
+        let content = unfence(artifact_type, content, &mut notes);
         if !files.is_empty() {
             if !content.is_empty() {
                 return Err(ArtifactError::InvalidFiles(
@@ -567,7 +627,7 @@ impl<'c> ArtifactStore<'c> {
             artifact_id: id,
             title: title.to_owned(),
             version,
-            notes: Vec::new(),
+            notes,
         })
     }
 
@@ -598,7 +658,7 @@ impl<'c> ArtifactStore<'c> {
         let tx = WriteTx::begin(self.conn)?;
         ensure_in_for_model(tx.conn, id, conversation_id)?;
         let latest = latest_version(tx.conn, id)?;
-        let (target, notes) =
+        let (target, mut notes) =
             Target::of(&latest, path, entry_name(&artifact_type_of(tx.conn, id)?))?;
         if ctx.author == Author::Model {
             check_no_browser_storage(&artifact_type_of(tx.conn, id)?, &new_str)?;
@@ -643,6 +703,12 @@ impl<'c> ArtifactStore<'c> {
                 c
             }
         };
+        let content = unfence(
+            &artifact_type_of(tx.conn, id)?,
+            std::borrow::Cow::Owned(content),
+            &mut notes,
+        )
+        .into_owned();
         let (content, files) = target.replace(&latest, content)?;
         let from = origins_of(tx.conn, id, latest.n)?;
         let version = insert_version(
@@ -698,8 +764,9 @@ impl<'c> ArtifactStore<'c> {
         }
         let latest = latest_version(tx.conn, id)?;
         let latest_n = latest.n;
-        let (target, notes) =
+        let (target, mut notes) =
             Target::of(&latest, path, entry_name(&artifact_type_of(tx.conn, id)?))?;
+        let content = unfence(&artifact_type_of(tx.conn, id)?, content, &mut notes);
         let (content, files) = target.replace(&latest, content.into_owned())?;
         // A rewrite is usually made from the version before it, so it keeps its origins.
         let from = origins_of(tx.conn, id, latest_n)?;
@@ -1268,7 +1335,7 @@ fn insert_version(
     if ctx.author == Author::Model && n > 1 {
         conn.execute(
             "UPDATE artifact_grants SET paused = 1
-             WHERE artifact_id = ?1 AND capability IN ('model', 'files.save') AND allowed = 1",
+             WHERE artifact_id = ?1 AND capability IN ('model', 'files.save', 'network') AND allowed = 1",
             [id.to_string()],
         )?;
     }
@@ -1648,6 +1715,173 @@ pub(crate) mod tests {
             },
             &OpContext::model(None),
         )
+    }
+
+    const DIAGRAM: &str =
+        "graph TD\n  A[Question] --> B[Words become numbers]\n  B --> C[Guess the next word]";
+
+    fn diagram_op(store: &ArtifactStore<'_>, conv: Id, content: &str) -> Applied {
+        store
+            .apply(
+                conv,
+                &ArtifactOp::Create {
+                    capabilities: Vec::new(),
+                    files: Vec::new(),
+                    artifact_type: ArtifactType::Mermaid,
+                    title: "How LLMs work".into(),
+                    content: content.into(),
+                },
+                &OpContext::model(None),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn a_fence_around_a_diagram_is_taken_off_and_the_model_is_told() {
+        // The shapes a model wraps a diagram in: a named fence, a bare one, other case, CRLF,
+        // surrounding blank lines, another language or title, a longer fence, and tildes.
+        let fenced = [
+            format!("```mermaid\n{DIAGRAM}\n```"),
+            format!("```\n{DIAGRAM}\n```"),
+            format!("```Mermaid\n{DIAGRAM}\n```\n"),
+            format!("\n\n```mmd\n{DIAGRAM}\n```  \n\n"),
+            format!("```mermaid\r\n{}\r\n```", DIAGRAM.replace('\n', "\r\n")),
+            format!("```js\n{DIAGRAM}\n```"),
+            format!("```mermaid title=\"How it works\"\n{DIAGRAM}\n```"),
+            format!("````mermaid\n{DIAGRAM}\n````"),
+            format!("~~~mermaid\n{DIAGRAM}\n~~~"),
+        ];
+        for (i, content) in fenced.iter().enumerate() {
+            let conn = db();
+            let store = ArtifactStore::new(&conn);
+            let conv = Id::new();
+            let applied = diagram_op(&store, conv, content);
+            assert_eq!(
+                store.latest(applied.artifact_id).unwrap().content,
+                DIAGRAM,
+                "case {i}"
+            );
+            assert_eq!(applied.notes.len(), 1, "case {i}");
+            // The note says which fence it was.
+            let opener: String = content
+                .trim()
+                .lines()
+                .next()
+                .unwrap()
+                .trim()
+                .chars()
+                .take(24)
+                .collect();
+            assert!(
+                applied.notes[0].contains(&opener),
+                "case {i}: {}",
+                applied.notes[0]
+            );
+        }
+    }
+
+    #[test]
+    fn half_a_fence_is_never_taken_off() {
+        // A lone opener, a lone closer, a closer shorter than the opener, a different kind of
+        // fence at each end, and an inline ```code```: all left as written, with no note.
+        for (i, content) in [
+            format!("```mermaid\n{DIAGRAM}"),
+            format!("{DIAGRAM}\n```"),
+            format!("````mermaid\n{DIAGRAM}\n```"),
+            format!("```mermaid\n{DIAGRAM}\n~~~"),
+            "```graph TD```".to_owned(),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let conn = db();
+            let store = ArtifactStore::new(&conn);
+            let applied = diagram_op(&store, Id::new(), content);
+            assert_eq!(
+                store.latest(applied.artifact_id).unwrap().content,
+                content.trim(),
+                "case {i}"
+            );
+            assert!(applied.notes.is_empty(), "case {i}");
+        }
+    }
+
+    /// The two contents the owner's report shows (v1 to v6 of one chat): the source wrapped in a
+    /// ```mermaid fence, the body indented under it and the closing fence indented by four spaces.
+    #[test]
+    fn the_owner_reported_diagrams_lose_their_fence_and_keep_their_lines() {
+        let subgraphs = "```mermaid\n    graph TD\n        subgraph Training\n            A[Large Dataset of Text] --> B[Model]\n            B --> C[Identifies Patterns]\n        end\n        subgraph Generation\n            D[Prompt] --> E[Model]\n            E --> F[Generates Text]\n        end\n        subgraph Context\n            G[Previous Interactions] --> H[Model]\n            H --> I[Understands Context]\n        end\n        B -->|Learns from| C\n        E -->|Uses| C\n        H -->|Uses| I\n    ```";
+        let flat = "```mermaid\n    graph TD\n        A[Large Dataset of Text] --> B[Model]\n        B --> C[Identifies Patterns]\n        D[Prompt] --> E[Model]\n        E --> F[Generates Text]\n        G[Previous Interactions] --> H[Model]\n        H --> I[Understands Context]\n        B -->|Learns from| C\n        E -->|Uses| C\n        H -->|Uses| I\n    ```";
+        for (name, content) in [("subgraphs", subgraphs), ("flat", flat)] {
+            let conn = db();
+            let store = ArtifactStore::new(&conn);
+            let applied = diagram_op(&store, Id::new(), content);
+            let stored = store.latest(applied.artifact_id).unwrap().content;
+            assert!(stored.starts_with("graph TD\n"), "{name}: {stored:?}");
+            assert!(!stored.contains("```"), "{name}");
+            // Every line after the type is the model's own, indentation and all.
+            let body: Vec<&str> = content
+                .lines()
+                .skip(2)
+                .take_while(|l| l.trim() != "```")
+                .collect();
+            assert_eq!(stored.lines().skip(1).collect::<Vec<_>>(), body, "{name}");
+            assert_eq!(applied.notes.len(), 1, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_diagram_without_a_fence_is_stored_as_written_with_no_note() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let applied = diagram_op(&store, Id::new(), DIAGRAM);
+        assert_eq!(store.latest(applied.artifact_id).unwrap().content, DIAGRAM);
+        assert!(applied.notes.is_empty());
+        assert_eq!(strip_diagram_fence("graph TD\n  A --> B"), None);
+    }
+
+    #[test]
+    fn rewrite_and_update_take_the_fence_off_too_and_other_types_are_left_alone() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let id = diagram_op(&store, conv, DIAGRAM).artifact_id;
+        let r = store
+            .apply(
+                conv,
+                &ArtifactOp::Rewrite {
+                    id,
+                    path: None,
+                    content: format!("```mermaid\n{DIAGRAM}\n```"),
+                    capabilities: None,
+                },
+                &OpContext::model(None),
+            )
+            .unwrap();
+        assert_eq!(r.version.n, 2);
+        assert_eq!(store.latest(id).unwrap().content, DIAGRAM);
+        assert_eq!(r.notes.len(), 1);
+        // A patch whose result is fenced leaves a diagram without the fence.
+        let u = update(
+            &store,
+            conv,
+            id,
+            DIAGRAM,
+            &format!("```mermaid\n{DIAGRAM}\n```"),
+        )
+        .unwrap();
+        assert_eq!(u.version.n, 3);
+        assert_eq!(store.latest(id).unwrap().content, DIAGRAM);
+        assert_eq!(u.notes.len(), 1);
+        // A page's own backticks are never touched.
+        let page = create(&store, conv, "```mermaid\n<p>x</p>\n```");
+        assert!(
+            store
+                .latest(page)
+                .unwrap()
+                .content
+                .starts_with("```mermaid")
+        );
     }
 
     #[test]
@@ -2970,7 +3204,9 @@ mod capability_tests {
     /// store's pause statement to the same answers.
     fn paused_by_a_model_version(c: ArtifactCapability) -> bool {
         match c {
-            ArtifactCapability::Model | ArtifactCapability::FilesSave => true,
+            ArtifactCapability::Model
+            | ArtifactCapability::FilesSave
+            | ArtifactCapability::Network => true,
             ArtifactCapability::Storage | ArtifactCapability::FilesOpen => false,
         }
     }

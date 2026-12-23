@@ -104,8 +104,33 @@ impl Device {
     }
 }
 
+/// Characters a device name never keeps: format characters (direction marks and isolates, zero
+/// width characters, the byte-order mark, soft hyphens, the invisible operators), tag
+/// characters and variation selectors. A device chooses its own name, and one with these
+/// could reorder or hide the words around it where the name is shown.
+fn is_hidden(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00ad}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061c}'
+            | '\u{06dd}'
+            | '\u{070f}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e007f}'
+            | '\u{e0100}'..='\u{e01ef}'
+    )
+}
+
 pub(crate) fn clean_name(name: &str) -> Result<String> {
-    let name = name.trim();
+    let shown: String = name.chars().filter(|c| !is_hidden(*c)).collect();
+    let name = shown.trim();
     let len = name.chars().count();
     if len == 0 || len > NAME_MAX || name.chars().any(char::is_control) {
         return Err(SyncError::BadName);
@@ -417,6 +442,26 @@ mod tests {
             DeviceList::remove(&conn, stranger.id(), 2),
             Err(SyncError::UnknownDevice)
         ));
+    }
+
+    #[test]
+    fn a_name_loses_direction_marks_and_other_hidden_characters() {
+        // A right-to-left override would show "Evil\u{202e}pot" backwards inside a sentence.
+        assert_eq!(clean_name("Evil\u{202e}pot").unwrap(), "Evilpot");
+        assert_eq!(clean_name("\u{2066}Phone\u{2069}").unwrap(), "Phone");
+        assert_eq!(
+            clean_name("\u{feff}A\u{200b}B\u{200f}C\u{e0041}D\u{fe0f}").unwrap(),
+            "ABCD"
+        );
+        // Ordinary letters in other scripts stay.
+        assert_eq!(clean_name("تلفن کار").unwrap(), "تلفن کار");
+        // A name of nothing visible is no name.
+        for bad in ["\u{202e}", "\u{200b} \u{feff}"] {
+            assert!(
+                matches!(clean_name(bad), Err(SyncError::BadName)),
+                "{bad:?}"
+            );
+        }
     }
 
     #[test]

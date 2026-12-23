@@ -48,6 +48,7 @@ fn capability_key(c: ArtifactCapability) -> &'static str {
         ArtifactCapability::Model => "model",
         ArtifactCapability::FilesOpen => "files.open",
         ArtifactCapability::FilesSave => "files.save",
+        ArtifactCapability::Network => "network",
     }
 }
 
@@ -57,6 +58,7 @@ fn parse_capability(s: &str) -> Result<ArtifactCapability> {
         "model" => Ok(ArtifactCapability::Model),
         "files.open" => Ok(ArtifactCapability::FilesOpen),
         "files.save" => Ok(ArtifactCapability::FilesSave),
+        "network" => Ok(ArtifactCapability::Network),
         other => Err(ArtifactError::Corrupt(format!("capability `{other}`"))),
     }
 }
@@ -677,8 +679,8 @@ mod tests {
     fn the_migration_backfills_the_stores_origins() {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-        // The backfill is the migration before the model-use table, the paused flag and the images.
-        let all = &crate::store::migrations()[..crate::store::migrations().len() - 3];
+        // The backfill is the migration before the model-use table, the paused flag, the images and the sites.
+        let all = &crate::store::migrations()[..crate::store::migrations().len() - 4];
         for m in &all[..all.len() - 1] {
             c.execute_batch(m).unwrap();
         }

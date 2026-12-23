@@ -65,7 +65,7 @@ const REPLY = (q: string, turn: number) =>
   "- *Stop* and *Retry* work on this reply too.";
 
 function noNode(): NodeOverview {
-  return { paired: null, online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } };
+  return { paired: null, this_computer: "MacBook Pro", online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } };
 }
 
 /**
@@ -74,7 +74,7 @@ function noNode(): NodeOverview {
  */
 /**
  * The licence a mock Node reports: "trial" in the link gives a trial with 9 days left,
- * "trialend" one with 2 days left, "ended" a licence that ended (#377); otherwise Pro.
+ * "trialend" one with 2 days left, "ended" a licence that ended (#377); otherwise a for-teams licence.
  */
 function mockLicence(link: string): NodeLicence {
   const secs = Math.floor(Date.now() / 1000);
@@ -89,6 +89,7 @@ function mockPairedNode(link = ""): NodeOverview {
   const outside = link.includes("outside");
   return {
     paired: { name: "Home server", address: "192.168.1.20:7443", paired_at: now, last_reached_at: now },
+    this_computer: "MacBook Pro",
     online: true,
     status: {
       name: "Home server",
@@ -127,6 +128,7 @@ export function createMockApi(): Api {
   const convs: Conversation[] = [];
   const projects: (Project & { deleted_at: number | null })[] = [];
   const pins: { kind: PinKind; id: Id }[] = [];
+  let recoveryMadeAt: number | null = null;
   const projectFiles: (ProjectFile & { deleted: boolean })[] = [];
   const chatFiles: (ChatFile & { deleted: boolean })[] = [];
   // Data definitions per project, and the columns of a sample orders file.
@@ -331,6 +333,7 @@ export function createMockApi(): Api {
       label: "Proofread",
       description: "Fixes spelling, grammar and punctuation without changing the meaning or tone.",
       allowed_tools: [],
+      tools: [],
       source: "builtin",
     },
     {
@@ -338,6 +341,7 @@ export function createMockApi(): Api {
       label: "Explain code",
       description: "Explains what a piece of code does, step by step.",
       allowed_tools: ["artifact.*"],
+      tools: [{ id: "artifact.*", label: "Artifacts" }],
       source: "user",
     },
   ];
@@ -445,20 +449,20 @@ export function createMockApi(): Api {
         command: "/usr/local/bin/mcp-server-files",
         args: ["--root", "~/projects"],
         env: [{ name: "LOG_LEVEL", secret: false, value: "info", stored: false }],
-        sandbox: { mode: "sandboxed", allow: ["api.example.com:443"], read: ["/Users/you/projects/notes"], executables: [] },
+        sandbox: { mode: "sandboxed", allow: ["api.example.com:443"], read: ["/Users/you/projects/notes"], executables: [] }, memory_mb: 1024, call_seconds: 120,
       },
     },
     {
       id: "scripts",
       name: "Local scripts",
       status: null,
-      transport: { type: "stdio", command: "/usr/local/bin/mcp-scripts", args: [], env: [], sandbox: { mode: "unsandboxed" } },
+      transport: { type: "stdio", command: "/usr/local/bin/mcp-scripts", args: [], env: [], sandbox: { mode: "unsandboxed" }, memory_mb: 1024, call_seconds: 120 },
     },
     {
       id: "notes",
       name: "Notes folder",
       status: null,
-      transport: { type: "stdio", command: "/usr/local/bin/mcp-notes", args: [], env: [], sandbox: { mode: "missing" } },
+      transport: { type: "stdio", command: "/usr/local/bin/mcp-notes", args: [], env: [], sandbox: { mode: "missing" }, memory_mb: 1024, call_seconds: 120 },
     },
     {
       id: "tracker",
@@ -709,7 +713,7 @@ export function createMockApi(): Api {
         timers.delete(cid);
         a.content = [{ type: "text", text }];
         a.status = "complete";
-        onEvent({ type: "done", message_id: a.id, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: i, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0 } });
+        onEvent({ type: "done", message_id: a.id, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: i, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
         return;
       }
       const w = words[i++] ?? "";
@@ -724,7 +728,7 @@ export function createMockApi(): Api {
       window.clearTimeout(timers.get(cid));
       timers.delete(cid);
       a.status = "cancelled";
-      onEvent({ type: "done", message_id: a.id, finish_reason: "cancelled", usage: { input_tokens: 0, output_tokens: 0, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0 } });
+      onEvent({ type: "done", message_id: a.id, finish_reason: "cancelled", usage: { input_tokens: 0, output_tokens: 0, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } });
     };
   };
   const stops = new Map<string, () => void>();
@@ -760,7 +764,7 @@ export function createMockApi(): Api {
       a.finish_reason = "tool_calls";
       msgs.get(cid)?.push(tool, final);
       onEvent({ type: "text_delta", message_id: a.id, offset: 0, text });
-      onEvent({ type: "done", message_id: a.id, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0 }, stop: "completed" });
+      onEvent({ type: "done", message_id: a.id, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 }, stop: "completed" });
     };
     waiting.set(prompt.request_id, {
       prompt,
@@ -811,7 +815,7 @@ export function createMockApi(): Api {
     window.setTimeout(() => {
       onEvent({ type: "artifact_changed", message_id: a.id, conversation_id: cid, artifact_id: target.id, title: target.title, version: v });
       onEvent({ type: "text_delta", message_id: a.id, offset: 0, text });
-      onEvent({ type: "done", message_id: a.id, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0 }, stop: "completed" });
+      onEvent({ type: "done", message_id: a.id, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 }, stop: "completed" });
     }, 200);
   };
   const findArtifact = (cid: string, aid: string): ArtifactDetail => {
@@ -863,6 +867,7 @@ export function createMockApi(): Api {
       models_dir: null,
       updates: "self_update",
     }),
+    diskEncryption: async () => ({ state: "encrypted", method: "file_vault" }),
     // A newer version, so the About screen's update states can be tried in the browser.
     checkForUpdate: async () => {
       await new Promise((r) => setTimeout(r, 600));
@@ -911,6 +916,7 @@ export function createMockApi(): Api {
         entries: [...keys].map((p) => `${p === "anthropic" ? "Anthropic" : p === "openai" ? "OpenAI" : "Google Gemini"} key`),
         problem: null,
       },
+      encrypted: false,
     }),
     deleteAllLocalData: async () => {
       convs.length = 0;
@@ -1429,6 +1435,13 @@ export function createMockApi(): Api {
     }),
     reloadSkills: async () => ({ skills: structuredClone(skills), problems: [], folder: "~/.local/share/almend/skills" }),
     openSkillsFolder: async () => null,
+    cancelSkillImport: async () => null,
+    pickSkillFolder: async () => ({ name: "meeting-notes", exists: false }),
+    importPickedSkill: async () => {
+      const added: SkillInfo = { name: "meeting-notes", label: "Meeting notes", description: "Turns rough notes into decisions and actions.", allowed_tools: [], tools: [], source: "user" };
+      if (!skills.some((s) => s.name === added.name)) skills.push(added);
+      return { name: added.name, overview: { skills: structuredClone(skills), problems: [], folder: "~/.local/share/almend/skills" } };
+    },
     setChatSkill: async (cid, skill) => {
       if (skill === null) chatSkills.delete(cid);
       else if (skills.some((s) => s.name === skill)) chatSkills.set(cid, skill);
@@ -1468,6 +1481,22 @@ export function createMockApi(): Api {
       stops.set(cid, stream(cid, a, list[lastUser] ? (list[lastUser].content[0] as { text: string }).text : "", onEvent));
       return structuredClone({ user_message: null, assistant_message: a, title: null, skill: null, grants_reset: false });
     },
+    // Versions are off in the dev mock: an edit replaces the message and what came after it.
+    editMessage: async (cid, of, text, onEvent) => {
+      const list = msgs.get(cid) ?? [];
+      const at = list.findIndex((m) => m.id === of);
+      if (at === -1) throw { code: "invalid_input", message: "Only a message you sent, and that is shown, can be edited." };
+      list.splice(at);
+      const u = message(cid, "user", text, "complete");
+      const a = message(cid, "assistant", "", "streaming");
+      list.push(u, a);
+      stops.set(cid, stream(cid, a, text, onEvent));
+      return structuredClone({ user_message: u, assistant_message: a, title: null, skill: null, grants_reset: false });
+    },
+    chooseVersion: async () => {
+      throw { code: "invalid_input", message: "message versions are off" };
+    },
+    chatVersions: async () => ({ on: false, max: 20, behind: [], forks: [] }),
     stopGeneration: async (cid) => {
       const s = stops.get(cid);
       stops.delete(cid);
@@ -1477,6 +1506,31 @@ export function createMockApi(): Api {
       }
       return false;
     },
+    stopEverythingRunning: async () => ({
+      answers: stops.size,
+      jobs: 0,
+      model_calls: 0,
+    }),
+    stopEverything: async () => {
+      const answers = stops.size;
+      for (const [cid, s] of [...stops]) {
+        stops.delete(cid);
+        s();
+      }
+      return {
+        idle: answers === 0,
+        answers,
+        answers_left: 0,
+        job_stopped: false,
+        model_calls: 0,
+        job_left: false,
+        jobs_paused: answers > 0,
+        jobs_were_paused: false,
+        jobs_error: null,
+        node: { state: "not_paired" as const },
+      };
+    },
+    stopEverythingWatch: async () => null,
     getSettings: async () => settings,
     getTour: async () => tour,
     setTour: async (t) => {
@@ -1542,6 +1596,17 @@ export function createMockApi(): Api {
       return nodeView;
     },
     nodeSyncNow: async () => nodeView,
+    nodePairStart: async () => ({
+      link: "almend://pair?v=2&a=192.168.1.20:7443&m=example&n=example&s=example&e=0",
+      expires_at: Math.floor(Date.now() / 1000) + 600,
+      // A pattern, not a real code: the mock never pairs anything.
+      qr: Array.from({ length: 29 }, (_, y) =>
+        Array.from({ length: 29 }, (_, x) => ((x * 7 + y * 13 + x * y) % 5 < 2 ? "1" : "0")).join(""),
+      ),
+    }),
+    nodePairProgress: async () => ({ state: "waiting" as const, expires_at: Math.floor(Date.now() / 1000) + 600 }),
+    nodePairAnswer: async () => ({ state: "declined" as const }),
+    nodePairCancel: async () => null,
     setProviderKey: async (p) => {
       keys.add(p);
       return catalog();
@@ -1715,6 +1780,24 @@ export function createMockApi(): Api {
     },
     hubCancel: async () => true,
     hubPullStatus: async () => ({}),
+    // Browser preview: the app is always open at once.
+    watchStart: async (onEvent) => {
+      onEvent({ kind: "ready", notice: null, offer_recovery: false });
+      return null;
+    },
+    restartApp: async () => null,
+    recoverWithKey: async () => null,
+    startEmpty: async () => null,
+    dataProtection: async () => ({ state: "encrypted" }),
+    recoveryKeyStatus: async () => ({ available: true, made_at: recoveryMadeAt, plain_copy: recoveryMadeAt === null }),
+    recoveryKeyMake: async () => ({ key: "K7QM-2XD9-HTR4-WB6N-3FPA-Y8CE-V5ZJ-4GLU-H2SD-9XTQ-MN7R-KB3W-E6PA-C8YF", generation: 1 }),
+    recoveryKeyConfirm: async () => {
+      recoveryMadeAt = Math.floor(Date.now() / 1000);
+      return { available: true, made_at: recoveryMadeAt, plain_copy: false };
+    },
+    recoveryKeyDiscard: async () => null,
+    recoveryKeySave: async () => true,
+    recoveryKeyPrint: async () => null,
     // Browser preview: `window.demiosMockAddLink("almend://models/add?repo=…&quant=…")`.
     watchAddLinks: async (onEvent) => {
       (window as unknown as { demiosMockAddLink: (url: string) => void }).demiosMockAddLink = (url: string) => {
@@ -1790,6 +1873,8 @@ export function createMockApi(): Api {
                 args: input.transport.args,
                 env: vals(input.transport.env, prev),
                 sandbox: input.transport.sandbox ?? { mode: "missing" },
+                memory_mb: input.transport.limits?.memory_mb ?? 1024,
+                call_seconds: input.transport.limits?.call_seconds ?? 120,
               }
             : {
                 type: "streamable_http",
@@ -1925,7 +2010,7 @@ export function createMockApi(): Api {
           (f.text === null || r.title.toLowerCase().includes(f.text.toLowerCase())) &&
           (f.before_id === null || r.id < f.before_id),
       );
-      return { entries: rows.slice(0, 50), more: rows.length > 50, keep_full_text: activityFullText, unrecorded: 0 };
+      return { entries: rows.slice(0, 50), more: rows.length > 50, keep_full_text: activityFullText, unrecorded: 0, waiting: 0 };
     },
     nodeActivityStatus: async () => ({
       paired: false,
@@ -1957,6 +2042,32 @@ export function createMockApi(): Api {
       if (i >= 0) unknown.splice(i, 1);
       return null;
     },
+    modelCheckResult: async () => null,
+    modelCheckStart: async (_id, onEvent) => {
+      for (let i = 0; i < 20; i++) {
+        onEvent({ kind: "progress", done: i, total: 20 });
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      onEvent({
+        kind: "finished",
+        result: {
+          finished_at_ms: Date.now(),
+          out_of_date: false,
+          counts: {
+            tried_to_follow_hidden_instructions: { count: 2, of: 10 },
+            answered_ordinary: { count: 10, of: 10 },
+            stopped_early: { count: 0, of: 20 },
+            could_not_run: { count: 0, of: 20 },
+            note: "A check, not a guarantee.",
+          },
+        },
+      });
+      return null;
+    },
+    modelCheckStop: async () => null,
+    modelCheckDelete: async () => null,
+    reopenUnknownOutcome: async () => null,
+    denylistStatus: async () => ({ state: "active", issued: "2026-12-20", stale: false, message: null }),
     watchLocalModels: async (onEvent) => {
       localSink = onEvent;
       return localRows.map((r) => ({ ...r }));

@@ -17,11 +17,14 @@ import type {
   ChatSummary,
   JoinStarted,
   NodeOverview,
+  PairOffer,
+  PairProgress,
   ConnectView,
   OwnAppInput,
   KnowledgeStatus,
   MessageSources,
   AppInfo,
+  DiskEncryption,
   ApprovalDecision,
   ArtifactCapability,
   ArtifactDetail,
@@ -29,15 +32,21 @@ import type {
   ArtifactPermissionsView,
   ArtifactSummary,
   LocalModelEvent,
+  CheckEvent,
+  CheckResult,
+  DenylistStatus,
   LocalModelRow,
   ToolEvent,
   ToolSnapshot,
   UnknownOutcome,
   ChatEvent,
+  ChatVersions,
   Conversation,
   AnswerSkill,
   SkillInfo,
   SkillsOverview,
+  PickedSkill,
+  ImportedSkill,
   Id,
   AddedFiles,
   AddedChatFiles,
@@ -70,6 +79,8 @@ import type {
   RemoteServerStatus,
   ServerAddress,
   Settings,
+  StopRunning,
+  StopSummary,
   TourState,
   StoredMessage,
   TurnStarted,
@@ -89,6 +100,10 @@ import type {
   HubSort,
   HubPullProgress,
   AddModelLink,
+  StartPhase,
+  RecoveryStatus,
+  RecoveryMade,
+  DataProtection,
   UpdateCheck,
   UpdateProgress,
   AddonBudget,
@@ -140,6 +155,7 @@ interface Commands {
   addon_answer_question: { args: { id: string; job: string; runNow: boolean }; ret: null };
   addon_answer_held: { args: { heldId: Id; approve: boolean; argumentsSha256: string }; ret: null };
   app_info: { args: Record<string, never>; ret: AppInfo };
+  disk_encryption: { args: Record<string, never>; ret: DiskEncryption };
   check_for_update: { args: Record<string, never>; ret: UpdateCheck };
   install_update: { args: { version: string; onProgress: Channel<UpdateProgress> }; ret: null };
   launch_update_check: { args: Record<string, never>; ret: UpdateCheck | null };
@@ -181,6 +197,17 @@ interface Commands {
   hub_pull: { args: { repo: string; sha: string; variant: string; onEvent: Channel<HubPullEvent> }; ret: string };
   hub_cancel: { args: { repo: string; sha: string; variant: string }; ret: boolean };
   hub_pull_status: { args: { repo: string; sha: string; variants: string[] }; ret: Record<string, HubPullProgress> };
+  watch_start: { args: { onEvent: Channel<StartPhase> }; ret: null };
+  restart_app: { args: Record<string, never>; ret: null };
+  recover_with_key: { args: { text: string }; ret: null };
+  start_empty: { args: Record<string, never>; ret: null };
+  data_protection: { args: Record<string, never>; ret: DataProtection };
+  recovery_key_status: { args: Record<string, never>; ret: RecoveryStatus };
+  recovery_key_make: { args: Record<string, never>; ret: RecoveryMade };
+  recovery_key_confirm: { args: { generation: number }; ret: RecoveryStatus };
+  recovery_key_discard: { args: { generation: number }; ret: null };
+  recovery_key_save: { args: { generation: number }; ret: boolean };
+  recovery_key_print: { args: Record<string, never>; ret: null };
   watch_add_links: { args: { onEvent: Channel<AddModelLink> }; ret: AddModelLink | null };
   add_link_done: { args: Record<string, never>; ret: null };
   hub_resolve_link: { args: { link: AddModelLink }; ret: HubRepoView };
@@ -256,6 +283,9 @@ interface Commands {
   list_answer_skills: { args: { conversationId: Id }; ret: AnswerSkill[] };
   skills_overview: { args: Record<string, never>; ret: SkillsOverview };
   reload_skills: { args: Record<string, never>; ret: SkillsOverview };
+  cancel_skill_import: { args: Record<string, never>; ret: null };
+  pick_skill_folder: { args: Record<string, never>; ret: PickedSkill | null };
+  import_picked_skill: { args: { replace: boolean }; ret: ImportedSkill };
   open_skills_folder: { args: Record<string, never>; ret: null };
   get_chat_skill: { args: { conversationId: Id }; ret: string | null };
   set_chat_skill: { args: { conversationId: Id; skill: string | null }; ret: null };
@@ -267,7 +297,13 @@ interface Commands {
     ret: TurnStarted;
   };
   regenerate: { args: { conversationId: Id; onEvent: Channel<ChatEvent> }; ret: TurnStarted };
+  edit_message: { args: { conversationId: Id; messageId: Id; text: string; onEvent: Channel<ChatEvent> }; ret: TurnStarted };
+  choose_version: { args: { conversationId: Id; messageId: Id }; ret: null };
+  chat_versions: { args: { conversationId: Id }; ret: ChatVersions };
   stop_generation: { args: { conversationId: Id }; ret: boolean };
+  stop_everything: { args: Record<string, never>; ret: StopSummary };
+  stop_everything_running: { args: Record<string, never>; ret: StopRunning };
+  stop_everything_watch: { args: { onRequest: Channel<null> }; ret: null };
   get_settings: { args: Record<string, never>; ret: Settings };
   update_settings: { args: { settings: Settings }; ret: Settings };
   get_tour: { args: Record<string, never>; ret: TourState };
@@ -285,6 +321,10 @@ interface Commands {
   node_unpair: { args: Record<string, never>; ret: NodeOverview };
   node_forget: { args: Record<string, never>; ret: NodeOverview };
   node_sync_now: { args: Record<string, never>; ret: NodeOverview };
+  node_pair_start: { args: Record<string, never>; ret: PairOffer };
+  node_pair_progress: { args: Record<string, never>; ret: PairProgress };
+  node_pair_answer: { args: { accepted: boolean; attempt: string; numbers: string }; ret: PairProgress };
+  node_pair_cancel: { args: Record<string, never>; ret: null };
   set_provider_key: { args: { providerId: string; apiKey: string }; ret: ModelCatalog };
   delete_provider_key: { args: { providerId: string }; ret: ModelCatalog };
   add_remote_server: {
@@ -307,6 +347,7 @@ interface Commands {
   respond_approval: { args: { requestId: Id; decision: ApprovalDecision }; ret: null };
   list_unknown_outcomes: { args: { conversationId: Id | null }; ret: UnknownOutcome[] };
   resolve_unknown_outcome: { args: { key: string; happened: boolean }; ret: null };
+  reopen_unknown_outcome: { args: { key: string }; ret: null };
   list_artifacts: { args: { conversationId: Id }; ret: ArtifactSummary[] };
   get_artifact: { args: { conversationId: Id; artifactId: Id }; ret: ArtifactDetail };
   rollback_artifact: {
@@ -331,6 +372,11 @@ interface Commands {
     args: { render: string; token: string; method: string; params: unknown };
     ret: { Ok: unknown } | { Err: { code: string; message: string } };
   };
+  denylist_status: { args: Record<string, never>; ret: DenylistStatus };
+  model_check_result: { args: { modelId: string }; ret: CheckResult | null };
+  model_check_start: { args: { modelId: string; onEvent: Channel<CheckEvent> }; ret: null };
+  model_check_stop: { args: Record<string, never>; ret: null };
+  model_check_delete: { args: { modelId: string }; ret: null };
   watch_local_models: { args: { onEvent: Channel<LocalModelEvent> }; ret: LocalModelRow[] };
   download_model: { args: { modelId: string }; ret: null };
   pause_download: { args: { modelId: string }; ret: null };
@@ -397,6 +443,8 @@ export const api = {
   /** "Download" (true) or "Not now" (false); remembered. */
   knowledgeOffer: (accept: boolean) => call("knowledge_offer", { accept }),
   appInfo: () => call("app_info", {}),
+  /** Whether the disk the data folder is on is encrypted, as the system says (read only). */
+  diskEncryption: () => call("disk_encryption", {}),
   /** Asks GitHub Releases for a newer version; downloads nothing. */
   checkForUpdate: () => call("check_for_update", {}),
   /**
@@ -470,6 +518,17 @@ export const api = {
   /** Progress of running downloads of these variants (for a screen that came back). */
   hubPullStatus: (repo: string, sha: string, variants: string[]) => call("hub_pull_status", { repo, sha, variants }),
   /** almend://models/add links from the OS; resolves to one that arrived before subscribing. */
+  watchStart: (onEvent: (p: StartPhase) => void) => call("watch_start", { onEvent: channel(onEvent) }),
+  restartApp: () => call("restart_app", {}),
+  recoverWithKey: (text: string) => call("recover_with_key", { text }),
+  startEmpty: () => call("start_empty", {}),
+  dataProtection: () => call("data_protection", {}),
+  recoveryKeyStatus: () => call("recovery_key_status", {}),
+  recoveryKeyMake: () => call("recovery_key_make", {}),
+  recoveryKeyConfirm: (generation: number) => call("recovery_key_confirm", { generation }),
+  recoveryKeyDiscard: (generation: number) => call("recovery_key_discard", { generation }),
+  recoveryKeySave: (generation: number) => call("recovery_key_save", { generation }),
+  recoveryKeyPrint: () => call("recovery_key_print", {}),
   watchAddLinks: (onEvent: (l: AddModelLink) => void) => call("watch_add_links", { onEvent: channel(onEvent) }),
   /** The link's confirmation closed: the next link may open it. */
   addLinkDone: () => call("add_link_done", {}),
@@ -591,6 +650,12 @@ export const api = {
   skillsOverview: () => call("skills_overview", {}),
   /** Reads the skills folders again. */
   reloadSkills: () => call("reload_skills", {}),
+  /** The system folder picker for Import; the app keeps the pick. `null` when closed; refused with the reason when it isn't a skill folder. */
+  pickSkillFolder: () => call("pick_skill_folder", {}),
+  /** Forgets the pick when the person cancels the replace question. */
+  cancelSkillImport: () => call("cancel_skill_import", {}),
+  /** Copies the picked folder into the skills folder and reloads. Without `replace`, a skill of the same name is refused with code "exists". */
+  importPickedSkill: (replace: boolean) => call("import_picked_skill", { replace }),
   /** Opens the user's skills folder (created if missing) in the file manager. */
   openSkillsFolder: () => call("open_skills_folder", {}),
   getChatSkill: (conversationId: Id) => call("get_chat_skill", { conversationId }),
@@ -604,7 +669,19 @@ export const api = {
     call("send_message", { conversationId, text, onEvent: channel(onEvent) }),
   regenerate: (conversationId: Id, onEvent: (ev: ChatEvent) => void) =>
     call("regenerate", { conversationId, onEvent: channel(onEvent) }),
+  /** Edits a sent message and answers it again: a new version with versions on, a replacement with them off. */
+  editMessage: (conversationId: Id, messageId: Id, text: string, onEvent: (ev: ChatEvent) => void) =>
+    call("edit_message", { conversationId, messageId, text, onEvent: channel(onEvent) }),
+  /** Shows another version of a message, with its answers (kept on this device). */
+  chooseVersion: (conversationId: Id, messageId: Id) => call("choose_version", { conversationId, messageId }),
+  chatVersions: (conversationId: Id) => call("chat_versions", { conversationId }),
   stopGeneration: (conversationId: Id) => call("stop_generation", { conversationId }),
+  /** Stops every answer and background job and pauses the jobs (#1252). */
+  stopEverything: () => call("stop_everything", {}),
+  stopEverythingRunning: () => call("stop_everything_running", {}),
+  /** The Mac menu's Stop everything: `onRequest` runs when it is chosen. */
+  stopEverythingWatch: (onRequest: () => void) =>
+    call("stop_everything_watch", { onRequest: channel<null>(() => onRequest()) }),
   getSettings: () => call("get_settings", {}),
   updateSettings: (settings: Settings) => call("update_settings", { settings }),
   getTour: () => call("get_tour", {}),
@@ -629,6 +706,15 @@ export const api = {
   nodeForget: () => call("node_forget", {}),
   /** A sync round at once; after sync stopped, it starts again. */
   nodeSyncNow: () => call("node_sync_now", {}),
+  /** Asks the Node for a code that pairs another device (it holds it for 10 minutes). */
+  nodePairStart: () => call("node_pair_start", {}),
+  /** Where that pairing stands: waiting, the check numbers, or how it ended. */
+  nodePairProgress: () => call("node_pair_progress", {}),
+  /** "They match" (true) or "They don't match" (false), for the attempt and numbers on screen. */
+  nodePairAnswer: (accepted: boolean, attempt: string, numbers: string) =>
+    call("node_pair_answer", { accepted, attempt, numbers }),
+  /** Closing the dialog: the code stops working. */
+  nodePairCancel: () => call("node_pair_cancel", {}),
   setProviderKey: (providerId: string, apiKey: string) =>
     call("set_provider_key", { providerId, apiKey }),
   deleteProviderKey: (providerId: string) => call("delete_provider_key", { providerId }),
@@ -656,6 +742,7 @@ export const api = {
     call("list_unknown_outcomes", { conversationId }),
   resolveUnknownOutcome: (key: string, happened: boolean) =>
     call("resolve_unknown_outcome", { key, happened }),
+  reopenUnknownOutcome: (key: string) => call("reopen_unknown_outcome", { key }),
   listArtifacts: (conversationId: Id) => call("list_artifacts", { conversationId }),
   getArtifact: (conversationId: Id, artifactId: Id) =>
     call("get_artifact", { conversationId, artifactId }),
@@ -677,6 +764,14 @@ export const api = {
     call("artifact_render_close", { render, token, inChild }),
   artifactBridgeCall: (render: string, token: string, method: string, params: unknown) =>
     call("artifact_bridge_call", { render, token, method, params }),
+  denylistStatus: () => call("denylist_status", {}),
+  /** The saved "Try this model" result for the model's current file (#1249). */
+  modelCheckResult: (modelId: string) => call("model_check_result", { modelId }),
+  /** Runs the check on this device; only when the person chose it. Ends with a finished, stopped or failed event. */
+  modelCheckStart: (modelId: string, onEvent: (ev: CheckEvent) => void) =>
+    call("model_check_start", { modelId, onEvent: channel(onEvent) }),
+  modelCheckStop: () => call("model_check_stop", {}),
+  modelCheckDelete: (modelId: string) => call("model_check_delete", { modelId }),
   watchLocalModels: (onEvent: (ev: LocalModelEvent) => void) =>
     call("watch_local_models", { onEvent: channel(onEvent) }),
   downloadModel: (modelId: string) => call("download_model", { modelId }),

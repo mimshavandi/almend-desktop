@@ -43,6 +43,8 @@ function fake(initial: LocalModelRow) {
     act(() => sink?.({ type: "changed", row: r }));
   };
   const api = {
+    modelCheckResult: async () => null,
+    denylistStatus: async () => ({ state: "active", issued: "2026-12-20", stale: false, message: null }),
     watchLocalModels: async (on: (e: LocalModelEvent) => void) => ((sink = on), [current]),
     removeLocalModel: async (id: string) => {
       calls.push(`remove ${id}`);
@@ -272,6 +274,68 @@ describe("On this device: files found on this computer (#1049)", () => {
     expect(screen.getByText("owner")).toBeTruthy();
     expect(screen.getByText("x.gguf")).toBeTruthy();
     expect(screen.queryByText("/Users/me/.cache/x.gguf")).toBeNull();
+  });
+
+  it("labels a model that isn't in Almend's list, and only that one (#1248)", async () => {
+    const found = row({ state: "ready" }, { id: "hfcache/owner/x", origin: "hf_cache", repo: "owner/x-GGUF", name: "x", location: "/m/x.gguf" });
+    ui(fake(found).api, found);
+    expect(await screen.findByText("Not on Almend's list")).toBeTruthy();
+    expect(screen.getByText("Almend hasn't tested this model. It comes from Hugging Face (owner/x-GGUF).")).toBeTruthy();
+    cleanup();
+    const hub = row({ state: "ready" }, { id: "hub/org/y", origin: "hub", repo: "org/y-GGUF", name: "y" });
+    ui(fake(hub).api, hub);
+    expect(await screen.findByText("Not on Almend's list")).toBeTruthy();
+    cleanup();
+    const listed = row({ state: "ready" }, { id: "qwen3-8b", origin: "catalog", name: "Qwen3 8B" });
+    ui(fake(listed).api, listed);
+    await screen.findByText("Qwen3 8B");
+    expect(screen.queryByText("Not on Almend's list")).toBeNull();
+  });
+});
+
+describe("On this device: Almend's list of blocked models (#1248)", () => {
+  const blockedBy = { reason: "Known to ignore its safety rules.", listed: "2026-12-01" };
+
+  it("a blocked model that is on disk can't be set as default but can be removed", async () => {
+    const r = row({ state: "ready" }, { blocked: blockedBy });
+    ui(fake(r).api, r);
+    expect(await screen.findByText("Blocked by Almend")).toBeTruthy();
+    expect(screen.getByTestId("blocked-note").textContent).toBe(
+      "Almend blocked this model on 1 Dec 2026: Known to ignore its safety rules. It can't be used or downloaded.",
+    );
+    expect(screen.queryByText("Use as default")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Set .* as default|Use/ })).toBeNull();
+    expect((screen.getByRole("button", { name: /^Remove / }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("a blocked model that isn't downloaded has no Download button", async () => {
+    const r = row({ state: "not_downloaded" }, { blocked: blockedBy });
+    ui(fake(r).api, r);
+    await screen.findByText("Blocked by Almend");
+    expect(screen.queryByText("Download model")).toBeNull();
+  });
+
+  it("says when this build has no list yet, can't read it, or has an old one; nothing when it is fresh", async () => {
+    const r = row({ state: "ready" });
+    const withList = (status: object) => {
+      const f = fake(r).api as unknown as { denylistStatus: () => Promise<object> };
+      f.denylistStatus = async () => status;
+      return f as unknown as Api;
+    };
+    ui(withList({ state: "no_key", issued: null, stale: false, message: null }), r);
+    expect(await screen.findByText("This version of Almend doesn't block any models yet.")).toBeTruthy();
+    cleanup();
+    ui(withList({ state: "invalid", issued: null, stale: false, message: "bad signature." }), r);
+    expect((await screen.findByText(/can't be read, so no model is blocked\. bad signature\./)).textContent).toBeTruthy();
+    cleanup();
+    ui(withList({ state: "active", issued: "2026-12-03", stale: true, message: null }), r);
+    expect(
+      await screen.findByText("This version of Almend has a list of blocked models from 3 Dec 2026. Update Almend to get the latest."),
+    ).toBeTruthy();
+    cleanup();
+    ui(withList({ state: "active", issued: "2026-12-20", stale: false, message: null }), r);
+    await screen.findByText(r.name);
+    expect(screen.queryByText(/list of blocked models/)).toBeNull();
   });
 });
 

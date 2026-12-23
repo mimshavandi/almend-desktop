@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./components/App";
+import { StartGate } from "./components/StartGate";
 import { api, type Api } from "./ipc/commands";
 import "./styles.css";
 
@@ -23,7 +24,7 @@ if (import.meta.env.DEV && (theme === "light" || theme === "dark")) {
 void pickApi().then((chosen) => {
   createRoot(root).render(
     <StrictMode>
-      <App api={chosen} />
+      <StartGate api={chosen}>{(notice, offerRecovery) => <App api={chosen} startNotice={notice} offerRecovery={offerRecovery} />}</StartGate>
     </StrictMode>,
   );
 });

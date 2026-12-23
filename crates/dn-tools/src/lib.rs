@@ -18,6 +18,7 @@ pub mod activity;
 mod activity_writer;
 pub mod agent;
 pub mod approval;
+pub mod blocked_models;
 pub mod capability;
 pub mod catalogue;
 pub mod client;
@@ -37,7 +38,10 @@ pub mod secrets;
 pub mod server_text;
 pub mod token;
 
-pub use approval::{ApprovalDecision, ApprovalGate, ApprovalPrompt, ApprovalRequest, HeldGrant};
+pub use approval::{
+    ApprovalDecision, ApprovalGate, ApprovalPrompt, ApprovalRequest, HeldGrant, PausedChoice,
+    ReadKind, ReadSource,
+};
 pub use capability::{CapabilityOverride, McpCapability};
 pub use client::{ConnectionStatus, McpCallOutput, McpClient, McpTool};
 pub use config::{
