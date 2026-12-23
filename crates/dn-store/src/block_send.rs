@@ -83,7 +83,7 @@ pub fn add_message(
     if already_sent(&tx, send.holder_id, &send.call_id)? {
         return Err(StoreError::Invalid(ALREADY_USED.into()));
     }
-    let m = chat::insert_message_in(&tx, conversation_id, message, None)?;
+    let m = chat::insert_message_in(&tx, conversation_id, message, chat::Place::End)?;
     let written = serde_json::to_string(&send.written_by_model)?;
     let typed = serde_json::to_string(&send.typed)?;
     let names = serde_json::to_string(&send.names)?;

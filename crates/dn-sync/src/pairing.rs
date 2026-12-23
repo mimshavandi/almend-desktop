@@ -100,6 +100,33 @@ pub fn valid_relay_url(url: &str) -> bool {
     authority_ok && path_ok
 }
 
+/// A pairing link as text, as it travels between a Node and the app that asked for it. It is a
+/// live one-time secret: `Debug` hides it (so a logged message or error can't carry it), and
+/// it is the plain string on the wire.
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct LinkText(String);
+
+impl LinkText {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self(text.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn into_string(self) -> String {
+        self.0
+    }
+}
+
+impl fmt::Debug for LinkText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("LinkText(***)")
+    }
+}
+
 /// What a pairing code or link holds. `Debug` hides the secret.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PairingLink {

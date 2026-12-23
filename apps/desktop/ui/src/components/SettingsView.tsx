@@ -1,4 +1,4 @@
-import { BookMarked, Blocks, Boxes, Cpu, ExternalLink, KeyRound, Mic, Server, SlidersHorizontal, Sparkles, Trash2, Wrench } from "lucide-react";
+import { BookMarked, Blocks, Boxes, Cpu, ExternalLink, Info, KeyRound, Mic, MonitorSmartphone, SlidersHorizontal, Sparkles, Trash2, Wrench } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { Api } from "../ipc/commands";
 import { AlmendLockup } from "./AlmendLogo";
@@ -35,6 +35,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { AddonsPage } from "./Addons";
 import { Licences } from "./Licences";
 import { ActivityLog } from "./ActivityLog";
+import { AnswerLimit } from "./AnswerLimit";
 import { ConnectCard } from "./Connect";
 import { McpServersCard } from "./McpServers";
 import { SandboxPermissionCard } from "./SandboxPermission";
@@ -44,6 +45,7 @@ import { NodeSettings } from "./NodeSettings";
 import { MemoryPage } from "./Memory";
 import { VoicePage } from "./VoiceSettings";
 import { Updates } from "./Updates";
+import { StoredOnThisComputer } from "./StoredOnThisComputer";
 import { LocalModelsCard, formatBytes } from "./LocalModels";
 import { ContextSize, ContextSizeTarget } from "./ContextSize";
 import { NativeSearch, searchNote } from "./NativeSearch";
@@ -53,7 +55,7 @@ import { useToast } from "./toast";
 import { useTourText } from "../tour/text";
 import { useTour } from "../tour/TourProvider";
 
-export type SettingsSection = "general" | "models" | "voice" | "tools" | "skills" | "memory" | "node" | "addons";
+export type SettingsSection = "general" | "models" | "voice" | "tools" | "skills" | "memory" | "node" | "addons" | "about";
 export type ModelsTab = "device" | "servers" | "providers";
 
 /** Where Settings opens: a section, and for Models which tab. Banners and hints link here. */
@@ -65,6 +67,8 @@ export interface SettingsRoute {
   /** For Add-ons: the add-on whose page opens, and its setting (an add-on view's button). */
   addon?: string;
   setting?: string;
+  /** For Node: the device whose Remove confirmation opens (a chat's "Remove Work laptop…"). */
+  remove?: string;
 }
 
 /** Settings pages the first-run tour points at (its step ids are the section ids). */
@@ -77,9 +81,10 @@ const SECTIONS: { id: SettingsSection; label: string; icon: typeof Cpu }[] = [
   { id: "tools", label: "Tools", icon: Wrench },
   { id: "skills", label: "Skills", icon: Sparkles },
   { id: "memory", label: "Memory", icon: BookMarked },
-  { id: "node", label: "Node", icon: Server },
+  { id: "node", label: "Devices", icon: MonitorSmartphone },
   // Only in a build with add-ons (ADR-0013); the regular build never shows it.
   { id: "addons", label: "Add-ons", icon: Blocks },
+  { id: "about", label: "About", icon: Info },
 ];
 
 const MODEL_TABS: TabItem<ModelsTab>[] = [
@@ -331,8 +336,12 @@ export function SettingsView({
             {title}
           </h1>
 
+          {section === "about" && (
+            <AboutPage api={api} info={info} launchUpdate={launchUpdate} revealUpdates={revealUpdates} />
+          )}
+
           {section === "general" && (
-            <GeneralPage api={api} info={info} launchUpdate={launchUpdate} revealUpdates={revealUpdates} />
+            <GeneralPage api={api} info={info} />
           )}
 
           {section === "models" && (
@@ -367,7 +376,7 @@ export function SettingsView({
           {section === "voice" && <VoicePage api={api} />}
           {section === "memory" && <MemoryPage api={api} />}
 
-          {section === "node" && <NodeSettings api={api} />}
+          {section === "node" && <NodeSettings key={route.remove ?? ""} api={api} remove={route.remove} />}
           {section === "addons" && <AddonsPage
               key={route.addon ?? ""}
               api={api}
@@ -873,7 +882,8 @@ export function ProviderRow({
   );
 }
 
-function GeneralPage({
+/** What this build is, how it updates, and where the data goes (moved out of General). */
+function AboutPage({
   api,
   info,
   launchUpdate,
@@ -884,67 +894,22 @@ function GeneralPage({
   launchUpdate: UpdateCheck | null;
   revealUpdates: boolean;
 }) {
-  const toast = useToast();
-  const tour = useTour();
-  const tourText = useTourText();
-  const [confirming, setConfirming] = useState(false);
-  const [summary, setSummary] = useState<LocalDataSummary | null>(null);
-  const [deleting, setDeleting] = useState(false);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-
-  const openConfirm = async () => {
-    setDeleteError(null);
-    setSummary(null);
-    setConfirming(true);
-    try {
-      setSummary(await api.localDataSummary());
-    } catch (e) {
-      setDeleteError(`Couldn't check what is stored. ${errorMessage(e)}`);
-    }
-  };
-
-  const reportProblem = async () => {
-    try {
-      await api.reportProblem("problem");
-      toast({ tone: "info", title: "Opened the report form in your browser" });
-    } catch (e) {
-      toast({ tone: "error", title: errorMessage(e) });
-    }
-  };
-
-  // Through the same native "Open link?" confirm as links in answers (`open_link`).
-  const openPage = async (url: string) => {
-    try {
-      await api.openLink(url);
-    } catch (e) {
-      toast({ tone: "error", title: `Couldn't open the page. ${errorMessage(e)}` });
-    }
-  };
-
-  const deleteAll = async () => {
-    setDeleting(true);
-    setDeleteError(null);
-    try {
-      await api.deleteAllLocalData();
-      setConfirming(false);
-      toast({ tone: "success", title: "All local data deleted" });
-      // Start over with an empty app (also drops anything the window kept in memory).
-      window.setTimeout(() => window.location.reload(), 600);
-    } catch (e) {
-      setDeleteError(errorMessage(e));
-    } finally {
-      setDeleting(false);
-    }
-  };
-
-  const dataDir = summary?.data_dir ?? info?.data_dir ?? null;
-  const modelsDir = summary?.models_dir ?? info?.models_dir ?? null;
-
+  const [waiting, setWaiting] = useState(0);
+  // Calls waiting for the person's answer (the Activity list says which).
+  useEffect(() => {
+    let live = true;
+    api
+      .listActivity({ who_kind: null, outcome: null, text: null, before_id: null })
+      .then((v) => live && setWaiting(v.waiting))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [api]);
   return (
     <>
       <section className="card" aria-labelledby="about-h">
-        <h2 id="about-h">About</h2>
+        <h2 id="about-h">Version</h2>
         <div className="row">
           <div className="row-main">
             <span className="row-title about-brand">
@@ -970,7 +935,20 @@ function GeneralPage({
       </section>
 
       <section className="card" aria-labelledby="privacy-h">
-        <h2 id="privacy-h">Privacy</h2>
+        <h2 id="privacy-h">
+          Privacy
+          {waiting > 0 && (
+            <>
+              {" "}
+              <Badge tone="warning">
+                <span aria-hidden="true">{waiting}</span>
+                <span className="dn-visually-hidden">
+                  {waiting} activity {waiting === 1 ? "row needs" : "rows need"} your answer
+                </span>
+              </Badge>
+            </>
+          )}
+        </h2>
         <p className="dn-help">Almend collects no usage data. There is no Almend account and no Almend server.</p>
         <h3 id="data-flow-h" className="card-subhead">
           Where your data goes
@@ -1017,7 +995,75 @@ function GeneralPage({
           )}
         </ul>
       </section>
+    </>
+  );
+}
 
+function GeneralPage({ api, info }: { api: Api; info: AppInfo | null }) {
+  const toast = useToast();
+  const tour = useTour();
+  const tourText = useTourText();
+  const [confirming, setConfirming] = useState(false);
+  const [summary, setSummary] = useState<LocalDataSummary | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+
+  const openConfirm = async () => {
+    setDeleteError(null);
+    setSummary(null);
+    setConfirming(true);
+    try {
+      setSummary(await api.localDataSummary());
+    } catch (e) {
+      setDeleteError(`Couldn't check what is stored. ${errorMessage(e)}`);
+    }
+  };
+
+  const reportProblem = async () => {
+    try {
+      await api.reportProblem("problem");
+      toast({ tone: "info", title: "Opened the report form in your browser" });
+    } catch (e) {
+      toast({ tone: "error", title: errorMessage(e) });
+    }
+  };
+
+  // Through the same native "Open link?" confirm as links in answers (`open_link`).
+  const openPage = async (url: string) => {
+    try {
+      await api.openLink(url);
+    } catch (e) {
+      toast({ tone: "error", title: `Couldn't open the page. ${errorMessage(e)}` });
+    }
+  };
+
+  const deleteAll = async () => {
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await api.deleteAllLocalData();
+      if (summary?.encrypted === true) {
+        // The app restarts to finish deleting: the dialog stays as it is, busy, until it does.
+        return;
+      }
+      setConfirming(false);
+      setDeleting(false);
+      toast({ tone: "success", title: "All local data deleted" });
+      // Start over with an empty app (also drops anything the window kept in memory).
+      window.setTimeout(() => window.location.reload(), 600);
+    } catch (e) {
+      setDeleteError(errorMessage(e));
+      setDeleting(false);
+    }
+  };
+
+  const dataDir = summary?.data_dir ?? info?.data_dir ?? null;
+  const modelsDir = summary?.models_dir ?? info?.models_dir ?? null;
+
+  return (
+    <>
+      <AnswerLimit api={api} />
       <ActivityLog api={api} />
 
       <section className="card" aria-labelledby="help-h">
@@ -1059,13 +1105,15 @@ function GeneralPage({
         <Licences />
       </section>
 
+      <StoredOnThisComputer api={api} />
+
       <section className="card card-danger" aria-labelledby="delete-h">
         <h2 id="delete-h">Delete local data</h2>
         <div className="row">
           <div className="row-main">
             <span className="dn-help">
               Chats, projects, settings, tool history, downloaded models, and the keys and sign-ins Almend saved in your
-              keychain. You can't undo this.
+              keychain, and the key that opens them. You can't undo this.
             </span>
           </div>
           <div className="row-actions">
@@ -1119,6 +1167,7 @@ function GeneralPage({
           </li>
           <li>
             Keys in your system keychain
+            {summary?.encrypted === true && ", including the key that opens your data"}
             {summary !== null &&
               (summary.keychain.entries.length > 0
                 ? `: ${summary.keychain.entries.join(", ")}`
@@ -1134,7 +1183,8 @@ function GeneralPage({
           <li>App storage of this window</li>
         </ul>
         <p>
-          <strong>This can't be undone.</strong> Your accounts with providers are not affected. Skills you wrote
+          <strong>This can't be undone.</strong>{" "}
+          {summary?.encrypted === true && "Almend restarts to finish deleting. "}Your accounts with providers are not affected. Skills you wrote
           yourself stay in your skills folder.
         </p>
       </ConfirmDialog>

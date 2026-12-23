@@ -92,7 +92,7 @@ pub enum NodeCmd {
         #[arg(long)]
         data_dir: PathBuf,
     },
-    /// The Node's Pro or trial licence (checked offline; nothing is sent anywhere).
+    /// The Node's For teams or trial licence (checked offline; nothing is sent anywhere).
     Licence {
         #[command(subcommand)]
         cmd: LicenceCmd,
