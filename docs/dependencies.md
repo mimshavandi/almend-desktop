@@ -108,8 +108,8 @@ Release builds (`tauri build` without `--debug`, i.e. `TAURI_ENV_DEBUG=false`, o
 
 | Tool | Where | Why | Licence |
 |---|---|---|---|
-| trusted-signing-cli 0.11.0 ([levminer/trusted-signing-cli](https://github.com/levminer/trusted-signing-cli)), `cargo install --locked --version 0.11.0` | Windows job of the release workflow only; not a crate dependency, never in PR builds | Tauri's `bundle.windows.signCommand`: signs the exe and the NSIS installer with Azure Artifact Signing (formerly Trusted Signing), reading `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_CLIENT_SECRET` from the `release` environment | MIT |
-| `scripts/release/signing-check.mjs`, `latest-json.mjs` | our code, zero dependencies | which platforms are signed (labelled `-unsigned` otherwise; a half-set-up account fails); the updater's `latest.json` from signed bundles only | Apache-2.0 (this repo) |
+| jsign 7.7 ([ebourg/jsign](https://github.com/ebourg/jsign)), the release's `jsign-7.7.jar`, pinned by version and SHA-256 in `release-preview.yml` (`JSIGN_VERSION`, `JSIGN_SHA256`); runs on the runner's Temurin 17 (`actions/setup-java`) | the `windows-signed` job of the release workflow only (a run started by hand from `main`); not a crate dependency, never in PR builds | signs the app, the speech helper, the Vulkan loader and the NSIS installer with the owner's SSL.com code-signing certificate through eSigner cloud signing (`--storetype ESIGNER`), reading `ES_USERNAME`, `ES_PASSWORD`, `ES_CREDENTIAL_ID`, `ES_TOTP_SECRET` from the `release` environment; time-stamped by SSL.com's RFC 3161 server. Replaces the Azure Artifact Signing plan (trusted-signing-cli) (#55) | Apache-2.0 |
+| `scripts/release/signing-check.mjs`, `sign-windows.mjs`, `latest-json.mjs` | our code, zero dependencies | which platforms are signed (labelled `-unsigned` otherwise; a half-set-up account fails); the one command that signs a Windows file with jsign and counts the signings; the updater's `latest.json` from signed bundles only | Apache-2.0 (this repo) |
 
 ### Flatpak packaging (T-STORE-06; build tools only, not dependencies of any crate)
 
