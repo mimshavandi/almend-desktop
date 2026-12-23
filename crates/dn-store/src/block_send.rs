@@ -59,6 +59,9 @@ pub struct BlockSend {
 /// What a second send of the same block is told.
 pub const ALREADY_USED: &str = "That block was already used.";
 
+/// What a send from a block in a version that is not shown is told.
+pub const NOT_SHOWN: &str = "That block is in a version of the chat that isn't shown.";
+
 /// Whether the block of `call_id` in `holder_id` was already used.
 pub fn already_sent(conn: &Connection, holder_id: Id, call_id: &str) -> Result<bool> {
     Ok(conn.query_row(

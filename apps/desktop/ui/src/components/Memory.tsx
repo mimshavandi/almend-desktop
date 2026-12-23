@@ -19,7 +19,7 @@ import { Badge, Button, EmptyState, ICON, IconButton, InlineMessage, SearchField
 import { useToast } from "./toast";
 
 /**
- * Settings › Memory (MemorySettings in the Design System, approved 2026-11-27): the switches,
+ * Settings › Memory (MemorySettings in the Design System): the switches,
  * **Waiting for you**, and the list with Why, Export and Delete all. Everything a memory says
  * is shown as plain text, and a memory from someone else's content is shown as their claim.
  */
