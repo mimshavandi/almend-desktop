@@ -45,7 +45,10 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
 
 /// Name of the protocol in the `hello` frame and in ALPN.
-pub const PROTOCOL: &str = "demios-node";
+pub const PROTOCOL: &str = "almend-node";
+/// The name builds made before the rename use. Offered after [`PROTOCOL`] and answered in kind,
+/// so a device and a Node on either side of the rename still sync.
+pub const PROTOCOL_LEGACY: &str = "demios-node";
 /// Protocol major version: a different major refuses to sync.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// Protocol minor version: newer minors only add optional fields and messages a peer sends
@@ -107,7 +110,8 @@ pub const MAX_FRAME: usize = 64 * 1024;
 /// Largest frame once the other side is a checked member and the channel carries sync
 /// (envelopes up to 1 MiB, base64, a few per frame).
 pub const MAX_SYNC_FRAME: usize = 4 * 1024 * 1024;
-const EXPORTER_LABEL: &[u8] = b"EXPORTER-demios-node-channel";
+const EXPORTER_LABEL: &[u8] = b"EXPORTER-almend-node-channel";
+const EXPORTER_LABEL_LEGACY: &[u8] = b"EXPORTER-demios-node-channel";
 /// DER prefix of an Ed25519 SubjectPublicKeyInfo (RFC 8410), followed by the 32 key bytes.
 const ED25519_SPKI_PREFIX: [u8; 12] = [
     0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
@@ -289,6 +293,14 @@ fn client_config(
     keys: &DeviceKeys,
     pinned: &[u8; 32],
 ) -> Result<(ClientConfig, Arc<PinnedServer>)> {
+    client_config_offering(keys, pinned, &[PROTOCOL, PROTOCOL_LEGACY])
+}
+
+fn client_config_offering(
+    keys: &DeviceKeys,
+    pinned: &[u8; 32],
+    protocols: &[&str],
+) -> Result<(ClientConfig, Arc<PinnedServer>)> {
     let provider = provider();
     let verifier = Arc::new(PinnedServer {
         expected: ed25519_spki(pinned),
@@ -304,7 +316,7 @@ fn client_config(
         .with_client_cert_resolver(Arc::new(
             rustls::client::AlwaysResolvesClientRawPublicKeys::new(key),
         ));
-    config.alpn_protocols = vec![PROTOCOL.as_bytes().to_vec()];
+    config.alpn_protocols = protocols.iter().map(|p| p.as_bytes().to_vec()).collect();
     config.enable_sni = false;
     config.resumption = rustls::client::Resumption::disabled();
     Ok((config, verifier))
@@ -323,7 +335,10 @@ fn server_config(keys: &DeviceKeys) -> Result<ServerConfig> {
         .with_cert_resolver(Arc::new(
             rustls::server::AlwaysResolvesServerRawPublicKeys::new(key),
         ));
-    config.alpn_protocols = vec![PROTOCOL.as_bytes().to_vec()];
+    config.alpn_protocols = vec![
+        PROTOCOL.as_bytes().to_vec(),
+        PROTOCOL_LEGACY.as_bytes().to_vec(),
+    ];
     config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
     config.send_tls13_tickets = 0;
     Ok(config)
@@ -1414,6 +1429,8 @@ pub struct Channel<S> {
     peer: [u8; 32],
     binding: [u8; 32],
     peer_minor: u16,
+    /// The protocol name both sides agreed in ALPN: [`PROTOCOL`] or [`PROTOCOL_LEGACY`].
+    protocol: &'static str,
 }
 
 impl<S> std::fmt::Debug for Channel<S> {
@@ -1434,18 +1451,25 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
             .and_then(|certs| certs.first())
             .and_then(|c| ed25519_from_spki(c.as_ref()))
             .ok_or(SyncError::Protocol("no peer key"))?;
+        let negotiated = match &tls {
+            TlsStream::Client(s) => s.get_ref().1.alpn_protocol(),
+            TlsStream::Server(s) => s.get_ref().1.alpn_protocol(),
+        };
+        let (protocol, label) = match negotiated {
+            Some(p) if p == PROTOCOL.as_bytes() => (PROTOCOL, EXPORTER_LABEL),
+            Some(p) if p == PROTOCOL_LEGACY.as_bytes() => (PROTOCOL_LEGACY, EXPORTER_LABEL_LEGACY),
+            _ => return Err(SyncError::Protocol("not an Almend Node connection")),
+        };
         let mut binding = [0u8; 32];
         match &tls {
-            TlsStream::Client(s) => {
-                s.get_ref()
-                    .1
-                    .export_keying_material(&mut binding, EXPORTER_LABEL, None)
-            }
-            TlsStream::Server(s) => {
-                s.get_ref()
-                    .1
-                    .export_keying_material(&mut binding, EXPORTER_LABEL, None)
-            }
+            TlsStream::Client(s) => s
+                .get_ref()
+                .1
+                .export_keying_material(&mut binding, label, None),
+            TlsStream::Server(s) => s
+                .get_ref()
+                .1
+                .export_keying_material(&mut binding, label, None),
         }
         .map_err(tls_error)?;
         Ok(Self {
@@ -1454,6 +1478,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
             peer,
             binding,
             peer_minor: 0,
+            protocol,
         })
     }
 
@@ -1511,9 +1536,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
         serde_json::from_slice(&body).map_err(|_| SyncError::Protocol(UNREADABLE))
     }
 
-    fn hello() -> Message {
+    fn hello(&self) -> Message {
         Message::Hello {
-            protocol: PROTOCOL.to_owned(),
+            protocol: self.protocol.to_owned(),
             major: PROTOCOL_MAJOR,
             minor: PROTOCOL_MINOR,
         }
@@ -1528,7 +1553,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
         else {
             return Err(SyncError::Protocol("expected hello"));
         };
-        if protocol != PROTOCOL {
+        if protocol != self.protocol {
             return Err(SyncError::Protocol("not an Almend Node connection"));
         }
         if major != PROTOCOL_MAJOR {
@@ -1564,7 +1589,8 @@ pub async fn connect<S: AsyncRead + AsyncWrite + Unpin>(
         Err(e) => return Err(SyncError::Tls(e.to_string())),
     };
     let mut channel = Channel::open(TlsStream::Client(tls))?;
-    channel.send(&Channel::<S>::hello()).await?;
+    let ours = channel.hello();
+    channel.send(&ours).await?;
     let reply = channel.recv().await?;
     channel.check_hello(reply)?;
     Ok(channel)
@@ -1584,7 +1610,8 @@ pub async fn accept<S: AsyncRead + AsyncWrite + Unpin>(
     let mut channel = Channel::open(TlsStream::Server(tls))?;
     let hello = channel.recv().await?;
     // Always answer with our version first, so the other side can say which to update.
-    channel.send(&Channel::<S>::hello()).await?;
+    let ours = channel.hello();
+    channel.send(&ours).await?;
     channel.check_hello(hello)?;
     Ok(channel)
 }
@@ -2022,6 +2049,61 @@ mod tests {
 
     /// A peer speaking another major version: both sides refuse, and each names the side
     /// to update.
+    #[tokio::test]
+    async fn a_peer_on_the_old_protocol_name_still_connects_and_both_sides_bind_the_same_channel() {
+        let node = DeviceKeys::generate().unwrap();
+        let node_key = node.public().ed25519;
+        let laptop = DeviceKeys::generate().unwrap();
+
+        // An old device (it offers only the old name) reaches a current Node.
+        let (a, b) = pipe();
+        let node_side = accept(b, &node);
+        let old_device = async {
+            let (config, _) =
+                client_config_offering(&laptop, &node_key, &[PROTOCOL_LEGACY]).unwrap();
+            let tls = TlsConnector::from(Arc::new(config))
+                .connect(ServerName::try_from(PROTOCOL_LEGACY).unwrap(), a)
+                .await
+                .unwrap();
+            let mut ch = Channel::open(TlsStream::Client(tls)).unwrap();
+            assert_eq!(ch.protocol, PROTOCOL_LEGACY);
+            let hello = ch.hello();
+            ch.send(&hello).await.unwrap();
+            let reply = ch.recv().await.unwrap();
+            ch.check_hello(reply).unwrap();
+            ch
+        };
+        let (node_ch, device_ch) = tokio::join!(node_side, old_device);
+        let node_ch = node_ch.unwrap();
+        assert_eq!(node_ch.protocol, PROTOCOL_LEGACY);
+        assert_eq!(node_ch.binding, device_ch.binding);
+
+        // A current device reaches an old Node (it accepts only the old name).
+        let (a, b) = pipe();
+        let old_node = async {
+            let mut config = server_config(&node).unwrap();
+            config.alpn_protocols = vec![PROTOCOL_LEGACY.as_bytes().to_vec()];
+            let tls = TlsAcceptor::from(Arc::new(config)).accept(b).await.unwrap();
+            let mut ch = Channel::open(TlsStream::Server(tls)).unwrap();
+            assert_eq!(ch.protocol, PROTOCOL_LEGACY);
+            let hello = ch.recv().await.unwrap();
+            let ours = ch.hello();
+            ch.send(&ours).await.unwrap();
+            ch.check_hello(hello).unwrap();
+            ch
+        };
+        let (device_ch, node_ch) = tokio::join!(connect(a, &laptop, &node_key), old_node);
+        let device_ch = device_ch.unwrap();
+        assert_eq!(device_ch.protocol, PROTOCOL_LEGACY);
+        assert_eq!(device_ch.binding, node_ch.binding);
+
+        // Two current peers use the new name.
+        let (a, b) = pipe();
+        let (device_ch, node_ch) = tokio::join!(connect(a, &laptop, &node_key), accept(b, &node));
+        assert_eq!(device_ch.unwrap().protocol, PROTOCOL);
+        assert_eq!(node_ch.unwrap().protocol, PROTOCOL);
+    }
+
     #[tokio::test]
     async fn a_different_major_version_refuses_to_sync_and_names_the_side_to_update() {
         let node = DeviceKeys::generate().unwrap();
