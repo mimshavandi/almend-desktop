@@ -137,6 +137,8 @@ pub enum Notice {
         data_files: u64,
         model_files: u64,
         keys: usize,
+        /// Keys the earlier keychain wouldn't give: added again in Settings.
+        skipped: Vec<String>,
     },
 }
 

@@ -369,16 +369,18 @@ fn finish_start(
     // (after the data's own notice, which comes first when both are due).
     let mut notice = start::Notice::of(&state.protection, state.encrypted_now);
     if let Some(dir) = state.data_dir() {
-        if let Err(e) = state.bring_over_later_keys(dir) {
+        let later = state.bring_over_later_keys(dir);
+        if let Err(e) = &later {
             tracing::warn!("could not bring over every key from the earlier version: {e}");
         }
         if notice.is_none()
-            && let Some(r) = old_install::take_unsaid(dir)
+            && let Some(r) = old_install::notice_report(dir, &later)
         {
             notice = Some(start::Notice::BroughtOver {
                 data_files: r.data_files,
                 model_files: r.model_files,
                 keys: r.keys.len(),
+                skipped: r.skipped,
             });
         }
     }

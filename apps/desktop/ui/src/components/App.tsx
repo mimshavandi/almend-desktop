@@ -161,6 +161,13 @@ function Shell({
         title: `Brought over ${parts.join(", ")} from the earlier version. The earlier copies are untouched; remove them when you no longer need them.`,
         duration: 15000,
       });
+      if (startNotice.skipped.length > 0) {
+        toast({
+          tone: "warning",
+          title: `These keys weren't brought over: ${startNotice.skipped.join(", ")}. Add them again in Settings.`,
+          duration: 20000,
+        });
+      }
     }
     // Once, when the app opens: the notice is the start's, not this render's.
   }, []);

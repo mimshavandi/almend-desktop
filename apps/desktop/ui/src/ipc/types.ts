@@ -860,7 +860,7 @@ export type BlockAction = { kind: "click" } | { kind: "submit"; values: Record<s
 export type StartNotice =
   | { kind: "encrypted" }
   | { kind: "not_encrypted"; reason: "encryption_failed" | "no_password_store"; details: string }
-  | { kind: "brought_over"; data_files: number; model_files: number; keys: number };
+  | { kind: "brought_over"; data_files: number; model_files: number; keys: number; skipped: string[] };
 
 /** How the app is starting; the page shows the app only once it is `ready`. */
 export type StartPhase =

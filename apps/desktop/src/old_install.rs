@@ -79,6 +79,10 @@ pub struct Report {
     pub model_files: u64,
     /// Keys copied, by what they are (never the values).
     pub keys: Vec<String>,
+    /// Keys the old keychain wouldn't give (the person said no, or it failed): not brought
+    /// over, and said so, so they are added again in Settings.
+    #[serde(default)]
+    pub skipped: Vec<String>,
     /// The window has said it.
     #[serde(default)]
     pub said: bool,
@@ -141,6 +145,35 @@ fn unfinished(name: &std::ffi::OsStr, link: bool) -> bool {
     })
 }
 
+/// Hard-links `src` to `dst` when `src` is still a plain file, and what was made is that file
+/// (its device and inode match): a link swapped in after the walk looked is never followed,
+/// whichever way the system's `link` treats links. `false`: not linked; the caller copies.
+///
+/// Finished models are never written in place by Almend: a download goes to `<file>.part` and
+/// is renamed into place (`dn_models::download`), so a linked file can't change the old one.
+fn link_file(src: &Path, dst: &Path) -> bool {
+    let plain = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
+    if !plain(src) || fs::hard_link(src, dst).is_err() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let same = match (fs::symlink_metadata(src), fs::symlink_metadata(dst)) {
+            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino() && b.is_file(),
+            _ => false,
+        };
+        if !same {
+            let _ = fs::remove_file(dst);
+        }
+        same
+    }
+    #[cfg(not(unix))]
+    {
+        plain(dst)
+    }
+}
+
 fn copy_into(from: &Path, to: &Path, link: bool) -> Result<Counts, MoveError> {
     let mut counts = Counts::default();
     fs::create_dir_all(to).map_err(|e| fail(to.display(), e))?;
@@ -154,7 +187,7 @@ fn copy_into(from: &Path, to: &Path, link: bool) -> Result<Counts, MoveError> {
         if kind.is_dir() {
             counts.files += copy_into(&src, &dst, link)?.files;
         } else if kind.is_file() {
-            if !(link && fs::hard_link(&src, &dst).is_ok()) {
+            if !(link && link_file(&src, &dst)) {
                 fs::copy(&src, &dst).map_err(|e| fail(src.display(), e))?;
             }
             counts.files += 1;
@@ -169,13 +202,18 @@ fn copy_into(from: &Path, to: &Path, link: bool) -> Result<Counts, MoveError> {
         }
     }
     // A folder keeps the mode it had (the data is the person's alone where it was).
-    fs::set_permissions(
-        to,
-        fs::metadata(from)
-            .map_err(|e| fail(from.display(), e))?
-            .permissions(),
-    )
-    .map_err(|e| fail(to.display(), e))?;
+    let mut mode = fs::metadata(from)
+        .map_err(|e| fail(from.display(), e))?
+        .permissions();
+    // With the owner able to write, so the copy can always be cleaned up.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        mode.set_mode(mode.mode() | 0o200);
+    }
+    #[cfg(not(unix))]
+    mode.set_readonly(false);
+    fs::set_permissions(to, mode).map_err(|e| fail(to.display(), e))?;
     Ok(counts)
 }
 
@@ -234,26 +272,40 @@ fn same_bytes(a: &Path, b: &Path) -> Result<bool, MoveError> {
     }
 }
 
-/// Copies each key the old store has and the new one lacks, and reads it back. Returns the
-/// ids it copied. An old store that can't be read is an error (the start says so): keys the
-/// person can't use are worse than a start that waits.
+/// What [`copy_keys`] did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct KeyCopy {
+    pub copied: Vec<SecretId>,
+    /// The old keychain wouldn't give these (denied, locked, failing): left, and said.
+    pub skipped: Vec<SecretId>,
+}
+
+/// Copies each key the old store has and the new one lacks, and reads it back. A key the old
+/// store won't give is skipped and listed (the person may have said no to the system's
+/// prompt; the rest still comes over). A key the new store can't keep, or one that doesn't
+/// read back the same, is an error: that is a keychain that can't be trusted.
 pub fn copy_keys(
     old: &dyn SecretStore,
     new: &dyn SecretStore,
     ids: &[SecretId],
-) -> Result<Vec<SecretId>, MoveError> {
-    let mut copied = Vec::new();
+) -> Result<KeyCopy, MoveError> {
+    let mut out = KeyCopy::default();
     for id in ids {
         let key = |e: dn_secrets::SecretError| fail(format!("the key {}", id.account()), e);
         if new.get(id).map_err(key)?.is_some() {
             continue;
         }
-        let Some(value) = old.get(id).map_err(key)? else {
-            continue;
+        let value = match old.get(id) {
+            Ok(Some(value)) => value,
+            Ok(None) => continue,
+            Err(_) => {
+                out.skipped.push(id.clone());
+                continue;
+            }
         };
         new.set(id, &value).map_err(key)?;
         match new.get(id).map_err(key)? {
-            Some(back) if back.expose() == value.expose() => copied.push(id.clone()),
+            Some(back) if back.expose() == value.expose() => out.copied.push(id.clone()),
             _ => {
                 return Err(MoveError(format!(
                     "the key {} didn't read back the same",
@@ -262,7 +314,7 @@ pub fn copy_keys(
             }
         }
     }
-    Ok(copied)
+    Ok(out)
 }
 
 /// The keys the first start can know before the database is open: the key to the database
@@ -294,32 +346,103 @@ fn label(id: &SecretId) -> String {
 
 /// An old folder somebody else could have written to isn't trusted: what is in it would be
 /// opened as the person's own data, and what its settings name would be copied from the
-/// keychain. It must belong to the person who owns the folder it sits in, and not be writable
-/// by a group or others. Where the file system has no such modes (Windows) the folder's
-/// place under the person's own profile is what is relied on.
+/// keychain. Every folder and file in it, and the folder it sits in, must belong to the
+/// person this runs as and not be writable by a group or others. (The person is the owner
+/// of a file made now in `mine`, their own folder: no system call to ask.) Where the file
+/// system has no such modes (Windows), the folder must not be reached through a junction.
 #[cfg(unix)]
-fn check_trusted(old: &Path) -> Result<(), MoveError> {
+fn check_trusted(old: &Path, mine: &Path) -> Result<(), MoveError> {
     use std::os::unix::fs::MetadataExt;
-    let meta = fs::metadata(old).map_err(|e| fail(old.display(), e))?;
-    let mine = old
-        .parent()
-        .map(|p| fs::metadata(p).map(|m| m.uid()))
-        .transpose()
-        .map_err(|e| fail(old.display(), e))?;
-    if mine.is_some_and(|uid| uid != meta.uid()) || meta.mode() & 0o022 != 0 {
+    fs::create_dir_all(mine).map_err(|e| fail(mine.display(), e))?;
+    let probe = mine.join(".almend-owner-probe");
+    fs::write(&probe, b"").map_err(|e| fail(probe.display(), e))?;
+    let me = fs::metadata(&probe).map(|m| m.uid());
+    let _ = fs::remove_file(&probe);
+    let me = me.map_err(|e| fail(probe.display(), e))?;
+    let untrusted = |path: &Path| -> Result<bool, MoveError> {
+        let m = fs::symlink_metadata(path).map_err(|e| fail(path.display(), e))?;
+        Ok(m.uid() != me || m.mode() & 0o022 != 0)
+    };
+    let refuse = |path: &Path| {
+        MoveError(format!(
+            "{} isn't yours alone (it belongs to someone else, or others can write to it), so \
+             the earlier data isn't copied. Fix its owner and permissions (for example \
+             `chmod go-w`), then start Almend again",
+            path.display()
+        ))
+    };
+    fn walk(
+        dir: &Path,
+        untrusted: &dyn Fn(&Path) -> Result<bool, MoveError>,
+    ) -> Result<Option<PathBuf>, MoveError> {
+        if untrusted(dir)? {
+            return Ok(Some(dir.to_path_buf()));
+        }
+        for entry in fs::read_dir(dir).map_err(|e| fail(dir.display(), e))? {
+            let entry = entry.map_err(|e| fail(dir.display(), e))?;
+            let kind = entry.file_type().map_err(|e| fail(dir.display(), e))?;
+            let found = if kind.is_dir() {
+                walk(&entry.path(), untrusted)?
+            } else if kind.is_file() && untrusted(&entry.path())? {
+                Some(entry.path())
+            } else {
+                None
+            };
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+        Ok(None)
+    }
+    if let Some(parent) = old.parent()
+        && untrusted(parent)?
+    {
+        return Err(refuse(parent));
+    }
+    match walk(old, &untrusted)? {
+        Some(path) => Err(refuse(&path)),
+        None => Ok(()),
+    }
+}
+
+#[cfg(windows)]
+fn check_trusted(old: &Path, _mine: &Path) -> Result<(), MoveError> {
+    use std::os::windows::fs::MetadataExt;
+    const REPARSE_POINT: u32 = 0x400;
+    let meta = fs::symlink_metadata(old).map_err(|e| fail(old.display(), e))?;
+    if meta.file_attributes() & REPARSE_POINT != 0 {
         return Err(MoveError(format!(
-            "{} isn't owned by you alone (it belongs to someone else, or others can write to it), \
-             so it isn't copied. Fix its owner and permissions (for example `chmod go-w`), then \
-             start Almend again",
+            "{} is a junction or a link, so the earlier data isn't copied from it. Use the real \
+             folder, then start Almend again",
             old.display()
         )));
     }
     Ok(())
 }
 
-#[cfg(not(unix))]
-fn check_trusted(_old: &Path) -> Result<(), MoveError> {
+#[cfg(not(any(unix, windows)))]
+fn check_trusted(_old: &Path, _mine: &Path) -> Result<(), MoveError> {
     Ok(())
+}
+
+fn parent_of(path: &Path) -> &Path {
+    path.parent().unwrap_or(path)
+}
+
+/// The finished files of `old` that are also in `new` (what a first try or a retry put there;
+/// a folder that was already there with other files counts nothing).
+fn count_brought(old: &Path, new: &Path) -> u64 {
+    fs::read_dir(old).map_or(0, |entries| {
+        entries
+            .flatten()
+            .filter(|e| !unfinished(&e.file_name(), true))
+            .map(|e| match e.file_type() {
+                Ok(t) if t.is_dir() => count_brought(&e.path(), &new.join(e.file_name())),
+                Ok(t) if t.is_file() && new.join(e.file_name()).is_file() => 1,
+                _ => 0,
+            })
+            .sum()
+    })
 }
 
 /// Brings the earlier install over, if there is one and this folder is new. `None`: nothing
@@ -336,7 +459,7 @@ pub fn bring_over(
     if places.new_data.exists() || !places.old_data.is_dir() {
         return Ok(None);
     }
-    check_trusted(&places.old_data)?;
+    check_trusted(&places.old_data, parent_of(&places.new_data))?;
     let (staged, counts) = stage_tree(&places.old_data, &places.new_data, false)?;
     let rest = (|| {
         let mut report = Report {
@@ -347,11 +470,18 @@ pub fn bring_over(
             && old.is_dir()
             && !new.exists()
         {
-            check_trusted(old)?;
-            report.model_files = copy_tree(old, new, true)?.files;
+            check_trusted(old, parent_of(new))?;
+            copy_tree(old, new, true)?;
+        }
+        // What is in the models folder now (a retry finds the copy already there).
+        if let Some((old, new)) = &places.models
+            && old.is_dir()
+        {
+            report.model_files = count_brought(old, new);
         }
         let copied = copy_keys(old_keys, new_keys, &first_key_ids(&staged))?;
-        report.keys = copied.iter().map(label).collect();
+        report.keys = copied.copied.iter().map(label).collect();
+        report.skipped = copied.skipped.iter().map(label).collect();
         save(&staged, &report)?;
         Ok(report)
     })();
@@ -383,8 +513,23 @@ pub fn bring_over_later_keys(
         return Ok(());
     }
     let copied = copy_keys(old_keys, new_keys, ids)?;
-    report.keys.extend(copied.iter().map(label));
+    report.keys.extend(copied.copied.iter().map(label));
+    for id in copied.skipped.iter().map(label) {
+        if !report.skipped.contains(&id) {
+            report.skipped.push(id);
+        }
+    }
     save(data, &report)
+}
+
+/// What the window says at this start: the report that wasn't said yet, but only when the
+/// later keys were brought over too (a start that couldn't finish them says nothing yet, and
+/// tries them again next time).
+pub fn notice_report(data: &Path, later_keys: &Result<(), MoveError>) -> Option<Report> {
+    if later_keys.is_err() {
+        return None;
+    }
+    take_unsaid(data)
 }
 
 pub fn load(data: &Path) -> Option<Report> {
@@ -394,6 +539,8 @@ pub fn load(data: &Path) -> Option<Report> {
 fn save(data: &Path, report: &Report) -> Result<(), MoveError> {
     let path = data.join(REPORT_FILE);
     let bytes = serde_json::to_vec_pretty(report).map_err(|e| fail(path.display(), e))?;
+    // Beside it first, then renamed: a stop in the middle never leaves a half-written report.
+    let tmp = data.join(format!(".{REPORT_FILE}.tmp"));
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -401,11 +548,14 @@ fn save(data: &Path, report: &Report) -> Result<(), MoveError> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    std::io::Write::write_all(
-        &mut options.open(&path).map_err(|e| fail(path.display(), e))?,
-        &bytes,
-    )
-    .map_err(|e| fail(path.display(), e))
+    let written = options
+        .open(&tmp)
+        .and_then(|mut f| {
+            std::io::Write::write_all(&mut f, &bytes)?;
+            f.sync_all()
+        })
+        .and_then(|()| fs::rename(&tmp, &path));
+    written.map_err(|e| fail(path.display(), e))
 }
 
 /// The report the window hasn't said yet; marks it said, so it is said once.
@@ -656,8 +806,145 @@ mod tests {
         let new = MemoryStore::new();
         let r = bring_over(&places(&d), &old, &new).unwrap().unwrap();
         assert!(r.keys.contains(&main_db.account()));
+        // The models put in place by the first try are counted, not forgotten.
+        assert_eq!(r.model_files, 1);
         assert_eq!(new.get(&main_db).unwrap().unwrap().expose(), "wrap");
         assert!(d.0.join("new/almend.keys").exists());
+    }
+
+    /// An old keychain that says no to some keys, as the system's prompt does when denied.
+    struct Denying(MemoryStore, &'static str);
+    impl SecretStore for Denying {
+        fn get(&self, id: &SecretId) -> Result<Option<Secret>, dn_secrets::SecretError> {
+            if id.account().contains(self.1) {
+                return Err(dn_secrets::SecretError::Denied("denied".into()));
+            }
+            self.0.get(id)
+        }
+        fn set(&self, id: &SecretId, v: &Secret) -> Result<(), dn_secrets::SecretError> {
+            self.0.set(id, v)
+        }
+        fn delete(&self, id: &SecretId) -> Result<bool, dn_secrets::SecretError> {
+            self.0.delete(id)
+        }
+    }
+
+    #[test]
+    fn a_key_the_old_keychain_wont_give_is_skipped_and_listed_and_the_rest_comes_over() {
+        let d = Dir::new();
+        old_install(&d);
+        let old = Denying(
+            MemoryStore::with([
+                (id("anthropic"), Secret::new("a")),
+                (id("openai"), Secret::new("o")),
+            ]),
+            "anthropic",
+        );
+        let new = MemoryStore::new();
+        let r = bring_over(&places(&d), &old, &new).unwrap().unwrap();
+        assert_eq!(r.skipped, vec![id("anthropic").account()]);
+        assert!(r.keys.contains(&id("openai").account()));
+        assert_eq!(new.get(&id("anthropic")).unwrap(), None);
+        assert_eq!(new.get(&id("openai")).unwrap().unwrap().expose(), "o");
+        // The data came over and doesn't repeat at the next start.
+        assert!(d.0.join("new/almend.sqlite3").exists());
+        assert_eq!(bring_over(&places(&d), &old, &new).unwrap(), None);
+        assert_eq!(
+            load(&d.0.join("new")).unwrap().skipped,
+            vec![id("anthropic").account()]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_subfolder_or_the_parent_others_can_write_to_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = Dir::new();
+        old_install(&d);
+        fs::set_permissions(d.0.join("old/files"), fs::Permissions::from_mode(0o777)).unwrap();
+        let Err(e) = bring_over(&places(&d), &MemoryStore::new(), &MemoryStore::new()) else {
+            panic!("a subfolder others can write to must be refused");
+        };
+        assert!(e.0.contains("files"), "{e}");
+        assert!(!d.0.join("new").exists());
+        fs::set_permissions(d.0.join("old/files"), fs::Permissions::from_mode(0o755)).unwrap();
+
+        // The folder the old one sits in.
+        let parent = d.0.join("shared");
+        fs::create_dir_all(&parent).unwrap();
+        fs::rename(d.0.join("old"), parent.join("old")).unwrap();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o777)).unwrap();
+        let mut p = places(&d);
+        p.old_data = parent.join("old");
+        let Err(e) = bring_over(&p, &MemoryStore::new(), &MemoryStore::new()) else {
+            panic!("a parent others can write to must be refused");
+        };
+        assert!(e.0.contains("shared"), "{e}");
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn a_failed_later_key_step_says_nothing_yet_and_a_good_one_says_it_once() {
+        let d = Dir::new();
+        old_install(&d);
+        let (old, new) = (MemoryStore::new(), MemoryStore::new());
+        let p = places(&d);
+        bring_over(&p, &old, &new).unwrap().unwrap();
+        let failed: Result<(), MoveError> = Err(MoveError("the keychain said no".into()));
+        assert_eq!(notice_report(&p.new_data, &failed), None);
+        assert!(
+            !load(&p.new_data).unwrap().said,
+            "not said, so said next start"
+        );
+        let report = notice_report(&p.new_data, &Ok(())).unwrap();
+        assert_eq!(report.data_files, 2);
+        assert_eq!(notice_report(&p.new_data, &Ok(())), None);
+        // Skipped later keys are recorded, once each.
+        let denying = Denying(
+            MemoryStore::with([(SecretId::mcp("mcp.a"), Secret::new("t"))]),
+            "mcp.a",
+        );
+        let d2 = Dir::new();
+        old_install(&d2);
+        let p2 = places(&d2);
+        bring_over(&p2, &old, &new).unwrap().unwrap();
+        for _ in 0..2 {
+            bring_over_later_keys(&p2.new_data, &denying, &new, &[SecretId::mcp("mcp.a")]).unwrap();
+        }
+        assert_eq!(
+            load(&p2.new_data).unwrap().skipped,
+            vec![SecretId::mcp("mcp.a").account()]
+        );
+    }
+
+    #[test]
+    fn the_report_is_written_beside_and_renamed() {
+        let d = Dir::new();
+        old_install(&d);
+        let p = places(&d);
+        bring_over(&p, &MemoryStore::new(), &MemoryStore::new())
+            .unwrap()
+            .unwrap();
+        assert!(p.new_data.join(REPORT_FILE).exists());
+        assert!(!p.new_data.join(format!(".{REPORT_FILE}.tmp")).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_copied_from_a_read_only_one_can_be_written_by_its_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = Dir::new();
+        old_install(&d);
+        fs::set_permissions(d.0.join("old/files"), fs::Permissions::from_mode(0o555)).unwrap();
+        bring_over(&places(&d), &MemoryStore::new(), &MemoryStore::new())
+            .unwrap()
+            .unwrap();
+        let mode = fs::metadata(d.0.join("new/files"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_ne!(mode & 0o200, 0, "{mode:o}");
+        fs::set_permissions(d.0.join("old/files"), fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     #[test]
@@ -683,7 +970,8 @@ mod tests {
         let new = MemoryStore::with([(id("openai"), Secret::new("already-here"))]);
         let ids = [id("anthropic"), id("openai"), id("missing")];
         let copied = copy_keys(&old, &new, &ids).unwrap();
-        assert_eq!(copied, vec![id("anthropic")]);
+        assert_eq!(copied.copied, vec![id("anthropic")]);
+        assert!(copied.skipped.is_empty());
         assert_eq!(
             new.get(&id("anthropic")).unwrap().unwrap().expose(),
             "old-a"
@@ -696,7 +984,7 @@ mod tests {
         // The old store still has everything.
         assert!(old.get(&id("openai")).unwrap().is_some());
         // A second run copies nothing.
-        assert!(copy_keys(&old, &new, &ids).unwrap().is_empty());
+        assert_eq!(copy_keys(&old, &new, &ids).unwrap(), KeyCopy::default());
     }
 
     #[test]
