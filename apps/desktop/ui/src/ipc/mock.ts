@@ -25,6 +25,7 @@ import type {
   ApprovalPrompt,
   ArtifactDetail,
   ArtifactGrant,
+  ArtifactSite,
   ChatEvent,
   AnswerSkill,
   Conversation,
@@ -821,6 +822,7 @@ export function createMockApi(): Api {
   const iso = () => new Date().toISOString();
   // The person's answers per artifact (ADR-0024 §4).
   let artifactGrants: (ArtifactGrant & { id: Id })[] = [];
+  let artifactSites: (ArtifactSite & { id: Id })[] = [];
   const artifactTurn = (cid: string, a: StoredMessage, q: string, onEvent: (ev: ChatEvent) => void) => {
     const existing = artifacts.filter((x) => x.conversation_id === cid).at(-1);
     let text = "Done. The artifact is open next to the chat.";
@@ -2065,6 +2067,22 @@ export function createMockApi(): Api {
       artifactGrants = artifactGrants.map((g) => (g.id === aid && g.paused ? { ...g, paused: false, allowed: keep } : g));
       return paused.map((g) => g.capability);
     },
+    artifactSites: async (_cid, aid) => artifactSites.filter((x) => x.id === aid).map(({ id: _, ...x }) => x),
+    artifactAddSite: async (_cid, aid, site, understood) => {
+      if (!understood) throw new Error("Say what this site is for first.");
+      const host = site.trim().replace(/^https:\/\//, "").replace(/[/:].*$/, "").toLowerCase();
+      if (host === "") throw new Error("Type a site name, such as api.example.com.");
+      if (artifactSites.some((x) => x.id === aid && x.host === host)) throw new Error("That site is already on the list.");
+      const added = { id: aid, host, added_at: new Date().toISOString() };
+      artifactSites = [...artifactSites, added];
+      return { host, added_at: added.added_at };
+    },
+    artifactRemoveSite: async (_cid, aid, host) => {
+      const had = artifactSites.some((x) => x.id === aid && x.host === host);
+      artifactSites = artifactSites.filter((x) => !(x.id === aid && x.host === host));
+      return had;
+    },
+    artifactBlockedSites: async () => [],
     artifactClearStorage: async () => 0,
     artifactRenderOpen: async () => ({ render: "mock-render", token: "mock-token" }),
     artifactRenderClose: async () => null,

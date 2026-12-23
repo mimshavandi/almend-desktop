@@ -293,7 +293,26 @@ import type { SandboxIssue } from "../types";
       return request("files.save", { name: text(name, "name"), bytes: toBase64(bytes) }) as Promise<{ saved: boolean }>;
     },
   });
-  Object.defineProperty(window, "almend", { value: Object.freeze({ storage, model, files }), configurable: false, writable: false });
+  // A site the person allowed for this artifact (ADR-0024 Amendment E). The host checks the
+  // address, the list and every redirect; a site that isn't on the list is refused with
+  // `site_not_allowed`, so the artifact gets no hint beyond its own request.
+  const fetchSite = async (
+    url: string,
+    init?: { method?: string; headers?: Record<string, string>; body?: string | Uint8Array },
+  ): Promise<{ status: number; ok: boolean; headers: Record<string, string>; bytes: Uint8Array; text: () => string }> => {
+    const params: Record<string, unknown> = { url: text(url, "url") };
+    if (init?.method !== undefined) params["method"] = text(init.method, "method");
+    if (init?.headers !== undefined) params["headers"] = init.headers;
+    if (typeof init?.body === "string") params["body"] = init.body;
+    else if (init?.body instanceof Uint8Array) params["bodyBase64"] = toBase64(init.body);
+    else if (init?.body !== undefined) throw new TypeError("body must be a string or a Uint8Array");
+    const r = (await request("network.fetch", params)) as { status: number; headers: Record<string, string>; bodyBase64: string };
+    const bin = atob(r.bodyBase64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return { status: r.status, ok: r.status >= 200 && r.status < 300, headers: r.headers, bytes, text: () => new TextDecoder().decode(bytes) };
+  };
+  Object.defineProperty(window, "almend", { value: Object.freeze({ storage, model, files, fetch: fetchSite }), configurable: false, writable: false });
 
   // Renderers (markdown, mermaid, react) report their own failures through this hook.
   (window as unknown as { __dnIssue: typeof issue }).__dnIssue = issue;

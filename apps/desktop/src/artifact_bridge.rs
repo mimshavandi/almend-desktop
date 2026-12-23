@@ -74,7 +74,13 @@ struct Record {
     /// The artifact's storage epoch when the render opened ([`ArtifactData::epoch`]).
     epoch: i64,
     window: (Instant, u32),
+    /// Sites this render asked for that weren't on the list, in order, each once. Kept in
+    /// memory only: it ends with the render.
+    blocked: Vec<String>,
 }
+
+/// Most blocked sites kept per render.
+const MAX_BLOCKED: usize = 50;
 
 /// The live renders.
 #[derive(Default)]
@@ -126,6 +132,7 @@ impl Renders {
                 conversation,
                 epoch,
                 window: (Instant::now(), 0),
+                blocked: Vec::new(),
             },
         );
         RenderTicket { render, token }
@@ -139,6 +146,30 @@ impl Renders {
         {
             m.remove(render);
         }
+    }
+
+    /// Notes a site the render asked for that wasn't allowed (host names only, at most
+    /// [`MAX_BLOCKED`]).
+    pub(crate) fn note_blocked(&self, render: &str, host: &str) {
+        if let Some(r) = lock(&self.0).get_mut(render)
+            && r.blocked.len() < MAX_BLOCKED
+            && !r.blocked.iter().any(|h| h == host)
+        {
+            r.blocked.push(host.to_owned());
+        }
+    }
+
+    /// The sites `artifact`'s live renders asked for that weren't allowed, since they opened.
+    pub fn blocked(&self, artifact: Id) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for r in lock(&self.0).values().filter(|r| r.artifact == artifact) {
+            for h in &r.blocked {
+                if !out.contains(h) {
+                    out.push(h.clone());
+                }
+            }
+        }
+        out
     }
 
     /// Whether `render` is still the live render of `webview`, with this token (no count).
@@ -446,12 +477,19 @@ async fn fetch(
     let on_list = move |host: &str| {
         renders.live(&webview, &render, &token)
             && state.db().is_ok_and(|db| {
-                ArtifactData::new(&db)
+                if !ArtifactData::new(&db)
                     .is_allowed(artifact, ArtifactCapability::Network)
                     .unwrap_or(false)
-                    && dn_artifacts::sites::Sites::new(&db)
-                        .allows(artifact, host)
-                        .unwrap_or(false)
+                {
+                    return false;
+                }
+                let listed = dn_artifacts::sites::Sites::new(&db)
+                    .allows(artifact, host)
+                    .unwrap_or(false);
+                if !listed {
+                    renders.note_blocked(&render, host);
+                }
+                listed
             })
     };
     crate::artifact_net::Net::system()
@@ -679,6 +717,20 @@ mod tests {
 
     /// `network.fetch` meets the same checks, then the site list: nothing is reached without the
     /// grant, and a model-written version pauses it.
+    #[test]
+    fn blocked_sites_are_kept_per_render_once_and_end_with_it() {
+        let r = Renders::default();
+        let (a, conv) = (Id::new(), Id::new());
+        let t = r.open("main", a, 1, conv, 0);
+        r.note_blocked(&t.render, "x.example.com");
+        r.note_blocked(&t.render, "x.example.com");
+        r.note_blocked(&t.render, "y.example.com");
+        assert_eq!(r.blocked(a), ["x.example.com", "y.example.com"]);
+        assert!(r.blocked(Id::new()).is_empty());
+        r.close("main", &t.render, &t.token);
+        assert!(r.blocked(a).is_empty());
+    }
+
     #[test]
     fn the_network_is_refused_until_declared_and_allowed_and_paused_by_a_model_version() {
         with_state(|st| {
@@ -1039,6 +1091,16 @@ pub mod commands {
         } else {
             "main"
         }
+    }
+
+    /// The sites this artifact's open renders asked for that aren't on its list, since they
+    /// opened: host names only, for the pane's notice and "Blocked since this page opened".
+    #[tauri::command]
+    pub async fn artifact_blocked_sites(
+        renders: tauri::State<'_, std::sync::Arc<Renders>>,
+        artifact_id: Id,
+    ) -> IpcResult<Vec<String>> {
+        Ok(renders.blocked(artifact_id))
     }
 
     /// A new render of `artifact_id` at `version`: the host calls it for each frame it
