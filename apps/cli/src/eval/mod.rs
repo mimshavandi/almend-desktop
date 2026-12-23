@@ -10,6 +10,8 @@
 //! - `cache`: prompt-cache hits and relative input cost per turn, on Anthropic (#511); sends
 //!   the chat with the owner's key.
 //! - `compaction`: facts kept and recalled after a long chat is summarised (#510).
+//! - `memory-extract`: precision, recall and unsupported memories from the extraction pass,
+//!   over a synthetic, hand-labelled set of chats.
 //! - `speed`: time to first token, tokens per second, p50/p95, cold and warm, from a list of
 //!   cases (format `dn.speed.v1`).
 //!
@@ -31,6 +33,7 @@ mod context;
 mod judge;
 mod judge_memory;
 mod longmemeval;
+mod memory_extract;
 mod parity;
 mod references;
 mod roles;
@@ -90,6 +93,9 @@ enum Suite {
     /// Whether a long chat keeps working once its earlier messages are summarised: facts
     /// kept in the summary and recalled, against the whole chat (#510).
     Compaction(compaction::CompactionArgs),
+    /// How well memory extraction picks what to remember from a chat: precision, recall and
+    /// the rate of unsupported memories over a synthetic, hand-labelled set of chats.
+    MemoryExtract(memory_extract::MemoryExtractArgs),
     /// Whether a model makes a free-form artifact that works (ADR-0024 Amendment C.6): a
     /// one-sentence brief through the real artifact tools and guides, checked from the page's
     /// source.
@@ -115,6 +121,7 @@ pub async fn run(a: EvalArgs) -> Result<(), String> {
         Suite::Tools(a) => tools::run(a).await,
         Suite::Blocks(a) => blocks::run(a).await,
         Suite::Compaction(a) => compaction::run(a).await,
+        Suite::MemoryExtract(a) => memory_extract::run(a).await,
         Suite::Artifacts(a) => artifacts::run(a).await,
         Suite::Roles(a) => roles::run(a).await,
         Suite::RolesRun(a) => roles_run::run(a).await,

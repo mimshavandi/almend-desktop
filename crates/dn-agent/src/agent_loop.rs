@@ -58,7 +58,7 @@ pub struct LoopConfig {
 pub const MAX_IDENTICAL_CALLS: u32 = 3;
 /// How the stop note starts when the model's own calls to the app's tools kept failing. The UI
 /// shows its Choose model and Try again buttons for a note that starts with it (design
-/// ToolCallCard, approved 2026-12-17).
+/// ToolCallCard).
 pub const MODEL_FAILED_PREFIX: &str = "This model couldn't finish after ";
 
 /// How the stop note of a run that used up its tokens starts. The UI shows **Change limit**

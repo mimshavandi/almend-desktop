@@ -161,7 +161,7 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
 
-    /// #350 (owner decision, 2026-11-28): the four measured models get their full trained
+    /// #350: the four measured models get their full trained
     /// window, with the measurement's source; nothing else is measured.
     #[test]
     fn the_measured_effective_contexts_are_the_four_trained_windows() {
