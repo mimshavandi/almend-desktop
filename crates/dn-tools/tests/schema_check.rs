@@ -131,7 +131,9 @@ async fn a_schema_that_cant_be_checked_refuses_the_call() {
     let m = run(&ex, serde_json::json!({})).await.unwrap_err();
     // Which tool and server, and why, in the tool's words only.
     assert!(
-        m.contains("`t`") && m.contains("`plugin.acme`") && m.contains("too large to check"),
+        m.contains("`t`")
+            && m.contains("`plugin.acme`")
+            && m.contains("because its schema is too large, so its input can't be checked"),
         "{m}"
     );
     assert_eq!(h.calls.load(Ordering::SeqCst), 0);

@@ -1336,10 +1336,10 @@ impl Executor {
                     format!("the input schema of {who} can't be checked: {detail}"),
                 )
                 .with_model_message(format!(
-                    "The tool {who} wasn't called: what it takes is not checked, because {plain}."
+                    "The tool {who} wasn't called, because {plain}, so its input can't be checked."
                 ))
                 .with_person_message(format!(
-                    "{who} wasn't called: it declares how it is called in a way the app can't check, because {plain}."
+                    "Didn't call {who}: {plain}, so Almend can't check what it's sent."
                 )))
             }
         }

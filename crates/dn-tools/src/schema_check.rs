@@ -51,18 +51,18 @@ pub(crate) fn check(schema: &Value, instance: &Value) -> Result<(), Refused> {
     let size = serde_json::to_string(schema).map_or(usize::MAX, |s| s.len());
     if size > MAX_SCHEMA_BYTES {
         return Err(Refused::Unusable {
-            plain: "its schema is too large to check",
+            plain: "its schema is too large",
             detail: format!("its schema is larger than {MAX_SCHEMA_BYTES} bytes"),
         });
     }
     if nesting(schema, 0) > MAX_NESTING {
         return Err(Refused::Unusable {
-            plain: "its schema is nested too deeply to check",
+            plain: "its schema is nested too deeply",
             detail: format!("its schema is nested deeper than {MAX_NESTING} levels"),
         });
     }
     let validator = jsonschema::validator_for(schema).map_err(|e| Refused::Unusable {
-        plain: "its schema is not valid, or needs a document outside itself",
+        plain: "its schema isn't valid or refers to another document",
         detail: format!("its schema can't be used: {e}"),
     })?;
     let problems: Vec<String> = validator
