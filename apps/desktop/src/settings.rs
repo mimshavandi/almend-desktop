@@ -166,6 +166,11 @@ pub struct Settings {
     /// recorded on first connect, #567). Tools that are new or differ always ask until reviewed (T-SHELL-11).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub reviewed_tools: BTreeMap<String, BTreeMap<String, String>>,
+    /// server id → hash of what the server runs or reaches (`tool_review::trust_hash`) when
+    /// its tools were last taken as reviewed. A server whose hash differs now (it was edited
+    /// outside the app) loses its review and its saved ways of asking.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reviewed_destinations: BTreeMap<String, String>,
     /// Per server added through Connect, what its catalogue entry says about its tools
     /// (risk levels, approval-required marks, only listed tools). #245, #332.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -332,6 +337,7 @@ impl Settings {
         self.mcp_servers = stored.mcp_servers;
         self.tool_overrides = stored.tool_overrides;
         self.reviewed_tools = stored.reviewed_tools;
+        self.reviewed_destinations = stored.reviewed_destinations;
         self.remote_servers = stored.remote_servers;
         self.context_sizes = stored.context_sizes;
         self.native_web_search = stored.native_web_search;
@@ -593,6 +599,9 @@ mod tests {
             .reviewed_tools
             .insert("work".into(), [("write".into(), "fp".into())].into());
         stored
+            .reviewed_destinations
+            .insert("work".into(), "h".into());
+        stored
             .context_sizes
             .insert("byok:openai:gpt-new".into(), 128_000);
         // What the UI sends: its own fields only, or an edited copy of the stored ones.
@@ -608,6 +617,7 @@ mod tests {
         assert_eq!(from_ui.mcp_servers, stored.mcp_servers);
         assert_eq!(from_ui.tool_overrides, stored.tool_overrides);
         assert_eq!(from_ui.reviewed_tools, stored.reviewed_tools);
+        assert_eq!(from_ui.reviewed_destinations, stored.reviewed_destinations);
         assert_eq!(from_ui.context_sizes, stored.context_sizes);
     }
 

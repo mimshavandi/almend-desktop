@@ -409,6 +409,9 @@ pub fn forget_removed(settings: &mut Settings) {
     settings
         .connect_tools
         .retain(|server, _| ids.contains(server.as_str()));
+    settings
+        .reviewed_destinations
+        .retain(|server, _| ids.contains(server.as_str()));
     // A removed server's data rule and consent go with it: a new server under the same id
     // never inherits them (ADR-0022). Other origins (`plugin:…`) are kept.
     let kept = |origin: &str| {
@@ -425,6 +428,55 @@ pub fn forget_removed(settings: &mut Settings) {
     settings
         .tool_overrides
         .retain(|cap, _| prefixes.iter().any(|p| cap.starts_with(p.as_str())));
+}
+
+/// SHA-256 of what a server runs or reaches: its whole transport (address or program and
+/// arguments, environment and header entries as the config holds them, which are references
+/// to secrets and never their values, the sign-in settings and the sandbox choice). The
+/// review of its tools is only as good as this staying the same.
+pub fn trust_hash(cfg: &dn_tools::McpServerConfig) -> String {
+    let bytes = serde_json::to_vec(&cfg.transport).unwrap_or_default();
+    Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Brings `reviewed_destinations` up to the servers as saved: a server whose hash differs
+/// from the one its review was taken at (it was edited outside the app) loses its review and
+/// its saved ways of asking; a server seen for the first time is recorded as it is (what
+/// was approved before this record existed can't be told apart from what it was then).
+/// Servers that no longer exist are dropped. Whether anything changed.
+pub fn sync_destinations(settings: &mut Settings) -> bool {
+    let mut changed = false;
+    let servers: Vec<(String, String)> = settings
+        .mcp_servers
+        .iter()
+        .map(|s| (s.id.clone(), trust_hash(s)))
+        .collect();
+    for (id, hash) in &servers {
+        match settings.reviewed_destinations.get(id) {
+            Some(old) if old == hash => {}
+            Some(_) => {
+                forget_review_of_moved(settings, id);
+                settings
+                    .reviewed_destinations
+                    .insert(id.clone(), hash.clone());
+                changed = true;
+            }
+            None => {
+                settings
+                    .reviewed_destinations
+                    .insert(id.clone(), hash.clone());
+                changed = true;
+            }
+        }
+    }
+    let before = settings.reviewed_destinations.len();
+    settings
+        .reviewed_destinations
+        .retain(|id, _| servers.iter().any(|(s, _)| s == id));
+    changed || settings.reviewed_destinations.len() != before
 }
 
 /// A server's address or program changed: nothing the person decided about its tools carries
@@ -587,6 +639,10 @@ impl crate::state::AppState {
         // instead (#145).
         check_available(exec)?;
         let mut settings = self.settings()?;
+        // A server edited outside the app is not the one that was reviewed.
+        if sync_destinations(&mut settings) {
+            self.save_settings(&settings)?;
+        }
         let caps = exec.capabilities();
         // A newer catalogue's tool rules for servers added through Connect. A catalogue
         // that can't be checked changes nothing: the saved rules stay.
