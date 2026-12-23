@@ -130,11 +130,25 @@ fn commit_tree(tmp: &Path, new: &Path) -> Result<(), MoveError> {
     fs::rename(tmp, new).map_err(|e| fail(new.display(), e))
 }
 
+/// A download that isn't finished (its partial file, or its lock) is left in the old folder:
+/// a linked copy would be appended to by the new app and change the old one too, and the new
+/// app downloads it again. Only models (the linked copy) are filtered; data is copied whole.
+fn unfinished(name: &std::ffi::OsStr, link: bool) -> bool {
+    link && name.to_str().is_some_and(|n| {
+        [".part", ".partial", ".incomplete", ".lock", ".tmp"]
+            .iter()
+            .any(|suffix| n.ends_with(suffix))
+    })
+}
+
 fn copy_into(from: &Path, to: &Path, link: bool) -> Result<Counts, MoveError> {
     let mut counts = Counts::default();
     fs::create_dir_all(to).map_err(|e| fail(to.display(), e))?;
     for entry in fs::read_dir(from).map_err(|e| fail(from.display(), e))? {
         let entry = entry.map_err(|e| fail(from.display(), e))?;
+        if unfinished(&entry.file_name(), link) {
+            continue;
+        }
         let (src, dst) = (entry.path(), to.join(entry.file_name()));
         let kind = entry.file_type().map_err(|e| fail(src.display(), e))?;
         if kind.is_dir() {
@@ -170,6 +184,9 @@ fn check(old: &Path, new: &Path, linked: bool) -> Result<(), MoveError> {
     let mut seen = 0usize;
     for entry in fs::read_dir(old).map_err(|e| fail(old.display(), e))? {
         let entry = entry.map_err(|e| fail(old.display(), e))?;
+        if unfinished(&entry.file_name(), linked) {
+            continue;
+        }
         let (src, dst) = (entry.path(), new.join(entry.file_name()));
         let kind = entry.file_type().map_err(|e| fail(src.display(), e))?;
         seen += 1;
@@ -513,6 +530,28 @@ mod tests {
         let d2 = Dir::new();
         assert_eq!(bring_over(&places(&d2), &old, &new).unwrap(), None);
         assert!(!d2.0.join("new").exists());
+    }
+
+    #[test]
+    fn an_unfinished_download_stays_behind_and_a_finished_model_is_linked() {
+        let d = Dir::new();
+        old_install(&d);
+        put(&d.0.join("old-models/big.gguf.part"), b"half");
+        put(&d.0.join("old-models/big.gguf.lock"), b"");
+        put(&d.0.join("old-models/hf/x/y.gguf.part"), b"half");
+        // The data folder is copied whole, whatever the names.
+        put(&d.0.join("old/files/keep.part"), b"mine");
+        let r = bring_over(&places(&d), &MemoryStore::new(), &MemoryStore::new())
+            .unwrap()
+            .unwrap();
+        assert_eq!(r.model_files, 1);
+        assert!(d.0.join("new-models/hf/m.gguf").exists());
+        assert!(!d.0.join("new-models/big.gguf.part").exists());
+        assert!(!d.0.join("new-models/big.gguf.lock").exists());
+        assert!(!d.0.join("new-models/hf/x/y.gguf.part").exists());
+        // Still there for the old app.
+        assert!(d.0.join("old-models/big.gguf.part").exists());
+        assert_eq!(fs::read(d.0.join("new/files/keep.part")).unwrap(), b"mine");
     }
 
     #[test]
