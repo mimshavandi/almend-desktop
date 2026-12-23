@@ -1450,6 +1450,17 @@ mod windows_memory_watch_tests {
             .unwrap()
     }
 
+    /// Waits until the program is up and has stayed up for a moment, so a test that fails says
+    /// whether the program ended by itself (its exit status) or the watch ended it.
+    fn wait_up(child: &mut std::process::Child) {
+        for _ in 0..10 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            if let Some(status) = child.try_wait().unwrap() {
+                panic!("the test program ended by itself: {status}");
+            }
+        }
+    }
+
     fn started_secs(pid: u32) -> u64 {
         let mut sys = sysinfo::System::new();
         sys.refresh_processes_specifics(
@@ -1472,6 +1483,7 @@ mod windows_memory_watch_tests {
     #[test]
     fn a_child_started_after_the_job_is_made_joins_it_and_the_program_is_left_within_the_limit() {
         let mut child = program_with_a_child();
+        wait_up(&mut child);
         let mut watch = MemoryWatch::new(child.id());
         let limit = 1u64 << 40;
         assert_eq!(watch.check(limit), MemoryCheck::Within);
@@ -1492,14 +1504,15 @@ mod windows_memory_watch_tests {
     #[test]
     fn past_the_limit_the_job_is_stopped_and_it_says_how_much_was_used() {
         let mut child = program_with_a_child();
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        wait_up(&mut child);
         let mut watch = MemoryWatch::new(child.id());
         // Over a 1-byte limit already when the job is made (the job may refuse it, which is
         // measured plainly), or measured in the job: both are the stop with its amount.
         let seen = watch.check(1);
         assert!(
             matches!(seen, MemoryCheck::Stopped(used) if used > 1),
-            "{seen:?}"
+            "{seen:?}; the program afterwards: {:?}",
+            child.try_wait()
         );
         child.wait().unwrap();
     }
