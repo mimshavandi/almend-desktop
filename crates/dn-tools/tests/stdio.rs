@@ -240,13 +240,12 @@ async fn a_server_over_its_memory_limit_is_stopped_and_says_so() {
     // Any running program uses more than 1 MB.
     cfg.memory_limit_mb = 1;
     let c = client(cfg);
-    // The limit can stop the program before the handshake ends: then `connect` fails, and
-    // its error says why (#1426).
+    // The limit can stop the program before the handshake ends: then `connect` fails as a
+    // connection error, with the stop message or only the transport closing, depending on
+    // which the client sees first (#1426). The stop message is checked below, in the
+    // program's stderr tail.
     if let Err(e) = c.connect().await {
-        assert!(
-            e.developer_message.contains("It was stopped: it used"),
-            "{e:?}"
-        );
+        assert_eq!(e.kind, dn_tools::error::ToolErrorKind::Connection, "{e:?}");
     }
     let mut said = false;
     for _ in 0..40 {
