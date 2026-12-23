@@ -128,7 +128,7 @@ The release names its files `Almend-Desktop-<version>-<os>-<arch>.<ext>`. Withou
 
 **Owner settings the workflow needs**, in GitHub (not in the repository):
 
-- **Settings › Environments › release › Deployment branches and tags:** add the tag rule `v*` beside `main`. Without it a tag run is refused by the environment.
+- **Settings › Environments › release › Deployment branches and tags:** add a rule of type **Tag** with the pattern `v*` beside `main` (a branch rule named `v*` would let a branch called `v…` reach the environment). Without it a tag run is refused by the environment.
 - **A tag ruleset for `v*`** (Settings › Rules › Rulesets, target tags): only you may create them, and nobody may update or delete one. A pushed `v*` tag runs the workflow file of the tagged commit with the signing secrets, so who can create such a tag decides who can sign: the check that the commit is on `main` catches mistakes, not someone who edits the workflow.
 - The variable `ALMEND_UPDATER_PUBKEY` (repository or environment) and the updater secrets, see below.
 
@@ -142,7 +142,7 @@ Set these in **Settings › Environments › release**, or with `gh secret set <
 | Windows (SSL.com eSigner, through jsign) | `ES_USERNAME`, `ES_PASSWORD`, `ES_CREDENTIAL_ID`, `ES_TOTP_SECRET` | none |
 | Updater (all platforms) | `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | `ALMEND_UPDATER_PUBKEY` |
 
-The updater secrets and `ALMEND_UPDATER_PUBKEY` are for the release workflow. They can also stay at repository level; the release jobs read them either way. See [Signed updates](store/updates.md) for how to make the updater key.
+The updater secrets and `ALMEND_UPDATER_PUBKEY` are for the release workflow. Keep the two secrets in the `release` environment only: a repository-level secret can be read by a workflow on any branch, and the workflows pass repository secrets to every build job. (The public key is not secret and may be a repository variable.) See [Signed updates](store/updates.md) for how to make the updater key.
 
 ### Windows code signing (owner)
 
