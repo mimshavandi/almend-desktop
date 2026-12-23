@@ -388,11 +388,10 @@ async fn run(
     let mut call_counts: std::collections::HashMap<(String, String), u32> =
         std::collections::HashMap::new();
     let mut error_streak = 0u32;
-    // Tokens the finished steps added to the chat (#1252): their output, and the prompt's
-    // growth since the step before (what the tools returned). `last_total` is the step
-    // before's input and output, which the next prompt contains.
+    // Tokens this answer has added (#1252, #1292): each step's output, and each tool result
+    // as it is added to the run. Not inferred from prompt growth, which a trimmed context
+    // or reasoning left out of the next prompt would hide.
     let mut spent: u64 = 0;
-    let mut last_total: Option<u64> = None;
     let token_limit = cfg.max_total_tokens;
     // Set once a step of this run has called one of `cfg.low_after_tools`.
     let mut low_now = false;
@@ -472,10 +471,7 @@ async fn run(
         let mut cancelled = false;
         let mut timed_out = false;
         let mut over_limit = false;
-        // What this step has used before it reports its own usage: the prompt as built, and
-        // the bytes streamed so far (text, reasoning, tool calls being written) as tokens.
-        let step_input = last.0.map_or(0, |c| u64::from(c.used_tokens));
-        let grown = last_total.map_or(0, |t| step_input.saturating_sub(t));
+        // What this step has written before it reports its own usage: the bytes streamed so far (text, reasoning, tool calls being written) as tokens.
         let mut streamed: u64 = 0;
         // The size of the tool call being written, and of the ones written before it.
         let (mut calls_before, mut call_now) = (0u64, 0u64);
@@ -560,18 +556,12 @@ async fn run(
                         }
                     }
                     builder.reported(u.input_tokens);
-                    let (input, output) = if u.input_tokens == 0 && u.output_tokens == 0 {
-                        // A server that reports no usage: what the step is known to have used,
-                        // so the limit still adds up over steps.
-                        (
-                            step_input,
-                            (streamed + calls_before + call_now) / BYTES_PER_TOKEN,
-                        )
+                    spent += if u.input_tokens == 0 && u.output_tokens == 0 {
+                        // A server that reports no usage: what the step is known to have written.
+                        (streamed + calls_before + call_now) / BYTES_PER_TOKEN
                     } else {
-                        (u64::from(u.input_tokens), u64::from(u.output_tokens))
+                        u64::from(u.output_tokens)
                     };
-                    spent += output + last_total.map_or(0, |t| input.saturating_sub(t));
-                    last_total = Some(input + output);
                     on_event(AgentEvent::StepFinished {
                         step,
                         finish_reason,
@@ -583,7 +573,7 @@ async fn run(
             // loop inside one answer is stopped without waiting for the step to end.
             if !got_done
                 && let Some(limit) = token_limit
-                && spent + grown + (streamed + calls_before + call_now) / BYTES_PER_TOKEN > limit
+                && spent + (streamed + calls_before + call_now) / BYTES_PER_TOKEN > limit
             {
                 over_limit = true;
                 break;
@@ -790,7 +780,9 @@ async fn run(
                 }
                 Err(e) => return Err(e),
             };
-            messages.push(tool_message(call, &output));
+            let msg = tool_message(call, &output);
+            spent += text_tokens(&msg);
+            messages.push(msg);
             let failed = output.is_error;
             on_event(AgentEvent::ToolCallFinished {
                 step,
@@ -916,6 +908,19 @@ fn tool_message(call: &ToolCall, out: &ToolOutput) -> ChatMessage {
         web_citations: vec![],
         search_suggestions: None,
     }
+}
+
+/// A message's text as tokens, at `BYTES_PER_TOKEN`: what a tool result adds to the answer.
+fn text_tokens(m: &ChatMessage) -> u64 {
+    let bytes: usize = m
+        .content
+        .iter()
+        .map(|p| match p {
+            ContentPart::Text { text } => text.len(),
+            _ => 0,
+        })
+        .sum();
+    bytes as u64 / BYTES_PER_TOKEN
 }
 
 async fn next(s: &mut EventStream) -> Option<Result<StreamEvent, CoreError>> {
