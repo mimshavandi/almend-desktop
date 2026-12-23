@@ -1328,12 +1328,20 @@ impl Executor {
                 );
                 Err(ToolError::new(id, ToolErrorKind::InvalidInput, &msg).with_model_message(msg))
             }
-            Err(Refused::Unusable(why)) => Err(ToolError::new(
-                id,
-                ToolErrorKind::InvalidInput,
-                format!("the tool's input schema can't be checked: {why}"),
-            )
-            .with_model_message("This tool's input schema can't be checked, so it wasn't called.")),
+            Err(Refused::Unusable { plain, detail }) => {
+                let who = format!("`{}` of the server `{}`", cap.tool_name, cap.server_id);
+                Err(ToolError::new(
+                    id,
+                    ToolErrorKind::InvalidInput,
+                    format!("the input schema of {who} can't be checked: {detail}"),
+                )
+                .with_model_message(format!(
+                    "The tool {who} wasn't called: what it takes is not checked, because {plain}."
+                ))
+                .with_person_message(format!(
+                    "{who} wasn't called: it declares how it is called in a way the app can't check, because {plain}."
+                )))
+            }
         }
     }
 
@@ -1353,7 +1361,9 @@ impl Executor {
                     problems.join("; ")
                 )
             }
-            Err(Refused::Unusable(why)) => format!("its output schema can't be checked: {why}"),
+            Err(Refused::Unusable { detail, .. }) => {
+                format!("its output schema can't be checked: {detail}")
+            }
         };
         let e = ToolError::new(&cap.spec.id, ToolErrorKind::ToolFailed, why).with_model_message(
             "The tool's result didn't match what it declares, so it wasn't used.",

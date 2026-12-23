@@ -23,8 +23,9 @@ const MAX_PROBLEM_CHARS: usize = 200;
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Refused {
     /// The schema can't be checked against: too big, too deep, not valid, or it needs
-    /// something outside itself.
-    Unusable(String),
+    /// something outside itself. `plain` is a fixed sentence in plain words (it never holds
+    /// the server's own text); `detail` is the validator's wording, for the developer only.
+    Unusable { plain: &'static str, detail: String },
     /// The value doesn't match: what is wrong, at most [`MAX_PROBLEMS`] places.
     Mismatch(Vec<String>),
 }
@@ -49,17 +50,21 @@ fn nesting(v: &Value, depth: usize) -> usize {
 pub(crate) fn check(schema: &Value, instance: &Value) -> Result<(), Refused> {
     let size = serde_json::to_string(schema).map_or(usize::MAX, |s| s.len());
     if size > MAX_SCHEMA_BYTES {
-        return Err(Refused::Unusable(format!(
-            "its schema is larger than {MAX_SCHEMA_BYTES} bytes"
-        )));
+        return Err(Refused::Unusable {
+            plain: "its schema is too large to check",
+            detail: format!("its schema is larger than {MAX_SCHEMA_BYTES} bytes"),
+        });
     }
     if nesting(schema, 0) > MAX_NESTING {
-        return Err(Refused::Unusable(format!(
-            "its schema is nested deeper than {MAX_NESTING} levels"
-        )));
+        return Err(Refused::Unusable {
+            plain: "its schema is nested too deeply to check",
+            detail: format!("its schema is nested deeper than {MAX_NESTING} levels"),
+        });
     }
-    let validator = jsonschema::validator_for(schema)
-        .map_err(|e| Refused::Unusable(format!("its schema can't be used: {e}")))?;
+    let validator = jsonschema::validator_for(schema).map_err(|e| Refused::Unusable {
+        plain: "its schema is not valid, or needs a document outside itself",
+        detail: format!("its schema can't be used: {e}"),
+    })?;
     let problems: Vec<String> = validator
         .iter_errors(instance)
         .take(MAX_PROBLEMS)
@@ -134,7 +139,7 @@ mod tests {
         let big = json!({"type": "object", "description": "x".repeat(MAX_SCHEMA_BYTES)});
         assert!(matches!(
             check(&big, &json!({})),
-            Err(Refused::Unusable(m)) if m.contains("larger")
+            Err(Refused::Unusable { detail, .. }) if detail.contains("larger")
         ));
     }
 
@@ -146,7 +151,7 @@ mod tests {
         }
         assert!(matches!(
             check(&s, &json!([])),
-            Err(Refused::Unusable(m)) if m.contains("deeper")
+            Err(Refused::Unusable { detail, .. }) if detail.contains("deeper")
         ));
     }
 
@@ -154,18 +159,18 @@ mod tests {
     fn an_invalid_schema_and_a_remote_reference_are_refused() {
         assert!(matches!(
             check(&json!({"type": 5}), &json!({})),
-            Err(Refused::Unusable(_))
+            Err(Refused::Unusable { .. })
         ));
         assert!(matches!(
             check(
                 &json!({"$ref": "https://example.invalid/schema.json"}),
                 &json!({})
             ),
-            Err(Refused::Unusable(_))
+            Err(Refused::Unusable { .. })
         ));
         assert!(matches!(
             check(&json!({"$ref": "file:///etc/passwd"}), &json!({})),
-            Err(Refused::Unusable(_))
+            Err(Refused::Unusable { .. })
         ));
     }
 

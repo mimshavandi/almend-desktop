@@ -129,7 +129,11 @@ async fn a_schema_that_cant_be_checked_refuses_the_call() {
     ex.add_plugin("acme", vec![tool(RiskTier::Read, huge, None, h.clone())])
         .unwrap();
     let m = run(&ex, serde_json::json!({})).await.unwrap_err();
-    assert!(m.contains("can't be checked"), "{m}");
+    // Which tool and server, and why, in the tool's words only.
+    assert!(
+        m.contains("`t`") && m.contains("`plugin.acme`") && m.contains("too large to check"),
+        "{m}"
+    );
     assert_eq!(h.calls.load(Ordering::SeqCst), 0);
 }
 
