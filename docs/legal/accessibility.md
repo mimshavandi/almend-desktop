@@ -15,6 +15,9 @@ We want Almend Desktop to be usable by everyone, including people who use a keyb
 - Every control has an accessible name, role and state.
 - A streaming answer is announced once, politely, when it is finished, not word by word. The app uses a hidden `aria-live="polite"` status region for this.
 - Focus moves on purpose: a new chat puts focus in the message box, closing a dialog returns focus to the button that opened it, and a new approval card takes focus unless you are typing.
+- **First-run tour:** the card that offers the tour is a labelled section; its list can be collapsed or hidden, and **Esc** stops the tour. A coachmark points at the real control and is linked to it for screen readers; it waits while a dialog is open. The tour never does anything for you.
+- **Dictation:** the microphone button is named "Dictate" and has a keyboard shortcut (`⌘⇧Space`; `Ctrl+Shift+Space` on Windows and Linux), and a status message is announced politely. Dictation can also be turned off in Settings → Voice.
+- **Dictation:** the microphone button is named "Dictate" and has a keyboard shortcut (`⌘⇧Space`; `Ctrl+Shift+Space` on Windows and Linux), and a status message is announced politely. Dictation can also be turned off in Settings → Voice.
 - The interface language is declared (`lang="en"`).
 - Keyboard shortcuts (on Windows and Linux, use `Ctrl` instead of `⌘`):
 
