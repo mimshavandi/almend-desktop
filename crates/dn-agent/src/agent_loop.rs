@@ -82,6 +82,11 @@ pub fn token_limit_note(limit: u64) -> String {
 /// What a streamed piece of text is counted as while its step has not reported its usage
 /// yet: one token for every four bytes.
 const BYTES_PER_TOKEN: u64 = 4;
+/// What one image in a tool result counts against the answer limit. The bytes aren't in the
+/// message, so this is a flat figure: about what a large image costs on the hosted providers
+/// (Anthropic's documented maximum is about 1,600 tokens an image; OpenAI's high detail is
+/// 765 for 1024×1024).
+const IMAGE_TOKENS: u64 = 1_600;
 
 /// The default for [`LoopConfig::max_tool_error_streak`].
 pub const MAX_TOOL_ERROR_STREAK: u32 = 3;
@@ -556,12 +561,10 @@ async fn run(
                         }
                     }
                     builder.reported(u.input_tokens);
-                    spent += if u.input_tokens == 0 && u.output_tokens == 0 {
-                        // A server that reports no usage: what the step is known to have written.
-                        (streamed + calls_before + call_now) / BYTES_PER_TOKEN
-                    } else {
-                        u64::from(u.output_tokens)
-                    };
+                    // What the step is known to have written, unless the server reports more: a
+                    // server that reports no output (or no usage at all) still counts.
+                    spent += u64::from(u.output_tokens)
+                        .max((streamed + calls_before + call_now) / BYTES_PER_TOKEN);
                     on_event(AgentEvent::StepFinished {
                         step,
                         finish_reason,
@@ -781,7 +784,7 @@ async fn run(
                 Err(e) => return Err(e),
             };
             let msg = tool_message(call, &output);
-            spent += text_tokens(&msg);
+            spent += result_tokens(&msg);
             messages.push(msg);
             let failed = output.is_error;
             on_event(AgentEvent::ToolCallFinished {
@@ -910,17 +913,16 @@ fn tool_message(call: &ToolCall, out: &ToolOutput) -> ChatMessage {
     }
 }
 
-/// A message's text as tokens, at `BYTES_PER_TOKEN`: what a tool result adds to the answer.
-fn text_tokens(m: &ChatMessage) -> u64 {
-    let bytes: usize = m
-        .content
+/// What a tool result adds to the answer: its text at `BYTES_PER_TOKEN`, and `IMAGE_TOKENS`
+/// for each image.
+fn result_tokens(m: &ChatMessage) -> u64 {
+    m.content
         .iter()
         .map(|p| match p {
-            ContentPart::Text { text } => text.len(),
-            _ => 0,
+            ContentPart::Text { text } => text.len() as u64 / BYTES_PER_TOKEN,
+            ContentPart::Image { .. } => IMAGE_TOKENS,
         })
-        .sum();
-    bytes as u64 / BYTES_PER_TOKEN
+        .sum()
 }
 
 async fn next(s: &mut EventStream) -> Option<Result<StreamEvent, CoreError>> {
