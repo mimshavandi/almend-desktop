@@ -50,7 +50,7 @@ A step that needs a model waits until you have one. A download keeps running in 
 
 To play it again, or to bring the checklist back, go to **Settings → General → Help and legal → Replay the tour**.
 
-The tour speaks your computer's language when Almend has it: English, Deutsch, Français, Español, Italiano, العربية and فارسی. Arabic and Persian read right to left. In any other language it is in English. The rest of the app is in English for now, so the tour names each control as the app labels it, such as **Download model** or **Use for Chat**.
+The tour speaks your computer's language when Almend has it: English, Deutsch, Français, Español, Italiano, العربية and فارسی. Arabic and Persian read right to left. In any other language it is in English. The rest of the app is in English for now, so the tour names each control as the app labels it, such as **Download model** or **Use for Chat**. See [Language](language.md).
 
 ## Send your first message
 
