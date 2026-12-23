@@ -17,7 +17,7 @@ export function toolLabel(name: string): { server: string | null; tool: string }
   return m ? { server: m[1] ?? null, tool: m[2] ?? name } : { server: null, tool: name };
 }
 
-/** The plain labels of the app's own tools (design ToolCallCard, approved 2026-12-17). */
+/** The plain labels of the app's own tools (design ToolCallCard). */
 const OWN_TOOL_LABELS: Record<string, string> = {
   artifact_create: "Create artifact",
   artifact_rewrite: "Rewrite artifact",
@@ -66,7 +66,7 @@ function Args({ value }: { value: unknown }) {
 
 export type ToolCallStatus = "running" | "done" | "error";
 
-/** An earlier try of the same call that failed (design ToolCallAttempts, approved 2026-12-19). */
+/** An earlier try of the same call that failed (design ToolCallAttempts). */
 export interface ToolAttempt {
   args: unknown;
   result: string;

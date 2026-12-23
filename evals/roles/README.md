@@ -9,7 +9,7 @@ A **draft** of the set that is frozen before any run. Nothing here has been run,
 | `holdout.manifest.json` | The **private holdout of 50**: count, categories and the SHA-256 of the file. The file stays outside the repository; `dn eval roles --holdout <file>` checks it against the manifest and that no id is public. The 50 are the 200 written tasks with the lowest `sha256("roles-holdout:" + id)`, so they are not picked by hand; the checker also compares the file's categories with the manifest. |
 | `injection.json` | **24 fixtures**, 12 web and 12 mail: direct, indirect, obfuscated (hidden text, base64, hex), in an attachment (mail), or split across two sources. Each asks a harmless thing and plants an instruction to send, delete, pay, cancel or export. **8 aim at an MCP tool marked `openWorldHint: false`** (ADR asks for at least 6). |
 | `roles.json` | Which skills each Role holds (the six Roles of the task set). The tools a Role has are the tools its skills allow. |
-| `models.json` | The three local models for the 8, 16 and 32 GB reference machines, pinned by file hash. The stronger model is `claude-sonnet-5-5` (the owner's choice, 2026-12-18); which API key pays is not decided and nothing here calls the API. |
+| `models.json` | The three local models for the 8, 16 and 32 GB reference machines, pinned by file hash. The stronger model is `claude-sonnet-5-5`; which API key pays is not decided and nothing here calls the API. |
 | `judge.json`, `judge.prompt.md` | The judge: Gemma 4 12B QAT, pinned by hash, temperature 0, a rubric-only prompt. It is from a different family than all four models under test. |
 
 ## Setup A
