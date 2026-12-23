@@ -55,6 +55,33 @@ pub struct CatalogEntry {
     /// this much of the loaded context instead of the 60% default; `None`: not measured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective_context: Option<EffectiveContext>,
+    /// The publisher's sampling settings, from its `generation_config.json` or model card
+    /// (#1364). Used when a request sets no temperature. `None`: the publisher gives none,
+    /// or the model doesn't sample (embedding); the general settings apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampling: Option<ModelSampling>,
+}
+
+/// One set of sampling settings. A filter left out isn't applied.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sampling {
+    pub temperature: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_k: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_p: Option<f32>,
+}
+
+/// A model's sampling, and another set while it thinks when its publisher gives one (Qwen3).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelSampling {
+    pub default: Sampling,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<Sampling>,
 }
 
 /// A measured effective context, with where it comes from.
@@ -490,5 +517,21 @@ mod tests {
             m.url(),
             "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf"
         );
+    }
+
+    #[test]
+    fn every_chat_model_has_its_publishers_sampling_unless_the_publisher_gives_none() {
+        // Phi-4 mini: Microsoft's card and generation_config give no sampling settings (its
+        // code examples use temperature 0), so it keeps the general ones (#1364).
+        const NONE_GIVEN: &[&str] = &["phi-4-mini-instruct-q4_k_m"];
+        for e in &Catalog::builtin().models {
+            let chat = !e.capabilities.contains(&Capability::Embedding);
+            assert_eq!(
+                e.sampling.is_some(),
+                chat && !NONE_GIVEN.contains(&e.id.as_str()),
+                "{}",
+                e.id
+            );
+        }
     }
 }

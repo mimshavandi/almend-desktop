@@ -3888,6 +3888,7 @@ mod tests {
             models: vec![dn_models::CatalogEntry {
                 recommended: None,
                 effective_context: None,
+                sampling: None,
                 id: "tiny".into(),
                 name: "Tiny".into(),
                 repo: "o/r".into(),
@@ -3942,6 +3943,7 @@ mod tests {
             models: vec![dn_models::CatalogEntry {
                 recommended: None,
                 effective_context: None,
+                sampling: None,
                 id: "huge".into(),
                 name: "Huge Model".into(),
                 repo: "o/r".into(),
@@ -4000,6 +4002,7 @@ mod tests {
             models: vec![dn_models::CatalogEntry {
                 recommended: None,
                 effective_context: None,
+                sampling: None,
                 id: "tiny".into(),
                 name: "Tiny".into(),
                 repo: "o/r".into(),
