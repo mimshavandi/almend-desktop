@@ -469,24 +469,44 @@ fn decode_entries(bytes: &[u8]) -> Option<Entries> {
 
 /// Writes `bytes` to `path` through a temporary file and a rename, owner-only on Unix.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), SecretError> {
-    write_atomic_checked(path, bytes, &|_| Ok(()))
+    write_atomic_checked(path, bytes, &|_| Ok(())).map_err(|e| match e {
+        WriteError::Before(e) | WriteError::Synced(e) => e,
+    })
+}
+
+/// Where a write failed: before the real file was replaced (it is as it was), or after (the
+/// new file is in place and valid, but the folder couldn't be synced).
+enum WriteError {
+    Before(SecretError),
+    Synced(SecretError),
 }
 
 /// Like [`write_atomic`], but reads the temp file back and passes it to `check` before the
 /// rename; if the check fails the temp file is removed and the real file is untouched. The
 /// folder is synced after the rename, so the new name survives a crash.
+fn fail_text(path: &Path, e: std::io::Error) -> SecretError {
+    SecretError::Backend {
+        id: "store".into(),
+        message: format!("couldn't write {}: {e}", path.display()),
+    }
+}
+
 fn write_atomic_checked(
     path: &Path,
     bytes: &[u8],
     check: &dyn Fn(&[u8]) -> Result<(), SecretError>,
-) -> Result<(), SecretError> {
-    let fail = |e: std::io::Error| SecretError::Backend {
-        id: "store".into(),
-        message: format!("couldn't write {}: {e}", path.display()),
+) -> Result<(), WriteError> {
+    let fail_before = |e: std::io::Error| WriteError::Before(fail_text(path, e));
+    // A bare file name has the empty path as its parent: that is the current folder.
+    let dir = match path.parent() {
+        Some(d) if d.as_os_str().is_empty() => Path::new("."),
+        Some(d) => d,
+        None => {
+            return Err(WriteError::Before(unavailable(
+                "the secrets file has no folder",
+            )));
+        }
     };
-    let dir = path
-        .parent()
-        .ok_or_else(|| unavailable("the secrets file has no folder"))?;
     let tmp = dir.join(format!(
         ".{}.tmp",
         path.file_name()
@@ -498,7 +518,7 @@ fn write_atomic_checked(
     match fs::remove_file(&tmp) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(fail(e)),
+        Err(e) => return Err(fail_before(e)),
     }
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -507,20 +527,20 @@ fn write_atomic_checked(
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = options.open(&tmp).map_err(fail)?;
-    file.write_all(bytes).map_err(fail)?;
-    file.sync_all().map_err(fail)?;
+    let mut file = options.open(&tmp).map_err(fail_before)?;
+    file.write_all(bytes).map_err(fail_before)?;
+    file.sync_all().map_err(fail_before)?;
     drop(file);
-    let written = fs::read(&tmp).map_err(fail)?;
+    let written = fs::read(&tmp).map_err(fail_before)?;
     if let Err(e) = check(&written) {
         let _ = fs::remove_file(&tmp);
-        return Err(e);
+        return Err(WriteError::Before(e));
     }
-    fs::rename(&tmp, path).map_err(fail)?;
+    fs::rename(&tmp, path).map_err(fail_before)?;
     #[cfg(unix)]
     fs::File::open(dir)
         .and_then(|d| d.sync_all())
-        .map_err(fail)?;
+        .map_err(|e| WriteError::Synced(fail_text(path, e)))?;
     Ok(())
 }
 
@@ -788,14 +808,24 @@ impl EncryptedFileStore {
             self.decrypt(written, expected_kdf, master, false)
                 .map(|_| ())
         })
-        .map_err(|e| SecretError::Backend {
-            id: "store".into(),
-            message: format!(
-                "{} opened, but couldn't be saved again under the current key label ({e}). \
-                 The file is unchanged. Free some disk space or allow writing to its folder, \
-                 then open it again.",
-                self.path.display()
-            ),
+        .map_err(|e| match e {
+            WriteError::Before(e) => SecretError::Backend {
+                id: "store".into(),
+                message: format!(
+                    "{} opened, but couldn't be saved again under the current key label ({e}). \
+                     The file is unchanged. Free some disk space or allow writing to its \
+                     folder, then open it again.",
+                    self.path.display()
+                ),
+            },
+            WriteError::Synced(e) => SecretError::Backend {
+                id: "store".into(),
+                message: format!(
+                    "{} was saved again under the current key label and is valid, but the \
+                     folder couldn't be synced to disk ({e}). Nothing was lost; open it again.",
+                    self.path.display()
+                ),
+            },
         })
     }
 
@@ -1158,6 +1188,20 @@ mod tests {
         fs::remove_dir(dir.0.join(format!(".{ENCRYPTED_FILE}.tmp"))).unwrap();
         EncryptedFileStore::open_with_key(path.clone(), ext(), &KEY).unwrap();
         assert!(!open_under_the_current_label_only(&path, &KEY).unwrap());
+    }
+
+    #[test]
+    fn a_relative_path_is_written_in_the_current_folder_and_its_folder_synced() {
+        // The current folder is process-wide; this is the only test that changes it.
+        let dir = TempDir::new();
+        let before = std::env::current_dir().unwrap();
+        std::env::set_current_dir(&dir.0).unwrap();
+        let written = write_atomic(Path::new("relative.bin"), b"abc");
+        let tmp_left = fs::metadata(".relative.bin.tmp").is_ok();
+        std::env::set_current_dir(before).unwrap();
+        written.unwrap();
+        assert!(!tmp_left);
+        assert_eq!(fs::read(dir.0.join("relative.bin")).unwrap(), b"abc");
     }
 
     #[test]
