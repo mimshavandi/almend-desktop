@@ -1,6 +1,6 @@
 # ADR-0035: Shared spaces: team sharing over the Relay, end-to-end encrypted, with a full copy on every member's device
 
-**Status:** Accepted 2026-12-19 by the project owner · **Date:** 2026-12-19 (revised 2026-12-19 after security review; Amendment A, backup owner, urgent removal and big files, proposed 2026-12-24) · **Deciders:** project owner, lead · **Extends:** [ADR-0014](0014-almend-node.md) (§2, §3), [ADR-0016](0016-almend-relay.md) (§4.4 says shared spaces get their own ADR; this is it), [ADR-0025](0025-node-is-a-role.md), the `dn-sync` design note ([docs/design/dn-sync.md](../design/dn-sync.md)) · **Relates to:** [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0009](0009-security-baseline.md), [ADR-0015](0015-encrypted-sharing-and-forms.md), [ADR-0022](0022-data-origin-and-retention.md), [ADR-0033](0033-roles.md), the data definitions design ([docs/design/data-definitions.md](../design/data-definitions.md))
+**Status:** Accepted 2026-12-19 by the project owner · **Date:** 2026-12-19 (revised 2026-12-19 after security review; Amendment A, backup owner, urgent removal and big files, accepted by the project owner 2026-12-24) · **Deciders:** project owner, lead · **Extends:** [ADR-0014](0014-almend-node.md) (§2, §3), [ADR-0016](0016-almend-relay.md) (§4.4 says shared spaces get their own ADR; this is it), [ADR-0025](0025-node-is-a-role.md), the `dn-sync` design note ([docs/design/dn-sync.md](../design/dn-sync.md)) · **Relates to:** [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0009](0009-security-baseline.md), [ADR-0015](0015-encrypted-sharing-and-forms.md), [ADR-0022](0022-data-origin-and-retention.md), [ADR-0033](0033-roles.md), the data definitions design ([docs/design/data-definitions.md](../design/data-definitions.md))
 
 This ADR decides the design. It doesn't implement it. Screens go to the Design System for the owner's review before any code. Anything undecided is listed under Open questions. The threat detail is in Appendix A and moves to `docs/security/shared-spaces.md` before phase 1 is built.
 
@@ -331,7 +331,7 @@ Slack first, then Microsoft Teams, through **official APIs only**, on the member
 ## Open questions
 1. **Steward placement:** the owner's Node or desktop, or a Node the organisation runs?
 2. **Relay per organisation:** should an organisation be able to require its Relay for its spaces while members' own devices use another (ADR-0016 §7)?
-3. **Lost steward:** who may take over: any owner after a wait (as ADR-0025 §4.2), a second owner's countersignature, or an admin? *Amendment A1 (proposed) answers it: a backup owner the steward named, after 24 hours.*
+3. **Lost steward:** who may take over: any owner after a wait (as ADR-0025 §4.2), a second owner's countersignature, or an admin? *Answered by Amendment A1 (accepted 2026-12-24): a backup owner the steward named, after 24 hours.*
 4. **Admin countersignature:** should membership entries in organisation spaces need one? And who is the organisation steward when there are several admins?
 5. **Checkpoint frequency** and the cost of the canonical state digest.
 6. **Fan-out:** at what size does the Relay need a multi-reader mailbox?
@@ -375,9 +375,9 @@ Slack first, then Microsoft Teams, through **official APIs only**, on the member
 | Content from another member carries injected instructions | Taint under ADR-0033 §3.5; artifact sandbox | Changes to the person's own files at standing approval (ADR-0033 §3.5) |
 | A member's device is stolen | Revoke the device; re-key | The copy it held |
 
-## Amendment A (proposed, 2026-12-24): a backup owner, urgent removal, and direct transfer for big files
+## Amendment A (accepted by the project owner, 2026-12-24): a backup owner, urgent removal, and direct transfer for big files
 
-> **Status of this section: proposed, not yet accepted.** The owner approved the direction on 2026-12-24: a backup owner who takes over after 24 hours, an urgent removal any owner can start, and direct device-to-device transfer for big files, with the Relay's size limit unchanged. This section changes the parts of the ADR that A4 lists, and it answers Open question 3. Phase 1 isn't built yet, so the space chain gets these entries from its first version and nothing needs to be upgraded.
+> **Status of this section: accepted by the project owner, 2026-12-24,** with every answer in A5 as recommended. It covers a backup owner who takes over after 24 hours, an urgent removal any owner can start, and direct device-to-device transfer for big files, with the Relay's size limit unchanged. A3 is accepted as the limits for the phase-2 ADR, not as its protocol. This section changes the parts of the ADR that A4 lists, and it answers Open question 3. Phase 1 isn't built yet, so the space chain gets these entries from its first version and nothing needs to be upgraded.
 
 **Why:**
 - **Membership changes stall while the steward is offline** (§3). The steward is often a laptop, so an invitation or a removal can wait days. A slow removal is the worse case: §6's window stays open the whole time.
@@ -593,17 +593,19 @@ The other crates: `dn-relay` carries the set-up messages through existing mailbo
 | A big file is swapped in transit | Chunk list and whole-file hash bound to the author's signed record | — |
 | A member learns another's network address, or probes their network | Both sides agree per space; only the requester dials, and only addresses the holder offers | Once allowed, by design |
 
-### A5. Questions for the owner, with recommended answers
-1. **Who may name the backup owner?** *Recommended:* only the person whose device is the steward (A1.1). If any owner could name one, they could make themselves steward after 24 hours.
-2. **A stolen steward device that stays online can keep stopping takeovers,** and a stolen steward key can void one with a back-dated entry. Accept this for now, or add an override? An override would need a second owner's countersignature, which two-owner spaces don't have. *Recommended:* accept it, and say it on screen. The remedy is a new space, and a real fix belongs with Open question 4 (an admin countersignature).
-3. **Should an urgent removal lapse after some time?** *Recommended:* no. It ends only through the chain (A2.3). Otherwise an offline steward would readmit someone by its silence. The cost of misuse is delivery stopped to the targets, and it can only come from someone with the right to remove.
-4. **Should any member be able to mark its own device removed** (a lost phone)? *Recommended:* yes. It is the same right as removing its own device (§3), only faster.
-5. **Getting through NAT for big files.** *Recommended:*
+### A5. Questions for the owner, and the owner's answers (2026-12-24)
+The owner accepted every recommendation below.
+
+1. **Who may name the backup owner?** *Decided, as recommended:* only the person whose device is the steward (A1.1). If any owner could name one, they could make themselves steward after 24 hours.
+2. **A stolen steward device that stays online can keep stopping takeovers,** and a stolen steward key can void one with a back-dated entry. Accept this for now, or add an override? An override would need a second owner's countersignature, which two-owner spaces don't have. *Decided, as recommended:* accept it, and say it on screen. The remedy is a new space, and a real fix belongs with Open question 4 (an admin countersignature).
+3. **Should an urgent removal lapse after some time?** *Decided, as recommended:* no. It ends only through the chain (A2.3). Otherwise an offline steward would readmit someone by its silence. The cost of misuse is delivery stopped to the targets, and it can only come from someone with the right to remove.
+4. **Should any member be able to mark its own device removed** (a lost phone)? *Decided, as recommended:* yes. It is the same right as removing its own device (§3), only faster.
+5. **Getting through NAT for big files.** *Decided, as recommended:*
    - phase 2a: same network and user-opened paths only, with no new dependency and no Relay change;
    - then measure how often it fails;
    - in the phase-2 ADR, choose between address reflection on the Relay with TCP simultaneous open (no new dependency) and QUIC over UDP (a new dependency, for example `quinn`, for the owner to approve).
    No stream relay in either case.
-6. **Direct transfer shows network addresses between members.** Should it be on by default? *Recommended:* no. Ask on both devices, per space, before the first transfer (A3.4), and remember the answer.
-7. **The size cap for a blob fetched without asking.** *Recommended:* 4 GiB by default; owners can change it per space. Bigger files show "‹file› is ‹size›. Download?".
-8. **A separate ADR for big files?** *Recommended:* yes. A3 sets its limits; the protocol, the NAT choice and any new dependency go there.
-9. **Organisation spaces.** Should an admin be told of a claim, or be able to name the backup owner? *Recommended:* admins see each `Takeover`, with the claim inside it, in the audit history (§10.4), as they see every chain entry, and naming stays with the steward's person. An admin countersignature is Open question 4.
+6. **Direct transfer shows network addresses between members.** Should it be on by default? *Decided, as recommended:* no. Ask on both devices, per space, before the first transfer (A3.4), and remember the answer.
+7. **The size cap for a blob fetched without asking.** *Decided, as recommended:* 4 GiB by default; owners can change it per space. Bigger files show "‹file› is ‹size›. Download?".
+8. **A separate ADR for big files?** *Decided, as recommended:* yes. A3 sets its limits; the protocol, the NAT choice and any new dependency go there.
+9. **Organisation spaces.** Should an admin be told of a claim, or be able to name the backup owner? *Decided, as recommended:* admins see each `Takeover`, with the claim inside it, in the audit history (§10.4), as they see every chain entry, and naming stays with the steward's person. An admin countersignature is Open question 4.
