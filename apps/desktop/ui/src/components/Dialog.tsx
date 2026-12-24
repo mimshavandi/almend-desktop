@@ -19,6 +19,7 @@ export function Dialog({
   children,
   size = "large",
   returnFocusTo,
+  focusFirst,
   testId,
 }: {
   open: boolean;
@@ -30,6 +31,8 @@ export function Dialog({
   size?: "large" | "medium";
   /** Where focus goes on close when it isn't the element that opened it. */
   returnFocusTo?: RefObject<HTMLElement | null>;
+  /** The field to focus when it opens, instead of the first control (the close button). */
+  focusFirst?: RefObject<HTMLElement | null>;
   testId?: string;
 }) {
   return (
@@ -40,6 +43,13 @@ export function Dialog({
           className={`dn-dialog dn-dialog-${size}`}
           data-testid={testId}
           {...(description === undefined ? { "aria-describedby": undefined } : {})}
+          onOpenAutoFocus={(e) => {
+            const el = focusFirst?.current;
+            if (el) {
+              e.preventDefault();
+              el.focus();
+            }
+          }}
           onCloseAutoFocus={(e) => {
             const el = returnFocusTo?.current;
             if (el) {

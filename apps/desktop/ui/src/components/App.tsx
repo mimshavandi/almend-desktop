@@ -50,6 +50,7 @@ import { resetAt, type RateLimit } from "./RateLimited";
 import { ChatView, type ArtifactCardInfo } from "./ChatView";
 import { ChatModelPicker } from "./ChatModelPicker";
 import { INCOGNITO_NO_PIN } from "./chatMenu";
+import { SearchDialog } from "./SearchDialog";
 import { ChatTitle } from "./ChatTitle";
 import { usePresets } from "./FreePlans";
 import { ProjectHome, type SettingsTarget } from "./ProjectHome";
@@ -186,6 +187,7 @@ function Shell({
   const [projectsState, setProjectsState] = useState<ListState>({ kind: "loading" });
   // Pinned projects (the sidebar) and chats (the top of a project's chat list), #1141.
   const [pins, setPins] = useState<Pins>({ projects: [], chats: [] });
+  const [searchOpen, setSearchOpen] = useState(false);
   // The project a chat that isn't created yet (no message sent) will belong to.
   const [newChatProject, setNewChatProject] = useState<Id | null>(null);
   // Unsaved project edits survive a look at a chat and back.
@@ -1259,7 +1261,7 @@ function Shell({
     });
   }, []);
 
-  // Global shortcuts (design-system §7). ⌘K search arrives with the command palette.
+  // Global shortcuts (design-system §7).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const m = isMac ? e.metaKey : e.ctrlKey;
@@ -1271,6 +1273,9 @@ function Shell({
       } else if (k === "n" && !e.shiftKey) {
         e.preventDefault();
         newChat();
+      } else if (k === "k" && !e.shiftKey) {
+        e.preventDefault();
+        setSearchOpen((v) => !v);
       } else if (k === ",") {
         e.preventDefault();
         setView({ kind: "settings", route: lastSettingsRoute() });
@@ -1502,6 +1507,7 @@ function Shell({
           onTogglePinChat={togglePinChat}
           activeProject={view.kind === "project" ? view.id : null}
           projectsOpen={view.kind === "projects"}
+          onSearch={() => setSearchOpen(true)}
           onOpenProjects={() => setView({ kind: "projects" })}
           onOpenProject={(id) => setView({ kind: "project", id })}
           onRetryProjects={() => void refreshProjects()}
@@ -1519,6 +1525,14 @@ function Shell({
           onSettings={goSettings}
         />
       )}
+      <SearchDialog
+        open={searchOpen}
+        onOpenChange={setSearchOpen}
+        conversations={conversations}
+        projects={projects}
+        onOpenChat={(id) => void open(id)}
+        onOpenProject={(id) => setView({ kind: "project", id })}
+      />
       <main className="main">
         {startNotice?.kind === "not_encrypted" && noticeOpen && (
           <div className="approval-elsewhere" data-testid="start-notice">

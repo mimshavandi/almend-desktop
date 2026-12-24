@@ -1,4 +1,4 @@
-import { Folder, FolderOpen, MessageSquarePlus, MoreHorizontal, Settings } from "lucide-react";
+import { Folder, FolderOpen, MessageSquarePlus, MoreHorizontal, Search, Settings } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { errorMessage, type AddonViewSummary, type Conversation, type Id, type ProjectSummary } from "../ipc/types";
 import { mod } from "../platform";
@@ -25,6 +25,8 @@ interface Props {
   activeProject: Id | "new" | null;
   /** The Projects page is open. */
   projectsOpen: boolean;
+  /** Opens the search dialog (⌘K). */
+  onSearch: () => void;
   onOpenProjects: () => void;
   onOpenProject: (id: Id) => void;
   onRetryProjects: () => void;
@@ -91,6 +93,19 @@ export function Sidebar(p: Props) {
         <MessageSquarePlus {...ICON} aria-hidden="true" />
         New chat
         <kbd>{mod}N</kbd>
+      </button>
+
+      <button
+        type="button"
+        className="nav"
+        onClick={p.onSearch}
+        aria-keyshortcuts={`${mod}K`}
+        aria-haspopup="dialog"
+        data-testid="open-search"
+      >
+        <Search {...ICON} aria-hidden="true" />
+        Search
+        <kbd>{mod}K</kbd>
       </button>
 
       <button

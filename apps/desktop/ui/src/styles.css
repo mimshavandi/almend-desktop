@@ -1319,3 +1319,23 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
   .rk-print-title, .rk-print-note { display: block; }
   .rk-key { background: none; border-color: CanvasText; color: CanvasText; }
 }
+
+/* ---- Sidebar search (design: SidebarSearch) ---- */
+.ss { display: grid; gap: var(--dn-space-2); }
+.ss-box { display: flex; align-items: center; gap: var(--dn-space-2); padding: 0 var(--dn-space-3); border: 1px solid var(--dn-color-border-strong); border-radius: var(--dn-radius-md); }
+.ss-box svg { color: var(--dn-color-text-muted); flex: none; }
+.ss-box input { flex: 1; min-width: 0; min-height: var(--dn-hit-target); border: 0; background: none; font: inherit; font-size: var(--dn-text-md); color: var(--dn-color-text); outline: none; }
+.ss-box:focus-within { outline: 2px solid var(--dn-color-focus); outline-offset: 1px; }
+.ss-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; max-height: calc(var(--dn-space-16) * 5); overflow: auto; }
+.ss-group { font-size: var(--dn-text-xs); color: var(--dn-color-text-subtle); padding: var(--dn-space-2) var(--dn-space-2) var(--dn-space-1); font-weight: var(--dn-weight-medium); }
+.ss-item { display: flex; align-items: center; gap: var(--dn-space-3); min-height: var(--dn-hit-target); padding: 0 var(--dn-space-2); border-radius: var(--dn-radius-md); font-size: var(--dn-text-base); cursor: pointer; }
+.ss-item > svg { color: var(--dn-color-text-muted); flex: none; }
+.ss-item.is-sel { background: var(--dn-color-accent-soft); color: var(--dn-color-accent-text); }
+.ss-item.is-sel > svg { color: inherit; }
+.ss-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ss-title b { font-weight: var(--dn-weight-semibold); }
+.ss-ctx { font-size: var(--dn-text-xs); color: var(--dn-color-text-subtle); white-space: nowrap; }
+.ss-item.is-sel .ss-ctx { color: inherit; }
+.ss-more { font-size: var(--dn-text-sm); }
+.ss-none { padding: var(--dn-space-3) var(--dn-space-2); }
+.ss-foot { margin: 0; }

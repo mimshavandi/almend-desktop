@@ -2747,6 +2747,41 @@ const conv = (id: string, title: string, project_id: string | null, updated_at =
   updated_at,
 });
 
+describe("Search (#1496)", () => {
+  const chord = (key: string) => fireEvent.keyDown(window, { key, metaKey: true, ctrlKey: true });
+
+  it("opens from the Search row and from ⌘K, and opening a result shows that chat", async () => {
+    const { api, convs, projects } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    convs.push(conv("c1", "Invoice follow-ups", null, 30), conv("c2", "Literature review", "p1", 20));
+    render(<App api={api} />);
+    await screen.findByText("Literature review");
+    fireEvent.click(screen.getByTestId("open-search"));
+    const input = await screen.findByTestId("search-input");
+    await waitFor(() => expect(document.activeElement).toBe(input));
+    fireEvent.change(input, { target: { value: "literature" } });
+    fireEvent.click(await screen.findByRole("option", { name: /Literature review/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect((await screen.findByTestId("titlebar-chat-menu")).textContent).toBe("Literature review");
+    // ⌘K opens it again, and again closes it.
+    chord("k");
+    expect(await screen.findByTestId("search-input")).toBeTruthy();
+    chord("k");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("opens a project's page from a result", async () => {
+    const { api, projects } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    render(<App api={api} />);
+    await screen.findByTestId("open-search");
+    chord("k");
+    fireEvent.change(await screen.findByTestId("search-input"), { target: { value: "thes" } });
+    fireEvent.click(await screen.findByRole("option", { name: /Thesis/ }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Thesis" })).toBeTruthy();
+  });
+});
+
 describe("Projects", () => {
   it("shows the chat list's error, not a guessed list, if reloading after a project delete fails", async () => {
     const { api, projects, convs } = fakeApi();
