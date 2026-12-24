@@ -1,0 +1,276 @@
+# ADR-0041: The licence service: trials, purchases and renewals, with a short-lived issuing key
+
+**Status:** Proposed (for the owner's review; nothing is built with this document) · **Date:** 2026-12-24 · **Deciders:** project owner, lead · **Relates to:** [ADR-0013](0013-plugin-api.md) §6 (the signed licence), [ADR-0014](0014-almend-node.md) §9a (the Node needs a licence), [ADR-0016](0016-almend-relay.md) (the hosted Relay and its server), [ADR-0017](0017-licence-polyform-shield.md), [ADR-0025](0025-node-is-a-role.md) §9 (For teams activates the Node on the first desktop), `crates/dn-licence`
+
+## Context
+
+For teams (the Node, and sync between devices through it) needs a signed licence file, checked offline (ADR-0014 §9a, ADR-0025 §9). Today:
+
+- **`dn-licence` reads and checks format 1**: a JSON envelope `{format, key, payload, signature}`, Ed25519 over the label `almend-licence/1\n` and the canonical payload. `TRUSTED` holds one public key, `2026-1`, whose private half the owner keeps offline. The kinds are `trial`, `founding`, `pro` (the name kept inside files for For teams) and `alpha`.
+- **The Node checks it** at start, daily and at the moment it ends (`dn-node/src/licence.rs`), keeps the latest time seen so a clock moved back buys nothing, and pauses (never deletes) when it ends. The desktop takes the Node role when a pasted licence is in force (`node_role_activate`), and a paired device reads the Node's licence state from the Node's status.
+- **Every licence is signed by hand,** offline, by the owner with a private signing tool. There is no way to start a trial from the app, buy For teams, renew or restore, and no Plan screen.
+
+A trial and a purchase have to be signed somewhere online, because anything that lets the app sign its own trial lets it sign itself For teams. The owner decided:
+
+- a **licence service** issues trials and paid licences;
+- **one trial per email**, confirmed by a code sent to that address; the trial is **14 days, with no extension** (ADR-0014 §9a);
+- after a trial or a paid period ends, the app goes back to **Free with everything kept**: For teams features pause, nothing is deleted, and buying later picks up where it stopped;
+- **no return offer** and no nagging;
+- the service runs **for now on the same server as the hosted Relay**, isolated from it, and **moves to its own server before the official launch** (owner, 2026-12-24).
+
+The Plan screen that talks to this service is drawn in the private Design System (PlanSettings, for owner review).
+
+## Decision
+
+### 1. The pieces
+
+| Piece | Where | What it does |
+|---|---|---|
+| **Root key** | Offline, held by the owner. Its public half is the only kind of key in `dn-licence`'s `TRUSTED` list. The existing `2026-1` becomes the first root. | Signs issuing-key certificates, key revocations and special licences (`founding`, `alpha`, replacements). Never on a server. |
+| **Issuing key** | Made on the service's server and never leaves it. | Signs `trial` and `pro` licences, and licence withdrawals (§2.4). Lives at most 90 days. |
+| **Licence service** | `licence.almend.ai`, its own process (§8). | Email codes, trials, the purchase claim, the payment provider's webhook, refresh, restore, the subscription page link, the withdrawal list. |
+| **Payment provider** | A merchant of record, named in the privacy policy. | Checkout in the browser, receipts, tax, renewals, refunds, the customer's subscription page. Card details never reach Almend. |
+| **`dn-licence`** | This repository. | Verifies both formats, the certificate chain, the caps and the withdrawal list. Still no network code. |
+| **The app** | This repository. | The Plan screen, a small client for the service, storing the licence where the Node keeps it, and the end-of-trial reminder. |
+
+**The service's code lives in the private repository**, next to the signing tool, and pins `dn-licence` by revision, because it carries the payment provider's integration and business rules. Everything a device runs to check a licence stays public here.
+
+### 2. Keys
+
+#### 2.1 The issuing-key certificate
+
+```json
+{
+  "format": 1,
+  "root": "2026-1",
+  "body": {
+    "id": "svc-2027-01",
+    "ed25519": "<64 hex digits>",
+    "not_before": 1798761600,
+    "not_after": 1806537600,
+    "kinds": { "trial": 1209600, "pro": 32832000 }
+  },
+  "signature": "<128 hex digits>"
+}
+```
+
+- Signed by the root over the label `almend-licence-cert/1\n` and the canonical `body` (the same canonical JSON as licences), so a licence signature can never pass as a certificate or the other way round.
+- `not_after − not_before` is at most 90 days; `dn-licence` refuses longer.
+- `kinds` maps each kind the key may sign to the longest licence it may sign, in seconds: a trial at most 14 days, `pro` at most 380 days (a year, the 14-day grace of §5 and one day's slack). A certificate can't list `founding` or `alpha`, and licences without an end can't come from an issuing key.
+- **One issuing key signs both kinds** (the certificate lists both). Separate keys per kind would sit in the same process on the same server, so they would be stolen together; the certificate's caps and short life do the limiting instead (question Q3).
+
+#### 2.2 Rotation
+
+- The service makes a new key pair on its server and prints only the public key.
+- The owner certifies it offline with the signing tool (`certify --days 90`) and copies the certificate back. The private key never moves.
+- A new key is certified **every 60 days**, so two certificates overlap for 30 days and issuing never stops. The owner gets a reminder 14 days before the current one ends.
+- **The service refuses to start** with a certificate that ends in under 7 days, and refuses to sign once it has ended. An expired certificate stops new issuing only: licences already issued keep working until their own end (§3).
+
+#### 2.3 If the server is lost or broken into
+
+- **Lost** (disk, provider): existing licences keep working everywhere. A new key is made on the new server and certified; issuing is down only until then.
+- **Broken into:** an attacker with the issuing key can sign trials and `pro` licences within the certificate's caps. Because a licence is checked against the certificate at its own `issued_at`, they could also back-date licences into the certificate's window, so forged files could work until at most the certificate's end plus 380 days. So:
+  1. the owner signs a **key revocation** offline: `{root, revoked_keys: ["svc-2027-01"], issued_at}` with the label `almend-licence-revoke/1\n`;
+  2. the service publishes it in the withdrawal list (§2.4), and every app that refreshes stops accepting licences from that key;
+  3. genuine customers' licences from that key are re-issued under a new key by the service (they arrive with the next refresh, or by Restore);
+  4. a later app update drops nothing from `TRUSTED` (the root didn't leak), but may list the key as revoked in the build too.
+- **The root key leaks:** a new root is added to `TRUSTED` in an app update, the old one removed, and every licence re-issued. That is the costly case, which is why the root never goes online.
+
+#### 2.4 Withdrawals
+
+- **Licence withdrawals** (a refund, a chargeback, a licence replaced after a key revocation) are signed by the current issuing key: `{key, withdrawn: [issue ids], revoked_keys: [...], issued_at}` with the label `almend-licence-withdraw/1\n`. A certificate may sign withdrawals only if it lists `"withdraw": 0` in `kinds`.
+- **Key revocations** are signed by the root (§2.3) and carried in the same response.
+- The app fetches the list with each refresh (§4.4) and keeps the newest copy it has verified, next to the licence. A licence on the list, or signed by a revoked key, reads "The licence can't be used: it was withdrawn …".
+- **Honest limit:** a device that never goes online never learns of a withdrawal. A withdrawn licence works there until its own end. That is accepted: it matches "never phones home".
+
+### 3. The licence file, format 2
+
+Format 2 adds the issuing key's certificate to the envelope. The payload is unchanged.
+
+```json
+{
+  "format": 2,
+  "key": "svc-2027-01",
+  "cert": { "format": 1, "root": "2026-1", "body": { … }, "signature": "…" },
+  "payload": {
+    "entitlements": ["node"],
+    "expires_at": 1830297600,
+    "issue_id": "P-7Q3K-91XD",
+    "issued_at": 1798761600,
+    "kind": "pro",
+    "licensee": "jo@example.com"
+  },
+  "signature": "<128 hex digits>"
+}
+```
+
+`dn-licence::verify` checks, in order, and refuses at the first failure:
+
+1. size (64 KB) and format: 1 or 2; a newer one says "Update Almend";
+2. format 1: `key` is a root in `TRUSTED`, and its signature verifies, as today;
+3. format 2: `cert.root` is in `TRUSTED`; the certificate's signature verifies with it; `key` equals `cert.body.id`;
+4. the licence's signature verifies with the certificate's key;
+5. `issued_at` lies inside `[not_before, not_after]`; the kind is listed in `kinds`; and `expires_at − issued_at` is at most that kind's cap (so an issuing key can't sign a licence that never ends);
+6. the payload rules of today (`validate`): issue id, licensee, entitlements, trial and alpha must end;
+7. not withdrawn, and its key not revoked, in the newest withdrawal list the device has.
+
+Unknown fields are still refused everywhere. The dates are still checked by `Licence::status` with `checked_now`, unchanged.
+
+- **`licensee`** is the email the trial or purchase was made with. The file stays on the person's own devices (in the Node's secret store) and shows on the Plan screen.
+- **`entitlements`** is `["node"]`: sync works through the Node, so the Node covers it. A licensed add-on adds its own id later.
+- **Issue ids** are random (`T-` for trials, `P-` for paid), not counters, so they reveal nothing about sales.
+
+### 4. The service
+
+Every request is JSON over HTTPS, `POST` unless noted. **No email, code, token or other personal data goes in a URL.** Request logs are off (§7).
+
+#### 4.1 Email codes (trial and restore)
+
+- `POST /v1/code` `{email, purpose: "trial" | "restore"}` sends a 6-digit code from Almend's own address, through the mail provider's authenticated submission (DKIM-signed, SPF-aligned). The email holds the code and one sentence, nothing else. The answer is the same whether or not the address has had a trial, so the endpoint can't be used to test addresses.
+- A code works for 15 minutes and for 5 tries, and is stored only as a keyed hash. At most 3 codes per address per hour, and 10 per network (IPv4 /24, IPv6 /56) per hour, counted in memory only.
+- The email is compared after trimming and lower-casing. `name+tag@` counts as its own address (question Q8).
+
+#### 4.2 Trial
+
+- `POST /v1/trial` `{email, code}`. If the code is right and no trial was ever issued for this address, the service signs a 14-day `trial` licence and returns it; it records only the keyed hash of the address and the trial's dates.
+- "This email has already had a trial" is a clear refusal. There is no extension.
+- The app verifies the file before it keeps it; a file that doesn't verify changes nothing.
+
+#### 4.3 Purchase
+
+1. The app calls `POST /v1/claim` `{}` and gets `{claim_id, claim_secret, checkout_url}`. It keeps `claim_secret` in memory.
+2. It opens `checkout_url` (on almend.ai, carrying only `claim_id`) in the default browser. The page runs the provider's checkout, which carries `claim_id` through to the webhook.
+3. The provider calls `POST /v1/webhook`. The service checks the provider's signature over the raw body and its timestamp (at most 5 minutes old), handles each event once (by event id), and on a completed payment signs a `pro` licence that ends at the paid period's end plus 14 days (§5), and links it to the claim.
+4. The app polls `POST /v1/claim/status` `{claim_id, claim_secret}` every 3 seconds for up to 2 minutes while the Plan screen waits, then on **Check now**. When the licence is there it gets `{licence, refresh_token}`.
+5. The service also emails the licence file to the buyer, so it can be entered on a Node later. The receipt is the provider's.
+
+`claim_id` alone gets nothing: the licence comes only with `claim_secret`, which never leaves the app. An unpaid claim is deleted after 24 hours.
+
+#### 4.4 Renewal, cancellation, failed payments, refunds
+
+- **Renewal:** each yearly payment arrives by webhook; the service signs a new licence for the new period.
+- **Refresh:** `POST /v1/refresh` `{refresh_token}` returns the newest licence for that subscription, the withdrawal list, and the subscription's state: `active` (with `renews_at`), `cancelled` (with `ends_at`), `past_due` (with the date the grace ends) or `ended`. These facts feed the Plan screen; they are not signed and never decide whether For teams runs. Only the licence file does.
+- **When the app refreshes** (question Q6): on **Check now**, after Enter a licence or Restore, and by itself once a day while a service-issued `pro` licence is within 30 days of its end. It sends only the refresh token.
+- **Cancellation:** no new licence is signed; the current one runs to its end.
+- **Failed payment:** the provider retries; the current licence still covers the 14-day grace; the Plan screen says so.
+- **Refund or chargeback:** the licence is withdrawn (§2.4) at once (question Q11).
+
+#### 4.5 Restore and the subscription page
+
+- `POST /v1/restore` `{email, code}` (a `restore` code) returns, for each active subscription bought with that address, its newest licence and a new refresh token. "No purchase found" otherwise.
+- `POST /v1/portal` `{refresh_token}` returns a short-lived link to the provider's customer page (cancel, change card, invoices), which the app opens in the browser.
+
+#### 4.6 What the service never does
+
+It never signs `founding`, `alpha` or licences without an end; never stores a card, a mail body or a chat; never calls a device; never learns which features a person uses.
+
+### 5. Offline use, grace and devices
+
+- **Checking a licence never needs the network.** For teams runs offline for as long as the file says.
+- **Grace:** a paid licence ends 14 days after the paid period, so a renewal has two weeks to arrive by refresh, even when a payment is retried or the computer was offline. A trial has no grace.
+- **No device binding.** The licence names no device and has no device limit; the owner decided there is no device limit for For teams, and device fingerprints are tracking. A file copied to someone else works; a pattern of abuse can be withdrawn. The plan lives on the Node (ADR-0025), and every device paired with that Node follows it, as today.
+
+### 6. Wiring it into the app
+
+- **`dn-licence`:** format 2, the certificate, the caps, the withdrawal list type and its check, with tests for every refusal in §3 (keys made in the tests, nothing committed). `TRUSTED` is documented as the list of roots.
+- **Where things are kept:** the licence and the newest withdrawal list in the Node's secret store, as today (`licence`, plus `licence.withdrawn`), and the refresh token next to them (`licence.refresh`). The subscription facts and the reminder's two "shown" flags in the app's settings. The Node's daily check applies the withdrawal list it has.
+- **The client:** a module in the desktop app with one fixed base URL (`https://licence.almend.ai/v1`), using the app's existing HTTPS client (no new dependency), no redirects, a 15-second timeout, and calls only from the Plan screen or the refresh rule of §4.4.
+- **Commands:** plan state; send code; start trial; start and poll a purchase; enter a licence (the existing activation, which now also replaces the licence when the role is active); restore; refresh; open the subscription page.
+- **What follows the licence:** unchanged. The Node checks it, and when it can't be used the Node pauses its work (jobs, Relay calls, sync, pairing) and deletes nothing (ADR-0025 §9). A paired device reads the state from the Node.
+- **The command line:** `dn node licence add` accepts format 2.
+- **The hosted Relay** checking licences on its side is separate work, not in this plan.
+
+### 7. Privacy
+
+| What the service keeps | Why | How long |
+|---|---|---|
+| Keyed hash of each address that had a trial, with the trial's issue id and dates | One trial per email | 3 years after the trial |
+| A pending code: keyed hash of the address, hash of the code, tries, expiry | Confirming the address | 15 minutes |
+| Claim: `claim_id`, hash of `claim_secret`, the licence once paid | Getting the licence to the app | 24 hours unpaid; deleted once collected or after 7 days |
+| Subscription: the provider's customer and subscription ids, keyed hash of the buyer's address, state, issued licence ids, hashes of refresh tokens | Renewal, restore, withdrawal | 2 years after the subscription ends |
+| Withdrawal list | Refunds and key revocations | Until the licences on it have ended |
+
+- **Not kept:** addresses in plain text (only for as long as it takes to send a code or a licence email), names, card details, IP addresses (the rate counters are in memory and reset on restart), request logs, any app usage. Tax and payment records are the provider's, as merchant of record.
+- The keyed hashes use a secret pepper held by the service, so the table can't be checked against a list of addresses without it.
+- The user privacy page gets a section on the trial, the purchase, the refresh and the provider, before any of it ships.
+
+### 8. Hosting
+
+**For now: on the hosted Relay's server, isolated from the Relay** (owner, 2026-12-24).
+
+- Its own binary (`/usr/local/bin/almend-licence`), its own system user (`almend-licence`) and its own data folder (`/var/lib/almend-licence`, mode 0700), so the Relay's user can't read its database or keys, and the other way round.
+- It listens on `127.0.0.1:8788`, behind the existing Caddy with its own site block for `licence.almend.ai` and Caddy's access and error logs off for it, as for the Relay.
+- A systemd unit with the Relay's sandbox settings (`ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, `NoNewPrivileges`, a system-call filter, standard output to nowhere), plus `LoadCredential=` for its four secrets: the issuing key, the webhook secret, the mail password and the pepper. They are files readable only by root, handed to the process at start, never in its environment, never logged, and left out of backups.
+- Its database is backed up daily, encrypted, off the server (question Q10). The issuing key is not backed up: a lost key is replaced (§2.3).
+- The Relay and the licence service share a kernel and an administrator account. A break-in that gets root gets both. That is the reason to move it.
+
+**Before the official launch: its own server.** The app knows only the host name and the root keys, so the move needs no app update:
+
+1. Set up the new server and harden it as the Relay's (firewall 80 and 443 only, key-only SSH, automatic security updates).
+2. Install the service; make a new issuing key there; the owner certifies it.
+3. A day before, lower the DNS record's time to live to 5 minutes.
+4. Stop the old service, copy its database with SQLite's backup command, check the row counts, start the new service.
+5. Point `licence.almend.ai` at the new server; the provider's webhook keeps the same address.
+6. On the old server: delete the old issuing key (it is retired, not revoked: its licences stay valid), the service's user, data, unit, Caddy block and credentials.
+7. Check a trial, a sandbox purchase, a refresh and a restore end to end.
+
+### 9. Rollout
+
+Each step is its own pull request, with a security review.
+
+1. **This ADR.**
+2. **`dn-licence` format 2:** the certificate chain, caps and withdrawal list (§3, §6), public.
+3. **The signing tool** (private): `certify`, `revoke-key`, and a pinned `dn-licence` with format 2.
+4. **The licence service** (private): the endpoints of §4, its tables, the systemd unit and Caddy block, tests against the provider's sandbox.
+5. **Owner set-up** (owner only): the provider account and its sandbox, the product, the webhook secret, the DNS record, the sending mailbox (question Q7), and certifying the first issuing key.
+6. **The app:** the Plan screen once its design is approved, the client, refresh, the reminder, and the privacy page. Tested end to end against the sandbox.
+7. **Live:** switch the provider from sandbox to live, one real purchase and refund by the owner.
+8. **The move to its own server** (§8), before the official launch.
+
+## Options considered
+
+| Option | For | Against | Chosen |
+|---|---|---|---|
+| **Root offline, short-lived issuing key on the server** | A break-in can forge only within the certificate's caps and life; the root never goes online | The owner certifies a key every 60 days | **Yes** |
+| The root key on the server | Simple | A break-in forges licences forever, and fixing it needs an app update and re-issuing everything | No |
+| The owner signs every licence by hand | No server key at all | No self-serve trial or purchase; renewals stall when the owner is away | No (kept for special licences) |
+| One trial per random install id | No email | A reinstall restarts the trial | No (owner chose email) |
+| One trial per device fingerprint | No email | Tracking; fails on shared and rebuilt machines | No |
+| Device binding | Limits sharing a file | Owner decided no device limit; breaks on a new computer; needs an identifier | No |
+| Online check every time | Withdrawals act at once | Breaks "never phones home" and offline use | No |
+
+## Trade-offs
+
+- **Forged licences are limited, not impossible.** A stolen issuing key forges within its caps until revoked, and offline devices never see the revocation.
+- **A copied licence file works.** No device binding is a choice for privacy and convenience over control.
+- **The service is a single point** for new trials, purchases and renewals, but not for running For teams: existing licences keep working through an outage of up to 14 days.
+- **Sharing a server with the Relay** puts the issuing key one root break-in away from the Relay. Accepted until launch, with the move written down.
+
+## Consequences
+
+- ADR-0014 §9a's "an online refresh happens only when the user asks" changes for paid licences near their end (§4.4) if the owner agrees (Q6).
+- `dn-licence` gains format 2; format 1 licences signed by a root keep working.
+- The owner holds a recurring task: certify an issuing key every 60 days.
+- The privacy page and the user docs gain the trial, purchase and refresh before they ship.
+
+## Questions for the owner
+
+Each has a recommended answer.
+
+- **Q1. Plan name on the screen.** The app says "For teams" where it said "Pro" (owner, 2026-12-20). **Recommended:** the Plan screen says "For teams" too; licence files keep the kind `pro`.
+- **Q2. Features not yet public** on the Plan screen's "For teams adds" list. **Recommended:** list only what ships (the Node, sync between devices); add others when they ship.
+- **Q3. One issuing key for trials and paid licences**, limited by its certificate, instead of a key per kind. **Recommended:** one key (§2.1).
+- **Q4. Where the service's code lives.** **Recommended:** the private repository, with `dn-licence` pinned by revision.
+- **Q5. Device binding.** **Recommended:** none (§5).
+- **Q6. Automatic refresh** once a day while a paid licence is within 30 days of its end, sending only the refresh token, as an exception to "refresh only when the user asks". **Recommended:** yes; otherwise a renewal that was paid for still ends unless the person clicks **Check now** in time.
+- **Q7. Sending address.** The server needs a mailbox password to send codes. **Recommended:** a separate send-only mailbox for the service, with replies going to the main address, so a break-in can't read the main inbox.
+- **Q8. Email matching.** **Recommended:** trim and lower-case only; `name+tag@` counts as another address (some repeat trials accepted rather than guessing providers' rules).
+- **Q9. Grace for paid licences.** **Recommended:** 14 days after the paid period; none for trials.
+- **Q10. Backups of the service's database.** **Recommended:** daily, encrypted with a key the owner holds, kept off the server for 30 days.
+- **Q11. Refunds and chargebacks.** **Recommended:** withdraw the licence at once (§2.4).
+- **Q12. Retention.** **Recommended:** as in §7 (trial hashes 3 years, subscriptions 2 years after they end, codes 15 minutes, unpaid claims 24 hours).
+
+## Action items
+
+- Owner: answer Q1–Q12; approve the PlanSettings design.
+- Lead: file the follow-up issue to move the service to its own server before the official launch (§8), and the rollout steps of §9 as issues once the owner accepts this ADR.
