@@ -142,10 +142,13 @@ export function FreePlansChooser({
   api,
   catalog,
   onCatalog,
+  onBusy,
 }: {
   api: Api;
   catalog: ModelCatalog;
   onCatalog: (c: ModelCatalog) => void;
+  /** While a key is being saved (the dialog then stays open). */
+  onBusy?: (busy: boolean) => void;
 }) {
   const [presets, setPresets] = useState<FreePlanPreset[] | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
@@ -181,6 +184,7 @@ export function FreePlansChooser({
           preset={preset}
           catalog={catalog}
           onCatalog={onCatalog}
+          onBusy={onBusy}
           onDone={() => setChosen(null)}
         />
       )}
@@ -253,12 +257,14 @@ function PresetSetup({
   preset: p,
   catalog,
   onCatalog,
+  onBusy,
   onDone,
 }: {
   api: Api;
   preset: FreePlanPreset;
   catalog: ModelCatalog;
   onCatalog: (c: ModelCatalog) => void;
+  onBusy?: ((busy: boolean) => void) | undefined;
   onDone: () => void;
 }) {
   const toast = useToast();
@@ -285,6 +291,7 @@ function PresetSetup({
       return;
     }
     setBusy(true);
+    onBusy?.(true);
     setError(null);
     try {
       let models: number;
@@ -305,6 +312,7 @@ function PresetSetup({
       setError(errorMessage(e));
     } finally {
       setBusy(false);
+      onBusy?.(false);
     }
   };
 

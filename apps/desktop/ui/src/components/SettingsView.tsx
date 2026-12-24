@@ -23,6 +23,7 @@ import {
   type LocalDataSummary,
   type McpServerStatus,
   type ModelCatalog,
+  type FreePlanPreset,
   type ProviderInfo,
   type Settings,
   type SlotInfo,
@@ -737,7 +738,11 @@ function ProviderModels({
 function KeyBadge({ state }: { state: ProviderInfo["key"] }) {
   if (state === "saved") return <Badge tone="success">Key saved</Badge>;
   if (state === "none") return <Badge tone="neutral">No key</Badge>;
-  return <Badge tone="warning">Can't tell</Badge>;
+  return (
+    <span title="Can't tell whether a key is saved: see the keychain message above this list.">
+      <Badge tone="warning">Can't tell</Badge>
+    </span>
+  );
 }
 
 /**
@@ -757,8 +762,14 @@ export function ProvidersCard({
   onCatalog: (c: ModelCatalog) => void;
 }) {
   const toast = useToast();
-  const presets = usePresets(api);
+  const [presets, setPresets] = useState<FreePlanPreset[] | null>(null);
+  const [presetsFailed, setPresetsFailed] = useState<string | null>(null);
+  useEffect(() => {
+    api.freePlanPresets().then(setPresets, (e: unknown) => setPresetsFailed(errorMessage(e)));
+  }, [api]);
   const [adding, setAdding] = useState(false);
+  // While a key is being saved its dialog stays open, so a failure is never lost.
+  const [saving, setSaving] = useState(false);
   const [dialog, setDialog] = useState<{ kind: "key" | "models" | "terms"; id: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const addRef = useRef<HTMLButtonElement>(null);
@@ -768,6 +779,9 @@ export function ProvidersCard({
     setDialog({ kind, id });
   };
   const shown = dialog === null ? null : (catalog.providers.find((p) => p.id === dialog.id) ?? null);
+  useEffect(() => {
+    if (dialog !== null && shown === null) setDialog(null);
+  }, [dialog, shown]);
 
   const test = async (p: ProviderInfo) => {
     setBusy(`test:${p.id}`);
@@ -831,6 +845,11 @@ export function ProvidersCard({
         Bring your own key. Keys are never shown again after you save them. Storage: {catalog.key_store}. Messages in chats
         that use a provider's models are sent to that provider under your account with them. {WEB_SEARCH_SENT}
       </p>
+      {presetsFailed !== null && (
+        <InlineMessage tone="error">
+          Couldn't load the free plans, so what each provider does with your data isn't shown. {presetsFailed}
+        </InlineMessage>
+      )}
       {catalog.providers.length === 0 ? (
         <EmptyState title="No providers yet" action={addButton}>
           Start from a free plan, or add a key for a provider you use.
@@ -912,19 +931,21 @@ export function ProvidersCard({
       )}
       <Dialog
         open={adding}
-        onOpenChange={setAdding}
+        onOpenChange={(o) => {
+          if (o || !saving) setAdding(o);
+        }}
         title="Add provider"
         description="Providers with a free plan. You paste your own key; it's saved in your system keychain. Each says what the provider does with what you send, from its own terms."
         returnFocusTo={addRef}
         testId="add-provider-dialog"
       >
-        <FreePlansChooser api={api} catalog={catalog} onCatalog={onCatalog} />
+        <FreePlansChooser api={api} catalog={catalog} onCatalog={onCatalog} onBusy={setSaving} />
       </Dialog>
       {shown !== null && dialog !== null && (
         <Dialog
           open
           onOpenChange={(o) => {
-            if (!o) setDialog(null);
+            if (!o && !saving) setDialog(null);
           }}
           title={
             dialog.kind === "key"
@@ -938,7 +959,14 @@ export function ProvidersCard({
           testId={`provider-${dialog.kind}-dialog`}
         >
           {dialog.kind === "key" && (
-            <ProviderRow api={api} catalog={catalog} provider={shown} onCatalog={onCatalog} onSaved={() => setDialog(null)} />
+            <ProviderRow
+              api={api}
+              catalog={catalog}
+              provider={shown}
+              onCatalog={onCatalog}
+              onBusy={setSaving}
+              onSaved={() => setDialog(null)}
+            />
           )}
           {dialog.kind === "models" && <ProviderModels api={api} catalog={catalog} provider={shown} />}
           {dialog.kind === "terms" && <ProviderTerms api={api} catalog={catalog} provider={shown} onCatalog={onCatalog} />}
@@ -1011,6 +1039,7 @@ export function ProviderRow({
   provider,
   onCatalog,
   onSaved,
+  onBusy,
 }: {
   api: Api;
   catalog: ModelCatalog;
@@ -1018,6 +1047,8 @@ export function ProviderRow({
   onCatalog: (c: ModelCatalog) => void;
   /** After the key is saved (the key dialog closes). */
   onSaved?: () => void;
+  /** While the key is being saved (its dialog then stays open). */
+  onBusy?: (busy: boolean) => void;
 }) {
   const toast = useToast();
   const [key, setKey] = useState("");
@@ -1045,6 +1076,7 @@ export function ProviderRow({
       return;
     }
     setBusy(true);
+    onBusy?.(true);
     setError(null);
     try {
       if (regionPreset !== null && region !== undefined) onCatalog(await api.setGeminiRegion(region));
@@ -1052,12 +1084,14 @@ export function ProviderRow({
       setConfirming(false);
       setKey("");
       toast({ tone: "success", title: `${provider.name} key saved` });
+      onBusy?.(false);
       onSaved?.();
     } catch (e) {
       setConfirming(false);
       setError(errorMessage(e));
     } finally {
       setBusy(false);
+      onBusy?.(false);
     }
   };
 
@@ -1084,7 +1118,7 @@ export function ProviderRow({
             ? "Key saved."
             : provider.key === "none"
               ? "No key yet."
-              : "Can't tell whether a key is saved: see the keychain message above."
+              : "Can't tell whether a key is saved: see the keychain message on the Providers page."
         }
         onChange={(e) => {
           setKey(e.target.value);
