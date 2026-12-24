@@ -213,6 +213,11 @@ ALTER TABLE artifact_grants ADD COLUMN paused INTEGER NOT NULL DEFAULT 0 CHECK (
         crate::assets::MIGRATION,
         // ADR-0024 Amendment E: the sites an artifact may reach.
         crate::sites::MIGRATION,
+        // The library page (D-335): "Delete" hides an artifact for the Undo period; the start of
+        // the next session removes it for good.
+        r#"
+ALTER TABLE artifact_artifacts ADD COLUMN deleted_at TEXT;
+"#,
     ]
 }
 
@@ -639,7 +644,7 @@ impl<'c> ArtifactStore<'c> {
             .map_err(|e| ArtifactError::Corrupt(e.to_string()))?;
         let tx = WriteTx::begin(self.conn)?;
         let existing: i64 = tx.conn.query_row(
-            "SELECT COUNT(*) FROM artifact_artifacts WHERE conversation_id = ?1",
+            "SELECT COUNT(*) FROM artifact_artifacts WHERE conversation_id = ?1 AND deleted_at IS NULL",
             [conversation_id.to_string()],
             |r| r.get(0),
         )?;
@@ -913,7 +918,7 @@ impl<'c> ArtifactStore<'c> {
             "SELECT a.id, a.artifact_type, a.title, a.created_at, a.updated_at,
                     (SELECT MAX(n) FROM artifact_versions v WHERE v.artifact_id = a.id)
              FROM artifact_artifacts a
-             WHERE a.conversation_id = ?1
+             WHERE a.conversation_id = ?1 AND a.deleted_at IS NULL
              ORDER BY a.created_at, a.id",
         )?;
         let rows = stmt
@@ -964,8 +969,14 @@ impl<'c> ArtifactStore<'c> {
             )?,
             None => self.conn.execute("DELETE FROM artifact_artifacts", [])?,
         };
-        // ON DELETE CASCADE removes the versions; this also covers a connection opened
-        // without foreign keys (orphaned versions are allowed to go, see the trigger).
+        self.drop_orphans()?;
+        tx.commit()?;
+        Ok(n)
+    }
+
+    /// ON DELETE CASCADE removes the versions; this also covers a connection opened without
+    /// foreign keys (orphaned versions are allowed to go, see the trigger).
+    fn drop_orphans(&self) -> Result<()> {
         for table in [
             "artifact_versions",
             "artifact_grants",
@@ -979,8 +990,7 @@ impl<'c> ArtifactStore<'c> {
                 [],
             )?;
         }
-        tx.commit()?;
-        Ok(n)
+        Ok(())
     }
 
     /// How many artifacts and versions are stored (for the "Delete all local data" summary).
@@ -997,13 +1007,204 @@ impl<'c> ArtifactStore<'c> {
         Ok(self
             .conn
             .query_row(
-                "SELECT 1 FROM artifact_artifacts WHERE id = ?1 AND conversation_id = ?2",
+                "SELECT 1 FROM artifact_artifacts WHERE id = ?1 AND conversation_id = ?2 AND deleted_at IS NULL",
                 params![id.to_string(), conversation_id.to_string()],
                 |_| Ok(()),
             )
             .optional()?
             .is_some())
     }
+
+    /// Whether `id` was deleted and is waiting for the Undo period to end.
+    pub fn is_removed(&self, id: Id) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT deleted_at IS NOT NULL FROM artifact_artifacts WHERE id = ?1",
+                [id.to_string()],
+                |r| r.get::<_, bool>(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+    }
+
+    /// Every artifact of every chat that is not deleted, newest change first (the library page).
+    /// The app drops the ones whose chat it hides.
+    pub fn list_all(&self) -> Result<Vec<LibraryEntry>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT a.id, a.conversation_id, a.artifact_type, a.title, a.created_at, a.updated_at,
+                    (SELECT MAX(n) FROM artifact_versions v WHERE v.artifact_id = a.id),
+                    COALESCE((SELECT json_array_length(v.files) FROM artifact_versions v
+                              WHERE v.artifact_id = a.id AND v.files IS NOT NULL
+                              ORDER BY v.n DESC LIMIT 1), 0)
+             FROM artifact_artifacts a
+             WHERE a.deleted_at IS NULL
+             ORDER BY a.updated_at DESC, a.id DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, u32>(6)?,
+                    r.get::<_, u32>(7)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter()
+            .map(
+                |(id, conv, ty, title, created_at, updated_at, latest_n, file_count)| {
+                    Ok(LibraryEntry {
+                        summary: ArtifactSummary {
+                            id: parse_id(&id)?,
+                            conversation_id: parse_id(&conv)?,
+                            artifact_type: parse_type(&ty)?,
+                            title,
+                            latest_n,
+                            created_at,
+                            updated_at,
+                        },
+                        file_count,
+                    })
+                },
+            )
+            .collect()
+    }
+
+    /// The start of the text of each of `ids`, for the types that are text (markdown, code,
+    /// diagrams): about [`EXCERPT_CHARS`] characters of the latest version, on one line. None
+    /// for the others (a page, an app, an image, a document), so no markup or code reaches a card.
+    pub fn excerpts(&self, ids: &[Id]) -> Result<std::collections::HashMap<Id, String>> {
+        let mut out = std::collections::HashMap::new();
+        let mut stmt = self.conn.prepare(
+            "SELECT a.artifact_type, v.content FROM artifact_artifacts a
+             JOIN artifact_versions v ON v.artifact_id = a.id
+             WHERE a.id = ?1 AND v.n = (SELECT MAX(n) FROM artifact_versions WHERE artifact_id = a.id)",
+        )?;
+        for id in ids {
+            let Some((ty, content)) = stmt
+                .query_row([id.to_string()], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })
+                .optional()?
+            else {
+                continue;
+            };
+            if !matches!(
+                parse_type(&ty)?,
+                ArtifactType::Markdown | ArtifactType::Code { .. } | ArtifactType::Mermaid
+            ) {
+                continue;
+            }
+            let text = excerpt(&content);
+            if !text.is_empty() {
+                out.insert(*id, text);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The person's own name for an artifact. The ADR-0022 tag of a generated title goes: the
+    /// name is theirs now, and removing its source no longer resets it. Does not move the
+    /// artifact in "recent".
+    pub fn rename(&self, conversation_id: Id, id: Id, title: &str) -> Result<ArtifactSummary> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(ArtifactError::EmptyTitle);
+        }
+        check_title(title)?;
+        let tx = WriteTx::begin(self.conn)?;
+        ensure_in(self.conn, id, conversation_id)?;
+        self.conn.execute(
+            "UPDATE artifact_artifacts SET title = ?2, title_origins = NULL WHERE id = ?1",
+            params![id.to_string(), title],
+        )?;
+        tx.commit()?;
+        self.summary(conversation_id, id)
+    }
+
+    fn summary(&self, conversation_id: Id, id: Id) -> Result<ArtifactSummary> {
+        self.list(conversation_id)?
+            .into_iter()
+            .find(|a| a.id == id)
+            .ok_or(ArtifactError::NotFound { id })
+    }
+
+    /// Hides an artifact until [`Self::restore`] or the next [`Self::purge_removed`]. Nothing is
+    /// erased yet; the model can't change it meanwhile (it is "not found" to every write).
+    pub fn remove(&self, conversation_id: Id, id: Id) -> Result<()> {
+        let tx = WriteTx::begin(self.conn)?;
+        ensure_in(self.conn, id, conversation_id)?;
+        self.conn.execute(
+            &format!("UPDATE artifact_artifacts SET deleted_at = {NOW} WHERE id = ?1"),
+            [id.to_string()],
+        )?;
+        // A page of it that is still open can't use its storage any more.
+        crate::storage::end_renders(self.conn, &id.to_string())?;
+        tx.commit()
+    }
+
+    /// Undo for [`Self::remove`]. An artifact that was not removed is [`ArtifactError::NotFound`].
+    pub fn restore(&self, conversation_id: Id, id: Id) -> Result<()> {
+        let n = self.conn.execute(
+            "UPDATE artifact_artifacts SET deleted_at = NULL
+             WHERE id = ?1 AND conversation_id = ?2 AND deleted_at IS NOT NULL",
+            params![id.to_string(), conversation_id.to_string()],
+        )?;
+        if n == 0 {
+            return Err(ArtifactError::NotFound { id });
+        }
+        Ok(())
+    }
+
+    /// Deletes for good what [`Self::remove`] hid. Run when the app starts, after the Undo period.
+    pub fn purge_removed(&self) -> Result<usize> {
+        let tx = WriteTx::begin(self.conn)?;
+        let n = self.conn.execute(
+            "DELETE FROM artifact_artifacts WHERE deleted_at IS NOT NULL",
+            [],
+        )?;
+        self.drop_orphans()?;
+        tx.commit()?;
+        Ok(n)
+    }
+}
+
+/// One artifact in the library: its summary and how many files its latest version has (0 for a
+/// single-file one).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryEntry {
+    pub summary: ArtifactSummary,
+    pub file_count: u32,
+}
+
+/// Characters of an excerpt.
+pub const EXCERPT_CHARS: usize = 160;
+
+/// The start of `text` on one line: white space runs become one space, at most
+/// [`EXCERPT_CHARS`] characters, cut on a character boundary.
+fn excerpt(text: &str) -> String {
+    let mut out = String::new();
+    let mut n = 0;
+    for word in text.split_whitespace() {
+        let add = word.chars().count() + usize::from(!out.is_empty());
+        if n + add > EXCERPT_CHARS {
+            if out.is_empty() {
+                out = word.chars().take(EXCERPT_CHARS).collect();
+            }
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+        n += add;
+    }
+    out
 }
 
 /// The stored canonical JSON of a checked document.
@@ -1059,7 +1260,7 @@ fn artifact_type_of(conn: &Connection, id: Id) -> Result<ArtifactType> {
 
 fn ensure_in(conn: &Connection, id: Id, conversation_id: Id) -> Result<()> {
     conn.query_row(
-        "SELECT 1 FROM artifact_artifacts WHERE id = ?1 AND conversation_id = ?2",
+        "SELECT 1 FROM artifact_artifacts WHERE id = ?1 AND conversation_id = ?2 AND deleted_at IS NULL",
         params![id.to_string(), conversation_id.to_string()],
         |_| Ok(()),
     )
@@ -1074,7 +1275,7 @@ fn ensure_in_for_model(conn: &Connection, id: Id, conversation_id: Id) -> Result
         Err(ArtifactError::NotFound { id }) => {
             let mut stmt = conn.prepare(
                 "SELECT id, title FROM artifact_artifacts WHERE conversation_id = ?1
-                 ORDER BY created_at, id LIMIT 5",
+                 AND deleted_at IS NULL ORDER BY created_at, id LIMIT 5",
             )?;
             let known = stmt
                 .query_map([conversation_id.to_string()], |r| {
@@ -3382,5 +3583,231 @@ mod capability_tests {
             )
             .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod library_tests {
+    use super::tests::db;
+    use super::*;
+
+    fn new(s: &ArtifactStore<'_>, conv: Id, ty: &ArtifactType, title: &str, content: &str) -> Id {
+        s.create(conv, ty, title, content, &[], &[], &OpContext::user())
+            .unwrap()
+            .artifact_id
+    }
+
+    #[test]
+    fn list_all_spans_chats_newest_first_and_counts_files() {
+        let c = db();
+        let s = ArtifactStore::new(&c);
+        let (c1, c2) = (Id::new(), Id::new());
+        let a = new(&s, c1, &ArtifactType::Markdown, "First", "# one");
+        let b = new(&s, c2, &ArtifactType::Html, "Second", "<p>x</p>");
+        // Same-millisecond timestamps tie-break on the id, so force an order.
+        c.execute(
+            "UPDATE artifact_artifacts SET updated_at = '2026-01-01T00:00:00.000Z' WHERE id = ?1",
+            [a.to_string()],
+        )
+        .unwrap();
+        c.execute(
+            "UPDATE artifact_artifacts SET updated_at = '2026-02-01T00:00:00.000Z' WHERE id = ?1",
+            [b.to_string()],
+        )
+        .unwrap();
+        let all = s.list_all().unwrap();
+        assert_eq!(
+            all.iter().map(|e| e.summary.id).collect::<Vec<_>>(),
+            vec![b, a]
+        );
+        assert_eq!(all[0].summary.conversation_id, c2);
+        assert!(all.iter().all(|e| e.file_count == 0));
+        let multi = s
+            .create(
+                c1,
+                &ArtifactType::React,
+                "App",
+                "",
+                &[
+                    ArtifactFile {
+                        path: "index.tsx".into(),
+                        body: FileBody::Text("export default () => null".into()),
+                    },
+                    ArtifactFile {
+                        path: "util.ts".into(),
+                        body: FileBody::Text("export {}".into()),
+                    },
+                ],
+                &[],
+                &OpContext::user(),
+            )
+            .unwrap()
+            .artifact_id;
+        let e = s
+            .list_all()
+            .unwrap()
+            .into_iter()
+            .find(|e| e.summary.id == multi)
+            .unwrap();
+        assert_eq!(e.file_count, 2);
+    }
+
+    #[test]
+    fn excerpts_are_plain_one_line_text_for_text_types_only() {
+        let c = db();
+        let s = ArtifactStore::new(&c);
+        let conv = Id::new();
+        let long = format!("# Title\n\n{}", "word ".repeat(100));
+        let md = new(&s, conv, &ArtifactType::Markdown, "Doc", &long);
+        let code = new(
+            &s,
+            conv,
+            &ArtifactType::Code {
+                language: "rust".into(),
+            },
+            "Code",
+            "fn main() {\n    println!(\"hi\");\n}",
+        );
+        let html = new(&s, conv, &ArtifactType::Html, "Page", "<script>x</script>");
+        let svg = new(&s, conv, &ArtifactType::Svg, "Img", "<svg/>");
+        let ex = s.excerpts(&[md, code, html, svg]).unwrap();
+        assert_eq!(ex.len(), 2, "html and svg have none");
+        assert!(ex[&md].starts_with("# Title word word"));
+        assert!(ex[&md].chars().count() <= EXCERPT_CHARS);
+        assert!(!ex[&md].contains('\n'));
+        assert_eq!(ex[&code], "fn main() { println!(\"hi\"); }");
+        // One long unbroken word is cut, not dropped.
+        assert_eq!(excerpt(&"x".repeat(500)).chars().count(), EXCERPT_CHARS);
+        assert_eq!(
+            excerpt("é".repeat(200).as_str()).chars().count(),
+            EXCERPT_CHARS
+        );
+    }
+
+    #[test]
+    fn rename_is_the_persons_name_and_ends_the_generated_title_tag() {
+        let c = db();
+        let s = ArtifactStore::new(&c);
+        let conv = Id::new();
+        let a = s
+            .create(
+                conv,
+                &ArtifactType::Markdown,
+                "Alice's lease",
+                "x",
+                &[],
+                &[],
+                &OpContext::model(None).with_origins(Origins::one(
+                    OriginId::mcp("gmail").unwrap(),
+                    Stamp {
+                        generation: 1,
+                        first_at_ms: 10,
+                    },
+                )),
+            )
+            .unwrap()
+            .artifact_id;
+        assert_eq!(s.title_origins(a).unwrap().len(), 1);
+        let before = s.list(conv).unwrap()[0].updated_at.clone();
+        let renamed = s.rename(conv, a, "  My lease  ").unwrap();
+        assert_eq!(renamed.title, "My lease");
+        assert_eq!(renamed.updated_at, before, "a rename doesn't move it up");
+        assert!(s.title_origins(a).unwrap().is_empty());
+        assert!(matches!(
+            s.rename(conv, a, "   "),
+            Err(ArtifactError::EmptyTitle)
+        ));
+        assert!(matches!(
+            s.rename(conv, a, &"x".repeat(MAX_TITLE_CHARS + 1)),
+            Err(ArtifactError::TitleTooLong { .. })
+        ));
+        // Another chat can't rename it.
+        assert!(matches!(
+            s.rename(Id::new(), a, "Mine now"),
+            Err(ArtifactError::NotFound { .. })
+        ));
+    }
+
+    #[test]
+    fn removed_artifacts_vanish_everywhere_and_come_back_on_restore() {
+        let c = db();
+        let s = ArtifactStore::new(&c);
+        let conv = Id::new();
+        let a = new(&s, conv, &ArtifactType::Markdown, "Gone", "text");
+        let keep = new(&s, conv, &ArtifactType::Markdown, "Kept", "text");
+        s.remove(conv, a).unwrap();
+        assert!(s.is_removed(a).unwrap());
+        assert!(!s.exists_in(a, conv).unwrap());
+        assert_eq!(
+            s.list(conv)
+                .unwrap()
+                .iter()
+                .map(|x| x.id)
+                .collect::<Vec<_>>(),
+            vec![keep]
+        );
+        assert_eq!(s.list_all().unwrap().len(), 1);
+        // The model (or the person) can't change it while it is hidden.
+        assert!(matches!(
+            s.update(conv, a, None, "text", "new", &OpContext::user()),
+            Err(ArtifactError::NotFound { .. } | ArtifactError::NotInChat { .. })
+        ));
+        assert!(s.rollback(conv, a, 1, &OpContext::user()).is_err());
+        assert!(s.remove(conv, a).is_err(), "not removed twice");
+        // Its storage is closed while it is hidden.
+        assert!(
+            crate::storage::ArtifactData::new(&c)
+                .set(a, "k", "v", &Origins::new())
+                .is_err()
+        );
+        s.restore(conv, a).unwrap();
+        assert!(!s.is_removed(a).unwrap());
+        assert_eq!(s.list(conv).unwrap().len(), 2);
+        // Restoring one that is not removed is an error, and not another chat's call.
+        assert!(s.restore(conv, a).is_err());
+        s.remove(conv, a).unwrap();
+        assert!(s.restore(Id::new(), a).is_err());
+    }
+
+    #[test]
+    fn a_removed_artifact_does_not_count_towards_the_chats_limit() {
+        let c = db();
+        let s = ArtifactStore::new(&c);
+        let conv = Id::new();
+        let first = new(&s, conv, &ArtifactType::Markdown, "0", "x");
+        for i in 1..MAX_ARTIFACTS_PER_CONVERSATION {
+            new(&s, conv, &ArtifactType::Markdown, &i.to_string(), "x");
+        }
+        assert!(
+            s.create(
+                conv,
+                &ArtifactType::Markdown,
+                "over",
+                "x",
+                &[],
+                &[],
+                &OpContext::user()
+            )
+            .is_err()
+        );
+        s.remove(conv, first).unwrap();
+        new(&s, conv, &ArtifactType::Markdown, "fits now", "x");
+    }
+
+    #[test]
+    fn purge_removed_deletes_only_the_removed_with_their_versions() {
+        let c = db();
+        let s = ArtifactStore::new(&c);
+        let conv = Id::new();
+        let gone = new(&s, conv, &ArtifactType::Markdown, "Gone", "text");
+        let kept = new(&s, conv, &ArtifactType::Markdown, "Kept", "text");
+        s.update(conv, gone, None, "text", "more", &OpContext::user())
+            .unwrap();
+        s.remove(conv, gone).unwrap();
+        assert_eq!(s.purge_removed().unwrap(), 1);
+        assert_eq!(s.counts().unwrap(), (1, 1));
+        assert!(s.latest(kept).is_ok());
+        assert!(s.latest(gone).is_err());
+        assert_eq!(s.purge_removed().unwrap(), 0);
     }
 }
