@@ -291,7 +291,8 @@ pub fn check(
     {
         return Ok(Err(Refused::BadSignature));
     }
-    if r.expires_at <= r.signed_at || r.expires_at - r.signed_at > MAX_LIFETIME_MS {
+    let lifetime = r.expires_at.checked_sub(r.signed_at);
+    if lifetime.is_none_or(|l| l <= 0 || l > MAX_LIFETIME_MS) {
         return Ok(Err(Refused::Malformed(
             "`expires_at` is after `signed_at`, by 7 days at most".into(),
         )));
@@ -306,7 +307,7 @@ pub fn check(
     if chain.answered(&hash) {
         return Ok(Err(Refused::AlreadyAnswered));
     }
-    if seen(r.signer, &r.nonce)? {
+    if chain.nonce_applied(&r.nonce) || seen(r.signer, &r.nonce)? {
         return Ok(Err(Refused::Replayed));
     }
     if let Some((kind, target)) = r.ask.scope()
@@ -359,8 +360,10 @@ fn allowed(chain: &Chain, member: MemberId, ask: &Ask) -> std::result::Result<()
         let keys = b64::decode_array::<64>(keys)
             .map(|k| PublicIdentity::from_bytes(&k))
             .ok_or(Refused::Invalid("bad device keys"))?;
-        if chain.device(keys.id()).is_some() {
-            return Err(Refused::Invalid("that device was in the space before"));
+        if chain.check_new_device(&keys).is_err() {
+            return Err(Refused::Invalid(
+                "that device or its key was in the space before",
+            ));
         }
         if !matches!(kind, "desktop" | "phone" | "node") {
             return Err(Refused::Invalid("bad device kind"));
@@ -547,8 +550,14 @@ pub fn nonce_seen(
     Ok(n > 0)
 }
 
-/// Records a request's nonce until it expires. The steward calls it in the transaction that
-/// stores the answer or sends the refusal.
+/// Records a request's nonce until it expires. The chain isn't in this database, so the two
+/// writes aren't atomic: the steward stores the answering entry first and records the nonce
+/// after, since [`check`] finds an answered request before a replayed nonce. A crash in
+/// between leaves the request answered; one before leaves it to be answered on resend.
+/// For a refusal it records the nonce before sending it.
+///
+/// A sender that gets `already_answered` or `replayed` reads the chain before taking it as a
+/// failure: the request may have been applied.
 pub fn record_nonce(conn: &rusqlite::Connection, space: &SpaceId, request: &Request) -> Result<()> {
     conn.execute(
         "INSERT INTO sync_space_request_nonces (space, signer, nonce, expires_at) VALUES (?1, ?2, ?3, ?4)",
