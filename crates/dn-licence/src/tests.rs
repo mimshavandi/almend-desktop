@@ -60,6 +60,7 @@ fn the_signing_label_says_almend_and_a_signature_under_the_old_one_is_refused() 
     let envelope = Envelope {
         format: FORMAT,
         key: "test-1".into(),
+        cert: None,
         payload,
         signature: key
             .pair
@@ -161,10 +162,10 @@ fn damaged_and_newer_files_are_refused_with_a_reason() {
         Err(LicenceError::Damaged(_))
     ));
 
-    value["format"] = 2.into();
+    value["format"] = 3.into();
     assert_eq!(
         verify(&serde_json::to_vec(&value).unwrap(), &keys),
-        Err(LicenceError::NewerFormat(2))
+        Err(LicenceError::NewerFormat(3))
     );
     value["format"] = 1.into();
 
@@ -193,6 +194,7 @@ fn a_signed_payload_must_still_make_sense() {
         let envelope = Envelope {
             format: FORMAT,
             key: "test-1".into(),
+            cert: None,
             payload,
             signature: sig.as_ref().iter().map(|b| format!("{b:02x}")).collect(),
         };
@@ -218,6 +220,7 @@ fn a_signed_payload_must_still_make_sense() {
     let envelope = Envelope {
         format: FORMAT,
         key: "test-1".into(),
+        cert: None,
         payload: p,
         signature: "00".repeat(64),
     };

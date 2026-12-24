@@ -281,6 +281,39 @@ fn rewrite_schema() -> Value {
     })
 }
 
+const DESIGN_DESCRIPTION: &str = "For `html` and `react`: the page's design, as a short DESIGN.md (ADR-0040): `---`, then name, colors (primary, on-primary, background, surface, text, muted, border, danger, success, warning as #rrggbb), typography (headline and body fontFamily: sans, serif or mono), rounded (sm, md, lg), spacing (density: compact, default or roomy), then `---`, then a short `## Overview`. At most 4,096 characters. Colours must be readable (4.5:1). Or start from a preset: calm, warm, forest or graphite.";
+
+/// Put a `design` property next to every `capabilities` one, in the schema's own forms.
+fn add_design(v: &mut Value) {
+    match v {
+        Value::Object(m) => {
+            if let Some(Value::Object(props)) = m.get_mut("properties")
+                && props.contains_key("capabilities")
+            {
+                props.insert(
+                    "design".into(),
+                    json!({ "type": "string", "minLength": 1, "description": DESIGN_DESCRIPTION }),
+                );
+            }
+            m.values_mut().for_each(add_design);
+        }
+        Value::Array(a) => a.iter_mut().for_each(add_design),
+        _ => {}
+    }
+}
+
+/// [`tool_specs`] with the `design` argument on `artifact_create` and `artifact_rewrite`
+/// (ADR-0040). Off by default: the app calls [`tool_specs`] until the design flow is turned on.
+pub fn tool_specs_with_design() -> Vec<ToolSpec> {
+    let mut specs = tool_specs();
+    for s in &mut specs {
+        if s.name == TOOL_CREATE || s.name == TOOL_REWRITE {
+            add_design(&mut s.input_schema);
+        }
+    }
+    specs
+}
+
 /// Tool specs to expose to every model.
 pub fn tool_specs() -> Vec<ToolSpec> {
     vec![
@@ -392,6 +425,16 @@ pub fn op_from_tool_call(call: &ToolCall) -> Result<ArtifactOp> {
             Some(_) => Err(bad("`capabilities` must be an array of names".into())),
         }
     };
+    let design = || -> Result<Option<String>> {
+        match args.get("design") {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(t)) => {
+                check_content("design", t)?;
+                Ok(Some(t.clone()))
+            }
+            Some(_) => Err(bad("`design` must be a string".into())),
+        }
+    };
     let path = || -> Result<Option<String>> {
         match args.get("path") {
             None | Some(Value::Null) => Ok(None),
@@ -457,6 +500,7 @@ pub fn op_from_tool_call(call: &ToolCall) -> Result<ArtifactOp> {
                 content,
                 files,
                 capabilities: capabilities()?.unwrap_or_default(),
+                design: design()?,
             })
         }
         TOOL_UPDATE => Ok(ArtifactOp::Update {
@@ -474,6 +518,7 @@ pub fn op_from_tool_call(call: &ToolCall) -> Result<ArtifactOp> {
                 field("content")?
             },
             capabilities: capabilities()?,
+            design: design()?,
         }),
         other => Err(ArtifactError::UnknownTool(other.to_owned())),
     }
@@ -1504,6 +1549,7 @@ mod unused_capability_tests {
 
     fn version(content: &str, caps: Vec<ArtifactCapability>) -> ArtifactVersion {
         ArtifactVersion {
+            design: None,
             n: 1,
             content: content.into(),
             files: vec![],
@@ -1673,5 +1719,79 @@ mod unused_capability_tests {
         };
         let e = op_from_tool_call(&call(json!({"type":"html","title":"T"}))).unwrap_err();
         assert!(e.to_string().contains("content"), "{e}");
+    }
+}
+
+#[cfg(test)]
+mod design_arg_tests {
+    use super::*;
+
+    fn accepts(specs: &[ToolSpec], tool: &str, args: &Value) -> bool {
+        let spec = specs.iter().find(|t| t.name == tool).unwrap();
+        jsonschema::validator_for(&spec.input_schema)
+            .unwrap()
+            .is_valid(args)
+    }
+
+    fn call(name: &str, args: Value) -> ToolCall {
+        ToolCall {
+            id: "c1".into(),
+            name: name.into(),
+            arguments: args,
+        }
+    }
+
+    #[test]
+    fn the_design_argument_is_not_offered_until_the_flow_is_on() {
+        let page =
+            json!({"type":"html","title":"T","content":"<p>x</p>","design":"---\nname: T\n---\n"});
+        let rewrite = json!({"id":"00000000-0000-0000-0000-000000000000","content":"x","design":"---\nname: T\n---\n"});
+        let off = tool_specs();
+        let on = tool_specs_with_design();
+        assert!(!accepts(&off, TOOL_CREATE, &page), "off by default");
+        assert!(!accepts(&off, TOOL_REWRITE, &rewrite));
+        assert!(accepts(&on, TOOL_CREATE, &page));
+        assert!(accepts(&on, TOOL_REWRITE, &rewrite));
+        // Everything that was valid stays valid, and the update tool is unchanged.
+        let plain = json!({"type":"react","title":"T","content":"x"});
+        assert!(accepts(&on, TOOL_CREATE, &plain));
+        let schema = |specs: &[ToolSpec]| {
+            specs
+                .iter()
+                .find(|s| s.name == TOOL_UPDATE)
+                .unwrap()
+                .input_schema
+                .to_string()
+        };
+        assert_eq!(schema(&off), schema(&on));
+    }
+
+    #[test]
+    fn a_design_in_a_call_reaches_the_operation() {
+        let design = "---\nname: T\n---\n";
+        let op = op_from_tool_call(&call(
+            TOOL_CREATE,
+            json!({"type":"html","title":"T","content":"<p>x</p>","design":design}),
+        ))
+        .unwrap();
+        assert!(matches!(op, ArtifactOp::Create { design: Some(ref d), .. } if d == design));
+        let op = op_from_tool_call(&call(
+            TOOL_REWRITE,
+            json!({"id":"00000000-0000-0000-0000-000000000001","content":"x","design":design}),
+        ))
+        .unwrap();
+        assert!(matches!(op, ArtifactOp::Rewrite { design: Some(ref d), .. } if d == design));
+        let op = op_from_tool_call(&call(
+            TOOL_CREATE,
+            json!({"type":"html","title":"T","content":"<p>x</p>"}),
+        ))
+        .unwrap();
+        assert!(matches!(op, ArtifactOp::Create { design: None, .. }));
+        let e = op_from_tool_call(&call(
+            TOOL_CREATE,
+            json!({"type":"html","title":"T","content":"x","design":5}),
+        ))
+        .unwrap_err();
+        assert!(e.to_string().contains("`design` must be a string"), "{e}");
     }
 }
