@@ -2361,6 +2361,41 @@ fn after_delete_all_no_add_on_db_is_made_again() {
     });
 }
 
+/// A call that is opening an add-on database when "Delete all" starts: the deletion waits for
+/// that open to finish and removes what it made, instead of running before it and leaving the
+/// file (and its key) to be made again afterwards (#1264).
+#[test]
+fn delete_all_waits_for_a_database_being_opened() {
+    with_state(async |st| {
+        use dn_plugin_api::{HostBackend, SqlValue};
+        let (caller, _) = two_rows(&st, "brief").await;
+        let path = st.data_dir().unwrap().join("addons/brief/db.sqlite");
+        super::db::close_all(&st);
+        // A call that has passed the "deleted" check is opening the database.
+        let opening = super::db::hold_opening(&st);
+        let st2 = st.clone();
+        let deleting = std::thread::spawn(move || super::db::delete_every(&st2));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(
+            !deleting.is_finished(),
+            "Delete all ran while a database was being opened"
+        );
+        drop(opening);
+        let failed = deleting.join().unwrap();
+        // Whatever the open made is deleted after it; nothing opens again.
+        assert!(failed.is_empty() || path.exists(), "{failed:?}");
+        let e = backend::AppBackend::new(&st)
+            .db_execute(
+                &caller,
+                "INSERT INTO notes (text) VALUES (?1)".into(),
+                vec![SqlValue::Text("x".into())],
+            )
+            .await
+            .unwrap_err();
+        assert!(e.message.contains("deleted"), "{}", e.message);
+    });
+}
+
 /// Runs `jobs` each on its own thread, released together by a barrier, and panics if they
 /// don't all finish in time: a deadlock fails the test instead of hanging it (the threads
 /// are left behind; nothing waits for them). The panic says what `report` found (which

@@ -44,6 +44,10 @@ pub struct Dbs {
     open: Mutex<HashMap<String, Arc<Mutex<AddonDb>>>>,
     /// "Delete all local data" ran: no add-on database opens again until the app restarts.
     deleted: AtomicBool,
+    /// Held while a database is made or opened for the first time, and by "Delete all" while it
+    /// sets `deleted`: a call that has passed the check can't make the file after the
+    /// deletion has swept, because the deletion waits for it and then removes what it made.
+    opening: Mutex<()>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -83,6 +87,17 @@ fn handle(state: &AppState, caller: &Caller) -> Result<Arc<Mutex<AddonDb>>, Plug
         )));
     }
     let id = caller.plugin_id.as_str();
+    if let Some(h) = lock(&dbs.open).get(id) {
+        return Ok(Arc::clone(h));
+    }
+    let _opening = lock(&dbs.opening);
+    // Looked at again under the lock: "Delete all" may have run, or another call opened it.
+    if dbs.deleted.load(Ordering::SeqCst) {
+        return Err(PluginError::unavailable(format!(
+            "{}'s data was deleted; it starts again when Almend restarts",
+            caller.plugin_name
+        )));
+    }
     if let Some(h) = lock(&dbs.open).get(id) {
         return Ok(Arc::clone(h));
     }
@@ -287,7 +302,11 @@ pub fn remove_origin(
 /// deleted, in the person's words. Blocking.
 pub fn delete_every(state: &AppState) -> Vec<String> {
     let dbs = &state.addons.dbs;
-    dbs.deleted.store(true, Ordering::SeqCst);
+    // Waits for a database being opened, whose file is then removed below.
+    {
+        let _opening = lock(&dbs.opening);
+        dbs.deleted.store(true, Ordering::SeqCst);
+    }
     // Waits for a statement still running on an open database, then closes them all.
     let open: Vec<_> = lock(&dbs.open).drain().map(|(_, h)| h).collect();
     for h in open {
@@ -321,6 +340,12 @@ pub fn delete_every(state: &AppState) -> Vec<String> {
         let _ = std::fs::remove_dir(d.path());
     }
     failed
+}
+
+/// Holds the lock a first open takes (tests).
+#[cfg(test)]
+pub(crate) fn hold_opening(state: &AppState) -> MutexGuard<'_, ()> {
+    lock(&state.addons.dbs.opening)
 }
 
 /// Closes every open add-on database, as a restart would (tests).
