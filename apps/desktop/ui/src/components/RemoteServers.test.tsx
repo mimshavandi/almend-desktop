@@ -292,6 +292,17 @@ describe("RemoteServersCard", () => {
     expect(within(models).getByText("Ollama runs this model on its cloud.")).toBeTruthy();
   });
 
+  it("closes the models dialog on Escape", async () => {
+    const f = fake();
+    f.add(ollama);
+    render(<Harness api={f.api} initial={f.catalog()} />);
+    await screen.findByTestId("remote-server");
+    const models = openModels("Ollama");
+    // One Esc is enough: focus doesn't start on Close, whose tooltip would take the first.
+    fireEvent.keyDown(models, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Models of Ollama" })).toBeNull());
+  });
+
   it("counts an Ollama model it couldn't check as cloud", async () => {
     const f = fake();
     f.add({ ...ollama, models: [{ ...ollama.models[0]!, ollama_unchecked: true }] });
