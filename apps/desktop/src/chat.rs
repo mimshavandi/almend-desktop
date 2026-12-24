@@ -4332,6 +4332,7 @@ mod tests {
                 tokenizer_sha256: None,
                 load: None,
                 upstream: None,
+                sampling: None,
             }],
         };
         let local = crate::local::LocalModels::new(
