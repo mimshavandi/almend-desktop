@@ -238,21 +238,28 @@ pub fn check_with_takeover(
     now_ms: i64,
     at_head: bool,
 ) -> Result<std::result::Result<CheckedClaim, Refused>> {
-    // A co-signature where none is needed is refused below ([`check_cosign`]).
+    // A co-signature where none is needed is refused below ([`check_cosign`]). The cap counts
+    // from the co-signature, but no later than 5 minutes after the claim: an honest co-signer
+    // signs no later, so a colluding one can't stretch it.
     let late_ok = at_head
         && match cosign {
-            Some(m) => match read_cosign(&m.bytes) {
-                Ok(c) => now_ms <= c.signed_at.saturating_add(MAX_LATE_MS),
-                Err(SyncError::Protocol(why)) => return Ok(Err(Refused::Cosign(why))),
-                Err(e) => return Err(e),
+            Some(m) => match (read_cosign(&m.bytes), read(&signed.bytes)) {
+                (Ok(co), Ok(claim)) => {
+                    let from = co.signed_at.min(claim.signed_at.saturating_add(AHEAD_MS));
+                    now_ms <= from.saturating_add(MAX_LATE_MS)
+                }
+                (Err(SyncError::Protocol(why)), _) => return Ok(Err(Refused::Cosign(why))),
+                (_, Err(SyncError::Protocol(why))) => return Ok(Err(Refused::Malformed(why))),
+                (Err(e), _) | (_, Err(e)) => return Err(e),
             },
             None => false,
         };
     check_at(chain, signed, cosign, now_ms, late_ok)
 }
 
-/// How long after its co-signature a device still at a claim's `based_on` first sees a
-/// co-signed claim and follows its `Takeover` ([`check_with_takeover`]): 30 days. Past that,
+/// How long after its co-signature, or 5 minutes after the claim if that is earlier, a device
+/// still at a claim's `based_on` first sees a co-signed claim and follows its `Takeover`
+/// ([`check_with_takeover`]): 30 days. Past that,
 /// a claim held back that long doesn't take over a device that was dormant for months.
 pub const MAX_LATE_MS: i64 = 30 * 24 * HOUR_MS;
 

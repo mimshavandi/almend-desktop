@@ -1676,12 +1676,69 @@ fn with_a_co_signer_a_claim_past_its_end_voids_nothing_on_a_device_with_later_en
         // Nor is its branch kept as a losing one, cutoffs and all.
         let branch = ben_sc.chain().entries()[w.based.entries().len()..].to_vec();
         let err = keep_losing_branch(&c, &mut device, &branch, at);
-        let ended = at > NOW + standby::MAX_AGE_MS + WAIT_MS;
-        assert!(
-            matches!(err, Err(SyncError::Protocol(m)) if !ended || m.contains("could be taken over"))
-        );
+        // Before the claim ends, this device never saw it (the 7-day check refused it);
+        // after, the claim's end refuses the branch first.
+        let why = if at > NOW + standby::MAX_AGE_MS + WAIT_MS {
+            "that takeover came after its claim could be taken over: not kept"
+        } else {
+            "a takeover whose claim this device hasn't seen: follow it first"
+        };
+        assert!(matches!(err, Err(SyncError::Protocol(m)) if m == why));
         assert!(held(&c, &device).unwrap().is_empty());
     }
+    // A device that saw the claim in time, then got entries after `based_on`, refuses the
+    // takeover once the claim has ended, though its first sight is recorded.
+    let c = conn();
+    let read = standby::check(&w.based, &w.claim, w.cosign.as_ref(), NOW)
+        .unwrap()
+        .unwrap();
+    standby::see(&c, &w.based, &read, NOW).unwrap();
+    let mut device = back.chain().clone();
+    let end = NOW + standby::MAX_AGE_MS + WAIT_MS;
+    assert_eq!(
+        follow(&c, &mut device, t.clone(), end + 1).unwrap(),
+        Followed::Refused(standby::Refused::Expired)
+    );
+    assert_eq!(device.steward(), w.ana.id());
+    let branch = ben_sc.chain().entries()[w.based.entries().len()..].to_vec();
+    let err = keep_losing_branch(&c, &mut device, &branch, end + 1);
+    assert!(matches!(err, Err(SyncError::Protocol(m)) if m.contains("could be taken over")));
+}
+
+#[test]
+fn a_co_signature_dated_late_doesnt_stretch_the_30_days() {
+    let mut w = world();
+    // A colluding co-signer dates its co-signature 6 days after the claim; the takeover
+    // comes a day after that, within the claim's 7 days.
+    w.cosign = Some(standby::cosign_for_tests(
+        &w.dee.1,
+        &w.claim,
+        0,
+        NOW + 6 * DAY,
+    ));
+    let t = StewardChain::take_over(
+        w.based.clone(),
+        &w.ben.1,
+        &w.claim,
+        w.cosign.as_ref(),
+        fresh_mailbox(),
+        NOW + 7 * DAY,
+        clock,
+    )
+    .unwrap()
+    .1;
+    // The 30 days count from 5 minutes after the claim, not from the co-signature.
+    let cap = NOW + standby::AHEAD_MS + standby::MAX_LATE_MS;
+    let (c, mut device) = (conn(), w.based.clone());
+    assert_eq!(
+        follow(&c, &mut device, t.clone(), cap).unwrap(),
+        Followed::At(cap + WAIT_MS)
+    );
+    let (c, mut device) = (conn(), w.based.clone());
+    assert_eq!(
+        follow(&c, &mut device, t, cap + 1).unwrap(),
+        Followed::Refused(standby::Refused::Expired)
+    );
 }
 
 #[test]
