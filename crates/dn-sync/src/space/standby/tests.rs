@@ -164,8 +164,17 @@ fn the_standby_claims_and_every_device_records_its_first_sight() {
         Some(NOW + 5)
     );
     assert_eq!(
-        claim_notice("Ben's desktop", "Ana's laptop", "a new key"),
+        claim_notice(
+            "Ben's desktop",
+            "Ana's laptop",
+            "a new key",
+            Reason::Offline
+        ),
         "Ben's desktop will take over as steward unless Ana's laptop comes online. Waiting: a new key."
+    );
+    assert_eq!(
+        claim_notice("Ben's desktop", "Ana's laptop", "a new key", Reason::Lost),
+        "Ben's desktop says Ana's laptop is lost and will take over as steward. Waiting: a new key."
     );
 }
 

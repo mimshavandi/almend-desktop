@@ -708,12 +708,19 @@ pub fn dated_back_hours(signed_at: i64, first_seen: i64) -> Option<i64> {
     (gap > 10 * MINUTE_MS).then_some(gap / HOUR_MS)
 }
 
-/// What a device shows once it accepts a claim.
-pub fn claim_notice(backup: &str, steward_device: &str, change: &str) -> String {
-    format!(
-        "{backup} will take over as steward unless {steward_device} comes online. Waiting: \
-         {change}."
-    )
+/// What a device shows once it accepts a claim. With reason `lost`, the steward's coming back
+/// doesn't stop the takeover by itself (A1.4), so the notice doesn't say it does.
+pub fn claim_notice(backup: &str, steward_device: &str, change: &str, reason: Reason) -> String {
+    match reason {
+        Reason::Offline => format!(
+            "{backup} will take over as steward unless {steward_device} comes online. \
+             Waiting: {change}."
+        ),
+        Reason::Lost => format!(
+            "{backup} says {steward_device} is lost and will take over as steward. Waiting: \
+             {change}."
+        ),
+    }
 }
 
 /// What a device shows when a claim was dated well before it arrived.
