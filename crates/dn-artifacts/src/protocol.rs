@@ -93,7 +93,9 @@ const ARTIFACT_CREATE_DESCRIPTION: &str = "Create an artifact: a self-contained 
     file that `export default`s a component. Use `html` only for a simple, mostly static page. \
     A page is interactive and remembers by default: a list has real checkboxes and a tracker keeps \
     its entries, so ask for `storage` and save what the person changes (a page that only looks like a \
-    list is not finished). \
+    list is not finished). A page that only shows something to read or print (a plan, a report, a \
+    list for the person to copy) asks for no `capabilities`, and only `html` and `react` artifacts \
+    can ask for any. \
     Artifacts run in a sandbox without network access, so inline all data, CSS and other code. \
     A React artifact may import only these libraries, which are bundled offline: react, \
     react-dom, recharts (charts), lucide-react (icons), d3, three (3D), papaparse (CSV), xlsx \

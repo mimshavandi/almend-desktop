@@ -4,6 +4,9 @@
 //! Stuck caps (#513), each a stop that says why in plain words ([`RunOutcome::stop_note`]):
 //! - the same tool call (same tool, same arguments) asked for [`LoopConfig::max_identical_calls`]
 //!   times in one run: that call doesn't run, and the run stops;
+//! - a tool that creates (its name has "create") asked for [`LoopConfig::max_near_identical_calls`]
+//!   times with the same short arguments and only the text it writes differing: that call doesn't
+//!   run, and the run stops. Edits, rewrites and writes to one place are never counted;
 //! - [`LoopConfig::max_tool_error_streak`] tool calls in a row came back as errors;
 //! - the run took longer than [`LoopConfig::time_limit`]. It's checked between steps, while
 //!   the model streams, and between tool calls: a tool that has started is never cut off.
@@ -38,6 +41,11 @@ pub struct LoopConfig {
     pub conversation_id: Option<dn_core::Id>,
     /// Stop when the same tool call is asked for this many times in one run (#513).
     pub max_identical_calls: u32,
+    /// Stop when a tool that creates (its name has "create") is called this many times in one
+    /// run with the same arguments apart from the text it writes: a model making "Meal Plan"
+    /// again and again, each page a little different, is stuck as much as one repeating itself
+    /// exactly. Edits and writes to one place are not counted: their text is the progress.
+    pub max_near_identical_calls: u32,
     /// Stop after this many tool calls in a row came back as errors (#513).
     pub max_tool_error_streak: u32,
     /// The run's wall-clock limit (#513); `None` for none.
@@ -56,6 +64,14 @@ pub struct LoopConfig {
 
 /// The default for [`LoopConfig::max_identical_calls`].
 pub const MAX_IDENTICAL_CALLS: u32 = 3;
+/// The default for [`LoopConfig::max_near_identical_calls`].
+pub const MAX_NEAR_IDENTICAL_CALLS: u32 = 4;
+/// A text argument longer than this (characters) is the "content" of a call, not what names it.
+const LONG_TEXT_CHARS: usize = 200;
+/// Argument names that carry what a call writes, however short it is.
+const CONTENT_KEYS: [&str; 7] = [
+    "content", "text", "body", "doc", "files", "new_str", "old_str",
+];
 /// How the stop note starts when the model's own calls to the app's tools kept failing. The UI
 /// shows its Choose model and Try again buttons for a note that starts with it (design
 /// ToolCallCard).
@@ -104,6 +120,7 @@ impl LoopConfig {
             low_after_tools: Vec::new(),
             conversation_id: None,
             max_identical_calls: MAX_IDENTICAL_CALLS,
+            max_near_identical_calls: MAX_NEAR_IDENTICAL_CALLS,
             max_tool_error_streak: MAX_TOOL_ERROR_STREAK,
             time_limit: None,
             max_total_tokens: None,
@@ -124,6 +141,7 @@ impl LoopConfig {
             low_after_tools: Vec::new(),
             conversation_id: None,
             max_identical_calls: MAX_IDENTICAL_CALLS,
+            max_near_identical_calls: MAX_NEAR_IDENTICAL_CALLS,
             max_tool_error_streak: MAX_TOOL_ERROR_STREAK,
             time_limit: None,
             max_total_tokens: None,
@@ -391,6 +409,8 @@ async fn run(
         )
     };
     let mut call_counts: std::collections::HashMap<(String, String), u32> =
+        std::collections::HashMap::new();
+    let mut near_counts: std::collections::HashMap<(String, String), u32> =
         std::collections::HashMap::new();
     let mut error_streak = 0u32;
     // Tokens this answer has added (#1252, #1292): each step's output, and each tool result
@@ -725,6 +745,33 @@ async fn run(
                 ));
                 return Ok(o);
             }
+            // The same call but for its long text: only when there is something left to name it.
+            // Only for tools that make something new: an edit, a rewrite or a write to the same
+            // place (an id, a path) is progress when its text differs.
+            if call.name.contains("create")
+                && let Some(near) = near_key(&call.arguments)
+            {
+                let seen = near_counts.entry((call.name.clone(), near)).or_insert(0);
+                *seen += 1;
+                if *seen >= cfg.max_near_identical_calls {
+                    let n = *seen;
+                    not_run(
+                        &mut messages,
+                        &calls[i..],
+                        "Not run: nearly the same call was already made in this request.",
+                    );
+                    let mut o =
+                        outcome(messages, meter, StopReason::RepeatedCall, final_text, &last);
+                    o.stop_note = Some(format!(
+                        "Stopped: the model made something new with {} {n} times in this \
+                         request, each time with the same title or settings and only the text \
+                         changing, so it seems stuck. What it made so far is kept. Try asking \
+                         in another way.",
+                        shown_name(&call.name)
+                    ));
+                    return Ok(o);
+                }
+            }
             on_event(AgentEvent::ToolCallStarted {
                 step,
                 call: call.clone(),
@@ -874,6 +921,44 @@ fn canonical(v: &serde_json::Value) -> String {
         }
     }
     sorted(v).to_string()
+}
+
+/// The arguments with every long text taken out, as [`canonical`] text; `None` when no such
+/// text is there (the exact-repeat check covers that call) or nothing short remains to name it.
+fn near_key(v: &serde_json::Value) -> Option<String> {
+    fn strip(v: &serde_json::Value, cut: &mut bool) -> serde_json::Value {
+        match v {
+            serde_json::Value::String(s) if s.chars().count() > LONG_TEXT_CHARS => {
+                *cut = true;
+                serde_json::Value::Null
+            }
+            serde_json::Value::Object(m) => serde_json::Value::Object(
+                m.iter().map(|(k, x)| (k.clone(), strip(x, cut))).collect(),
+            ),
+            serde_json::Value::Array(a) => {
+                serde_json::Value::Array(a.iter().map(|x| strip(x, cut)).collect())
+            }
+            other => other.clone(),
+        }
+    }
+    fn has_short_text(v: &serde_json::Value) -> bool {
+        match v {
+            serde_json::Value::String(_) => true,
+            serde_json::Value::Object(m) => m.values().any(has_short_text),
+            serde_json::Value::Array(a) => a.iter().any(has_short_text),
+            _ => false,
+        }
+    }
+    let mut cut = false;
+    let mut stripped = strip(v, &mut cut);
+    if let serde_json::Value::Object(m) = &mut stripped {
+        for k in CONTENT_KEYS {
+            if m.remove(k).is_some() {
+                cut = true;
+            }
+        }
+    }
+    (cut && has_short_text(&stripped)).then(|| canonical(&stripped))
 }
 
 /// A tool name as the stop note shows it: the model chose it, so it's cut to a short line.

@@ -205,6 +205,51 @@ impl FakeChatModel {
         }
         let offered = |name: &str| req.tools.iter().any(|t| t.name == name);
         let last = req.messages.last();
+        let asked = req
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.role == Role::User)
+            .map(|m| text_of(m).to_lowercase())
+            .unwrap_or_default();
+        // "make runaway artifacts": a model that makes the same artifact over and over, each time
+        // a little different. The agent stops it (the e2e checks the note and the tab strip).
+        if asked.contains("runaway artifacts") && offered("artifact_create") {
+            let n = req.messages.iter().filter(|m| m.role == Role::Tool).count();
+            return (
+                "Making another one.".into(),
+                Some(ToolCall {
+                    id: format!("fake_runaway_{n}"),
+                    name: "artifact_create".into(),
+                    arguments: serde_json::json!({
+                        "type": "code",
+                        "language": "text",
+                        "title": "Meal Plan",
+                        "content": format!("Meal plan, attempt {n}"),
+                    }),
+                }),
+            );
+        }
+        // "make a refused artifact": a code file that asks for storage, which the store refuses.
+        if asked.contains("refused artifact")
+            && offered("artifact_create")
+            && last.is_some_and(|m| m.role != Role::Tool)
+        {
+            return (
+                "Making a refused artifact.".into(),
+                Some(ToolCall {
+                    id: "fake_refused".into(),
+                    name: "artifact_create".into(),
+                    arguments: serde_json::json!({
+                        "type": "code",
+                        "language": "text",
+                        "title": "Shopping List",
+                        "content": "eggs, milk",
+                        "capabilities": ["storage"],
+                    }),
+                }),
+            );
+        }
         if let Some(m) = last.filter(|m| m.role == Role::Tool) {
             let ok = text_of(m).contains("\"ok\":true");
             return (
@@ -552,6 +597,33 @@ mod tests {
             applied.version.capabilities,
             [dn_core::artifact::ArtifactCapability::Storage]
         );
+    }
+
+    /// The e2e's refused artifact is refused by the real store (so its card shows Failed), and
+    /// its runaway one is the same call each time with only its text changing.
+    #[test]
+    fn the_refused_and_runaway_artifacts_do_what_the_e2e_expects() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        for m in dn_artifacts::migrations() {
+            conn.execute_batch(m).unwrap();
+        }
+        let store = dn_artifacts::ArtifactStore::new(&conn);
+        let tools = dn_artifacts::protocol::tool_specs();
+        for (prompt, refused) in [
+            ("Make a refused artifact", true),
+            ("Make runaway artifacts", false),
+        ] {
+            let mut req = test_support::request(prompt);
+            req.tools = tools.clone();
+            let (_, call) = FakeChatModel::plan(&req);
+            let r = dn_artifacts::execute_tool_call(
+                &store,
+                dn_core::Id::new(),
+                &call.unwrap(),
+                &dn_artifacts::OpContext::model(None),
+            );
+            assert_eq!(r.is_err(), refused, "{prompt}");
+        }
     }
 
     /// The e2e's model artifact asks for the model, and its revision keeps that (#863).
