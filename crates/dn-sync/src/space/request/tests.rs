@@ -811,3 +811,56 @@ fn after_a_removal_the_request_mailbox_is_a_new_one() {
             .all(|g| g.id() != w.viewer.1.id())
     );
 }
+
+#[test]
+fn only_the_stewards_member_names_the_backup_owner() {
+    let mut w = world();
+    let ana = w.sc.chain().device(w.steward.id()).unwrap().member;
+    let laptop = DeviceKeys::generate().unwrap();
+    w.sc.add_device(
+        &w.steward,
+        &laptop.public(),
+        DeviceKind::Desktop,
+        ana,
+        mailbox(&laptop.public()),
+        None,
+    )
+    .unwrap();
+    let chain = w.sc.chain();
+    let steward = chain.steward_at(chain.term()).unwrap();
+    let statement = crate::space::chain::standby_statement(
+        &w.owner2.1,
+        &chain.space(),
+        &steward,
+        NOW,
+        NOW + DAY,
+    )
+    .unwrap();
+    let name = Ask::SetStandby {
+        standby: Some(w.owner2.1.id().to_hex()),
+        statement: Some(statement),
+    };
+    // From the steward's person's other device: allowed, and it reads back as signed.
+    let r = ask(&laptop, chain, name.clone());
+    assert_eq!(read(&r.bytes).unwrap().ask, name);
+    assert!(verdict(chain, &r).is_ok());
+    // Another owner may not, even to name itself.
+    assert_eq!(
+        verdict(chain, &ask(&w.owner2.1, chain, name)),
+        Err(Refused::NotAllowed)
+    );
+    // Half a designation is refused.
+    let half = Ask::SetStandby {
+        standby: Some(w.owner2.1.id().to_hex()),
+        statement: None,
+    };
+    assert!(matches!(
+        verdict(chain, &ask(&laptop, chain, half)),
+        Err(Refused::Invalid(_))
+    ));
+    let clear = Ask::SetStandby {
+        standby: None,
+        statement: None,
+    };
+    assert!(verdict(chain, &ask(&laptop, chain, clear)).is_ok());
+}

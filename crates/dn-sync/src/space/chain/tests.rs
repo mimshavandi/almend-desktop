@@ -666,7 +666,7 @@ fn entries_carry_signed_at_and_a_label_inside_the_signature() {
 }
 
 #[test]
-fn amendment_a_entries_are_in_the_format_and_refused_until_supported() {
+fn a_takeover_is_in_the_format_and_refused_until_supported() {
     let (steward, mut sc) = space();
     let (_, standby) = add(&mut sc, &steward, Role::Owner, DeviceKind::Desktop);
     let chain = sc.chain().clone();
@@ -682,22 +682,6 @@ fn amendment_a_entries_are_in_the_format_and_refused_until_supported() {
         claim: signed.clone(),
         request_mailbox: mailbox(&standby.public()),
     });
-    for event in [
-        Event::SetStandby(SetStandby {
-            standby: Some(standby.id().to_hex()),
-            statement: Some(signed.clone()),
-            answers: None,
-        }),
-        Event::StandbyStop(StandbyStop {
-            claim: b64::encode(&[2u8; 32]),
-        }),
-    ] {
-        let entry = next(&chain, &steward, 0, event.clone());
-        assert_eq!(entry.event().unwrap(), event);
-        let err = chain.clone().append(entry).unwrap_err();
-        assert!(matches!(err, SyncError::Protocol(m) if m.contains("isn't supported yet")));
-    }
-
     // A `Takeover` is checked against the standby it names, not the steward.
     let by_steward = next(&chain, &steward, 1, takeover.clone());
     assert_eq!(by_steward.event().unwrap(), takeover);
@@ -733,5 +717,176 @@ fn a_dismissal_names_each_mark_once_with_a_short_reason() {
     assert_eq!(
         reread.dismissed_by(&mark).collect::<Vec<_>>(),
         [steward.id()]
+    );
+}
+
+const DAY: i64 = 24 * 60 * 60 * 1000;
+
+fn statement(sc: &StewardChain, by: &DeviceKeys) -> SignedMessage {
+    let steward = sc.chain().steward_at(sc.chain().term()).unwrap();
+    standby_statement(by, &sc.chain().space(), &steward, NOW - 1, NOW + DAY).unwrap()
+}
+
+#[test]
+fn the_steward_names_another_owners_desktop_that_agreed() {
+    let (steward, mut sc) = space();
+    let (ben, ben_desk) = add(&mut sc, &steward, Role::Owner, DeviceKind::Desktop);
+    let entry = sc
+        .set_standby(
+            &steward,
+            Some((ben_desk.id(), statement(&sc, &ben_desk))),
+            None,
+        )
+        .unwrap();
+    assert_eq!(sc.chain().standby(), Some((ben_desk.id(), entry.hash())));
+    // Read again from the entries alone.
+    let reread = Chain::from_entries(sc.chain().entries(), &steward.public()).unwrap();
+    assert_eq!(reread.standby(), Some((ben_desk.id(), entry.hash())));
+    // Cleared.
+    sc.set_standby(&steward, None, None).unwrap();
+    assert_eq!(sc.chain().standby(), None);
+    let _ = ben;
+}
+
+#[test]
+fn who_can_be_the_backup_owner() {
+    let (steward, mut sc) = space();
+    let (_, phone) = add(&mut sc, &steward, Role::Owner, DeviceKind::Phone);
+    let (_, editor) = add(&mut sc, &steward, Role::Editor, DeviceKind::Desktop);
+    let own = DeviceKeys::generate().unwrap();
+    let ana = owner_of(sc.chain());
+    sc.add_device(
+        &steward,
+        &own.public(),
+        DeviceKind::Desktop,
+        ana,
+        mailbox(&own.public()),
+        None,
+    )
+    .unwrap();
+    for d in [&phone, &editor, &own, &steward] {
+        let st = statement(&sc, d);
+        assert!(sc.set_standby(&steward, Some((d.id(), st)), None).is_err());
+    }
+    assert_eq!(sc.chain().standby(), None);
+}
+
+#[test]
+fn a_standby_statement_must_be_the_standbys_for_this_steward_and_still_valid() {
+    let (steward, mut sc) = space();
+    let (_, ben) = add(&mut sc, &steward, Role::Owner, DeviceKind::Node);
+    let (_, dee) = add(&mut sc, &steward, Role::Owner, DeviceKind::Desktop);
+    let space_id = sc.chain().space();
+    let other = DeviceKeys::generate().unwrap();
+    let cases = [
+        // Signed by another device.
+        statement(&sc, &dee),
+        // For another steward.
+        standby_statement(&ben, &space_id, &other.public(), NOW - 1, NOW + DAY).unwrap(),
+        // For another space.
+        standby_statement(
+            &ben,
+            &GroupId([7; 16]),
+            &steward.public(),
+            NOW - 1,
+            NOW + DAY,
+        )
+        .unwrap(),
+        // Expired, not yet valid, or too long.
+        standby_statement(&ben, &space_id, &steward.public(), NOW - DAY, NOW - 1).unwrap(),
+        standby_statement(&ben, &space_id, &steward.public(), NOW + 1, NOW + DAY).unwrap(),
+        standby_statement(&ben, &space_id, &steward.public(), NOW - 1, NOW + 8 * DAY).unwrap(),
+    ];
+    for st in cases {
+        assert!(
+            sc.set_standby(&steward, Some((ben.id(), st)), None)
+                .is_err()
+        );
+    }
+    // A statement without a standby, or a standby without one.
+    let half = Event::SetStandby(SetStandby {
+        standby: None,
+        statement: Some(statement(&sc, &ben)),
+        answers: None,
+    });
+    assert!(
+        sc.chain()
+            .clone()
+            .append(next(sc.chain(), &steward, 0, half))
+            .is_err()
+    );
+    let half = Event::SetStandby(SetStandby {
+        standby: Some(ben.id().to_hex()),
+        statement: None,
+        answers: None,
+    });
+    assert!(
+        sc.chain()
+            .clone()
+            .append(next(sc.chain(), &steward, 0, half))
+            .is_err()
+    );
+    assert!(
+        sc.set_standby(&steward, Some((ben.id(), statement(&sc, &ben))), None)
+            .is_ok()
+    );
+}
+
+#[test]
+fn a_designation_is_void_once_its_device_or_member_goes_or_the_steward_changes() {
+    let named = || {
+        let (steward, mut sc) = space();
+        let (ben, ben_desk) = add(&mut sc, &steward, Role::Owner, DeviceKind::Desktop);
+        sc.set_standby(
+            &steward,
+            Some((ben_desk.id(), statement(&sc, &ben_desk))),
+            None,
+        )
+        .unwrap();
+        assert!(sc.chain().standby().is_some());
+        (steward, sc, ben, ben_desk)
+    };
+    let (steward, mut sc, _, desk) = named();
+    sc.remove_device(&steward, desk.id(), steward.id(), 0, None)
+        .unwrap();
+    assert_eq!(sc.chain().standby(), None);
+
+    let (steward, mut sc, ben, desk) = named();
+    sc.remove_member(&steward, ben, steward.id(), &[(desk.id(), 0)], None)
+        .unwrap();
+    assert_eq!(sc.chain().standby(), None);
+
+    let (steward, mut sc, ben, desk) = named();
+    sc.set_role(&steward, ben, Role::Editor, &[(desk.id(), 0)], None)
+        .unwrap();
+    assert_eq!(sc.chain().standby(), None);
+    // Made an owner again, it isn't named again by itself.
+    sc.set_role(&steward, ben, Role::Owner, &[(desk.id(), 0)], None)
+        .unwrap();
+    assert_eq!(sc.chain().standby(), None);
+}
+
+#[test]
+fn a_handover_voids_the_designation() {
+    let (steward, mut sc) = space();
+    let (_, ben) = add(&mut sc, &steward, Role::Owner, DeviceKind::Desktop);
+    let (_, dee) = add(&mut sc, &steward, Role::Owner, DeviceKind::Desktop);
+    sc.set_standby(&steward, Some((ben.id(), statement(&sc, &ben))), None)
+        .unwrap();
+    let accepted = dee.sign(&sc.chain().handover_accept_bytes(dee.id()));
+    let (chain, _) = sc.handover(&steward, dee.id(), &accepted).unwrap();
+    assert_eq!(chain.standby(), None);
+}
+
+#[test]
+fn a_standby_stop_names_a_claim() {
+    let (steward, mut sc) = space();
+    sc.standby_stop(&steward, &[4; 32]).unwrap();
+    let bad = Event::StandbyStop(StandbyStop { claim: "x".into() });
+    assert!(
+        sc.chain()
+            .clone()
+            .append(next(sc.chain(), &steward, 0, bad))
+            .is_err()
     );
 }
