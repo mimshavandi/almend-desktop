@@ -914,6 +914,11 @@ function Shell({
     [api, toast],
   );
 
+  const togglePinChat = useCallback(
+    (c: Conversation) => togglePin("chat", c.id, !pins.chats.includes(c.id), `“${c.title}”`),
+    [togglePin, pins.chats],
+  );
+
   const chooseSkill = useCallback(
     async (name: string | null) => {
       const id = chat.conversationId;
@@ -1436,6 +1441,10 @@ function Shell({
               onDelete={() => {
                 if (activeConversation !== undefined) void remove(activeConversation);
               }}
+              pinned={chat.conversationId !== null && pins.chats.includes(chat.conversationId)}
+              onTogglePin={() => {
+                if (activeConversation !== undefined) void togglePinChat(activeConversation);
+              }}
             />
           ) : (
             <div className="titlebar-title" data-tauri-drag-region>
@@ -1487,6 +1496,8 @@ function Shell({
           projects={projects}
           projectsState={projectsState}
           pinnedProjects={pins.projects}
+          pinnedChats={pins.chats}
+          onTogglePinChat={(c) => void togglePinChat(c)}
           activeProject={view.kind === "project" ? view.id : null}
           projectsOpen={view.kind === "projects"}
           onOpenProjects={() => setView({ kind: "projects" })}

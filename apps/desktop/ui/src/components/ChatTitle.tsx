@@ -22,6 +22,9 @@ export interface ChatTitleProps {
   onMove: (projectId: Id | null) => void | Promise<void>;
   onNewProject: () => void;
   onDelete: () => void;
+  /** Whether the chat is pinned, and how to pin or unpin it. */
+  pinned: boolean;
+  onTogglePin: () => void | Promise<void>;
 }
 
 export function ChatTitle(p: ChatTitleProps) {
@@ -167,6 +170,7 @@ export function ChatTitle(p: ChatTitleProps) {
             onMove: p.onMove,
             onNewProject: p.onNewProject,
             onDelete: p.onDelete,
+            pin: { pinned: p.pinned, onToggle: p.onTogglePin },
             afterDelete: () => document.querySelector<HTMLElement>('[data-testid="new-chat"]'),
             unsaved: p.saved ? undefined : "Send a message first",
           })}

@@ -17,6 +17,10 @@ interface Props {
   projectsState: ListState;
   /** Pinned projects (#1141): the only ones the sidebar lists. */
   pinnedProjects: Id[];
+  /** Pinned chats, newest pinned first: listed under Pinned, not under Recent. */
+  pinnedChats: Id[];
+  /** Pins or unpins a chat (the chat menu's Pin / Unpin). */
+  onTogglePinChat: (c: Conversation) => void;
   /** The open project page ("new" while creating one), if any. */
   activeProject: Id | "new" | null;
   /** The Projects page is open. */
@@ -49,6 +53,12 @@ export function Sidebar(p: Props) {
   const shownProjects = p.projects
     .filter((x) => p.pinnedProjects.includes(x.id))
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+  // The pinned chats, newest pinned first; the rest are Recent.
+  const shownChats = p.pinnedChats.flatMap((id) => p.conversations.find((c) => c.id === id) ?? []);
+  const recent = p.conversations.filter((c) => !p.pinnedChats.includes(c.id));
+  // The section is hidden while nothing is pinned; while the projects load there is nothing to show yet.
+  const pinnedShown =
+    p.projectsState.kind === "error" || (p.projectsState.kind === "ready" && shownProjects.length + shownChats.length > 0);
   // A project page that has no row in the list (not pinned, or still being made) keeps the
   // page you are on in the navigation by marking Projects as the current entry.
   const projectsCurrent =
@@ -80,34 +90,25 @@ export function Sidebar(p: Props) {
       </button>
 
       <div className="conv-scroll">
-        <h2 className="group" id="projects-h">
-          Pinned projects
-        </h2>
-        {p.projectsState.kind === "loading" && (
-          <ul className="conv-list" aria-busy="true" aria-label="Loading projects">
-            {[60, 40].map((w) => (
-              <li key={w} className="conv conv-skeleton">
-                <Skeleton width={`${w}%`} />
-              </li>
-            ))}
-          </ul>
-        )}
-        {p.projectsState.kind === "error" && (
-          <InlineMessage
-            tone="error"
-            action={
-              <Button size="sm" onClick={p.onRetryProjects}>
-                Retry
-              </Button>
-            }
-          >
-            Couldn't load projects. {p.projectsState.message}
-          </InlineMessage>
-        )}
-        {p.projectsState.kind === "ready" && (
+        {pinnedShown && (
           <>
-            {shownProjects.length > 0 && (
-              <ul className="conv-list" aria-labelledby="projects-h">
+            <h2 className="group" id="pinned-h">
+              Pinned
+            </h2>
+            {p.projectsState.kind === "error" && (
+              <InlineMessage
+                tone="error"
+                action={
+                  <Button size="sm" onClick={p.onRetryProjects}>
+                    Retry
+                  </Button>
+                }
+              >
+                Couldn't load projects. {p.projectsState.message}
+              </InlineMessage>
+            )}
+            {shownProjects.length + shownChats.length > 0 && (
+              <ul className="conv-list" aria-labelledby="pinned-h">
                 {shownProjects.map((x) => {
                   const active = x.id === p.activeProject;
                   return (
@@ -126,16 +127,23 @@ export function Sidebar(p: Props) {
                     </li>
                   );
                 })}
+                {shownChats.map((c) => (
+                  <ChatRow
+                    key={c.id}
+                    c={c}
+                    active={c.id === p.activeId}
+                    pinned
+                    projects={p.projects}
+                    projectName={p.projects.find((x) => x.id === c.project_id)?.name ?? null}
+                    onOpen={p.onOpen}
+                    onDelete={p.onDelete}
+                    onMove={p.onMove}
+                    onRename={p.onRename}
+                    onNewProject={p.onNewProject}
+                    onTogglePin={p.onTogglePinChat}
+                  />
+                ))}
               </ul>
-            )}
-            {p.pinnedProjects.length === 0 && (
-              <p className="dn-help group-empty">
-                Nothing pinned. Pin a project on the{" "}
-                <button type="button" className="linklike" onClick={p.onOpenProjects}>
-                  Projects page
-                </button>{" "}
-                to keep it here.
-              </p>
             )}
           </>
         )}
@@ -167,13 +175,15 @@ export function Sidebar(p: Props) {
         {p.state.kind === "ready" && p.conversations.length === 0 && (
           <EmptyState title="No chats yet">Your conversations stay on this computer.</EmptyState>
         )}
-        {p.state.kind === "ready" && p.conversations.length > 0 && (
+        {p.state.kind === "ready" && p.conversations.length > 0 && recent.length > 0 && (
           <ul className="conv-list" aria-labelledby="recent-h">
-            {p.conversations.map((c) => (
+            {recent.map((c) => (
               <ChatRow
                 key={c.id}
                 c={c}
                 active={c.id === p.activeId}
+                pinned={false}
+                onTogglePin={p.onTogglePinChat}
                 projects={p.projects}
                 projectName={p.projects.find((x) => x.id === c.project_id)?.name ?? null}
                 onOpen={p.onOpen}
@@ -246,9 +256,13 @@ function ChatRow({
   onMove,
   onRename,
   onNewProject,
+  pinned,
+  onTogglePin,
 }: {
   c: Conversation;
   active: boolean;
+  pinned: boolean;
+  onTogglePin: (c: Conversation) => void;
   projects: ProjectSummary[];
   /** The chat's project, shown quietly after its title. */
   projectName: string | null;
@@ -370,6 +384,7 @@ function ChatRow({
           onMove: (pid) => onMove(c, pid),
           onNewProject: onNewProject === undefined ? undefined : () => onNewProject(c),
           onDelete: () => onDelete(c),
+          pin: { pinned, onToggle: () => onTogglePin(c) },
           // The row goes; focus moves to New chat rather than being lost.
           afterDelete: () => document.querySelector<HTMLElement>('[data-testid="new-chat"]'),
         })}
