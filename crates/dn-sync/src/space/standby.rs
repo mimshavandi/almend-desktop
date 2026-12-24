@@ -614,6 +614,37 @@ pub(crate) fn resign(
     }
 }
 
+/// `by`'s co-signature of `claim` for `term`, signed at `at`, made with no checks: for tests
+/// of co-signatures no honest device makes, and of the chain's own check.
+#[cfg(test)]
+pub(crate) fn cosign_for_tests(
+    by: &DeviceKeys,
+    claim: &SignedClaim,
+    term: u64,
+    at: i64,
+) -> SignedCosign {
+    let c = read(&claim.bytes).unwrap();
+    let w = CosignWire {
+        space: b64::encode(&c.space.0),
+        signer: by.id().to_hex(),
+        signed_at: at,
+        nonce: "00".repeat(16),
+        term,
+        based_on: BasedOnWire {
+            hash: b64::encode(&c.based_on.0),
+            pos: c.based_on.1,
+        },
+        standby: c.signer.to_hex(),
+        claim: b64::encode(&claim.hash()),
+    };
+    let mut bytes = COSIGN_PREFIX.to_vec();
+    bytes.extend(canonical_json(&serde_json::to_value(&w).unwrap()).unwrap());
+    SignedCosign {
+        signature: by.sign(&bytes),
+        bytes,
+    }
+}
+
 pub(crate) const MIGRATION: &str = "
 -- Takeover claims this device checked (ADR-0035 Amendment A1.2), with when it first saw each
 -- on its own clock: a device follows a takeover only 24 hours after that.

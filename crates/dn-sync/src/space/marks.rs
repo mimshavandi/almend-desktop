@@ -391,25 +391,6 @@ pub fn settle(conn: &rusqlite::Connection, chain: &Chain) -> Result<usize> {
     Ok(n)
 }
 
-/// Whether this device accepted a standing mark against `device` or its member whose `head`
-/// is at or before `upto`: such a mark against a standby keeps this device from following
-/// its `Takeover` (A1.2 step 5).
-pub(crate) fn against(
-    conn: &rusqlite::Connection,
-    chain: &Chain,
-    device: DeviceId,
-    upto: u64,
-) -> Result<bool> {
-    let member = chain.device(device).map(|d| d.member);
-    Ok(kept(conn, chain)?.iter().any(|k| {
-        let names = match k.target {
-            Target::Member(m) => Some(m) == member,
-            Target::Device(d) => d == device,
-        };
-        names && k.head_pos <= upto && !ended(chain, k)
-    }))
-}
-
 /// What a device shows once it accepts a mark (A2.2).
 pub fn notice(owner: &str, member: &str, steward_device: &str) -> String {
     format!(

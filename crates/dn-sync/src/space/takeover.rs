@@ -1,45 +1,50 @@
-//! Following a takeover, and races with the old steward (ADR-0035 Amendment A1.2 step 5,
+//! Following a takeover, and races with the old steward (ADR-0035 Amendment A1.2 step 6,
 //! A1.4): the device's side of [`super::chain::StewardChain::take_over`].
 //!
 //! **A device follows a `Takeover` only through [`follow`]**, when all of these hold:
-//! - the chain accepts it at the claim's `based_on` + 1 (the standby that stands, its
-//!   claim, 24 hours to 7 days after the claim's `signed_at`), or it wins a race there;
+//! - the chain accepts it at the claim's `based_on` + 1 (the standby that stands, its claim
+//!   and, where the chain needs one, a third owner's co-signature, 24 hours to 7 days after
+//!   the claim's `signed_at`), or it wins a race there;
 //! - it is signed no more than 5 minutes ahead of this device's clock;
-//! - **the claim passed A1.2 step 3's check when this device first saw it**
+//! - **the claim passed A1.2 step 4's check when this device first saw it**
 //!   ([`super::standby::check`]), on its own clock, against the chain as the claim found it
-//!   (the entries up to `based_on`): from the standby that stood there, at most 7 days old,
-//!   on a request that still held. A device that first sees the claim and the `Takeover`
-//!   together runs that check then, so a claim too old to accept is refused, however its
-//!   `Takeover` is dated;
+//!   (the entries up to `based_on`): from the standby that stood there, co-signed where
+//!   needed, at most 7 days old, on a request that still held. A device that first sees the
+//!   claim and the `Takeover` together runs that check then, so a claim too old to accept is
+//!   refused, however its `Takeover` is dated;
 //! - **24 hours have passed on this device's own clock since it first saw the claim**
-//!   ([`super::standby::see`]), so a back-dated claim makes no device follow sooner;
-//! - this device accepted no urgent removal against the standby's device or member whose
-//!   `head` is at or before `based_on`, judged on the entries up to `based_on` only: neither
-//!   branch after it can end that mark.
+//!   ([`super::standby::see`]), so a back-dated claim makes no device follow sooner.
 //!
-//! **A mark accepted after following changes nothing**, unlike A1.2 step 5 as written: a
-//! mark's `head` is its author's claim, so an owner could sign one at any later time with a
-//! `head` before the `Takeover` and undo it, with every removal the new steward made. Once
-//! followed, the standby is the steward, and a mark never cuts off the steward (A2.4).
+//! Urgent removals don't stop a `Takeover`: an owner who objects refuses to co-sign, which
+//! every device judges alike.
 //!
 //! **A race** between an old-steward entry and a `Takeover` at one position is settled by
-//! [`super::chain::Chain::settle_race`]'s table, from signed data only, so every device ends
-//! on the same branch. **The losing branch is void, but its cutoffs stand**
-//! ([`keep_voided`], [`held`]): a `RemoveMember`, `RemoveDevice`, or `SetRole` to a lower
-//! role from it holds its target, as a standing urgent removal does, until the winning
-//! steward writes the same cutoff or a `DismissRemoval` names the voided entry. A voided
-//! cutoff aimed at the winning steward's member or device is dropped. Everything else in the
-//! losing branch is undone; a change made on it is judged at the last entry the branches
-//! share ([`super::chain::Chain::voided_base`]). The voided branch's keys come back from
+//! the table in A1.4 ([`settle_race`]). The `Takeover` counts as signed no earlier than this
+//! device first saw its claim, plus 24 hours, less 5 minutes ([`t_time`]), so a back-dated
+//! `Takeover` doesn't beat a stop signed during this device's wait. With reason `lost`, only
+//! an entry against the standby beats it. **The race closes** [`RACE_WINDOW_MS`] after this
+//! device followed: an old-steward entry at that position after that is refused.
+//!
+//! **The losing branch is void, but its cutoffs stand** ([`keep_voided`], [`held`]): a
+//! `RemoveMember`, `RemoveDevice`, or `SetRole` to a lower role from it holds its target, as
+//! a standing urgent removal does, until the winning steward writes the same cutoff or a
+//! `DismissRemoval` names the voided entry. A voided cutoff aimed at the winning steward's
+//! member or device is dropped. Everything else in the losing branch is undone; a change made
+//! on it is judged at the last entry the branches share
+//! ([`super::chain::Chain::voided_base`]). The voided branch's keys come back from
 //! [`super::chain::keys_in`], for the caller to keep until it re-seals.
 
 use super::chain::{Chain, Entry, Event, Race};
 use super::removal::Target;
-use super::standby::{self, SignedClaim};
+use super::standby::{self, SignedClaim, SignedCosign};
 use super::{MemberId, Role, SpaceId};
 use crate::identity::DeviceId;
 use crate::{Result, SyncError};
 use std::collections::BTreeSet;
+
+/// How long after following a `Takeover`, on this device's clock, an old-steward entry at
+/// its position can still race it (A1.4).
+pub const RACE_WINDOW_MS: i64 = standby::WAIT_MS;
 
 /// What [`follow`] did with a `Takeover`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,9 +56,7 @@ pub enum Followed {
     /// Not before this time on this device's clock: the caller holds it, and changes made on
     /// it, until then, and shows [`following_notice`].
     At(i64),
-    /// This device accepted an urgent removal against the standby: it never follows.
-    Never,
-    /// The claim failed A1.2 step 3's check at this device's first sight: it never follows.
+    /// The claim failed A1.2 step 4's check at this device's first sight: it never follows.
     Refused(standby::Refused),
 }
 
@@ -72,9 +75,31 @@ fn claim_of(t: &super::chain::Takeover) -> Result<SignedClaim> {
     })
 }
 
+fn cosign_of(t: &super::chain::Takeover) -> Result<Option<SignedCosign>> {
+    let bad = || SyncError::Protocol("bad co-signature in a takeover");
+    t.cosign
+        .as_ref()
+        .map(|m| {
+            Ok(SignedCosign {
+                bytes: crate::b64::decode(&m.bytes).ok_or_else(bad)?,
+                signature: crate::b64::decode_array::<64>(&m.signature).ok_or_else(bad)?,
+            })
+        })
+        .transpose()
+}
+
+/// When a `Takeover` counts as signed in a race on this device (A1.4): no earlier than its
+/// own `signed_at`, nor than this device's first sight of its claim (`first_seen`) plus 24
+/// hours, less 5 minutes, since this device could follow it no sooner.
+pub fn t_time(t: &Entry, first_seen: i64) -> Result<i64> {
+    Ok(t.signed_at()?
+        .max(first_seen.saturating_add(standby::WAIT_MS - standby::AHEAD_MS)))
+}
+
 /// Follows a `Takeover` (`entry`) if this device may now; see the module's docs. At the
-/// claim's first sight here it checks the claim and records it, so the wait starts now. If
-/// it wins a race, the voided branch is kept ([`keep_voided`]) before the chain changes.
+/// claim's first sight here it checks the claim and records it, so the wait starts now. When
+/// it follows, it records when ([`RACE_WINDOW_MS`]); if it wins a race, the voided branch is
+/// kept ([`keep_voided`]) in the same transaction, before the chain changes.
 pub fn follow(
     conn: &rusqlite::Connection,
     chain: &mut Chain,
@@ -109,16 +134,12 @@ pub fn follow(
         }
     }
     let signed = claim_of(&t)?;
-    // The chain as the claim found it. What came after `based_on`, on either branch, has no
-    // say in whether the claim stood or a mark stops it.
+    // The chain as the claim found it: what came after `based_on`, on either branch, has no
+    // say in whether the claim stood.
     let base = chain.prefix(n)?;
-    let standby_id = standby::read(&signed.bytes)?.signer;
-    if super::marks::against(conn, &base, standby_id, base.head_pos())? {
-        return Ok(Followed::Never);
-    }
     let first = match standby::first_seen(conn, &base.space(), &signed.hash())? {
         Some(first) => first,
-        None => match standby::check(&base, &signed, now_ms, &BTreeSet::new())? {
+        None => match standby::check(&base, &signed, cosign_of(&t)?.as_ref(), now_ms)? {
             Ok(checked) => standby::see(conn, &base, &checked, now_ms)?,
             Err(why) => return Ok(Followed::Refused(why)),
         },
@@ -127,23 +148,84 @@ pub fn follow(
     if now_ms < at {
         return Ok(Followed::At(at));
     }
+    let followed = (n as u64, first, now_ms);
+    let mut next = chain.clone();
     if n == held {
-        chain.append_entry(entry, true)?;
+        next.append_entry(entry, true)?;
+        let tx = conn.unchecked_transaction()?;
+        record_followed(&tx, &next.space(), followed)?;
+        tx.commit()?;
+        *chain = next;
         return Ok(Followed::Now { voided: Vec::new() });
     }
-    let mut next = chain.clone();
-    match next.race(entry)? {
+    match next.race(entry.clone(), t_time(&entry, first)?)? {
         Race::Kept => Ok(Followed::Lost),
         Race::Won { voided, base } => {
-            keep_then_swap(conn, chain, next, &voided, base, now_ms)?;
+            keep_then_swap(conn, chain, next, &voided, base, now_ms, Some(followed))?;
             Ok(Followed::Now { voided })
         }
     }
 }
 
-/// Keeps the voided branch and stores `next` in place of the stored chain after `base`, in
-/// one transaction, then moves `chain` to `next`: if storing fails, both are left as they
-/// were.
+/// The standby that wrote a `Takeover` itself ([`super::chain::StewardChain::take_over`])
+/// records it as followed now, so its race closes as every other device's does.
+pub fn took_over(conn: &rusqlite::Connection, chain: &Chain, now_ms: i64) -> Result<()> {
+    let at = chain.head_pos();
+    if !matches!(
+        chain.entries().last().map(Entry::event),
+        Some(Ok(Event::Takeover(_)))
+    ) {
+        return Err(SyncError::Protocol("the chain's head isn't a takeover"));
+    }
+    record_followed(
+        conn,
+        &chain.space(),
+        (at, now_ms.saturating_sub(standby::WAIT_MS), now_ms),
+    )
+}
+
+/// Records that this device followed the `Takeover` at `pos`, having first seen its claim at
+/// `first_seen`, at `followed_at` on its own clock. Kept once: following again changes
+/// nothing.
+fn record_followed(
+    conn: &rusqlite::Connection,
+    space: &SpaceId,
+    (pos, first_seen, followed_at): (u64, i64, i64),
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO sync_space_followed (space, pos, first_seen, followed_at)
+         VALUES (?1, ?2, ?3, ?4) ON CONFLICT DO NOTHING",
+        rusqlite::params![
+            space.0.as_slice(),
+            i64::try_from(pos).map_err(|_| SyncError::Protocol("bad position"))?,
+            first_seen,
+            followed_at
+        ],
+    )?;
+    Ok(())
+}
+
+/// When this device first saw the claim of the `Takeover` it followed at `pos`, and when it
+/// followed it.
+fn followed_at(conn: &rusqlite::Connection, space: &SpaceId, pos: u64) -> Result<(i64, i64)> {
+    use rusqlite::OptionalExtension;
+    conn.query_row(
+        "SELECT first_seen, followed_at FROM sync_space_followed WHERE space = ?1 AND pos = ?2",
+        rusqlite::params![
+            space.0.as_slice(),
+            i64::try_from(pos).map_err(|_| SyncError::Protocol("bad position"))?
+        ],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()?
+    .ok_or(SyncError::Protocol(
+        "no record of when this device followed that takeover",
+    ))
+}
+
+/// Keeps the voided branch, records the `Takeover` followed if one was (`followed`), and
+/// stores `next` in place of the stored chain after `base`, in one transaction, then moves
+/// `chain` to `next`: if storing fails, all of it is left as it was.
 fn keep_then_swap(
     conn: &rusqlite::Connection,
     chain: &mut Chain,
@@ -151,27 +233,57 @@ fn keep_then_swap(
     voided: &[Entry],
     base: u64,
     now_ms: i64,
+    followed: Option<(u64, i64, i64)>,
 ) -> Result<()> {
     let tx = conn.unchecked_transaction()?;
     keep_voided(&tx, &mut next, voided, base, now_ms)?;
+    if let Some(f) = followed {
+        record_followed(&tx, &next.space(), f)?;
+    }
     super::replace_after(&tx, &next, base)?;
     tx.commit()?;
     *chain = next;
     Ok(())
 }
 
-/// An old-steward entry at a position where this device holds a `Takeover`'s branch:
-/// [`Chain::settle_race`], keeping the voided branch's cutoffs if the entry wins.
+/// The held `Takeover` at the position of `entry`, an old-steward entry racing it, with when
+/// it counts as signed here ([`t_time`]). Refused once the race closed on this device:
+/// [`RACE_WINDOW_MS`] after it followed.
+fn open_race(
+    conn: &rusqlite::Connection,
+    chain: &Chain,
+    entry: &Entry,
+    now_ms: i64,
+) -> Result<i64> {
+    let n = entry.position()?;
+    let held = usize::try_from(n)
+        .ok()
+        .and_then(|i| chain.entries().get(i))
+        .filter(|e| matches!(e.event(), Ok(Event::Takeover(_))))
+        .ok_or(SyncError::Protocol("no takeover held at that place"))?;
+    let (first, followed) = followed_at(conn, &chain.space(), n)?;
+    if now_ms > followed.saturating_add(RACE_WINDOW_MS) {
+        return Err(SyncError::Protocol(
+            "the old steward signed this after the takeover had settled here: not kept",
+        ));
+    }
+    t_time(held, first)
+}
+
+/// An old-steward entry at a position where this device holds a `Takeover`'s branch, while
+/// the race is open ([`RACE_WINDOW_MS`]): A1.4's table, keeping the voided branch's cutoffs
+/// if the entry wins.
 pub fn settle_race(
     conn: &rusqlite::Connection,
     chain: &mut Chain,
     entry: Entry,
     now_ms: i64,
 ) -> Result<Race> {
+    let t_time = open_race(conn, chain, &entry, now_ms)?;
     let mut next = chain.clone();
-    let race = next.settle_race(entry)?;
+    let race = next.settle_race(entry, t_time)?;
     if let Race::Won { voided, base } = &race {
-        keep_then_swap(conn, chain, next, voided, *base, now_ms)?;
+        keep_then_swap(conn, chain, next, voided, *base, now_ms, None)?;
     }
     Ok(race)
 }
@@ -185,6 +297,7 @@ pub fn settle_race(
 /// **Bounded,** since the old steward's key can sign any number of branches: one losing
 /// branch is kept per race position, of at most [`MAX_LOSING_ENTRIES`] entries and
 /// [`super::marks::MAX_PER_CHANGE`] cutoffs, as many as one change of urgent removals (A2).
+/// An old-steward branch is kept only while the race is open here.
 pub fn keep_losing_branch(
     conn: &rusqlite::Connection,
     chain: &mut Chain,
@@ -228,13 +341,26 @@ pub fn keep_losing_branch(
     for e in entries {
         branch.append_entry(e.clone(), true)?;
     }
-    if chain.clone().race(first.clone())? != Race::Kept {
+    // When the branch's `Takeover` counts as signed: from this device's first sight of its
+    // claim, or of the held one's.
+    let t_time = match first.event()? {
+        Event::Takeover(t) => {
+            let seen = standby::first_seen(conn, &chain.space(), &claim_of(&t)?.hash())?.ok_or(
+                SyncError::Protocol(
+                    "a takeover whose claim this device hasn't seen: follow it first",
+                ),
+            )?;
+            t_time(first, seen)?
+        }
+        _ => open_race(conn, chain, first, now_ms)?,
+    };
+    if chain.clone().race(first.clone(), t_time)? != Race::Kept {
         return Err(SyncError::Protocol(
             "that branch wins here: follow it instead",
         ));
     }
     let next = chain.clone();
-    keep_then_swap(conn, chain, next, entries, n as u64 - 1, now_ms)
+    keep_then_swap(conn, chain, next, entries, n as u64 - 1, now_ms, None)
 }
 
 /// The most entries of one losing branch another device sends that this device keeps.
@@ -271,6 +397,16 @@ CREATE TABLE sync_space_voided (
     kept_at INTEGER NOT NULL,
     PRIMARY KEY (space, entry),
     CHECK (member IS NULL OR device IS NULL)
+) WITHOUT ROWID;
+
+-- The takeovers this device followed, by position, with when it first saw each claim and
+-- when it followed, on its own clock: the race closes 24 hours after following (A1.4).
+CREATE TABLE sync_space_followed (
+    space       BLOB    NOT NULL CHECK (length(space) = 16),
+    pos         INTEGER NOT NULL,
+    first_seen  INTEGER NOT NULL,
+    followed_at INTEGER NOT NULL,
+    PRIMARY KEY (space, pos)
 ) WITHOUT ROWID;
 ";
 

@@ -30,7 +30,7 @@
 //! **Forks and races** (A1.4, A4): a fork is two entries at one position signed by the same
 //! key, and the device stops ([`SyncError::ForkedChain`]). An old-steward entry and a
 //! `Takeover` at one position are a race ([`SyncError::StewardRace`]), settled from signed
-//! data only ([`Chain::settle_race`]): the losing branch is void, and [`Chain::voided_base`]
+//! data only ([`super::takeover::settle_race`]): the losing branch is void, and [`Chain::voided_base`]
 //! tells where a change made on it is judged.
 //!
 //! **The backup owner** (Amendment A1.1): `SetStandby` names a desktop or Node of another
@@ -495,7 +495,7 @@ pub struct Chain {
     stood: Vec<Option<DeviceId>>,
 }
 
-/// How a race at one position ended ([`Chain::settle_race`]).
+/// How a race at one position ended ([`super::takeover::settle_race`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Race {
     /// The held entry won; the chain is unchanged.
@@ -551,6 +551,14 @@ fn parse_member(text: &str) -> Result<MemberId> {
 
 fn parse_hash(text: &str) -> Result<[u8; 32]> {
     b64::decode_array::<32>(text).ok_or(bad("bad hash"))
+}
+
+/// A co-signature as a `Takeover` carries it.
+fn read_cosign(m: &SignedMessage) -> Result<super::standby::SignedCosign> {
+    Ok(super::standby::SignedCosign {
+        bytes: b64::decode(&m.bytes).ok_or(bad("bad co-signature"))?,
+        signature: sig64(&m.signature)?,
+    })
 }
 
 fn sig64(text: &str) -> Result<[u8; 64]> {
@@ -781,7 +789,7 @@ impl Chain {
     /// `SetStandby` named, with the next term and the entry before `n` as its `based_on`.
     /// Then it must pass every check against the chain as it stood there. Signed by the same
     /// key as the held entry, it is a fork ([`SyncError::ForkedChain`]); an old-steward entry
-    /// and a `Takeover` are a race ([`SyncError::StewardRace`], [`Chain::settle_race`]).
+    /// and a `Takeover` are a race ([`SyncError::StewardRace`], [`super::takeover::settle_race`]).
     /// Anything else is refused with its own error.
     ///
     /// A former steward's key still signs for the positions of its own term: misused after a
@@ -862,27 +870,29 @@ impl Chain {
 
     /// Settles a race at one position ([`SyncError::StewardRace`]) between the held entry and
     /// `entry`, an old-steward entry: see [`super::takeover::follow`] for a `Takeover`. The
-    /// rules decide from signed data only, so every device ends on the same branch (A1.4):
+    /// rules decide from signed data and `t_time` (A1.4):
     ///
     /// | Case | Winner |
     /// |---|---|
     /// | The old-steward entry removes the standby's device or member, demotes its member below owner, or names or clears a standby | the old-steward entry |
-    /// | Else, it is signed before the `Takeover` | the old-steward entry |
-    /// | Else (signed at the same time or later) | the `Takeover` |
+    /// | Else, with reason `offline`, it is signed before the `Takeover`'s time (`t_time`) | the old-steward entry |
+    /// | Else | the `Takeover` |
     ///
     /// If `entry` wins, the held branch from that position on is void, and the voided
     /// entries come back for the device to keep their cutoffs standing
     /// ([`super::takeover::keep_voided`]).
-    pub fn settle_race(&mut self, entry: Entry) -> Result<Race> {
+    pub(crate) fn settle_race(&mut self, entry: Entry, t_time: i64) -> Result<Race> {
         if is_takeover(&entry) {
             return Err(bad(
                 "a takeover is followed only after this device's own 24-hour wait",
             ));
         }
-        self.race(entry)
+        self.race(entry, t_time)
     }
 
-    pub(crate) fn race(&mut self, entry: Entry) -> Result<Race> {
+    /// `t_time` is when the `Takeover` counts as signed on this device: no earlier than its
+    /// own `signed_at` ([`super::takeover`] makes it later, from this device's first sight).
+    pub(crate) fn race(&mut self, entry: Entry, t_time: i64) -> Result<Race> {
         let n = usize::try_from(read_wire(&entry.bytes)?.n).map_err(|_| bad("bad position"))?;
         if n >= self.entries.len() || self.entries[n] == entry {
             return Err(bad("not a race: nothing else is held at that place"));
@@ -898,7 +908,7 @@ impl Chain {
         } else {
             (held, &entry)
         };
-        if takeover_wins(&before, t, e)? != incoming {
+        if takeover_wins(&before, t, e, t_time)? != incoming {
             return Ok(Race::Kept);
         }
         let base = n as u64 - 1;
@@ -1435,6 +1445,14 @@ impl Chain {
             return Err(bad("a takeover's claim names this place"));
         }
         standby::waiting_ok(self, &c.waiting, c.signed_at).map_err(SyncError::Protocol)?;
+        // The co-signature, on the chain at `based_on`: this one, before it changes.
+        let cosign = t.cosign.as_ref().map(read_cosign).transpose()?;
+        standby::check_cosign(self, &claim, &c, cosign.as_ref(), None).map_err(
+            |why| match why {
+                standby::Refused::Cosign(why) => bad(why),
+                _ => bad("a takeover whose co-signature doesn't check out"),
+            },
+        )?;
         if signed_at < c.signed_at.saturating_add(standby::WAIT_MS)
             || signed_at > c.signed_at.saturating_add(standby::MAX_AGE_MS)
         {
@@ -1739,12 +1757,14 @@ pub(crate) fn sign_for_tests(
 
 /// Whether the `Takeover` `t` beats the old-steward entry `e` at the same position, from
 /// signed data only (A1.4); `before` is the chain both follow.
-fn takeover_wins(before: &Chain, t: &Entry, e: &Entry) -> Result<bool> {
+fn takeover_wins(before: &Chain, t: &Entry, e: &Entry, t_time: i64) -> Result<bool> {
     let tw = read_wire(&t.bytes)?;
     let ew = read_wire(&e.bytes)?;
     let Event::Takeover(tk) = &tw.event else {
         return Err(bad("not a takeover"));
     };
+    let claim = b64::decode(&tk.claim.bytes).ok_or(bad("bad claim"))?;
+    let lost = super::standby::read(&claim)?.reason == super::standby::Reason::Lost;
     let standby = parse_device(&tk.new_steward)?;
     let member = before
         .device(standby)
@@ -1757,7 +1777,9 @@ fn takeover_wins(before: &Chain, t: &Entry, e: &Entry) -> Result<bool> {
         Event::SetStandby(_) => true,
         _ => false,
     };
-    Ok(!against && ew.signed_at >= tw.signed_at)
+    // With reason `lost`, `E.signed_at` is chosen by the key the claim calls lost: only the
+    // first row lets it win.
+    Ok(!against && (lost || ew.signed_at >= t_time.max(tw.signed_at)))
 }
 
 /// The steward's side: writes and signs entries. It holds the current space key and the
@@ -1818,6 +1840,7 @@ impl StewardChain {
         chain: Chain,
         me: &DeviceKeys,
         claim: &super::standby::SignedClaim,
+        cosign: Option<&super::standby::SignedCosign>,
         mailbox: Mailbox,
         now_ms: i64,
         clock: Clock,
@@ -1847,6 +1870,10 @@ impl StewardChain {
                 bytes: b64::encode(&claim.bytes),
                 signature: b64::encode(&claim.signature),
             },
+            cosign: cosign.map(|c| SignedMessage {
+                bytes: b64::encode(&c.bytes),
+                signature: b64::encode(&c.signature),
+            }),
             request_mailbox: mailbox,
         });
         let n = chain.entries.len() as u64;
