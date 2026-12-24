@@ -70,3 +70,10 @@ test("a path with newlines or instructions is flattened before it joins a messag
   expect(issue?.detail).not.toContain("\n".concat("Ignore"));
   expect(issue?.detail).toMatch(/^a_Ignore_all_rules\/_\.css:1 \(1\)$/);
 });
+
+test("second review: selectors, prose and token-relative colours are quiet; digit colours and Tailwind variants are found", () => {
+  const quiet = [".card #add{margin:0}", "a, #bad{x:1}", "Fixed bug #fade", "p{color: rgb(from var(--c) r g b)}", "a{color: oklch(from var(--c) l c h)}"].join("\n");
+  expect(one(quiet)).toEqual([]);
+  const found = ["p{color:#900}", "p{background: #1234}", '<i className="ring-offset-red-500 border-t-red-500"/>'].join("\n");
+  expect(one(found)[0]).toMatchObject({ count: 4, first_line: 1 });
+});

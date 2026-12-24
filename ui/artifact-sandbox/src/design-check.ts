@@ -20,17 +20,18 @@ const RAW_COLOUR = new RegExp(
     // A hex literal (3, 4, 6 or 8 digits).
     String.raw`(?<![\w&#])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![\w-])`,
     // Functional notation with a number or `from` inside, not a JS call like `color(x)` or `d3.rgb(r, g, b)`.
-    String.raw`(?<![\w.$])(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\(\s*(?:from\b|[\d.+-])`,
-    String.raw`(?<![\w.$])color\(\s*(?:from\b|srgb|display-p3|a98-rgb|prophoto-rgb|rec2020|xyz)`,
-    String.raw`\b(?:bg|text|border|ring|fill|stroke|from|to|via|divide|outline|shadow|accent|caret|decoration|placeholder)-(?:${PALETTE})-\d{2,3}\b`,
+    String.raw`(?<![\w.$])(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\(\s*(?:[\d.+-])`,
+    String.raw`(?<![\w.$])color\(\s*(?:srgb|display-p3|a98-rgb|prophoto-rgb|rec2020|xyz)`,
+    String.raw`\b(?:bg|text|border(?:-[trblxyse])?|ring(?:-offset)?|fill|stroke|from|to|via|divide|outline|shadow|accent|caret|decoration|placeholder)-(?:${PALETTE})-\d{2,3}\b`,
   ].join("|"),
   "g",
 );
 // A hex literal also matches ordinary text ("#add", "#1234"). It counts only in a colour position:
-// after a CSS colon, a comma, a bracket (Tailwind `bg-[#fff]`) or a space; or quoted, when a colour
-// property or a colour call comes earlier on the line. Anchors, selectors and issue numbers don't.
-const HEX_AFTER_VALUE = /(?::|,|\(|\[|\s)\s*$/;
-const HEX_AFTER_QUOTE = /(?:color|background|bg|fill|stroke|border|shadow|outline|accent|theme)\w*["'`]?\s*[:=]\s*["'`]$/i;
+// inside a CSS declaration value (after a colon, up to the next `;` or brace; this covers inline
+// styles, quoted values and `border: 1px solid #ccc`) or inside a Tailwind bracket (`bg-[#fff]`).
+// Anchors, selectors, prose and issue numbers don't. A bare quoted hex (`['#fff']`) is not found.
+const HEX_IN_VALUE = /(?:\[|:[^;{}]*)$/;
+const COLOUR_DECLARATION = /(?:color|background|border|fill|stroke|shadow|outline)[\w-]*\s*:[^;{}]*$/i;
 const NOT_COLOUR_CONTEXT = /\b(?:href|to|src|data-[\w-]+|id|for|querySelector\w*|getElementById|location\.hash)\s*[=(:]?\s*["'`]?$/i;
 const DRAWING_CALL = /\b(?:fillStyle|strokeStyle|shadowColor|addColorStop)\b/;
 const DRAWING_REACH = 120;
@@ -46,9 +47,10 @@ function isRaw(line: string, m: RegExpMatchArray): boolean {
   const before = line.slice(0, at);
   if (DRAWING_CALL.test(before.slice(-DRAWING_REACH))) return false;
   if (!m[0].startsWith("#")) return true;
-  if (/^#\d{3,4}$/.test(m[0]) && !/^#(\d)\1+$/.test(m[0])) return false; // "#123": a number; "#000" is black
+  // "#123" is a number unless a colour property is being set ("color:#900"); "#000" is black anyway.
+  if (/^#\d{3,4}$/.test(m[0]) && !/^#(\d)\1+$/.test(m[0]) && !COLOUR_DECLARATION.test(before)) return false;
   if (NOT_COLOUR_CONTEXT.test(before)) return false;
-  return HEX_AFTER_VALUE.test(before) || HEX_AFTER_QUOTE.test(before);
+  return HEX_IN_VALUE.test(before);
 }
 
 export function checkDesign(files: Pick<ArtifactFile, "path" | "content">[]): DesignFinding[] {
