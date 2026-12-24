@@ -1,0 +1,495 @@
+use super::*;
+use crate::change::GroupId;
+use crate::devices::DeviceKind;
+use crate::space::StewardChain;
+
+const NOW: i64 = 1_800_000_000_000;
+const DAY: i64 = 24 * 60 * 60 * 1000;
+
+struct World {
+    steward: DeviceKeys,
+    sc: StewardChain,
+    owner2: (MemberId, DeviceKeys),
+    viewer: (MemberId, DeviceKeys),
+}
+
+fn mailbox(d: &PublicIdentity) -> Mailbox {
+    Mailbox::new("https://relay.example", d).unwrap()
+}
+
+fn member(sc: &mut StewardChain, steward: &DeviceKeys, role: Role) -> (MemberId, DeviceKeys) {
+    let (m, _) = sc.add_member(steward, "Ben", role, None).unwrap();
+    let d = DeviceKeys::generate().unwrap();
+    sc.add_device(
+        steward,
+        &d.public(),
+        DeviceKind::Desktop,
+        m,
+        mailbox(&d.public()),
+        None,
+    )
+    .unwrap();
+    (m, d)
+}
+
+fn world() -> World {
+    let steward = DeviceKeys::generate().unwrap();
+    let mut sc = StewardChain::create(
+        &steward,
+        GroupId::random().unwrap(),
+        DeviceKind::Desktop,
+        mailbox(&steward.public()),
+        "Ana",
+    )
+    .unwrap();
+    let owner2 = member(&mut sc, &steward, Role::Owner);
+    let viewer = member(&mut sc, &steward, Role::Viewer);
+    World {
+        steward,
+        sc,
+        owner2,
+        viewer,
+    }
+}
+
+fn ask(by: &DeviceKeys, chain: &Chain, a: Ask) -> SignedRequest {
+    sign(by, &chain.space(), a, None, NOW, NOW + DAY).unwrap()
+}
+
+fn never_seen(_: DeviceId, _: &[u8; 16]) -> Result<bool> {
+    Ok(false)
+}
+
+fn verdict(chain: &Chain, r: &SignedRequest) -> std::result::Result<Checked, Refused> {
+    check(chain, r, NOW, never_seen).unwrap()
+}
+
+fn new_device_ask() -> Ask {
+    let d = DeviceKeys::generate().unwrap().public();
+    Ask::AddDevice {
+        keys: b64::encode(&d.to_bytes()),
+        device_kind: "phone".into(),
+        mailbox: mailbox(&d),
+    }
+}
+
+#[test]
+fn a_request_reads_back_as_signed() {
+    let w = world();
+    let chain = w.sc.chain();
+    let r = sign(
+        &w.viewer.1,
+        &chain.space(),
+        Ask::Rotate {},
+        Some([4; 16]),
+        NOW,
+        NOW + DAY,
+    )
+    .unwrap();
+    assert!(r.bytes.starts_with(b"dn-space-request v1\n"));
+    let read = read(&r.bytes).unwrap();
+    assert_eq!(read.signer, w.viewer.1.id());
+    assert_eq!(read.replaces, Some([4; 16]));
+    assert_eq!(read.ask, Ask::Rotate {});
+    w.viewer
+        .1
+        .public()
+        .verify_strict(&r.bytes, &r.signature)
+        .unwrap();
+}
+
+#[test]
+fn a_request_in_any_other_form_is_malformed() {
+    let w = world();
+    let r = ask(&w.viewer.1, w.sc.chain(), Ask::Rotate {});
+    let text = String::from_utf8(r.bytes.clone()).unwrap();
+    let signer = w.viewer.1.id().to_hex();
+    for bad in [
+        text.replace("dn-space-request v1\n", "dn-space-request v2\n"),
+        text.replace("{", "{ "),
+        text.replacen("{", "{\"extra\":1,", 1),
+        text.replace(",\"replaces\":null", ""),
+        text.replace(
+            "\"kind\":\"rotate\"",
+            "\"kind\":\"rotate\",\"member\":\"x\"",
+        ),
+        text.replace(&signer, &signer.to_uppercase()),
+        format!("{text}{}", " ".repeat(MAX_REQUEST)),
+    ] {
+        assert!(read(bad.as_bytes()).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn the_steward_checks_the_envelope_in_order() {
+    let mut w = world();
+    let chain = w.sc.chain().clone();
+    let space = chain.space();
+    let by = &w.viewer.1;
+
+    let elsewhere = sign(
+        by,
+        &GroupId::random().unwrap(),
+        Ask::Rotate {},
+        None,
+        NOW,
+        NOW + DAY,
+    );
+    assert_eq!(
+        verdict(&chain, &elsewhere.unwrap()),
+        Err(Refused::OtherSpace)
+    );
+
+    let stranger = DeviceKeys::generate().unwrap();
+    assert_eq!(
+        verdict(&chain, &ask(&stranger, &chain, Ask::Rotate {})),
+        Err(Refused::NotAMember)
+    );
+
+    let mut forged = ask(by, &chain, Ask::Rotate {});
+    forged.signature = w.owner2.1.sign(&forged.bytes);
+    assert_eq!(verdict(&chain, &forged), Err(Refused::BadSignature));
+
+    let too_long = sign(by, &space, Ask::Rotate {}, None, NOW, NOW + 8 * DAY).unwrap();
+    assert!(matches!(
+        verdict(&chain, &too_long),
+        Err(Refused::Malformed(_))
+    ));
+    let backwards = sign(by, &space, Ask::Rotate {}, None, NOW, NOW).unwrap();
+    assert!(matches!(
+        verdict(&chain, &backwards),
+        Err(Refused::Malformed(_))
+    ));
+
+    let late = sign(by, &space, Ask::Rotate {}, None, NOW - 2 * DAY, NOW - DAY).unwrap();
+    assert_eq!(verdict(&chain, &late), Err(Refused::Expired));
+    let early = sign(by, &space, Ask::Rotate {}, None, NOW + DAY, NOW + 2 * DAY).unwrap();
+    assert_eq!(verdict(&chain, &early), Err(Refused::FromTheFuture));
+
+    let leave = Ask::RemoveMember {
+        member: w.viewer.0.to_hex(),
+    };
+    let r = ask(by, &chain, leave);
+    assert_eq!(
+        check(&chain, &r, NOW, |_, _| Ok(true)).unwrap(),
+        Err(Refused::Replayed)
+    );
+
+    // Answered: the same request again is refused, and the steward's chain says why.
+    let checked = verdict(&chain, &r).unwrap();
+    w.sc.remove_member(
+        &w.steward,
+        w.viewer.0,
+        by.id(),
+        &[(by.id(), 0)],
+        Some(checked.answer),
+    )
+    .unwrap();
+    // The viewer is gone now, so ask as an owner to see the answered check.
+    let r2 = ask(&w.owner2.1, &chain, Ask::Rotate {});
+    let checked = verdict(&chain, &r2).unwrap();
+    w.sc.rotate(&w.steward, Some(checked.answer)).unwrap();
+    assert_eq!(verdict(w.sc.chain(), &r2), Err(Refused::AlreadyAnswered));
+}
+
+#[test]
+fn replaces_names_the_nonce_last_applied_for_that_kind_and_target() {
+    let mut w = world();
+    let promote = |role| Ask::SetRole {
+        member: w.viewer.0.to_hex(),
+        role,
+    };
+    let first = ask(&w.owner2.1, w.sc.chain(), promote(Role::Editor));
+    let checked = verdict(w.sc.chain(), &first).unwrap();
+    let nonce = checked.request.nonce;
+    w.sc.set_role(
+        &w.steward,
+        w.viewer.0,
+        Role::Editor,
+        &[(w.viewer.1.id(), 0)],
+        Some(checked.answer),
+    )
+    .unwrap();
+    let chain = w.sc.chain();
+    assert_eq!(
+        chain.applied_nonce("set_role", &w.viewer.0.to_hex()),
+        Some(nonce)
+    );
+
+    // A second request that was shown nothing, or an older nonce, is superseded.
+    let stale = ask(&w.steward, chain, promote(Role::Commenter));
+    assert_eq!(verdict(chain, &stale), Err(Refused::Superseded));
+    let wrong = sign(
+        &w.steward,
+        &chain.space(),
+        promote(Role::Commenter),
+        Some([9; 16]),
+        NOW,
+        NOW + DAY,
+    )
+    .unwrap();
+    assert_eq!(verdict(chain, &wrong), Err(Refused::Superseded));
+    let right = sign(
+        &w.steward,
+        &chain.space(),
+        promote(Role::Commenter),
+        Some(nonce),
+        NOW,
+        NOW + DAY,
+    )
+    .unwrap();
+    assert!(verdict(chain, &right).is_ok());
+
+    // Another target or kind has its own scope.
+    let other = ask(
+        &w.steward,
+        chain,
+        Ask::SetRole {
+            member: w.owner2.0.to_hex(),
+            role: Role::Editor,
+        },
+    );
+    assert!(verdict(chain, &other).is_ok());
+
+    // An invitation has nothing to replace.
+    let d = DeviceKeys::generate().unwrap().public();
+    let invite = Ask::Invite {
+        name: "Cy".into(),
+        role: Role::Viewer,
+        device: b64::encode(&d.to_bytes()),
+        device_kind: "desktop".into(),
+        mailbox: mailbox(&d),
+    };
+    let replacing = sign(
+        &w.steward,
+        &chain.space(),
+        invite,
+        Some(nonce),
+        NOW,
+        NOW + DAY,
+    );
+    assert_eq!(
+        verdict(chain, &replacing.unwrap()),
+        Err(Refused::Superseded)
+    );
+}
+
+#[test]
+fn members_ask_for_their_own_devices_and_leaving_and_owners_for_the_rest() {
+    let w = world();
+    let chain = w.sc.chain();
+    let viewer = &w.viewer.1;
+    let d = DeviceKeys::generate().unwrap().public();
+    let invite = Ask::Invite {
+        name: "Cy".into(),
+        role: Role::Editor,
+        device: b64::encode(&d.to_bytes()),
+        device_kind: "desktop".into(),
+        mailbox: mailbox(&d),
+    };
+    let remove_owner2_dev = Ask::RemoveDevice {
+        device: w.owner2.1.id().to_hex(),
+    };
+    let remove_owner2 = Ask::RemoveMember {
+        member: w.owner2.0.to_hex(),
+    };
+    let demote_owner2 = Ask::SetRole {
+        member: w.owner2.0.to_hex(),
+        role: Role::Editor,
+    };
+
+    // Any member: its own devices and leaving.
+    for a in [
+        new_device_ask(),
+        Ask::RemoveDevice {
+            device: viewer.id().to_hex(),
+        },
+        Ask::RemoveMember {
+            member: w.viewer.0.to_hex(),
+        },
+    ] {
+        assert!(
+            verdict(chain, &ask(viewer, chain, a.clone())).is_ok(),
+            "{a:?}"
+        );
+    }
+    // Not anyone else's, and nothing owners do.
+    for a in [
+        invite.clone(),
+        remove_owner2_dev.clone(),
+        remove_owner2.clone(),
+        demote_owner2.clone(),
+        Ask::Rotate {},
+    ] {
+        assert_eq!(
+            verdict(chain, &ask(viewer, chain, a.clone())),
+            Err(Refused::NotAllowed),
+            "{a:?}"
+        );
+    }
+    // An owner may.
+    for a in [
+        invite,
+        remove_owner2_dev,
+        remove_owner2,
+        demote_owner2,
+        Ask::Rotate {},
+    ] {
+        assert!(
+            verdict(chain, &ask(&w.steward, chain, a.clone())).is_ok(),
+            "{a:?}"
+        );
+    }
+}
+
+#[test]
+fn what_the_chain_would_refuse_is_refused_before_anything_is_written() {
+    let w = world();
+    let chain = w.sc.chain();
+    let steward_member = chain.device(w.steward.id()).unwrap().member;
+    let by = &w.owner2.1;
+    for a in [
+        Ask::RemoveMember {
+            member: steward_member.to_hex(),
+        },
+        Ask::SetRole {
+            member: steward_member.to_hex(),
+            role: Role::Editor,
+        },
+        Ask::RemoveDevice {
+            device: w.steward.id().to_hex(),
+        },
+        Ask::SetRole {
+            member: w.viewer.0.to_hex(),
+            role: Role::Viewer,
+        },
+        Ask::RemoveMember {
+            member: MemberId::random().unwrap().to_hex(),
+        },
+        Ask::RemoveDevice {
+            device: w.viewer.1.id().to_hex().to_uppercase(),
+        },
+        Ask::AddDevice {
+            keys: b64::encode(&w.viewer.1.public().to_bytes()),
+            device_kind: "desktop".into(),
+            mailbox: mailbox(&w.viewer.1.public()),
+        },
+        Ask::Invite {
+            name: " Cy".into(),
+            role: Role::Viewer,
+            device: b64::encode(&DeviceKeys::generate().unwrap().public().to_bytes()),
+            device_kind: "desktop".into(),
+            mailbox: mailbox(&w.viewer.1.public()),
+        },
+    ] {
+        assert!(
+            matches!(
+                verdict(chain, &ask(by, chain, a.clone())),
+                Err(Refused::Invalid(_))
+            ),
+            "{a:?}"
+        );
+    }
+    // The last owner can't leave: the steward's member is always an owner and never leaves.
+    assert!(matches!(
+        verdict(
+            chain,
+            &ask(
+                &w.steward,
+                chain,
+                Ask::RemoveMember {
+                    member: steward_member.to_hex()
+                }
+            )
+        ),
+        Err(Refused::Invalid(_))
+    ));
+}
+
+#[test]
+fn a_removed_device_can_no_longer_ask() {
+    let mut w = world();
+    let r = ask(&w.viewer.1, w.sc.chain(), Ask::Rotate {});
+    w.sc.remove_device(&w.steward, w.viewer.1.id(), w.steward.id(), 0, None)
+        .unwrap();
+    assert_eq!(verdict(w.sc.chain(), &r), Err(Refused::NotAMember));
+}
+
+#[test]
+fn an_entry_answers_a_request_once() {
+    let mut w = world();
+    let r = ask(&w.steward, w.sc.chain(), Ask::Rotate {});
+    let checked = verdict(w.sc.chain(), &r).unwrap();
+    w.sc.rotate(&w.steward, Some(checked.answer.clone()))
+        .unwrap();
+    assert!(w.sc.chain().answered(&r.hash()));
+    assert!(w.sc.rotate(&w.steward, Some(checked.answer)).is_err());
+}
+
+#[test]
+fn the_nonce_table_keeps_a_pair_until_the_request_expires() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(MIGRATION).unwrap();
+    let w = world();
+    let space = w.sc.chain().space();
+    let r = ask(&w.viewer.1, w.sc.chain(), Ask::Rotate {});
+    let req = read(&r.bytes).unwrap();
+    assert!(!nonce_seen(&conn, &space, req.signer, &req.nonce).unwrap());
+    record_nonce(&conn, &space, &req).unwrap();
+    assert!(nonce_seen(&conn, &space, req.signer, &req.nonce).unwrap());
+    assert!(record_nonce(&conn, &space, &req).is_err());
+    assert!(!nonce_seen(&conn, &GroupId::random().unwrap(), req.signer, &req.nonce).unwrap());
+    assert_eq!(prune_nonces(&conn, req.expires_at).unwrap(), 0);
+    assert_eq!(prune_nonces(&conn, req.expires_at + 1).unwrap(), 1);
+    assert!(!nonce_seen(&conn, &space, req.signer, &req.nonce).unwrap());
+    // Wired through `check`.
+    record_nonce(&conn, &space, &req).unwrap();
+    let got = check(w.sc.chain(), &r, NOW, |s, n| {
+        nonce_seen(&conn, &space, s, n)
+    })
+    .unwrap();
+    assert_eq!(got, Err(Refused::Replayed));
+}
+
+#[test]
+fn a_refusal_is_believed_only_from_the_steward_of_this_space() {
+    let w = world();
+    let chain = w.sc.chain();
+    let r = ask(&w.viewer.1, chain, Ask::Rotate {});
+    let why = verdict(chain, &r).unwrap_err();
+    let refusal = refuse(&w.steward, &chain.space(), &r.hash(), &why).unwrap();
+    let read = read_refusal(chain, &refusal.bytes, &refusal.signature).unwrap();
+    assert_eq!(read.reason, "not_allowed");
+    assert_eq!(read.request, r.hash());
+
+    let by_owner = refuse(&w.owner2.1, &chain.space(), &r.hash(), &why).unwrap();
+    assert!(read_refusal(chain, &by_owner.bytes, &by_owner.signature).is_err());
+    let elsewhere = refuse(&w.steward, &GroupId::random().unwrap(), &r.hash(), &why).unwrap();
+    assert!(read_refusal(chain, &elsewhere.bytes, &elsewhere.signature).is_err());
+}
+
+#[test]
+fn every_current_device_holds_a_request_grant_and_the_mailbox_is_in_the_chain() {
+    let mut w = world();
+    let mut want: Vec<_> = [&w.steward, &w.owner2.1, &w.viewer.1]
+        .iter()
+        .map(|d| d.public().to_bytes())
+        .collect();
+    want.sort();
+    let mut got: Vec<_> = grantees(w.sc.chain())
+        .iter()
+        .map(PublicIdentity::to_bytes)
+        .collect();
+    got.sort();
+    assert_eq!(got, want);
+
+    assert!(w.sc.chain().request_mailbox().is_none());
+    let requests = DeviceKeys::generate().unwrap().public();
+    w.sc.set_request_mailbox(&w.steward, mailbox(&requests))
+        .unwrap();
+    assert_eq!(w.sc.chain().request_mailbox(), Some(&mailbox(&requests)));
+
+    w.sc.remove_device(&w.steward, w.viewer.1.id(), w.steward.id(), 0, None)
+        .unwrap();
+    assert_eq!(grantees(w.sc.chain()).len(), 2);
+}

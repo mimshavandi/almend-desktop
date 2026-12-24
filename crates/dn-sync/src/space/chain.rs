@@ -191,6 +191,9 @@ pub enum Event {
     Rotate(Rotate),
     Checkpoint(Checkpoint),
     Handover(Handover),
+    /// The steward's request mailbox, from now on (§3). The steward names a new one after
+    /// every removal, so removed devices lose their grants.
+    SetRequestMailbox(Mailbox),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -296,6 +299,11 @@ struct State {
     roles: BTreeMap<MemberId, Vec<(u64, Option<Role>)>>,
     /// Each device's cutoffs, in chain order.
     cutoffs: BTreeMap<DeviceId, Vec<CutoffAt>>,
+    /// The hashes of the requests entries answer.
+    answered: BTreeSet<[u8; 32]>,
+    /// The nonce last applied for each request kind and target (`replaces`, §3).
+    applied: BTreeMap<(&'static str, String), [u8; 16]>,
+    request_mailbox: Option<Mailbox>,
 }
 
 /// A checked space chain.
@@ -470,6 +478,9 @@ impl Chain {
                 at: 0,
                 roles: BTreeMap::new(),
                 cutoffs: BTreeMap::new(),
+                answered: BTreeSet::new(),
+                applied: BTreeMap::new(),
+                request_mailbox: None,
             },
         };
         for (i, entry) in entries.iter().enumerate() {
@@ -576,7 +587,7 @@ impl Chain {
             return Err(bad("a removal is followed by a rotation"));
         }
         self.st.at = wire.n;
-        match (&wire.event, prev) {
+        let applied = match (&wire.event, prev) {
             (Event::Create(c), None) => self.apply_create(c),
             (Event::Create(_), Some(_)) => Err(bad("Create only starts a space chain")),
             (_, None) => Err(bad("a space chain starts with Create")),
@@ -588,7 +599,40 @@ impl Chain {
             (Event::Rotate(r), Some(_)) => self.apply_rotate(r),
             (Event::Checkpoint(c), Some(_)) => self.apply_checkpoint(c),
             (Event::Handover(h), Some(prev)) => self.apply_handover(wire.term, &prev, h),
+            (Event::SetRequestMailbox(m), Some(_)) => {
+                m.owner()?;
+                self.st.request_mailbox = Some(m.clone());
+                Ok(())
+            }
+        };
+        applied?;
+        self.note_answer(&wire.event)
+    }
+
+    /// Keeps what an answering entry says: the request's hash, and the nonce it applied for
+    /// the request's kind and target. An invitation is answered by its `AddMember`.
+    fn note_answer(&mut self, event: &Event) -> Result<()> {
+        let (answer, scope) = match event {
+            Event::AddMember(a) => (&a.answers, None),
+            Event::AddDevice(a) => (&a.answers, Some(("add_device", a.keys.clone()))),
+            Event::SetRole(s) => (&s.answers, Some(("set_role", s.member.clone()))),
+            Event::RemoveDevice(r) => (&r.answers, Some(("remove_device", r.device.clone()))),
+            Event::RemoveMember(r) => (&r.answers, Some(("remove_member", r.member.clone()))),
+            Event::Rotate(r) => (&r.answers, Some(("rotate", String::new()))),
+            _ => return Ok(()),
+        };
+        let Some(answer) = answer else {
+            return Ok(());
+        };
+        let hash = parse_hash(&answer.request)?;
+        if !self.st.answered.insert(hash) {
+            return Err(bad("an entry answers a request already answered"));
         }
+        if let Some(scope) = scope {
+            let nonce = b64::decode_array::<16>(&answer.nonce).ok_or(bad("bad request nonce"))?;
+            self.st.applied.insert(scope, nonce);
+        }
+        Ok(())
     }
 
     fn apply_create(&mut self, c: &Create) -> Result<()> {
@@ -902,6 +946,25 @@ impl Chain {
         &self.entries
     }
 
+    /// Whether an entry answers the request with this hash.
+    pub fn answered(&self, request: &[u8; 32]) -> bool {
+        self.st.answered.contains(request)
+    }
+
+    /// The nonce last applied for a request `kind` and `target` (`replaces`, §3).
+    pub fn applied_nonce(&self, kind: &str, target: &str) -> Option<[u8; 16]> {
+        self.st
+            .applied
+            .iter()
+            .find(|((k, t), _)| *k == kind && t == target)
+            .map(|(_, n)| *n)
+    }
+
+    /// The steward's request mailbox, once named.
+    pub fn request_mailbox(&self) -> Option<&Mailbox> {
+        self.st.request_mailbox.as_ref()
+    }
+
     /// `member`'s role as of the entry at `pos`: `None` if it wasn't a member then (not yet
     /// added, or removed at or before `pos`).
     pub fn role_at(&self, member: MemberId, pos: u64) -> Option<Role> {
@@ -1192,6 +1255,11 @@ impl StewardChain {
     }
 
     /// A checkpoint: `digest` of the space's records at `vector`.
+    /// Names the steward's request mailbox (§3).
+    pub fn set_request_mailbox(&mut self, steward: &DeviceKeys, mailbox: Mailbox) -> Result<Entry> {
+        self.push(steward, Event::SetRequestMailbox(mailbox))
+    }
+
     pub fn checkpoint(
         &mut self,
         steward: &DeviceKeys,
