@@ -68,24 +68,31 @@ final class AppModel {
         return dir.appendingPathComponent("almend-phone.db").path
     }
 
-    /// Moves the earlier build's database to its new name. When both names hold a database,
-    /// or a new side file has no new database to go with, nothing is moved: SQLite could pair
-    /// a database with the wrong log, so it is said and left for the person to resolve.
+    /// Moves the earlier build's database to its new name. A move is finished when it was
+    /// interrupted (side files first, the database last: a side file already at the new name
+    /// is skipped). When the same file exists under both names, or a new side file has no
+    /// database to go with, nothing is moved: SQLite could pair a database with the wrong
+    /// log, so it is said and left as it is.
     private static func renameEarlierStore(in dir: URL, _ fm: FileManager) throws {
-        let base = "-phone.db"
-        func url(_ name: String, _ suffix: String) -> URL { dir.appendingPathComponent(name + base + suffix) }
-        let oldMain = fm.fileExists(atPath: url("demios", "").path)
-        let newMain = fm.fileExists(atPath: url("almend", "").path)
-        let newSide = ["-wal", "-shm"].contains { fm.fileExists(atPath: url("almend", $0).path) }
-        if oldMain && newMain {
-            throw StoreRenameError.both
+        func name(_ prefix: String, _ suffix: String) -> String { prefix + "-phone.db" + suffix }
+        func has(_ prefix: String, _ suffix: String) -> Bool {
+            fm.fileExists(atPath: dir.appendingPathComponent(name(prefix, suffix)).path)
         }
-        if newSide && !newMain {
-            throw StoreRenameError.orphanedSideFile
-        }
-        guard oldMain else { return }
-        for suffix in ["-wal", "-shm", ""] where fm.fileExists(atPath: url("demios", suffix).path) {
-            try fm.moveItem(at: url("demios", suffix), to: url("almend", suffix))
+        let sides = ["-wal", "-shm"]
+        if has("demios", "") {
+            if has("almend", "") { throw StoreRenameError.twoDatabases }
+            for side in sides where has("demios", side) && has("almend", side) {
+                throw StoreRenameError.leftover(name("almend", side), also: name("demios", side))
+            }
+            for suffix in sides + [""] where has("demios", suffix) {
+                try fm.moveItem(
+                    at: dir.appendingPathComponent(name("demios", suffix)),
+                    to: dir.appendingPathComponent(name("almend", suffix)))
+            }
+        } else if !has("almend", "") {
+            for side in sides where has("almend", side) {
+                throw StoreRenameError.leftover(name("almend", side), also: nil)
+            }
         }
     }
 
@@ -139,17 +146,19 @@ final class AppModel {
     }
 }
 
-/// Why the earlier database can't be renamed.
+/// Why the earlier database can't be renamed. Nothing is changed in any of these cases.
 enum StoreRenameError: LocalizedError {
-    case both
-    case orphanedSideFile
+    case twoDatabases
+    case leftover(String, also: String?)
 
     var errorDescription: String? {
         switch self {
-        case .both:
-            return "This phone holds two databases, demios-phone.db and almend-phone.db. Almend didn't choose between them, so nothing was changed. Remove the app and install it again to start fresh, and pair it with your Node again."
-        case .orphanedSideFile:
-            return "This phone holds a leftover almend-phone.db-wal or -shm file with no database, so nothing was changed. Remove the app and install it again to start fresh, and pair it with your Node again."
+        case .twoDatabases:
+            return "Almend found two databases on this phone, demios-phone.db and almend-phone.db, and didn't choose between them. Nothing was changed: both files were left as they are."
+        case let .leftover(file, also?):
+            return "Almend found \(file) and \(also) on this phone and didn't choose between them. Nothing was changed: both files were left as they are."
+        case let .leftover(file, nil):
+            return "Almend found \(file) on this phone with no database to go with it. Nothing was changed: the file was left as it is."
         }
     }
 }
