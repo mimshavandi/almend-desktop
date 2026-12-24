@@ -67,8 +67,12 @@ pub struct ArtifactsArgs {
     repeats: u32,
     /// Sampling temperature. Without it the suite is greedy (0), so repeats would be identical;
     /// set it (the app's default is 0.7) to measure how often a model fails, not whether it can.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "temperature")]
     temperature: Option<f32>,
+    /// Send no temperature, as a chat in the app does: the model samples with its catalogue
+    /// settings, or the general ones (temperature 0.7) without any (#1364).
+    #[arg(long)]
+    model_sampling: bool,
     /// Only these cases (comma-separated ids).
     #[arg(long, value_delimiter = ',')]
     only: Vec<String>,
@@ -1050,6 +1054,9 @@ pub async fn run(a: ArtifactsArgs) -> Result<(), String> {
     cfg.max_steps = 8;
     if let Some(t) = a.temperature {
         cfg.temperature = Some(t);
+    }
+    if a.model_sampling {
+        cfg.temperature = None;
     }
     let mut sink = match &a.trajectories {
         Some(d) => {
