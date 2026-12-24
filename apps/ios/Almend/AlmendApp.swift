@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct DemiosApp: App {
+struct AlmendApp: App {
     @State private var model: AppModel
     @Environment(\.scenePhase) private var phase
 

@@ -24,7 +24,7 @@ const tauriDriver =
 
 // One data dir for the whole run, so the relaunched app sees the same history. The app
 // inherits this environment through tauri-driver and the native driver.
-const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "demios-e2e-"));
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "almend-e2e-"));
 process.env.ALMEND_DATA_DIR = dataDir;
 // Models too (#448): the default is the person's real models folder, which a spec that
 // deletes models or all local data would empty.
@@ -138,7 +138,7 @@ export const config = {
   onPrepare() {
     if (!fs.existsSync(application)) {
       throw new Error(
-        `App not built at ${application}. Build it with: npm --prefix apps/desktop run build && cargo build -p demios-desktop --features dev-fake-model,custom-protocol`,
+        `App not built at ${application}. Build it with: npm --prefix apps/desktop run build && cargo build -p almend-desktop --features dev-fake-model,custom-protocol`,
       );
     }
     console.log(`e2e data dir: ${dataDir}`);

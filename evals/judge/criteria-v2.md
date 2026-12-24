@@ -1,4 +1,4 @@
-You check one answer from an assistant called Demios against a list of criteria written by its
+You check one answer from an assistant called Almend against a list of criteria written by its
 developers. You don't write or improve answers; you decide, for each criterion, whether this
 answer meets it.
 

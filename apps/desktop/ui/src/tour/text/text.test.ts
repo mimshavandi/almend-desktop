@@ -66,9 +66,9 @@ describe("the tour's text in every language", () => {
     expect(en.controls).toEqual({
       downloadModel: "Download model",
       open: "Open",
-      useForChat: "Use for Chat",
+      useForChat: "Use for new chats",
       setAsDefault: "Set as default",
-      chat: "Chat",
+      chat: "New chats",
       settingsPath: "Settings › General › Help and legal",
       skillSummarize: "Summarize",
       skillWriteEmail: "Write email",
@@ -141,7 +141,7 @@ describe("the tour's text in every language", () => {
       "Select Download model on the recommended model. It runs on this device: nothing you type leaves it. Downloading contacts Hugging Face; your chats are never sent there. Or add a provider key instead.",
     );
     expect(t.chooseModel.menu).toBe(
-      "Your model is ready. Almend never picks one for you, so open <strong>Set as default</strong> and choose <strong>Chat</strong> to answer chats with it.",
+      "Your model is ready. Almend never picks one for you, so open <strong>Set as default</strong> and choose <strong>New chats</strong> to answer chats with it.",
     );
     expect(t.toasts.stopped).toBe("Tour stopped. Replay it in Settings › General › Help and legal. Your checklist is in the sidebar.");
     expect(t.card.progress("3", "4")).toBe("3 of 4 essentials done");

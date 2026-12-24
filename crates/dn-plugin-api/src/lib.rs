@@ -1,4 +1,4 @@
-//! `dn-plugin-api`: the stable interface Demios add-ons build against
+//! `dn-plugin-api`: the stable interface Almend add-ons build against
 //! ([ADR-0013](../../../docs/adr/0013-plugin-api.md)).
 //!
 //! An add-on is a Rust crate that depends on this crate and nothing else from the app. It
@@ -17,7 +17,7 @@
 //! `Host` enforces permissions, call scopes, tier limits and ownership of data; it can't
 //! stop an add-on from using the standard library's own network, process or file APIs.
 //! Not doing so is a review rule for first-party add-ons, backed by checks in the add-on
-//! build's CI. Third parties extend Demios through MCP servers and skills.
+//! build's CI. Third parties extend Almend through MCP servers and skills.
 //!
 //! **Stability.** [`API_MAJOR`] changes only with an ADR. Minor versions only add: public
 //! structs and enums are `#[non_exhaustive]`, and new trait methods come with defaults. An
