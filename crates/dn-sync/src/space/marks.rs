@@ -368,7 +368,7 @@ pub fn marked(conn: &rusqlite::Connection, chain: &Chain) -> Result<BTreeSet<Dev
         if ended(chain, &k) || against_steward {
             continue;
         }
-        out.extend(k.target.devices(chain).unwrap_or_default());
+        out.extend(k.target.devices(chain)?);
     }
     Ok(out)
 }
