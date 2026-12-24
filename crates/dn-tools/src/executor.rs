@@ -1355,7 +1355,7 @@ impl Executor {
                 // The server promised a shape and sent none: nothing to check, and the person
                 // and the model get the text as before; the developer is told.
                 tracing::warn!(
-                    capability = %cap.spec.id,
+                    capability = ?cap.spec.id,
                     "the tool declares an outputSchema but returned no structuredContent"
                 );
             }
