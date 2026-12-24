@@ -760,6 +760,12 @@ fn a_co_signer_never_vouches_for_a_back_dated_or_refused_claim() {
         cosign(&w.dee.1, chain, &c, NOW + AHEAD_MS + 1).unwrap(),
         Err(Refused::Cosign(_))
     ));
+    // Nor for one dated after its own clock, even within 5 minutes.
+    assert!(matches!(
+        cosign(&w.dee.1, chain, &c, NOW - 1).unwrap(),
+        Err(Refused::Cosign(_))
+    ));
+    assert!(cosign(&w.dee.1, chain, &c, NOW).unwrap().is_ok());
     // A claim every device would refuse: tampered.
     let mut bent = c.clone();
     bent.signature[0] ^= 1;
