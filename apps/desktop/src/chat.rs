@@ -1120,6 +1120,7 @@ fn start(
             state: Arc::clone(&state),
             conversation_id,
         }),
+        activity: state.executor.clone(),
     });
     // The chat's skill only narrows: approvals are decided behind this, by the executor.
     let tools = match &skill {
@@ -3909,6 +3910,7 @@ mod tests {
             blocks: false,
             data: None,
             chats: None,
+            activity: None,
         };
         let on = run(true);
         let connected: Vec<String> = Calc(false).tools().into_iter().map(|t| t.name).collect();
@@ -3933,6 +3935,7 @@ mod tests {
             blocks: false,
             data: None,
             chats: None,
+            activity: None,
         };
         let ctx = dn_agent::ToolContext {
             agent_id: "assistant.default".into(),
@@ -3973,6 +3976,84 @@ mod tests {
             .await
             .unwrap();
         assert!(bad.is_error);
+    }
+
+    /// The app's own tools are listed in Activity like a tool server's (a call of a tool the
+    /// run doesn't offer is not).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_built_in_tool_call_is_listed_in_activity() {
+        let dir = std::env::temp_dir().join(format!("almend-builtin-activity-{}", Id::new()));
+        let path = dir.join("db.sqlite3");
+        let reader = dn_store::open(
+            &path,
+            &[dn_store::MigrationSet::new(
+                "tool_ledger",
+                dn_tools::migrations(),
+            )],
+        )
+        .unwrap();
+        let (gate, _rx) = dn_tools::ApprovalGate::new(4);
+        let exec = Arc::new(dn_tools::Executor::new(
+            Arc::new(gate),
+            Arc::new(Mutex::new(dn_store::open_connection(&path).unwrap())),
+        ));
+        exec.set_activity_connection(dn_store::open_connection(&path).unwrap())
+            .unwrap();
+        let tools = RunTools {
+            base: Arc::new(Calc(false)),
+            gate: None,
+            artifacts: None,
+            contrast: true,
+            blocks: false,
+            data: None,
+            chats: None,
+            activity: Some(Arc::clone(&exec)),
+        };
+        let conversation = Id::new();
+        let ctx = dn_agent::ToolContext {
+            agent_id: "assistant.default".into(),
+            caller: "chat.reply".into(),
+            conversation_id: Some(conversation),
+            run_id: Id::new(),
+            step: 0,
+            cancel: Default::default(),
+            allowed_tools: vec![],
+            incognito: false,
+            origins: Default::default(),
+        };
+        let call = |name: &str| dn_core::chat::ToolCall {
+            id: "c1".into(),
+            name: name.into(),
+            arguments: serde_json::json!({"foreground": "#000000", "background": "#ffffff"}),
+        };
+        tools.execute(&call("contrast_check"), &ctx).await.unwrap();
+        tools.execute(&call("show_block"), &ctx).await.unwrap();
+        let incognito = dn_agent::ToolContext {
+            incognito: true,
+            ..ctx.clone()
+        };
+        tools
+            .execute(&call("contrast_check"), &incognito)
+            .await
+            .unwrap();
+        assert!(exec.flush_activity(std::time::Duration::from_secs(10)));
+        let rows: Vec<(String, String, String)> = reader
+            .prepare("SELECT capability_id, server_id, who_id FROM tool_activity")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            [(
+                "contrast_check".to_owned(),
+                "built-in".to_owned(),
+                conversation.to_string()
+            )],
+            "show_block isn't offered in this run, and an incognito chat lists nothing"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test(flavor = "multi_thread")]
