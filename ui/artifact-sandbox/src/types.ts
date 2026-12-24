@@ -55,7 +55,7 @@ export type ArtifactOp =
 /** A problem reported by the sandbox, shown under the artifact and sent to the model by "Fix this". */
 export interface SandboxIssue {
   /** `network`: a fetch was blocked by the no-network policy (the pane offers the toggle). */
-  kind: "error" | "unhandledrejection" | "console" | "csp" | "network" | "render";
+  kind: "error" | "unhandledrejection" | "console" | "csp" | "network" | "render" | "design";
   message: string;
   /** Script position or stack, when the browser provides one. */
   detail?: string;
