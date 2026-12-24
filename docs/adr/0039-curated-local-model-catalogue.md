@@ -44,7 +44,7 @@ Keep `crates/dn-models/catalog.json`: `id`, `name`, `repo` (the original publish
 - `tested`: date, app version, eval commit, and per suite of §1 the score with its 95% interval and the number of runs.
 - `settings`: §2.
 - `licence_check`: §5.
-- `tiers`: the memory sizes it is recommended for (§6).
+- `provider` and `size`: its cell in the grid (§6), and whether it is the cell's default.
 - `origin`: `publisher` or `almend` (§4), with, for `almend`, the source revision and the recipe.
 
 **Signing.** The catalogue is compiled into the app and changes with a release, as today; an urgent removal uses the signed denylist (`apps/desktop/models/denylist.json`, Ed25519, verified like the Connect catalogue). **Open question:** do we later want a signed catalogue file that updates between releases, with the same key and checks? Recommended: no for v1. A release is a few days; the denylist covers the urgent case; a second signed file adds a key to guard and an update path to attack.
@@ -59,23 +59,43 @@ Before listing, the maintainer reads the licence at the pinned revision and reco
 
 - **Gemma:** the Gemma terms of use and prohibited use policy must be passed on to the person, who is shown them before download, and into any file we derive from it. (ADR-0029 treated the Gemma terms as gated, while the catalogue lists the Gemma 4 files as `apache-2.0`; the check re-reads the pinned card and records what it says. If it names the Gemma terms, the field and the screen change, and the terms are shown before download.)
 - **Llama:** a model or adapter we derive is named starting with "Llama", carries the licence copy and "Built with Llama", and links the acceptable use policy. Llama 3.1 and 3.2 have different licences.
-- **Apache-2.0 and MIT** (Qwen3, gpt-oss, Phi-4 mini): keep the notice with our copy.
+- **Apache-2.0 and MIT** (Qwen, Mistral 3, gpt-oss): keep the notice with our copy.
 
 A model without a recorded check is not listed.
 
-### 6. Memory-tier picks, and Llama 3.2 3B
+### 6. The catalogue is a grid: provider by size
 
-Llama 3.2 3B stops being the default recommendation for new chats. It solves 2% of the artifact tasks and, in the Roles evaluation, chose the right role less often than Qwen3 8B (45% against 88%). The 8 GB recommendation in the catalogue moves with it. It can stay as the setup helper's model if that job passes its own check (§7).
+Rows are providers, columns are four sizes defined by the memory of the computer. A cell holds at most one **default** model (more may be listed behind it). **A model that fails the gate leaves its cell empty**; the screen says so and offers a connection (§7). It never fills a cell with a model that failed.
 
-Tier picks come from the gate; none is final. The catalogue's `recommended.memory_gb` marks today's picks. Today's evidence:
+| Size | Memory | File budget (Ready on the smallest computer of the band) | Features |
+|---|---|---|---|
+| **Small** | CPU only, or 8 GB | about 5 GiB | Chat and writing. Artifacts and tools are **off**, with a clear note saying why and how to turn them on (a connection or a larger model). |
+| **Medium** | 16 to 24 GB | about 10.7 GiB | Chat, tools, and artifacts, documents, diagrams and Mermaid for the models that pass those suites. |
+| **Large** | 32 to 64 GB | about 21 GiB | The same, with the longer context the model has been measured to hold (`effective_context`). |
+| **Huge** | 96 GB and up | about 64 GiB | The same. Few models fit; see below. |
 
-| Tier | Candidate | Evidence |
-|---|---|---|
-| 16 GB | Qwen3 8B | 89% on artifacts; already the 16 GB recommendation |
-| 32 GB | gpt-oss 20B, Gemma 4 26B-A4B, Qwen3 30B-A3B | speed and memory measured (v1.0 report); not yet through the gate. Today's 32 GB recommendation is the Qwen3 30B-A3B IQ4_XS file |
-| 8 GB | Qwen3 4B, Gemma 4 E2B, Phi-4 mini | none measured on the artifact tasks yet |
+The file budget is the app's own rule (a computer's GPU budget is two thirds of its memory; `dn fit`) applied to the smallest computer of the band, so a cell's model shows **Ready** there, not "memory pressure". A feature is on for a cell only if that model passed the suite for it (§1); nothing is promised by size alone, except that Small has tools and artifacts off. A Small model is gated on the model check, no loops and injection only; the tool-call and artifact suites do not apply to it. "CPU only" means no usable graphics chip; speed there is the CPU floor in the v1.0 benchmark report, which is why Small is chat and writing.
 
-**If no 8 GB model passes**, the 8 GB tier says so plainly and offers a connection or a smaller, labelled "basic chat" mode. It does not recommend a model that fails the gate, and it does not fall back silently.
+**Phase 1: Qwen and Mistral, all four sizes.** Starting candidates, each to be confirmed against the publisher's newest release and licence when it is listed (the check of §5 reads the pinned card):
+
+| | Small | Medium | Large | Huge |
+|---|---|---|---|---|
+| **Qwen** | Qwen3 4B | **Qwen3 8B (proposed default)** | Qwen3 30B-A3B | Qwen3 235B-A22B |
+| **Mistral** | Ministral 3 3B | Ministral 3 8B, 14B | Mistral Small 24B | Mistral's large open model |
+
+Things the table does not say, and the owner should know:
+
+- **Newer releases exist.** As of this note (2026-12-24), Qwen3.5 (released early 2026, Apache-2.0) and Mistral 3 (Ministral 3, Mistral Large 3, December 2025, Apache-2.0) are newer than the models the catalogue holds, and later ones may exist. Each cell takes the publisher's newest model that our llama.cpp runs and that passes the gate; older ones stay only if the newer fails.
+- **Huge is mostly empty today.** Qwen3 235B-A22B at Q4_K_M is about 142 GB, which needs a 256 GB computer, not 96 GB; a 2-bit file (about 89 GB) fits 128 GB but would understate quality and is not a fair test. Mistral's large open model has 675B parameters; its Q4_K_M is about 405 GB and fits no personal computer. **Open question for the owner:** is Huge's lower edge 96 GB, in which case the first Huge entries are more likely gpt-oss 120B (about 63 GB; phase 2) or a Qwen3.5 mid-size mixture-of-experts at 3-bit, or is it 128 GB or more?
+- **Medium and Large overlap on Mistral:** Ministral 14B (about 8 GB) is Medium; Mistral Small 24B (14.3 GB) is Large.
+- **Llama 3.2 3B stops being the default recommendation for new chats.** It solves 2% of the artifact tasks and, in the Roles evaluation, chose the right role less often than Qwen3 8B (45% against 88%). It is not in the grid in phase 1. The Small column's 3B to 4B models take over the 8 GB recommendation, and the catalogue's `recommended.memory_gb` is replaced by the grid. It can stay as the setup helper's model if that job passes its own check (§7).
+
+**Phase 2: Llama, DeepSeek, gpt-oss, Gemma** (added one provider at a time, each after phase 1's gate is working):
+
+- **Llama:** weak at tools and artifacts in our measurements (Llama 3.1 8B 50%, Llama 3.2 3B 2%), and its licence adds the naming rule of §5. Listed only if a model passes.
+- **DeepSeek:** its own models are about 670B parameters, which fit no cell; its smaller "distilled" models are Qwen and Llama models retrained, so they sit in those providers' rows by their base, not as DeepSeek models. Revisit when DeepSeek publishes a model that fits a cell.
+- **gpt-oss:** strong candidate. gpt-oss 20B (11.6 GB) is Large (memory pressure at 16 GB, per the v1.0 report) and gpt-oss 120B (about 63 GB) is the likeliest first Huge entry.
+- **Gemma:** strong candidate. Gemma 4 E2B is Small, Gemma 4 12B QAT Medium, Gemma 4 26B-A4B Large. The Gemma terms of §5 apply.
 
 ### 7. Everything else: connection only
 
@@ -87,15 +107,23 @@ Other models come by connection: a provider key (BYOK), the person's own server 
 
 ### 8. Screens
 
-The Models page loses the search and add-file entries, shows only catalogue models with their tested badge and, for Gemma, the terms before download, and gains "Connect your own" and the migration section of §7. These are drawn in the Design System after the owner approves the direction.
+The Models page loses the search and add-file entries, shows the grid (an empty cell says so), the tested badge and, for Gemma, the terms before download, the note on what Small turns off, and gains "Connect your own" and the migration section of §7. These are drawn in the Design System after the owner approves the direction.
 
 ### 9. Adapters tuned for Almend
 
 A LoRA adapter that passes ships through the same catalogue, as an entry of kind `adapter`: its GGUF file lives in our repo (§4), the entry pins the base model's SHA-256, the adapter's own SHA-256, the recipe and a description of the training data (synthetic only), and the **same gate**, run for base plus adapter against the base alone, with both scores shown. It is loaded through the existing adapter path (`dn-inference`, #589) and listed as the base model "tuned for Almend". The base licence's rules travel with it (§5; for Llama, a name starting with "Llama"). If the adapter loses to its base on any suite, it is not listed. A merged model is the alternative (larger download); the adapter is smaller and recommended. The experiment that produces the first candidates is separate and has no effect until it passes.
 
-### 10. First listing, from what is on the owner's Mac
+### 10. First gate runs: the phase-1 cells, in this order
 
-Order of gate runs: **Qwen3 8B** first (the only measured pass); then **gpt-oss 20B** and **Gemma 4 26B-A4B** (32 GB); **Qwen3 30B-A3B**; **Gemma 4 12B QAT**; **Mistral Small 24B**; then the 8 GB candidates in §6, which need downloading. **Llama 3.1 8B** (50%) and **Llama 3.2 3B** (2%) are tested again, but are expected to fail §1. Larger models in the Hugging Face cache (Qwen3 32B, Llama 3.3 70B) are out of range for most machines and are not first.
+1. **Qwen3 8B** (Medium): the only model measured on the artifact tasks (89%); it is on the owner's Mac.
+2. **Qwen3 30B-A3B** (Large): on the Mac, in two quantisations (Q4_K_M and IQ4_XS).
+3. **Mistral Small 24B** (Large): on the Mac.
+4. **Qwen3 4B** (Small): needs downloading; also run once with tools and artifacts, as an experiment to see how far down they go (Small stays off unless the owner changes it).
+5. **Ministral 3 3B, 8B and 14B** (Small and Medium): need downloading.
+6. **Qwen3.5 and Mistral 3 models** that run in our llama.cpp, in the cells above, before Qwen3 and Mistral Small are fixed as defaults.
+7. **Qwen3 235B-A22B and Mistral's large model** (Huge): last; sized against §6's open question first.
+
+Models on the Mac outside phase 1 (gpt-oss 20B and 120B, Gemma 4 12B and 26B-A4B, Llama 3.1 8B, Llama 3.2 3B) wait for phase 2. Larger models in the Hugging Face cache (Qwen3 32B, Llama 3.3 70B) are not listed.
 
 ## Options considered
 
@@ -109,8 +137,8 @@ Order of gate runs: **Qwen3 8B** first (the only measured pass); then **gpt-oss 
 
 - **Easier:** support has a short list; every listed model has numbers and settings; the first run works.
 - **Harder:** keeping the gate current costs eval time on each release and on each new model; people with niche models lose a path (connection only) and see a migration notice once.
-- **Revisit:** a signed catalogue between releases; the 8 GB tier if nothing passes; thresholds after the first full run.
+- **Revisit:** a signed catalogue between releases; a Small cell with no passing model; the lower edge of Huge; thresholds after the first full run.
 
 ## Action items (none start before approval)
 
-Write the documents, diagrams and Mermaid suites; settle the thresholds; add `tested`, `settings`, `licence_check`, `tiers` and `origin` to the catalogue schema and its test; the Models page and migration screens (Design System first); remove the Hugging Face search, deep link, file and cache paths with the migration; run the gate in §10's order; the licence checks.
+Write the documents, diagrams and Mermaid suites; settle the thresholds and Huge's lower edge; add `tested`, `settings`, `licence_check`, `provider`, `size` and `origin` to the catalogue schema and its test; the Models page and migration screens (Design System first); remove the Hugging Face search, deep link, file and cache paths with the migration; run the gate in §10's order (phase 1), then phase 2; the licence checks.
