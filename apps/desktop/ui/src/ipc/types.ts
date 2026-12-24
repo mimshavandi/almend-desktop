@@ -1125,6 +1125,32 @@ export type NodeLicence =
   | { state: "missing" }
   | { state: "unusable"; reason: string };
 
+// ---- Settings › Plan (ADR-0041, design PlanSettings)
+
+/** This computer's Node role and its licence (`node_role::RoleView`). */
+export type RoleView = { role: "not_active" } | { role: "active"; licence: NodeLicence };
+
+/** What the licence service last said about the subscription (not signed: shown only). */
+export interface Subscription {
+  state: "active" | "cancelled" | "past_due" | "ended";
+  renews_at?: number;
+  ends_at?: number;
+  grace_until?: number;
+  /** Unix seconds of the service's last answer. */
+  checked_at: number;
+}
+
+export interface PlanView {
+  node: RoleView;
+  subscription: Subscription | null;
+  /** Bought through Almend: it can be refreshed and its subscription managed. */
+  from_service: boolean;
+  /** A purchase was started and its licence hasn't arrived. */
+  waiting_for_payment: boolean;
+  /** End-of-trial reminders already shown ("<trial end>:ending" or "<trial end>:ended"). */
+  reminders_shown: string[];
+}
+
 export interface NodeDevice {
   id: string;
   name: string;

@@ -6,6 +6,7 @@ import type { Api } from "./commands";
 import { mockAddons } from "./mockAddons";
 import type {
   ActivityRow,
+  PlanView,
   FreePlanPreset,
   VoiceSettings,
   VoiceStatus,
@@ -603,6 +604,13 @@ export function createMockApi(): Api {
   // Context sizes the person set (design ContextSize).
   const contextSizes: Record<string, number> = {};
   let nodeView: NodeOverview = noNode();
+  // Settings › Plan: Free until a trial, a purchase or a licence. The code "000000" is wrong;
+  // "had@example.com" has already had a trial.
+  let planView: PlanView = { node: { role: "not_active" }, subscription: null, from_service: false, waiting_for_payment: false, reminders_shown: [] };
+  const planNow = () => Math.floor(Date.now() / 1000);
+  const planCheckCode = (code: string) => {
+    if (code.trim() === "000000") throw { code: "plan_wrong_code", message: "That code doesn't match. 4 tries left." };
+  };
   let joinLink = "";
   const timers = new Map<string, number>();
   const id = () => crypto.randomUUID();
@@ -1648,6 +1656,53 @@ export function createMockApi(): Api {
     listModels: async () => catalog(),
     checkKeys: async () => catalog(),
     nodeOverview: async () => nodeView,
+    planView: async () => planView,
+    planSendCode: async () => {
+      await new Promise((r) => setTimeout(r, 300));
+      return null;
+    },
+    planStartTrial: async (email, code) => {
+      planCheckCode(code);
+      if (email.trim() === "had@example.com")
+        throw { code: "plan_already_had_trial", message: "This email has already had a trial." };
+      planView = { ...planView, node: { role: "active", licence: { state: "valid", kind: "trial", licensee: email.trim(), expires_at: planNow() + 14 * 86_400 } } };
+      return planView;
+    },
+    planBuy: async () => {
+      planView = { ...planView, waiting_for_payment: true };
+      return "https://almend.ai/buy?claim=mock";
+    },
+    planCheckPayment: async () => {
+      if (!planView.waiting_for_payment) return false;
+      planView = {
+        ...planView,
+        waiting_for_payment: false,
+        from_service: true,
+        node: { role: "active", licence: { state: "valid", kind: "pro", licensee: "jo@example.com", expires_at: planNow() + 379 * 86_400 } },
+        subscription: { state: "active", renews_at: planNow() + 365 * 86_400, checked_at: planNow() },
+      };
+      return true;
+    },
+    planCancelPayment: async () => {
+      planView = { ...planView, waiting_for_payment: false };
+      return null;
+    },
+    planEnterLicence: async () => {
+      throw { code: "node_licence", message: "That licence can't be used: the licence isn't valid. Nothing was changed." };
+    },
+    planRestore: async (email, code) => {
+      planCheckCode(code);
+      throw { code: "plan_no_purchase", message: `No purchase was found for ${email.trim()}.` };
+    },
+    planRefresh: async () => {
+      if (planView.subscription !== null) planView = { ...planView, subscription: { ...planView.subscription, checked_at: planNow() } };
+      return planView;
+    },
+    planSubscriptionPage: async () => "https://customer-portal.example/mock",
+    planReminderShown: async (key) => {
+      planView = { ...planView, reminders_shown: [...planView.reminders_shown, key] };
+      return null;
+    },
     nodeJoinBegin: async (link) => {
       await new Promise((r) => setTimeout(r, 300));
       if (!link.startsWith("almend://pair?"))

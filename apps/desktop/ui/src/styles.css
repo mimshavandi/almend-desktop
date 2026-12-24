@@ -1056,6 +1056,16 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .node-devices { list-style: none; margin: 0; padding: 0; }
 .node-device { display: flex; flex-direction: row; gap: var(--dn-space-3); align-items: center; }
 .node-actions { display: flex; flex-wrap: wrap; gap: var(--dn-space-2); }
+/* Settings › Plan (#1486, design PlanSettings) */
+.plan-card h2 { display: flex; align-items: center; gap: var(--dn-space-2); }
+.plan-card .pl-lead { margin: 0; }
+.plan-facts { display: grid; grid-template-columns: max-content 1fr; gap: var(--dn-space-2) var(--dn-space-4); margin: var(--dn-space-2) 0 0; }
+.plan-facts dt { color: var(--dn-color-text-muted); }
+.plan-facts dd { margin: 0; }
+.plan-adds { margin: 0; padding-inline-start: var(--dn-space-5); display: grid; gap: var(--dn-space-2); }
+.plan-actions, .plan-code-links { display: flex; flex-wrap: wrap; gap: var(--dn-space-2); }
+.plan-licence-text { padding: var(--dn-space-2) var(--dn-space-3); border: 1px solid var(--dn-color-border-strong); border-radius: var(--dn-radius-md); background: var(--dn-color-surface); color: var(--dn-color-text); font-family: var(--dn-font-mono); font-size: var(--dn-text-sm); resize: vertical; }
+.plan-file { align-self: flex-start; cursor: pointer; }
 .node-device > svg { color: var(--dn-color-text-muted); flex: none; }
 .pd-numbers { font-family: var(--dn-font-mono); font-size: var(--dn-text-xl); line-height: var(--dn-leading-xl); letter-spacing: 0.08em; text-align: center; padding: var(--dn-space-4); border-radius: var(--dn-radius-lg); background: var(--dn-color-surface-sunken); margin: 0; }
 .pd-live { color: var(--dn-color-text-muted); }

@@ -56,6 +56,7 @@ import { ProjectsPage } from "./ProjectsPage";
 import { NewProjectView, ProjectSettings, type ProjectDraft } from "./ProjectView";
 import { Badge, Button, ICON, IconButton, InlineMessage, TooltipProvider } from "./primitives";
 import { SettingsView, lastSettingsRoute, useKeychainAnswer, type SettingsRoute } from "./SettingsView";
+import { usePlanReminder } from "./PlanSettings";
 import { Sidebar, type ListState } from "./Sidebar";
 import { ToastProvider, useToast } from "./toast";
 import { useChatFiles } from "./useChatFiles";
@@ -997,6 +998,8 @@ function Shell({
 
   // Stop everything (#1252): the toolbar button, ⇧⌘. / Ctrl+Shift+. and the Mac menu item.
   const stopAll = useStopEverything(api, chat.streamingId, stoppingAll);
+  const openPlan = useCallback(() => setView({ kind: "settings", route: { section: "plan" } }), []);
+  usePlanReminder(api, openPlan, chat.streamingId !== null);
   // After Stop everything the button is gone: focus goes back to the message box when it
   // was on the button.
   const stopAllAndFocus = useCallback(async () => {

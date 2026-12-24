@@ -209,6 +209,10 @@ pub struct Settings {
     /// answer starts, so a change applies to the next answer only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer_token_limit: Option<u32>,
+    /// Settings › Plan: the end-of-trial reminders already shown (`crate::plan::reminder_key`),
+    /// so each shows at most once (design PlanSettings: at most twice per trial).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub plan_reminders_shown: BTreeSet<String>,
 }
 
 /// The default of [`Settings::answer_token_limit`].
