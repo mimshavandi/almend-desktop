@@ -377,200 +377,229 @@ Slack first, then Microsoft Teams, through **official APIs only**, on the member
 
 ## Amendment A (proposed, 2026-12-24): a backup owner, urgent removal, and direct transfer for big files
 
-> **Status of this section: proposed.** The owner approved the direction on 2026-12-24: a backup owner who takes over after 24 hours, an urgent removal any owner can start, and direct device-to-device transfer for big files, with the Relay's size limit unchanged. This text needs the owner's review and an independent security review before it is built. It changes §3, §4.3, §6, §8 and §9 only where it says so, and it answers Open question 3.
+> **Status of this section: proposed, not yet accepted.** The owner approved the direction on 2026-12-24: a backup owner who takes over after 24 hours, an urgent removal any owner can start, and direct device-to-device transfer for big files, with the Relay's size limit unchanged. This section changes the parts of the ADR that A4 lists, and it answers Open question 3. Phase 1 isn't built yet, so the space chain gets these entries from its first version and nothing needs to be upgraded.
 
 **Why:**
 - **Membership changes stall while the steward is offline** (§3). The steward is often a laptop, so an invitation or a removal can wait days. A slow removal is the worse case: §6's window stays open the whole time.
 - **A blob over 64 MiB can't go through the Relay** (§4.3, dn-sync §10.3). Between different people there is no other route (§1), so a big file never reaches another member.
 
-**Phases.** A1 (backup owner) and A2 (urgent removal) join phase 1 (§11). A3 (big files) is phase 2. It needs choices about NAT traversal and possibly a new dependency (A3.3, owner questions), so its protocol gets its own ADR. A3 sets the limits that ADR must keep.
+**Phases.** A1 (backup owner) and A2 (urgent removal) join phase 1 (§11). A3 (big files) is phase 2. It needs choices about NAT traversal, possibly a new dependency, and amendments to ADR-0014 §4a and ADR-0016 (A3.3), so its protocol gets its own ADR. A3 sets the limits that ADR must keep.
 
 ### A1. A backup owner
 
 #### A1.1 Naming the backup owner
-- **The create flow offers "Add a backup owner (recommended)".** The creator picks a person and invites them as an owner (§4.2). A `Create` can't name someone who hasn't joined yet. So when that person's first device joins, the steward writes `AddMember`, `AddDevice` and `SetStandby` in one answer. A backup owner can also be named or changed later.
-- **`SetStandby`** is a new chain entry, signed by the steward like every entry. It holds:
-  - `standby`: the space identity of one device of the backup owner (their Node if it is a member device, otherwise the device they choose), or `null` to clear it;
-  - `standby_statement`: that device's acceptance, signed with its space identity over the space id, the entry's position, `based_on` and its own key. A steward can't name a device that didn't agree.
-- **Who may name it:** only the person whose device is the steward, on the steward device itself or by a request from one of their own devices. Any other request for `SetStandby` is refused. A backup owner can become steward without anyone else's approval, so naming one is the steward's choice alone. Any other owner can already request removals and invitations (§7); they don't get the steward's own powers (§8).
-- **The standby must be an owner's current device.** A designation is void at any head where its device is removed, or where its member is removed or demoted below owner. The steward clears it with `SetStandby { standby: null }` in the same answer. The steward device can't be its own standby.
-- **Every member sees** "‹backup› is the backup owner" in the activity list, as for every chain entry.
-- **One backup owner at a time.** A space with none keeps §3's behaviour, and the membership screen says "Membership changes stop while ‹device› is offline. Add a backup owner so they don't."
+- **The create flow offers "Add a backup owner (recommended)".** The creator picks a person and invites them as an owner, marked as the backup (§4.2). A `Create` can't name someone who hasn't joined yet. So the invitee's join reply carries a **standby statement**, and the steward writes `AddMember`, `AddDevice` and `SetStandby` in one answer. A backup owner can also be named or changed later. For that, the chosen device sends a fresh statement in a request.
+- **The standby statement** is signed by the standby device's space identity. It covers the label `dn-space-standby v1`, the space id, the steward's space identity, its own space identity, `signed_at` and `expires_at` (at most 7 days later). It names no chain position, so it can be signed before the device is a member. A steward can't name a device that didn't agree.
+- **`SetStandby`** is a new chain entry, signed by the steward like every entry. It holds `standby` (the device's space identity, or `null` to clear it) and the statement. Devices check the statement's signature, its expiry at the entry's `signed_at`, and that it names the current steward.
+- **Who may name it:** only the person whose device is the steward, on the steward device itself or by a request from one of their own devices. Any other request for `SetStandby` is refused. A backup owner can become steward without anyone else's approval, so naming one is the steward's choice alone. Other owners can request removals and invitations (§7), but they don't get the steward's own powers (§8).
+- **Which device can be the standby:** a desktop or Node member device of **another** owner, never a phone (as in ADR-0025 §4.3), and never a device of the steward's own person, because both could be lost together.
+- **A designation is void** at any head where its device is removed, its member is removed or demoted below owner, or the steward changes (by `Handover` or `Takeover`). The steward clears it with `SetStandby { standby: null }` in the same answer, and the new steward's person is asked to name one.
+- **Every member sees** "‹backup› is the backup owner" in the activity list, as for every chain entry. A space with none keeps §3's behaviour, and the membership screen says "Membership changes stop while ‹device› is offline. Add a backup owner so they don't."
 
 #### A1.2 When the backup owner takes over
-The trigger is: **the steward has been offline for 24 hours while a membership change waits.** Nothing outside the space can vouch for "offline", and the Relay is blind. So the rule depends only on signed data and each device's own clock:
+The trigger is: **the steward has been offline for 24 hours while a membership change waits.** Nothing outside the space can vouch for "offline", and the Relay is blind. So the test devices actually apply is narrower and checkable: **the standby claimed, and no steward entry followed for 24 hours on each device's own clock.** "A change waits" only gates who may start a claim. Because the standby is an owner, it can always make a change that waits (A1.5).
 
 1. **A waiting change reaches the standby.** A device whose request (§3) has had no answer for 1 hour also delivers it, unchanged, to the standby device's sync mailbox. If the standby's own member made the request, it already holds it.
-2. **Claim.** The standby holds a request that is unexpired, not yet answered in the chain, and from a member allowed to make it. It then signs `dn-space-takeover-claim v1` (§3's signed message shape) with `space`, `signer`, `signed_at`, `nonce`, `standby_entry` (the hash of the `SetStandby` that names it), `based_on` (the hash and position of its chain head), `old_steward` (read from the chain) and `waiting` (the hash of the waiting request). It delivers the claim to every member device's sync mailbox, and to the steward's request mailbox and sync mailbox, so a steward that returns sees it first.
-3. **Pending.** Every device shows "‹backup› will take over as steward in ‹time› unless ‹steward device› comes online. Waiting: ‹change›." Each device checks the claim at first sight:
+2. **Claim.** The standby holds a request that is unexpired, not answered in the chain, and from a member allowed to make it. It signs `dn-space-takeover-claim v1` (§3's signed message shape). The claim holds:
+   - `space`, `signer`, `signed_at` and `nonce`;
+   - `standby_entry`: the hash of the `SetStandby` that names it;
+   - `based_on`: the hash and position of its chain head;
+   - `old_steward`: read from the chain;
+   - `waiting`: the waiting request itself;
+   - `reason`: `offline` or `lost` (A1.3).
+   It goes inside an ordinary space envelope to every member device's sync mailbox, the steward's included, and to the steward's request mailbox, so a steward that returns sees it first.
+3. **Each device checks the claim at first sight**, and refuses it unless:
    - the signer is the standby that `standby_entry` names, and that designation isn't void at the device's head;
-   - `signed_at` is no more than 5 minutes ahead of the device's clock;
-   - `based_on` is the device's own head. If the device holds steward entries after it, the claim is superseded and the device sends those entries to the standby.
-   A claim not taken up within 7 days expires.
-4. **The steward stops it** by writing any entry at the next position, `based_on` + 1. That includes the new entry **`StandbyStop { claim }`**, for a steward that has nothing else to write. A steward that is signing isn't offline, so the claim's premise is gone. **An honest steward stops only a claim younger than 23 hours on its own clock.** After that it signs nothing at that position. It fetches the chain from a member and follows the `Takeover` (A1.4).
-5. **Takeover.** Once 24 hours have passed since the claim's `signed_at`, the standby writes **`Takeover`** at `based_on` + 1. It does so only if it holds no stop and its head is still `based_on`. A device follows it only if all of these hold:
-   - its `signed_at` is at least 24 hours after the claim's, and no more than 5 minutes ahead of the device's clock;
-   - the device holds no steward entry at that position signed before it (A1.4);
-   - **if the device saw the claim before the `Takeover`, 24 hours have also passed on its own clock since that first sight.** Devices that were online when the claim was made can't be rushed by a back-dated claim. A device that first sees both together, after being offline, checks only the signed times.
+   - `waiting` is validly signed, unexpired at the claim's `signed_at`, not answered at the device's head, and of a kind its signer may request;
+   - `signed_at` is no more than 5 minutes ahead of the device's clock and no more than 7 days old;
+   - `based_on` is the device's own head. If the device holds steward entries after it, the claim is superseded, and the device sends those entries to the standby.
+   The device records the time of first sight and shows "‹backup› will take over as steward unless ‹steward device› comes online. Waiting: ‹change›." A device that was online when the claim's `signed_at` passed, but first sees the claim more than 10 minutes later, also shows "‹backup› dated its claim ‹n› hours before this device received it."
+4. **The steward stops it** by writing any entry at `based_on` + 1. That includes the new entry **`StandbyStop { claim }`**, for a steward that has nothing else to write. A steward that is signing isn't offline. Before it signs at that position while a claim is pending, an honest steward fetches the chain from at least one member. If it learns of a `Takeover`, it signs nothing at that position and discards any entry there it hasn't delivered yet.
+5. **Takeover.** The standby writes **`Takeover`** at `based_on` + 1 once 24 hours have passed on its own clock since the claim's `signed_at`, provided it holds no stop and its head is still `based_on`. A device follows it only when all of these hold:
+   - the `Takeover`'s `signed_at` is at least 24 hours after the claim's, and no more than 5 minutes ahead of the device's clock;
+   - **24 hours have passed on the device's own clock since it first saw the claim.** This holds for every device, as in ADR-0025 §4.2. A device that first sees the claim and the `Takeover` together, after being offline, waits too. Meanwhile it shows "‹backup› took over as steward. This device follows at ‹time›." and holds changes whose `head` is in the new steward's branch;
+   - it holds no old-steward entry at that position that wins under A1.4.
+   A claim not taken up within 7 days of its `signed_at` expires.
 
 #### A1.3 What `Takeover` holds, and what changes after it
-**`Takeover`** keeps ADR-0025 §3's shape where it fits, with these fields:
+**`Takeover`** follows ADR-0025 §3's shape where it fits. Every space chain entry carries `term`, as in ADR-0025 §3: 0 at `Create`, +1 at each `Handover` or `Takeover`. `Takeover` holds:
 - `term` (+1);
 - `new_steward` (the standby's space identity) and `old_steward` (from the chain);
 - `based_on`;
-- `standby_entry`, `claim` (the signed claim) and `waiting`;
+- `standby_entry` and `claim` (the signed claim, which carries `waiting` and `reason`);
 - `request_mailbox`: the new request mailbox's descriptor.
 
 It is signed with the standby's space identity, so devices check that signature, not the old steward's.
 
-- **The old steward stays a member.** Unlike ADR-0025 §4.2, a takeover here removes no one and doesn't re-key. The old steward is an owner's ordinary device that was offline, and it already holds the current space key. If it was lost or stolen, an owner removes it afterwards with an ordinary request, and the removal re-keys (§6).
-- **The new steward answers the waiting request first,** then the others, in the next entries. It writes a `Checkpoint` right after the `Takeover`, so new devices have a digest it vouches for (§4.3).
-- **The request mailbox moves.** Only the old steward holds the old request mailbox's keys. The new steward creates a new one and issues grants to every member device (§3). Each device gets its grant with its sealed copy of the `Takeover`. Senders resend unanswered requests to the new mailbox, as §3's "resend until answered" rule already says. The old steward closes the old mailbox when it learns of the takeover.
+- **The `reason` decides what happens to the old steward device:**
+  - **`offline`:** it stays a member. It is an owner's device that was offline, and it already holds every key it could take. If it later turns out to be lost, an owner removes it with an ordinary request, and the removal re-keys (§6).
+  - **`lost`:** the new steward's next entries are `RemoveDevice` for the old steward device, then `Rotate`, as ADR-0025 §4.2 step 3 does, so whoever holds it can't read what is synced from then on. The claim screen asks the backup owner which reason applies, and every member sees it.
+- **The new steward answers the waiting request first,** then the others, in the next entries. It writes a `Checkpoint` right after the `Takeover` (or after the `lost` case's `Rotate`), so new devices have a digest it vouches for (§4.3).
+- **The request mailbox moves.** Only the old steward holds the old request mailbox's keys. The new steward creates a new one and issues grants to every member device, and in an organisation space to each admin device's delivery key for this space (§3, §10.1). Each device gets its grant with its sealed copy of the `Takeover`. Senders resend unanswered requests and directives to the new mailbox, as §3's "resend until answered" rule already says. The old steward closes the old mailbox when it learns of the takeover.
 - **No state is handed over.** Request checks rest on the chain: a request is applied once, because its hash is in the chain, and `replaces` is checked against the nonce the chain records. So the new steward needs nothing from the old steward's request store. A request the old steward refused is judged again if it is resent. Its verdict depends on the request and the chain, so the result is normally the same.
-- **Epochs** continue from the chain at `based_on`. The `Takeover` doesn't rotate. The next removal does, as always.
-- **The standby designation** is used up. The new steward's person is asked to name a new backup owner; the old steward's device is the obvious choice.
-- **Handover** (§3) is unchanged and still the normal way to move the role. A `Handover` carries the standby designation forward, unless its target is the standby, in which case the designation is cleared. A `Handover` signed during a pending claim is an entry at `based_on` + 1, so it stops the claim (A1.2 step 4).
+- **Epochs** continue from the chain at `based_on`. Only the `lost` case rotates at once. Otherwise the next removal does, as always.
+- **Handover** (§3) is unchanged and still the normal way to move the role. A `Handover` signed during a pending claim is an old-steward entry at `based_on` + 1, so it stops the claim. This differs from ADR-0025 §4.2, which refuses such a `Handover`. There, a claim can mean the old Node was stolen. Here, a steward that signs is present, and a `lost` claim protects the space through the removal in the `Takeover` branch.
 
 #### A1.4 How a fork is avoided, and what happens when one starts
-A1.2 makes a fork unlikely: the honest steward stops only before 23 hours and the honest standby takes over only after 24. A stop can still reach the standby late, or a device can hold one branch while others hold the other. These rules decide every case from signed data only, so all devices converge:
+The rules in A1.2 make a fork unlikely: an honest steward that returns fetches the chain before it signs, and an honest standby signs only while it holds no stop. A stop can still reach the standby late. The rules below decide every case from signed data only, so all devices converge. They apply between an old-steward entry `E` at `based_on` + 1 and a `Takeover` `T` naming the same `based_on`:
 
-- **At one position, between an old-steward entry and a `Takeover` naming the same `based_on`, the one with the earlier `signed_at` wins.** A stop written during the wait beats a `Takeover` written after it. An old steward that returns after the `Takeover` and signs at that position anyway loses. Equal times: the old steward's entry wins.
-- **The losing branch is void**, with one exception: **its cutoffs stand.** A `RemoveMember`, `RemoveDevice`, or `SetRole` to a lower role from a voided branch becomes an urgent removal (A2) on each device. The device stops delivering to those devices and holds their new changes until the winning steward writes the cutoff or a `DismissRemoval` (A2.3). The requester's answer has disappeared from the chain, so the requester resends, as §3 says. A voided cutoff aimed at the winning branch's steward member is dropped, because §3 doesn't allow removing the steward. This follows ADR-0025 §3's rule that no fork rule brings back a removed device.
-- **Everything else in the losing branch is undone:** additions, promotions, settings and checkpoints. A device added only in the voided branch isn't a member; its requester resends. A change whose `head` lies in a voided branch is judged as if its `head` were the last entry the two branches share (§8). A change from a device that is a member only in the voided branch is held until that device is added in the winning chain.
-- **Keys from a voided branch.** Two epochs can share a number across branches. A device keeps a voided branch's keys until every change sealed under them has been re-sealed under the winning branch's current key (§4.3's re-sealing). Where two keys share a number, it tries both, and AES-256-GCM tells them apart.
-- **A device that holds two entries at one position from the same signer** still has a fork, and stops (§8).
-- The space shows one message for every case: **"‹backup› and ‹steward device› both acted as steward. ‹winner› stays steward. ‹n› changes were undone; removals were kept."**
+| Case | Winner |
+|---|---|
+| `E` is signed before `T` (`E.signed_at` < `T.signed_at`) | `E`: the steward was present before the takeover |
+| `E` is signed at the same time as `T`, or later | `T` |
+
+- **The losing branch is void**, with one exception: **its cutoffs stand.** A `RemoveMember`, `RemoveDevice`, or `SetRole` to a lower role from a voided branch is treated on each device as a standing urgent removal (A2): the device stops delivering to the target and holds its new changes. This lasts until the winning steward writes the same cutoff, or a `DismissRemoval` naming the voided entry's hash (A2.3). The requester's answer has disappeared from the chain, so the requester resends, as §3 says. A voided cutoff aimed at the winning branch's steward member or device is dropped, because §3 doesn't allow removing the steward. This follows ADR-0025 §3's rule that no fork rule brings back a removed device.
+- **Everything else in the losing branch is undone:** additions, promotions, settings, standby designations and checkpoints.
+  - A device added only in the voided branch isn't a member. Its requester resends, and its changes are held until it is added in the winning chain.
+  - A change whose `head` lies in a voided branch is judged as if its `head` were the last entry the two branches share (§8).
+- **Keys from a voided branch.** Two epochs can share a number across branches. A device keeps a voided branch's keys until every change sealed under them has been re-sealed under the winning branch's current key (§4.3's re-sealing), then deletes them. Where two keys share a number, it tries both, and AES-256-GCM tells them apart. A device that can't open an envelope under any key it holds for that epoch fetches the chain, as for a newer epoch (§5.1).
+- **Two entries at one position signed by the same key** are still a fork, and sync stops (§8 step 1).
+- **The losing side is told.** A returning steward whose entries lost sees "‹backup› took over as steward at ‹time›. Changes this device made to membership after that were not kept." The space shows one message for the whole event: **"‹backup› and ‹steward device› both acted as steward. ‹winner› stays steward. ‹n› changes were undone; removals were kept."**
 
 #### A1.5 What a backup owner can and can't do (adds to §8)
-- **An honest backup owner** takes over only after 24 hours of the steward's silence with a change waiting. Every member sees the claim for those 24 hours.
+- **An honest backup owner** takes over only after 24 hours of the steward's silence with a change waiting. Every member device sees the claim for at least 24 hours on its own clock before following.
 - **A malicious backup owner, or one whose device is compromised,**
   - can make the waiting change itself, because it is an owner and may request. So it can become steward after any 24 hours in which the steward is offline. From then on it holds every steward power in §8. That is the trust the steward's person gives by naming it, and it is why only that person may name it (A1.1);
-  - can back-date its claim and `Takeover` to win the race in A1.4 against a steward that came back during the wait. Every device that saw the claim on time shows "‹backup› dated its claim ‹n› hours before this device received it". No device that saw the claim follows it in less than 24 hours on its own clock. And removals still stand;
-  - **can't** take over while the steward signs entries, take over without a designation the steward signed, or undo a removal.
-- **A compromised old steward** can still win the race with a back-dated stop, as it can do everything else in §8. Here too, the removals stand.
-- **Residual:** a stolen steward device that stays online and keeps stopping claims blocks the takeover. The takeover restores liveness when the steward is absent. It doesn't defend against a steward that is present and hostile, and §8 already says what such a steward can do. Removing a hostile steward is outside this amendment (owner question 2).
+  - can back-date its claim and `Takeover` so that a steward that came back during the wait loses the race in A1.4. It still can't make any device follow sooner than 24 hours after that device first saw the claim. Devices that were online show the back-dating (A1.2 step 3), and removals stand;
+  - **can't** take over without a designation the steward signed, make any device follow before that device's own 24 hours, or undo a removal.
+- **A compromised old steward key** can win the race with a back-dated entry, so a takeover is final only against an honest old steward. That is §8's compromised steward, which can already do everything listed there. Removals still stand, and with reason `lost` the old device's removal stands too.
+- **Residual:** a stolen steward device that stays online and keeps writing stops blocks the takeover. The takeover restores liveness when the steward is absent. It doesn't defend against a steward that is present and hostile (owner question 2).
 
 ### A2. Urgent removal
 
 #### A2.1 What is signed, and by whom
-- **Any owner can mark a member removed at once.** The owner's device signs `dn-space-urgent-removal v1` (§3's signed message shape) with `space`, `signer`, `signed_at`, `nonce`, `head` and `head_pos` (the signer's chain head, as in §5.1), `target` (a member id), and `request` (the hash of the `RemoveMember` request it sends to the steward with it).
-- **Any member can also mark one of its own devices removed** (a lost phone), with `target` set to that device's space identity and `request` the matching `RemoveDevice` request.
-- **The mark goes with an ordinary request.** The steward answers that request as it answers any removal (§3, §6). The mark changes nothing in the chain and grants no new right. It makes each device act on a removal the signer was already allowed to request, before the steward confirms it.
-- **The mark is delivered to every member device's sync mailbox,** to the steward's request mailbox, and to the standby (A1).
+- **An urgent removal is a space change, not a separate message.** It is one operation in a new append collection, `removal_mark`. It is signed, sealed and delivered like every change (§5.1), with the author's `seq`, `head` and `head_pos`. So §8 judges it like any change: the author's role at `head`, lowered by later cutoffs whose last `seq` is below the mark's. A demoted or removed owner can't make a valid mark after its cutoff, and a mark made before the cutoff stays valid.
+- **It holds** `target` (a member id, or one device's space identity) and **`request`: the signed `RemoveMember` or `RemoveDevice` request itself**, so the steward can apply it from the mark alone.
+- **Who may make one** (a new row in §7):
+  - an owner, for any member except the steward's member;
+  - any member, for one of its own devices (a lost phone), except the steward device.
+  A mark with any other target is refused whole (§8 step 4).
+- **It travels by ordinary fan-out** to every member device, the steward and the standby included. Members forward changes as usual (dn-sync §10.1), and a device that was offline gets it like any other change, or through a checkpoint. The Relay sees an ordinary padded envelope.
+- **The mark changes nothing in the chain.** It makes each device act on a removal the author was already allowed to request, before the steward confirms it. The steward answers the embedded request as it answers any removal (§3, §6). While the mark stands, the steward ignores the request's `expires_at`: the mark's time is already fixed by its acceptance under §8.
 
 #### A2.2 What a device does on receipt
-1. **Check it.** The signer must be a current device of an owner at the device's chain head (for a device target, of the target's member). The target must not be the steward's member or device: §3 requires a `Handover` first, and A1 covers a lost steward. If the device's chain doesn't reach `head_pos`, it fetches the chain, and **meanwhile acts on the mark when the signer is an owner at its own head.** It refuses a mark whose (`signer`, `nonce`) it has seen, or whose hash a `DismissRemoval` names.
-2. **Act at once, without waiting for the steward.** The device:
+1. **Judge it** under §8 like any change. If the device's chain doesn't reach `head_pos`, it holds the mark and fetches the chain, as for every change.
+2. **Once accepted, act at once, without waiting for the steward.** The device:
    - stops delivering new changes to the target's devices, and leaves them out of fan-out, forwarding, checkpoint and snapshot serving, and direct transfer (A3);
-   - **holds** the target's changes with a `seq` above the last one it accepted when it applied the mark. It neither applies nor refuses them. If the steward confirms the removal, §6 decides; if the steward dismisses it, they are applied.
+   - **holds** the target's changes from then on. It neither applies nor refuses them. If the steward confirms the removal, §6's cutoff `seq` decides which count; if the steward dismisses it, they are judged as usual. The point where holding starts is local to each device and is only a hold boundary: every verdict on a held change still comes from the chain (§8).
    - It does **not** rotate its mailbox; the removal does that (§6 step 3). The target can still deliver into it, but whatever it delivers is held.
-3. **Pass it on.** The device keeps the mark in its **standing marks** and includes them in every chain fetch it answers and in every welcome (§4.2). A device that was offline longer than its mailbox's TTL still learns of them.
-4. **Show it.** "‹owner› removed ‹member›. Waiting for ‹steward device› to confirm. This device has stopped sending ‹member› changes."
+3. **Show it.** "‹owner› removed ‹member›. Waiting for ‹steward device› to confirm. This device has stopped sending ‹member› changes."
 
 #### A2.3 How a mark ends
 A mark has **no time limit.** It ends only through the chain, so an offline steward can't let a real removal lapse:
 - **Confirmed:** the steward's `RemoveMember` or `RemoveDevice` names the mark's request, and §6 applies from there.
-- **Dismissed:** the steward writes the new entry **`DismissRemoval { mark, reason }`** when the request is invalid. Examples: the signer wasn't an owner at the steward's head, the target is the steward's member, or the request is superseded. Each device lifts the mark and applies the held changes, judged as usual (§8).
-- **Lapsed with its signer:** a mark lapses when a chain entry cuts its signer off (removal, or demotion below owner) and the steward hasn't confirmed it. The steward writes `DismissRemoval` for it as well, so every device agrees.
+- **Dismissed:** the steward writes the new entry **`DismissRemoval { targets, reason }`**. `targets` lists the hashes of marks, or of cutoffs from a voided branch (A1.4), that it dismisses. It does so when a request is invalid under its check by role (§3): the target is the steward's, or the request is superseded. Each device lifts those holds and judges the held changes as usual (§8).
+- **Pruned:** once the chain confirms or dismisses a mark, the mark is an ordinary applied change and is compacted like any other (dn-sync §9.2).
 
 #### A2.4 What misuse of a mark is bounded by
-- **A malicious owner can already remove any member except the steward's,** by an ordinary request that the steward applies (§3, §7). A mark makes that faster; it adds no reach. It can't add anyone, change a role, read more, touch the chain or the space key, or cut off the steward.
-- **Every mark is signed and shown to every member,** so misuse is attributed to its signer.
-- **Two owners who mark each other** are both cut off until the steward answers. The steward applies the first valid removal. The second mark's signer is then removed, and the mark lapses (A2.3). This fails closed.
-- **Marking many members** stops delivery to all of them until the steward answers. The steward would apply those removals anyway, since owners may remove. The holds keep the targets' work, so nothing is lost if the steward dismisses.
+- **A mark carries only a right the author already has.** The steward's check is by role (§3), so an owner's valid removal request is applied anyway. A mark doesn't add anyone, change a role, read more, touch the chain or the space key, or cut off the steward. What it adds is speed: honest devices act before the steward checks.
+- **While the steward is offline, a malicious owner's marks act without that check.** In a space with no backup owner, that lasts until the steward returns. The steward then confirms valid removals and dismisses invalid ones. The targets' work is held, not lost.
+- **Every mark is signed and shown to every member,** so misuse is attributed to its author.
+- **Two owners who mark each other** are both cut off until the steward answers. The steward applies the first valid removal. The second mark's author is then cut off, so §8 refuses any mark it made after its cutoff `seq`, and the steward dismisses a pending one. This fails closed.
 
 #### A2.5 How this shortens §6's window
 §6's window had two parts: delivering the removal needed the steward, and every device had to apply it. With a mark:
-- **Delivery no longer waits for the steward.** A device stops delivering to the removed member as soon as the mark reaches its mailbox, usually within seconds for an online device. It no longer waits for the steward to come online, write `RemoveMember` and deliver it.
+- **Delivery no longer waits for the steward.** A device stops delivering to the removed member as soon as it accepts the mark. The mark travels as fast as any change, whether or not the steward is online.
 - **What remains:**
   - a device that is offline keeps the window open for its own changes until it returns (unchanged);
-  - **until the steward's `Rotate`, the removed member still holds the current key.** A mark stops delivery, not encryption. A removed member who gets envelopes another way (a Relay operator colluding with it, or a captured envelope) can read changes made before the `Rotate`. With a backup owner (A1), that is at most about 25 hours: the 1-hour wait before the request reaches the standby, plus the 24-hour wait.
+  - **until the steward's `Rotate`, the removed member still holds the current key.** A mark stops delivery, not encryption. A removed member who gets envelopes another way (a Relay operator colluding with it, or a captured envelope) can read changes made before the `Rotate`. With a backup owner (A1), and an online backup device, the earliest `Rotate` comes about 25 hours after the request (1 hour before it reaches the standby, then the 24-hour wait). It can come later than that.
 - **§6's removal confirmation becomes:** "‹member› keeps everything they already have from this space. Devices stop sending them changes as soon as they hear of this removal; ‹n› haven't yet. The space is re-keyed when ‹steward device› confirms."
 
 ### A3. Big files: direct transfer between devices (phase 2, own ADR)
 
 #### A3.1 The rule
 - **The Relay's limit stays:** blobs up to 64 MiB go through it as today (§4.3, dn-sync §10.3).
-- **A blob over 64 MiB goes directly, end-to-end encrypted, from a member device that holds it to the one that needs it,** when both are online and can connect (A3.3). Any current member device that holds the blob can send it, not only its author's. The receiver checks every byte (A3.5).
+- **A blob over 64 MiB goes directly, end-to-end encrypted, from a member device that holds it (the holder) to the one that needs it (the requester),** when both are online and can connect (A3.3). Any current member device that holds the blob can be the holder, not only its author's. The requester checks every byte (A3.5).
 - **When no device holding it is online:** the file shows **"Waiting for ‹name› to come online."**
 - **When both are online but no connection can be made,** the file says so rather than waiting silently: "‹name› is online, but your devices can't connect directly. ‹what would help›." For example: "Connect to the same network, or ask ‹name› to turn on their Node."
 - **A Node does the sending** when either side has one that is a member device of the space (§3, `AddDevice` of kind node):
-  - **sender's side:** the Node holds the space like any member device, including the blob, and it is always on, so it serves the blob while the author's laptop is closed;
-  - **receiver's side:** the receiver's Node fetches the blob when a holding device is online, then passes it to the person's other devices over their own paired channel (§1 allows a person's own devices to pass space data over it).
+  - **holder's side:** the Node holds the space like any member device, including the blob, and it is always on, so it serves the blob while the author's laptop is closed;
+  - **requester's side:** the requester's Node fetches the blob when a holder is online, then passes it to the person's other devices over their own paired channel (§1 allows a person's own devices to pass space data over it).
   A Node helps with **time**, not with **reachability**. It listens only on local-network addresses unless its person opened a path (ADR-0014 §4a), so it faces the same NAT limits as any device (A3.3).
 - This replaces §4.3's "a blob over 64 MiB waits for one of the person's own devices or is skipped" once phase 2 ships. Until then, §4.3 stands.
 
-#### A3.2 Transport: the existing paired channel, keyed by space identities
-**No new transport.** The connection is `dn-sync`'s paired channel (ADR-0014 §2, `transport.rs`): TLS 1.3 only, with rustls and the aws-lc-rs provider; raw public keys (RFC 7250) **pinned on both sides**; no certificate authority and no session resumption; length-prefixed frames; channel binding from the TLS exporter. For space transfers:
-- **Each side presents its space identity's Ed25519 key** (§4.1), never its device identity. Each side pins the other's key **from the space chain at its own head**. A key that isn't a current, unmarked member device's is refused in the handshake. Space identities are per space, so the peer learns nothing that links this device to its other spaces by key.
-- **A separate ALPN and protocol name** (for example `almend-space-blob`, decided in the phase-2 ADR) keeps these connections apart from the device-group protocol. A space key can't open a device-group session, and the reverse.
-- **The receiver asks for one blob by hash.** Before sending, the sender checks three things: the hash is named by a record in the space whose verdict is accepted (§8); the requester is a current member device; and the requester isn't marked (A2). It closes open transfers to a device as soon as it applies that device's removal or mark.
-- **Crates:**
-  - `dn-sync`: the channel, the blob request and the chunk checks;
-  - `dn-relay`: carries the set-up messages through existing mailboxes, with no change, unless owner question 5 adds address reflection;
-  - `dn-node`: serves and fetches as a member device.
-  No new crate. With the existing dependencies (tokio, rustls, tokio-rustls), the transport is TCP.
+#### A3.2 Transport: the paired channel's design, keyed by space identities
+**No new transport and no new crate.** The connection reuses the design and code of `dn-sync`'s paired channel (ADR-0014 §2, `transport.rs`): TLS 1.3 only, with rustls and the aws-lc-rs provider; raw public keys (RFC 7250); no certificate authority and no session resumption; length-prefixed frames; channel binding from the TLS exporter. With the existing dependencies (tokio, rustls, tokio-rustls), it runs over TCP. What is new code in `dn-sync`:
+- **Space identities on both sides.** Each side presents its space identity's Ed25519 key (§4.1), never its device identity. Space identities are per space, so the peer learns nothing that links this device to its other spaces by key.
+- **Pinned on both sides.** Today the Node side accepts any client key and decides afterwards. Here, **the requester is the TLS client and pins the holder's key; the holder is the TLS server and pins the requester's key.** Both keys come from the space chain at each side's own head, and the handshake fails for a key that isn't a current, unmarked member device's. That needs a new verifier for the server side.
+- **Separate names.** It has its own ALPN, protocol name and exporter label (for example `almend-space-blob`, decided in the phase-2 ADR), so a space key can't open a device-group session, and the reverse.
+- **One blob per request, by hash.** Before sending, the holder checks three things: the hash is named by a record in the space whose verdict is accepted (§8); the requester is a current member device; and the requester isn't marked (A2). It closes open transfers to a device as soon as it applies that device's removal or mark.
+
+The other crates: `dn-relay` carries the set-up messages through existing mailboxes, unchanged unless owner question 5 adds address reflection. `dn-node` serves and fetches as a member device.
 
 #### A3.3 Connection set-up through Relay signalling, and NAT
-1. **Offer and answer.** The receiver sends `BlobOffer`, and the sender replies `BlobAnswer`. Each is signed with the sender's space identity, sealed with HPKE to the receiver's space identity, padded to 4 KiB, and delivered to the receiver's **sync mailbox** under the grants it already holds (§3, dn-sync §10.2). Each carries:
-   - the blob hash;
-   - a nonce and an expiry of 10 minutes;
-   - its **candidate addresses** (step 2).
+1. **Request and offer.**
+   - The requester sends `BlobRequest` to the holder's sync mailbox. It holds the blob hash, `signed_at`, a nonce, an expiry of at most 10 minutes, and the requester's TLS client key.
+   - The holder answers `BlobOffer` to the requester's sync mailbox, with the same hash and nonce, and its **candidate addresses** (step 2).
+   - Each is signed with its sender's space identity, sealed with HPKE to the receiver's space identity, padded to 4 KiB, and delivered under the grants each already holds (§3, dn-sync §10.2). Each side keeps a table of (`signer`, `nonce`) until expiry and refuses repeats.
    The Relay carries them like any envelope and learns no address from their content.
-2. **Candidates:**
-   - **local-network addresses** only: RFC 1918, IPv6 unique-local and link-local, as ADR-0014 §4a allows a Node to listen on. A device listens on them **only for the length of an accepted offer**, and accepts only the pinned key;
-   - **a path the user opened** under ADR-0014 §4a item 3: an overlay or VPN interface, or a forwarded port. These are listed only if the user chose them for the Node or the device.
+2. **Candidates.** The holder offers only:
+   - **local-network addresses:** RFC 1918, IPv6 unique-local and link-local, as ADR-0014 §4a allows a Node to listen on;
+   - **a path the user opened** under ADR-0014 §4a item 3: an overlay or VPN interface, or a forwarded port. These are offered only if the user chose them for that device.
    - **Never UPnP or NAT-PMP** (ADR-0014 §4a).
-3. **Both sides try every candidate pair at once,** and the first TLS handshake that pins the right key wins. Phase 2a stops here: same network, or an opened path.
-4. **Across two NATs with nothing opened,** phase 2a can't connect, and the screen says so (A3.1). Getting through needs one of two things. Each is a decision for the phase-2 ADR and the owner (owner question 5):
-   - **TCP hole punching with no new dependency.** Each device needs to learn its public address and port. The simplest source is a small **address reflection** call on the Relay ("this is the address I see you at"). The Relay already sees that address (§9); returning it to the device adds nothing to what the Relay knows, as long as it stores nothing. Then both sides do a TCP simultaneous open with tokio. This works behind fewer NATs than UDP.
+   The holder listens on them **only for the life of that offer**, and accepts only the pinned requester key.
+3. **Only the requester dials.** It tries the holder's candidates. The holder never dials addresses a requester names, so a member can't use it to probe the holder's network. The holder limits requests per requester, and how many transfers run at once. Phase 2a stops here: same network, or an opened path.
+4. **Across two NATs with nothing opened,** phase 2a can't connect, and the screen says so (A3.1). Getting through needs one of two things, each a decision for the phase-2 ADR and the owner (owner question 5):
+   - **TCP hole punching with no new dependency.** Each device needs to learn its public address and port. The simplest source is a small **address reflection** call on the Relay ("this is the address I see you at"). The Relay already sees that address (§9); returning it to the device adds nothing to what the Relay knows, as long as it stores nothing. Then both sides do a TCP simultaneous open with tokio, and the requester stays the TLS client. This works behind fewer NATs than UDP.
    - **QUIC over UDP with hole punching**, which gets through more NATs. It needs a QUIC library (for example `quinn` with its dependencies). That is a **new dependency** and needs the owner's approval. It also needs the same address reflection.
+   Either way, the phase-2 ADR also amends ADR-0014 §4a (a device accepting a connection from a public address) and ADR-0016 §2 (the reflection call in the Relay's API).
 5. **No stream relay.** A server that forwards the transfer when no direct path exists would be the Relay carrying big files by another name. That contradicts the Relay limit, so it isn't proposed.
 
 #### A3.4 What the Relay and others learn (adds to §9)
-- **The Relay:** an offer and an answer between two mailboxes in one space (padded to 4 KiB, with their timing). Followed by no envelopes, they suggest that two devices are about to transfer something large. With address reflection, it also learns that a device asked for its address, which it already sees. **It sees neither the transfer, nor the file's size, nor its content.**
-- **The other member learns this device's network addresses.** That is new: until now different people reached each other only through the Relay (§1). Local-network candidates also show the internal address of the network the device is on. So **direct transfer is asked for, per space, the first time it's needed:** "To get ‹file› (1.2 GB) from ‹name›, your devices connect directly. ‹name›'s device will see your network address, and yours will see theirs." It is remembered per space and can be turned off in the space's settings. Turned off, big files show A3.1's waiting message.
+- **The Relay:** a request and an offer between two mailboxes in one space, each padded to 4 KiB, with their timing. A request and an offer with no change envelopes after them suggest a direct transfer. With address reflection, it also learns that a device asked for its address, which it already sees. **It sees neither the transfer, nor the file's size, nor its content.**
+- **The other member learns this device's network addresses.** That is new: until now different people reached each other only through the Relay (§1). Local-network candidates also show the internal address of the network the device is on.
+- **So direct transfer is asked for, per space and on each device, before its first use:**
+  - **on the requester:** "To get ‹file› (1.2 GB) from ‹name›, your devices connect directly. ‹name›'s device will see your network address, and yours will see theirs.";
+  - **on the holder, before it first offers:** "‹name› wants to get files from this device directly. Their device will see this device's network address." The holder answers "not allowed" until its person agrees, and the requester shows A3.1's message.
+  Each answer is remembered per space and can be changed in the space's settings.
 - **Networks in between** see a TLS 1.3 connection between two addresses, with its volume and timing. They see neither keys nor content.
 
 #### A3.5 Blob integrity
 - **The record names the blob** by SHA-256 and size, as today (dn-sync §10.3). A blob over 64 MiB also names **`chunks`**: the SHA-256 of the list of its 1 MiB chunks' SHA-256 hashes. The record is signed by its author, so the list is bound to the author's signature.
-- **The receiver:**
+- **The requester:**
   - gets the chunk list first, and checks it against `chunks`;
   - checks each chunk as it arrives, and resumes from the last good chunk;
   - refuses anything past the named size;
   - checks the whole SHA-256 before the blob is used.
-  A peer that sends a bad chunk is disconnected, and the receiver tries another holder.
-- **Before downloading,** the receiver checks free disk space against the named size. A space setting caps the size of a blob that is fetched without asking (owner question 7). The cap stops a member from making everyone download huge files: a member who may add files can name a blob of any size.
+  A holder that sends a bad chunk is disconnected, and the requester tries another holder.
+- **Before downloading,** the requester checks free disk space against the named size, and the space's size cap for downloads without asking (owner question 7). A member who may add files can name a blob of any size, and the cap stops it from making everyone download huge files.
 - **A blob whose record is refused** (§8) is never fetched, and one no record uses any more is deleted (dn-sync §10.3).
 
 ### A4. Changes to the rest of this ADR
-- **§3, entries:** adds `SetStandby`, `StandbyStop` and `DismissRemoval`. `Takeover` gets the fields in A1.3.
-- **§3, "Who the steward is":** a lost steward is replaced by the backup owner (A1), and Open question 3 is answered by A1.
+- **§3, entries:** every entry carries `term` (A1.3). Adds `SetStandby`, `StandbyStop` and `DismissRemoval`. `Takeover` gets the fields in A1.3.
+- **§3, "Who the steward is":** a lost steward is replaced by the backup owner (A1). Open question 3 is answered by A1.
+- **§2, collections:** adds `removal_mark` (A2.1).
 - **§4.3:** the 64 MiB rule changes in phase 2 (A3.1).
-- **§6:** step 1 becomes "every honest device stops delivering at once, through the mark (A2)", and the window and the confirmation change as A2.5 says.
-- **§8:** a backup owner's powers (A1.5) and an owner's powers through marks (A2.4).
-- **§9:** A3.4.
+- **§5.1 and §8 step 1, forks:** a fork is two entries at one position signed by the same key. An old-steward entry and a `Takeover` at one position are settled by A1.4. After a `Takeover`, the current steward names the copy that stands in an equivocation.
+- **§6:** step 1 becomes "every honest device stops delivering as soon as it accepts the mark (A2)". The window and the confirmation change as A2.5 says.
+- **§7, the role table:**
+  - "Mark a member removed at once" is allowed for owners;
+  - "Mark one's own device removed at once" is allowed for every role;
+  - "Be the backup owner" is allowed for owners only.
+- **§8:** a backup owner's powers (A1.5), and an owner's powers through marks (A2.4). Verdicts stay a pure function of the change and the chain. A mark's hold, and the wait before following a `Takeover`, only delay when a device applies a verdict; they never change one.
+- **§9:** A3.4. A claim travels in an ordinary space envelope, so the Relay sees one more fan-out, not a claim.
 - **Appendix A**, new rows:
 
 | Threat | Protection | What remains |
 |---|---|---|
-| The steward is offline and a removal waits | Urgent removal (A2) stops delivery at once; the backup owner takes over after 24 hours (A1) | Devices that are offline; the old key until `Rotate` |
-| A backup owner takes over wrongly | Only the steward's person names it; a 24-hour claim every member sees; any steward entry stops it; removals always stand | A back-dated claim that wins a race against a steward that just came back (A1.5) |
-| A stolen steward device blocks the takeover | — | A steward that is present and hostile (A1.5, §8) |
-| An owner misuses urgent removal | It needs the right to remove; it is signed and shown; the targets' work is held, not lost | Delivery to the targets stops until the steward answers |
+| The steward is offline and a removal waits | Urgent removal (A2) stops delivery once each device accepts the mark; the backup owner takes over after 24 hours (A1) | Devices that are offline; the old key until `Rotate` |
+| A backup owner takes over wrongly | Only the steward's person names it; every device waits 24 hours from its own first sight of the claim; any steward entry signed earlier wins; removals always stand | A back-dated claim that wins a race against a steward that came back during the wait (A1.5) |
+| A stolen steward device blocks or voids the takeover | Reason `lost` removes it and re-keys; removals stand | A steward that is present and hostile, or its key used to back-date (A1.5, §8) |
+| An owner misuses urgent removal | It needs the right to remove, judged under §8; it is signed and shown; the targets' work is held, not lost | Delivery to the targets stops until the steward answers |
 | A big file is swapped in transit | Chunk list and whole-file hash bound to the author's signed record | — |
-| A member learns another's network address | Asked for per space before the first direct transfer | Once allowed, by design |
+| A member learns another's network address, or probes their network | Both sides agree per space; only the requester dials, and only addresses the holder offers | Once allowed, by design |
 
 ### A5. Questions for the owner, with recommended answers
 1. **Who may name the backup owner?** *Recommended:* only the person whose device is the steward (A1.1). If any owner could name one, they could make themselves steward after 24 hours.
-2. **A stolen steward device that stays online can keep stopping takeovers.** Accept this for now, or add an override? An override would need a second owner's countersignature, which two-owner spaces don't have. *Recommended:* accept it, and say it on screen. The remedy is a new space, and a real fix belongs with Open question 4 (an admin countersignature).
-3. **Should an urgent removal lapse after some time?** *Recommended:* no. It ends only through the chain (A2.3). An offline steward then can't readmit someone by silence, and the cost of misuse, delivery stopped to the targets, falls on someone with the right to remove anyway.
+2. **A stolen steward device that stays online can keep stopping takeovers,** and a stolen steward key can void one with a back-dated entry. Accept this for now, or add an override? An override would need a second owner's countersignature, which two-owner spaces don't have. *Recommended:* accept it, and say it on screen. The remedy is a new space, and a real fix belongs with Open question 4 (an admin countersignature).
+3. **Should an urgent removal lapse after some time?** *Recommended:* no. It ends only through the chain (A2.3). Otherwise an offline steward would readmit someone by its silence. The cost of misuse is delivery stopped to the targets, and it can only come from someone with the right to remove.
 4. **Should any member be able to mark its own device removed** (a lost phone)? *Recommended:* yes. It is the same right as removing its own device (§3), only faster.
 5. **Getting through NAT for big files.** *Recommended:*
    - phase 2a: same network and user-opened paths only, with no new dependency and no Relay change;
    - then measure how often it fails;
    - in the phase-2 ADR, choose between address reflection on the Relay with TCP simultaneous open (no new dependency) and QUIC over UDP (a new dependency, for example `quinn`, for the owner to approve).
    No stream relay in either case.
-6. **Direct transfer reveals network addresses between members.** Should it be on by default? *Recommended:* ask per space at the first big file (A3.4), and remember the answer.
+6. **Direct transfer shows network addresses between members.** Should it be on by default? *Recommended:* no. Ask on both devices, per space, before the first transfer (A3.4), and remember the answer.
 7. **The size cap for a blob fetched without asking.** *Recommended:* 4 GiB by default; owners can change it per space. Bigger files show "‹file› is ‹size›. Download?".
 8. **A separate ADR for big files?** *Recommended:* yes. A3 sets its limits; the protocol, the NAT choice and any new dependency go there.
+9. **Organisation spaces.** Should an admin be told of a claim, or be able to name the backup owner? *Recommended:* admins see each `Takeover`, with the claim inside it, in the audit history (§10.4), as they see every chain entry, and naming stays with the steward's person. An admin countersignature is Open question 4.
