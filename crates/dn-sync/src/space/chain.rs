@@ -383,6 +383,12 @@ struct State {
     /// can't take over another's nonce to bring back a `replaces` that was superseded.
     nonces: BTreeSet<[u8; 16]>,
     request_mailbox: Option<Mailbox>,
+    /// Every request mailbox named before, which is never named again: going back to an old
+    /// one would bring back the grants of devices removed since.
+    old_request_mailboxes: Vec<Mailbox>,
+    /// A removal was rotated, and the request mailbox is still the one removed devices hold
+    /// grants for: the next entry names a new one (§3).
+    must_renew_mailbox: bool,
 }
 
 /// A checked space chain.
@@ -567,6 +573,8 @@ impl Chain {
                 applied: BTreeMap::new(),
                 nonces: BTreeSet::new(),
                 request_mailbox: None,
+                old_request_mailboxes: Vec::new(),
+                must_renew_mailbox: false,
             },
         };
         for (i, entry) in entries.iter().enumerate() {
@@ -693,6 +701,11 @@ impl Chain {
         {
             return Err(bad("a removal is followed by a rotation"));
         }
+        if self.st.must_renew_mailbox && !matches!(wire.event, Event::SetRequestMailbox(_)) {
+            return Err(bad(
+                "after a removal and its rotation, the steward names a new request mailbox",
+            ));
+        }
         self.st.at = wire.n;
         let applied = match (&wire.event, prev) {
             (Event::Create(c), None) => self.apply_create(c),
@@ -715,10 +728,15 @@ impl Chain {
             ) => Err(bad("this space entry isn't supported yet")),
             (Event::SetRequestMailbox(m), Some(_)) => {
                 m.owner()?;
-                if self.st.request_mailbox.as_ref() == Some(m) {
-                    return Err(bad("a new request mailbox differs from the one before"));
+                if self.st.request_mailbox.as_ref() == Some(m)
+                    || self.st.old_request_mailboxes.contains(m)
+                {
+                    return Err(bad("a request mailbox is never named twice"));
                 }
-                self.st.request_mailbox = Some(m.clone());
+                if let Some(old) = self.st.request_mailbox.replace(m.clone()) {
+                    self.st.old_request_mailboxes.push(old);
+                }
+                self.st.must_renew_mailbox = false;
                 Ok(())
             }
         };
@@ -930,6 +948,9 @@ impl Chain {
             return Err(bad("a rotation covers exactly the current devices"));
         }
         self.st.epoch = r.epoch;
+        if self.st.must_rotate && self.st.request_mailbox.is_some() {
+            self.st.must_renew_mailbox = true;
+        }
         self.st.must_rotate = false;
         Ok(())
     }
@@ -1089,6 +1110,12 @@ impl Chain {
             return Err(SyncError::AlreadyPaired);
         }
         Ok(())
+    }
+
+    /// Whether a removal still waits for its `Rotate`, or for the new request mailbox after
+    /// it: until then the chain takes no other entry, so the steward answers no other request.
+    pub fn rekey_pending(&self) -> bool {
+        self.st.must_rotate || self.st.must_renew_mailbox
     }
 
     /// The steward's request mailbox, once named.
@@ -1269,6 +1296,32 @@ impl StewardChain {
             }),
         )?;
         Ok((member, entry))
+    }
+
+    /// An invitation's answer: `AddMember` (which names the request) and the new member's
+    /// first `AddDevice`, written together. If the second fails, the first is taken back, so a
+    /// steward that saves after this call ([`super::save`] stores both in one transaction)
+    /// never holds an answered invitation without its device.
+    #[allow(clippy::too_many_arguments)]
+    pub fn invite(
+        &mut self,
+        steward: &DeviceKeys,
+        name: &str,
+        role: Role,
+        keys: &PublicIdentity,
+        kind: DeviceKind,
+        mailbox: Mailbox,
+        answers: Option<Answer>,
+    ) -> Result<(MemberId, [Entry; 2])> {
+        let before = self.chain.clone();
+        let (member, added) = self.add_member(steward, name, role, answers)?;
+        match self.add_device(steward, keys, kind, member, mailbox, None) {
+            Ok(device) => Ok((member, [added, device])),
+            Err(e) => {
+                self.chain = before;
+                Err(e)
+            }
+        }
     }
 
     /// Adds a device of `member` with the current key.

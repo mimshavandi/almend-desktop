@@ -238,10 +238,14 @@ pub enum Refused {
     NotAllowed,
     /// It can't be done as asked; says why.
     Invalid(&'static str),
+    /// A removal waits for its rotation and new request mailbox; send it again later.
+    RekeyPending,
+    /// The same request (signer and nonce) was refused before, for this reason.
+    Again(String),
 }
 
 impl Refused {
-    pub fn code(&self) -> &'static str {
+    pub fn code(&self) -> &str {
         match self {
             Refused::Malformed(_) => "malformed",
             Refused::OtherSpace => "other_space",
@@ -254,8 +258,43 @@ impl Refused {
             Refused::Superseded => "superseded",
             Refused::NotAllowed => "not_allowed",
             Refused::Invalid(_) => "invalid",
+            Refused::RekeyPending => "rekey_pending",
+            Refused::Again(code) => code,
         }
     }
+
+    /// Whether a sender can't change the outcome by sending the same request later: the
+    /// steward then keeps its nonce with this reason ([`record_nonce`]).
+    fn is_final(&self) -> bool {
+        matches!(
+            self,
+            Refused::Superseded | Refused::NotAllowed | Refused::Invalid(_)
+        )
+    }
+}
+
+/// A refusal, with the request to keep in the nonce table when there is one to keep: only a
+/// request whose signer and signature checked, refused for a reason that doesn't pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rejected {
+    pub why: Refused,
+    pub record: Option<Request>,
+}
+
+impl From<Refused> for Rejected {
+    fn from(why: Refused) -> Self {
+        Rejected { why, record: None }
+    }
+}
+
+/// What the nonce table holds for a (`signer`, `nonce`) pair.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Seen {
+    New,
+    /// Answered.
+    Applied,
+    /// Refused, for this reason.
+    Refused(String),
 }
 
 /// A request that passed every check, with what its answer names.
@@ -266,61 +305,71 @@ pub struct Checked {
 }
 
 /// The steward's checks (see the module's docs), against the chain and the nonce table as
-/// they stand, and its clock `now_ms`. `seen` says whether (`signer`, `nonce`) is in the nonce
-/// table ([`nonce_seen`]).
+/// they stand, and its clock `now_ms`. `seen` reads the nonce table ([`nonce_seen`]). A
+/// request refused before is refused again for the same reason ([`Refused::Again`]).
 pub fn check(
     chain: &Chain,
     signed: &SignedRequest,
     now_ms: i64,
-    seen: impl FnOnce(DeviceId, &[u8; 16]) -> Result<bool>,
-) -> Result<std::result::Result<Checked, Refused>> {
+    seen: impl FnOnce(DeviceId, &[u8; 16]) -> Result<Seen>,
+) -> Result<std::result::Result<Checked, Rejected>> {
     let r = match read(&signed.bytes) {
         Ok(r) => r,
-        Err(why) => return Ok(Err(Refused::Malformed(why))),
+        Err(why) => return Ok(Err(Refused::Malformed(why).into())),
     };
     if r.space != chain.space() {
-        return Ok(Err(Refused::OtherSpace));
+        return Ok(Err(Refused::OtherSpace.into()));
     }
     let Some(signer) = chain.device(r.signer).filter(|d| d.removed.is_none()) else {
-        return Ok(Err(Refused::NotAMember));
+        return Ok(Err(Refused::NotAMember.into()));
     };
     if signer
         .keys
         .verify_strict(&signed.bytes, &signed.signature)
         .is_err()
     {
-        return Ok(Err(Refused::BadSignature));
+        return Ok(Err(Refused::BadSignature.into()));
     }
     let lifetime = r.expires_at.checked_sub(r.signed_at);
     if lifetime.is_none_or(|l| l <= 0 || l > MAX_LIFETIME_MS) {
         return Ok(Err(Refused::Malformed(
             "`expires_at` is after `signed_at`, by 7 days at most".into(),
-        )));
+        )
+        .into()));
     }
     if r.signed_at > now_ms.saturating_add(CLOCK_SKEW_MS) {
-        return Ok(Err(Refused::FromTheFuture));
+        return Ok(Err(Refused::FromTheFuture.into()));
     }
     if now_ms > r.expires_at {
-        return Ok(Err(Refused::Expired));
+        return Ok(Err(Refused::Expired.into()));
     }
     let hash = signed.hash();
     if chain.answered(&hash) {
-        return Ok(Err(Refused::AlreadyAnswered));
+        return Ok(Err(Refused::AlreadyAnswered.into()));
     }
-    if chain.nonce_applied(&r.nonce) || seen(r.signer, &r.nonce)? {
-        return Ok(Err(Refused::Replayed));
+    if chain.nonce_applied(&r.nonce) {
+        return Ok(Err(Refused::Replayed.into()));
     }
-    if let Some((kind, target)) = r.ask.scope()
+    match seen(r.signer, &r.nonce)? {
+        Seen::New => {}
+        Seen::Applied => return Ok(Err(Refused::Replayed.into())),
+        Seen::Refused(code) => return Ok(Err(Refused::Again(code).into())),
+    }
+    if chain.rekey_pending() {
+        return Ok(Err(Refused::RekeyPending.into()));
+    }
+    let refused = if let Some((kind, target)) = r.ask.scope()
         && chain.applied_nonce(kind, &target) != r.replaces
     {
-        return Ok(Err(Refused::Superseded));
-    }
-    if r.ask.scope().is_none() && r.replaces.is_some() {
-        return Ok(Err(Refused::Superseded));
-    }
-    let member = signer.member;
-    if let Err(refused) = allowed(chain, member, &r.ask) {
-        return Ok(Err(refused));
+        Some(Refused::Superseded)
+    } else if r.ask.scope().is_none() && r.replaces.is_some() {
+        Some(Refused::Superseded)
+    } else {
+        allowed(chain, signer.member, &r.ask).err()
+    };
+    if let Some(why) = refused {
+        let record = why.is_final().then(|| r.clone());
+        return Ok(Err(Rejected { why, record }));
     }
     Ok(Ok(Checked {
         answer: Answer {
@@ -495,8 +544,16 @@ pub fn refuse(
     })
 }
 
-/// Reads a refusal and checks it was signed by the chain's current steward.
+/// The most a refusal may be, and its reason.
+const MAX_REFUSAL: usize = 512;
+const MAX_REASON: usize = 32;
+
+/// Reads a refusal: bounded, signed by the chain's current steward, one canonical JSON
+/// object, for this space, with a reason of lowercase letters and `_`.
 pub fn read_refusal(chain: &Chain, bytes: &[u8], signature: &[u8; 64]) -> Result<Refusal> {
+    if bytes.len() > MAX_REFUSAL {
+        return Err(SyncError::Protocol("a refusal that is too large"));
+    }
     let steward = chain
         .device(chain.steward())
         .ok_or(SyncError::UnknownDevice)?
@@ -505,8 +562,22 @@ pub fn read_refusal(chain: &Chain, bytes: &[u8], signature: &[u8; 64]) -> Result
     let body = bytes
         .strip_prefix(REFUSAL_PREFIX)
         .ok_or(SyncError::Protocol("not a refusal"))?;
-    let w: RefusalWire =
+    let value: Value =
         serde_json::from_slice(body).map_err(|_| SyncError::Protocol("unreadable refusal"))?;
+    if canonical_json(&value).ok().as_deref() != Some(body) {
+        return Err(SyncError::Protocol("a refusal not in canonical JSON"));
+    }
+    let w: RefusalWire =
+        serde_json::from_value(value).map_err(|_| SyncError::Protocol("unreadable refusal"))?;
+    if w.reason.is_empty()
+        || w.reason.len() > MAX_REASON
+        || !w
+            .reason
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b == b'_')
+    {
+        return Err(SyncError::Protocol("a refusal with a bad reason"));
+    }
     let space = crate::change::GroupId(
         b64::decode_array::<16>(&w.space).ok_or(SyncError::Protocol("bad space"))?,
     );
@@ -524,48 +595,74 @@ pub fn read_refusal(chain: &Chain, bytes: &[u8], signature: &[u8; 64]) -> Result
 
 pub(crate) const MIGRATION: &str = "
 -- The steward's table of request nonces (ADR-0035 §3): a (signer, nonce) pair is used once,
--- and kept until the request expires.
+-- and kept until the request expires. `refused` is the reason code of a refused request,
+-- NULL for an answered one.
 CREATE TABLE sync_space_request_nonces (
     space      BLOB    NOT NULL CHECK (length(space) = 16),
     signer     BLOB    NOT NULL CHECK (length(signer) = 16),
     nonce      BLOB    NOT NULL CHECK (length(nonce) = 16),
     expires_at INTEGER NOT NULL,
+    refused    TEXT,
     PRIMARY KEY (space, signer, nonce)
 ) WITHOUT ROWID;
 CREATE INDEX sync_space_request_nonces_expiry ON sync_space_request_nonces (expires_at);
 ";
 
-/// Whether (`signer`, `nonce`) was used in `space`.
+/// What the nonce table holds for (`signer`, `nonce`) in `space`.
 pub fn nonce_seen(
     conn: &rusqlite::Connection,
     space: &SpaceId,
     signer: DeviceId,
     nonce: &[u8; 16],
-) -> Result<bool> {
-    let n: i64 = conn.query_row(
-        "SELECT count(*) FROM sync_space_request_nonces WHERE space = ?1 AND signer = ?2 AND nonce = ?3",
-        rusqlite::params![space.0.as_slice(), signer.0.as_slice(), nonce.as_slice()],
-        |r| r.get(0),
-    )?;
-    Ok(n > 0)
+) -> Result<Seen> {
+    let row: Option<Option<String>> = conn
+        .query_row(
+            "SELECT refused FROM sync_space_request_nonces WHERE space = ?1 AND signer = ?2 AND nonce = ?3",
+            rusqlite::params![space.0.as_slice(), signer.0.as_slice(), nonce.as_slice()],
+            |r| r.get(0),
+        )
+        .map(Some)
+        .or_else(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            e => Err(e),
+        })?;
+    Ok(match row {
+        None => Seen::New,
+        Some(None) => Seen::Applied,
+        Some(Some(code)) => Seen::Refused(code),
+    })
 }
 
-/// Records a request's nonce until it expires. The chain isn't in this database, so the two
-/// writes aren't atomic: the steward stores the answering entry first and records the nonce
-/// after, since [`check`] finds an answered request before a replayed nonce. A crash in
-/// between leaves the request answered; one before leaves it to be answered on resend.
-/// For a refusal it records the nonce before sending it.
+/// Keeps a request's nonce: an answered one ([`Checked::request`], `refused` `None`), or one
+/// refused for good ([`Rejected::record`], with its reason). Kept until the request expires,
+/// but never past `now_ms` plus the longest lifetime and the clock skew, so the table stays
+/// bounded by what devices can send in that time.
+///
+/// The chain isn't in this database, so the two writes aren't atomic: the steward stores the
+/// answering entry first and records the nonce after, since [`check`] finds an answered
+/// request before a replayed nonce. A crash in between leaves the request answered; one
+/// before leaves it to be answered on resend. A refusal is recorded before it is sent.
 ///
 /// A sender that gets `already_answered` or `replayed` reads the chain before taking it as a
 /// failure: the request may have been applied.
-pub fn record_nonce(conn: &rusqlite::Connection, space: &SpaceId, request: &Request) -> Result<()> {
+pub fn record_nonce(
+    conn: &rusqlite::Connection,
+    space: &SpaceId,
+    request: &Request,
+    refused: Option<&Refused>,
+    now_ms: i64,
+) -> Result<()> {
+    let keep_until = request
+        .expires_at
+        .min(now_ms.saturating_add(MAX_LIFETIME_MS + CLOCK_SKEW_MS));
     conn.execute(
-        "INSERT INTO sync_space_request_nonces (space, signer, nonce, expires_at) VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO sync_space_request_nonces (space, signer, nonce, expires_at, refused) VALUES (?1, ?2, ?3, ?4, ?5)",
         rusqlite::params![
             space.0.as_slice(),
             request.signer.0.as_slice(),
             request.nonce.as_slice(),
-            request.expires_at
+            keep_until,
+            refused.map(|r| r.code().to_owned())
         ],
     )?;
     Ok(())

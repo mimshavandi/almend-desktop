@@ -57,12 +57,12 @@ fn ask(by: &DeviceKeys, chain: &Chain, a: Ask) -> SignedRequest {
     sign(by, &chain.space(), a, None, NOW, NOW + DAY).unwrap()
 }
 
-fn never_seen(_: DeviceId, _: &[u8; 16]) -> Result<bool> {
-    Ok(false)
+fn never_seen(_: DeviceId, _: &[u8; 16]) -> Result<Seen> {
+    Ok(Seen::New)
 }
 
 fn verdict(chain: &Chain, r: &SignedRequest) -> std::result::Result<Checked, Refused> {
-    check(chain, r, NOW, never_seen).unwrap()
+    check(chain, r, NOW, never_seen).unwrap().map_err(|e| e.why)
 }
 
 fn new_device_ask() -> Ask {
@@ -172,7 +172,7 @@ fn the_steward_checks_the_envelope_in_order() {
     };
     let r = ask(by, &chain, leave);
     assert_eq!(
-        check(&chain, &r, NOW, |_, _| Ok(true)).unwrap(),
+        verdict_with(&chain, &r, Seen::Applied),
         Err(Refused::Replayed)
     );
 
@@ -427,29 +427,190 @@ fn an_entry_answers_a_request_once() {
     assert!(w.sc.rotate(&w.steward, Some(checked.answer)).is_err());
 }
 
+fn verdict_with(
+    chain: &Chain,
+    r: &SignedRequest,
+    seen: Seen,
+) -> std::result::Result<Checked, Refused> {
+    check(chain, r, NOW, |_, _| Ok(seen))
+        .unwrap()
+        .map_err(|e| e.why)
+}
+
 #[test]
 fn the_nonce_table_keeps_a_pair_until_the_request_expires() {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
     conn.execute_batch(MIGRATION).unwrap();
     let w = world();
     let space = w.sc.chain().space();
-    let r = ask(&w.viewer.1, w.sc.chain(), Ask::Rotate {});
+    let r = ask(&w.steward, w.sc.chain(), Ask::Rotate {});
     let req = read(&r.bytes).unwrap();
-    assert!(!nonce_seen(&conn, &space, req.signer, &req.nonce).unwrap());
-    record_nonce(&conn, &space, &req).unwrap();
-    assert!(nonce_seen(&conn, &space, req.signer, &req.nonce).unwrap());
-    assert!(record_nonce(&conn, &space, &req).is_err());
-    assert!(!nonce_seen(&conn, &GroupId::random().unwrap(), req.signer, &req.nonce).unwrap());
+    let seen = |req: &Request| nonce_seen(&conn, &space, req.signer, &req.nonce).unwrap();
+    assert_eq!(seen(&req), Seen::New);
+    record_nonce(&conn, &space, &req, None, NOW).unwrap();
+    assert_eq!(seen(&req), Seen::Applied);
+    assert!(record_nonce(&conn, &space, &req, None, NOW).is_err());
+    assert_eq!(
+        nonce_seen(&conn, &GroupId::random().unwrap(), req.signer, &req.nonce).unwrap(),
+        Seen::New
+    );
     assert_eq!(prune_nonces(&conn, req.expires_at).unwrap(), 0);
     assert_eq!(prune_nonces(&conn, req.expires_at + 1).unwrap(), 1);
-    assert!(!nonce_seen(&conn, &space, req.signer, &req.nonce).unwrap());
+    assert_eq!(seen(&req), Seen::New);
     // Wired through `check`.
-    record_nonce(&conn, &space, &req).unwrap();
+    record_nonce(&conn, &space, &req, None, NOW).unwrap();
     let got = check(w.sc.chain(), &r, NOW, |s, n| {
         nonce_seen(&conn, &space, s, n)
     })
     .unwrap();
-    assert_eq!(got, Err(Refused::Replayed));
+    assert_eq!(got.map_err(|e| e.why), Err(Refused::Replayed));
+
+    // Kept no longer than the longest lifetime from now, whatever the request says.
+    let mut far = req.clone();
+    far.nonce = [7; 16];
+    far.expires_at = NOW + 100 * DAY;
+    record_nonce(&conn, &space, &far, None, NOW).unwrap();
+    assert_eq!(prune_nonces(&conn, NOW + 2 * DAY).unwrap(), 1);
+    assert_eq!(
+        prune_nonces(&conn, NOW + MAX_LIFETIME_MS + CLOCK_SKEW_MS + 1).unwrap(),
+        1
+    );
+}
+
+#[test]
+fn a_request_refused_for_good_is_refused_again_for_the_same_reason() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(MIGRATION).unwrap();
+    let w = world();
+    let chain = w.sc.chain();
+    let space = chain.space();
+    let r = ask(&w.viewer.1, chain, Ask::Rotate {});
+    let rejected = check(chain, &r, NOW, never_seen).unwrap().unwrap_err();
+    assert_eq!(rejected.why, Refused::NotAllowed);
+    let req = rejected
+        .record
+        .expect("kept: the signer checked and it's final");
+    record_nonce(&conn, &space, &req, Some(&rejected.why), NOW).unwrap();
+    let again = check(chain, &r, NOW, |s, n| nonce_seen(&conn, &space, s, n)).unwrap();
+    assert_eq!(
+        again.map_err(|e| e.why),
+        Err(Refused::Again("not_allowed".into()))
+    );
+
+    // What can pass, or wasn't checked to come from the signer, isn't kept.
+    let early = sign(
+        &w.viewer.1,
+        &space,
+        Ask::Rotate {},
+        None,
+        NOW + DAY,
+        NOW + 2 * DAY,
+    )
+    .unwrap();
+    let rejected = check(chain, &early, NOW, never_seen).unwrap().unwrap_err();
+    assert_eq!(rejected.why, Refused::FromTheFuture);
+    assert_eq!(rejected.record, None);
+    let mut forged = ask(&w.viewer.1, chain, Ask::Rotate {});
+    forged.signature = w.owner2.1.sign(&forged.bytes);
+    let rejected = check(chain, &forged, NOW, never_seen).unwrap().unwrap_err();
+    assert_eq!(rejected.why, Refused::BadSignature);
+    assert_eq!(rejected.record, None);
+}
+
+#[test]
+fn requests_wait_while_a_removal_waits_for_its_new_request_mailbox() {
+    let mut w = world();
+    let first = DeviceKeys::generate().unwrap().public();
+    w.sc.set_request_mailbox(&w.steward, mailbox(&first))
+        .unwrap();
+    w.sc.remove_device(&w.steward, w.viewer.1.id(), w.steward.id(), 0, None)
+        .unwrap();
+    let chain = w.sc.chain();
+    assert!(chain.rekey_pending());
+    let r = ask(&w.steward, chain, Ask::Rotate {});
+    let rejected = check(chain, &r, NOW, never_seen).unwrap().unwrap_err();
+    assert_eq!(rejected.why, Refused::RekeyPending);
+    assert_eq!(rejected.record, None);
+    // The chain takes nothing else until then.
+    assert!(w.sc.rotate(&w.steward, None).is_err());
+    let second = DeviceKeys::generate().unwrap().public();
+    w.sc.set_request_mailbox(&w.steward, mailbox(&second))
+        .unwrap();
+    assert!(!w.sc.chain().rekey_pending());
+    assert!(verdict(w.sc.chain(), &r).is_ok());
+}
+
+#[test]
+fn an_invitation_is_answered_with_both_entries_or_neither() {
+    let mut w = world();
+    let before = w.sc.chain().entries().len();
+    let d = DeviceKeys::generate().unwrap().public();
+    let r = ask(
+        &w.steward,
+        w.sc.chain(),
+        Ask::Invite {
+            name: "Cy".into(),
+            role: Role::Viewer,
+            device: b64::encode(&d.to_bytes()),
+            device_kind: "desktop".into(),
+            mailbox: mailbox(&d),
+        },
+    );
+    let checked = verdict(w.sc.chain(), &r).unwrap();
+    // The device fails (already in the space): the AddMember is taken back too.
+    let viewer = w.viewer.1.public();
+    assert!(
+        w.sc.invite(
+            &w.steward,
+            "Cy",
+            Role::Viewer,
+            &viewer,
+            DeviceKind::Desktop,
+            mailbox(&viewer),
+            Some(checked.answer.clone())
+        )
+        .is_err()
+    );
+    assert_eq!(w.sc.chain().entries().len(), before);
+    assert!(!w.sc.chain().answered(&r.hash()));
+    let (member, _) =
+        w.sc.invite(
+            &w.steward,
+            "Cy",
+            Role::Viewer,
+            &d,
+            DeviceKind::Desktop,
+            mailbox(&d),
+            Some(checked.answer),
+        )
+        .unwrap();
+    assert!(w.sc.chain().answered(&r.hash()));
+    assert_eq!(w.sc.chain().device(d.id()).unwrap().member, member);
+}
+
+#[test]
+fn a_refusal_must_be_small_canonical_and_name_a_plain_reason() {
+    let w = world();
+    let chain = w.sc.chain();
+    let space = b64::encode(&chain.space().0);
+    let hash = b64::encode(&[1u8; 32]);
+    let signed = |body: String| {
+        let mut bytes = b"dn-space-refusal v1\n".to_vec();
+        bytes.extend(body.into_bytes());
+        let sig = w.steward.sign(&bytes);
+        read_refusal(chain, &bytes, &sig)
+    };
+    let good = format!("{{\"reason\":\"invalid\",\"request\":\"{hash}\",\"space\":\"{space}\"}}");
+    assert!(signed(good.clone()).is_ok());
+    for bad in [
+        good.replace("{", "{ "),
+        format!("{{\"space\":\"{space}\",\"reason\":\"invalid\",\"request\":\"{hash}\"}}"),
+        good.replace("invalid", "Invalid"),
+        good.replace("invalid", &"x".repeat(MAX_REASON + 1)),
+        good.replace("invalid", &"x".repeat(MAX_REFUSAL)),
+    ] {
+        assert!(signed(bad.clone()).is_err(), "{bad}");
+    }
 }
 
 #[test]
