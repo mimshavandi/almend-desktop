@@ -4,7 +4,7 @@
 // the bar's "…" menu (Design System ArtifactHeader).
 // The sandbox package is loaded only when an artifact is shown (its renderers are large).
 
-import { ArrowLeft, Code2, FileText, Image, LayoutTemplate, Network, Sparkles } from "lucide-react";
+import { ArrowLeft, ChevronDown, FileCode, FileText, Image, LayoutTemplate, Network, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import type { ArtifactView as SandboxView, Artifact as SandboxArtifact, FixRequest, KeyPress } from "@dn-artifacts";
@@ -15,6 +15,7 @@ import { isMac, usesArtifactWebview } from "../platform";
 import type { ArtifactCapability, ArtifactDetail, ArtifactSummary, ArtifactType, ArtifactVersionView, Id } from "../ipc/types";
 import { ArtifactMenu, type PermissionSummary } from "./ArtifactMenu";
 import { ArtifactPermissions, type ModelLine } from "./ArtifactPermissions";
+import { DropdownMenu } from "./DropdownMenu";
 import { Button, ICON, InlineMessage } from "./primitives";
 
 /** Lower-case hex SHA-256 of `text` (UTF-8), as the bridge's `content_hash` makes it. */
@@ -76,6 +77,21 @@ export function typeLabel(t: ArtifactType): string {
   }
 }
 
+/** Tabs shown in the strip; the rest are behind a "N more" menu. */
+export const MAX_TABS = 4;
+
+/**
+ * The artifacts that get a tab: the open one and the newest others, up to {@link MAX_TABS}, in
+ * their own order; `more` is the rest.
+ */
+export function splitTabs<T extends { id: string }>(all: T[], openId: string | undefined): { tabs: T[]; more: T[] } {
+  if (all.length <= MAX_TABS) return { tabs: all, more: [] };
+  const keep = new Set<string>();
+  if (openId !== undefined) keep.add(openId);
+  for (let i = all.length - 1; i >= 0 && keep.size < MAX_TABS; i--) keep.add(all[i]!.id);
+  return { tabs: all.filter((a) => keep.has(a.id)), more: all.filter((a) => !keep.has(a.id)) };
+}
+
 export function TypeIcon({ type }: { type: ArtifactType }): ReactElement {
   const Icon =
     type.kind === "markdown"
@@ -85,7 +101,7 @@ export function TypeIcon({ type }: { type: ArtifactType }): ReactElement {
         : type.kind === "mermaid"
           ? Network
           : type.kind === "code"
-            ? Code2
+            ? FileCode
             : LayoutTemplate;
   return <Icon {...ICON} aria-hidden="true" />;
 }
@@ -183,6 +199,7 @@ export function ArtifactPane(p: ArtifactPaneProps) {
   const latest = useRef(p);
   latest.current = p;
   const hasDetail = p.detail !== null;
+  const { tabs, more } = splitTabs(p.artifacts, p.detail?.id);
   // The app's own repairs of an error (autoRepair.ts): a bounded loop, with its state outside the
   // pane, only for what the model made in this session, and only in the chat that is open.
   const waiting = useRef<FixRequest | null>(null);
@@ -407,7 +424,7 @@ export function ArtifactPane(p: ArtifactPaneProps) {
         <div className="artifact-pane-body">
           {p.artifacts.length > 1 && (
             <nav className="artifact-list" aria-label="Artifacts in this chat">
-              {p.artifacts.map((a) => (
+              {tabs.map((a) => (
                 <button
                   key={a.id}
                   type="button"
@@ -420,6 +437,25 @@ export function ArtifactPane(p: ArtifactPaneProps) {
                   <span>{a.title}</span>
                 </button>
               ))}
+              {more.length > 0 && (
+                <DropdownMenu
+                  label={`${more.length} more artifacts in this chat`}
+                  trigger={<ChevronDown {...ICON} aria-hidden="true" />}
+                  text={`${more.length} more`}
+                  align="start"
+                  testId="artifact-more"
+                  entries={more
+                    .slice()
+                    .reverse()
+                    .map((a) => ({
+                      kind: "item" as const,
+                      label: a.title,
+                      icon: <TypeIcon type={a.artifact_type} />,
+                      failure: "Couldn't open the artifact",
+                      run: () => p.onOpen(a.id),
+                    }))}
+                />
+              )}
             </nav>
           )}
           {loadError !== null && <InlineMessage tone="error">{loadError}</InlineMessage>}

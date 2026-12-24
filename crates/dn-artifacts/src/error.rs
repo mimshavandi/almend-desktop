@@ -78,6 +78,13 @@ pub enum ArtifactError {
     #[error("{0}")]
     InvalidDoc(String),
 
+    /// `capabilities` on an artifact that runs no code (code, markdown, diagram, image).
+    #[error(
+        "only `html` and `react` artifacts can ask for `capabilities`: this one runs no code, so \
+         leave `capabilities` out"
+    )]
+    CapabilitiesNeedCode,
+
     /// A multi-file artifact's files break a rule (ADR-0024 §2), phrased for the model.
     #[error("{0}")]
     InvalidFiles(String),

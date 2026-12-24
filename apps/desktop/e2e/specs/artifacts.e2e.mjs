@@ -360,6 +360,29 @@ describe("artifacts", () => {
     });
   }
 
+  // A model that makes the same artifact again and again is stopped with a note, and the pane
+  // never shows more than a few tabs: the rest are behind "N more".
+  it("a runaway model is stopped, and its artifacts don't flood the tab strip", async () => {
+    await (await byTestId("new-chat")).click();
+    await send("Make runaway artifacts");
+    await browser.waitUntil(async () => /Stopped: the model made something new with/.test(await browser.execute(() => document.body.innerText)), {
+      timeout: 60_000,
+      timeoutMsg: "the run was never stopped",
+    });
+    await setPane(true);
+    const tabs = await $$('[data-testid="artifact-tab"]');
+    expect(tabs.length).toBeLessThanOrEqual(4);
+  });
+
+  // A refused call shows Failed, never Done.
+  it("a refused artifact call shows as failed", async () => {
+    await (await byTestId("new-chat")).click();
+    await send("Make a refused artifact");
+    const failed = await byTestId("tool-outcome-failed");
+    await failed.waitForExist({ timeout: 30_000, timeoutMsg: "the refused call never showed as failed" });
+    expect(await browser.execute(() => document.body.innerText)).not.toMatch(/Create artifact\s*\n?\s*Done/);
+  });
+
   // ADR-0024 §2: a multi-file artifact goes through the store and IPC with its file table, and
   // the frame links its modules, JSON and CSS (on Windows, in the artifact webview).
   it("a multi-file React artifact renders, its modules linked in the frame", async () => {
