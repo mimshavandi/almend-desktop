@@ -1437,14 +1437,14 @@ fn a_takeover_dated_ahead_that_fails_its_checks_is_refused_not_awaited() {
 }
 
 /// A device that was offline for the whole window holds the old steward's entry as an
-/// ordinary one, then gets the claim and the takeover at once, 9 days after the claim:
-/// after the claim would have expired at a first sight with no co-signature.
+/// ordinary one, then gets the claim and the takeover at once, 6 days after the claim: it
+/// follows a day later, before the claim ends.
 fn offline_all_along(
     w: &World,
     back: &StewardChain,
     t: &Entry,
 ) -> (rusqlite::Connection, Chain, Followed) {
-    offline_until(w, back, t, NOW + standby::MAX_AGE_MS + 2 * DAY)
+    offline_until(w, back, t, TAKEN + 5 * DAY)
 }
 
 /// [`offline_all_along`], coming back at `late`.
@@ -1594,7 +1594,7 @@ fn without_a_co_signer_a_device_offline_all_along_takes_the_old_keys_date() {
         sc.checkpoint(&w.ana, &Vector::default(), &[1; 32]).unwrap();
     });
     // Back within the claim's 7 days, it ranks by that date.
-    let (_, device, outcome) = offline_until(&w, &back_dated, &t, TAKEN + 5 * DAY);
+    let (_, device, outcome) = offline_all_along(&w, &back_dated, &t);
     assert_eq!(outcome, Followed::Lost);
     assert_eq!(device.steward(), w.ana.id());
     // Back later, it doesn't take the claim at all.
@@ -1609,7 +1609,7 @@ fn without_a_co_signer_a_device_offline_all_along_takes_the_old_keys_date() {
 }
 
 #[test]
-fn with_a_co_signer_a_claim_first_seen_after_7_days_is_followed_after_the_devices_wait() {
+fn with_a_co_signer_a_device_still_at_based_on_catches_up_after_7_days_within_30() {
     for reason in [Reason::Offline, Reason::Lost] {
         let w = world_with(reason);
         let (_, t) = takeover(&w);
@@ -1631,6 +1631,56 @@ fn with_a_co_signer_a_claim_first_seen_after_7_days_is_followed_after_the_device
             Followed::Now { .. }
         ));
         assert_eq!(device.steward(), w.ben.1.id());
+    }
+    // Up to 30 days after the co-signature (signed at `NOW`), not after.
+    let w = world();
+    let (_, t) = takeover(&w);
+    let cap = NOW + standby::MAX_LATE_MS;
+    let (c, mut device) = (conn(), w.based.clone());
+    assert_eq!(
+        follow(&c, &mut device, t.clone(), cap).unwrap(),
+        Followed::At(cap + WAIT_MS)
+    );
+    for at in [cap + 1, NOW + 200 * DAY] {
+        let (c, mut device) = (conn(), w.based.clone());
+        assert_eq!(
+            follow(&c, &mut device, t.clone(), at).unwrap(),
+            Followed::Refused(standby::Refused::Expired)
+        );
+        assert_eq!(device.head(), w.based.head());
+    }
+}
+
+#[test]
+fn with_a_co_signer_a_claim_past_its_end_voids_nothing_on_a_device_with_later_entries() {
+    let w = world();
+    let (mut ben_sc, t) = takeover(&w);
+    ben_sc
+        .remove_member(&w.ben.1, w.cy.0, w.ben.1.id(), &[(w.cy.1.id(), 0)], None)
+        .unwrap();
+    let back = old_steward(&w, at_1h, |sc| {
+        sc.checkpoint(&w.ana, &Vector::default(), &[1; 32]).unwrap();
+    });
+    // Refused at first sight already, even inside the 24 hours before the claim ends.
+    for at in [
+        NOW + standby::MAX_AGE_MS + HOUR,
+        NOW + standby::MAX_AGE_MS + 2 * DAY,
+        NOW + 200 * DAY,
+    ] {
+        let (c, mut device) = (conn(), back.chain().clone());
+        assert_eq!(
+            follow(&c, &mut device, t.clone(), at).unwrap(),
+            Followed::Refused(standby::Refused::Expired)
+        );
+        assert_eq!(device.steward(), w.ana.id());
+        // Nor is its branch kept as a losing one, cutoffs and all.
+        let branch = ben_sc.chain().entries()[w.based.entries().len()..].to_vec();
+        let err = keep_losing_branch(&c, &mut device, &branch, at);
+        let ended = at > NOW + standby::MAX_AGE_MS + WAIT_MS;
+        assert!(
+            matches!(err, Err(SyncError::Protocol(m)) if !ended || m.contains("could be taken over"))
+        );
+        assert!(held(&c, &device).unwrap().is_empty());
     }
 }
 

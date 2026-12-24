@@ -30,11 +30,17 @@
 //! without a co-signature no later than [`HOLD_AFTER_MS`] after first sight: an old-steward
 //! entry at that position after that is refused.
 //!
+//! **A claim past its end** (7 days, plus 24 hours) voids nothing: a device that holds
+//! entries after its `based_on` refuses its `Takeover`, co-signed or not. Only a device still
+//! at `based_on` in a co-signed space follows such a `Takeover`, up to
+//! [`standby::MAX_LATE_MS`] after the co-signature ([`standby::check_with_takeover`]).
+//!
 //! **What callers must do.** A device runs [`standby::check`] and [`standby::see`] when a
 //! claim arrives, not only when its `Takeover` does: first sight starts the wait, and
 //! [`hold_until`] needs it. Every check here runs before any replay of the chain, and the
 //! old steward's key can sign any number of entries, so a caller rate-limits the peers whose
-//! rival branches ([`keep_losing_branch`]) or races fail. No caller in this crate does yet.
+//! rival branches ([`keep_losing_branch`]) or races fail. No caller in this crate does yet
+//! (#1540).
 //!
 //! **The losing branch is void, but its cutoffs stand** ([`keep_voided`], [`held`]): a
 //! `RemoveMember`, `RemoveDevice`, or `SetRole` to a lower role from it holds its target, as
@@ -164,9 +170,10 @@ pub fn hold_until(
     Ok(until)
 }
 
-/// When a claim with no co-signature can no longer be taken over: 7 days after it, and the
-/// 24 hours after that. An old-steward entry [`hold_until`] held is applied then, so a
-/// `Takeover` racing it after that is refused.
+/// When a claim can no longer be taken over on a device that holds entries after its
+/// `based_on`: 7 days after it, and the 24 hours after that. An old-steward entry
+/// [`hold_until`] held is applied then, so a `Takeover` racing it after that is refused,
+/// co-signed or not.
 fn claim_end(claimed_at: i64) -> i64 {
     claimed_at.saturating_add(standby::MAX_AGE_MS + standby::WAIT_MS)
 }
@@ -217,7 +224,9 @@ pub fn follow(
     if entry.signed_at()? > now_ms.saturating_add(standby::AHEAD_MS) {
         return Ok(Followed::At(entry.signed_at()? - standby::AHEAD_MS));
     }
-    if n < held && t.cosign.is_none() && now_ms > claim_end(claimed_at) {
+    // On a device that holds entries after `based_on`, a claim past its end voids nothing,
+    // co-signed or not: the `Takeover`'s own date is the standby's to choose.
+    if n < held && now_ms > claim_end(claimed_at) {
         return Ok(Followed::Refused(standby::Refused::Expired));
     }
     // The chain as the claim found it: what came after `based_on`, on either branch, has no
@@ -226,7 +235,13 @@ pub fn follow(
     let first = match standby::first_seen(conn, &base.space(), &signed.hash())? {
         Some(first) => first,
         None => {
-            match standby::check_with_takeover(&base, &signed, cosign_of(&t)?.as_ref(), now_ms)? {
+            match standby::check_with_takeover(
+                &base,
+                &signed,
+                cosign_of(&t)?.as_ref(),
+                now_ms,
+                n == held,
+            )? {
                 Ok(checked) => standby::see(conn, &base, &checked, now_ms)?,
                 Err(why) => return Ok(Followed::Refused(why)),
             }
@@ -485,7 +500,7 @@ pub fn keep_losing_branch(
                 ));
             }
             let claimed_at = standby::read(&claim_of(&t)?.bytes)?.signed_at;
-            if t.cosign.is_none() && now_ms > claim_end(claimed_at) {
+            if now_ms > claim_end(claimed_at) {
                 return Err(SyncError::Protocol(
                     "that takeover came after its claim could be taken over: not kept",
                 ));

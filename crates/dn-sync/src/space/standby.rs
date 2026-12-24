@@ -223,20 +223,38 @@ pub fn check(
     check_at(chain, signed, cosign, now_ms, false)
 }
 
-/// [`check`], for the claim of a `Takeover` the chain has accepted: in a space that needs a
-/// co-signature, a claim more than 7 days old is still taken. The chain holds the
-/// `Takeover` to within 7 days of the claim and 24 hours after the co-signature, and the
-/// co-signer refused a back-dated claim, so a device that comes back later than that still
-/// follows, after its own 24 hours. Without a co-signature a device judges the claim's age
-/// by its own clock, and an expired claim stays refused.
+/// [`check`], for the claim of a `Takeover` the chain has accepted, on a device whose head
+/// is still the claim's `based_on` (`at_head`): in a space that needs a co-signature, a
+/// claim more than 7 days old is still taken, up to [`MAX_LATE_MS`] after the
+/// co-signature. The chain holds the `Takeover` to within 7 days of the claim and 24 hours
+/// after the co-signature, and the co-signer refused a back-dated claim, so a device that
+/// was offline that whole time catches up, after its own 24 hours. It voids nothing: it
+/// holds no entry after `based_on`. A device that does, or a space with no co-signature,
+/// judges the claim's age by its own clock, and an expired claim stays refused.
 pub fn check_with_takeover(
     chain: &Chain,
     signed: &SignedClaim,
     cosign: Option<&SignedCosign>,
     now_ms: i64,
+    at_head: bool,
 ) -> Result<std::result::Result<CheckedClaim, Refused>> {
-    check_at(chain, signed, cosign, now_ms, needs_cosign(chain))
+    // A co-signature where none is needed is refused below ([`check_cosign`]).
+    let late_ok = at_head
+        && match cosign {
+            Some(m) => match read_cosign(&m.bytes) {
+                Ok(c) => now_ms <= c.signed_at.saturating_add(MAX_LATE_MS),
+                Err(SyncError::Protocol(why)) => return Ok(Err(Refused::Cosign(why))),
+                Err(e) => return Err(e),
+            },
+            None => false,
+        };
+    check_at(chain, signed, cosign, now_ms, late_ok)
 }
+
+/// How long after its co-signature a device still at a claim's `based_on` first sees a
+/// co-signed claim and follows its `Takeover` ([`check_with_takeover`]): 30 days. Past that,
+/// a claim held back that long doesn't take over a device that was dormant for months.
+pub const MAX_LATE_MS: i64 = 30 * 24 * HOUR_MS;
 
 fn check_at(
     chain: &Chain,
