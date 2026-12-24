@@ -464,8 +464,6 @@ struct State {
     nonces: BTreeSet<[u8; 16]>,
     /// The last `SetStandby` that named a device, until one clears it.
     standby: Option<Designation>,
-    /// Every device a `SetStandby` ever named, with the position where it was first named.
-    named: BTreeMap<DeviceId, u64>,
     /// After a `Takeover` with reason `lost`: the old steward device, which the next entry
     /// removes.
     must_remove: Option<DeviceId>,
@@ -489,6 +487,9 @@ pub struct Chain {
     /// last entry the branches share. Kept by the device, not read from the entries
     /// ([`Chain::note_voided`]).
     voided: BTreeMap<[u8; 32], u64>,
+    /// For each entry, the backup owner that stood after it ([`Chain::standby`]): who may
+    /// sign a `Takeover` at the next position, known without a replay.
+    stood: Vec<Option<DeviceId>>,
 }
 
 /// How a race at one position ended ([`Chain::settle_race`]).
@@ -649,13 +650,25 @@ pub fn open_entry(space: &SpaceId, me: &DeviceKeys, sealed: &Sealed) -> Result<E
 }
 
 impl Chain {
-    /// Checks a whole chain from its first entry. `steward` is the steward this device pinned
-    /// when it joined (the invitation's, or its own key for the space's creator); a chain
-    /// started by any other key is refused. Later stewards come from `Handover` and
-    /// `Takeover` entries. **A `Takeover` in it is taken as followed:** this is for a chain
-    /// the device stored, or one a joining device receives. New entries go through
-    /// [`Chain::append`], and a new `Takeover` through [`super::takeover::follow`].
+    /// Checks a whole chain from another device, from its first entry. `steward` is the
+    /// steward this device pinned when it joined (the invitation's, or its own key for the
+    /// space's creator); a chain started by any other key is refused. Later stewards come
+    /// from `Handover` entries. **A `Takeover` in it is refused:** this device follows one
+    /// only through [`super::takeover::follow`], after its own checks and wait. New entries go
+    /// through [`Chain::append`].
     pub fn from_entries(entries: &[Entry], steward: &PublicIdentity) -> Result<Self> {
+        if entries.iter().any(is_takeover) {
+            return Err(bad(
+                "a takeover in a chain from another device: it is followed one entry at a time",
+            ));
+        }
+        Self::from_stored(entries, steward)
+    }
+
+    /// [`Chain::from_entries`] for a chain this device checked and stored itself, or a part
+    /// of one: **a `Takeover` in it is taken as followed**, since this device followed it
+    /// ([`super::takeover::follow`]).
+    pub(crate) fn from_stored(entries: &[Entry], steward: &PublicIdentity) -> Result<Self> {
         let first = entries.first().ok_or(bad("empty space chain"))?;
         let wire = read_wire(&first.bytes)?;
         let Event::Create(c) = &wire.event else {
@@ -688,13 +701,13 @@ impl Chain {
                 nonces: BTreeSet::new(),
                 dismissed: BTreeMap::new(),
                 standby: None,
-                named: BTreeMap::new(),
                 must_remove: None,
                 request_mailbox: None,
                 old_request_mailboxes: Vec::new(),
                 must_renew_mailbox: false,
             },
             voided: BTreeMap::new(),
+            stood: Vec::new(),
         };
         for (i, entry) in entries.iter().enumerate() {
             // In order and once each: a repeat would be a no-op, so it is refused here.
@@ -749,6 +762,7 @@ impl Chain {
                 self.voided.remove(&entry.hash());
                 self.hashes.push(entry.hash());
                 self.entries.push(entry);
+                self.stood.push(self.standby().map(|(d, _)| d));
                 Ok(())
             }
             Err(e) => {
@@ -784,7 +798,7 @@ impl Chain {
         if n == 0 {
             return Ok(Rival::Fork);
         }
-        let mut before = Chain::from_entries(&self.entries[..n], &self.st.stewards[0])?;
+        let mut before = Chain::from_stored(&self.entries[..n], &self.st.stewards[0])?;
         match before.append_entry(entry.clone(), true) {
             Ok(()) => {}
             Err(SyncError::ForkedChain) => {
@@ -814,9 +828,9 @@ impl Chain {
                 let follows = n
                     .checked_sub(1)
                     .is_some_and(|p| parse_hash(&t.based_on).ok() == Some(self.hashes[p]));
-                // Named before position `n`: a device named later can't have stood there.
-                let named_before = self.st.named.get(&id).is_some_and(|&at| at < n as u64);
-                if !follows || Some(wire.term) != term.checked_add(1) || !named_before {
+                // The backup owner that stood after the entry before `n`.
+                let stood = n.checked_sub(1).and_then(|p| self.stood[p]) == Some(id);
+                if !follows || Some(wire.term) != term.checked_add(1) || !stood {
                     return Err(bad("a takeover by no backup owner of that place"));
                 }
                 Ok(self.st.devices[&id].keys)
@@ -827,6 +841,20 @@ impl Chain {
                 .copied()
                 .ok_or(bad("a held entry names an unknown term")),
         }
+    }
+
+    /// The cheap checks on a `Takeover` before any replay: its position is at or before the
+    /// head, it is signed by the backup owner that stood after the entry before it, at the
+    /// next term, naming that entry.
+    pub(crate) fn check_takeover_signer(&self, entry: &Entry) -> Result<()> {
+        let n = usize::try_from(read_wire(&entry.bytes)?.n).map_err(|_| bad("bad position"))?;
+        if n == 0 || n > self.entries.len() {
+            return Err(bad(
+                "a takeover past this device's head: fetch the chain first",
+            ));
+        }
+        let signer = self.signer_at(n, entry)?;
+        signer.verify_strict(&entry.bytes, &entry.signature)
     }
 
     /// Settles a race at one position ([`SyncError::StewardRace`]) between the held entry and
@@ -859,7 +887,7 @@ impl Chain {
         if let Rival::Fork = self.rival(n, &entry)? {
             return Err(SyncError::ForkedChain);
         }
-        let before = Chain::from_entries(&self.entries[..n], &self.st.stewards[0])?;
+        let before = Chain::from_stored(&self.entries[..n], &self.st.stewards[0])?;
         let held = &self.entries[n];
         let incoming = is_takeover(&entry);
         let (t, e) = if incoming {
@@ -885,7 +913,7 @@ impl Chain {
     /// The chain up to, not including, position `n`: the chain as a claim based on entry
     /// `n - 1` found it.
     pub(crate) fn prefix(&self, n: usize) -> Result<Chain> {
-        Chain::from_entries(&self.entries[..n], &self.st.stewards[0])
+        Chain::from_stored(&self.entries[..n], &self.st.stewards[0])
     }
 
     /// For an entry in a branch this device voided, the position of the last entry the
@@ -901,15 +929,13 @@ impl Chain {
     }
 
     /// Who must have signed `wire`: the steward of the term before it (`steward`), a
-    /// `Handover` included; for a `Takeover`, the standby it names, if a `SetStandby` ever
-    /// named it. Device keys never change and ids are never reused, so the standby's key is
-    /// the same at any position; that it is the standby that stands is `apply`'s check.
+    /// `Handover` included; for a `Takeover`, the backup owner that stands at the head.
     fn signer(&self, wire: &EntryWire, steward: PublicIdentity) -> Result<PublicIdentity> {
         match &wire.event {
             Event::Takeover(t) => {
                 let id = parse_device(&t.new_steward)?;
-                if !self.st.named.contains_key(&id) {
-                    return Err(bad("a takeover by a device never named the backup owner"));
+                if self.standby().map(|(d, _)| d) != Some(id) {
+                    return Err(bad("a takeover by the backup owner that stands"));
                 }
                 Ok(self.st.devices[&id].keys)
             }
@@ -1033,7 +1059,6 @@ impl Chain {
         };
         let id = parse_device(standby)?;
         self.check_standby(id, statement, Some(signed_at))?;
-        self.st.named.entry(id).or_insert(self.st.at);
         self.st.standby = Some(Designation {
             device: id,
             pos: self.st.at,

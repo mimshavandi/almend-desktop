@@ -93,6 +93,11 @@ pub fn follow(
     if n < held && chain.entries()[n] == entry {
         return Ok(Followed::Now { voided: Vec::new() });
     }
+    // Cheap checks first: the signer, then the clock. Only then a copy of the chain.
+    chain.check_takeover_signer(&entry)?;
+    if entry.signed_at()? > now_ms.saturating_add(standby::AHEAD_MS) {
+        return Ok(Followed::At(entry.signed_at()? - standby::AHEAD_MS));
+    }
     // Checked in full before anything is kept: at the head, or as a race.
     if n == held {
         chain.clone().append_entry(entry.clone(), true)?;
@@ -102,9 +107,6 @@ pub fn follow(
             Err(e) => return Err(e),
             Ok(()) => return Err(SyncError::Protocol("not a race")),
         }
-    }
-    if entry.signed_at()? > now_ms.saturating_add(standby::AHEAD_MS) {
-        return Ok(Followed::At(entry.signed_at()? - standby::AHEAD_MS));
     }
     let signed = claim_of(&t)?;
     // The chain as the claim found it. What came after `based_on`, on either branch, has no
@@ -133,23 +135,26 @@ pub fn follow(
     match next.race(entry)? {
         Race::Kept => Ok(Followed::Lost),
         Race::Won { voided, base } => {
-            keep_then_swap(conn, chain, next, &voided, base)?;
+            keep_then_swap(conn, chain, next, &voided, base, now_ms)?;
             Ok(Followed::Now { voided })
         }
     }
 }
 
-/// Keeps the voided branch in one transaction, then moves `chain` to `next`: if keeping
-/// fails, the chain is left as it was.
+/// Keeps the voided branch and stores `next` in place of the stored chain after `base`, in
+/// one transaction, then moves `chain` to `next`: if storing fails, both are left as they
+/// were.
 fn keep_then_swap(
     conn: &rusqlite::Connection,
     chain: &mut Chain,
     mut next: Chain,
     voided: &[Entry],
     base: u64,
+    now_ms: i64,
 ) -> Result<()> {
     let tx = conn.unchecked_transaction()?;
-    keep_voided(&tx, &mut next, voided, base)?;
+    keep_voided(&tx, &mut next, voided, base, now_ms)?;
+    super::replace_after(&tx, &next, base)?;
     tx.commit()?;
     *chain = next;
     Ok(())
@@ -157,11 +162,16 @@ fn keep_then_swap(
 
 /// An old-steward entry at a position where this device holds a `Takeover`'s branch:
 /// [`Chain::settle_race`], keeping the voided branch's cutoffs if the entry wins.
-pub fn settle_race(conn: &rusqlite::Connection, chain: &mut Chain, entry: Entry) -> Result<Race> {
+pub fn settle_race(
+    conn: &rusqlite::Connection,
+    chain: &mut Chain,
+    entry: Entry,
+    now_ms: i64,
+) -> Result<Race> {
     let mut next = chain.clone();
     let race = next.settle_race(entry)?;
     if let Race::Won { voided, base } = &race {
-        keep_then_swap(conn, chain, next, voided, *base)?;
+        keep_then_swap(conn, chain, next, voided, *base, now_ms)?;
     }
     Ok(race)
 }
@@ -171,16 +181,48 @@ pub fn settle_race(conn: &rusqlite::Connection, chain: &mut Chain, entry: Entry)
 /// other one cut off, so the voided cutoffs stand on every device (A1.4). The branch must
 /// check out entry by entry and lose to the held entry at its position; a branch that would
 /// win is refused, since a `Takeover` is followed only through [`follow`].
+///
+/// **Bounded,** since the old steward's key can sign any number of branches: one losing
+/// branch is kept per race position, of at most [`MAX_LOSING_ENTRIES`] entries and
+/// [`super::marks::MAX_PER_CHANGE`] cutoffs, as many as one change of urgent removals (A2).
 pub fn keep_losing_branch(
     conn: &rusqlite::Connection,
     chain: &mut Chain,
     entries: &[Entry],
+    now_ms: i64,
 ) -> Result<()> {
     let first = entries.first().ok_or(SyncError::Protocol("no entries"))?;
+    if entries.len() > MAX_LOSING_ENTRIES {
+        return Err(SyncError::Protocol("a losing branch that long isn't kept"));
+    }
+    let cutoffs = entries
+        .iter()
+        .filter(|e| {
+            matches!(
+                e.event(),
+                Ok(Event::RemoveMember(_) | Event::RemoveDevice(_) | Event::SetRole(_))
+            )
+        })
+        .count();
+    if cutoffs > super::marks::MAX_PER_CHANGE {
+        return Err(SyncError::Protocol(
+            "a losing branch with that many cutoffs isn't kept",
+        ));
+    }
     let n = usize::try_from(first.position()?)
         .map_err(|_| SyncError::Protocol("bad chain position"))?;
     if n == 0 || n >= chain.entries().len() {
         return Err(SyncError::Protocol("not a branch off this chain"));
+    }
+    let kept: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sync_space_voided WHERE space = ?1 AND base = ?2)",
+        rusqlite::params![chain.space().0.as_slice(), n as i64 - 1],
+        |r| r.get(0),
+    )?;
+    if kept {
+        return Err(SyncError::Protocol(
+            "a voided branch at that place is kept already",
+        ));
     }
     let mut branch = chain.prefix(n)?;
     for e in entries {
@@ -192,7 +234,25 @@ pub fn keep_losing_branch(
         ));
     }
     let next = chain.clone();
-    keep_then_swap(conn, chain, next, entries, n as u64 - 1)
+    keep_then_swap(conn, chain, next, entries, n as u64 - 1, now_ms)
+}
+
+/// The most entries of one losing branch another device sends that this device keeps.
+pub const MAX_LOSING_ENTRIES: usize = 64;
+
+/// How long a voided entry that cuts nobody off is kept: long enough for changes made on it
+/// to be re-sealed and judged (A1.4). A voided cutoff is kept until it ends as A1.4 says.
+pub const VOIDED_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
+/// Forgets the voided entries of `space` that cut nobody off and were kept more than
+/// [`VOIDED_TTL_MS`] ago. A change whose `head` names one of them is then judged as any
+/// change on an unknown entry. The caller runs it with its other daily housekeeping.
+pub fn prune(conn: &rusqlite::Connection, space: &SpaceId, now_ms: i64) -> Result<usize> {
+    Ok(conn.execute(
+        "DELETE FROM sync_space_voided
+         WHERE space = ?1 AND member IS NULL AND device IS NULL AND kept_at < ?2",
+        rusqlite::params![space.0.as_slice(), now_ms.saturating_sub(VOIDED_TTL_MS)],
+    )?)
 }
 
 pub(crate) const MIGRATION: &str = "
@@ -207,18 +267,22 @@ CREATE TABLE sync_space_voided (
     member BLOB    CHECK (length(member) = 16),
     device BLOB    CHECK (length(device) = 16),
     role   TEXT,
+    -- When this device kept it, by its own clock.
+    kept_at INTEGER NOT NULL,
     PRIMARY KEY (space, entry),
     CHECK (member IS NULL OR device IS NULL)
 ) WITHOUT ROWID;
 ";
 
 /// Keeps a voided branch (`voided`, sharing `chain` up to `base`): every entry's hash, and
-/// for each cutoff its target. Notes them in `chain` too.
+/// for each cutoff its target, with the time it was kept (`now_ms`). Notes them in `chain`
+/// too.
 pub fn keep_voided(
     conn: &rusqlite::Connection,
     chain: &mut Chain,
     voided: &[Entry],
     base: u64,
+    now_ms: i64,
 ) -> Result<()> {
     let bad = || SyncError::Protocol("a bad id in a voided entry");
     for entry in voided {
@@ -245,15 +309,16 @@ pub fn keep_voided(
             _ => (None, None, None),
         };
         conn.execute(
-            "INSERT INTO sync_space_voided (space, entry, base, member, device, role)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT DO NOTHING",
+            "INSERT INTO sync_space_voided (space, entry, base, member, device, role, kept_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT DO NOTHING",
             rusqlite::params![
                 chain.space().0.as_slice(),
                 entry.hash().as_slice(),
                 i64::try_from(base).map_err(|_| SyncError::Protocol("bad position"))?,
                 member.map(|m| m.0.to_vec()),
                 device.map(|d| d.0.to_vec()),
-                role.map(super::marks::role_text)
+                role.map(super::marks::role_text),
+                now_ms
             ],
         )?;
         chain.note_voided(entry.hash(), base);
@@ -261,8 +326,9 @@ pub fn keep_voided(
     Ok(())
 }
 
-/// Notes in a loaded chain the voided entries this device kept ([`keep_voided`]).
-pub fn load(conn: &rusqlite::Connection, chain: &mut Chain) -> Result<()> {
+/// Notes in a loaded chain the voided entries this device kept ([`keep_voided`]);
+/// [`super::load`] calls it.
+pub(crate) fn load(conn: &rusqlite::Connection, chain: &mut Chain) -> Result<()> {
     let space: SpaceId = chain.space();
     let mut stmt = conn.prepare("SELECT entry, base FROM sync_space_voided WHERE space = ?1")?;
     let rows = stmt

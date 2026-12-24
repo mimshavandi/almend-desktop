@@ -113,6 +113,7 @@ fn world() -> World {
 fn conn() -> rusqlite::Connection {
     let c = rusqlite::Connection::open_in_memory().unwrap();
     for m in [
+        crate::space::MIGRATION,
         MIGRATION,
         standby::MIGRATION,
         marks::MIGRATION,
@@ -352,7 +353,7 @@ fn a_stop_during_the_wait_wins_however_the_chains_arrive() {
     let (cb, mut b) = (conn(), w.based.clone());
     assert!(matches!(followed(&cb, &mut b, &t), Followed::Now { .. }));
     assert_eq!(
-        settle_race(&cb, &mut b, e).unwrap(),
+        settle_race(&cb, &mut b, e, TAKEN + WAIT_MS).unwrap(),
         Race::Won {
             voided: vec![t.clone()],
             base: w.based.head_pos()
@@ -371,7 +372,7 @@ fn both_orders(w: &World, back: &StewardChain, t: &Entry) -> (Chain, Chain) {
     let _ = followed(&ca, &mut a, t);
     let (cb, mut b) = (conn(), w.based.clone());
     assert!(matches!(followed(&cb, &mut b, t), Followed::Now { .. }));
-    settle_race(&cb, &mut b, e).unwrap();
+    settle_race(&cb, &mut b, e, TAKEN + WAIT_MS).unwrap();
     // The winner's later entries follow on both.
     for entry in &back.chain().entries()[w.based.entries().len()..] {
         if b.steward() == w.ana.id() {
@@ -445,6 +446,7 @@ fn a_removal_in_a_voided_branch_stays_in_force() {
     });
     let removal = first_after(&w, &back);
     let (c, mut a) = (conn(), back.chain().clone());
+    crate::space::save(&c, &a).unwrap();
     let Followed::Now { voided } = followed(&c, &mut a, &t) else {
         panic!("the takeover wins")
     };
@@ -469,10 +471,11 @@ fn a_removal_in_a_voided_branch_stays_in_force() {
         .remove_member(&w.ben.1, w.cy.0, w.ben.1.id(), &[(w.cy.1.id(), 0)], None)
         .unwrap();
     assert!(held(&c, again.chain()).unwrap().is_empty());
-    // Reloaded, the device still knows what it voided.
-    let mut reloaded = Chain::from_entries(a.entries(), &w.ana.public()).unwrap();
-    assert_eq!(reloaded.voided_base(&removal.hash()), None);
-    load(&c, &mut reloaded).unwrap();
+    // Stored in place of the voided branch, and reloaded with what the device voided.
+    let reloaded = crate::space::load(&c, &a.space(), &w.ana.public())
+        .unwrap()
+        .unwrap();
+    assert_eq!(reloaded.entries(), a.entries());
     assert_eq!(
         reloaded.voided_base(&removal.hash()),
         Some(w.based.head_pos())
@@ -506,7 +509,9 @@ fn a_voided_removal_of_the_winning_steward_is_dropped() {
     for e in &ben_sc.chain().entries()[w.based.entries().len() + 1..] {
         b.append(e.clone()).unwrap();
     }
-    let Race::Won { voided, .. } = settle_race(&c, &mut b, first_after(&w, &back)).unwrap() else {
+    let Race::Won { voided, .. } =
+        settle_race(&c, &mut b, first_after(&w, &back), TAKEN + WAIT_MS).unwrap()
+    else {
         panic!("the stop wins")
     };
     assert_eq!(voided.len(), 4);
@@ -939,15 +944,39 @@ fn a_device_that_kept_its_branch_learns_the_other_branchs_cutoffs() {
     let mut device = back.chain().clone();
     assert_eq!(followed(&c, &mut device, &t), Followed::Lost);
     assert!(held(&c, &device).unwrap().is_empty());
-    keep_losing_branch(&c, &mut device, &ben_branch).unwrap();
+    keep_losing_branch(&c, &mut device, &ben_branch, TAKEN + WAIT_MS).unwrap();
     assert!(held(&c, &device).unwrap().contains(&w.cy.1.id()));
     assert_eq!(device.head(), back.chain().head());
+    // One losing branch per place: a second one there isn't kept.
+    let err = keep_losing_branch(&c, &mut device, &ben_branch[..1], TAKEN + WAIT_MS);
+    assert!(matches!(err, Err(SyncError::Protocol(m)) if m.contains("kept already")));
+    // Nor one too long, or with more cutoffs than a change of urgent removals.
+    let mut fresh = back.chain().clone();
+    let long = vec![ben_branch[0].clone(); MAX_LOSING_ENTRIES + 1];
+    let err = keep_losing_branch(&conn(), &mut fresh, &long, TAKEN + WAIT_MS);
+    assert!(matches!(err, Err(SyncError::Protocol(m)) if m.contains("that long")));
+    let removal = ben_branch
+        .iter()
+        .find(|e| matches!(e.event(), Ok(Event::RemoveMember(_))))
+        .unwrap();
+    let cutting = vec![removal.clone(); marks::MAX_PER_CHANGE + 1];
+    let err = keep_losing_branch(&conn(), &mut fresh, &cutting, TAKEN + WAIT_MS);
+    assert!(matches!(err, Err(SyncError::Protocol(m)) if m.contains("cutoffs")));
+    // A week on, the voided entries that cut nobody off are forgotten; the removal stays.
+    let space = device.space();
+    assert_eq!(
+        prune(&c, &space, TAKEN + WAIT_MS + VOIDED_TTL_MS).unwrap(),
+        0
+    );
+    let gone = prune(&c, &space, TAKEN + WAIT_MS + VOIDED_TTL_MS + 1).unwrap();
+    assert_eq!(gone, ben_branch.len() - 1);
+    assert!(held(&c, &device).unwrap().contains(&w.cy.1.id()));
     // A branch that would win isn't taken this way.
     let late = old_steward(&w, at_26h, |sc| {
         sc.checkpoint(&w.ana, &Vector::default(), &[1; 32]).unwrap();
     });
     let mut other = late.chain().clone();
-    assert!(keep_losing_branch(&conn(), &mut other, &ben_branch).is_err());
+    assert!(keep_losing_branch(&conn(), &mut other, &ben_branch, TAKEN + WAIT_MS).is_err());
 }
 
 /// An owner sends a mark against the standby to some devices during the wait. Those never
@@ -980,7 +1009,7 @@ fn a_mark_sent_to_some_devices_during_the_wait_splits_them_until_the_steward_act
     a2.append(first_after(&w, &plain)).unwrap();
     let mut b2 = b.clone();
     assert_eq!(
-        settle_race(&cb, &mut b2, first_after(&w, &plain)).unwrap(),
+        settle_race(&cb, &mut b2, first_after(&w, &plain), TAKEN + WAIT_MS).unwrap(),
         Race::Kept
     );
     assert_ne!(a2.head(), b2.head());
@@ -991,9 +1020,89 @@ fn a_mark_sent_to_some_devices_during_the_wait_splits_them_until_the_steward_act
     let e = first_after(&w, &clear);
     a.append(e.clone()).unwrap();
     assert!(matches!(
-        settle_race(&cb, &mut b, e).unwrap(),
+        settle_race(&cb, &mut b, e, TAKEN + WAIT_MS).unwrap(),
         Race::Won { .. }
     ));
     assert_eq!(a.head(), b.head());
     assert_eq!(b.steward(), w.ana.id());
+}
+
+#[test]
+fn a_backup_owner_named_before_but_replaced_signs_no_takeover() {
+    let w = world();
+    // Ana names Dee instead of Ben, then writes one more entry.
+    let st = standby_statement(
+        &w.dee.1,
+        &w.based.space(),
+        &w.ana.public(),
+        0,
+        NOW,
+        NOW + DAY,
+    )
+    .unwrap();
+    let renamed = old_steward(&w, at_1h, |sc| {
+        sc.set_standby(&w.ana, Some((w.dee.1.id(), st)), None)
+            .unwrap();
+        sc.standby_stop(&w.ana, &[1; 32]).unwrap();
+    });
+    let full = renamed.chain().clone();
+    let before_last = full.prefix(full.entries().len() - 1).unwrap();
+    // Ben's takeover resting on the entry that named Dee, at the head of that chain and as
+    // a race on the full one: refused from the signer alone.
+    let Event::Takeover(mut tk) = raw(&w, &w.based, &w.claim, w.based.term() + 1, TAKEN)
+        .event()
+        .unwrap()
+    else {
+        unreachable!()
+    };
+    tk.based_on = crate::b64::encode(&before_last.head());
+    let t = crate::space::chain::sign_for_tests(
+        &w.ben.1,
+        &before_last,
+        before_last.term() + 1,
+        TAKEN,
+        Event::Takeover(tk),
+    );
+    for chain in [&before_last, &full] {
+        assert!(chain.check_takeover_signer(&t).is_err());
+        let err = chain.clone().append_entry(t.clone(), true).unwrap_err();
+        assert!(matches!(err, SyncError::Protocol(m) if m.contains("backup owner")));
+        let mut held = chain.clone();
+        assert!(follow(&conn(), &mut held, t.clone(), TAKEN + WAIT_MS).is_err());
+        assert_eq!(held.head(), chain.head());
+    }
+    // Dated ahead of this device's clock, it is refused at once, not held to wait for.
+    let ahead = crate::space::chain::sign_for_tests(
+        &w.ben.1,
+        &before_last,
+        before_last.term() + 1,
+        TAKEN + 10 * DAY,
+        t.event().unwrap(),
+    );
+    let mut held = full.clone();
+    assert!(follow(&conn(), &mut held, ahead, TAKEN).is_err());
+    // Ben's own takeover on the claim's place still races Ana's entry there.
+    let ok = raw(&w, &w.based, &w.claim, w.based.term() + 1, TAKEN);
+    full.check_takeover_signer(&ok).unwrap();
+}
+
+#[test]
+fn a_chain_from_another_device_with_a_takeover_is_refused_whole() {
+    let w = world();
+    let (ben_sc, t) = takeover(&w);
+    let theirs = ben_sc.chain().entries().to_vec();
+    // From a peer, the takeover would skip this device's checks and wait.
+    let err = Chain::from_entries(&theirs, &w.ana.public()).unwrap_err();
+    assert!(matches!(err, SyncError::Protocol(m) if m.contains("takeover")));
+    // The same chain, stored by a device that followed it, loads.
+    let c = conn();
+    let mut mine = w.based.clone();
+    assert!(matches!(followed(&c, &mut mine, &t), Followed::Now { .. }));
+    crate::space::save(&c, &mine).unwrap();
+    let loaded = crate::space::load(&c, &mine.space(), &w.ana.public())
+        .unwrap()
+        .unwrap();
+    assert_eq!(loaded.head(), ben_sc.chain().head());
+    // Without a takeover, a peer's chain is read as before.
+    Chain::from_entries(w.based.entries(), &w.ana.public()).unwrap();
 }

@@ -115,6 +115,8 @@ fn every_entry_kind_is_written_read_back_and_stored() {
 
     let conn = rusqlite::Connection::open_in_memory().unwrap();
     conn.execute_batch(crate::space::MIGRATION).unwrap();
+    conn.execute_batch(crate::space::takeover::MIGRATION)
+        .unwrap();
     crate::space::save(&conn, &read).unwrap();
     crate::space::save(&conn, &read).unwrap();
     let loaded = crate::space::load(&conn, &read.space(), &steward.public())
@@ -571,6 +573,8 @@ fn a_stored_chain_is_never_overwritten_by_another() {
     let (steward, mut sc) = space();
     let conn = rusqlite::Connection::open_in_memory().unwrap();
     conn.execute_batch(crate::space::MIGRATION).unwrap();
+    conn.execute_batch(crate::space::takeover::MIGRATION)
+        .unwrap();
     let base = sc.chain().clone();
     sc.add_member(&steward, "Cy", Role::Viewer, None).unwrap();
     crate::space::save(&conn, sc.chain()).unwrap();
@@ -643,6 +647,8 @@ fn saving_a_copy_behind_the_stored_chain_is_not_a_fork() {
     let (steward, mut sc) = space();
     let conn = rusqlite::Connection::open_in_memory().unwrap();
     conn.execute_batch(crate::space::MIGRATION).unwrap();
+    conn.execute_batch(crate::space::takeover::MIGRATION)
+        .unwrap();
     let behind = sc.chain().clone();
     sc.add_member(&steward, "Cy", Role::Viewer, None).unwrap();
     crate::space::save(&conn, sc.chain()).unwrap();
@@ -687,9 +693,9 @@ fn a_takeover_by_a_device_never_named_is_refused_unchecked_and_append_never_foll
     // `append` never follows one, whatever it holds.
     let err = chain.clone().append(by_standby.clone()).unwrap_err();
     assert!(matches!(err, SyncError::Protocol(m) if m.contains("24-hour wait")));
-    // A device no `SetStandby` named can't sign one: refused before any signature check.
+    // Only the backup owner that stands signs one: refused before any signature check.
     let err = chain.clone().append_entry(by_standby, true).unwrap_err();
-    assert!(matches!(err, SyncError::Protocol(m) if m.contains("never named")));
+    assert!(matches!(err, SyncError::Protocol(m) if m.contains("backup owner that stands")));
 }
 
 #[test]
