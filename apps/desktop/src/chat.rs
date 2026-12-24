@@ -18,6 +18,7 @@ use dn_store::chat::{self as store, MessageOutcome, MessageStatus, NewMessage, S
 use dn_tools::CapabilityResolver;
 use serde::Serialize;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Events streamed to the UI for one turn. `message_id` is the turn's assistant message
 /// (the placeholder); tool messages of the run appear after `done` via `list_messages`.
@@ -72,6 +73,18 @@ pub enum ChatEvent {
         message_id: Id,
         message: String,
         recovery: Vec<RecoveryAction>,
+    },
+    /// The model's weights are being read from disk (a local model; many seconds for a big
+    /// one): the answer's row says "Loading <model>…" until [`ChatEvent::ModelLoaded`]. A load
+    /// that fails or is stopped is followed by `Error` or `Done` with no `ModelLoaded`.
+    ModelLoading {
+        message_id: Id,
+        /// The model's reference, as the chat stores it.
+        model: String,
+    },
+    /// The model is loaded and reads the prompt; the first words follow.
+    ModelLoaded {
+        message_id: Id,
     },
     /// The earlier messages are being summarised before the answer (ADR-0020 §3): "Summarising
     /// earlier messages…" (design: SummaryMarker).
@@ -201,16 +214,20 @@ fn title_from(text: &str) -> String {
     }
 }
 
+/// A turn's model backend: ready now, or to be loaded once the turn has started (a local
+/// model's weights take seconds, and the chat shows the turn and says what it waits for).
+enum TurnBackend {
+    Ready(Arc<dyn ChatModel>),
+    Load,
+}
+
 /// The model for the next turn and its backend. Blocking (settings, keychain, and loading
 /// a local model's weights).
 ///
 /// A chat answers with its own model (#878); a chat with none yet uses the Chat slot's. An
 /// empty slot gets the first suitable model once ([`crate::commands::fill_empty_slots`]);
 /// otherwise the turn asks for a choice. Never falls back past the chosen model.
-fn model_for_turn(
-    state: &AppState,
-    conversation_id: Id,
-) -> IpcResult<(ModelRef, Arc<dyn ChatModel>)> {
+fn model_for_turn(state: &AppState, conversation_id: Id) -> IpcResult<(ModelRef, TurnBackend)> {
     // No chat without the assistant's instructions (#141): refuse before anything is written.
     state.agent.ready()?;
     let own = chat_model(state, conversation_id)?;
@@ -237,8 +254,14 @@ fn model_for_turn(
         // The resolver only knows "disabled"; say why when it's a local model too big here.
         Err(e) => return Err(chosen.and_then(|m| wont_fit_error(state, &m)).unwrap_or(e)),
     };
+    if state.models.loads_slowly(&model) {
+        // The slow read happens in the turn; what needs no read is refused here, before the
+        // chat is reserved or anything is written (#944).
+        state.models.preflight(&model).map_err(model_error)?;
+        return Ok((model, TurnBackend::Load));
+    }
     let backend = state.models.get(&model, &state.keys).map_err(model_error)?;
-    Ok((model, backend))
+    Ok((model, TurnBackend::Ready(backend)))
 }
 
 /// The model this chat holds, if any. A stored ref that no longer parses is an error, never
@@ -937,12 +960,63 @@ fn chat_has_artifact(db: &rusqlite::Connection, conversation_id: Id) -> bool {
         .is_ok_and(|a| !a.is_empty())
 }
 
+/// Why a turn ended before its model was there.
+enum LoadEnd {
+    Failed(CoreError),
+    Cancelled,
+}
+
+/// Loads the turn's local model off the call that started the turn, telling the chat
+/// meanwhile ([`ChatEvent::ModelLoading`]), and giving up at once if the person stops the
+/// answer first (the read finishes on its own thread, which then unloads what it read).
+async fn load_backend(
+    state: &Arc<AppState>,
+    model: &ModelRef,
+    message_id: Id,
+    cancel: &CancelToken,
+    sink: &dyn EventSink,
+) -> Result<Arc<dyn ChatModel>, LoadEnd> {
+    sink.send(ChatEvent::ModelLoading {
+        message_id,
+        model: model.to_string(),
+    });
+    // Set on Stop: the read can't be interrupted, so the thread unloads what it read
+    // instead of keeping it (and stops a queued load from starting).
+    let abandoned = Arc::new(AtomicBool::new(false));
+    let load = {
+        let (state, model, abandoned) = (Arc::clone(state), model.clone(), Arc::clone(&abandoned));
+        tauri::async_runtime::spawn_blocking(move || {
+            state.models.get_unless(&model, &state.keys, &abandoned)
+        })
+    };
+    let loaded = tokio::select! {
+        r = load => r,
+        _ = cancel.cancelled() => {
+            abandoned.store(true, Ordering::SeqCst);
+            return Err(LoadEnd::Cancelled);
+        }
+    };
+    let backend = match loaded {
+        Ok(Ok(b)) => b,
+        Ok(Err(e)) => return Err(LoadEnd::Failed(e)),
+        Err(e) => {
+            return Err(LoadEnd::Failed(CoreError::ModelUnavailable {
+                user_message: "The model couldn't be loaded.".into(),
+                developer_message: format!("the loading thread failed: {e}"),
+                recovery: vec![],
+            }));
+        }
+    };
+    sink.send(ChatEvent::ModelLoaded { message_id });
+    Ok(backend)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn start(
     state: &Arc<AppState>,
     reservation: crate::state::Reservation,
     model: ModelRef,
-    backend: Arc<dyn ChatModel>,
+    backend: TurnBackend,
     mode: ArtifactMode,
     assistant: &StoredMessage,
     history: TurnInput,
@@ -1016,14 +1090,13 @@ fn start(
             .unwrap_or(dn_core::origin::Locality::Cloud),
         run: Arc::new(std::sync::Mutex::new(base_origins.clone())),
     };
-    // Every request of the run, compaction included, passes the consent backstop.
-    let backend: Arc<dyn ChatModel> = Arc::new(crate::origins::ConsentGuard {
-        inner: backend,
-        state: Arc::clone(&state),
-        locality: gate.locality,
-        read: Arc::clone(&gate.run),
-        also: history.summary_origins.clone(),
-    });
+    // Every request of the run, compaction included, passes the consent backstop; what it
+    // needs is kept here, and the guard is put round the backend once that is loaded.
+    let consent = (
+        gate.locality,
+        Arc::clone(&gate.run),
+        history.summary_origins.clone(),
+    );
     let tools: Arc<dyn ToolExecutor> = Arc::new(RunTools {
         base: Arc::clone(&state.tools),
         gate: Some(gate),
@@ -1058,10 +1131,6 @@ fn start(
         .settings()
         .ok()
         .and_then(|s| s.context_sizes.get(&model.to_string()).copied());
-    let sized: Arc<dyn ChatModel> = Arc::new(dn_runtime::WithUserSize {
-        inner: Arc::clone(&backend),
-        size: user_size,
-    });
     // Every step of the run goes through the context assembler (ADR-0020 §2). A catalogue
     // model measured with `dn eval context` reads up to its measured context (#350); any
     // other model, Hub and cache copies included, keeps the 60% default.
@@ -1084,25 +1153,72 @@ fn start(
         sink: Arc::clone(&sink),
         cancel: cancel.clone(),
     });
-    let mut builder = dn_runtime::TurnBuilder::new(
-        sized,
-        dn_runtime::Policy::chat().with_measured(measured),
-        history.parts,
-        history.turns,
-        Arc::clone(&state.estimator),
-        &model,
-    )
-    .with_compactor(compactor);
-    if let Some((text, covers)) = history.summary {
-        builder = builder.with_summary(text, covers);
-    }
-    let history = history.history;
     tauri::async_runtime::spawn(async move {
-        let (result, mut calls, run_result) = run(
-            &*backend, &*tools, &cfg, history, &builder, &cancel, &state, message_id, &*sink,
-            &given,
-        )
-        .await;
+        let loaded = match backend {
+            TurnBackend::Ready(b) => Ok(b),
+            TurnBackend::Load => load_backend(&state, &model, message_id, &cancel, &*sink).await,
+        };
+        let (result, mut calls, run_result) = match loaded {
+            Ok(backend) => {
+                let (locality, read, also) = consent;
+                let backend: Arc<dyn ChatModel> = Arc::new(crate::origins::ConsentGuard {
+                    inner: backend,
+                    state: Arc::clone(&state),
+                    locality,
+                    read,
+                    also,
+                });
+                let sized: Arc<dyn ChatModel> = Arc::new(dn_runtime::WithUserSize {
+                    inner: Arc::clone(&backend),
+                    size: user_size,
+                });
+                let mut builder = dn_runtime::TurnBuilder::new(
+                    sized,
+                    dn_runtime::Policy::chat().with_measured(measured),
+                    history.parts,
+                    history.turns,
+                    Arc::clone(&state.estimator),
+                    &model,
+                )
+                .with_compactor(compactor);
+                if let Some((text, covers)) = history.summary {
+                    builder = builder.with_summary(text, covers);
+                }
+                run(
+                    &*backend,
+                    &*tools,
+                    &cfg,
+                    history.history,
+                    &builder,
+                    &cancel,
+                    &state,
+                    message_id,
+                    &*sink,
+                    &given,
+                )
+                .await
+            }
+            // The model couldn't be loaded, or the person stopped before it was: the turn
+            // ends the way any failed or stopped one does, stored and told to the chat.
+            Err(ended) => {
+                let meter = RunMeter::start(Id::new(), cfg.caller.clone(), cfg.model.clone());
+                match ended {
+                    LoadEnd::Failed(e) => {
+                        (Err(e), CallLog::default(), meter.finish(StopReason::Failed))
+                    }
+                    LoadEnd::Cancelled => {
+                        let result = meter.finish(StopReason::Cancelled);
+                        let outcome = RunOutcome {
+                            messages: vec![],
+                            result: result.clone(),
+                            final_text: String::new(),
+                            stop_note: None,
+                        };
+                        (Ok(outcome), CallLog::default(), result)
+                    }
+                }
+            }
+        };
         calls.base = base_origins;
         calls.profile_labels = profile_labels;
         let st = Arc::clone(&state);
@@ -2294,6 +2410,125 @@ mod tests {
         assert_ne!(msgs[1].id, first.assistant_message.id);
         assert_eq!(msgs[1].id, second.assistant_message.id);
         assert_eq!(msgs[1].status, MessageStatus::Complete);
+    }
+
+    /// A state whose only model takes `load_ms` to load, as a local model's weights do.
+    fn slow_loading_state(load_ms: u64) -> Arc<AppState> {
+        let mut models = crate::models::ModelRegistry::default();
+        models.register_slow_load(
+            "local:dev-fake".parse().unwrap(),
+            Arc::new(FakeChatModel {
+                delay: Duration::ZERO,
+            }),
+            Duration::from_millis(load_ms),
+        );
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        let st = Arc::new(s);
+        let mut settings = crate::settings::Settings::default();
+        settings
+            .slots
+            .insert("chat".into(), "local:dev-fake".into());
+        st.save_settings(&settings).unwrap();
+        st
+    }
+
+    /// A model that takes seconds to load must not hold the call that starts the turn: the
+    /// chat gets the turn at once, is told the model is loading, and a second send meanwhile
+    /// is refused as busy (the chat shows the running turn and Stop, not nothing).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_slow_loading_model_lets_the_turn_start_at_once_and_says_it_is_loading() {
+        let st = slow_loading_state(800);
+        let conv = st.create_conversation().unwrap();
+        let (events, s1) = sink();
+        let began = std::time::Instant::now();
+        let turn = send(&st, conv.id, "hello".into(), s1).unwrap();
+        assert!(
+            began.elapsed() < Duration::from_millis(400),
+            "the call waited for the model: {:?}",
+            began.elapsed()
+        );
+        assert_eq!(turn.assistant_message.status, MessageStatus::Streaming);
+        let (_e, s2) = sink();
+        assert_eq!(
+            send(&st, conv.id, "again".into(), s2).unwrap_err().code,
+            "busy"
+        );
+        wait_idle(&st, conv.id).await;
+        let seen = events.lock().unwrap().clone();
+        let at = |f: fn(&ChatEvent) -> bool| seen.iter().position(f);
+        let loading =
+            at(|e| matches!(e, ChatEvent::ModelLoading { model, .. } if model == "local:dev-fake"));
+        let loaded = at(|e| matches!(e, ChatEvent::ModelLoaded { .. }));
+        let first_text = at(|e| matches!(e, ChatEvent::TextDelta { .. }));
+        assert!(loading < loaded && loaded < first_text, "{seen:?}");
+        assert!(matches!(seen.last(), Some(ChatEvent::Done { .. })));
+    }
+
+    /// Stop while the weights load ends the turn as stopped at once, and the chat takes the
+    /// next message (and a retry) right away.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stopping_while_the_model_loads_frees_the_chat_at_once() {
+        let st = slow_loading_state(2_000);
+        let conv = st.create_conversation().unwrap();
+        let (events, s1) = sink();
+        let turn = send(&st, conv.id, "hello".into(), s1).unwrap();
+        // Let the task begin loading, then stop.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(stop(&st, conv.id));
+        let began = std::time::Instant::now();
+        wait_idle(&st, conv.id).await;
+        assert!(
+            began.elapsed() < Duration::from_millis(1_000),
+            "{:?}",
+            began.elapsed()
+        );
+        let msgs = store::list_messages(&st.db().unwrap(), conv.id).unwrap();
+        let answer = msgs
+            .iter()
+            .find(|m| m.id == turn.assistant_message.id)
+            .unwrap();
+        assert_eq!(answer.status, MessageStatus::Cancelled);
+        assert!(matches!(
+            events.lock().unwrap().last(),
+            Some(ChatEvent::Done {
+                finish_reason: FinishReason::Cancelled,
+                ..
+            })
+        ));
+        // The slot is free: a retry starts (and is stopped in turn) instead of "busy".
+        let (_e, s2) = sink();
+        assert!(regenerate(&st, conv.id, s2).is_ok());
+        stop(&st, conv.id);
+        wait_idle(&st, conv.id).await;
+    }
+
+    /// A stream that dies part-way ends the answer as failed and leaves the chat free: the
+    /// next message, and a retry, start at once (the dev fake drops "drop the stream").
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_dropped_stream_leaves_the_chat_free_for_a_retry() {
+        let st = state(0);
+        let conv = st.create_conversation().unwrap();
+        let (events, s1) = sink();
+        let first = send(&st, conv.id, "please drop the stream".into(), s1).unwrap();
+        wait_idle(&st, conv.id).await;
+        {
+            let db = st.db().unwrap();
+            let msgs = store::list_messages(&db, conv.id).unwrap();
+            assert_eq!(msgs[1].status, MessageStatus::Error);
+        }
+        assert!(matches!(
+            events.lock().unwrap().last(),
+            Some(ChatEvent::Error { .. })
+        ));
+        let (_e, s2) = sink();
+        let retried = regenerate(&st, conv.id, s2).unwrap();
+        assert_ne!(retried.assistant_message.id, first.assistant_message.id);
+        assert_eq!(retried.assistant_message.status, MessageStatus::Streaming);
+        wait_idle(&st, conv.id).await;
+        let (_e, s3) = sink();
+        assert!(send(&st, conv.id, "hello".into(), s3).is_ok());
+        wait_idle(&st, conv.id).await;
     }
 
     /// The one switch, forced in tests: nothing in the app turns versions on yet.
@@ -4037,19 +4272,92 @@ mod tests {
         s.models.local = Some(Arc::new(local));
         let st = Arc::new(s);
         let conv = st.create_conversation().unwrap();
+        let (events, s1) = sink();
+        // As in the app: chat turns run on a blocking thread. The turn starts at once; the
+        // model loads in the answer, and its failure ends that answer, with the same words.
+        let st2 = Arc::clone(&st);
+        let conv_id = conv.id;
+        tokio::task::spawn_blocking(move || send(&st2, conv_id, "hi".into(), s1))
+            .await
+            .unwrap()
+            .unwrap();
+        wait_idle(&st, conv.id).await;
+        {
+            let db = st.db().unwrap();
+            let msgs = store::list_messages(&db, conv.id).unwrap();
+            assert_eq!(msgs[1].status, MessageStatus::Error);
+            assert!(msgs[1].error.is_some());
+        }
+        let events = events.lock().unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, ChatEvent::ModelLoading { .. }))
+        );
+        assert!(matches!(events.last(), Some(ChatEvent::Error { .. })));
+        drop(events);
+        assert_eq!(
+            st.settings().unwrap().slots.get("chat").map(String::as_str),
+            Some("local:tiny"),
+            "the slot keeps the user's only model"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_local_model_that_cant_load_is_refused_before_anything_is_written() {
+        // Chosen for the chat but not downloaded: the checks refuse it up front (#944),
+        // so there is no user message, no answer and no errored row, and the chat is free.
+        let dir = std::env::temp_dir().join(format!("dn-chat-preflight-{}", Id::new()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let catalog = dn_models::Catalog {
+            version: 1,
+            models: vec![dn_models::CatalogEntry {
+                recommended: None,
+                effective_context: None,
+                id: "ghost".into(),
+                name: "Ghost".into(),
+                repo: "o/r".into(),
+                revision: "x".into(),
+                file: "ghost.gguf".into(),
+                size: 5,
+                sha256: "aa".into(),
+                quant: "Q4_K_M".into(),
+                params_b: 0.1,
+                capabilities: vec![dn_core::model::Capability::Chat],
+                license: "mit".into(),
+                notes: String::new(),
+                tool_support: None,
+                template_sha256: None,
+                tokenizer_sha256: None,
+                load: None,
+                upstream: None,
+                sampling: None,
+            }],
+        };
+        let local = crate::local::LocalModels::new(
+            dir.clone(),
+            catalog,
+            dn_models::Machine::cpu_only(16 << 30),
+        );
+        let mut s = AppState::in_memory().unwrap();
+        s.models = crate::models::ModelRegistry::default();
+        s.models.local = Some(Arc::new(local));
+        let st = Arc::new(s);
+        let conv = st.create_conversation().unwrap();
+        store::set_conversation_model(&st.db().unwrap(), conv.id, "local:ghost").unwrap();
         let (_e, s1) = sink();
-        // As in the app: chat turns run on a blocking thread (loading uses block_on).
         let st2 = Arc::clone(&st);
         let conv_id = conv.id;
         let err = tokio::task::spawn_blocking(move || send(&st2, conv_id, "hi".into(), s1))
             .await
             .unwrap()
             .unwrap_err();
-        assert_eq!(err.code, "model_unavailable", "{}", err.message);
-        assert_eq!(
-            st.settings().unwrap().slots.get("chat").map(String::as_str),
-            Some("local:tiny"),
-            "the slot keeps the user's only model"
+        assert!(err.message.contains("local:ghost"), "{}", err.message);
+        assert!(
+            store::list_messages(&st.db().unwrap(), conv.id)
+                .unwrap()
+                .is_empty()
         );
         let _ = std::fs::remove_dir_all(dir);
     }
