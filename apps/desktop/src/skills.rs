@@ -717,7 +717,8 @@ mod tests {
     /// A skill's text must not tell the model to call a tool the skill's `allowed-tools` turns
     /// off (`artifact_guide` in a skill with `allowed-tools: []` was the bug: the chat had no
     /// tools, and the model wrote its call as text). An empty list is for a text-only skill,
-    /// and the file says so.
+    /// and both files say so. Only names in backticks are read; a tool named another way in
+    /// prose is not found, so a skill's text names tools in backticks.
     #[test]
     fn a_bundled_skills_text_only_names_tools_it_allows() {
         let dir = crate::agent::skills_dir(None)
@@ -739,7 +740,9 @@ mod tests {
                     let name = token.split('(').next().unwrap();
                     let looks_like_tool = !name.is_empty()
                         && name.contains('_')
-                        && name.chars().all(|c| c.is_ascii_lowercase() || c == '_');
+                        && name
+                            .chars()
+                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
                     let Some(id) = looks_like_tool
                         .then(|| crate::artifacts::capability_id(name))
                         .flatten()
@@ -754,13 +757,34 @@ mod tests {
                     checked += 1;
                 }
             }
-            if skill.allowed_tools.is_empty() {
-                let raw = std::fs::read_to_string(&file).unwrap();
-                assert!(
-                    raw.contains("# Text-only on purpose"),
-                    "{}: an empty allowed-tools needs a comment saying it is text-only on purpose",
+            // The local file's list is not read by the app (the skill's is), so it must match.
+            let local_file = folder.join(dn_agent::chat_skill::LOCAL_SKILL_FILE);
+            let mut files = vec![file.clone()];
+            if local_file.is_file() {
+                let text = std::fs::read_to_string(&local_file).unwrap();
+                let local =
+                    dn_agent::chat_skill::parse(&local_file, &text, Some(&skill.name)).unwrap();
+                assert_eq!(
+                    local.allowed_tools, skill.allowed_tools,
+                    "{}: SKILL.local.md has a different allowed-tools",
                     skill.name
                 );
+                files.push(local_file);
+            }
+            if skill.allowed_tools.is_empty() {
+                for f in files {
+                    let raw = std::fs::read_to_string(&f).unwrap();
+                    assert!(
+                        raw.contains("\n# Text-only on purpose")
+                            && raw.contains("\nallowed-tools: []\n")
+                            && raw.find("\n# Text-only on purpose")
+                                < raw.find("\nallowed-tools: []\n"),
+                        "{}: an empty allowed-tools in {} needs a front-matter comment above it saying \
+                         it is text-only on purpose",
+                        skill.name,
+                        f.display()
+                    );
+                }
             }
         }
         assert!(skills >= 9, "found {skills} bundled skills");
