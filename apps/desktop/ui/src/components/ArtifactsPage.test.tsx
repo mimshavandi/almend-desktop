@@ -238,4 +238,92 @@ describe("Artifacts page", () => {
     expect(onChanged).toHaveBeenCalledTimes(2);
     expect(onChanged).toHaveBeenCalledWith("chat-a");
   });
+
+  it("shows placeholders while the first page loads", async () => {
+    setup(new Promise<LibraryPage>(() => {}) as never);
+    expect(await screen.findByRole("list", { name: "Loading artifacts" })).toBeTruthy();
+    expect(screen.getByRole("list", { name: "Loading artifacts" }).getAttribute("aria-busy")).toBe("true");
+  });
+
+  it("starts in the layout it was left in", async () => {
+    localStorage.setItem("dn.artifacts.library.view", "list");
+    setup(page([row("a", "One")]));
+    await screen.findByText("1 artifact");
+    expect(screen.getByRole("list", { name: "Artifacts" }).className).toBe("lib-list");
+    expect(screen.getByRole("button", { name: "List" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("asks once for typing that goes on inside the pause", async () => {
+    const { calls } = setup(page([row("a", "One")]));
+    await screen.findByText("1 artifact");
+    const field = screen.getByLabelText("Search artifacts");
+    fireEvent.change(field, { target: { value: "p" } });
+    await act(async () => void vi.advanceTimersByTime(100));
+    fireEvent.change(field, { target: { value: "pr" } });
+    await act(async () => void vi.advanceTimersByTime(300));
+    await waitFor(() => expect(calls()).toHaveLength(2));
+    expect(calls().at(-1)).toMatchObject({ search: "pr" });
+  });
+
+  it("keeps the filters when a refresh fails, and says so with Retry", async () => {
+    const { listAll } = setup(page([row("a", "One")]));
+    await screen.findByText("1 artifact");
+    listAll.mockRejectedValueOnce({ code: "internal", message: "busy" });
+    fireEvent.change(screen.getByLabelText("Type"), { target: { value: "code" } });
+    expect(await screen.findByText(/Couldn't refresh the list\. busy/)).toBeTruthy();
+    expect(screen.getByLabelText("Search artifacts")).toBeTruthy();
+    expect(screen.getByLabelText("Type")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByText(/Couldn't refresh the list/)).toBeNull());
+  });
+
+  it("reloads a delete with the filters of now, and puts focus on the card that took its place", async () => {
+    const { listAll, calls } = setup(page([row("a", "One"), row("b", "Two"), row("c", "Three")]));
+    await screen.findByText("3 artifacts");
+    await menuOf("One");
+    fireEvent.change(screen.getByLabelText("Type"), { target: { value: "html" } });
+    await waitFor(() => expect(calls().at(-1)).toMatchObject({ kinds: ["html"] }));
+    listAll.mockResolvedValueOnce(page([row("b", "Two"), row("c", "Three")]));
+    await choose("Delete");
+    await waitFor(() => expect(items()).toHaveLength(2));
+    expect(calls().at(-1)).toMatchObject({ kinds: ["html"], limit: 50 });
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Two" })));
+  });
+
+  it("starts one request for a double click on Show more", async () => {
+    const { listAll } = setup(page([row("a", "One")], { next_cursor: "1", total: 2, total_unfiltered: 2 }));
+    await screen.findByText("2 artifacts");
+    let release: (p: LibraryPage) => void = () => {};
+    listAll.mockImplementationOnce(() => new Promise<LibraryPage>((r) => (release = r)));
+    const button = screen.getByRole("button", { name: "Show more" });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(listAll).toHaveBeenCalledTimes(2);
+    await act(async () => release(page([row("b", "Two")], { total: 2, total_unfiltered: 2 })));
+    await waitFor(() => expect(items()).toHaveLength(2));
+  });
+
+  it("sends a rename once however often Enter is pressed, and returns focus to the card's menu", async () => {
+    let finish: (v: unknown) => void = () => {};
+    const renameArtifact = vi.fn(() => new Promise((r) => (finish = r)));
+    setup(page([row("a", "Pricing page")]), { renameArtifact } as never);
+    await menuOf("Pricing page");
+    await choose("Rename");
+    const field = await screen.findByLabelText("Name");
+    fireEvent.change(field, { target: { value: "Price list" } });
+    const form = field.closest("form") as HTMLFormElement;
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    expect(renameArtifact).toHaveBeenCalledTimes(1);
+    await act(async () => finish({ id: "a", title: "Price list" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "More actions for “Price list”" })));
+  });
+
+  it("shows no date when the store's isn't one", async () => {
+    setup(page([row("a", "One", { updated_at: "not a date" })]));
+    await screen.findByText("1 artifact");
+    expect(screen.getByText("v2")).toBeTruthy();
+    expect(screen.queryByText(/Invalid Date/)).toBeNull();
+  });
 });

@@ -2808,7 +2808,7 @@ describe("Artifacts page (#1498)", () => {
     expect(screen.getByTestId("artifact-host").hidden).toBe(false);
   });
 
-  it("goes to the chat from a card's menu without picking an artifact", async () => {
+  it("goes to the chat from a card's menu", async () => {
     const { api, convs, artifacts } = fakeApi();
     convs.push(conv("c1", "Invoice follow-ups", null, 30));
     artifacts.push(html("a1", "c1", "Chaser email"));
@@ -2817,7 +2817,23 @@ describe("Artifacts page (#1498)", () => {
     fireEvent.keyDown(await screen.findByRole("button", { name: "More actions for “Chaser email”" }), { key: "Enter" });
     fireEvent.click(await screen.findByRole("menuitem", { name: "Go to chat" }));
     await waitFor(() => expect(screen.queryByTestId("artifacts-page")).toBeNull());
-    expect((await screen.findAllByText("Invoice follow-ups")).length).toBeGreaterThan(0);
+    expect(await screen.findByLabelText("Message")).toBeTruthy();
+    expect(screen.getByTestId("open-artifacts").getAttribute("aria-current")).toBeNull();
+  });
+
+  it("refreshes the open chat's artifacts after one is deleted from the page", async () => {
+    const { api, convs, artifacts } = fakeApi();
+    convs.push(conv("c1", "Invoice follow-ups", null, 30));
+    artifacts.push(html("a1", "c1", "Chaser email"));
+    const list = vi.spyOn(api, "listArtifacts");
+    render(<App api={api} />);
+    fireEvent.click((await screen.findAllByTestId("conversation-item"))[0]!);
+    await waitFor(() => expect(list).toHaveBeenCalledWith("c1"));
+    const before = list.mock.calls.length;
+    fireEvent.click(screen.getByTestId("open-artifacts"));
+    fireEvent.keyDown(await screen.findByRole("button", { name: "More actions for “Chaser email”" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
+    await waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(before));
   });
 
   it("shows an empty library with a way to start a chat", async () => {

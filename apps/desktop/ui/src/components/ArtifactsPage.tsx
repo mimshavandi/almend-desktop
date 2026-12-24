@@ -60,6 +60,8 @@ const TYPES: { value: string; label: string; kinds: LibraryKind[] }[] = [
 /** The longest name an artifact may have (the same as a chat's). */
 const NAME_MAX = 200;
 const PAGE = 50;
+/** The most a page may hold (the store's limit). */
+const MAX_PAGE = 100;
 const VIEW_PREF = "dn.artifacts.library.view";
 
 type View = "grid" | "list";
@@ -94,7 +96,10 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 /** "Thesis · Literature review", or just the chat's title when it is in no project. */
 const origin = (r: LibraryRow) => (r.project_name === null ? r.chat_title : `${r.project_name} · ${r.chat_title}`);
 
-const changed = (r: LibraryRow) => `Updated ${whenText(Date.parse(r.updated_at))} · v${r.latest_n}`;
+const changed = (r: LibraryRow) => {
+  const at = Date.parse(r.updated_at);
+  return Number.isNaN(at) ? `v${r.latest_n}` : `Updated ${whenText(at)} · v${r.latest_n}`;
+};
 
 export function ArtifactsPage({
   api,
@@ -125,9 +130,26 @@ export function ArtifactsPage({
   const [next, setNext] = useState<string | null>(null);
   const [state, setState] = useState<{ kind: "loading" } | { kind: "ready" } | { kind: "error"; message: string }>({ kind: "loading" });
   const [more, setMore] = useState<"idle" | "loading">("idle");
+  // A reload that failed after the page had loaded: said above the list, the filters stay.
+  const [reloadError, setReloadError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [renaming, setRenaming] = useState<LibraryRow | null>(null);
   const [note, setNote] = useState("");
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  // Where focus goes once a deleted card is gone: the card now at this position.
+  const focusAt = useRef<number | null>(null);
+  // Each card's menu button, so closing Rename gives focus back to it.
+  const menuRefs = useRef(new Map<Id, { current: HTMLButtonElement | null }>());
+  const menuRefFor = (id: Id) => {
+    let r = menuRefs.current.get(id);
+    if (r === undefined) {
+      r = { current: null };
+      menuRefs.current.set(id, r);
+    }
+    return r;
+  };
+  const renamed = useRef<Id | null>(null);
   const searchId = useId();
   const typeId = useId();
   const projectId = useId();
@@ -157,29 +179,52 @@ export function ArtifactsPage({
     [search, type, project, sort],
   );
 
-  const load = useCallback(async () => {
-    const mine = ++requests.current;
-    setState((s) => (s.kind === "ready" ? s : { kind: "loading" }));
-    try {
-      const page: LibraryPage = await api.listAllArtifacts(request());
-      if (mine !== requests.current) return;
-      setRows(page.items);
-      setNext(page.next_cursor);
-      setCounts({ total: page.total, unfiltered: page.total_unfiltered });
-      setState({ kind: "ready" });
-    } catch (e) {
-      if (mine !== requests.current) return;
-      setState({ kind: "error", message: errorMessage(e) });
-    }
-  }, [api, request]);
-  useEffect(() => void load(), [load]);
+  // `load` always asks with the filters of the moment, however long ago it was handed out (a
+  // delete's reload, an Undo ten seconds later).
+  const requestRef = useRef(request);
+  requestRef.current = request;
+  /** `keep`: ask for as many as are showing, so a delete doesn't drop what "Show more" added. */
+  const load = useCallback(
+    async (keep = false) => {
+      const mine = ++requests.current;
+      setRefreshing(true);
+      setState((s) => (s.kind === "ready" ? s : { kind: "loading" }));
+      try {
+        const q = requestRef.current();
+        if (keep) q.limit = Math.min(MAX_PAGE, Math.max(PAGE, rowsRef.current.length));
+        const page: LibraryPage = await api.listAllArtifacts(q);
+        if (mine !== requests.current) return;
+        setRows(page.items);
+        setNext(page.next_cursor);
+        setCounts({ total: page.total, unfiltered: page.total_unfiltered });
+        setReloadError(null);
+        setState({ kind: "ready" });
+        setRefreshing(false);
+      } catch (e) {
+        if (mine !== requests.current) return;
+        setRefreshing(false);
+        setState((s) => (s.kind === "ready" ? s : { kind: "error", message: errorMessage(e) }));
+        setReloadError(errorMessage(e));
+      }
+    },
+    [api],
+  );
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
+  // A new filter, or a project that came or went, asks again.
+  useEffect(() => void load(), [load, search, type, project, sort, projects]);
+  // The selected project was deleted: back to all of them.
+  useEffect(() => {
+    if (project !== "all" && project !== "none" && !projects.some((p) => p.id === project)) setProject("all");
+  }, [project, projects]);
 
   const loadMore = async () => {
-    if (next === null) return;
-    const mine = requests.current;
+    if (next === null || more === "loading") return;
+    // Any later load makes this answer stale.
+    const mine = ++requests.current;
     setMore("loading");
     try {
-      const page = await api.listAllArtifacts(request(next));
+      const page = await api.listAllArtifacts(requestRef.current(next));
       if (mine !== requests.current) return;
       setRows((r) => [...r, ...page.items.filter((x) => !r.some((y) => y.id === x.id))]);
       setNext(page.next_cursor);
@@ -226,9 +271,10 @@ export function ArtifactsPage({
   const remove = async (r: LibraryRow) => {
     await api.deleteArtifact(r.conversation_id, r.id);
     onChanged(r.conversation_id);
-    setNote(`Deleted ${r.title}`);
-    headingRef.current?.focus();
-    await load();
+    // Gone from the page at once; focus goes to the card that takes its place.
+    focusAt.current = rows.findIndex((x) => x.id === r.id);
+    setRows((all) => all.filter((x) => x.id !== r.id));
+    setCounts((c) => ({ total: Math.max(0, c.total - 1), unfiltered: Math.max(0, c.unfiltered - 1) }));
     toast({
       tone: "info",
       title: `Deleted “${r.title}”`,
@@ -241,13 +287,30 @@ export function ArtifactsPage({
             .then(() => {
               onChanged(r.conversation_id);
               setNote(`Restored ${r.title}`);
-              return load();
+              return load(true);
             })
             .catch((e: unknown) => toast({ tone: "error", title: `Couldn't restore the artifact. ${errorMessage(e)}` }));
         },
       },
     });
+    // The cursor counts from the start, so the next page needs a fresh look.
+    await load(true);
   };
+  useEffect(() => {
+    const at = focusAt.current;
+    if (at === null) return;
+    focusAt.current = null;
+    const buttons = listRef.current?.querySelectorAll<HTMLElement>(".lib-open");
+    const target = buttons === undefined || buttons.length === 0 ? headingRef.current : buttons[Math.min(at, buttons.length - 1)];
+    target?.focus();
+  }, [rows]);
+  // Rename closed: back to the card's menu button.
+  useEffect(() => {
+    if (renaming === null && renamed.current !== null) {
+      menuRefs.current.get(renamed.current)?.current?.focus();
+      renamed.current = null;
+    }
+  }, [renaming]);
 
   const card = (r: LibraryRow) => (
     <li key={r.id} className={view === "grid" ? "lib-card" : "lib-card lib-row"} data-testid="library-item">
@@ -269,6 +332,7 @@ export function ArtifactsPage({
         label={`More actions for “${r.title}”`}
         trigger={<MoreHorizontal {...ICON} aria-hidden="true" />}
         triggerClassName="lib-menu"
+        triggerRef={menuRefFor(r.id)}
         entries={[
           { kind: "item", label: "Open", failure: "Couldn't open the artifact", run: () => onOpen(r) },
           { kind: "item", label: "Go to chat", failure: "Couldn't open the chat", run: () => onGoToChat(r) },
@@ -286,7 +350,10 @@ export function ArtifactsPage({
             label: "Rename",
             icon: <Pencil {...ICON} aria-hidden="true" />,
             failure: "Couldn't rename the artifact",
-            run: () => setRenaming(r),
+            run: () => {
+              renamed.current = r.id;
+              setRenaming(r);
+            },
           },
           { kind: "separator" },
           {
@@ -311,6 +378,9 @@ export function ArtifactsPage({
   return (
     <section className="settings" aria-labelledby="library-h">
       <div className="settings-column project-page library" data-testid="artifacts-page">
+        <span className="dn-visually-hidden" role="status">
+          {note}
+        </span>
         <div className="project-head">
           <h1 id="library-h" className="project-title" ref={headingRef} tabIndex={-1}>
             Artifacts
@@ -406,22 +476,31 @@ export function ArtifactsPage({
             <p className="dn-help" role="status">
               {status}
             </p>
-            <span className="dn-visually-hidden" role="status">
-              {note}
-            </span>
 
+            {reloadError !== null && (
+              <InlineMessage
+                tone="error"
+                action={
+                  <Button size="sm" onClick={() => void load(true)}>
+                    Retry
+                  </Button>
+                }
+              >
+                Couldn't refresh the list. {reloadError}
+              </InlineMessage>
+            )}
             {rows.length === 0 ? (
               <EmptyState title="No artifacts match" action={<Button onClick={clearFilters}>Clear filters</Button>}>
                 Try part of a title, or another type or project.
               </EmptyState>
             ) : (
-              <ul className={view === "grid" ? "lib-grid" : "lib-list"} aria-label="Artifacts">
+              <ul ref={listRef} className={view === "grid" ? "lib-grid" : "lib-list"} aria-label="Artifacts">
                 {rows.map(card)}
               </ul>
             )}
             {next !== null && (
               <div className="lib-more">
-                <Button loading={more === "loading"} onClick={() => void loadMore()}>
+                <Button loading={more === "loading"} disabled={more === "loading" || refreshing} onClick={() => void loadMore()}>
                   Show more
                 </Button>
               </div>
@@ -455,6 +534,7 @@ function RenameDialog({ row, onClose, onRename }: { row: LibraryRow; onClose: ()
   const trimmed = title.trim();
   const problem = trimmed === "" || trimmed.length > NAME_MAX ? `A name is 1–${NAME_MAX} characters.` : null;
   const submit = async () => {
+    if (busy) return;
     if (problem !== null) return setError(problem);
     setBusy(true);
     try {
@@ -465,7 +545,7 @@ function RenameDialog({ row, onClose, onRename }: { row: LibraryRow; onClose: ()
     }
   };
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()} title="Rename artifact" size="medium" focusFirst={input} testId="rename-artifact">
+    <Dialog open onOpenChange={(o) => !o && !busy && onClose()} title="Rename artifact" size="medium" focusFirst={input} testId="rename-artifact">
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -483,7 +563,9 @@ function RenameDialog({ row, onClose, onRename }: { row: LibraryRow; onClose: ()
           }}
         />
         <div className="dn-dialog-actions">
-          <Button onClick={onClose}>Cancel</Button>
+          <Button disabled={busy} onClick={onClose}>
+            Cancel
+          </Button>
           <Button variant="primary" type="submit" loading={busy}>
             Save name
           </Button>
