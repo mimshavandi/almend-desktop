@@ -517,6 +517,7 @@ export function ChatView(p: Props) {
                   onChangeLimit={p.onChangeLimit}
                   summarising={p.state.summarising === m.id}
                   activity={m.id === p.state.streamingId ? p.state.activity : null}
+                  onStop={p.onStop}
                   newChat={p.newChatFor?.includes(m.id) ? p.onNewChat : undefined}
                   rateLimited={p.rateLimited?.[m.id]}
                   onChooseModel={p.onChooseModel}
@@ -827,6 +828,12 @@ export function ComposerPlus({
   );
 }
 
+/** "Qwen3 8B" from "On this device · Qwen3 8B": the model's own name, for a line that says it is loading. */
+function modelOnly(ref: string, catalog: ModelCatalog | null): string | undefined {
+  const text = describeModel(ref, catalog)?.text;
+  return text?.split(" · ").slice(1).join(" · ") || text;
+}
+
 export function Message({
   m,
   catalog,
@@ -836,6 +843,7 @@ export function Message({
   onRetry,
   summarising,
   activity = null,
+  onStop,
   newChat,
   needsSize,
   sizeSaved,
@@ -871,6 +879,8 @@ export function Message({
   summarising: boolean;
   /** What the stream has shown so far for this answer, while it is being written. */
   activity?: RunActivity | null;
+  /** Stops this answer (offered beside the time while it hasn't started writing). */
+  onStop?: (() => void) | undefined;
   /** Offered with the error when the chat is too long: start a new chat. */
   newChat: (() => void) | undefined;
   rateLimited?: { limit: RateLimit; at: number } | undefined;
@@ -944,7 +954,12 @@ export function Message({
       data-status={m.status}
     >
       {text === "" && streaming && calls.length === 0 ? (
-        <RunProgress summarising={summarising} activity={activity} />
+        <RunProgress
+          summarising={summarising}
+          activity={activity}
+          modelName={activity?.loading != null ? modelOnly(activity.loading, catalog) : undefined}
+          onStop={streaming ? onStop : undefined}
+        />
       ) : (
         text !== "" && (
           <div className="msg-body">
