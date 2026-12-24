@@ -21,6 +21,7 @@ test-key = []
 
 [dependencies]
 zeroize.workspace = true
+tracing.workspace = true
 dn-core.workspace = true
 dn-models.workspace = true
 dn-agent.workspace = true
