@@ -26,6 +26,30 @@ async function stage() {
   return (await row.isExisting()) ? row.getAttribute("data-stage") : null;
 }
 
+// The loading state lasts as long as the fake's load delay (ALMEND_FAKE_LOAD_MS), and a slow
+// driver can poll right past it. Watch from inside the page instead: an observer notes the
+// moment a row is in that stage, however long the driver takes to ask.
+async function watchStage(name) {
+  await browser.execute((n) => {
+    const seen = (window.__stagesSeen ??= {});
+    seen[n] = false;
+    const check = () => {
+      if (document.querySelector(`[data-testid="run-progress"][data-stage="${n}"]`)) seen[n] = true;
+    };
+    check();
+    new MutationObserver(check).observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["data-stage"],
+    });
+  }, name);
+}
+
+async function sawStage(name) {
+  return browser.execute((n) => window.__stagesSeen?.[n] === true, name);
+}
+
 async function waitForStatus(status, timeout = 60_000) {
   await browser.waitUntil(async () => (await (await lastAssistant())?.getAttribute("data-status")) === status, {
     timeout,
@@ -61,10 +85,11 @@ describe("what the chat shows before an answer starts", () => {
     await waitForStatus("error");
     const before = (await allByTestId("message-assistant")).length;
     // Retry: the new answer's row is there at once (it shows Loading), not nothing.
+    await watchStage("loading");
     await (await $("button=Retry")).click();
     try {
-      await browser.waitUntil(async () => (await stage()) === "loading", {
-        timeout: 5_000,
+      await browser.waitUntil(async () => await sawStage("loading"), {
+        timeout: 10_000,
         interval: 100,
       });
     } catch (e) {

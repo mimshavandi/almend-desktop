@@ -2089,6 +2089,20 @@ mod tests {
         panic!("generation did not finish");
     }
 
+    /// Waits until `found` holds for an event seen so far. The Done (or Error) event is sent
+    /// after the answer is stored and the chat released, so a test that waited for the chat
+    /// to be idle must wait for the event too; it is not there yet by then.
+    async fn wait_for_event(
+        events: &Arc<Mutex<Vec<ChatEvent>>>,
+        found: impl Fn(&ChatEvent) -> bool,
+    ) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !events.lock().unwrap().iter().any(&found) {
+            assert!(std::time::Instant::now() < deadline, "the event never came");
+            tokio::task::yield_now().await;
+        }
+    }
+
     fn count(state: &AppState, conv: Id) -> usize {
         store::list_messages(&state.db().unwrap(), conv)
             .unwrap()
@@ -2373,18 +2387,7 @@ mod tests {
                 .expect("a run record");
             assert_eq!(run.stop, StopReason::Cancelled);
         }
-        // The Done event is sent after the row is stored and the busy flag is released, so
-        // wait for it rather than assume it's there (flaky on CI otherwise).
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while !events
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|e| matches!(e, ChatEvent::Done { .. }))
-        {
-            assert!(std::time::Instant::now() < deadline, "no Done event");
-            tokio::time::sleep(Duration::from_millis(2)).await;
-        }
+        wait_for_event(&events, |e| matches!(e, ChatEvent::Done { .. })).await;
         assert!(matches!(
             events.lock().unwrap().last(),
             Some(ChatEvent::Done {
@@ -2473,11 +2476,12 @@ mod tests {
         let conv = st.create_conversation().unwrap();
         let (events, s1) = sink();
         let turn = send(&st, conv.id, "hello".into(), s1).unwrap();
-        // Let the task begin loading, then stop.
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        // The task has begun loading when the chat is told so; then stop.
+        wait_for_event(&events, |e| matches!(e, ChatEvent::ModelLoading { .. })).await;
         assert!(stop(&st, conv.id));
         let began = std::time::Instant::now();
         wait_idle(&st, conv.id).await;
+        wait_for_event(&events, |e| matches!(e, ChatEvent::Done { .. })).await;
         assert!(
             began.elapsed() < Duration::from_millis(1_000),
             "{:?}",
@@ -2517,6 +2521,7 @@ mod tests {
             let msgs = store::list_messages(&db, conv.id).unwrap();
             assert_eq!(msgs[1].status, MessageStatus::Error);
         }
+        wait_for_event(&events, |e| matches!(e, ChatEvent::Error { .. })).await;
         assert!(matches!(
             events.lock().unwrap().last(),
             Some(ChatEvent::Error { .. })
