@@ -2,7 +2,7 @@ import { Folder, FolderOpen, MessageSquarePlus, MoreHorizontal, Settings } from 
 import { useEffect, useRef, useState } from "react";
 import { errorMessage, type AddonViewSummary, type Conversation, type Id, type ProjectSummary } from "../ipc/types";
 import { mod } from "../platform";
-import { chatMenuEntries, TITLE_MAX, titleError } from "./chatMenu";
+import { chatMenuEntries, INCOGNITO_NO_PIN, TITLE_MAX, titleError } from "./chatMenu";
 import { DropdownMenu } from "./DropdownMenu";
 import { Button, EmptyState, ICON, InlineMessage, Skeleton } from "./primitives";
 import { GettingStarted } from "../tour/GettingStarted";
@@ -20,7 +20,7 @@ interface Props {
   /** Pinned chats, newest pinned first: listed under Pinned, not under Recent. */
   pinnedChats: Id[];
   /** Pins or unpins a chat (the chat menu's Pin / Unpin). */
-  onTogglePinChat: (c: Conversation) => void;
+  onTogglePinChat: (c: Conversation) => Promise<boolean>;
   /** The open project page ("new" while creating one), if any. */
   activeProject: Id | "new" | null;
   /** The Projects page is open. */
@@ -53,12 +53,28 @@ export function Sidebar(p: Props) {
   const shownProjects = p.projects
     .filter((x) => p.pinnedProjects.includes(x.id))
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+  // Pinning moves a chat's row to the other list, which remounts it: focus follows the chat, and a
+  // polite line says what happened (as on a project's home).
+  const refocus = useRef<Id | null>(null);
+  const [pinNote, setPinNote] = useState("");
+  useEffect(() => {
+    const id = refocus.current;
+    if (id === null) return;
+    refocus.current = null;
+    const c = p.conversations.find((x) => x.id === id);
+    if (c !== undefined) setPinNote(`${p.pinnedChats.includes(id) ? "Pinned" : "Unpinned"} ${c.title}`);
+    document.querySelector<HTMLElement>(`[data-conversation-id="${id}"]`)?.focus();
+  }, [p.pinnedChats]); // eslint-disable-line react-hooks/exhaustive-deps
+  const togglePinChat = async (c: Conversation) => {
+    refocus.current = c.id;
+    // A pin that failed changes nothing: no row moves, so nothing to follow.
+    if (!(await p.onTogglePinChat(c))) refocus.current = null;
+  };
   // The pinned chats, newest pinned first; the rest are Recent.
   const shownChats = p.pinnedChats.flatMap((id) => p.conversations.find((c) => c.id === id) ?? []);
   const recent = p.conversations.filter((c) => !p.pinnedChats.includes(c.id));
-  // The section is hidden while nothing is pinned; while the projects load there is nothing to show yet.
-  const pinnedShown =
-    p.projectsState.kind === "error" || (p.projectsState.kind === "ready" && shownProjects.length + shownChats.length > 0);
+  // The section is hidden while nothing is pinned (and while the projects load there is no project to show).
+  const pinnedShown = p.projectsState.kind === "error" || shownProjects.length + shownChats.length > 0;
   // A project page that has no row in the list (not pinned, or still being made) keeps the
   // page you are on in the navigation by marking Projects as the current entry.
   const projectsCurrent =
@@ -89,6 +105,9 @@ export function Sidebar(p: Props) {
         Projects
       </button>
 
+      <span className="dn-visually-hidden" role="status">
+        {pinNote}
+      </span>
       <div className="conv-scroll">
         {pinnedShown && (
           <>
@@ -140,7 +159,7 @@ export function Sidebar(p: Props) {
                     onMove={p.onMove}
                     onRename={p.onRename}
                     onNewProject={p.onNewProject}
-                    onTogglePin={p.onTogglePinChat}
+                    onTogglePin={togglePinChat}
                   />
                 ))}
               </ul>
@@ -183,7 +202,7 @@ export function Sidebar(p: Props) {
                 c={c}
                 active={c.id === p.activeId}
                 pinned={false}
-                onTogglePin={p.onTogglePinChat}
+                onTogglePin={togglePinChat}
                 projects={p.projects}
                 projectName={p.projects.find((x) => x.id === c.project_id)?.name ?? null}
                 onOpen={p.onOpen}
@@ -262,7 +281,7 @@ function ChatRow({
   c: Conversation;
   active: boolean;
   pinned: boolean;
-  onTogglePin: (c: Conversation) => void;
+  onTogglePin: (c: Conversation) => Promise<void>;
   projects: ProjectSummary[];
   /** The chat's project, shown quietly after its title. */
   projectName: string | null;
@@ -361,6 +380,7 @@ function ChatRow({
         type="button"
         className="conv-open"
         data-testid="conversation-item"
+        data-conversation-id={c.id}
         aria-current={active ? "page" : undefined}
         onClick={() => onOpen(c.id)}
         title={projectName === null ? c.title : `${c.title} · ${projectName}`}
@@ -384,7 +404,7 @@ function ChatRow({
           onMove: (pid) => onMove(c, pid),
           onNewProject: onNewProject === undefined ? undefined : () => onNewProject(c),
           onDelete: () => onDelete(c),
-          pin: { pinned, onToggle: () => onTogglePin(c) },
+          pin: { pinned, onToggle: () => onTogglePin(c), unavailable: c.incognito ? INCOGNITO_NO_PIN : undefined },
           // The row goes; focus moves to New chat rather than being lost.
           afterDelete: () => document.querySelector<HTMLElement>('[data-testid="new-chat"]'),
         })}

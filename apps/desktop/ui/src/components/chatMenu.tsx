@@ -9,6 +9,9 @@ import { ICON } from "./primitives";
 /** The longest chat name the store keeps. */
 export const TITLE_MAX = 200;
 
+/** Why an incognito chat has no Pin: it is gone when it closes. */
+export const INCOGNITO_NO_PIN = "Incognito chats can't be pinned";
+
 /** Why a name can't be saved, or `null` when it can. */
 export function titleError(title: string): string | null {
   return title === "" || title.length > TITLE_MAX ? `A chat name is 1–${TITLE_MAX} characters.` : null;
@@ -34,7 +37,7 @@ export interface ChatMenuOptions {
   onNewProject?: (() => void) | undefined;
   onDelete: () => void;
   /** Pin or unpin the chat; absent: no entry. */
-  pin?: { pinned: boolean; onToggle: () => void | Promise<void> } | undefined;
+  pin?: { pinned: boolean; onToggle: () => void | Promise<void>; unavailable?: string | undefined } | undefined;
   /** Where focus goes after Delete (the trigger may be gone). */
   afterDelete?: (() => HTMLElement | null) | undefined;
   /** Rename and Delete need a saved chat: the reason they are off for a new one. */
@@ -51,7 +54,7 @@ export function chatMenuEntries(o: ChatMenuOptions): MenuEntry[] {
             kind: "item",
             label: o.pin.pinned ? "Unpin" : "Pin",
             icon: o.pin.pinned ? <PinOff {...ICON} aria-hidden="true" /> : <Pin {...ICON} aria-hidden="true" />,
-            disabled: o.unsaved,
+            disabled: o.unsaved ?? o.pin.unavailable,
             failure: o.pin.pinned ? "Couldn't unpin the chat" : "Couldn't pin the chat",
             run: o.pin.onToggle,
           },

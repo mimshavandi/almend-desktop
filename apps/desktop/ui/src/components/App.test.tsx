@@ -3085,6 +3085,56 @@ describe("Pinned projects and chats (#1141)", () => {
     await waitFor(() => expect(within(sidebar).queryByRole("heading", { level: 2, name: "Pinned" })).toBeNull());
   });
 
+  it("focus follows a chat to the other list when it is pinned or unpinned, and a polite line says so (#1489)", async () => {
+    const { api, convs } = fakeApi();
+    convs.push(conv("c1", "Draft", null, 30), conv("c2", "Ideas", null, 10));
+    render(<App api={api} />);
+    const sidebar = await screen.findByRole("navigation", { name: "Chats" });
+    await within(sidebar).findByText("Ideas");
+    await chatMenuItem("Ideas", "Pin");
+    await waitFor(() => expect(document.activeElement?.getAttribute("data-conversation-id")).toBe("c2"));
+    expect(within(sidebar).getByRole("status").textContent).toBe("Pinned Ideas");
+    await chatMenuItem("Ideas", "Unpin");
+    await waitFor(() => expect(within(sidebar).getByRole("status").textContent).toBe("Unpinned Ideas"));
+    expect(document.activeElement?.getAttribute("data-conversation-id")).toBe("c2");
+  });
+
+  it("a pin that fails shows the reason and leaves the chat in Recent (#1489)", async () => {
+    const { api, convs, project } = fakeApi();
+    convs.push(conv("c1", "Draft", null, 30));
+    project.failPin = true;
+    render(<App api={api} />);
+    const sidebar = await screen.findByRole("navigation", { name: "Chats" });
+    await within(sidebar).findByText("Draft");
+    await chatMenuItem("Draft", "Pin");
+    expect(await screen.findByText(/Couldn't pin “Draft”/)).toBeTruthy();
+    expect(within(sidebar).queryByRole("heading", { level: 2, name: "Pinned" })).toBeNull();
+    expect(within(sidebar).getAllByTestId("conversation-item")).toHaveLength(1);
+  });
+
+  it("an incognito chat has Pin switched off, with the reason (#1489)", async () => {
+    const { api, convs } = fakeApi();
+    convs.push({ ...conv("c1", "Private", null, 30), incognito: true });
+    render(<App api={api} />);
+    await chatMenu("Private");
+    const item = screen.getByRole("menuitem", { name: /^Pin/ });
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+    expect(item.textContent).toContain("Incognito chats can't be pinned");
+  });
+
+  it("pinned chats stay listed, once, when the projects fail to load (#1489)", async () => {
+    const { api, convs, project } = fakeApi();
+    convs.push(conv("c1", "Draft", null, 30), conv("c2", "Ideas", null, 10));
+    project.pins.chats.push("c2");
+    project.failList = true;
+    render(<App api={api} />);
+    const sidebar = await screen.findByRole("navigation", { name: "Chats" });
+    expect(await within(sidebar).findByText(/Couldn't load projects/)).toBeTruthy();
+    expect(within(sidebar).getByRole("heading", { level: 2, name: "Pinned" })).toBeTruthy();
+    expect(within(sidebar).getAllByText("Ideas")).toHaveLength(1);
+    expect(within(sidebar).getAllByTestId("conversation-item")).toHaveLength(2);
+  });
+
   it("pins the open chat from the title's menu (#1489)", async () => {
     const { api, convs, project } = fakeApi();
     convs.push(conv("c1", "Draft", null, 30));
