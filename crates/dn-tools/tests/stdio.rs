@@ -241,11 +241,13 @@ async fn a_server_over_its_memory_limit_is_stopped_and_says_so() {
     cfg.memory_limit_mb = 1;
     let c = client(cfg);
     // The limit can stop the program before the handshake ends: then `connect` fails as a
-    // connection error, with the stop message or only the transport closing, depending on
-    // which the client sees first (#1426). The stop message is checked below, in the
-    // program's stderr tail.
+    // connection error, and it says why (#1426). The stop message is also checked below, in
+    // the program's stderr tail.
+    let mut connects = 1;
     if let Err(e) = c.connect().await {
         assert_eq!(e.kind, dn_tools::error::ToolErrorKind::Connection, "{e:?}");
+        assert!(e.developer_message.contains("It was stopped"), "{e:?}");
+        connects = 0;
     }
     let mut said = false;
     for _ in 0..40 {
@@ -270,7 +272,7 @@ async fn a_server_over_its_memory_limit_is_stopped_and_says_so() {
         e.developer_message.contains("Raise the limit in Edit"),
         "{e:?}"
     );
-    assert_eq!(c.connect_count(), 1, "no reconnect loop");
+    assert_eq!(c.connect_count(), connects, "no reconnect loop");
     // An edit builds a new client, which starts the program again under its new limit.
     let fresh = client(stdio_cfg());
     fresh.connect().await.unwrap();
