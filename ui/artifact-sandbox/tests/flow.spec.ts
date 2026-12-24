@@ -260,11 +260,13 @@ test.describe("every v1 type renders", () => {
     await expect(page.getByTestId("artifact-issues")).toContainText("Mermaid", { timeout: 15_000 });
   });
 
-  test("a fenced diagram's error says what the diagram must start with", async ({ page }) => {
+  test("a diagram stored with its fence or the fence's language word still draws", async ({ page }) => {
     await openDemo(page);
-    await page.evaluate(() => window.dnDemo.show({ kind: "mermaid" }, "```mermaid\ngraph TD\n  A --> B\n```"));
-    await expect(page.getByTestId("artifact-issues")).toContainText("must start with its type", { timeout: 15_000 });
-    await expect(page.getByTestId("artifact-issues")).toContainText("no ``` fences");
+    for (const c of ["```mermaid\ngraph TD\n  A --> B\n```", "mermaid graph LR\n  A --> B"]) {
+      await page.evaluate((src) => window.dnDemo.show({ kind: "mermaid" }, src), c);
+      await expect(frame(page).locator("#root svg")).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByTestId("artifact-issues")).toBeHidden();
+    }
   });
 
   test("a diagram as the host stores the owner's reported one (fence gone, body still indented) draws", async ({ page }) => {

@@ -338,7 +338,7 @@ impl Rule {
             Rule::TooLarge => "the document is over 2 MB",
             Rule::NotJson => "the document is not valid JSON, or is nested too deeply",
             Rule::WrongShape => {
-                "doesn't match the Docs schema (a missing, unknown or mistyped field)"
+                "doesn't match the Docs schema (a missing, unknown or mistyped field; see artifact_guide(\"artifact-doc\"))"
             }
             Rule::NewerSchema => "this was made with a newer version of Almend",
             Rule::UnknownSchema => "the schema must be \"almend.doc/1\"",
@@ -389,14 +389,21 @@ impl Rule {
 pub struct Finding {
     pub path: String,
     pub rule: Rule,
+    /// For a wrong shape: which field or type, taken from the parser's message with every
+    /// quoted value left out (see [`shape_hint`]). `None` for every other rule.
+    pub hint: Option<String>,
 }
 
 impl fmt::Display for Finding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.path.is_empty() {
-            write!(f, "{}", self.rule.text())
+            write!(f, "{}", self.rule.text())?;
         } else {
-            write!(f, "`{}`: {}", self.path, self.rule.text())
+            write!(f, "`{}`: {}", self.path, self.rule.text())?;
+        }
+        match &self.hint {
+            Some(h) => write!(f, ": {h}"),
+            None => Ok(()),
         }
     }
 }
@@ -460,6 +467,7 @@ pub fn check(bytes: &[u8], author: Author) -> Result<Checked, Refused> {
         errors: vec![Finding {
             path: path.to_owned(),
             rule,
+            hint: None,
         }],
     };
     if bytes.len() > MAX_JSON_BYTES {
@@ -470,7 +478,7 @@ pub fn check(bytes: &[u8], author: Author) -> Result<Checked, Refused> {
     let mut doc: Doc = match serde_json::from_slice(bytes) {
         Ok(d) => d,
         Err(e) if e.is_syntax() || e.is_eof() => return Err(refuse("", Rule::NotJson)),
-        Err(_) => return Err(refuse("", Rule::WrongShape)),
+        Err(e) => return Err(wrong_shape(bytes, &e)),
     };
     let mut cx = Cx::new(author);
     cx.doc_fields(&doc);
@@ -485,6 +493,115 @@ pub fn check(bytes: &[u8], author: Author) -> Result<Checked, Refused> {
         doc,
         warnings: cx.warnings,
     })
+}
+
+/// What a shape error says about the document, without its text. serde's message can quote a
+/// value (`invalid type: string "…"`) or the document's own field names, so only the host's
+/// words are kept: a missing field, that a field or type is unknown with the names the host
+/// expects, and what type was expected. Anything else yields no hint.
+fn shape_hint(msg: &str) -> Option<String> {
+    // serde appends " at line N column M"; take it off only when that is what the end says.
+    let msg = match msg.rfind(" at line ") {
+        Some(i)
+            if msg[i + " at line ".len()..]
+                .chars()
+                .all(|c| c.is_ascii_digit() || " column".contains(c)) =>
+        {
+            &msg[..i]
+        }
+        _ => msg,
+    };
+    // The host's names are in backticks; a name that isn't plain is dropped.
+    let names = |s: &str| -> Vec<String> {
+        s.split('`')
+            .skip(1)
+            .step_by(2)
+            .filter(|n| {
+                !n.is_empty()
+                    && n.len() <= 40
+                    && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            })
+            .map(|n| format!("`{n}`"))
+            .collect()
+    };
+    // Everything the document wrote comes before serde's last ", expected ", and what follows
+    // it is the host's own words, so the tail is read from the last marker.
+    let expected = msg.rsplit_once(", expected ").map(|(_, e)| e);
+    if let Some(rest) = msg.strip_prefix("missing field ") {
+        let n = names(rest);
+        return Some(format!("missing field {}", n.first()?));
+    }
+    let kind = if msg.starts_with("unknown field ") {
+        Some("field")
+    } else if msg.starts_with("unknown variant ") {
+        Some("type")
+    } else {
+        None
+    };
+    if let (Some(kind), Some(expected)) = (kind, expected) {
+        let list = names(expected);
+        if list.is_empty() {
+            return None;
+        }
+        // The unknown name is the document's own text, so it is not repeated.
+        return Some(format!(
+            "an unknown {kind}; expected one of {}",
+            list.join(", ")
+        ));
+    }
+    if msg.starts_with("invalid type") || msg.starts_with("invalid value") {
+        let e: String = expected?
+            .chars()
+            .take(60)
+            .filter(|c| c.is_ascii_alphanumeric() || " _-".contains(*c))
+            .collect();
+        return Some(format!("expected {}", e.trim()));
+    }
+    None
+}
+
+/// The finding for a document the parser refused: the first block that doesn't parse (by its
+/// place in `blocks` and its type, when that is one of ours) with the parser's hint, or the
+/// hint for the whole document when the fault isn't in a block.
+fn wrong_shape(bytes: &[u8], whole: &serde_json::Error) -> Refused {
+    const TYPES: [&str; 9] = [
+        "heading",
+        "paragraph",
+        "list",
+        "table",
+        "quote",
+        "code",
+        "callout",
+        "divider",
+        "page_break",
+    ];
+    let mut path = String::new();
+    let mut hint = shape_hint(&whole.to_string());
+    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(bytes)
+        && let Some(blocks) = v.get("blocks").and_then(|b| b.as_array())
+        && let Some((i, e)) = blocks.iter().enumerate().find_map(|(i, b)| {
+            serde_json::from_value::<Block>(b.clone())
+                .err()
+                .map(|e| (i, e))
+        })
+    {
+        path = format!("blocks[{i}]");
+        hint = shape_hint(&e.to_string());
+        let ty = blocks[i].get("type").and_then(|t| t.as_str());
+        if let Some(t) = ty.filter(|t| TYPES.contains(t)) {
+            hint = Some(match hint {
+                Some(h) => format!("a `{t}` block: {h}"),
+                None => format!("a `{t}` block"),
+            });
+        }
+    }
+    Refused {
+        errors: vec![Finding {
+            path,
+            rule: Rule::WrongShape,
+            hint,
+        }],
+    }
 }
 
 struct Cx {
@@ -519,6 +636,7 @@ impl Cx {
     fn err(&mut self, path: &str, rule: Rule) {
         if self.errors.len() < MAX_FINDINGS {
             self.errors.push(Finding {
+                hint: None,
                 path: path.to_owned(),
                 rule,
             });
@@ -536,6 +654,7 @@ impl Cx {
             self.warnings.push(Finding {
                 path: path.to_owned(),
                 rule,
+                hint: None,
             });
         }
     }
@@ -779,6 +898,7 @@ impl Cx {
                                     self.warnings.push(Finding {
                                         path: format!("{p}.text"),
                                         rule: Rule::LinkTextIsAnAddress,
+                                        hint: None,
                                     });
                                 }
                             }
@@ -928,6 +1048,91 @@ fn assign_ids(blocks: &mut [Block], used: &HashSet<String>) {
     }
     let mut next = 0;
     walk(blocks, used, &mut next);
+}
+
+#[cfg(test)]
+mod shape_hint_tests {
+    use super::*;
+
+    #[test]
+    fn a_wrong_shape_names_the_field_and_never_quotes_the_text() {
+        // The ways a model got a document wrong (Qwen3 32B, a project brief and a meal plan).
+        for (doc, want) in [
+            (
+                r#"{"schema":"almend.doc/1","lang":"en","blocks":[]}"#,
+                "missing field `title`",
+            ),
+            (
+                r#"{"schema":"almend.doc/1","lang":"en","title":"T","blocks":[],"metadata":{"note":"SECRET-TEXT"}}"#,
+                "an unknown field; expected one of `schema`",
+            ),
+            (
+                r#"{"schema":"almend.doc/1","lang":"en","title":"T","blocks":[{"type":"table","header_rows":1,"columns":1,"rows":[[["SECRET-TEXT"]]]}]}"#,
+                "a `table` block: expected internally tagged enum Inline",
+            ),
+        ] {
+            let e = check(doc.as_bytes(), Author::Model)
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains(want), "{e}");
+            assert!(!e.contains("SECRET-TEXT"), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_value_or_name_that_looks_like_serdes_own_words_is_never_repeated() {
+        // ", expected " and backticks inside a value and inside a field name.
+        for doc in [
+            r#"{"schema":"almend.doc/1","lang":"en","title":"T","blocks":[{"type":"table","header_rows":1,"columns":1,"rows":"foo, expected `SECRET` or `LEAK`"}]}"#,
+            r#"{"schema":"almend.doc/1","lang":"en","title":"T","blocks":[],"x, expected `SECRET` at line 9":1}"#,
+            r#"{"schema":"almend.doc/1","lang":"en","title":"T","blocks":[{"type":"heading","level":1,"content":[],"a`SECRET`, expected `LEAK`":1}]}"#,
+            r#"{"schema":"almend.doc/1","lang":"en","title":"T","blocks":[{"type":"foo, expected `SECRET`"}]}"#,
+        ] {
+            let e = check(doc.as_bytes(), Author::Model)
+                .unwrap_err()
+                .to_string();
+            assert!(!e.contains("SECRET") && !e.contains("LEAK"), "{e}");
+        }
+        // Both names of serde's "expected `a` or `b`" are kept.
+        assert_eq!(
+            shape_hint("unknown field `zz, expected `q``, expected `a` or `b`").as_deref(),
+            Some("an unknown field; expected one of `a`, `b`")
+        );
+        assert_eq!(
+            shape_hint(
+                "invalid type: string \"x, expected y\", expected a sequence at line 1 column 9"
+            )
+            .as_deref(),
+            Some("expected a sequence")
+        );
+    }
+
+    #[test]
+    fn the_block_that_is_wrong_is_named_by_its_place_and_type() {
+        // Qwen3 32B's meal plan, twice in three tries: a table whose cells are `{"text":…}`
+        // objects instead of lists of runs, after a good heading.
+        let doc = r#"{"schema":"almend.doc/1","lang":"en","title":"Weekly Meal Plan","blocks":[
+            {"type":"heading","level":1,"content":[{"type":"text","text":"Weekly Meal Plan"}]},
+            {"type":"table","header_rows":1,"columns":2,"rows":[[{"text":"Day"},{"text":"Dinner"}],[{"text":"Monday"},{"text":"Pasta"}]]}]}"#;
+        let e = check(doc.as_bytes(), Author::Model)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("`blocks[1]`") && e.contains("a `table` block"),
+            "{e}"
+        );
+        assert!(!e.contains("Pasta"), "{e}");
+        // A list that gives `items` on a heading, as the project brief did.
+        let doc = r#"{"schema":"almend.doc/1","lang":"en","title":"B","blocks":[
+            {"type":"heading","level":1,"content":[{"type":"text","text":"B"}],"items":[]}]}"#;
+        let e = check(doc.as_bytes(), Author::Model)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("an unknown field") && e.contains("`level`") && e.contains("`blocks[0]`"),
+            "{e}"
+        );
+    }
 }
 
 #[cfg(test)]
