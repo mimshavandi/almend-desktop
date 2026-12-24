@@ -63,7 +63,7 @@ What the numbers say:
 ## Hosted models
 
 After the fix the engine adds `version` itself (the model is no longer shown it), one pass of each model
-accepted every first call: Haiku 14 of 14, Sonnet 14 of 14, no refused calls, right component 14 of 14, false positives 0 of 12 (the two `version-filled` result files). The rows above these two are the three-repeat runs before the fix.
+accepted every first call: Haiku 14 of 14, Sonnet 14 of 14, no refused calls, right component 14 of 14, false positives 0 of 12 (the two `version-filled` result files). The Claude rows above these two were run before the fix.
 
 Anthropic: run (three repeats each). **With `version` written by the model, the first call was refused for almost
 every request, for the same reason (fixed since, see below):** the model wrote `"version": 1.0` (a number) where the catalog
