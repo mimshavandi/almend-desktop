@@ -1155,6 +1155,7 @@ mod tests {
 
     fn version(content: &str, caps: Vec<ArtifactCapability>) -> ArtifactVersion {
         ArtifactVersion {
+            design: None,
             n: 1,
             content: content.into(),
             files: vec![],

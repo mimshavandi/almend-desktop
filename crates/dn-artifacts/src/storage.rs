@@ -665,8 +665,11 @@ mod tests {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
         // The backfill is the migration before the model-use table, the paused flag, the images and the sites.
-        let all = &crate::store::migrations()[..crate::store::migrations().len() - 4];
-        for m in &all[..all.len() - 1] {
+        // The design column (the last migration, which only needs the versions table) is added so
+        // the store can write a version.
+        let migrations = crate::store::migrations();
+        let all = &migrations[..migrations.len() - 5];
+        for m in all[..all.len() - 1].iter().chain(migrations.last()) {
             c.execute_batch(m).unwrap();
         }
         let id = artifact(&c, Id::new(), &[]);
