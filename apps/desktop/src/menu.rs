@@ -55,7 +55,8 @@ const STOP_EVERYTHING: &str = "stop-everything";
 const CLOSE_WINDOW: &str = "close-window";
 
 /// Whether a menu item's text is the default **Close Window** (the text carries a mnemonic
-/// marker on some platforms).
+/// marker on some platforms). Only the macOS menu uses it; the tests run it everywhere.
+#[cfg(any(target_os = "macos", test))]
 fn is_close_window(text: &str) -> bool {
     text.replace('&', "") == "Close Window"
 }
