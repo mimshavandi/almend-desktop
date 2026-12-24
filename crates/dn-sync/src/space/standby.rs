@@ -234,7 +234,7 @@ pub fn check(
 
 /// The waiting request is validly signed by a current device, unexpired at `at`, not
 /// answered in the chain, and of a kind its signer may request.
-fn waiting_ok(
+pub(crate) fn waiting_ok(
     chain: &Chain,
     waiting: &SignedRequest,
     at: i64,
