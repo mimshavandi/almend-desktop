@@ -336,7 +336,7 @@ describe("Settings › Devices (ADR-0014)", () => {
 
   const SECS = Math.floor(NOW / 1000);
 
-  it("licence: a for-teams licence shows who it's for, with no reminder", async () => {
+  it("licence: an Almend Mesh licence shows who it's for, with no reminder", async () => {
     show(
       fake({
         ...paired,

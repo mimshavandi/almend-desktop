@@ -40,11 +40,10 @@ pub fn subscription_id() -> SecretId {
     SecretId::device("licence.subscription")
 }
 
-/// A paid licence is refreshed by itself once it is this close to its end: 30 days.
 /// The paid plan's name, as people read it (ADR-0041). Licence files keep the kind `pro`.
 pub const PLAN_NAME: &str = "Almend Mesh";
 
-/// The Node refreshes a paid licence by itself this close to its end.
+/// A paid licence is refreshed by itself once it is this close to its end: 30 days.
 pub const REFRESH_WITHIN_SECS: i64 = 30 * 86_400;
 
 /// The Node refreshes by itself at most this often: once a day, with some slack.

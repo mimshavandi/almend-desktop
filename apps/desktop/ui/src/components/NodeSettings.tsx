@@ -119,9 +119,9 @@ function licenceStoppedText(licence: NodeLicence): string {
 }
 
 /** Settings › Devices › Licence (#377; design: NodeSettings › Licence). */
-function LicenceFact({ licence, onSeeTeams }: { licence: NodeLicence; onSeeTeams: () => void }) {
-  const seeTeams = (
-    <Button variant="ghost" size="sm" icon={<ExternalLink {...ICON} aria-hidden="true" />} onClick={onSeeTeams}>
+function LicenceFact({ licence, onSeePlan }: { licence: NodeLicence; onSeePlan: () => void }) {
+  const seePlan = (
+    <Button variant="ghost" size="sm" icon={<ExternalLink {...ICON} aria-hidden="true" />} onClick={onSeePlan}>
       See licences
     </Button>
   );
@@ -138,7 +138,7 @@ function LicenceFact({ licence, onSeeTeams }: { licence: NodeLicence; onSeeTeams
           `Trial, ${left} days left`
         )}
         <div className="dn-help">{help}</div>
-        {seeTeams}
+        {seePlan}
       </dd>
     );
   }
@@ -180,7 +180,7 @@ export function NodeSettings({ api, remove }: { api: Api; remove?: string | unde
   const toast = useToast();
   const [load, setLoad] = useState<Load>({ kind: "loading" });
   // Through the same native "Open link?" confirm as other links; nothing is sent by Almend.
-  const openTeams = async () => {
+  const openPlan = async () => {
     try {
       await api.openLink(PLAN_URL);
     } catch (e) {
@@ -413,7 +413,7 @@ export function NodeSettings({ api, remove }: { api: Api; remove?: string | unde
           <InlineMessage
             tone="error"
             action={
-              <Button size="sm" onClick={() => void openTeams()}>
+              <Button size="sm" onClick={() => void openPlan()}>
                 See licences
               </Button>
             }
@@ -489,7 +489,7 @@ export function NodeSettings({ api, remove }: { api: Api; remove?: string | unde
           {licence !== undefined && (
             <>
               <dt>Licence</dt>
-              <LicenceFact licence={licence} onSeeTeams={() => void openTeams()} />
+              <LicenceFact licence={licence} onSeePlan={() => void openPlan()} />
             </>
           )}
           <dt>Reached through</dt>
