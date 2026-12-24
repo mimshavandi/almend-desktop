@@ -1,6 +1,6 @@
 # ADR-0040: A design spec before the build: DESIGN.md per artifact, a UI kit, a deterministic check and live design settings
 
-**Status:** Proposed. For owner approval. **No code changes with this document, and nothing is built until it is accepted.** · **Date:** 2026-12-24 · **Deciders:** project owner, lead · **Relates to:** [ADR-0010](0010-design-system.md) Amendment A (starter tokens), [ADR-0024](0024-artifacts-target-architecture.md) §2 (multi-file artifacts), §3 (libraries; the `@almend/ui` kit), Amendment A.6 (the quality loop), Amendment D (the base layer), [ADR-0009](0009-security-baseline.md), [ADR-0033](0033-roles.md) (the second AI judge)
+**Status:** Accepted (owner, 2026-12-24: all ten questions in §16 as recommended, except question 4, changed as written there). No code changes with this document; it is built in the order of §15. · **Date:** 2026-12-24 · **Deciders:** project owner, lead · **Relates to:** [ADR-0010](0010-design-system.md) Amendment A (starter tokens), [ADR-0024](0024-artifacts-target-architecture.md) §2 (multi-file artifacts), §3 (libraries; the `@almend/ui` kit), Amendment A.6 (the quality loop), Amendment D (the base layer), [ADR-0009](0009-security-baseline.md), [ADR-0033](0033-roles.md) (the second AI judge)
 
 The owner asked for artifacts that "look like real apps". The base layer (Amendment D) fixed the floor: a page with no styling no longer looks like a 1998 form. It did not give a model a way to **decide how an app should look** and then keep to it. This ADR adds that: the model writes a short design spec first, builds only from it and from a small kit, the host checks the result before showing it, and the person can change the look afterwards without another model run.
 
@@ -133,7 +133,7 @@ The **Design** entry in the artifact menu opens a panel (drawn in the Design Sys
 | Accent | six swatches, then a hex field | tweakcn (Apache-2.0): an editor over shadcn variables |
 | Fonts | sans, serif headings, mono headings | system fonts only |
 | Corners | none, small, medium, large | Radix Themes' `radius` (none, small, medium, large, full) |
-| Density | compact, default, roomy | Radix Themes' `scaling` (90% to 110%), mapped to `spacing.unit` |
+| Density | compact (32px controls), default (36px), roomy (40px) | Radix Themes' `scaling` (90% to 110%), mapped to `spacing.unit` |
 
 - **Live, no rerun.** The host recompiles the CSS and sends it to the frame as a typed message, `design/css`. The frame sets it as the text of the `dn-design` style element. The CSS is host-built from validated values (§5.1); the artifact cannot send it.
 - **Saved** as the artifact's overrides (§4), so a reload, a new version and an export keep it.
@@ -153,7 +153,7 @@ Lives in `skills/library/artifact-design/` (today `SKILL.md` and `SKILL.local.md
 
 | Decision | Rule (draft) |
 |---|---|
-| Density by artifact type | game and tool: compact; dashboard: default; reader (plan, report, recipe): roomy |
+| Density by artifact type (owner, 2026-12-24) | dashboard, table, game and tool: **compact** (32px controls, `spacing.unit` 4px); form, document and reader (plan, report, recipe): **roomy** (40px controls, `spacing.unit` 5px); anything else: default (36px, 4px). A preset's own density is a starting value; the type's rule applies when the model writes the spec, and the person can still change it in the panel |
 | Control choice | binary: switch; 2 to 5 short options: segmented buttons; 6 or more: select; a number in a range: slider; a free number: input |
 | Stat tile or plain number | three or more headline numbers, or a number with a change: tiles; one number in a sentence: plain text |
 | Layout by pane width | under 480px: one column; 480 to 720px: two columns of tiles; over 720px: sidebar or toolbar plus content |
@@ -226,7 +226,7 @@ Lives in `skills/library/artifact-design/` (today `SKILL.md` and `SKILL.local.md
 | 1 | Save the person's design choices beside the file and merge them when read, instead of writing a new version per change? | Yes (§4) |
 | 2 | Four presets named Calm, Warm, Forest and Graphite, system fonts only? | Yes |
 | 3 | Approve the kit's dependencies when it is built (Radix packages, class-variance-authority, clsx, tailwind-merge)? | Yes, each with its row |
-| 4 | Compact 32px controls like the app, not roomier ones? (from the kit card) | Yes |
+| 4 | Control size: compact 32px like the app, or roomier? (from the kit card) | **Decided by the owner (2026-12-24): compact (32px) for dashboards and tables, roomier (40px) for forms and documents** |
 | 5 | Segmented buttons for modes and difficulty, and stat tiles as the default for headline numbers? (from the kit card) | Yes |
 | 6 | One visual round on every artifact, off by default for models paid per use? | Yes; the capture method is settled in the PR |
 | 7 | The icon mapping to the nearest real icon, shown in the pane's report? | Yes |
