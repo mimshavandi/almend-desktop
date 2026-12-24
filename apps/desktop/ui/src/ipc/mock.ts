@@ -1740,6 +1740,14 @@ export function createMockApi(): Api {
       remotes = remotes.map((r) => (r.id === serverId ? { ...r, forwards } : r));
       return catalog();
     },
+    updateRemoteServer: async (serverId, name, apiKey, removeKey) => {
+      await new Promise((r) => setTimeout(r, 300));
+      const key = apiKey !== null ? "saved" : removeKey ? "none" : undefined;
+      remotes = remotes.map((r) =>
+        r.id === serverId ? { ...r, name: name.trim() || r.name, ...(key !== undefined ? { key } : {}) } : r,
+      );
+      return catalog();
+    },
     addRemoteServer: async (name, baseUrl, apiKey, forwards) => {
       await new Promise((r) => setTimeout(r, 400));
       const url = baseUrl.trim();
