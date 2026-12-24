@@ -24,7 +24,13 @@
 //!   decides;
 //! - **dismissed:** a `DismissRemoval` names it, written by a steward that isn't its target;
 //! - **refused after all:** a cutoff of its author below the mark's `seq` takes away the
-//!   right it carried (§8).
+//!   right it carried (§8);
+//! - **superseded:** the chain applied another request for the same removal, so the steward
+//!   would refuse this one.
+//!
+//! **Limits:** a change carries at most [`MAX_PER_CHANGE`] marks, and a device keeps one live
+//! mark per author and target ([`keep`]); a later one by the same author for the same target
+//! isn't kept while the first stands.
 //!
 //! The steward answers a mark's request with [`super::request::check_marked`], which ignores
 //! the request's expiry: the mark's time is fixed by its acceptance.
@@ -43,6 +49,9 @@ use std::collections::BTreeSet;
 
 /// The append collection marks are written to.
 pub const COLLECTION: &str = "removal_mark";
+
+/// The most marks one change carries; a change with more is refused whole.
+pub const MAX_PER_CHANGE: usize = 8;
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -251,6 +260,12 @@ pub fn keep(conn: &rusqlite::Connection, chain: &Chain, opened: &Opened) -> Resu
         let Some(mark) = read(op) else { continue };
         let mark = mark.map_err(SyncError::Protocol)?;
         let needs = needs(chain, &mark, c.head_pos, author, member).map_err(SyncError::Protocol)?;
+        let live = kept(conn, chain)?
+            .into_iter()
+            .any(|k| k.author == author && k.target == mark.target && !ended(chain, &k));
+        if live {
+            continue;
+        }
         let (m, d) = match mark.target {
             Target::Member(m) => (Some(m.0.to_vec()), None),
             Target::Device(d) => (None, Some(d.0.to_vec())),
@@ -318,15 +333,24 @@ fn kept(conn: &rusqlite::Connection, chain: &Chain) -> Result<Vec<Kept>> {
     Ok(out)
 }
 
-/// Whether the chain has ended a kept mark: confirmed, dismissed by a steward that isn't its
-/// target, or refused on judging it again.
+/// Whether the chain has ended the mark of `request` against `target`, whoever made it:
+/// confirmed (its request answered or its target removed), dismissed by a steward that isn't
+/// its target, or superseded by another request for the same removal. A pending rekey is
+/// temporary and ends nothing.
+pub(crate) fn ended_by_chain(chain: &Chain, target: Target, request: &[u8; 32]) -> bool {
+    let superseded = target
+        .ask()
+        .scope()
+        .is_some_and(|(kind, t)| chain.applied_nonce(kind, &t).is_some());
+    chain.answered(request) || target.gone(chain) || target.dismissed(chain, request) || superseded
+}
+
+/// Whether the chain has ended a kept mark ([`ended_by_chain`]), or its author's right to it
+/// was taken away on judging it again.
 fn ended(chain: &Chain, k: &Kept) -> bool {
     let still_allowed =
         author_role(chain, k.author, k.head_pos, k.seq).is_some_and(|r| r >= k.needs);
-    chain.answered(&k.request)
-        || k.target.gone(chain)
-        || k.target.dismissed(chain, &k.request)
-        || !still_allowed
+    ended_by_chain(chain, k.target, &k.request) || !still_allowed
 }
 
 /// The current devices of every standing mark this device accepted, except a mark against

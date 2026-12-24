@@ -719,7 +719,15 @@ fn a_dismissal_names_each_mark_once_with_a_short_reason() {
         sc.chain().dismissed_by(&mark).collect::<Vec<_>>(),
         [steward.id()]
     );
-    assert!(sc.dismiss_removal(&steward, &[mark], "superseded").is_err());
+    // Named again, with others, it is skipped, and the others are dismissed.
+    sc.dismiss_removal(&steward, &[mark, [6; 32]], "superseded")
+        .unwrap();
+    assert_eq!(
+        sc.chain().dismissed_by(&mark).collect::<Vec<_>>(),
+        [steward.id()]
+    );
+    assert_eq!(sc.chain().dismissed_by(&[6; 32]).count(), 1);
+    // Twice in one entry is refused.
     assert!(
         sc.dismiss_removal(&steward, &[[5; 32], [5; 32]], "superseded")
             .is_err()
