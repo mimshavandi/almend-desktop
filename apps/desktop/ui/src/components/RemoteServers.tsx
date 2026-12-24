@@ -53,7 +53,9 @@ export function RemoteServersCard({
   const servers = catalog.remote_servers;
   const presets = usePresets(api);
   const [answering, setAnswering] = useState<RemoteServerView | null>(null);
-  const [editing, setEditing] = useState<RemoteServerView | null>(null);
+  // An id, not a copy: the dialog always shows the server as the catalog has it now.
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const editing = servers.find((r) => r.id === editingId) ?? null;
   const [announce, setAnnounce] = useState("");
   const changeRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const returnTo = useRef<HTMLElement | null>(null);
@@ -197,7 +199,7 @@ export function RemoteServersCard({
                   }}
                   onClick={(e) => {
                     returnTo.current = e.currentTarget;
-                    setEditing(s);
+                    setEditingId(s.id);
                   }}
                 >
                   <Settings2 {...ICON} aria-hidden="true" />
@@ -293,19 +295,16 @@ export function RemoteServersCard({
         <ServerSettingsDialog
           server={editing}
           returnTo={returnTo}
-          onCancel={() => setEditing(null)}
-          onSave={async (change) => {
-            let c: ModelCatalog | null = null;
-            if (change.name !== editing.name || change.apiKey !== null || change.removeKey) {
-              c = await api.updateRemoteServer(editing.id, change.name, change.apiKey, change.removeKey);
-              onCatalog(c);
-            }
-            if (change.forwards !== null && change.forwards !== editing.forwards) {
-              c = await api.setRemoteServerForwards(editing.id, change.forwards);
-              onCatalog(c);
-            }
-            setEditing(null);
-            if (c !== null) toast({ tone: "success", title: `${change.name.trim() || editing.name}: settings saved` });
+          onCancel={() => setEditingId(null)}
+          onUpdate={async (name, apiKey, removeKey) => {
+            onCatalog(await api.updateRemoteServer(editing.id, name, apiKey, removeKey));
+          }}
+          onForwards={async (forwards) => {
+            onCatalog(await api.setRemoteServerForwards(editing.id, forwards));
+          }}
+          onDone={(saved) => {
+            setEditingId(null);
+            if (saved) toast({ tone: "success", title: "Settings saved" });
           }}
         />
       )}
@@ -323,12 +322,16 @@ function ServerSettingsDialog({
   server: s,
   returnTo,
   onCancel,
-  onSave,
+  onUpdate,
+  onForwards,
+  onDone,
 }: {
   server: RemoteServerView;
   returnTo: RefObject<HTMLElement | null>;
   onCancel: () => void;
-  onSave: (change: { name: string; apiKey: string | null; removeKey: boolean; forwards: boolean | null }) => Promise<void>;
+  onUpdate: (name: string, apiKey: string | null, removeKey: boolean) => Promise<void>;
+  onForwards: (forwards: boolean) => Promise<void>;
+  onDone: (saved: boolean) => void;
 }) {
   const [name, setName] = useState(s.name);
   const [apiKey, setApiKey] = useState("");
@@ -339,13 +342,26 @@ function ServerSettingsDialog({
   const local = s.address.place !== "cloud";
   // A free plan's server needs its key; any other server works without one.
   const canRemove = s.key === "saved" && (s.preset ?? null) === null;
+  // Compared with the server as it is now, so after a save that half failed, Save again
+  // sends only what still differs (a key once saved is cleared from the field).
   const save = async () => {
     setSaving(true);
     setError(null);
+    let saved = false;
     try {
-      await onSave({ name, apiKey: apiKey.trim() === "" ? null : apiKey, removeKey, forwards: local ? forwards : null });
+      if (name.trim() !== s.name || apiKey.trim() !== "" || removeKey) {
+        await onUpdate(name, apiKey.trim() === "" ? null : apiKey, removeKey);
+        saved = true;
+        setApiKey("");
+        setRemoveKey(false);
+      }
+      if (local && forwards !== null && forwards !== s.forwards) {
+        await onForwards(forwards);
+        saved = true;
+      }
+      onDone(saved);
     } catch (e) {
-      setError(errorMessage(e));
+      setError(saved ? `The name and key are saved, but not the answer. ${errorMessage(e)}` : errorMessage(e));
       setSaving(false);
     }
   };

@@ -327,6 +327,27 @@ describe("RemoteServersCard", () => {
     expect(screen.getByTestId("server-settings-dialog")).toBeTruthy();
   });
 
+  it("after a save that half failed, Save again sends only what's left", async () => {
+    const f = fake();
+    f.add({ ...ollama, key: "saved", forwards: false });
+    f.fail.forwards = true;
+    render(<Harness api={f.api} initial={f.catalog()} />);
+    const server = await screen.findByTestId("remote-server");
+    fireEvent.click(within(server).getByRole("button", { name: "Settings of Ollama" }));
+    const dialog = await screen.findByTestId("server-settings-dialog");
+    fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Studio" } });
+    fireEvent.change(within(dialog).getByLabelText("New API key"), { target: { value: "sk-new" } });
+    fireEvent.click(within(dialog).getByRole("radio", { name: /Yes, it passes them on/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(await within(dialog).findByText(/The name and key are saved, but not the answer\. disk full/)).toBeTruthy();
+    expect((within(dialog).getByLabelText("New API key") as HTMLInputElement).value).toBe("");
+    f.fail.forwards = false;
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByTestId("server-settings-dialog")).toBeNull());
+    expect(f.calls.filter((c) => c[0] === "update")).toHaveLength(1);
+    expect(f.calls.filter((c) => c[0] === "forwards")).toHaveLength(2);
+  });
+
   it("marks Ollama's cloud models and a cloud server", async () => {
     const f = fake();
     f.add({
