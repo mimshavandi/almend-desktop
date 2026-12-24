@@ -117,7 +117,7 @@ async function settleStart() {
 export const config = {
   runner: "local",
   // Explicit order: the chat scenario counts conversations from an empty data dir.
-  specs: ["./specs/chat.e2e.mjs", "./specs/window.e2e.mjs", "./specs/artifacts.e2e.mjs", "./specs/artifact-child.e2e.mjs", "./specs/remote-server.e2e.mjs", "./specs/skills.e2e.mjs"],
+  specs: ["./specs/chat.e2e.mjs", "./specs/working.e2e.mjs", "./specs/window.e2e.mjs", "./specs/artifacts.e2e.mjs", "./specs/artifact-child.e2e.mjs", "./specs/remote-server.e2e.mjs", "./specs/skills.e2e.mjs"],
   maxInstances: 1,
   hostname: "127.0.0.1",
   port: 4444,
@@ -146,7 +146,10 @@ export const config = {
 
   // tauri-driver stays up for the whole worker, so reloadSession() relaunches the app
   // against the same data dir.
-  async beforeSession() {
+  async beforeSession(_config, _caps, specs) {
+    // Only the spec about the chat's working state wants the fake to "load" before each answer,
+    // as a local model's weights do; the others run without that wait.
+    process.env.ALMEND_FAKE_LOAD_MS = specs.some((f) => f.includes("working.e2e")) ? "1200" : "0";
     const args = [];
     if (win && process.env.MSEDGEDRIVER) args.push("--native-driver", process.env.MSEDGEDRIVER);
     driver = spawn(tauriDriver, args, { stdio: [null, process.stdout, process.stderr] });
