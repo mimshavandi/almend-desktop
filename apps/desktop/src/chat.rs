@@ -1097,6 +1097,8 @@ fn start(
         builder = builder.with_summary(text, covers);
     }
     let history = history.history;
+    // What the memory pass reads the finished turn with: the same guarded model.
+    let memory_model = (model.clone(), Arc::clone(&backend));
     tauri::async_runtime::spawn(async move {
         let (result, mut calls, run_result) = run(
             &*backend, &*tools, &cfg, history, &builder, &cancel, &state, message_id, &*sink,
@@ -1129,7 +1131,16 @@ fn start(
         state.prune_closed_approvals();
         state.release(conversation_id, token);
         match write {
-            Ok(Ok(ev)) => sink.send(ev),
+            Ok(Ok(ev)) => {
+                sink.send(ev);
+                // After the answer is out and stored: it never waits for this.
+                crate::memory_suggest::after_answer(
+                    &state,
+                    conversation_id,
+                    memory_model.0,
+                    memory_model.1,
+                );
+            }
             Ok(Err(e)) => {
                 tracing::warn!("could not store the answer {message_id}: {e}");
                 sink.send(ChatEvent::Error {

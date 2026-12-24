@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Api } from "../ipc/commands";
 import { createMockApi } from "../ipc/mock";
 import { MemoryPage } from "./Memory";
@@ -24,6 +24,17 @@ const ui = (api: Api) =>
   );
 
 describe("Memory page", () => {
+  it("has a switch for cloud models, off to start with, that follows the page's other switches", async () => {
+    const api = createMockApi();
+    const set = vi.spyOn(api, "setMemorySettings");
+    ui(api);
+    const sw = await screen.findByRole("switch", { name: /Suggest memories with cloud models/ });
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(sw);
+    await waitFor(() => expect(set).toHaveBeenCalledWith(true, false, true));
+    await waitFor(() => expect(screen.getByRole("switch", { name: /Suggest memories with cloud models/ }).getAttribute("aria-checked")).toBe("true"));
+  });
+
   it("shows the switches, what waits, and the list with its count", async () => {
     ui(createMockApi());
     expect(await screen.findByText("Waiting for you")).toBeTruthy();
