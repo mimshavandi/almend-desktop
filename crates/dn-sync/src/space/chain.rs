@@ -854,14 +854,15 @@ impl Chain {
         }
     }
 
-    /// The cheap checks on a `Takeover` before any replay: its position is at or before the
-    /// head, it is signed by the backup owner that stood after the entry before it, at the
-    /// next term, naming that entry.
-    pub(crate) fn check_takeover_signer(&self, entry: &Entry) -> Result<()> {
+    /// The cheap checks on an entry at a held position, or just past the head, before any
+    /// replay: it is signed by the key that may sign there. For a `Takeover`, the backup
+    /// owner that stood after the entry before it, at the next term, naming that entry; for
+    /// anything else, the steward of the term before it.
+    pub(crate) fn check_signer(&self, entry: &Entry) -> Result<()> {
         let n = usize::try_from(read_wire(&entry.bytes)?.n).map_err(|_| bad("bad position"))?;
         if n == 0 || n > self.entries.len() {
             return Err(bad(
-                "a takeover past this device's head: fetch the chain first",
+                "an entry past this device's head: fetch the chain first",
             ));
         }
         let signer = self.signer_at(n, entry)?;
@@ -966,10 +967,16 @@ impl Chain {
         {
             return Err(bad("an entry names another steward term"));
         }
+        // A `Takeover` comes when the steward is gone, maybe between a removal and its
+        // rotation: the new steward rotates next (A1.3), and the `Takeover` names a new
+        // request mailbox itself.
         if self.st.must_rotate
             && !matches!(
                 wire.event,
-                Event::RemoveDevice(_) | Event::RemoveMember(_) | Event::Rotate(_)
+                Event::RemoveDevice(_)
+                    | Event::RemoveMember(_)
+                    | Event::Rotate(_)
+                    | Event::Takeover(_)
             )
         {
             return Err(bad("a removal is followed by a rotation"));
@@ -983,7 +990,9 @@ impl Chain {
                 ));
             }
         }
-        if self.st.must_renew_mailbox && !matches!(wire.event, Event::SetRequestMailbox(_)) {
+        if self.st.must_renew_mailbox
+            && !matches!(wire.event, Event::SetRequestMailbox(_) | Event::Takeover(_))
+        {
             return Err(bad(
                 "after a removal and its rotation, the steward names a new request mailbox",
             ));
@@ -1479,6 +1488,7 @@ impl Chain {
         if let Some(prior) = self.st.request_mailbox.replace(m.clone()) {
             self.st.old_request_mailboxes.push(prior);
         }
+        self.st.must_renew_mailbox = false;
         self.st.steward = new;
         self.st.stewards.push(keys);
         self.st.term = term;

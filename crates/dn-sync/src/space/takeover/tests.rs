@@ -1016,7 +1016,7 @@ fn a_backup_owner_named_before_but_replaced_signs_no_takeover() {
         Event::Takeover(tk),
     );
     for chain in [&before_last, &full] {
-        assert!(chain.check_takeover_signer(&t).is_err());
+        assert!(chain.check_signer(&t).is_err());
         let err = chain.clone().append_entry(t.clone(), true).unwrap_err();
         assert!(matches!(err, SyncError::Protocol(m) if m.contains("backup owner")));
         let mut held = chain.clone();
@@ -1035,7 +1035,7 @@ fn a_backup_owner_named_before_but_replaced_signs_no_takeover() {
     assert!(follow(&conn(), &mut held, ahead, TAKEN).is_err());
     // Ben's own takeover on the claim's place still races Ana's entry there.
     let ok = raw(&w, &w.based, &w.claim, w.based.term() + 1, TAKEN);
-    full.check_takeover_signer(&ok).unwrap();
+    full.check_signer(&ok).unwrap();
 }
 
 #[test]
@@ -1332,4 +1332,92 @@ fn a_later_takeover_at_the_same_place_has_a_race_of_its_own() {
         followed_at(&c, &space, 5).unwrap(),
         (NOW + DAY, TAKEN + DAY)
     );
+}
+
+#[test]
+fn a_takeover_comes_through_a_removal_the_steward_didnt_finish() {
+    let w = world();
+    let mut sc = StewardChain::from_parts(w.based.clone(), &w.ana, clock).unwrap();
+    let [removed, rotated] = sc
+        .remove_member(&w.ana, w.cy.0, w.ana.id(), &[(w.cy.1.id(), 0)], None)
+        .unwrap();
+    // Gone before the rotation, or before the new request mailbox.
+    for (entries, rotates) in [
+        (vec![removed.clone()], true),
+        (vec![removed, rotated], false),
+    ] {
+        let mut chain = w.based.clone();
+        for e in entries {
+            chain.append(e).unwrap();
+        }
+        assert!(chain.rekey_pending());
+        let waiting = request::sign(
+            &w.ben.1,
+            &chain.space(),
+            Ask::Rotate {},
+            None,
+            NOW,
+            NOW + DAY,
+        )
+        .unwrap();
+        let c = claim(&w.ben.1, &chain, &waiting, Reason::Offline, NOW)
+            .unwrap()
+            .unwrap();
+        let cs = standby::cosign(&w.dee.1, &chain, &c, NOW).unwrap().unwrap();
+        let (mut ben, _) = StewardChain::take_over(
+            chain,
+            &w.ben.1,
+            &c,
+            Some(&cs),
+            fresh_mailbox(),
+            TAKEN,
+            clock,
+        )
+        .unwrap();
+        // The new steward rotates next if the old one didn't; the takeover named the mailbox.
+        assert_eq!(ben.chain().rekey_pending(), rotates);
+        if rotates {
+            assert!(
+                ben.checkpoint(&w.ben.1, &Vector::default(), &[1; 32])
+                    .is_err()
+            );
+            ben.rotate(&w.ben.1, None).unwrap();
+            ben.set_request_mailbox(&w.ben.1, fresh_mailbox()).unwrap();
+        }
+        assert!(!ben.chain().rekey_pending());
+        assert!(ben.chain().member(w.cy.0).unwrap().removed);
+    }
+}
+
+#[test]
+fn a_losing_takeover_branch_is_kept_only_while_its_race_could_run() {
+    let w = world();
+    let (mut ben_sc, t) = takeover(&w);
+    ben_sc
+        .remove_member(&w.ben.1, w.cy.0, w.ben.1.id(), &[(w.cy.1.id(), 0)], None)
+        .unwrap();
+    let ben_branch = ben_sc.chain().entries()[w.based.entries().len()..].to_vec();
+    let back = old_steward(&w, at_1h, |sc| {
+        sc.standby_stop(&w.ana, &w.claim.hash()).unwrap();
+    });
+    // This device first saw the claim at `TAKEN`: it could have followed a day later, and
+    // that race closes a day after that.
+    let closes = TAKEN + WAIT_MS + RACE_WINDOW_MS;
+    for (now, kept) in [(closes, true), (closes + 1, false)] {
+        let (c, mut device) = (conn(), back.chain().clone());
+        assert_eq!(followed(&c, &mut device, &t), Followed::Lost);
+        let r = keep_losing_branch(&c, &mut device, &ben_branch, now);
+        assert_eq!(r.is_ok(), kept, "{r:?}");
+        assert_eq!(held(&c, &device).unwrap().contains(&w.cy.1.id()), kept);
+    }
+}
+
+#[test]
+fn a_takeover_dated_ahead_that_fails_its_checks_is_refused_not_awaited() {
+    let w = world();
+    let next = w.based.term() + 1;
+    // No co-signature, where one is needed, and dated a day ahead of this device.
+    let t = raw_with(&w, &w.based, &w.claim, next, TAKEN, None);
+    let mut device = w.based.clone();
+    assert!(follow(&conn(), &mut device, t, TAKEN - DAY).is_err());
 }

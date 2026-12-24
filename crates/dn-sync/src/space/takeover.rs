@@ -125,12 +125,9 @@ pub fn follow(
     if n < held && chain.entries()[n] == entry {
         return Ok(Followed::Now { voided: Vec::new() });
     }
-    // Cheap checks first: the signer, then the clock. Only then a copy of the chain.
-    chain.check_takeover_signer(&entry)?;
-    if entry.signed_at()? > now_ms.saturating_add(standby::AHEAD_MS) {
-        return Ok(Followed::At(entry.signed_at()? - standby::AHEAD_MS));
-    }
-    // Checked in full before anything is kept: at the head, or as a race.
+    // Cheap checks first: the signer. Only then a copy of the chain.
+    chain.check_signer(&entry)?;
+    // Checked in full before anything is kept or promised: at the head, or as a race.
     if n == held {
         chain.clone().append_entry(entry.clone(), true)?;
     } else {
@@ -139,6 +136,9 @@ pub fn follow(
             Err(e) => return Err(e),
             Ok(()) => return Err(SyncError::Protocol("not a race")),
         }
+    }
+    if entry.signed_at()? > now_ms.saturating_add(standby::AHEAD_MS) {
+        return Ok(Followed::At(entry.signed_at()? - standby::AHEAD_MS));
     }
     let signed = claim_of(&t)?;
     // The chain as the claim found it: what came after `based_on`, on either branch, has no
@@ -159,10 +159,10 @@ pub fn follow(
     let mut next = chain.clone();
     if n == held {
         next.append_entry(entry, true)?;
-        let tx = conn.unchecked_transaction()?;
-        record_followed(&tx, &next.space(), followed)?;
-        super::save(&tx, &next)?;
-        tx.commit()?;
+        let sp = dn_store::savepoint(conn, "sync_space_follow")?;
+        record_followed(conn, &next.space(), followed)?;
+        super::save(conn, &next)?;
+        sp.release()?;
         *chain = next;
         return Ok(Followed::Now { voided: Vec::new() });
     }
@@ -245,13 +245,14 @@ fn keep_then_swap(
     now_ms: i64,
     followed: Option<(u64, i64, i64)>,
 ) -> Result<()> {
-    let tx = conn.unchecked_transaction()?;
-    keep_voided(&tx, &mut next, voided, base, now_ms)?;
+    // A savepoint, so this works inside a caller's transaction; dropped, it rolls back.
+    let sp = dn_store::savepoint(conn, "sync_space_swap")?;
+    keep_voided(conn, &mut next, voided, base, now_ms)?;
     if let Some(f) = followed {
-        record_followed(&tx, &next.space(), f)?;
+        record_followed(conn, &next.space(), f)?;
     }
-    super::replace_after(&tx, &next, base)?;
-    tx.commit()?;
+    super::replace_after(conn, &next, base)?;
+    sp.release()?;
     *chain = next;
     Ok(())
 }
@@ -337,6 +338,9 @@ pub fn keep_losing_branch(
     if n == 0 || n >= chain.entries().len() {
         return Err(SyncError::Protocol("not a branch off this chain"));
     }
+    // Cheap checks first: who signed the first entry, whether this device still keeps a
+    // branch there, and when its race closes here. Only then a replay.
+    chain.check_signer(first)?;
     let kept: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM sync_space_voided WHERE space = ?1 AND base = ?2)",
         rusqlite::params![chain.space().0.as_slice(), n as i64 - 1],
@@ -347,12 +351,9 @@ pub fn keep_losing_branch(
             "a voided branch at that place is kept already",
         ));
     }
-    let mut branch = chain.prefix(n)?;
-    for e in entries {
-        branch.append_entry(e.clone(), true)?;
-    }
-    // When the branch's `Takeover` counts as signed: from this device's first sight of its
-    // claim, or of the held one's.
+    // When the branch's `Takeover` counts as signed, from this device's first sight of its
+    // claim, or the held one's. Either race closes as A1.4 says: a `Takeover` branch 24 hours
+    // after this device could have followed it.
     let t_time = match first.event()? {
         Event::Takeover(t) => {
             let seen = standby::first_seen(conn, &chain.space(), &claim_of(&t)?.hash())?.ok_or(
@@ -360,10 +361,20 @@ pub fn keep_losing_branch(
                     "a takeover whose claim this device hasn't seen: follow it first",
                 ),
             )?;
+            let could_follow = seen.saturating_add(standby::WAIT_MS);
+            if now_ms > could_follow.saturating_add(RACE_WINDOW_MS) {
+                return Err(SyncError::Protocol(
+                    "that takeover's race here has settled: not kept",
+                ));
+            }
             t_time(first, seen)?
         }
         _ => open_race(conn, chain, first, now_ms)?,
     };
+    let mut branch = chain.prefix(n)?;
+    for e in entries {
+        branch.append_entry(e.clone(), true)?;
+    }
     if chain.clone().race(first.clone(), t_time)? != Race::Kept {
         return Err(SyncError::Protocol(
             "that branch wins here: follow it instead",
