@@ -17,20 +17,38 @@ const PALETTE =
   "slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose";
 const RAW_COLOUR = new RegExp(
   [
-    // A hex literal in a value position (after `:`, `,`, `(`, `=`, or a quote), not an anchor or an entity.
-    String.raw`(?<![\w&])(?<!href=["']?)#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![\w-])`,
-    String.raw`\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(`,
+    // A hex literal (3, 4, 6 or 8 digits).
+    String.raw`(?<![\w&#])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![\w-])`,
+    // Functional notation with a number or `from` inside, not a JS call like `color(x)` or `d3.rgb(r, g, b)`.
+    String.raw`(?<![\w.$])(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\(\s*(?:from\b|[\d.+-])`,
+    String.raw`(?<![\w.$])color\(\s*(?:from\b|srgb|display-p3|a98-rgb|prophoto-rgb|rec2020|xyz)`,
     String.raw`\b(?:bg|text|border|ring|fill|stroke|from|to|via|divide|outline|shadow|accent|caret|decoration|placeholder)-(?:${PALETTE})-\d{2,3}\b`,
   ].join("|"),
   "g",
 );
-// A hex literal also matches ordinary text like "#1234"; only a value position counts.
-const HEX_VALUE_POSITION = /(?:[:,(=]\s*|["'`])$/;
+// A hex literal also matches ordinary text ("#add", "#1234"). It counts only in a colour position:
+// after a CSS colon, a comma, a bracket (Tailwind `bg-[#fff]`) or a space; or quoted, when a colour
+// property or a colour call comes earlier on the line. Anchors, selectors and issue numbers don't.
+const HEX_AFTER_VALUE = /(?::|,|\(|\[|\s)\s*$/;
+const HEX_AFTER_QUOTE = /(?:color|background|bg|fill|stroke|border|shadow|outline|accent|theme)\w*["'`]?\s*[:=]\s*["'`]$/i;
+const NOT_COLOUR_CONTEXT = /\b(?:href|to|src|data-[\w-]+|id|for|querySelector\w*|getElementById|location\.hash)\s*[=(:]?\s*["'`]?$/i;
 const DRAWING_CALL = /\b(?:fillStyle|strokeStyle|shadowColor|addColorStop)\b/;
+const DRAWING_REACH = 120;
 
 /** Blank out `<svg>` blocks (keeping line breaks) so a drawing's own colours are left alone. */
 function withoutSvg(src: string): string {
-  return src.replace(/<svg\b[\s\S]*?<\/svg>/gi, (m) => m.replace(/[^\n]/g, " "));
+  const blank = (m: string) => m.replace(/[^\n]/g, " ");
+  return src.replace(/<svg\b[^>]*\/>/gi, blank).replace(/<svg\b[\s\S]*?<\/svg>/gi, blank);
+}
+
+function isRaw(line: string, m: RegExpMatchArray): boolean {
+  const at = m.index ?? 0;
+  const before = line.slice(0, at);
+  if (DRAWING_CALL.test(before.slice(-DRAWING_REACH))) return false;
+  if (!m[0].startsWith("#")) return true;
+  if (/^#\d{3,4}$/.test(m[0]) && !/^#(\d)\1+$/.test(m[0])) return false; // "#123": a number; "#000" is black
+  if (NOT_COLOUR_CONTEXT.test(before)) return false;
+  return HEX_AFTER_VALUE.test(before) || HEX_AFTER_QUOTE.test(before);
 }
 
 export function checkDesign(files: Pick<ArtifactFile, "path" | "content">[]): DesignFinding[] {
@@ -41,9 +59,8 @@ export function checkDesign(files: Pick<ArtifactFile, "path" | "content">[]): De
     let count = 0;
     let first = 0;
     lines.forEach((line, i) => {
-      if (DRAWING_CALL.test(line)) return;
       for (const m of line.matchAll(RAW_COLOUR)) {
-        if (m[0].startsWith("#") && !HEX_VALUE_POSITION.test(line.slice(0, m.index))) continue;
+        if (!isRaw(line, m)) continue;
         count++;
         if (first === 0) first = i + 1;
       }
@@ -52,7 +69,6 @@ export function checkDesign(files: Pick<ArtifactFile, "path" | "content">[]): De
   }
   return out;
 }
-
 /** The one issue the pane and the repair message carry for a set of findings; null when clean. */
 export function designIssue(findings: DesignFinding[]): SandboxIssue | null {
   if (findings.length === 0) return null;
@@ -60,6 +76,11 @@ export function designIssue(findings: DesignFinding[]): SandboxIssue | null {
   return {
     kind: "design",
     message: `${total} raw colour${total === 1 ? "" : "s"} in the source: use the design's variables or the base classes (bg-primary, text-foreground) instead.`,
-    detail: findings.map((f) => `${f.path}:${f.first_line} (${f.count})`).join("\n"),
+    detail: findings.map((f) => `${safePath(f.path)}:${f.first_line} (${f.count})`).join("\n"),
   };
+}
+
+/** A path is model-written: keep it to path characters and a short length before it joins a message. */
+function safePath(p: string): string {
+  return p.replace(/[^\w./@-]/g, "_").slice(0, 80);
 }

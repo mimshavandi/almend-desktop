@@ -353,7 +353,7 @@ export class ArtifactView {
     this.confirming = false;
     this.renderIssues();
     if (this.opts.designCheck && (t.kind === "html" || t.kind === "react")) {
-      const found = designIssue(checkDesign(v.files ?? [{ path: "index", content: v.content }]));
+      const found = designIssue(checkDesign(v.files?.length ? v.files : [{ path: "index", content: v.content }]));
       if (found) this.addIssue(found);
     }
     this.ui.skeleton.hidden = false;
