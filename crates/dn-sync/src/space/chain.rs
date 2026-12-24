@@ -13,6 +13,14 @@
 //!   refused as junk, so nobody without the key can make a device stop.
 //! - `Handover` moves the steward role to another owner's desktop or Node that agreed, and
 //!   raises the term by one. Every other entry keeps the term.
+//! - Every entry carries `signed_at`, the signer's clock in milliseconds, which the backup
+//!   owner's rules (Amendment A1) compare. Nothing in this chain trusts it otherwise.
+//!
+//! **The format is complete from version 1** (Amendment A): `SetStandby`, `StandbyStop`,
+//! `Takeover` and `DismissRemoval` are defined, read and written, so old readers needn't be
+//! upgraded when they come into use. Until then the chain refuses them ("not supported
+//! yet"). A `Takeover` is the one entry not signed by the current steward: it is checked
+//! against the standby it names ([`Chain::append`]).
 //!
 //! **What the chain checks by itself:** signatures, links, positions and terms; that member
 //! and device ids are new; that roles and cutoffs name current members and cover exactly
@@ -40,6 +48,7 @@ use crate::{Result, SyncError};
 use aws_lc_rs::digest::{SHA256, digest};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use zeroize::Zeroizing;
 
 const CHAIN_VERSION: u32 = 1;
 /// Most entries a chain may hold, to bound what a device keeps and checks.
@@ -50,6 +59,9 @@ const HANDOVER_LABEL: &[u8] = b"dn-space-handover-accept v1\n";
 /// Signed entry bytes start with this label, so a space identity's signature over an entry
 /// can't be taken for one over anything else it signs (changes, requests, consents).
 const ENTRY_PREFIX: &[u8] = b"dn-space-entry v1\n";
+
+/// The steward's clock, in milliseconds since the Unix epoch, for each entry's `signed_at`.
+pub type Clock = fn() -> i64;
 
 /// The request an entry answers: the request's hash and the nonce it applied (§3). Both in
 /// base64url.
@@ -178,6 +190,60 @@ pub struct Handover {
     pub accepted: String,
 }
 
+/// A signed message carried inside an entry (a standby statement, a takeover claim):
+/// its exact bytes and its signature, in base64url.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignedMessage {
+    pub bytes: String,
+    pub signature: String,
+}
+
+/// The steward names a backup owner, or clears it (Amendment A1.1). Not supported yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetStandby {
+    /// The standby device's id, or `None` to clear it.
+    pub standby: Option<String>,
+    /// The standby's signed agreement, when one is named.
+    pub statement: Option<SignedMessage>,
+    pub answers: Option<Answer>,
+}
+
+/// The steward, back, stops a pending takeover claim (Amendment A1.2). Not supported yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StandbyStop {
+    /// The claim's hash.
+    pub claim: String,
+}
+
+/// The backup owner takes over as steward (Amendment A1.3), signed by the standby, not the
+/// old steward. Raises the term by one. Not supported yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Takeover {
+    /// The standby's device id.
+    pub new_steward: String,
+    pub old_steward: String,
+    /// The hash of the entry before this one.
+    pub based_on: String,
+    /// The hash of the `SetStandby` that names the standby.
+    pub standby_entry: String,
+    pub claim: SignedMessage,
+    pub request_mailbox: Mailbox,
+}
+
+/// The steward dismisses urgent removal marks, or cutoffs from a voided branch
+/// (Amendment A2.3). Not supported yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DismissRemoval {
+    /// Hashes of the marks or voided entries dismissed.
+    pub targets: Vec<String>,
+    pub reason: String,
+}
+
 /// One space chain entry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "entry", rename_all = "snake_case", deny_unknown_fields)]
@@ -191,6 +257,10 @@ pub enum Event {
     Rotate(Rotate),
     Checkpoint(Checkpoint),
     Handover(Handover),
+    SetStandby(SetStandby),
+    StandbyStop(StandbyStop),
+    Takeover(Takeover),
+    DismissRemoval(DismissRemoval),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -201,6 +271,7 @@ struct EntryWire {
     n: u64,
     prev: String,
     term: u64,
+    signed_at: i64,
     event: Event,
 }
 
@@ -243,6 +314,11 @@ impl Entry {
     /// The position this entry claims, read without checking it.
     pub fn position(&self) -> Result<u64> {
         Ok(read_wire(&self.bytes)?.n)
+    }
+
+    /// When its signer says it signed it, in milliseconds; read without checking it.
+    pub fn signed_at(&self) -> Result<i64> {
+        Ok(read_wire(&self.bytes)?.signed_at)
     }
 }
 
@@ -390,11 +466,17 @@ fn unwrap(space: &SpaceId, epoch: u32, w: &Wrapped, me: &DeviceKeys) -> Result<G
         enc: b64::decode(&w.enc).ok_or(bad("bad wrapped key"))?,
         ciphertext: b64::decode(&w.ciphertext).ok_or(bad("bad wrapped key"))?,
     };
-    let plain = open_from(me, &wrap_info(space, epoch), &me.id().0, &sealed)?;
-    let bytes: [u8; 32] = plain
-        .as_slice()
-        .try_into()
-        .map_err(|_| bad("bad wrapped key"))?;
+    let plain = Zeroizing::new(open_from(
+        me,
+        &wrap_info(space, epoch),
+        &me.id().0,
+        &sealed,
+    )?);
+    if plain.len() != 32 {
+        return Err(bad("bad wrapped key"));
+    }
+    let mut bytes = Zeroizing::new([0u8; 32]);
+    bytes.copy_from_slice(&plain);
     Ok(GroupKey::from_bytes(epoch, &bytes))
 }
 
@@ -498,8 +580,7 @@ impl Chain {
                 Err(self.conflict(n, entry))
             };
         }
-        // Every entry, a `Handover` included, is signed by the steward of the term before it.
-        let signer = self.st.stewards[self.st.stewards.len() - 1];
+        let signer = self.signer(&wire, self.st.stewards[self.st.stewards.len() - 1])?;
         signer.verify_strict(&entry.bytes, &entry.signature)?;
         if n != self.entries.len() || n >= MAX_ENTRIES {
             return Err(bad("space entry out of order"));
@@ -536,11 +617,15 @@ impl Chain {
             Some(Ok(wire)) => wire.term,
             Some(Err(e)) => return e,
         };
-        let Some(signer) = usize::try_from(term)
+        let Some(steward) = usize::try_from(term)
             .ok()
             .and_then(|t| self.st.stewards.get(t))
         else {
             return bad("a held entry names an unknown term");
+        };
+        let signer = match read_wire(&entry.bytes).and_then(|w| self.signer(&w, *steward)) {
+            Ok(signer) => signer,
+            Err(e) => return e,
         };
         if let Err(e) = signer.verify_strict(&entry.bytes, &entry.signature) {
             return e;
@@ -559,12 +644,30 @@ impl Chain {
         }
     }
 
+    /// Who must have signed `wire`: the steward of the term before it (`steward`), a
+    /// `Handover` included; for a `Takeover`, the standby it names. Device keys never change
+    /// and ids are never reused, so the standby's key is the same at any position; whether it
+    /// may take over is `apply`'s check.
+    fn signer(&self, wire: &EntryWire, steward: PublicIdentity) -> Result<PublicIdentity> {
+        match &wire.event {
+            Event::Takeover(t) => Ok(self
+                .st
+                .devices
+                .get(&parse_device(&t.new_steward)?)
+                .ok_or(SyncError::UnknownDevice)?
+                .keys),
+            _ => Ok(steward),
+        }
+    }
+
     fn apply(&mut self, wire: &EntryWire, prev: Option<[u8; 32]>) -> Result<()> {
         let first = wire.n == 0;
         if first && (!wire.prev.is_empty() || wire.term != 0) {
             return Err(bad("bad first space entry"));
         }
-        if !matches!(wire.event, Event::Handover(_)) && wire.term != self.st.term {
+        if !matches!(wire.event, Event::Handover(_) | Event::Takeover(_))
+            && wire.term != self.st.term
+        {
             return Err(bad("an entry names another steward term"));
         }
         if self.st.must_rotate
@@ -588,6 +691,13 @@ impl Chain {
             (Event::Rotate(r), Some(_)) => self.apply_rotate(r),
             (Event::Checkpoint(c), Some(_)) => self.apply_checkpoint(c),
             (Event::Handover(h), Some(prev)) => self.apply_handover(wire.term, &prev, h),
+            (
+                Event::SetStandby(_)
+                | Event::StandbyStop(_)
+                | Event::Takeover(_)
+                | Event::DismissRemoval(_),
+                Some(_),
+            ) => Err(bad("this space entry isn't supported yet")),
         }
     }
 
@@ -980,10 +1090,12 @@ impl Chain {
     }
 }
 
-/// The steward's side: writes and signs entries. It holds the current space key.
+/// The steward's side: writes and signs entries. It holds the current space key and the
+/// clock it stamps entries with.
 pub struct StewardChain {
     chain: Chain,
     key: GroupKey,
+    clock: Clock,
 }
 
 impl StewardChain {
@@ -995,6 +1107,7 @@ impl StewardChain {
         kind: DeviceKind,
         mailbox: Mailbox,
         owner_name: &str,
+        clock: Clock,
     ) -> Result<Self> {
         let key = GroupKey::generate(0)?;
         let event = Event::Create(Create {
@@ -1005,19 +1118,23 @@ impl StewardChain {
             owner_name: owner_name.to_owned(),
             key: wrap(&space, &key, &steward.public())?,
         });
-        let entry = sign(steward, &space, 0, None, 0, event)?;
+        let entry = sign(steward, &space, 0, None, 0, clock(), event)?;
         Ok(Self {
             chain: Chain::from_entries(&[entry], &steward.public())?,
             key,
+            clock,
         })
     }
 
-    /// A steward's chain as loaded, with its current space key.
-    pub fn from_parts(chain: Chain, key: GroupKey) -> Result<Self> {
-        if key.epoch != chain.epoch() {
-            return Err(bad("the space key isn't the chain's current epoch"));
+    /// The steward's side of a chain as loaded: `steward` must be its current steward, and
+    /// the current space key is the one the chain gave it ([`Chain::key_for`]), so a stale
+    /// or mismatched key can't be paired with the chain.
+    pub fn from_parts(chain: Chain, steward: &DeviceKeys, clock: Clock) -> Result<Self> {
+        if steward.id() != chain.steward() {
+            return Err(bad("this device isn't the chain's steward"));
         }
-        Ok(Self { chain, key })
+        let key = chain.key_for(steward, chain.epoch())?;
+        Ok(Self { chain, key, clock })
     }
 
     pub fn chain(&self) -> &Chain {
@@ -1036,7 +1153,15 @@ impl StewardChain {
             _ => c.st.term,
         };
         let n = c.entries.len() as u64;
-        let entry = sign(steward, &c.space, n, Some(c.head()), term, event)?;
+        let entry = sign(
+            steward,
+            &c.space,
+            n,
+            Some(c.head()),
+            term,
+            (self.clock)(),
+            event,
+        )?;
         self.chain.append(entry.clone())?;
         Ok(entry)
     }
@@ -1253,6 +1378,7 @@ fn sign(
     n: u64,
     prev: Option<[u8; 32]>,
     term: u64,
+    signed_at: i64,
     event: Event,
 ) -> Result<Entry> {
     let mut bytes = ENTRY_PREFIX.to_vec();
@@ -1264,6 +1390,7 @@ fn sign(
             n,
             prev: prev.map(|h| b64::encode(&h)).unwrap_or_default(),
             term,
+            signed_at,
             event,
         },
     )
