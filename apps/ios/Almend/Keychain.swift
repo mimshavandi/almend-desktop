@@ -48,16 +48,26 @@ final class Keychain: KeyStore, @unchecked Sendable {
     func get(name: String) throws -> String? {
         if let found = try read(name, service: service) { return found }
         guard let old = try read(name, service: oldService) else { return nil }
-        try set(name: name, value: old)
+        try writeNew(name: name, value: old)
         guard try read(name, service: service) == old else {
             throw MobileError.Keychain(reason: "an item moved from the earlier version isn't readable")
         }
-        let status = SecItemDelete(query(name, service: oldService) as CFDictionary)
-        if status != errSecSuccess && status != errSecItemNotFound { throw failure(status) }
+        try removeOld(name)
         return old
     }
 
+    /// The earlier service's copy of an item, so a deleted or replaced key can't come back.
+    private func removeOld(_ name: String) throws {
+        let status = SecItemDelete(query(name, service: oldService) as CFDictionary)
+        if status != errSecSuccess && status != errSecItemNotFound { throw failure(status) }
+    }
+
     func set(name: String, value: String) throws {
+        try writeNew(name: name, value: value)
+        try removeOld(name)
+    }
+
+    private func writeNew(name: String, value: String) throws {
         let data = Data(value.utf8)
         let update = [kSecValueData as String: data]
         let status = SecItemUpdate(query(name) as CFDictionary, update as CFDictionary)
@@ -73,6 +83,7 @@ final class Keychain: KeyStore, @unchecked Sendable {
     }
 
     func delete(name: String) throws -> Bool {
+        try removeOld(name)
         let status = SecItemDelete(query(name) as CFDictionary)
         switch status {
         case errSecSuccess: return true
