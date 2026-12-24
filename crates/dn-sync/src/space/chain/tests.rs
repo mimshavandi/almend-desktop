@@ -732,7 +732,7 @@ const DAY: i64 = 24 * 60 * 60 * 1000;
 
 fn statement(sc: &StewardChain, by: &DeviceKeys) -> SignedMessage {
     let steward = sc.chain().steward_at(sc.chain().term()).unwrap();
-    standby_statement(by, &sc.chain().space(), &steward, NOW - 1, NOW + DAY).unwrap()
+    standby_statement(by, &sc.chain().space(), &steward, 0, NOW - 1, NOW + DAY).unwrap()
 }
 
 #[test]
@@ -790,20 +790,31 @@ fn a_standby_statement_must_be_the_standbys_for_this_steward_and_still_valid() {
         // Signed by another device.
         statement(&sc, &dee),
         // For another steward.
-        standby_statement(&ben, &space_id, &other.public(), NOW - 1, NOW + DAY).unwrap(),
+        standby_statement(&ben, &space_id, &other.public(), 0, NOW - 1, NOW + DAY).unwrap(),
         // For another space.
         standby_statement(
             &ben,
             &GroupId([7; 16]),
             &steward.public(),
+            0,
             NOW - 1,
             NOW + DAY,
         )
         .unwrap(),
+        // For another term of the same steward.
+        standby_statement(&ben, &space_id, &steward.public(), 1, NOW - 1, NOW + DAY).unwrap(),
         // Expired, not yet valid, or too long.
-        standby_statement(&ben, &space_id, &steward.public(), NOW - DAY, NOW - 1).unwrap(),
-        standby_statement(&ben, &space_id, &steward.public(), NOW + 1, NOW + DAY).unwrap(),
-        standby_statement(&ben, &space_id, &steward.public(), NOW - 1, NOW + 8 * DAY).unwrap(),
+        standby_statement(&ben, &space_id, &steward.public(), 0, NOW - DAY, NOW - 1).unwrap(),
+        standby_statement(&ben, &space_id, &steward.public(), 0, NOW + 1, NOW + DAY).unwrap(),
+        standby_statement(
+            &ben,
+            &space_id,
+            &steward.public(),
+            0,
+            NOW - 1,
+            NOW + 8 * DAY,
+        )
+        .unwrap(),
     ];
     for st in cases {
         assert!(

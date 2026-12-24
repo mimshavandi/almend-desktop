@@ -832,6 +832,7 @@ fn only_the_stewards_member_names_the_backup_owner() {
         &w.owner2.1,
         &chain.space(),
         &steward,
+        0,
         NOW,
         NOW + DAY,
     )
@@ -895,7 +896,7 @@ fn a_backup_owner_request_is_checked_as_the_chain_would() {
     let steward = chain.steward_at(chain.term()).unwrap();
     for d in [&phone, &own, &w.viewer.1] {
         let st =
-            crate::space::chain::standby_statement(d, &chain.space(), &steward, NOW, NOW + DAY)
+            crate::space::chain::standby_statement(d, &chain.space(), &steward, 0, NOW, NOW + DAY)
                 .unwrap();
         let name = Ask::SetStandby {
             standby: Some(d.id().to_hex()),
@@ -911,6 +912,7 @@ fn a_backup_owner_request_is_checked_as_the_chain_would() {
         &w.viewer.1,
         &chain.space(),
         &steward,
+        0,
         NOW,
         NOW + DAY,
     )

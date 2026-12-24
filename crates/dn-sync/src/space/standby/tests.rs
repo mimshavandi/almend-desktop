@@ -60,6 +60,7 @@ fn world() -> World {
         &ben.1,
         &sc.chain().space(),
         &steward.public(),
+        0,
         NOW,
         NOW + DAY,
     )
@@ -104,7 +105,7 @@ fn claimed(w: &World, at: i64) -> SignedClaim {
     .unwrap()
 }
 
-fn checked(w: &World, c: &SignedClaim, now: i64) -> std::result::Result<Claim, Refused> {
+fn checked(w: &World, c: &SignedClaim, now: i64) -> std::result::Result<CheckedClaim, Refused> {
     check(w.sc.chain(), c, now, &BTreeSet::new()).unwrap()
 }
 
@@ -125,12 +126,9 @@ fn the_standby_claims_and_every_device_records_its_first_sight() {
         w.sc.chain().standby().map(|s| s.1)
     );
     // First sight is this device's clock, kept from the first time.
+    assert_eq!(see(&w.conn, w.sc.chain(), &read, NOW + 5).unwrap(), NOW + 5);
     assert_eq!(
-        see(&w.conn, w.sc.chain(), &c, &read, NOW + 5).unwrap(),
-        NOW + 5
-    );
-    assert_eq!(
-        see(&w.conn, w.sc.chain(), &c, &read, NOW + DAY).unwrap(),
+        see(&w.conn, w.sc.chain(), &read, NOW + DAY).unwrap(),
         NOW + 5
     );
     assert_eq!(
@@ -232,6 +230,7 @@ fn a_claim_rests_on_a_real_waiting_request() {
         &w.dee.1,
         &chain.space(),
         &w.steward.public(),
+        0,
         NOW,
         NOW + DAY,
     )
@@ -287,7 +286,7 @@ fn the_steward_stops_a_claim_with_any_entry_after_it() {
     let mut w = world();
     let c = claimed(&w, NOW);
     let read = checked(&w, &c, NOW).unwrap();
-    see(&w.conn, w.sc.chain(), &c, &read, NOW).unwrap();
+    see(&w.conn, w.sc.chain(), &read, NOW).unwrap();
     let based = w.sc.chain().head_pos();
     w.sc.standby_stop(&w.steward, &c.hash()).unwrap();
     assert!(stopped(w.sc.chain(), &read));
@@ -313,8 +312,8 @@ fn a_claim_is_dated_within_bounds() {
     // Seven days old at most, and then forgotten.
     assert!(checked(&w, &c, NOW + MAX_AGE_MS).is_ok());
     assert_eq!(checked(&w, &c, NOW + MAX_AGE_MS + 1), Err(Refused::Expired));
-    let read = read(&c.bytes).unwrap();
-    see(&w.conn, w.sc.chain(), &c, &read, NOW).unwrap();
+    let read = checked(&w, &c, NOW).unwrap();
+    see(&w.conn, w.sc.chain(), &read, NOW).unwrap();
     assert_eq!(settle(&w.conn, w.sc.chain(), NOW + MAX_AGE_MS).unwrap(), 0);
     assert_eq!(
         settle(&w.conn, w.sc.chain(), NOW + MAX_AGE_MS + 1).unwrap(),
@@ -578,4 +577,55 @@ fn a_superseded_waiting_request_carries_no_claim() {
         .unwrap(),
         Err(Refused::Waiting(_))
     ));
+}
+
+#[test]
+fn a_cleared_or_marked_former_standby_is_told_nothing_about_the_chain() {
+    let mut w = world();
+    let c = claimed(&w, NOW);
+    let behind = w.sc.chain().clone();
+    // Marked here: refused before the chain is looked at, even on a chain it is ahead of.
+    let marked = BTreeSet::from([w.ben.1.id()]);
+    w.sc.checkpoint(&w.steward, &crate::change::Vector::default(), &[0; 32])
+        .unwrap();
+    let ahead = claimed(&w, NOW);
+    assert_eq!(
+        check(&behind, &ahead, NOW, &marked).unwrap(),
+        Err(Refused::NotTheStandby)
+    );
+    assert_eq!(
+        check(w.sc.chain(), &c, NOW, &marked).unwrap(),
+        Err(Refused::NotTheStandby)
+    );
+    // Unmarked, the standby that stands is sent the entries after its claim.
+    assert!(matches!(
+        checked(&w, &c, NOW),
+        Err(Refused::Superseded { .. })
+    ));
+    // Cleared: no more.
+    w.sc.set_standby(&w.steward, None, None).unwrap();
+    assert_eq!(checked(&w, &c, NOW), Err(Refused::NotTheStandby));
+}
+
+#[test]
+fn a_device_keeps_one_claim_per_standby_and_term() {
+    let w = world();
+    let first = claimed(&w, NOW);
+    let second = claimed(&w, NOW + 1);
+    let space = w.sc.chain().space();
+    let a = checked(&w, &first, NOW).unwrap();
+    assert_eq!(see(&w.conn, w.sc.chain(), &a, NOW).unwrap(), NOW);
+    // The second replaces the first, and its wait starts when it is seen.
+    let b = checked(&w, &second, NOW + HOUR_MS).unwrap();
+    assert_eq!(
+        see(&w.conn, w.sc.chain(), &b, NOW + HOUR_MS).unwrap(),
+        NOW + HOUR_MS
+    );
+    assert_eq!(first_seen(&w.conn, &space, &first.hash()).unwrap(), None);
+    // The first, sent again, replaces it in turn: only ever a later start.
+    assert_eq!(
+        see(&w.conn, w.sc.chain(), &a, NOW + 2 * HOUR_MS).unwrap(),
+        NOW + 2 * HOUR_MS
+    );
+    assert_eq!(first_seen(&w.conn, &space, &second.hash()).unwrap(), None);
 }
