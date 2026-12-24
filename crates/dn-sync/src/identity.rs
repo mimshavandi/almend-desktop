@@ -301,7 +301,15 @@ impl DeviceKeys {
 
     /// [`DeviceKeys::load_or_create`] under another secret id: a shared space's identity
     /// (ADR-0035 §4.1) is a key pair of the same shape, kept per space.
+    ///
+    /// Two first calls in this process can't both create: the check and the save run under
+    /// one lock. (The OS keychain has no create-if-absent, so this holds within one process,
+    /// which is the only one that opens this store.)
     pub(crate) fn load_or_create_at(store: &dyn SecretStore, id: &SecretId) -> Result<Self> {
+        static CREATING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _held = CREATING
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(stored) = store.get(id)? {
             return Self::from_stored(stored.expose());
         }

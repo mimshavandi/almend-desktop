@@ -1,6 +1,12 @@
 use super::*;
 use crate::change::GroupId;
 
+const NOW: i64 = 1_800_000_000_000;
+
+fn clock() -> i64 {
+    NOW
+}
+
 fn mailbox(owner: &PublicIdentity) -> Mailbox {
     Mailbox::new("https://relay.example", owner).unwrap()
 }
@@ -14,6 +20,7 @@ fn space() -> (DeviceKeys, StewardChain) {
         DeviceKind::Desktop,
         mailbox(&steward.public()),
         "Ana",
+        clock,
     )
     .unwrap();
     (steward, sc)
@@ -47,7 +54,7 @@ fn add(
 /// The next entry, signed by `by`, with the chain's place filled in.
 fn next(chain: &Chain, by: &DeviceKeys, term: u64, event: Event) -> Entry {
     let n = chain.entries().len() as u64;
-    sign(by, &chain.space(), n, Some(chain.head()), term, event).unwrap()
+    sign(by, &chain.space(), n, Some(chain.head()), term, NOW, event).unwrap()
 }
 
 #[test]
@@ -158,7 +165,7 @@ fn a_wrong_signature_link_position_term_or_space_is_refused() {
         Err(SyncError::BadSignature)
     ));
 
-    let bad_link = sign(&steward, &chain.space(), n, Some([9; 32]), 0, event()).unwrap();
+    let bad_link = sign(&steward, &chain.space(), n, Some([9; 32]), 0, NOW, event()).unwrap();
     assert!(matches!(
         chain.clone().append(bad_link),
         Err(SyncError::ForkedChain)
@@ -170,6 +177,7 @@ fn a_wrong_signature_link_position_term_or_space_is_refused() {
         n + 1,
         Some(chain.head()),
         0,
+        NOW,
         event(),
     )
     .unwrap();
@@ -183,7 +191,7 @@ fn a_wrong_signature_link_position_term_or_space_is_refused() {
     );
 
     let elsewhere = GroupId::random().unwrap();
-    let other_space = sign(&steward, &elsewhere, n, Some(chain.head()), 0, event()).unwrap();
+    let other_space = sign(&steward, &elsewhere, n, Some(chain.head()), 0, NOW, event()).unwrap();
     assert!(chain.clone().append(other_space).is_err());
 
     // The good one goes in, and twice is a no-op.
@@ -240,6 +248,7 @@ fn two_steward_entries_at_one_place_stop_the_chain_and_junk_does_not() {
         DeviceKind::Desktop,
         mailbox(&steward2.public()),
         "Ana",
+        clock,
     )
     .unwrap();
     let mut c2 = sc2.chain().clone();
@@ -271,8 +280,9 @@ fn the_steward_hands_over_before_its_member_is_removed_or_demoted() {
     let (_, new_dev) = add(&mut sc, &steward, Role::Owner, DeviceKind::Desktop);
     let accepted = new_dev.sign(&sc.chain().handover_accept_bytes(new_dev.id()));
     let (chain, _) = sc.handover(&steward, new_dev.id(), &accepted).unwrap();
-    let key = chain.key_for(&new_dev, 0).unwrap();
-    let mut sc = StewardChain::from_parts(chain, key).unwrap();
+    assert!(StewardChain::from_parts(chain.clone(), &steward, clock).is_err());
+    let mut sc = StewardChain::from_parts(chain, &new_dev, clock).unwrap();
+    assert_eq!(*sc.key().bytes(), chain_key(&sc, &new_dev));
     sc.remove_member(&new_dev, owner, new_dev.id(), &[(steward.id(), 3)], None)
         .unwrap();
     assert!(sc.chain().member(owner).unwrap().removed);
@@ -334,7 +344,8 @@ fn a_handover_needs_an_owners_desktop_or_node_that_agreed() {
     wrong_term = {
         let mut wire = read_wire(&wrong_term.bytes).unwrap();
         wire.term = 0;
-        let bytes = serde_json::to_vec(&wire).unwrap();
+        let mut bytes = ENTRY_PREFIX.to_vec();
+        serde_json::to_writer(&mut bytes, &wire).unwrap();
         Entry {
             signature: steward.sign(&bytes),
             bytes,
@@ -637,4 +648,68 @@ fn saving_a_copy_behind_the_stored_chain_is_not_a_fork() {
     crate::space::save(&conn, sc.chain()).unwrap();
     let err = crate::space::save(&conn, &behind).unwrap_err();
     assert!(matches!(err, SyncError::Protocol(_)), "{err:?}");
+}
+
+fn chain_key(sc: &StewardChain, me: &DeviceKeys) -> [u8; 32] {
+    *sc.chain().key_for(me, sc.chain().epoch()).unwrap().bytes()
+}
+
+#[test]
+fn entries_carry_signed_at_and_a_label_inside_the_signature() {
+    let (_, sc) = space();
+    let entry = &sc.chain().entries()[0];
+    assert!(entry.bytes.starts_with(b"dn-space-entry v1\n"));
+    assert_eq!(entry.signed_at().unwrap(), NOW);
+    let mut unlabelled = entry.clone();
+    unlabelled.bytes.drain(..ENTRY_PREFIX.len());
+    assert!(unlabelled.event().is_err());
+}
+
+#[test]
+fn amendment_a_entries_are_in_the_format_and_refused_until_supported() {
+    let (steward, mut sc) = space();
+    let (_, standby) = add(&mut sc, &steward, Role::Owner, DeviceKind::Desktop);
+    let chain = sc.chain().clone();
+    let signed = SignedMessage {
+        bytes: b64::encode(b"statement"),
+        signature: b64::encode(&[0u8; 64]),
+    };
+    let takeover = Event::Takeover(Takeover {
+        new_steward: standby.id().to_hex(),
+        old_steward: steward.id().to_hex(),
+        based_on: b64::encode(&chain.head()),
+        standby_entry: b64::encode(&[1u8; 32]),
+        claim: signed.clone(),
+        request_mailbox: mailbox(&standby.public()),
+    });
+    for event in [
+        Event::SetStandby(SetStandby {
+            standby: Some(standby.id().to_hex()),
+            statement: Some(signed.clone()),
+            answers: None,
+        }),
+        Event::StandbyStop(StandbyStop {
+            claim: b64::encode(&[2u8; 32]),
+        }),
+        Event::DismissRemoval(DismissRemoval {
+            targets: vec![b64::encode(&[3u8; 32])],
+            reason: "superseded".into(),
+        }),
+    ] {
+        let entry = next(&chain, &steward, 0, event.clone());
+        assert_eq!(entry.event().unwrap(), event);
+        let err = chain.clone().append(entry).unwrap_err();
+        assert!(matches!(err, SyncError::Protocol(m) if m.contains("isn't supported yet")));
+    }
+
+    // A `Takeover` is checked against the standby it names, not the steward.
+    let by_steward = next(&chain, &steward, 1, takeover.clone());
+    assert_eq!(by_steward.event().unwrap(), takeover);
+    assert!(matches!(
+        chain.clone().append(by_steward),
+        Err(SyncError::BadSignature)
+    ));
+    let by_standby = next(&chain, &standby, 1, takeover);
+    let err = chain.clone().append(by_standby).unwrap_err();
+    assert!(matches!(err, SyncError::Protocol(m) if m.contains("isn't supported yet")));
 }

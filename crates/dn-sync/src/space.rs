@@ -272,6 +272,22 @@ mod tests {
     }
 
     #[test]
+    fn two_first_calls_at_once_make_one_identity() {
+        let store = std::sync::Arc::new(MemoryStore::new());
+        let space = GroupId::random().unwrap();
+        let ids: Vec<_> = (0..8)
+            .map(|_| {
+                let store = store.clone();
+                std::thread::spawn(move || identity(store.as_ref(), &space).unwrap().id())
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .collect();
+        assert!(ids.iter().all(|id| *id == ids[0]));
+    }
+
+    #[test]
     fn space_keys_are_kept_per_space_and_epoch() {
         let store = MemoryStore::new();
         let a = GroupId::random().unwrap();
