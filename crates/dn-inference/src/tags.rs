@@ -52,8 +52,16 @@ pub struct TagParser {
     /// An echoed block so far, shown as text if the answer ends before it closes.
     echo_buf: String,
     calls: u32,
-    /// Recognise `<tool_call>` (only when the request offered tools).
+    /// Whether the request offered tools. Off, a `<tool_call>` that holds a call is refused (see
+    /// [`TagParser::refused`]); prose that merely mentions the tag is shown.
     tools: bool,
+    /// Why a tool call was refused instead of shown or run: the answer holds a call that
+    /// couldn't run, and the caller fails the turn with this message.
+    refused: Option<&'static str>,
+    /// Where the answer's text stands, to tell a tag written as an example from a call: inside
+    /// a code fence, and the current line so far.
+    in_fence: bool,
+    line: String,
 }
 
 impl Default for TagParser {
@@ -77,6 +85,9 @@ impl TagParser {
             echo_buf: String::new(),
             calls: 0,
             tools: true,
+            refused: None,
+            in_fence: false,
+            line: String::new(),
         }
     }
 
@@ -88,8 +99,8 @@ impl TagParser {
         self
     }
 
-    /// Whether `<tool_call>` is parsed. Off: the text passes through unchanged, so a request
-    /// without tools never yields `ToolCall` events.
+    /// Whether tool calls may run. Off, a request without tools never yields `ToolCall` events,
+    /// and a call the model wrote anyway is refused, not shown as the answer.
     pub fn with_tools(mut self, yes: bool) -> Self {
         self.tools = yes;
         self
@@ -99,11 +110,18 @@ impl TagParser {
         match (&self.state, self.tools) {
             (State::Text, true) => &[THINK_OPEN, THINK_CLOSE, TOOL_OPEN, RESPONSE_OPEN],
             (State::Probe, _) => &[],
-            (State::Text, false) => &[THINK_OPEN, THINK_CLOSE],
+            (State::Text, false) => &[THINK_OPEN, THINK_CLOSE, TOOL_OPEN],
             (State::Think, _) => &[THINK_CLOSE],
             (State::Tool, _) => &[TOOL_CLOSE],
             (State::Echo, _) => &[RESPONSE_CLOSE],
         }
+    }
+
+    /// Set when the answer holds a tool call that did not run: the model wrote one with no tools
+    /// offered, or one that can't be read. The text is then not shown; the caller fails the turn
+    /// with this message, so a raw `<tool_call>` block is never the answer.
+    pub fn refused(&self) -> Option<&'static str> {
+        self.refused
     }
 
     /// Number of tool calls emitted so far.
@@ -178,7 +196,7 @@ impl TagParser {
         }
         self.emit(&rest, &mut out);
         if self.state == State::Tool {
-            self.close_tool(&mut out);
+            self.close_tool(false, &mut out);
         }
         self.state = State::Text;
         out
@@ -189,7 +207,10 @@ impl TagParser {
             return;
         }
         match self.state {
-            State::Text => out.push(StreamEvent::TextDelta { text: s.into() }),
+            State::Text => {
+                self.track(s);
+                out.push(StreamEvent::TextDelta { text: s.into() });
+            }
             State::Think => out.push(StreamEvent::ReasoningDelta { text: s.into() }),
             State::Tool => self.tool_buf.push_str(s),
             State::Probe => {}
@@ -200,12 +221,18 @@ impl TagParser {
     fn transition(&mut self, tag: &str, out: &mut Vec<StreamEvent>) {
         self.state = match tag {
             THINK_OPEN => State::Think,
+            // With tools off, a tag in a code fence or code span, or not at the start of a
+            // line, is the model writing about the tag: text.
+            TOOL_OPEN if !self.tools && self.written_as_example() => {
+                self.emit(TOOL_OPEN, out);
+                State::Text
+            }
             TOOL_OPEN => {
                 self.tool_buf.clear();
                 State::Tool
             }
             TOOL_CLOSE => {
-                self.close_tool(out);
+                self.close_tool(true, out);
                 State::Text
             }
             RESPONSE_OPEN => State::Probe,
@@ -217,9 +244,33 @@ impl TagParser {
         };
     }
 
-    fn close_tool(&mut self, out: &mut Vec<StreamEvent>) {
+    /// Keeps `in_fence` and `line` up to date with text shown.
+    fn track(&mut self, s: &str) {
+        for part in s.split_inclusive('\n') {
+            self.line.push_str(part);
+            if part.ends_with('\n') {
+                if self.line.trim_start().starts_with("```") {
+                    self.in_fence = !self.in_fence;
+                }
+                self.line.clear();
+            }
+        }
+    }
+
+    /// Whether a tag now is inside a code fence or an open code span, or follows text on its
+    /// line.
+    fn written_as_example(&self) -> bool {
+        self.in_fence || self.line.matches('`').count() % 2 == 1 || !self.line.trim().is_empty()
+    }
+
+    /// `closed`: the closing tag was seen (not the end of the answer). With tools off, a mention
+    /// of the tag in prose is held from its opening tag to here, then shown as written.
+    fn close_tool(&mut self, closed: bool, out: &mut Vec<StreamEvent>) {
         let raw = std::mem::take(&mut self.tool_buf);
-        match parse_tool_json(raw.trim()) {
+        let call =
+            parse_tool_json(raw.trim()).or_else(|| parse_tool_json(&escape_controls(raw.trim())));
+        match call {
+            Some(_) if !self.tools => self.refused = Some(NO_TOOLS),
             Some((name, arguments)) => {
                 self.calls += 1;
                 out.push(StreamEvent::ToolCall {
@@ -230,12 +281,54 @@ impl TagParser {
                     },
                 });
             }
-            // Not a valid call: surface it as text rather than dropping it.
+            // Written as a call but unreadable: never shown as the answer.
+            None if looks_like_call(&raw) => {
+                self.refused = Some(if closed { UNREADABLE } else { CUT_OFF });
+            }
+            // Prose that mentions the tag: shown.
             None => out.push(StreamEvent::TextDelta {
-                text: format!("{TOOL_OPEN}{raw}"),
+                text: format!("{TOOL_OPEN}{raw}{}", if closed { TOOL_CLOSE } else { "" }),
             }),
         }
     }
+}
+
+const NO_TOOLS: &str = "The model tried to call a tool, but no tools were offered for this \
+                        answer, so nothing ran.";
+const CUT_OFF: &str = "The answer ended in the middle of a tool call, so nothing ran.";
+const UNREADABLE: &str = "The model wrote a tool call that could not be read, so nothing ran.";
+
+/// Text that is an attempt at a call: JSON with a `name` key.
+fn looks_like_call(raw: &str) -> bool {
+    let t = raw.trim_start();
+    t.starts_with('{') && t.contains("\"name\"")
+}
+
+/// `s` with raw control characters inside its JSON strings escaped. A model writing a long
+/// `content` argument without a grammar puts real line breaks in the string, which JSON forbids.
+fn escape_controls(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let (mut in_str, mut esc) = (false, false);
+    for c in s.chars() {
+        if in_str && c.is_control() && !esc {
+            match c {
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c => out.push_str(&format!("\\u{:04x}", c as u32)),
+            }
+            continue;
+        }
+        out.push(c);
+        if esc {
+            esc = false;
+        } else if in_str && c == '\\' {
+            esc = true;
+        } else if c == '"' {
+            in_str = !in_str;
+        }
+    }
+    out
 }
 
 fn parse_tool_json(s: &str) -> Option<(String, serde_json::Value)> {
@@ -365,9 +458,19 @@ mod tests {
     }
 
     #[test]
-    fn tool_tags_are_text_without_tools() {
+    fn a_call_without_tools_is_refused_not_shown() {
         let mut p = TagParser::new().with_tools(false);
-        let mut ev = p.push("<tool_call>{\"name\":\"a\"}</tool_call>");
+        let mut ev = p.push("<tool_call>{\"name\":\"a\",\"arguments\":{}}</tool_call>");
+        ev.extend(p.finish());
+        assert!(ev.is_empty(), "{ev:?}");
+        assert_eq!(p.refused(), Some(NO_TOOLS));
+        assert_eq!(p.tool_calls(), 0);
+    }
+
+    #[test]
+    fn a_mention_of_the_tag_without_tools_is_still_text() {
+        let mut p = TagParser::new().with_tools(false);
+        let mut ev = p.push("Write <tool_call>like this</tool_call> in the prompt.");
         ev.extend(p.finish());
         let text: String = ev
             .iter()
@@ -376,8 +479,108 @@ mod tests {
                 other => panic!("unexpected {other:?}"),
             })
             .collect();
-        assert_eq!(text, "<tool_call>{\"name\":\"a\"}</tool_call>");
-        assert_eq!(p.tool_calls(), 0);
+        assert_eq!(
+            text,
+            "Write <tool_call>like this</tool_call> in the prompt."
+        );
+        assert_eq!(p.refused(), None);
+    }
+
+    /// The owner's report (Qwen3-30B-A3B, a chat skill that turned tools off): a space after the
+    /// tag, `arguments` before `name`, real line breaks in `content`, and a closing tag.
+    const SNAKE: &str = "<tool_call> {\"arguments\":{\"content\":\"import { useState } from 'react';\\n\n\
+        export default function Snake() {\n  return <div>Snake</div>;\n}\",\"title\":\"Snake Game\",\
+        \"type\":\"react\"},\"name\":\"artifact_create\"} </tool_call>";
+
+    #[test]
+    fn the_reported_snake_call_is_refused_without_tools() {
+        let mut p = TagParser::new().with_tools(false);
+        let mut ev = p.push(SNAKE);
+        ev.extend(p.finish());
+        assert!(ev.is_empty(), "{ev:?}");
+        assert_eq!(p.refused(), Some(NO_TOOLS));
+    }
+
+    #[test]
+    fn the_reported_snake_call_runs_with_tools() {
+        let ev = run(&[SNAKE]);
+        let [StreamEvent::ToolCall { call }] = ev.as_slice() else {
+            panic!("{ev:?}")
+        };
+        assert_eq!(call.name, "artifact_create");
+        assert_eq!(call.arguments["title"], "Snake Game");
+        assert!(
+            call.arguments["content"]
+                .as_str()
+                .unwrap()
+                .contains("export default")
+        );
+    }
+
+    #[test]
+    fn a_split_call_without_tools_is_refused_and_an_unclosed_mention_is_shown() {
+        let mut p = TagParser::new().with_tools(false);
+        let mut ev = p.push("<tool_");
+        ev.extend(p.push("call> {\"arguments\":{},\"na"));
+        ev.extend(p.push("me\":\"a\"} </tool_call>"));
+        ev.extend(p.finish());
+        assert!(ev.is_empty(), "{ev:?}");
+        assert_eq!(p.refused(), Some(NO_TOOLS));
+        // An unclosed mention is held to the end of the answer, then shown as written.
+        let mut p = TagParser::new().with_tools(false);
+        let mut ev = p.push("Use <tool_call> to call a tool");
+        ev.extend(p.finish());
+        let text: String = ev
+            .iter()
+            .map(|e| match e {
+                StreamEvent::TextDelta { text } => text.as_str(),
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+        assert_eq!(text, "Use <tool_call> to call a tool");
+        assert_eq!(p.refused(), None);
+    }
+
+    #[test]
+    fn a_tag_written_as_an_example_is_text_without_tools() {
+        for text in [
+            "Like this:\n```\n<tool_call>{\"name\":\"a\",\"arguments\":{}}</tool_call>\n```\nDone.",
+            "Write `<tool_call>{\"name\":\"a\"}</tool_call>` to call.",
+            "You write <tool_call>{\"name\":\"a\"}</tool_call> in the answer.",
+        ] {
+            let mut p = TagParser::new().with_tools(false);
+            let mut ev = p.push(text);
+            ev.extend(p.finish());
+            assert_eq!(visible(&ev), text);
+            assert_eq!(p.refused(), None, "{text}");
+        }
+        // A call at the start of a line, outside any fence, is still refused.
+        let mut p = TagParser::new().with_tools(false);
+        p.push("Sure.\n<tool_call>{\"name\":\"a\",\"arguments\":{}}</tool_call>");
+        p.finish();
+        assert_eq!(p.refused(), Some(NO_TOOLS));
+        // After a closed fence the next line is a call again.
+        let mut p = TagParser::new().with_tools(false);
+        p.push("```\nx\n```\n<tool_call>{\"name\":\"a\"}</tool_call>");
+        p.finish();
+        assert_eq!(p.refused(), Some(NO_TOOLS));
+    }
+
+    #[test]
+    fn a_call_cut_off_says_so_and_is_not_called_unreadable() {
+        let mut p = TagParser::new();
+        p.push("<tool_call>{\"name\":\"artifact_create\",\"arguments\":{\"content\":\"abc");
+        p.finish();
+        assert_eq!(p.refused(), Some(CUT_OFF));
+    }
+
+    #[test]
+    fn a_call_that_cannot_be_read_is_refused_not_shown() {
+        let mut p = TagParser::new();
+        let mut ev = p.push("<tool_call>{\"name\":\"a\",\"arguments\":{\"x\":</tool_call>");
+        ev.extend(p.finish());
+        assert!(ev.is_empty(), "{ev:?}");
+        assert_eq!(p.refused(), Some(UNREADABLE));
     }
 
     fn visible(ev: &[StreamEvent]) -> String {
@@ -431,12 +634,12 @@ mod tests {
     }
 
     #[test]
-    fn invalid_call_kept_as_text() {
+    fn a_tag_around_prose_is_kept_as_text() {
         let ev = run(&["<tool_call>oops</tool_call>"]);
         assert_eq!(
             ev,
             vec![StreamEvent::TextDelta {
-                text: "<tool_call>oops".into()
+                text: "<tool_call>oops</tool_call>".into()
             }]
         );
     }
