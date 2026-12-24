@@ -391,7 +391,7 @@ impl McpClient {
                         "It was stopped: it used its memory limit of {mb} MB. Raise the limit in Edit if it needs more."
                     ),
                     dn_sandbox::MemoryCheck::Unmeasurable(e) => format!(
-                        "It was stopped: its memory could not be checked ({e}), so the {mb} MB limit could not be kept."
+                        "It was stopped: its memory could not be checked ({e}), so the {mb} MB limit could not be kept. Edit it to start it again."
                     ),
                 };
                 if let Ok(mut t) = tail.lock() {
