@@ -812,7 +812,8 @@ impl RunTools {
         let (Some(exec), Some(epoch)) = (&self.activity, epoch) else {
             return;
         };
-        if !self.is_own_tool(&call.name) {
+        // An incognito chat leaves nothing behind, not even the fact that a tool ran.
+        if ctx.incognito || !self.is_own_tool(&call.name) {
             return;
         }
         let (title, sensitive) = builtin_listing(&call.name);

@@ -3768,6 +3768,14 @@ mod tests {
         };
         tools.execute(&call("contrast_check"), &ctx).await.unwrap();
         tools.execute(&call("show_block"), &ctx).await.unwrap();
+        let incognito = dn_agent::ToolContext {
+            incognito: true,
+            ..ctx.clone()
+        };
+        tools
+            .execute(&call("contrast_check"), &incognito)
+            .await
+            .unwrap();
         assert!(exec.flush_activity(std::time::Duration::from_secs(10)));
         let rows: Vec<(String, String, String)> = reader
             .prepare("SELECT capability_id, server_id, who_id FROM tool_activity")
@@ -3783,7 +3791,7 @@ mod tests {
                 "built-in".to_owned(),
                 conversation.to_string()
             )],
-            "show_block isn't offered in this run, so it isn't listed"
+            "show_block isn't offered in this run, and an incognito chat lists nothing"
         );
         let _ = std::fs::remove_dir_all(dir);
     }
