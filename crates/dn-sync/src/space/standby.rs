@@ -463,7 +463,11 @@ pub fn first_seen(
         .optional()?)
 }
 
-/// Forgets the claims that expired or that the chain stopped. Returns how many.
+/// Forgets the claims no device can follow any more: 7 days after a claim's `signed_at`,
+/// the last first sight a device accepts, and the 24 hours after it. A claim the chain
+/// stopped is kept until then too: a `Takeover` resting on it can still win a race against
+/// the entry that stopped it (A1.4), and its first sight here must not start again. Returns
+/// how many it forgets.
 pub fn settle(conn: &rusqlite::Connection, chain: &Chain, now_ms: i64) -> Result<usize> {
     let space = chain.space();
     let mut stmt = conn.prepare("SELECT claim, bytes FROM sync_space_claims WHERE space = ?1")?;
@@ -475,7 +479,7 @@ pub fn settle(conn: &rusqlite::Connection, chain: &Chain, now_ms: i64) -> Result
     let mut n = 0;
     for (hash, bytes) in rows {
         let c = read(&bytes)?;
-        if stopped(chain, &c) || now_ms > c.signed_at.saturating_add(MAX_AGE_MS) {
+        if now_ms > c.signed_at.saturating_add(MAX_AGE_MS + WAIT_MS) {
             n += conn.execute(
                 "DELETE FROM sync_space_claims WHERE space = ?1 AND claim = ?2",
                 rusqlite::params![space.0.as_slice(), hash],

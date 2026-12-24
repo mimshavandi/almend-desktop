@@ -5,12 +5,17 @@
 //! - the chain accepts it at the claim's `based_on` + 1 (the standby that stands, its
 //!   claim, 24 hours to 7 days after the claim's `signed_at`), or it wins a race there;
 //! - it is signed no more than 5 minutes ahead of this device's clock;
+//! - **the claim passed A1.2 step 3's check when this device first saw it**
+//!   ([`super::standby::check`]), on its own clock, against the chain as the claim found it
+//!   (the entries up to `based_on`): from the standby that stood there, at most 7 days old,
+//!   on a request that still held. A device that first sees the claim and the `Takeover`
+//!   together runs that check then, so a claim too old to accept is refused, however its
+//!   `Takeover` is dated;
 //! - **24 hours have passed on this device's own clock since it first saw the claim**
-//!   ([`super::standby::see`]): a device that first sees the claim and the `Takeover`
-//!   together, after being offline, waits too, so a back-dated claim makes no device follow
-//!   sooner;
+//!   ([`super::standby::see`]), so a back-dated claim makes no device follow sooner;
 //! - this device accepted no urgent removal against the standby's device or member whose
-//!   `head` is at or before `based_on`.
+//!   `head` is at or before `based_on`, judged on the entries up to `based_on` only: neither
+//!   branch after it can end that mark.
 //!
 //! **A mark accepted after following changes nothing**, unlike A1.2 step 5 as written: a
 //! mark's `head` is its author's claim, so an owner could sign one at any later time with a
@@ -48,6 +53,8 @@ pub enum Followed {
     At(i64),
     /// This device accepted an urgent removal against the standby: it never follows.
     Never,
+    /// The claim failed A1.2 step 3's check at this device's first sight: it never follows.
+    Refused(standby::Refused),
 }
 
 fn takeover_of(entry: &Entry) -> Result<super::chain::Takeover> {
@@ -65,8 +72,9 @@ fn claim_of(t: &super::chain::Takeover) -> Result<SignedClaim> {
     })
 }
 
-/// Follows a `Takeover` (`entry`) if this device may now; see the module's docs. It records
-/// the claim's first sight here if this is the first time, so the wait starts now.
+/// Follows a `Takeover` (`entry`) if this device may now; see the module's docs. At the
+/// claim's first sight here it checks the claim and records it, so the wait starts now. If
+/// it wins a race, the voided branch is kept ([`keep_voided`]) before the chain changes.
 pub fn follow(
     conn: &rusqlite::Connection,
     chain: &mut Chain,
@@ -95,16 +103,24 @@ pub fn follow(
             Ok(()) => return Err(SyncError::Protocol("not a race")),
         }
     }
-    let signed = claim_of(&t)?;
-    let claim = standby::read(&signed.bytes)?;
     if entry.signed_at()? > now_ms.saturating_add(standby::AHEAD_MS) {
         return Ok(Followed::At(entry.signed_at()? - standby::AHEAD_MS));
     }
-    let standby_id = claim.signer;
-    if super::marks::against(conn, chain, standby_id, claim.based_on.1)? {
+    let signed = claim_of(&t)?;
+    // The chain as the claim found it. What came after `based_on`, on either branch, has no
+    // say in whether the claim stood or a mark stops it.
+    let base = chain.prefix(n)?;
+    let standby_id = standby::read(&signed.bytes)?.signer;
+    if super::marks::against(conn, &base, standby_id, base.head_pos())? {
         return Ok(Followed::Never);
     }
-    let first = standby::see(conn, chain, &signed, &claim, now_ms)?;
+    let first = match standby::first_seen(conn, &base.space(), &signed.hash())? {
+        Some(first) => first,
+        None => match standby::check(&base, &signed, now_ms, &BTreeSet::new())? {
+            Ok(checked) => standby::see(conn, &base, &checked, now_ms)?,
+            Err(why) => return Ok(Followed::Refused(why)),
+        },
+    };
     let at = first.saturating_add(standby::WAIT_MS);
     if now_ms < at {
         return Ok(Followed::At(at));
@@ -113,23 +129,70 @@ pub fn follow(
         chain.append_entry(entry, true)?;
         return Ok(Followed::Now { voided: Vec::new() });
     }
-    match chain.race(entry)? {
+    let mut next = chain.clone();
+    match next.race(entry)? {
         Race::Kept => Ok(Followed::Lost),
         Race::Won { voided, base } => {
-            keep_voided(conn, chain, &voided, base)?;
+            keep_then_swap(conn, chain, next, &voided, base)?;
             Ok(Followed::Now { voided })
         }
     }
 }
 
+/// Keeps the voided branch in one transaction, then moves `chain` to `next`: if keeping
+/// fails, the chain is left as it was.
+fn keep_then_swap(
+    conn: &rusqlite::Connection,
+    chain: &mut Chain,
+    mut next: Chain,
+    voided: &[Entry],
+    base: u64,
+) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    keep_voided(&tx, &mut next, voided, base)?;
+    tx.commit()?;
+    *chain = next;
+    Ok(())
+}
+
 /// An old-steward entry at a position where this device holds a `Takeover`'s branch:
 /// [`Chain::settle_race`], keeping the voided branch's cutoffs if the entry wins.
 pub fn settle_race(conn: &rusqlite::Connection, chain: &mut Chain, entry: Entry) -> Result<Race> {
-    let race = chain.settle_race(entry)?;
+    let mut next = chain.clone();
+    let race = next.settle_race(entry)?;
     if let Race::Won { voided, base } = &race {
-        keep_voided(conn, chain, voided, *base)?;
+        keep_then_swap(conn, chain, next, voided, *base)?;
     }
     Ok(race)
+}
+
+/// The branch that lost a race here, as another device that held it sends it: `entries`
+/// start at the race's position. A device that kept its own branch learns this way what the
+/// other one cut off, so the voided cutoffs stand on every device (A1.4). The branch must
+/// check out entry by entry and lose to the held entry at its position; a branch that would
+/// win is refused, since a `Takeover` is followed only through [`follow`].
+pub fn keep_losing_branch(
+    conn: &rusqlite::Connection,
+    chain: &mut Chain,
+    entries: &[Entry],
+) -> Result<()> {
+    let first = entries.first().ok_or(SyncError::Protocol("no entries"))?;
+    let n = usize::try_from(first.position()?)
+        .map_err(|_| SyncError::Protocol("bad chain position"))?;
+    if n == 0 || n >= chain.entries().len() {
+        return Err(SyncError::Protocol("not a branch off this chain"));
+    }
+    let mut branch = chain.prefix(n)?;
+    for e in entries {
+        branch.append_entry(e.clone(), true)?;
+    }
+    if chain.clone().race(first.clone())? != Race::Kept {
+        return Err(SyncError::Protocol(
+            "that branch wins here: follow it instead",
+        ));
+    }
+    let next = chain.clone();
+    keep_then_swap(conn, chain, next, entries, n as u64 - 1)
 }
 
 pub(crate) const MIGRATION: &str = "

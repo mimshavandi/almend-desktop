@@ -296,7 +296,12 @@ fn the_steward_stops_a_claim_with_any_entry_after_it() {
             send_from: based + 1
         })
     );
-    assert_eq!(settle(&w.conn, w.sc.chain(), NOW).unwrap(), 1);
+    // Kept until no device can follow it, since a takeover on it can still win a race.
+    assert_eq!(settle(&w.conn, w.sc.chain(), NOW).unwrap(), 0);
+    assert_eq!(
+        settle(&w.conn, w.sc.chain(), NOW + MAX_AGE_MS + WAIT_MS + 1).unwrap(),
+        1
+    );
 }
 
 #[test]
@@ -314,9 +319,12 @@ fn a_claim_is_dated_within_bounds() {
     assert_eq!(checked(&w, &c, NOW + MAX_AGE_MS + 1), Err(Refused::Expired));
     let read = checked(&w, &c, NOW).unwrap();
     see(&w.conn, w.sc.chain(), &read, NOW).unwrap();
-    assert_eq!(settle(&w.conn, w.sc.chain(), NOW + MAX_AGE_MS).unwrap(), 0);
     assert_eq!(
-        settle(&w.conn, w.sc.chain(), NOW + MAX_AGE_MS + 1).unwrap(),
+        settle(&w.conn, w.sc.chain(), NOW + MAX_AGE_MS + WAIT_MS).unwrap(),
+        0
+    );
+    assert_eq!(
+        settle(&w.conn, w.sc.chain(), NOW + MAX_AGE_MS + WAIT_MS + 1).unwrap(),
         1
     );
     // A claim dated well before it arrived is shown as such.

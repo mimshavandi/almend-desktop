@@ -464,8 +464,8 @@ struct State {
     nonces: BTreeSet<[u8; 16]>,
     /// The last `SetStandby` that named a device, until one clears it.
     standby: Option<Designation>,
-    /// Every device a `SetStandby` ever named.
-    named: BTreeSet<DeviceId>,
+    /// Every device a `SetStandby` ever named, with the position where it was first named.
+    named: BTreeMap<DeviceId, u64>,
     /// After a `Takeover` with reason `lost`: the old steward device, which the next entry
     /// removes.
     must_remove: Option<DeviceId>,
@@ -688,7 +688,7 @@ impl Chain {
                 nonces: BTreeSet::new(),
                 dismissed: BTreeMap::new(),
                 standby: None,
-                named: BTreeSet::new(),
+                named: BTreeMap::new(),
                 must_remove: None,
                 request_mailbox: None,
                 old_request_mailboxes: Vec::new(),
@@ -745,6 +745,8 @@ impl Chain {
         let before = self.st.clone();
         match self.apply(&wire, prev) {
             Ok(()) => {
+                // An entry this device voided once and holds again is judged as any other.
+                self.voided.remove(&entry.hash());
                 self.hashes.push(entry.hash());
                 self.entries.push(entry);
                 Ok(())
@@ -812,10 +814,9 @@ impl Chain {
                 let follows = n
                     .checked_sub(1)
                     .is_some_and(|p| parse_hash(&t.based_on).ok() == Some(self.hashes[p]));
-                if !follows
-                    || Some(wire.term) != term.checked_add(1)
-                    || !self.st.named.contains(&id)
-                {
+                // Named before position `n`: a device named later can't have stood there.
+                let named_before = self.st.named.get(&id).is_some_and(|&at| at < n as u64);
+                if !follows || Some(wire.term) != term.checked_add(1) || !named_before {
                     return Err(bad("a takeover by no backup owner of that place"));
                 }
                 Ok(self.st.devices[&id].keys)
@@ -881,6 +882,12 @@ impl Chain {
         Ok(Race::Won { voided, base })
     }
 
+    /// The chain up to, not including, position `n`: the chain as a claim based on entry
+    /// `n - 1` found it.
+    pub(crate) fn prefix(&self, n: usize) -> Result<Chain> {
+        Chain::from_entries(&self.entries[..n], &self.st.stewards[0])
+    }
+
     /// For an entry in a branch this device voided, the position of the last entry the
     /// branches share: a change whose `head` is that entry is judged there (A1.4).
     pub fn voided_base(&self, hash: &[u8; 32]) -> Option<u64> {
@@ -901,7 +908,7 @@ impl Chain {
         match &wire.event {
             Event::Takeover(t) => {
                 let id = parse_device(&t.new_steward)?;
-                if !self.st.named.contains(&id) {
+                if !self.st.named.contains_key(&id) {
                     return Err(bad("a takeover by a device never named the backup owner"));
                 }
                 Ok(self.st.devices[&id].keys)
@@ -1026,7 +1033,7 @@ impl Chain {
         };
         let id = parse_device(standby)?;
         self.check_standby(id, statement, Some(signed_at))?;
-        self.st.named.insert(id);
+        self.st.named.entry(id).or_insert(self.st.at);
         self.st.standby = Some(Designation {
             device: id,
             pos: self.st.at,
