@@ -47,7 +47,7 @@ pub const FORMAT: u32 = 1;
 
 /// Signed in front of the canonical payload, so a licence signature is never valid for
 /// anything else the same key might sign.
-pub const SIGNING_LABEL: &[u8] = b"demios-licence/1\n";
+pub const SIGNING_LABEL: &[u8] = b"almend-licence/1\n";
 
 /// The entitlement for the Almend Node (`dn node run`, `dn node pair`).
 pub const NODE: &str = "node";
