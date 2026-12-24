@@ -1,4 +1,4 @@
-//! The Artifacts library page's list (D-335): every artifact of every chat, filtered, sorted
+//! The Artifacts library page's list: every artifact of every chat, filtered, sorted
 //! and paged here, so a filter covers the whole set and not only the pages already loaded.
 //!
 //! `dn-artifacts` returns its rows; the chat's title and project come from the chat store here

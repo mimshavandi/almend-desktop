@@ -1191,7 +1191,7 @@ pub async fn rollback_artifact(
 }
 
 /// The Artifacts library page: every artifact of every chat, one filtered and sorted page at a
-/// time (D-335). The rows carry no contents and no markup.
+/// time. The rows carry no contents and no markup.
 #[tauri::command]
 pub async fn list_all_artifacts(
     state: AppStateRef<'_>,

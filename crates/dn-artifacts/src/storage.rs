@@ -665,13 +665,16 @@ mod tests {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
         // The backfill is the migration before the model-use table, the paused flag, the images, the
-        // sites and the library's delete column (that one is applied too: creating needs it).
-        let all = &crate::store::migrations()[..crate::store::migrations().len() - 5];
-        for m in &all[..all.len() - 1] {
+        // sites, the design column and the library's delete column. The last two are applied too:
+        // creating a version needs them.
+        let migrations = crate::store::migrations();
+        let all = &migrations[..migrations.len() - 6];
+        for m in all[..all.len() - 1]
+            .iter()
+            .chain(&migrations[migrations.len() - 2..])
+        {
             c.execute_batch(m).unwrap();
         }
-        c.execute_batch(crate::store::migrations().last().unwrap())
-            .unwrap();
         let id = artifact(&c, Id::new(), &[]);
         c.execute(
             "INSERT INTO artifact_storage (artifact_id, key, value, origins, updated_at)

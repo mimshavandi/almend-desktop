@@ -213,7 +213,44 @@ ALTER TABLE artifact_grants ADD COLUMN paused INTEGER NOT NULL DEFAULT 0 CHECK (
         crate::assets::MIGRATION,
         // ADR-0024 Amendment E: the sites an artifact may reach.
         crate::sites::MIGRATION,
-        // The library page (D-335): "Delete" hides an artifact for the Undo period; the start of
+        // ADR-0040: the design (a DESIGN.md) a version was built from, NULL for none, and the
+        // person's saved design choices per artifact. A redaction clears the design with the
+        // content. The overrides are mutable (the person changes them; no version is made).
+        r#"
+ALTER TABLE artifact_versions ADD COLUMN design TEXT;
+
+DROP TRIGGER artifact_versions_append_only;
+CREATE TRIGGER artifact_versions_append_only
+BEFORE UPDATE ON artifact_versions
+WHEN NOT (
+    OLD.redacted_at IS NULL
+    AND NEW.redacted_at IS NOT NULL
+    AND NEW.content IN (
+        'Removed: this came from a connected service and is kept for 30 days.',
+        'Removed: the service this came from was disconnected.'
+    )
+    AND NEW.origins IS NULL
+    AND NEW.files IS NULL
+    AND NEW.design IS NULL
+    AND NEW.capabilities IS OLD.capabilities
+    AND NEW.artifact_id IS OLD.artifact_id
+    AND NEW.n IS OLD.n
+    AND NEW.author IS OLD.author
+    AND NEW.parent_n IS OLD.parent_n
+    AND NEW.message_id IS OLD.message_id
+    AND NEW.created_at IS OLD.created_at
+)
+BEGIN
+    SELECT RAISE(ABORT, 'artifact_versions is append-only');
+END;
+
+CREATE TABLE artifact_design_overrides (
+    artifact_id TEXT PRIMARY KEY NOT NULL REFERENCES artifact_artifacts (id) ON DELETE CASCADE,
+    overrides   TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+) WITHOUT ROWID;
+"#,
+        // The library page: "Delete" hides an artifact for the Undo period; the start of
         // the next session removes it for good.
         r#"
 ALTER TABLE artifact_artifacts ADD COLUMN deleted_at TEXT;
@@ -554,13 +591,15 @@ impl<'c> ArtifactStore<'c> {
                 content,
                 files,
                 capabilities,
-            } => self.create(
+                design,
+            } => self.create_with(
                 conversation_id,
                 artifact_type,
                 title,
                 content,
                 files,
                 capabilities,
+                design.as_deref(),
                 ctx,
             ),
             ArtifactOp::Update {
@@ -574,12 +613,14 @@ impl<'c> ArtifactStore<'c> {
                 path,
                 content,
                 capabilities,
-            } => self.rewrite(
+                design,
+            } => self.rewrite_with(
                 conversation_id,
                 *id,
                 path.as_deref(),
                 content,
                 capabilities.as_deref(),
+                design.as_deref(),
                 ctx,
             ),
         }
@@ -597,6 +638,32 @@ impl<'c> ArtifactStore<'c> {
         capabilities: &[ArtifactCapability],
         ctx: &OpContext,
     ) -> Result<Applied> {
+        self.create_with(
+            conversation_id,
+            artifact_type,
+            title,
+            content,
+            files,
+            capabilities,
+            None,
+            ctx,
+        )
+    }
+
+    /// [`Self::create`] with the artifact's `DESIGN.md` (ADR-0040), for a `html` or `react` one.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_with(
+        &self,
+        conversation_id: Id,
+        artifact_type: &ArtifactType,
+        title: &str,
+        content: &str,
+        files: &[ArtifactFile],
+        capabilities: &[ArtifactCapability],
+        design: Option<&str>,
+        ctx: &OpContext,
+    ) -> Result<Applied> {
+        check_design(artifact_type, design, ctx.author)?;
         check_title(title)?;
         check_content("content", content)?;
         let content = normalise_newlines(content);
@@ -679,6 +746,7 @@ impl<'c> ArtifactStore<'c> {
                 content: &content,
                 files: &files,
                 capabilities: &normalise_capabilities(capabilities),
+                design,
             },
             None,
             ctx,
@@ -755,6 +823,7 @@ impl<'c> ArtifactStore<'c> {
                 content: &content,
                 files: &files,
                 capabilities: &latest.capabilities,
+                design: latest.design.as_deref(),
             },
             Some(latest.n),
             ctx,
@@ -781,11 +850,27 @@ impl<'c> ArtifactStore<'c> {
         capabilities: Option<&[ArtifactCapability]>,
         ctx: &OpContext,
     ) -> Result<Applied> {
+        self.rewrite_with(conversation_id, id, path, content, capabilities, None, ctx)
+    }
+
+    /// [`Self::rewrite`] with a new `DESIGN.md` (ADR-0040); `None` keeps the previous version's.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rewrite_with(
+        &self,
+        conversation_id: Id,
+        id: Id,
+        path: Option<&str>,
+        content: &str,
+        capabilities: Option<&[ArtifactCapability]>,
+        design: Option<&str>,
+        ctx: &OpContext,
+    ) -> Result<Applied> {
         check_content("content", content)?;
         let content = normalise_newlines(content);
         let tx = WriteTx::begin(self.conn)?;
         ensure_in_for_model(tx.conn, id, conversation_id)?;
         let ty = artifact_type_of(tx.conn, id)?;
+        check_design(&ty, design, ctx.author)?;
         let content = if ty == ArtifactType::Doc {
             if capabilities.is_some_and(|c| !c.is_empty()) {
                 return Err(ArtifactError::InvalidDoc(
@@ -818,6 +903,7 @@ impl<'c> ArtifactStore<'c> {
                 content: &content,
                 files: &files,
                 capabilities: &capabilities,
+                design: design.or(latest.design.as_deref()),
             },
             Some(latest_n),
             ctx,
@@ -854,6 +940,7 @@ impl<'c> ArtifactStore<'c> {
                 content: &restored.content,
                 files: &restored.files,
                 capabilities: &restored.capabilities,
+                design: restored.design.as_deref(),
             },
             Some(to_n),
             ctx,
@@ -887,7 +974,7 @@ impl<'c> ArtifactStore<'c> {
             .optional()?
             .ok_or(ArtifactError::NotFound { id })?;
         let mut stmt = self.conn.prepare(
-            "SELECT n, content, author, parent_n, message_id, created_at, files, capabilities
+            "SELECT n, content, author, parent_n, message_id, created_at, files, capabilities, design
              FROM artifact_versions WHERE artifact_id = ?1 ORDER BY n",
         )?;
         let versions = stmt
@@ -1446,6 +1533,7 @@ struct Body<'b> {
     content: &'b str,
     files: &'b [ArtifactFile],
     capabilities: &'b [ArtifactCapability],
+    design: Option<&'b str>,
 }
 
 /// Sorted and unique, so versions compare as sets.
@@ -1474,8 +1562,8 @@ fn insert_version(
     let created_at: String = conn.query_row(
         &format!(
             "INSERT INTO artifact_versions
-                (artifact_id, n, content, author, parent_n, message_id, created_at, origins, files, capabilities)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, {NOW}, ?7, ?8, ?9)
+                (artifact_id, n, content, author, parent_n, message_id, created_at, origins, files, capabilities, design)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, {NOW}, ?7, ?8, ?9, ?10)
              RETURNING created_at"
         ),
         params![
@@ -1488,6 +1576,7 @@ fn insert_version(
             ctx.origins.union(from).to_json(),
             files_json(body.files)?,
             capabilities_json(body.capabilities)?,
+            body.design,
         ],
         |r| r.get(0),
     )?;
@@ -1507,11 +1596,38 @@ fn insert_version(
         content: body.content.to_owned(),
         files: body.files.to_vec(),
         capabilities: body.capabilities.to_vec(),
+        design: body.design.map(str::to_owned),
         author: ctx.author,
         parent_n,
         message_id: ctx.message_id,
         created_at,
     })
+}
+
+/// A design rides only on a page that runs: `html` or `react`. A model's design is parsed (the
+/// error names what to fix) and must reach 4.5:1 for page text, muted text and the button label
+/// (ADR-0040 §5.2).
+fn check_design(ty: &ArtifactType, design: Option<&str>, author: Author) -> Result<()> {
+    let Some(text) = design else {
+        return Ok(());
+    };
+    if !matches!(ty, ArtifactType::Html | ArtifactType::React) {
+        return Err(ArtifactError::InvalidDesign(
+            "only `html` and `react` artifacts take a `design`".into(),
+        ));
+    }
+    let d = crate::design::parse(text).map_err(|e| ArtifactError::InvalidDesign(e.0))?;
+    if author == Author::Model {
+        let bad = crate::design::required_findings(&d);
+        if !bad.is_empty() {
+            let list: Vec<String> = bad.iter().map(crate::design::Finding::message).collect();
+            return Err(ArtifactError::InvalidDesign(format!(
+                "these colours are hard to read: {}. Change the colours, or start from a preset",
+                list.join("; ")
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Bump `updated_at` and return the title.
@@ -1536,7 +1652,7 @@ fn latest_n(conn: &Connection, id: Id) -> Result<u32> {
 
 fn latest_version(conn: &Connection, id: Id) -> Result<ArtifactVersion> {
     conn.query_row(
-        "SELECT n, content, author, parent_n, message_id, created_at, files, capabilities
+        "SELECT n, content, author, parent_n, message_id, created_at, files, capabilities, design
          FROM artifact_versions WHERE artifact_id = ?1 ORDER BY n DESC LIMIT 1",
         [id.to_string()],
         read_version,
@@ -1547,7 +1663,7 @@ fn latest_version(conn: &Connection, id: Id) -> Result<ArtifactVersion> {
 
 fn version(conn: &Connection, id: Id, n: u32) -> Result<ArtifactVersion> {
     conn.query_row(
-        "SELECT n, content, author, parent_n, message_id, created_at, files, capabilities
+        "SELECT n, content, author, parent_n, message_id, created_at, files, capabilities, design
          FROM artifact_versions WHERE artifact_id = ?1 AND n = ?2",
         params![id.to_string(), n],
         read_version,
@@ -1566,6 +1682,7 @@ fn read_version(r: &Row<'_>) -> rusqlite::Result<Result<ArtifactVersion>> {
     let created_at: String = r.get(5)?;
     let files: Option<String> = r.get(6)?;
     let capabilities: Option<String> = r.get(7)?;
+    let design: Option<String> = r.get(8)?;
     Ok((|| {
         Ok(ArtifactVersion {
             n,
@@ -1580,6 +1697,7 @@ fn read_version(r: &Row<'_>) -> rusqlite::Result<Result<ArtifactVersion>> {
                 Some(j) => serde_json::from_str(&j)
                     .map_err(|e| ArtifactError::Corrupt(format!("capabilities: {e}")))?,
             },
+            design,
             author: parse_author(&author)?,
             parent_n,
             message_id: message_id.as_deref().map(parse_id).transpose()?,
@@ -1633,6 +1751,59 @@ fn corrupt_sql(e: impl std::fmt::Display) -> rusqlite::Error {
 impl ArtifactStore<'_> {
     /// The origins of version `n` (ADR-0022): a caller putting its content into a run adds
     /// them to the run.
+    /// The person's saved design choices for an artifact, checked again on the way out.
+    pub fn design_overrides(&self, id: Id) -> Result<Option<crate::design::Overrides>> {
+        let json: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT overrides FROM artifact_design_overrides WHERE artifact_id = ?1",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        json.map(|j| crate::design::parse_overrides(&j).map_err(|e| ArtifactError::Corrupt(e.0)))
+            .transpose()
+    }
+
+    /// Save the person's design choices (replacing the last), after checking them. Makes no version.
+    pub fn set_design_overrides(&self, id: Id, overrides: &crate::design::Overrides) -> Result<()> {
+        let json =
+            serde_json::to_string(overrides).map_err(|e| ArtifactError::Corrupt(e.to_string()))?;
+        crate::design::parse_overrides(&json).map_err(|e| ArtifactError::InvalidDesign(e.0))?;
+        // Make sure the artifact exists, so the foreign key never decides.
+        artifact_type_of(self.conn, id)?;
+        self.conn.execute(
+            &format!(
+                "INSERT INTO artifact_design_overrides (artifact_id, overrides, updated_at)
+                 VALUES (?1, ?2, {NOW})
+                 ON CONFLICT (artifact_id) DO UPDATE SET overrides = ?2, updated_at = {NOW}"
+            ),
+            params![id.to_string(), json],
+        )?;
+        Ok(())
+    }
+
+    /// The CSS for version `n`'s design with the person's choices on top, or `None` when the
+    /// version has no design (it then looks as it did before designs existed).
+    pub fn design_css(
+        &self,
+        id: Id,
+        n: u32,
+        mode: crate::design::Mode,
+    ) -> Result<Option<crate::design::Compiled>> {
+        let v = version(self.conn, id, n)?;
+        let Some(text) = v.design else {
+            return Ok(None);
+        };
+        let mut d = crate::design::parse(&text).map_err(|e| ArtifactError::Corrupt(e.0))?;
+        if let Some(o) = self.design_overrides(id)? {
+            d = d
+                .with_overrides(&o)
+                .map_err(|e| ArtifactError::Corrupt(e.0))?;
+        }
+        Ok(Some(crate::design::compile(&d, mode)))
+    }
+
     pub fn version_origins(&self, id: Id, n: u32) -> Result<Origins> {
         origins_of(self.conn, id, n)
     }
@@ -1679,7 +1850,7 @@ pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Resul
                 changed += conn.execute(
                     &format!(
                         "UPDATE artifact_versions SET content = ?3, redacted_at = {NOW}, \
-                         origins = NULL, files = NULL WHERE artifact_id = ?1 AND n = ?2"
+                         origins = NULL, files = NULL, design = NULL WHERE artifact_id = ?1 AND n = ?2"
                     ),
                     params![id, n, removal.marker()],
                 )?;
@@ -1849,6 +2020,7 @@ pub(crate) mod tests {
             .apply(
                 conv,
                 &ArtifactOp::Create {
+                    design: None,
                     capabilities: Vec::new(),
                     files: Vec::new(),
                     artifact_type: ArtifactType::Html,
@@ -1888,6 +2060,7 @@ pub(crate) mod tests {
             .apply(
                 conv,
                 &ArtifactOp::Create {
+                    design: None,
                     capabilities: Vec::new(),
                     files: Vec::new(),
                     artifact_type: ArtifactType::Mermaid,
@@ -2044,6 +2217,7 @@ pub(crate) mod tests {
             .apply(
                 conv,
                 &ArtifactOp::Rewrite {
+                    design: None,
                     id,
                     path: None,
                     content: format!("```mermaid\n{DIAGRAM}\n```"),
@@ -2087,6 +2261,7 @@ pub(crate) mod tests {
         store.apply(
             Id::new(),
             &ArtifactOp::Create {
+                design: None,
                 capabilities,
                 files: Vec::new(),
                 artifact_type,
@@ -2140,6 +2315,7 @@ pub(crate) mod tests {
                 .apply(
                     conv,
                     &ArtifactOp::Create {
+                        design: None,
                         capabilities: caps,
                         files: Vec::new(),
                         artifact_type: ty,
@@ -2171,6 +2347,7 @@ pub(crate) mod tests {
             store.apply(
                 conv,
                 &ArtifactOp::Rewrite {
+                    design: None,
                     id,
                     path: None,
                     content: content.into(),
@@ -2241,6 +2418,7 @@ pub(crate) mod tests {
             .apply(
                 conv,
                 &ArtifactOp::Create {
+                    design: None,
                     capabilities: Vec::new(),
                     files: Vec::new(),
                     artifact_type: ArtifactType::Code {
@@ -2367,6 +2545,7 @@ pub(crate) mod tests {
             .apply(
                 conv,
                 &ArtifactOp::Rewrite {
+                    design: None,
                     capabilities: None,
                     path: None,
                     id,
@@ -2441,6 +2620,7 @@ pub(crate) mod tests {
             .apply(
                 conv_a,
                 &ArtifactOp::Rewrite {
+                    design: None,
                     capabilities: None,
                     path: None,
                     id: Id::new(),
@@ -3809,5 +3989,244 @@ mod library_tests {
         assert!(s.latest(kept).is_ok());
         assert!(s.latest(gone).is_err());
         assert_eq!(s.purge_removed().unwrap(), 0);
+    }
+}
+
+#[cfg(test)]
+mod design_tests {
+    use super::tests::db;
+    use super::*;
+    use crate::design::{Mode, Overrides};
+    use dn_core::origin::MARKER_REVOKED;
+
+    const WARM: &str = "---\nname: Trip\ncolors:\n  primary: \"#A8501C\"\nspacing: { density: roomy }\n---\n## Overview\nWarm.\n";
+
+    fn make(
+        store: &ArtifactStore<'_>,
+        conv: Id,
+        ty: ArtifactType,
+        design: Option<&str>,
+    ) -> Result<Id> {
+        store
+            .create_with(
+                conv,
+                &ty,
+                "Page",
+                "<p>x</p>",
+                &[],
+                &[],
+                design,
+                &OpContext::model(None),
+            )
+            .map(|a| a.artifact_id)
+    }
+
+    #[test]
+    fn a_design_is_stored_with_its_version_and_carried_forward() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let id = make(&store, conv, ArtifactType::Html, Some(WARM)).unwrap();
+        assert_eq!(store.latest(id).unwrap().design.as_deref(), Some(WARM));
+        // An edit, a rewrite with no design, and a rollback keep it.
+        let u = store
+            .update(conv, id, None, "x", "y", &OpContext::model(None))
+            .unwrap();
+        assert_eq!(u.version.design.as_deref(), Some(WARM));
+        let r = store
+            .rewrite(conv, id, None, "<p>z</p>", None, &OpContext::model(None))
+            .unwrap();
+        assert_eq!(r.version.design.as_deref(), Some(WARM));
+        // A rewrite with a new design replaces it for that version only.
+        let preset = crate::design::preset("forest").unwrap();
+        let r2 = store
+            .rewrite_with(
+                conv,
+                id,
+                None,
+                "<p>w</p>",
+                None,
+                Some(preset),
+                &OpContext::model(None),
+            )
+            .unwrap();
+        assert_eq!(r2.version.design.as_deref(), Some(preset));
+        let back = store
+            .rollback(conv, id, 1, &OpContext::model(None))
+            .unwrap();
+        assert_eq!(back.version.design.as_deref(), Some(WARM));
+        assert_eq!(
+            store.get(id).unwrap().versions[0].design.as_deref(),
+            Some(WARM)
+        );
+    }
+
+    #[test]
+    fn an_artifact_with_no_design_has_none() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let id = make(&store, Id::new(), ArtifactType::React, None).unwrap();
+        assert!(store.latest(id).unwrap().design.is_none());
+        assert!(store.design_css(id, 1, Mode::System).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_bad_design_is_refused_with_a_reason_for_the_model() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let e = make(&store, conv, ArtifactType::Html, Some("name: x")).unwrap_err();
+        assert!(
+            matches!(&e, ArtifactError::InvalidDesign(m) if m.contains("---")),
+            "{e}"
+        );
+        let hard =
+            "---\nname: X\ncolors:\n  primary: \"#FFFF00\"\n  on-primary: \"#FFFFFF\"\n---\n";
+        let e = make(&store, conv, ArtifactType::Html, Some(hard)).unwrap_err();
+        assert!(e.to_string().contains("4.5:1"), "{e}");
+        // Only pages that run take one.
+        let e = make(&store, conv, ArtifactType::Markdown, Some(WARM)).unwrap_err();
+        assert!(e.to_string().contains("only `html` and `react`"), "{e}");
+        let e = make(&store, conv, ArtifactType::Svg, Some(WARM)).unwrap_err();
+        assert!(matches!(e, ArtifactError::InvalidDesign(_)));
+        // A rewrite is checked the same way.
+        let id = make(&store, conv, ArtifactType::Html, None).unwrap();
+        let e = store
+            .rewrite_with(
+                conv,
+                id,
+                None,
+                "x",
+                None,
+                Some("nope"),
+                &OpContext::model(None),
+            )
+            .unwrap_err();
+        assert!(matches!(e, ArtifactError::InvalidDesign(_)));
+        assert_eq!(store.get(id).unwrap().versions.len(), 1);
+    }
+
+    #[test]
+    fn the_css_is_the_designs_with_the_persons_choices_on_top() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let id = make(&store, Id::new(), ArtifactType::Html, Some(WARM)).unwrap();
+        let css = store.design_css(id, 1, Mode::Light).unwrap().unwrap().css;
+        assert!(css.contains("--dn-color-accent:#A8501C;"));
+        assert!(css.contains("--dn-space-8:40px;"));
+        let o = Overrides {
+            primary: Some("#1F7A4D".into()),
+            density: Some(crate::design::Density::Compact),
+            ..Overrides::default()
+        };
+        store.set_design_overrides(id, &o).unwrap();
+        assert_eq!(store.design_overrides(id).unwrap(), Some(o.clone()));
+        let css = store.design_css(id, 1, Mode::Light).unwrap().unwrap().css;
+        assert!(css.contains("--dn-color-accent:#1F7A4D;"));
+        assert!(css.contains("--dn-space-8:32px;"));
+        // Saving again replaces; no version was made.
+        store
+            .set_design_overrides(id, &Overrides::default())
+            .unwrap();
+        assert_eq!(
+            store.design_overrides(id).unwrap(),
+            Some(Overrides::default())
+        );
+        assert_eq!(store.get(id).unwrap().versions.len(), 1);
+        // A value that is not a colour is refused, and so is an unknown artifact.
+        let bad = Overrides {
+            primary: Some("red".into()),
+            ..Overrides::default()
+        };
+        assert!(matches!(
+            store.set_design_overrides(id, &bad),
+            Err(ArtifactError::InvalidDesign(_))
+        ));
+        assert!(matches!(
+            store.set_design_overrides(Id::new(), &Overrides::default()),
+            Err(ArtifactError::NotFound { .. })
+        ));
+    }
+
+    #[test]
+    fn a_blob_changed_behind_the_stores_back_is_not_trusted_on_read() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let id = make(&store, Id::new(), ArtifactType::Html, Some(WARM)).unwrap();
+        store
+            .set_design_overrides(id, &Overrides::default())
+            .unwrap();
+        conn.execute(
+            "UPDATE artifact_design_overrides SET overrides = '{\"primary\":\"url(x)\"}'",
+            [],
+        )
+        .unwrap();
+        assert!(matches!(
+            store.design_overrides(id),
+            Err(ArtifactError::Corrupt(_))
+        ));
+        assert!(store.design_css(id, 1, Mode::Light).is_err());
+    }
+
+    #[test]
+    fn deleting_the_artifact_deletes_its_overrides_and_a_redaction_clears_the_design() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let origin = OriginId::mcp("gmail").unwrap();
+        let tagged = OpContext::model(None).with_origins(Origins::one(
+            origin.clone(),
+            Stamp {
+                generation: 0,
+                first_at_ms: 1,
+            },
+        ));
+        let a = store
+            .create_with(
+                conv,
+                &ArtifactType::Html,
+                "T",
+                "mail text",
+                &[],
+                &[],
+                Some(WARM),
+                &tagged,
+            )
+            .unwrap();
+        store
+            .set_design_overrides(a.artifact_id, &Overrides::default())
+            .unwrap();
+        remove_by_origin(
+            &conn,
+            &Removal::Revoke {
+                origin,
+                up_to_generation: 0,
+            },
+        )
+        .unwrap();
+        let v = store.latest(a.artifact_id).unwrap();
+        assert_eq!(v.content, MARKER_REVOKED);
+        assert!(v.design.is_none(), "the design goes with the content");
+        store.delete_conversation(conv).unwrap();
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM artifact_design_overrides", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn a_version_still_cannot_be_changed_after_it_is_written() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let id = make(&store, Id::new(), ArtifactType::Html, Some(WARM)).unwrap();
+        assert!(
+            conn.execute(
+                "UPDATE artifact_versions SET design = 'other' WHERE artifact_id = ?1",
+                [id.to_string()]
+            )
+            .is_err()
+        );
     }
 }

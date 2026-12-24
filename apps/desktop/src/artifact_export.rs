@@ -333,6 +333,7 @@ mod tests {
                 n: 1,
                 content: content.into(),
                 files,
+                design: None,
                 capabilities: vec![],
                 author: Author::User,
                 parent_n: None,

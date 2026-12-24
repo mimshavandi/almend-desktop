@@ -898,7 +898,28 @@ function AboutPage({
   launchUpdate: UpdateCheck | null;
   revealUpdates: boolean;
 }) {
+  const toast = useToast();
+  const tour = useTour();
+  const tourText = useTourText();
   const [waiting, setWaiting] = useState(0);
+  const reportProblem = async () => {
+    try {
+      await api.reportProblem("problem");
+      toast({ tone: "info", title: "Opened the report form in your browser" });
+    } catch (e) {
+      toast({ tone: "error", title: errorMessage(e) });
+    }
+  };
+
+  // Through the same native "Open link?" confirm as links in answers (`open_link`).
+  const openPage = async (url: string) => {
+    try {
+      await api.openLink(url);
+    } catch (e) {
+      toast({ tone: "error", title: `Couldn't open the page. ${errorMessage(e)}` });
+    }
+  };
+
   // Calls waiting for the person's answer (the Activity list says which).
   useEffect(() => {
     let live = true;
@@ -999,76 +1020,6 @@ function AboutPage({
           )}
         </ul>
       </section>
-    </>
-  );
-}
-
-function GeneralPage({ api, info }: { api: Api; info: AppInfo | null }) {
-  const toast = useToast();
-  const tour = useTour();
-  const tourText = useTourText();
-  const [confirming, setConfirming] = useState(false);
-  const [summary, setSummary] = useState<LocalDataSummary | null>(null);
-  const [deleting, setDeleting] = useState(false);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-
-  const openConfirm = async () => {
-    setDeleteError(null);
-    setSummary(null);
-    setConfirming(true);
-    try {
-      setSummary(await api.localDataSummary());
-    } catch (e) {
-      setDeleteError(`Couldn't check what is stored. ${errorMessage(e)}`);
-    }
-  };
-
-  const reportProblem = async () => {
-    try {
-      await api.reportProblem("problem");
-      toast({ tone: "info", title: "Opened the report form in your browser" });
-    } catch (e) {
-      toast({ tone: "error", title: errorMessage(e) });
-    }
-  };
-
-  // Through the same native "Open link?" confirm as links in answers (`open_link`).
-  const openPage = async (url: string) => {
-    try {
-      await api.openLink(url);
-    } catch (e) {
-      toast({ tone: "error", title: `Couldn't open the page. ${errorMessage(e)}` });
-    }
-  };
-
-  const deleteAll = async () => {
-    setDeleting(true);
-    setDeleteError(null);
-    try {
-      await api.deleteAllLocalData();
-      if (summary?.encrypted === true) {
-        // The app restarts to finish deleting: the dialog stays as it is, busy, until it does.
-        return;
-      }
-      setConfirming(false);
-      setDeleting(false);
-      toast({ tone: "success", title: "All local data deleted" });
-      // Start over with an empty app (also drops anything the window kept in memory).
-      window.setTimeout(() => window.location.reload(), 600);
-    } catch (e) {
-      setDeleteError(errorMessage(e));
-      setDeleting(false);
-    }
-  };
-
-  const dataDir = summary?.data_dir ?? info?.data_dir ?? null;
-  const modelsDir = summary?.models_dir ?? info?.models_dir ?? null;
-
-  return (
-    <>
-      <AnswerLimit api={api} />
-      <ActivityLog api={api} />
 
       <section className="card" aria-labelledby="help-h">
         <h2 id="help-h">Help and legal</h2>
@@ -1108,6 +1059,56 @@ function GeneralPage({ api, info }: { api: Api; info: AppInfo | null }) {
         <p className="dn-help">Almend asks before it opens a page in your browser.</p>
         <Licences />
       </section>
+    </>
+  );
+}
+
+function GeneralPage({ api, info }: { api: Api; info: AppInfo | null }) {
+  const toast = useToast();
+  const [confirming, setConfirming] = useState(false);
+  const [summary, setSummary] = useState<LocalDataSummary | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+
+  const openConfirm = async () => {
+    setDeleteError(null);
+    setSummary(null);
+    setConfirming(true);
+    try {
+      setSummary(await api.localDataSummary());
+    } catch (e) {
+      setDeleteError(`Couldn't check what is stored. ${errorMessage(e)}`);
+    }
+  };
+
+  const deleteAll = async () => {
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await api.deleteAllLocalData();
+      if (summary?.encrypted === true) {
+        // The app restarts to finish deleting: the dialog stays as it is, busy, until it does.
+        return;
+      }
+      setConfirming(false);
+      setDeleting(false);
+      toast({ tone: "success", title: "All local data deleted" });
+      // Start over with an empty app (also drops anything the window kept in memory).
+      window.setTimeout(() => window.location.reload(), 600);
+    } catch (e) {
+      setDeleteError(errorMessage(e));
+      setDeleting(false);
+    }
+  };
+
+  const dataDir = summary?.data_dir ?? info?.data_dir ?? null;
+  const modelsDir = summary?.models_dir ?? info?.models_dir ?? null;
+
+  return (
+    <>
+      <AnswerLimit api={api} />
+      <ActivityLog api={api} />
 
       <StoredOnThisComputer api={api} />
 

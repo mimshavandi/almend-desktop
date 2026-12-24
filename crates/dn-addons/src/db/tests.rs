@@ -419,6 +419,35 @@ fn removal_deletes_tagged_rows_only() {
     assert!(read.is_empty());
 }
 
+/// A removal that reads before it writes waits for another connection's write instead of
+/// failing at once: a deferred transaction that read, then found the other connection had
+/// committed meanwhile, can't upgrade to a write (SQLITE_BUSY, which no busy timeout waits
+/// out), so the removal's transaction takes the write lock when it begins (#1451).
+#[test]
+fn a_removal_waits_for_another_connections_write() {
+    let f = Fixture::new();
+    let mut db = f.open();
+    write(
+        &mut db,
+        "INSERT INTO items (text) VALUES ('old mail')",
+        &[],
+        &gmail(1, 10),
+    )
+    .unwrap();
+    let key = load_or_create_key(&f.store, &plugin(), "Twin", &f.path).unwrap();
+    let other = AddonDb::open_for_host(&f.path, &key).unwrap();
+    other
+        .host(|c| c.execute_batch("BEGIN IMMEDIATE; INSERT INTO items (text) VALUES ('x')"))
+        .unwrap();
+    let committer = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        other.host(|c| c.execute_batch("COMMIT")).unwrap();
+    });
+    let origin = OriginId::mcp("google-gmail").unwrap();
+    assert_eq!(db.remove_origin(&origin).unwrap(), 1);
+    committer.join().unwrap();
+}
+
 #[test]
 fn limits_apply() {
     let f = Fixture::new();
