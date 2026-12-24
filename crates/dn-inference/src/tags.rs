@@ -12,11 +12,14 @@ pub const THINK_OPEN: &str = "<think>";
 pub const THINK_CLOSE: &str = "</think>";
 pub const TOOL_OPEN: &str = "<tool_call>";
 pub const TOOL_CLOSE: &str = "</tool_call>";
-/// The app writes `<tool_response>` into the prompt after a tool ran; the model never says it.
-/// When a model echoes one anyway (its text is the tool's result, protocol and all), the block
-/// is dropped from the visible answer rather than shown as prose.
+/// The app writes `<tool_response>` into the prompt after a tool ran. When a model echoes one
+/// (its text is the tool's result, protocol and all: `<tool_response>` then `<<<SOURCE tool:`),
+/// the block is dropped from the visible answer. A `<tool_response>` followed by anything else
+/// is the model writing about the tag and is shown; so is an echo that never closes.
 pub const RESPONSE_OPEN: &str = "<tool_response>";
 pub const RESPONSE_CLOSE: &str = "</tool_response>";
+/// What the host writes first inside a tool result (`dn_core::untrusted`); an echo has it.
+const ECHO_MARK: &str = "<<<SOURCE tool:";
 /// Every tag the parser understands.
 pub const TAGS: [&str; 6] = [
     THINK_OPEN,
@@ -32,7 +35,11 @@ enum State {
     Text,
     Think,
     Tool,
-    /// Inside an echoed `<tool_response>`: read and dropped.
+    /// Just after a `<tool_response>` in text: waiting to see whether the host's own block
+    /// follows (`<<<SOURCE tool:`), which makes it an echo, or anything else, which makes it
+    /// the model writing about the tag.
+    Probe,
+    /// Inside an echoed `<tool_response>`: read and held, dropped when it closes.
     Echo,
 }
 
@@ -42,6 +49,8 @@ pub struct TagParser {
     /// Unemitted text (may end in a partial tag).
     buf: String,
     tool_buf: String,
+    /// An echoed block so far, shown as text if the answer ends before it closes.
+    echo_buf: String,
     calls: u32,
     /// Recognise `<tool_call>` (only when the request offered tools).
     tools: bool,
@@ -65,6 +74,7 @@ impl TagParser {
             state: State::Text,
             buf: String::new(),
             tool_buf: String::new(),
+            echo_buf: String::new(),
             calls: 0,
             tools: true,
         }
@@ -87,13 +97,8 @@ impl TagParser {
 
     fn tags(&self) -> &'static [&'static str] {
         match (&self.state, self.tools) {
-            (State::Text, true) => &[
-                THINK_OPEN,
-                THINK_CLOSE,
-                TOOL_OPEN,
-                RESPONSE_OPEN,
-                RESPONSE_CLOSE,
-            ],
+            (State::Text, true) => &[THINK_OPEN, THINK_CLOSE, TOOL_OPEN, RESPONSE_OPEN],
+            (State::Probe, _) => &[],
             (State::Text, false) => &[THINK_OPEN, THINK_CLOSE],
             (State::Think, _) => &[THINK_CLOSE],
             (State::Tool, _) => &[TOOL_CLOSE],
@@ -110,6 +115,20 @@ impl TagParser {
         self.buf.push_str(chunk);
         let mut out = vec![];
         loop {
+            if self.state == State::Probe {
+                let t = self.buf.trim_start();
+                if t.starts_with(ECHO_MARK) {
+                    self.echo_buf.clear();
+                    self.echo_buf.push_str(RESPONSE_OPEN);
+                    self.state = State::Echo;
+                } else if ECHO_MARK.starts_with(t) {
+                    return out; // not enough text yet to tell
+                } else {
+                    self.state = State::Text;
+                    self.emit(RESPONSE_OPEN, &mut out);
+                }
+                continue;
+            }
             let tags = self.tags();
             // Earliest complete tag.
             let hit = tags
@@ -144,6 +163,19 @@ impl TagParser {
     pub fn finish(&mut self) -> Vec<StreamEvent> {
         let mut out = vec![];
         let rest = std::mem::take(&mut self.buf);
+        match self.state {
+            // A mention of the tag, or an echo that never closed: the person sees it.
+            State::Probe => {
+                self.state = State::Text;
+                self.emit(RESPONSE_OPEN, &mut out);
+            }
+            State::Echo => {
+                self.state = State::Text;
+                let held = std::mem::take(&mut self.echo_buf);
+                self.emit(&held, &mut out);
+            }
+            _ => {}
+        }
         self.emit(&rest, &mut out);
         if self.state == State::Tool {
             self.close_tool(&mut out);
@@ -160,7 +192,8 @@ impl TagParser {
             State::Text => out.push(StreamEvent::TextDelta { text: s.into() }),
             State::Think => out.push(StreamEvent::ReasoningDelta { text: s.into() }),
             State::Tool => self.tool_buf.push_str(s),
-            State::Echo => {}
+            State::Probe => {}
+            State::Echo => self.echo_buf.push_str(s),
         }
     }
 
@@ -175,7 +208,11 @@ impl TagParser {
                 self.close_tool(out);
                 State::Text
             }
-            RESPONSE_OPEN => State::Echo,
+            RESPONSE_OPEN => State::Probe,
+            RESPONSE_CLOSE => {
+                self.echo_buf.clear();
+                State::Text
+            }
             _ => State::Text,
         };
     }
@@ -368,9 +405,29 @@ mod tests {
     }
 
     #[test]
-    fn an_unfinished_echo_and_a_stray_close_are_dropped() {
-        assert_eq!(visible(&run(&["ok <tool_response>\nunfinished"])), "ok ");
-        assert_eq!(visible(&run(&["ok </tool_response> more"])), "ok  more");
+    fn a_mention_of_the_tag_is_kept_and_an_unfinished_echo_is_shown() {
+        // Prose, a code fence, a lone closer, and a tool call after a plain mention.
+        for text in [
+            "The <tool_response> tag wraps a result. More text.",
+            "```\n<tool_response>\nrain\n</tool_response>\n```\nDone.",
+            "Close it with </tool_response> always.",
+            "ends with the tag <tool_response>",
+            "<tool_response>",
+            "<tool_response>\n<<<SOURCE tool:a\nnever closed",
+        ] {
+            for step in [text.len(), 3, 1] {
+                let chunks: Vec<&str> = (0..text.len())
+                    .step_by(step)
+                    .map(|i| &text[i..(i + step).min(text.len())])
+                    .collect();
+                assert_eq!(visible(&run(&chunks)), text, "{text:?} step {step}");
+            }
+        }
+        let ev = run(&[
+            "See <tool_response> here. <tool_call>{\"name\":\"a\",\"arguments\":\"{}\"}</tool_call>",
+        ]);
+        assert_eq!(visible(&ev), "See <tool_response> here. ");
+        assert!(ev.iter().any(|e| matches!(e, StreamEvent::ToolCall { .. })));
     }
 
     #[test]

@@ -500,59 +500,64 @@ pub fn check(bytes: &[u8], author: Author) -> Result<Checked, Refused> {
 /// words are kept: a missing field, that a field or type is unknown with the names the host
 /// expects, and what type was expected. Anything else yields no hint.
 fn shape_hint(msg: &str) -> Option<String> {
-    let msg = msg.split(" at line ").next().unwrap_or(msg);
-    let name = |s: &str| -> Option<String> {
-        let inner = s.strip_prefix('`')?.split('`').next()?;
-        let ok = !inner.is_empty()
-            && inner.len() <= 40
-            && inner.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-        Some(if ok {
-            inner.to_owned()
-        } else {
-            "…".to_owned()
-        })
+    // serde appends " at line N column M"; take it off only when that is what the end says.
+    let msg = match msg.rfind(" at line ") {
+        Some(i)
+            if msg[i + " at line ".len()..]
+                .chars()
+                .all(|c| c.is_ascii_digit() || " column".contains(c)) =>
+        {
+            &msg[..i]
+        }
+        _ => msg,
     };
-    let hint = if let Some(rest) = msg.strip_prefix("missing field ") {
-        format!("missing field `{}`", name(rest)?)
-    } else if let Some(rest) = msg
-        .strip_prefix("unknown field ")
-        .or_else(|| msg.strip_prefix("unknown variant "))
-    {
-        let kind = if msg.starts_with("unknown field") {
-            "field"
-        } else {
-            "type"
-        };
-        let (_, expected) = rest.split_once(", expected ")?;
-        let expected = expected.strip_prefix("one of ").unwrap_or(expected);
-        let list: Vec<String> = expected
-            .split(", ")
-            .filter_map(name)
-            .filter(|n| n != "…")
-            .collect();
-        // The unknown name is the document's own text, so it is not repeated; the host's names are.
-        format!(
-            "an unknown {kind}; expected one of {}",
-            list.iter()
-                .map(|n| format!("`{n}`"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
-    } else if let Some((_, expected)) = msg.split_once(", expected ") {
-        // `invalid type: string "…", expected struct Text`: keep what was expected.
-        if !msg.starts_with("invalid type") && !msg.starts_with("invalid value") {
+    // The host's names are in backticks; a name that isn't plain is dropped.
+    let names = |s: &str| -> Vec<String> {
+        s.split('`')
+            .skip(1)
+            .step_by(2)
+            .filter(|n| {
+                !n.is_empty()
+                    && n.len() <= 40
+                    && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            })
+            .map(|n| format!("`{n}`"))
+            .collect()
+    };
+    // Everything the document wrote comes before serde's last ", expected ", and what follows
+    // it is the host's own words, so the tail is read from the last marker.
+    let expected = msg.rsplit_once(", expected ").map(|(_, e)| e);
+    if let Some(rest) = msg.strip_prefix("missing field ") {
+        let n = names(rest);
+        return Some(format!("missing field {}", n.first()?));
+    }
+    let kind = if msg.starts_with("unknown field ") {
+        Some("field")
+    } else if msg.starts_with("unknown variant ") {
+        Some("type")
+    } else {
+        None
+    };
+    if let (Some(kind), Some(expected)) = (kind, expected) {
+        let list = names(expected);
+        if list.is_empty() {
             return None;
         }
-        let e: String = expected
+        // The unknown name is the document's own text, so it is not repeated.
+        return Some(format!(
+            "an unknown {kind}; expected one of {}",
+            list.join(", ")
+        ));
+    }
+    if msg.starts_with("invalid type") || msg.starts_with("invalid value") {
+        let e: String = expected?
             .chars()
             .take(60)
             .filter(|c| c.is_ascii_alphanumeric() || " _-".contains(*c))
             .collect();
-        format!("expected {}", e.trim())
-    } else {
-        return None;
-    };
-    Some(hint)
+        return Some(format!("expected {}", e.trim()));
+    }
+    None
 }
 
 /// The finding for a document the parser refused: the first block that doesn't parse (by its
@@ -1063,7 +1068,7 @@ mod shape_hint_tests {
             ),
             (
                 r#"{"schema":"almend.doc/1","lang":"en","title":"T","blocks":[{"type":"table","header_rows":1,"columns":1,"rows":[[["SECRET-TEXT"]]]}]}"#,
-                "expected",
+                "a `table` block: expected internally tagged enum Inline",
             ),
         ] {
             let e = check(doc.as_bytes(), Author::Model)
@@ -1072,6 +1077,34 @@ mod shape_hint_tests {
             assert!(e.contains(want), "{e}");
             assert!(!e.contains("SECRET-TEXT"), "{e}");
         }
+    }
+
+    #[test]
+    fn a_value_or_name_that_looks_like_serdes_own_words_is_never_repeated() {
+        // ", expected " and backticks inside a value and inside a field name.
+        for doc in [
+            r#"{"schema":"almend.doc/1","lang":"en","title":"T","blocks":[{"type":"table","header_rows":1,"columns":1,"rows":"foo, expected `SECRET` or `LEAK`"}]}"#,
+            r#"{"schema":"almend.doc/1","lang":"en","title":"T","blocks":[],"x, expected `SECRET` at line 9":1}"#,
+            r#"{"schema":"almend.doc/1","lang":"en","title":"T","blocks":[{"type":"heading","level":1,"content":[],"a`SECRET`, expected `LEAK`":1}]}"#,
+            r#"{"schema":"almend.doc/1","lang":"en","title":"T","blocks":[{"type":"foo, expected `SECRET`"}]}"#,
+        ] {
+            let e = check(doc.as_bytes(), Author::Model)
+                .unwrap_err()
+                .to_string();
+            assert!(!e.contains("SECRET") && !e.contains("LEAK"), "{e}");
+        }
+        // Both names of serde's "expected `a` or `b`" are kept.
+        assert_eq!(
+            shape_hint("unknown field `zz, expected `q``, expected `a` or `b`").as_deref(),
+            Some("an unknown field; expected one of `a`, `b`")
+        );
+        assert_eq!(
+            shape_hint(
+                "invalid type: string \"x, expected y\", expected a sequence at line 1 column 9"
+            )
+            .as_deref(),
+            Some("expected a sequence")
+        );
     }
 
     #[test]
