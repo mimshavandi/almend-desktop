@@ -1,4 +1,4 @@
-//! The Node's licence (ADR-0014 §9a, #377): a For teams or trial licence, checked offline.
+//! The Node's licence (ADR-0014 §9a, #377): an Almend Mesh or trial licence, checked offline.
 //!
 //! - The licence file is kept in the Node's secret store (ADR-0013 §6), with the latest time
 //!   the Node has seen, so moving the clock back never buys time ([`dn_licence::checked_now`]).
@@ -41,6 +41,10 @@ pub fn subscription_id() -> SecretId {
 }
 
 /// A paid licence is refreshed by itself once it is this close to its end: 30 days.
+/// The paid plan's name, as people read it (ADR-0041). Licence files keep the kind `pro`.
+pub const PLAN_NAME: &str = "Almend Mesh";
+
+/// The Node refreshes a paid licence by itself this close to its end.
 pub const REFRESH_WITHIN_SECS: i64 = 30 * 86_400;
 
 /// The Node refreshes by itself at most this often: once a day, with some slack.
@@ -412,7 +416,7 @@ fn keep_refresh(
     })
 }
 
-/// "Licence added: For teams, licensed to Jo Rivera until 31 Dec 2027." and the like.
+/// "Licence added: Almend Mesh, licensed to Jo Rivera until 31 Dec 2027." and the like.
 fn added(l: &Licence, now: i64) -> String {
     let p = &l.payload;
     match (p.kind, p.expires_at) {
@@ -441,8 +445,8 @@ pub fn refusal_to_start(status: &Status, store_label: &str) -> Option<String> {
     match status {
         Status::Valid { .. } | Status::Ended { .. } => None,
         Status::Missing => Some(format!(
-            "The Node is part of For teams, and this Node has no licence. Add a For teams or trial \
-             licence with `dn node licence add --data-dir <dir> <file>`. {GET_ONE}. Nothing on \
+            "The Node is part of {PLAN_NAME}, and this Node has no licence. Add an {PLAN_NAME} or \
+             trial licence with `dn node licence add --data-dir <dir> <file>`. {GET_ONE}. Nothing on \
              this Node was changed."
         )),
         Status::Unusable { reason } => Some(format!(
@@ -551,7 +555,7 @@ fn kind_name(kind: Kind) -> &'static str {
     match kind {
         Kind::Trial => "trial",
         Kind::Founding => "founding",
-        Kind::Pro => "For teams",
+        Kind::Pro => PLAN_NAME,
         Kind::Alpha => "alpha",
     }
 }
@@ -631,7 +635,7 @@ pub mod test_key {
         dn_licence::write_file(&payload, "test", sig.as_ref()).unwrap()
     }
 
-    /// A For teams licence for the Node that ends far in the future.
+    /// An Almend Mesh licence for the Node that ends far in the future.
     pub fn pro() -> String {
         file(Kind::Pro, &[dn_licence::NODE], 1_000_000_000, None)
     }
@@ -721,7 +725,7 @@ mod tests {
         let status = check(&store, test_key::keys(), T0, None);
         assert_eq!(status, Status::Missing);
         let msg = refusal_to_start(&status, "the system keychain").unwrap();
-        assert!(msg.starts_with("The Node is part of For teams"), "{msg}");
+        assert!(msg.starts_with("The Node is part of Almend Mesh"), "{msg}");
         assert!(msg.contains("dn node licence add"));
     }
 
@@ -876,7 +880,7 @@ mod tests {
         let pro = test_key::file(Kind::Pro, &["node"], T0, Some(T0 + 400 * DAY));
         assert_eq!(
             add(&store, test_key::keys(), &pro, T0, None).unwrap(),
-            "Licence added: For teams, licensed to Jo Rivera until 23 Dec 2027."
+            "Licence added: Almend Mesh, licensed to Jo Rivera until 23 Dec 2027."
         );
     }
 
@@ -960,7 +964,7 @@ mod tests {
             None,
         )
         .unwrap();
-        assert!(said.starts_with("Licence added: For teams"), "{said}");
+        assert!(said.starts_with("Licence added: Almend Mesh"), "{said}");
         assert_eq!(store.get(&licence_id()).unwrap().unwrap().expose(), renewal);
         assert!(!refresh_due(&store, test_key::keys(), T0 + 11 * DAY));
         assert_eq!(

@@ -29,6 +29,7 @@ import { PairDeviceDialog } from "./PairDeviceDialog";
 import { Dialog } from "./Dialog";
 import { DropdownMenu } from "./DropdownMenu";
 import { Badge, Button, EmptyState, ICON, InlineMessage, Skeleton, TextField } from "./primitives";
+import { PLAN_NAME } from "../plan";
 import { useToast } from "./toast";
 
 export { isolate };
@@ -79,8 +80,8 @@ const KIND_ICON = { desktop: Laptop, node: Server, phone: Smartphone } as const;
 export const LOST_COMPUTER_URL =
   "https://github.com/mimshavandi/almend-desktop/blob/main/docs/user/node.md#lost-or-broken-computer";
 
-/** Where to read about For teams; opened in the browser only when the person asks. */
-export const FOR_TEAMS_URL = "https://almend.ai";
+/** Where to read about the Mesh plan; opened in the browser only when the person asks. */
+export const PLAN_URL = "https://almend.ai";
 
 const DAY_MS = 86_400_000;
 
@@ -95,7 +96,7 @@ export function daysLeft(unixSeconds: number, now = Date.now()): number {
 }
 
 function kindName(kind: LicenceKind): string {
-  return kind === "pro" ? "For teams" : kind === "founding" ? "Founding" : kind === "alpha" ? "Alpha" : "Trial";
+  return kind === "pro" ? PLAN_NAME : kind === "founding" ? "Founding" : kind === "alpha" ? "Alpha" : "Trial";
 }
 
 /** True when the licence stops sync, jobs and pairing on the Node. */
@@ -181,7 +182,7 @@ export function NodeSettings({ api, remove }: { api: Api; remove?: string | unde
   // Through the same native "Open link?" confirm as other links; nothing is sent by Almend.
   const openTeams = async () => {
     try {
-      await api.openLink(FOR_TEAMS_URL);
+      await api.openLink(PLAN_URL);
     } catch (e) {
       toast({ tone: "error", title: `Couldn't open the page. ${errorMessage(e)}` });
     }

@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it } from "vitest";
 import type { Api } from "../ipc/commands";
 import type { JoinStarted, NodeOverview } from "../ipc/types";
-import { LOST_COMPUTER_URL, daysLeft, isolate, lastSyncedText, NodeSettings, FOR_TEAMS_URL, thisDeviceSyncText, whenText } from "./NodeSettings";
+import { LOST_COMPUTER_URL, daysLeft, isolate, lastSyncedText, NodeSettings, PLAN_URL, thisDeviceSyncText, whenText } from "./NodeSettings";
 import { TooltipProvider } from "./primitives";
 import { ToastProvider } from "./toast";
 
@@ -344,7 +344,7 @@ describe("Settings › Devices (ADR-0014)", () => {
       }).api,
     );
     expect(await screen.findByText("Licence")).toBeTruthy();
-    expect(screen.getByText("For teams licence")).toBeTruthy();
+    expect(screen.getByText("Almend Mesh licence")).toBeTruthy();
     expect(screen.getByText("Licensed to Jo Rivera")).toBeTruthy();
     expect(screen.queryByText("See licences")).toBeNull();
     expect(screen.getByText("Online")).toBeTruthy();
@@ -373,7 +373,7 @@ describe("Settings › Devices (ADR-0014)", () => {
     );
     expect(await screen.findByText("Trial ends in 2 days")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "See licences" }));
-    await waitFor(() => expect(opened).toEqual([FOR_TEAMS_URL]));
+    await waitFor(() => expect(opened).toEqual([PLAN_URL]));
   });
 
   it("licence ended: says sync and jobs stopped, nothing deleted, and how to add one", async () => {
