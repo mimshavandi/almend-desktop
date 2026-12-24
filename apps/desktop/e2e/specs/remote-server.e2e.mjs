@@ -151,7 +151,7 @@ describe("OpenAI-compatible server", () => {
     await row.waitForExist({ timeout: 10_000, timeoutMsg: "the server's models dialog doesn't list mock-chat" });
     // The server said "tools" in /api/show: no switch, a "Tool calls" badge.
     expect(await textOf(row)).toContain("Tool calls");
-    await browser.keys("Escape");
+    await (await $('[data-testid="server-models-dialog"] button[aria-label="Close"]')).click();
     await (await byTestId("server-models-dialog")).waitForExist({ reverse: true, timeout: 10_000 });
 
     // Providers: Add provider opens the free-plan chooser in a dialog, each plan with its terms.
@@ -160,7 +160,7 @@ describe("OpenAI-compatible server", () => {
     const plans = await $('[data-testid="add-provider-dialog"] [role="radiogroup"]');
     await plans.waitForExist({ timeout: 10_000, timeoutMsg: "Add provider doesn't show the free plans" });
     expect(await textOf(await byTestId("add-provider-dialog"))).toContain("Their terms");
-    await browser.keys("Escape");
+    await (await $('[data-testid="add-provider-dialog"] button[aria-label="Close"]')).click();
     await (await byTestId("add-provider-dialog")).waitForExist({ reverse: true, timeout: 10_000 });
     await (await $("#models-tab-servers")).click();
     // The status check lists the models again: the badge says Connected.

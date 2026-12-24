@@ -1327,4 +1327,4 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .compact-item + .compact-item { border-top: 1px solid var(--dn-color-border); }
 .compact-item .row-main { flex: 1; min-width: 0; }
 .compact-item .row-title { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-2); }
-.compact-icons { display: flex; gap: 2px; flex-shrink: 0; }
+.compact-icons { display: flex; gap: var(--dn-space-1); flex-shrink: 0; }
