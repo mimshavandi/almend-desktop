@@ -19,9 +19,11 @@
 //! every device judges alike.
 //!
 //! **A race** between an old-steward entry and a `Takeover` at one position is settled by
-//! the table in A1.4 ([`settle_race`]). The `Takeover` counts as signed no earlier than this
-//! device first saw its claim, plus 24 hours, less 5 minutes ([`t_time`]), so a back-dated
-//! `Takeover` doesn't beat a stop signed during this device's wait. With reason `lost`, only
+//! the table in A1.4 ([`settle_race`], [`t_time`]). A co-signed `Takeover` counts as signed
+//! at its own `signed_at`, which the chain holds to at least 24 hours after the
+//! co-signature's, so back-dating it needs the co-signer. One without a co-signature counts
+//! as signed no earlier than this device first saw its claim, plus 24 hours, less 5 minutes,
+//! so a back-dated `Takeover` doesn't beat a stop signed during this device's wait. With reason `lost`, only
 //! an entry against the standby beats it. **The race closes** [`RACE_WINDOW_MS`] after this
 //! device followed: an old-steward entry at that position after that is refused.
 //!
@@ -88,12 +90,17 @@ fn cosign_of(t: &super::chain::Takeover) -> Result<Option<SignedCosign>> {
         .transpose()
 }
 
-/// When a `Takeover` counts as signed in a race on this device (A1.4): no earlier than its
-/// own `signed_at`, nor than this device's first sight of its claim (`first_seen`) plus 24
-/// hours, less 5 minutes, since this device could follow it no sooner.
+/// When a `Takeover` counts as signed in a race on this device (A1.4). With a co-signature,
+/// its own `signed_at`, which the chain holds to at least 24 hours after the co-signature's:
+/// the same on every device. Without one, no earlier than this device's first sight of its
+/// claim (`first_seen`) plus 24 hours, less 5 minutes, since this device could follow it no
+/// sooner.
 pub fn t_time(t: &Entry, first_seen: i64) -> Result<i64> {
-    Ok(t.signed_at()?
-        .max(first_seen.saturating_add(standby::WAIT_MS - standby::AHEAD_MS)))
+    let signed_at = t.signed_at()?;
+    if takeover_of(t)?.cosign.is_some() {
+        return Ok(signed_at);
+    }
+    Ok(signed_at.max(first_seen.saturating_add(standby::WAIT_MS - standby::AHEAD_MS)))
 }
 
 /// Follows a `Takeover` (`entry`) if this device may now; see the module's docs. At the
@@ -154,6 +161,7 @@ pub fn follow(
         next.append_entry(entry, true)?;
         let tx = conn.unchecked_transaction()?;
         record_followed(&tx, &next.space(), followed)?;
+        super::save(&tx, &next)?;
         tx.commit()?;
         *chain = next;
         return Ok(Followed::Now { voided: Vec::new() });
@@ -168,25 +176,25 @@ pub fn follow(
 }
 
 /// The standby that wrote a `Takeover` itself ([`super::chain::StewardChain::take_over`])
-/// records it as followed now, so its race closes as every other device's does.
+/// records it as followed now, so its race closes as every other device's does. Its
+/// `Takeover` counts as signed at its own `signed_at` ([`t_time`]): no wait of its own came
+/// after.
 pub fn took_over(conn: &rusqlite::Connection, chain: &Chain, now_ms: i64) -> Result<()> {
-    let at = chain.head_pos();
-    if !matches!(
-        chain.entries().last().map(Entry::event),
-        Some(Ok(Event::Takeover(_)))
-    ) {
-        return Err(SyncError::Protocol("the chain's head isn't a takeover"));
-    }
-    record_followed(
-        conn,
-        &chain.space(),
-        (at, now_ms.saturating_sub(standby::WAIT_MS), now_ms),
-    )
+    let head = chain
+        .entries()
+        .last()
+        .filter(|e| matches!(e.event(), Ok(Event::Takeover(_))))
+        .ok_or(SyncError::Protocol("the chain's head isn't a takeover"))?;
+    // A first sight that makes `t_time` its `signed_at`.
+    let first_seen = head
+        .signed_at()?
+        .saturating_sub(standby::WAIT_MS - standby::AHEAD_MS);
+    record_followed(conn, &chain.space(), (chain.head_pos(), first_seen, now_ms))
 }
 
 /// Records that this device followed the `Takeover` at `pos`, having first seen its claim at
-/// `first_seen`, at `followed_at` on its own clock. Kept once: following again changes
-/// nothing.
+/// `first_seen`, at `followed_at` on its own clock, in place of any earlier record there: a
+/// later `Takeover` at a place an old-steward entry won has a race of its own.
 fn record_followed(
     conn: &rusqlite::Connection,
     space: &SpaceId,
@@ -194,7 +202,9 @@ fn record_followed(
 ) -> Result<()> {
     conn.execute(
         "INSERT INTO sync_space_followed (space, pos, first_seen, followed_at)
-         VALUES (?1, ?2, ?3, ?4) ON CONFLICT DO NOTHING",
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (space, pos) DO UPDATE
+         SET first_seen = excluded.first_seen, followed_at = excluded.followed_at",
         rusqlite::params![
             space.0.as_slice(),
             i64::try_from(pos).map_err(|_| SyncError::Protocol("bad position"))?,

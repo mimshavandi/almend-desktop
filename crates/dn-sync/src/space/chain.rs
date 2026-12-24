@@ -1460,6 +1460,16 @@ impl Chain {
                 "a takeover is signed 24 hours to 7 days after its claim",
             ));
         }
+        // A co-signer dates its co-signature by its own clock: the takeover comes no sooner
+        // than 24 hours after it, which every device reads from signed data (A1.4).
+        if let Some(cs) = &cosign {
+            let cosigned_at = standby::read_cosign(&cs.bytes)?.signed_at;
+            if signed_at < cosigned_at.saturating_add(standby::WAIT_MS) {
+                return Err(bad(
+                    "a takeover is signed at least 24 hours after its co-signature",
+                ));
+            }
+        }
         let m = &t.request_mailbox;
         m.owner()?;
         if self.st.request_mailbox.as_ref() == Some(m) || self.st.old_request_mailboxes.contains(m)
@@ -1859,6 +1869,12 @@ impl StewardChain {
         }
         if now_ms < c.signed_at.saturating_add(super::standby::WAIT_MS) {
             return Err(bad("24 hours haven't passed since the claim"));
+        }
+        if let Some(cs) = cosign {
+            let cosigned_at = super::standby::read_cosign(&cs.bytes)?.signed_at;
+            if now_ms < cosigned_at.saturating_add(super::standby::WAIT_MS) {
+                return Err(bad("24 hours haven't passed since the co-signature"));
+            }
         }
         let key = chain.key_for(me, chain.epoch())?;
         let event = Event::Takeover(Takeover {
