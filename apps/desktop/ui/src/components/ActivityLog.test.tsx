@@ -132,7 +132,7 @@ describe("ActivityLog", () => {
   it("waits for a pause in typing before it searches", async () => {
     const list = vi.fn(async () => ({ entries: [], more: false, summary: NONE, keep_full_text: false, unrecorded: 0, waiting: 0 }));
     render(<ActivityLog api={api({}, { listActivity: list } as Partial<Api>)} />);
-    await screen.findByText("When a tool runs, it shows up here.");
+    await screen.findByText(/Almend.s own tools for/);
     const box = screen.getByLabelText("Search tools and chats");
     fireEvent.change(box, { target: { value: "z" } });
     fireEvent.change(box, { target: { value: "zz" } });
@@ -163,7 +163,7 @@ describe("ActivityLog", () => {
   it("says when nothing was recorded, and when a filter matches nothing", async () => {
     const list = vi.fn(async () => ({ entries: [], more: false, summary: NONE, keep_full_text: false, unrecorded: 0, waiting: 0 }));
     render(<ActivityLog api={api({}, { listActivity: list } as Partial<Api>)} />);
-    expect(await screen.findByText("When a tool runs, it shows up here.")).toBeTruthy();
+    expect(await screen.findByText(/Almend's own tools for/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Search tools and chats"), { target: { value: "zzz" } });
     expect(await screen.findByText("No activity matches.")).toBeTruthy();
     // The filter is sent after a short delay; the empty text can show before it is.
@@ -174,7 +174,7 @@ describe("ActivityLog", () => {
 
   it("the three filters share one pattern, a label above the control, and Delete sits in the header", async () => {
     const { container } = render(<ActivityLog api={api({})} />);
-    await screen.findByText("When a tool runs, it shows up here.");
+    await screen.findByText(/Almend.s own tools for/);
     const filters = container.querySelector(".filter-bar")!;
     const fields = [...filters.children];
     expect(fields).toHaveLength(3);
@@ -198,7 +198,7 @@ describe("ActivityLog", () => {
     ).toBeTruthy();
     unmount();
     render(<ActivityLog api={api({ unrecorded: 0 })} />);
-    await screen.findByText("When a tool runs, it shows up here.");
+    await screen.findByText(/Almend.s own tools for/);
     expect(screen.queryByText(/couldn't be recorded/)).toBeNull();
   });
 
@@ -223,7 +223,7 @@ describe("ActivityLog", () => {
     render(<ActivityLog api={api({}, { listActivity: list } as Partial<Api>)} />);
     expect(await screen.findByText("Couldn't read activity.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByText("When a tool runs, it shows up here.")).toBeTruthy();
+    expect(await screen.findByText(/Almend's own tools for/)).toBeTruthy();
   });
 
   const withNode = (status: NodeActivityStatus, extra: Partial<Api> = {}) =>

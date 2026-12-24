@@ -2276,9 +2276,14 @@ mod tests {
         );
         // The key is nowhere in the file, and the password store's way in still works.
         let file = std::fs::read_to_string(dir.0.join(KEYS_FILE)).unwrap();
-        for part in first.to_text().split('-') {
-            assert!(!file.contains(part), "{part} is in the keys file");
-        }
+        // The whole text, not its 4-character groups: a group turns up in the base64 and hex
+        // of the file by chance now and then (#1461).
+        let text = first.to_text();
+        assert!(!file.contains(text.as_str()), "the key is in the keys file");
+        assert!(
+            !file.contains(&text.replace('-', "")),
+            "the key, without dashes, is in the keys file"
+        );
         assert_eq!(
             titles(&open_main(&dir.db(), &store, &[]).unwrap().conn),
             ["kept"]
