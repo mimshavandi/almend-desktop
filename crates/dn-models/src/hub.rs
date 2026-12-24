@@ -23,7 +23,7 @@
 //! never logged.
 //! HTTPS only, except a loopback endpoint (tests, local mirrors).
 //!
-//! No Demios server and no telemetry: every request goes straight to the Hub.
+//! No Almend server and no telemetry: every request goes straight to the Hub.
 //!
 //! Every call is async and cancels when its future is dropped.
 
@@ -428,7 +428,7 @@ pub struct PullProgress {
 }
 
 /// Written next to downloaded weights as `<first part>.source.json`: where they came from.
-/// It also marks files Demios downloaded (cache discovery never touches other files).
+/// It also marks files Almend downloaded (cache discovery never touches other files).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SourceManifest {
     pub source: String,

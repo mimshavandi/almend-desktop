@@ -3202,7 +3202,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn remove_deletes_only_what_demios_wrote_and_unloads_the_model() {
+    async fn remove_deletes_only_what_almend_wrote_and_unloads_the_model() {
         let (d, rec, mut lm) = two_ready_models();
         lm.set_owns_dir(true);
         std::fs::write(d.0.join("a.gguf.chat_template.jinja"), "{{ x }}").unwrap();
@@ -4098,7 +4098,7 @@ mod tests {
     /// nomic-embed-text v2 MoE is loaded at its 512-token training context, and a chunk
     /// longer than that is embedded (cut), not an error:
     /// `DN_TEST_EMBED_GGUF=.../nomic-embed-text-v2-moe.Q5_K_M.gguf cargo test -p
-    /// demios-desktop --lib long_chunk -- --ignored`.
+    /// almend-desktop --lib long_chunk -- --ignored`.
     #[tokio::test]
     #[ignore = "needs DN_TEST_EMBED_GGUF"]
     async fn a_long_chunk_embeds_at_the_training_context() {

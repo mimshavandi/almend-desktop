@@ -465,7 +465,7 @@ pub fn run() {
 /// is sent anywhere. `RUST_LOG` overrides the filter (e.g. `RUST_LOG=dn_agent=debug`).
 fn init_tracing() {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-        tracing_subscriber::EnvFilter::new("warn,demios_desktop_lib=info,dn_agent=info")
+        tracing_subscriber::EnvFilter::new("warn,almend_desktop_lib=info,dn_agent=info")
     });
     // Fails only when a subscriber is already set (e.g. by an embedding build): keep that one.
     let _ = tracing_subscriber::fmt()

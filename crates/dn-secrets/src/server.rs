@@ -936,7 +936,7 @@ mod tests {
 
     fn ext() -> KeySource {
         KeySource::ContainerSecret {
-            name: "demios".into(),
+            name: "almend".into(),
         }
     }
 
@@ -1051,14 +1051,14 @@ mod tests {
         let dir = TempDir::new();
         let creds = TempDir::new();
         fs::write(
-            creds.0.join("demios-secrets"),
+            creds.0.join("almend-secrets"),
             format!("{}\n", "2a".repeat(32)),
         )
         .unwrap();
         let creds_path = creds.0.clone().into_os_string();
         let env = move |name: &str| (name == "CREDENTIALS_DIRECTORY").then(|| creds_path.clone());
         let choice = ServerStoreChoice::EncryptedFile(KeySource::SystemdCredential {
-            name: "demios-secrets".into(),
+            name: "almend-secrets".into(),
         });
         let store = open(&choice, &dir.0, &env).unwrap();
         store.set(&id(), &"sk-test".into()).unwrap();
@@ -1090,9 +1090,9 @@ mod tests {
     fn a_container_secret_supplies_the_key() {
         let dir = TempDir::new();
         let secrets = TempDir::new();
-        fs::write(secrets.0.join("demios"), KEY).unwrap();
+        fs::write(secrets.0.join("almend"), KEY).unwrap();
         let source = KeySource::ContainerSecret {
-            name: "demios".into(),
+            name: "almend".into(),
         };
         let key = read_key(&source, &dir.0, &no_env, &secrets.0).unwrap();
         assert_eq!(*key, KEY);

@@ -92,7 +92,7 @@ scripts/eval/fetch-longmemeval.sh --with-m   # also m (2.7 GB)
 Then:
 
 ```bash
-dn eval longmemeval ~/.cache/demios-eval/longmemeval/longmemeval_s_cleaned.json <model> \
+dn eval longmemeval ~/.cache/almend-eval/longmemeval/longmemeval_s_cleaned.json <model> \
   --mode retrieval --top-k 8 --hypotheses hyp.jsonl
 ```
 
@@ -152,6 +152,8 @@ For a holdout's answers, pass the same `--holdout`, and `--out` outside any git 
 When `judge.yaml` names a key variable, the endpoint must be `https` (or plain `http` on this
 machine), so the key and the cases never go out unencrypted.
 
+The judge prompts are at version 2: they name the assistant Almend where version 1 used its earlier name. Scores from before and after that change aren't strictly comparable, so a report records the SHA-256 of the prompt it used and a comparison across the change should be read with that in mind.
+
 ### Pairwise against reference answers
 
 ```bash
@@ -163,7 +165,7 @@ Each folder in `--references` is a source (`claude/`, `chatgpt/`), holding `<cas
 and the `meta.json` that `dn eval references` writes (copied into the report). A reference
 whose case has changed since it was made is refused, with the cases to make again.
 `judge.yaml` then needs a `pairwise_prompt`
-([pairwise-v1.md](../../evals/judge/pairwise-v1.md)).
+([pairwise-v2.md](../../evals/judge/pairwise-v2.md)).
 
 The references come from Claude and ChatGPT through their APIs (ADR-0020 Q5), under the
 owner's keys:

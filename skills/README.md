@@ -60,7 +60,7 @@ The front matter follows the Agent Skills `SKILL.md` layout, with one difference
 
 **Shorter versions for local models.** A skill can have a `SKILL.local.md` next to its `SKILL.md`. It has the same front matter, and the same rules said more briefly, for models that run on this computer. Keep the two in step. The app doesn't use `SKILL.local.md` yet; until it does, every model gets `SKILL.md`.
 
-The skill texts are written for this project (Apache-2.0); no wording is copied from elsewhere. `design-review`'s WCAG thresholds are adapted from an MIT-licensed project; see its `NOTICE.md`. `cargo test -p demios-desktop skills::` checks that every file here loads.
+The skill texts are written for this project (Apache-2.0); no wording is copied from elsewhere. `design-review`'s WCAG thresholds are adapted from an MIT-licensed project; see its `NOTICE.md`. `cargo test -p almend-desktop skills::` checks that every file here loads.
 
 ## Scripts in skills (coming, ADR-0021)
 

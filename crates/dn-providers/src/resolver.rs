@@ -4,7 +4,7 @@
 //! `default_model`) → function default for the capability → first ready source →
 //! `CoreError::ModelSourceRequired`.
 //!
-//! Rule (from Demios): **never silently fall back across sources.** If a level names a
+//! Rule (from the earlier codebase): **never silently fall back across sources.** If a level names a
 //! model, that model is used or the call fails with a typed error that says how to fix
 //! it. Only when no level names a model does the resolver pick the first ready source.
 
