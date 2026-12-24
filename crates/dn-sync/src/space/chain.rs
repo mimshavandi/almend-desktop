@@ -233,6 +233,11 @@ impl Entry {
     pub fn event(&self) -> Result<Event> {
         Ok(read_wire(&self.bytes)?.event)
     }
+
+    /// The position this entry claims, read without checking it.
+    pub fn position(&self) -> Result<u64> {
+        Ok(read_wire(&self.bytes)?.n)
+    }
 }
 
 /// What the chain says about one member.
@@ -253,6 +258,18 @@ pub struct Device {
     pub mailbox: Mailbox,
     /// `Some(last accepted seq)` once removed.
     pub removed: Option<u64>,
+    /// The position of the entry that added it.
+    pub added_at: u64,
+}
+
+/// An entry that lowered what a device's later changes may do (§8): a `SetRole` of its
+/// member, or its removal. Changes after `last_seq` are judged under `role`; `None` means
+/// removed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CutoffAt {
+    pub pos: u64,
+    pub last_seq: u64,
+    pub role: Option<Role>,
 }
 
 #[derive(Clone, Debug)]
@@ -267,6 +284,12 @@ struct State {
     devices: BTreeMap<DeviceId, Device>,
     /// A removal was written and the key isn't rotated yet.
     must_rotate: bool,
+    /// The position of the entry being applied.
+    at: u64,
+    /// Each member's role from each position on; `None` once removed.
+    roles: BTreeMap<MemberId, Vec<(u64, Option<Role>)>>,
+    /// Each device's cutoffs, in chain order.
+    cutoffs: BTreeMap<DeviceId, Vec<CutoffAt>>,
 }
 
 /// A checked space chain.
@@ -438,6 +461,9 @@ impl Chain {
                 members: BTreeMap::new(),
                 devices: BTreeMap::new(),
                 must_rotate: false,
+                at: 0,
+                roles: BTreeMap::new(),
+                cutoffs: BTreeMap::new(),
             },
         };
         for (i, entry) in entries.iter().enumerate() {
@@ -543,6 +569,7 @@ impl Chain {
         {
             return Err(bad("a removal is followed by a rotation"));
         }
+        self.st.at = wire.n;
         match (&wire.event, prev) {
             (Event::Create(c), None) => self.apply_create(c),
             (Event::Create(_), Some(_)) => Err(bad("Create only starts a space chain")),
@@ -586,8 +613,10 @@ impl Chain {
                 member: owner,
                 mailbox: c.mailbox.clone(),
                 removed: None,
+                added_at: 0,
             },
         );
+        self.st.roles.insert(owner, vec![(0, Some(Role::Owner))]);
         Ok(())
     }
 
@@ -606,6 +635,7 @@ impl Chain {
                 removed: false,
             },
         );
+        self.st.roles.insert(id, vec![(self.st.at, Some(a.role))]);
         Ok(())
     }
 
@@ -637,6 +667,7 @@ impl Chain {
                 member,
                 mailbox: a.mailbox.clone(),
                 removed: None,
+                added_at: self.st.at,
             },
         );
         Ok(())
@@ -658,7 +689,26 @@ impl Chain {
         if let Some(m) = self.st.members.get_mut(&id) {
             m.role = s.role;
         }
+        self.record(id, Some(s.role), &s.cutoffs)
+    }
+
+    /// Keeps a role change or removal of `member` for the verdicts (§8).
+    fn record(&mut self, member: MemberId, role: Option<Role>, cutoffs: &[Cutoff]) -> Result<()> {
+        let at = self.st.at;
+        self.st.roles.entry(member).or_default().push((at, role));
+        for c in cutoffs {
+            self.cut(parse_device(&c.device)?, c.last_seq, role);
+        }
         Ok(())
+    }
+
+    fn cut(&mut self, device: DeviceId, last_seq: u64, role: Option<Role>) {
+        let pos = self.st.at;
+        self.st.cutoffs.entry(device).or_default().push(CutoffAt {
+            pos,
+            last_seq,
+            role,
+        });
     }
 
     fn apply_remove_device(&mut self, r: &RemoveDevice) -> Result<()> {
@@ -674,6 +724,7 @@ impl Chain {
         if let Some(d) = self.st.devices.get_mut(&id) {
             d.removed = Some(r.last_seq);
         }
+        self.cut(id, r.last_seq, None);
         self.st.must_rotate = true;
         Ok(())
     }
@@ -697,6 +748,7 @@ impl Chain {
         if let Some(m) = self.st.members.get_mut(&id) {
             m.removed = true;
         }
+        self.record(id, None, &r.cutoffs)?;
         self.st.must_rotate = true;
         Ok(())
     }
@@ -842,6 +894,34 @@ impl Chain {
 
     pub fn entries(&self) -> &[Entry] {
         &self.entries
+    }
+
+    /// `member`'s role as of the entry at `pos`: `None` if it wasn't a member then (not yet
+    /// added, or removed at or before `pos`).
+    pub fn role_at(&self, member: MemberId, pos: u64) -> Option<Role> {
+        self.st
+            .roles
+            .get(&member)?
+            .iter()
+            .take_while(|(at, _)| *at <= pos)
+            .last()
+            .and_then(|(_, role)| *role)
+    }
+
+    /// The cutoffs of `device`, in chain order.
+    pub fn cutoffs(&self, device: DeviceId) -> &[CutoffAt] {
+        self.st.cutoffs.get(&device).map_or(&[], Vec::as_slice)
+    }
+
+    /// The devices with a cutoff after position `pos`: whose changes a device that applied
+    /// them under the chain up to `pos` judges again (§8).
+    pub fn cut_after(&self, pos: u64) -> BTreeSet<DeviceId> {
+        self.st
+            .cutoffs
+            .iter()
+            .filter(|(_, cs)| cs.iter().any(|c| c.pos > pos))
+            .map(|(d, _)| *d)
+            .collect()
     }
 
     pub fn member(&self, id: MemberId) -> Option<&Member> {

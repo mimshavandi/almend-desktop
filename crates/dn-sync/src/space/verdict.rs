@@ -1,0 +1,213 @@
+//! Judging a space change (ADR-0035 §7, §8). Every member device judges every change itself,
+//! and **the verdict is a pure function of the change and the chain**, so every device that
+//! holds the same chain reaches the same verdict.
+//!
+//! 1. **Hold until the head is known.** A chain that doesn't reach `head_pos` holds the
+//!    change ([`Verdict::Hold`]); the caller fetches the chain and judges again.
+//! 2. **Check the author's signature** with its space identity from the chain. A change whose
+//!    signature fails, or whose author the chain doesn't know at all, is an error, not a
+//!    refusal: it isn't the author's, so it must not advance the author's vector.
+//! 3. **The head must be this device's entry at `head_pos`.** If it isn't
+//!    ([`Verdict::HeadMismatch`]), the caller asks the author for the entry it claims and
+//!    gives it to [`backing`]: a steward-signed entry is a fork, anything else refuses the
+//!    change.
+//! 4. **The author's role is its role at `head`.** A later cutoff (a `SetRole`, a
+//!    `RemoveDevice` or a `RemoveMember`) whose `last_seq` is below the change's `seq` lowers
+//!    it, or takes it away. A later entry never raises it.
+//! 5. **Each operation is checked against that role** (§7). One operation the role doesn't
+//!    allow refuses the whole change.
+//!
+//! **A refused change still counts as applied, with no effect** ([`Verdict::Refuse`]): it
+//! advances its author's vector, so its later changes don't stall.
+//!
+//! **Verdicts move one way.** `head` is fixed in the change and later entries only lower the
+//! role, so a verdict can go from accepted to refused, never back. After new chain entries a
+//! device judges again the applied changes of each device in [`Chain::cut_after`]; one now
+//! refused is undone (from the checkpoint after the cutoff, which comes with checkpoints).
+//!
+//! **What each role may do** (§7), by operation:
+//!
+//! | Operation | Least role |
+//! |---|---|
+//! | `put` `sync_vector`, id = the author's device id | viewer |
+//! | `append` `comment`, id = `<author's member id>/<anything>` | commenter |
+//! | `put` `comment` `{removed: true}` on its own comment | commenter |
+//! | `put` `project_file`, `artifact`, `definition` (edits, trash, restore) | editor |
+//! | `append` `artifact_version`, `definition_version` | editor |
+//! | `put` `project`, `space_setting` | owner |
+//! | `put` `comment` `{removed: true}` on anyone's comment | owner |
+//! | `purge` of any record but a sync vector | owner |
+//!
+//! Anything else is refused whatever the role. A comment's id names its author's member, so
+//! "its own comment" is decided from the change alone.
+
+use super::change::Opened;
+use super::{Chain, Entry, MemberId, Role};
+use crate::change::Op;
+use crate::identity::DeviceId;
+use crate::{Result, SyncError};
+
+const SYNC_VECTOR: &str = "sync_vector";
+const COMMENT: &str = "comment";
+const EDITOR_FIELDS: &[&str] = &["project_file", "artifact", "definition"];
+const EDITOR_APPEND: &[&str] = &["artifact_version", "definition_version"];
+const OWNER_FIELDS: &[&str] = &["project", "space_setting"];
+
+/// What a device does with a change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// The chain doesn't reach `head_pos`: keep the change and fetch the chain.
+    Hold,
+    /// The entry at `head_pos` isn't the change's `head`: ask the author for it ([`backing`]).
+    HeadMismatch,
+    Accept,
+    /// Counts as applied, with no effect.
+    Refuse(Refused),
+}
+
+/// Why a change was refused. Each is counted per member and shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// The author's device wasn't in the space at `head`, or was cut off before this change.
+    NotAMember,
+    /// An operation needs more than the author's role.
+    NotAllowed { role: Role, needs: Role },
+    /// An operation no role may make.
+    BadOp(&'static str),
+    /// The author couldn't show the steward-signed entry its `head` names.
+    UnbackedHead,
+}
+
+/// Judges an opened space change against `chain` (steps 1 to 5 above).
+pub fn judge(chain: &Chain, opened: &Opened) -> Result<Verdict> {
+    let c = &opened.change;
+    let change = &c.change;
+    if change.group != chain.space() {
+        return Err(SyncError::Protocol("a change of another space"));
+    }
+    if c.head_pos > chain.head_pos() {
+        return Ok(Verdict::Hold);
+    }
+    let device = chain
+        .device(change.author)
+        .ok_or(SyncError::UnknownDevice)?;
+    device
+        .keys
+        .verify_strict(&opened.bytes, &opened.signature)?;
+    if chain.hash_at(c.head_pos) != Some(c.head) {
+        return Ok(Verdict::HeadMismatch);
+    }
+    let Some(role) = author_role(chain, change.author, c.head_pos, change.seq) else {
+        return Ok(Verdict::Refuse(Refused::NotAMember));
+    };
+    for op in &change.ops {
+        match needs(op, device.member, change.author) {
+            Err(why) => return Ok(Verdict::Refuse(Refused::BadOp(why))),
+            Ok(needs) if role < needs => {
+                return Ok(Verdict::Refuse(Refused::NotAllowed { role, needs }));
+            }
+            Ok(_) => {}
+        }
+    }
+    Ok(Verdict::Accept)
+}
+
+/// After a [`Verdict::HeadMismatch`], what the entry the author gave for its `head` shows: a
+/// second steward-signed entry at that position stops the chain ([`SyncError::ForkedChain`]);
+/// anything else, an entry with another hash or position or one the steward didn't sign,
+/// refuses the change. `chain` is not changed.
+pub fn backing(chain: &Chain, opened: &Opened, claimed: &Entry) -> Result<Verdict> {
+    let unbacked = Ok(Verdict::Refuse(Refused::UnbackedHead));
+    let c = &opened.change;
+    if claimed.hash() != c.head || claimed.position()? != c.head_pos {
+        return unbacked;
+    }
+    match chain.clone().append(claimed.clone()) {
+        Err(SyncError::ForkedChain) => Err(SyncError::ForkedChain),
+        _ => unbacked,
+    }
+}
+
+/// Whether an envelope is sealed under an epoch newer than any the chain knows: the device
+/// then fetches the chain at once and holds the envelope until it has the key (§5.1).
+pub fn newer_epoch(chain: &Chain, envelope: &[u8]) -> Result<bool> {
+    let head = crate::envelope::header(envelope)?;
+    if head.group != chain.space() {
+        return Err(SyncError::Protocol("an envelope of another space"));
+    }
+    Ok(head.epoch > chain.epoch())
+}
+
+/// The role `author`'s change `seq` is judged under: its member's role at `head_pos`, lowered
+/// by each later cutoff of the device whose `last_seq` is below `seq`. `None` when the device
+/// wasn't in the space at `head_pos` or a cutoff removed it before this change.
+fn author_role(chain: &Chain, author: DeviceId, head_pos: u64, seq: u64) -> Option<Role> {
+    let device = chain.device(author)?;
+    if device.added_at > head_pos {
+        return None;
+    }
+    let mut role = chain.role_at(device.member, head_pos)?;
+    for cut in chain.cutoffs(author) {
+        if cut.pos <= head_pos {
+            // Already in the role at `head`, unless it removed the device.
+            cut.role?;
+        } else if seq > cut.last_seq {
+            role = role.min(cut.role?);
+        }
+    }
+    Some(role)
+}
+
+/// The least role that may make `op`, or why none may.
+fn needs(op: &Op, member: MemberId, author: DeviceId) -> std::result::Result<Role, &'static str> {
+    let own_comment = |id: &str| {
+        id.strip_prefix(member.to_hex().as_str())
+            .and_then(|rest| rest.strip_prefix('/'))
+            .is_some_and(|rest| !rest.is_empty())
+    };
+    match op {
+        Op::Put {
+            collection,
+            id,
+            fields,
+        } => match collection.as_str() {
+            SYNC_VECTOR if *id == author.to_hex() => Ok(Role::Viewer),
+            SYNC_VECTOR => Err("a device writes only its own sync vector"),
+            COMMENT => {
+                if fields.len() != 1
+                    || fields.get("removed") != Some(&serde_json::Value::Bool(true))
+                {
+                    Err("a comment is only ever marked removed")
+                } else if own_comment(id) {
+                    Ok(Role::Commenter)
+                } else {
+                    Ok(Role::Owner)
+                }
+            }
+            c if EDITOR_FIELDS.contains(&c) => Ok(Role::Editor),
+            c if OWNER_FIELDS.contains(&c) => Ok(Role::Owner),
+            _ => Err("not a space collection that takes fields"),
+        },
+        Op::Append { collection, id, .. } => match collection.as_str() {
+            COMMENT if own_comment(id) => Ok(Role::Commenter),
+            COMMENT => Err("a comment's id starts with its author's member id"),
+            c if EDITOR_APPEND.contains(&c) => Ok(Role::Editor),
+            _ => Err("not a space collection that takes appends"),
+        },
+        Op::Purge { collection, .. } => {
+            let c = collection.as_str();
+            if c == COMMENT
+                || EDITOR_FIELDS.contains(&c)
+                || EDITOR_APPEND.contains(&c)
+                || OWNER_FIELDS.contains(&c)
+            {
+                Ok(Role::Owner)
+            } else {
+                Err("not a space collection that can be purged")
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

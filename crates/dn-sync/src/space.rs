@@ -13,11 +13,16 @@
 //! - **The space key** (§4.1): 32 random bytes per epoch, kept in the secret store
 //!   ([`store_key`]), wrapped to each device with HPKE in the chain.
 //!
-//! Requests to the steward, the verdict rules (§8) and removal (§6) build on this.
+//! - [`change`]: space changes, which name the chain head they were made under (§5.1).
+//! - [`verdict`]: how every member device judges every change against the chain (§7, §8).
+//!
+//! Requests to the steward and removal (§6) build on this.
 
 pub mod chain;
+pub mod change;
+pub mod verdict;
 
-pub use chain::{Chain, Device, Entry, Event, Member, StewardChain};
+pub use chain::{Chain, CutoffAt, Device, Entry, Event, Member, StewardChain};
 
 use crate::b64;
 use crate::change::GroupId;
