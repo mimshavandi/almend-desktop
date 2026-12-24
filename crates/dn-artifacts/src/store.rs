@@ -342,8 +342,22 @@ pub(crate) fn strip_diagram_fence(s: &str) -> Option<(String, String)> {
     Some((body.trim().to_owned(), opener.to_owned()))
 }
 
+/// A diagram that begins with the fence's language word left in (`mermaid graph LR …`, or
+/// `mermaid` on its own line). No Mermaid diagram starts with that word, so it is the leftover
+/// of a fence, not part of the diagram. Returns the rest, or `None` when the content doesn't
+/// start that way or nothing would be left.
+pub(crate) fn strip_mermaid_word(s: &str) -> Option<String> {
+    let t = s.trim_start();
+    let word = t.split_whitespace().next()?;
+    if !word.eq_ignore_ascii_case("mermaid") {
+        return None;
+    }
+    let rest = t[word.len()..].trim();
+    (!rest.is_empty()).then(|| rest.to_owned())
+}
+
 /// [`strip_diagram_fence`] for a diagram artifact; anything else passes through. Adds the note
-/// for the model, saying which fence was removed.
+/// for the model, saying what was removed.
 fn unfence<'a>(
     artifact_type: &ArtifactType,
     content: std::borrow::Cow<'a, str>,
@@ -352,7 +366,7 @@ fn unfence<'a>(
     if *artifact_type != ArtifactType::Mermaid {
         return content;
     }
-    match strip_diagram_fence(&content) {
+    let content = match strip_diagram_fence(&content) {
         Some((clean, opener)) => {
             let shown: String = opener.chars().take(24).collect();
             notes.push(format!(
@@ -360,6 +374,17 @@ fn unfence<'a>(
                  diagram's content is the diagram only, starting with its type (for example \
                  `graph TD`), with no fences."
             ));
+            std::borrow::Cow::Owned(clean)
+        }
+        None => content,
+    };
+    match strip_mermaid_word(&content) {
+        Some(clean) => {
+            notes.push(
+                "The word `mermaid` at the start of the diagram was removed: a diagram's \
+                 content starts with its type (for example `graph TD`)."
+                    .to_owned(),
+            );
             std::borrow::Cow::Owned(clean)
         }
         None => content,
@@ -1683,6 +1708,37 @@ pub(crate) mod tests {
                 applied.notes[0]
             );
         }
+    }
+
+    #[test]
+    fn the_fences_language_word_left_at_the_start_is_taken_off_and_the_model_is_told() {
+        for (i, content) in [
+            format!("mermaid {}", DIAGRAM.replace('\n', " ; ")),
+            format!("mermaid\n{DIAGRAM}"),
+            format!("Mermaid {DIAGRAM}"),
+            format!("```mermaid\nmermaid\n{DIAGRAM}\n```"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let conn = db();
+            let store = ArtifactStore::new(&conn);
+            let applied = diagram_op(&store, Id::new(), content);
+            let stored = store.latest(applied.artifact_id).unwrap().content;
+            assert!(
+                stored.starts_with("graph") || stored.starts_with("flowchart"),
+                "case {i}: {stored}"
+            );
+            assert!(
+                applied.notes.iter().any(|n| n.contains("`mermaid`")),
+                "case {i}: {:?}",
+                applied.notes
+            );
+        }
+        // A diagram that merely mentions the word, or is only the word, is left alone.
+        assert_eq!(strip_mermaid_word("graph TD\nA[mermaid] --> B"), None);
+        assert_eq!(strip_mermaid_word("mermaid"), None);
+        assert_eq!(strip_mermaid_word("mermaidish graph TD"), None);
     }
 
     #[test]
