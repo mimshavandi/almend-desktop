@@ -1166,7 +1166,7 @@ function ServerForm({
         </InlineMessage>
       )}
       <div className="mcp-form-actions">
-        <Button variant="ghost" onClick={() => (dirty ? setConfirmDiscard(true) : onCancel())}>
+        <Button variant="ghost" disabled={saving} onClick={() => (dirty ? setConfirmDiscard(true) : onCancel())}>
           Cancel
         </Button>
         <Button type="submit" variant="primary" loading={saving} disabled={kind === "stdio" && how === null}>
