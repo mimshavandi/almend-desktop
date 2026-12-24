@@ -1225,7 +1225,7 @@ describe("App", () => {
     await waitFor(() => expect(reports).toEqual([["answer", "id-3"]]));
     expect(await screen.findByText("Opened the report form in your browser")).toBeTruthy();
 
-    await openSettings("General");
+    await openSettings("About");
     fireEvent.click(await screen.findByRole("button", { name: "Report a problem" }));
     await waitFor(() => expect(reports).toEqual([["answer", "id-3"], ["problem", null]]));
     // Only kinds and message ids went to the backend: no chat text.
@@ -1296,6 +1296,17 @@ describe("App", () => {
     expect(back.value).toBe("half-written question");
   });
 
+  it("Help and legal is on the About page, not General", async () => {
+    const { api } = fakeApi();
+    render(<App api={api} />);
+    await openSettings("General");
+    expect(screen.queryByRole("heading", { level: 2, name: "Help and legal" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Report a problem" })).toBeNull();
+    settingsSection("About");
+    expect(await screen.findByRole("heading", { level: 2, name: "Help and legal" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Report a problem" })).toBeTruthy();
+  });
+
   it("About opens the privacy policy and accessibility statement through the link confirm", async () => {
     const { api, links } = fakeApi();
     let fail = false;
@@ -1305,7 +1316,7 @@ describe("App", () => {
       return false; // the user cancelled the native confirm
     };
     render(<App api={api} />);
-    await openSettings("General");
+    await openSettings("About");
     fireEvent.click(await screen.findByRole("button", { name: "Privacy policy" }));
     fireEvent.click(await screen.findByRole("button", { name: "Accessibility" }));
     await waitFor(() => expect(links).toEqual(["https://almend.ai/privacy", "https://almend.ai/accessibility"]));
@@ -1544,6 +1555,111 @@ describe("App", () => {
       );
       expect(screen.getByRole("button", { name: /Wait for the reply to finish, or stop it/ })).toBeTruthy();
     });
+
+    it("can't switch the model while a send is starting either", async () => {
+      const { api } = fakeApi();
+      withModels(api);
+      api.sendMessage = () => new Promise(() => {});
+      render(<App api={api} />);
+      const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+      fireEvent.change(box, { target: { value: "hi" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      await waitFor(() =>
+        expect((screen.getByRole("button", { name: /^Model for this chat:/ }) as HTMLButtonElement).disabled).toBe(true),
+      );
+    });
+  });
+
+  const doneUsage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 };
+
+  it("shows the turn at once and says Loading <model>, then Thinking, with Stop in the row", async () => {
+    const { api, emit } = fakeApi();
+    let stops = 0;
+    api.stopGeneration = async () => {
+      stops += 1;
+      return true;
+    };
+    render(<App api={api} />);
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "hi" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByTestId("run-progress")).toBeTruthy();
+    expect(screen.getByText("Thinking…")).toBeTruthy();
+    act(() => emit({ type: "model_loading", message_id: "id-3", model: "local:m1" }));
+    expect(await screen.findByText(/^Loading .+…$/)).toBeTruthy();
+    expect(screen.getByTestId("run-progress").getAttribute("data-stage")).toBe("loading");
+    expect(screen.getByText(/seconds? so far/)).toBeTruthy();
+    act(() => emit({ type: "model_loaded", message_id: "id-3" }));
+    expect(await screen.findByText("Thinking…")).toBeTruthy();
+    expect(screen.queryByText(/^Loading /)).toBeNull();
+    // Stop is in the row, beside the time, as well as in the message box.
+    fireEvent.click(screen.getByTestId("run-stop"));
+    await waitFor(() => expect(stops).toBe(1));
+  });
+
+  it("a retry shows its answer's progress at once, and a second press meanwhile does nothing", async () => {
+    const { api, emit, msgs } = fakeApi();
+    let started = 0;
+    api.regenerate = async (cid) => {
+      started += 1;
+      const list = msgs.get(cid) ?? [];
+      const old = list[list.length - 1]!;
+      // The new answer exists and has said nothing yet (the model is still loading).
+      const next = { ...old, id: "id-9", content: [{ type: "text" as const, text: "" }], status: "streaming" as const };
+      return structuredClone({ user_message: null, assistant_message: next, title: null, skill: null, grants_reset: false });
+    };
+    render(<App api={api} />);
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "hi" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await screen.findByTestId("run-progress");
+    // The answer finishes: in the store (what a reload reads) and on the stream.
+    const answer = [...msgs.values()][0]!.at(-1)!;
+    answer.content = [{ type: "text", text: "Hello" }];
+    answer.status = "complete";
+    act(() => emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "Hello" }));
+    act(() => emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: doneUsage }));
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    // A double click: both presses land before the screen has re-rendered.
+    act(() => {
+      fireEvent.click(retry);
+      fireEvent.click(retry);
+    });
+    expect(await screen.findByTestId("run-progress")).toBeTruthy();
+    // The button is gone while it runs, so a later press can't start another.
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(started).toBe(1);
+    // The retry's model loads: its row says so, then moves on.
+    act(() => emit({ type: "model_loading", message_id: "id-9", model: "local:dev-fake" }));
+    expect(screen.getByTestId("run-progress").getAttribute("data-stage")).toBe("loading");
+    act(() => emit({ type: "model_loaded", message_id: "id-9" }));
+    expect(screen.getByTestId("run-progress").getAttribute("data-stage")).toBe("waiting");
+  });
+
+  it("a retry refused as busy loads and shows the answer that is running, with Stop, not an error", async () => {
+    const { api, emit, msgs } = fakeApi();
+    // Another window started an answer for this chat meanwhile.
+    api.regenerate = async (cid) => {
+      const list = msgs.get(cid) ?? [];
+      const last = list[list.length - 1];
+      if (last !== undefined) last.status = "streaming";
+      throw { code: "busy", message: "An answer is already streaming in this chat." };
+    };
+    render(<App api={api} />);
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "hi" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await screen.findByTestId("run-progress");
+    // The answer finishes: in the store (what a reload reads) and on the stream.
+    const answer = [...msgs.values()][0]!.at(-1)!;
+    answer.content = [{ type: "text", text: "Hello" }];
+    answer.status = "complete";
+    act(() => emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "Hello" }));
+    act(() => emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: doneUsage }));
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.getByTestId("message-assistant").getAttribute("data-status")).toBe("streaming"));
+    expect(screen.getByRole("button", { name: "Stop answer" })).toBeTruthy();
+    expect(screen.queryByText("An answer is already streaming in this chat.")).toBeNull();
   });
 
   it("keeps the prompt when sending fails", async () => {
@@ -2678,10 +2794,11 @@ describe("Projects", () => {
     expect(await screen.findByText("No files yet")).toBeTruthy();
     expect(screen.getByText("None yet")).toBeTruthy();
     expect(screen.getByText("Not set")).toBeTruthy();
-    // The new project is open, so the sidebar keeps it in view, marked not pinned.
-    const item = screen.getByTestId("project-item");
-    expect(item.textContent).toContain("Thesis");
-    expect(item.textContent).toContain("not pinned");
+    // It isn't pinned, so it is not under Pinned projects (#1477); the page you are on is
+    // still in the navigation: Projects is the current entry.
+    expect(screen.queryByTestId("project-item")).toBeNull();
+    expect(screen.getByText(/Nothing pinned/)).toBeTruthy();
+    expect(screen.getByTestId("open-projects").getAttribute("aria-current")).toBe("page");
   });
 
   it("shows an error with Retry when projects can't load", async () => {
@@ -2931,6 +3048,32 @@ describe("Pinned projects and chats (#1141)", () => {
     fireEvent.click(within(page).getByRole("button", { name: "Pin Work" }));
     expect(await within(sidebar).findByText(/Nothing pinned/)).toBeTruthy();
     expect(within(sidebar).queryAllByTestId("project-item")).toHaveLength(0);
+  });
+
+  it("never lists a project that isn't pinned, even while its page is open (#1477)", async () => {
+    const { api, projects, project } = fakeApi();
+    projects.push(proj("p1", "Work"), proj("p2", "Thesis"));
+    project.pins.projects.push("p1");
+    render(<App api={api} />);
+    const sidebar = await screen.findByRole("navigation", { name: "Chats" });
+    await waitFor(() => expect(within(sidebar).getAllByTestId("project-item").map((i) => i.textContent)).toEqual(["Work"]));
+    const projectsNav = within(sidebar).getByTestId("open-projects");
+    expect(projectsNav.getAttribute("aria-current")).toBeNull();
+
+    // An unpinned project's page: still one pinned row, and Projects is the current entry.
+    fireEvent.click(projectsNav);
+    const page = await screen.findByTestId("projects-page");
+    fireEvent.click(within(page).getByRole("button", { name: "Thesis" }));
+    await screen.findByRole("heading", { level: 1, name: "Thesis" });
+    expect(within(sidebar).getAllByTestId("project-item").map((i) => i.textContent)).toEqual(["Work"]);
+    expect(within(sidebar).queryByText("not pinned")).toBeNull();
+    expect(projectsNav.getAttribute("aria-current")).toBe("page");
+
+    // A pinned project's page: its own row is current, Projects is not.
+    fireEvent.click(within(sidebar).getByTestId("project-item"));
+    await screen.findByRole("heading", { level: 1, name: "Work" });
+    expect(within(sidebar).getByTestId("project-item").getAttribute("aria-current")).toBe("page");
+    expect(projectsNav.getAttribute("aria-current")).toBeNull();
   });
 
   it("pins from the project's home, and the Projects page lists pinned ones first whatever the sort", async () => {
@@ -3605,7 +3748,7 @@ describe("No silent fallbacks (#141)", () => {
     await waitFor(() => expect(screen.queryByTestId("tour-start")).toBeNull());
     expect(screen.queryByTestId("tour-card")).toBeNull();
     expect((await api.getTour()).status).toBe("new");
-    fireEvent.click(screen.getByRole("button", { name: /Settings/ }));
+    await openSettings("About");
     fireEvent.click(await screen.findByTestId("tour-replay"));
     expect(await screen.findByTestId("tour-card")).toBeTruthy();
     expect((await api.getTour()).status).toBe("started");
@@ -3627,7 +3770,7 @@ describe("No silent fallbacks (#141)", () => {
     // The rest of the app keeps its own direction.
     expect(document.documentElement.getAttribute("dir")).toBeNull();
     expect(screen.getByRole("navigation", { name: "Chats" }).closest("[dir='rtl']")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /^Settings/ }));
+    await openSettings("About");
     const replay = await screen.findByTestId("tour-replay");
     expect(replay.textContent).toBe(t.settings.replay);
     expect(replay.getAttribute("dir")).toBe(dirOf(lang));

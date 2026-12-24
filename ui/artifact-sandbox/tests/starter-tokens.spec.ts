@@ -93,3 +93,31 @@ test("the theme the host gives the view reaches the artifact's document", async 
   const css = (await frame(page).locator("#dn-starter").textContent()) ?? "";
   expect(createHash("sha256").update(css).digest("hex")).toBe(GOLDEN["system"]);
 });
+
+// The artifact's design (ADR-0040): CSS the host compiled, set again after the starter tokens.
+const designOf = (html: string): string | null => /<style id="dn-design">([^<]*)<\/style>/.exec(html)?.[1] ?? null;
+
+test("a design's CSS follows the starter style in html and react documents only", () => {
+  const css = ":root{--dn-color-accent:#A8501C;}";
+  for (const [name, type, content] of kinds) {
+    const html = build(type, content, rt, { nonce: "n", designCss: css });
+    if (name === "html" || name === "react") {
+      expect(designOf(html), name).toBe(css);
+      expect(html.indexOf('id="dn-design"'), name).toBeGreaterThan(html.indexOf('id="dn-starter"'));
+    } else {
+      expect(designOf(html), name).toBeNull();
+    }
+  }
+  // No design, no style: the document is the one it was before designs existed.
+  expect(designOf(build({ kind: "html" }, "<p>x</p>", rt, { nonce: "n" }))).toBeNull();
+  expect(starter(build({ kind: "html" }, "", rt, { nonce: "n", designCss: css }))).not.toContain("A8501C");
+});
+
+test("the frame refuses a design that is too long or could end the style element", () => {
+  const html = (designCss: string) => build({ kind: "html" }, "", rt, { nonce: "n", designCss });
+  expect(() => html("</style><script>alert(1)</script>")).toThrow(/refused/);
+  expect(() => html("a{}<")).toThrow(/refused/);
+  expect(() => html(`:root{${"a".repeat(20000)}}`)).toThrow(/refused/);
+  // The same text for a type that takes no design is never looked at.
+  expect(() => build({ kind: "markdown" }, "x", rt, { nonce: "n", designCss: "</style>" })).not.toThrow();
+});

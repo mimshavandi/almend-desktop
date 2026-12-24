@@ -1,7 +1,9 @@
 ---
 name: artifact-design
 description: "How to design any interactive page you write as an artifact: layout, states, keyboard use, contrast, safe text."
-allowed-tools: []
+allowed-tools:
+  - artifact.*
+  - contrast.check
 license: Apache-2.0
 ---
 Rules for every `react` or `html` artifact:

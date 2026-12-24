@@ -213,6 +213,43 @@ ALTER TABLE artifact_grants ADD COLUMN paused INTEGER NOT NULL DEFAULT 0 CHECK (
         crate::assets::MIGRATION,
         // ADR-0024 Amendment E: the sites an artifact may reach.
         crate::sites::MIGRATION,
+        // ADR-0040: the design (a DESIGN.md) a version was built from, NULL for none, and the
+        // person's saved design choices per artifact. A redaction clears the design with the
+        // content. The overrides are mutable (the person changes them; no version is made).
+        r#"
+ALTER TABLE artifact_versions ADD COLUMN design TEXT;
+
+DROP TRIGGER artifact_versions_append_only;
+CREATE TRIGGER artifact_versions_append_only
+BEFORE UPDATE ON artifact_versions
+WHEN NOT (
+    OLD.redacted_at IS NULL
+    AND NEW.redacted_at IS NOT NULL
+    AND NEW.content IN (
+        'Removed: this came from a connected service and is kept for 30 days.',
+        'Removed: the service this came from was disconnected.'
+    )
+    AND NEW.origins IS NULL
+    AND NEW.files IS NULL
+    AND NEW.design IS NULL
+    AND NEW.capabilities IS OLD.capabilities
+    AND NEW.artifact_id IS OLD.artifact_id
+    AND NEW.n IS OLD.n
+    AND NEW.author IS OLD.author
+    AND NEW.parent_n IS OLD.parent_n
+    AND NEW.message_id IS OLD.message_id
+    AND NEW.created_at IS OLD.created_at
+)
+BEGIN
+    SELECT RAISE(ABORT, 'artifact_versions is append-only');
+END;
+
+CREATE TABLE artifact_design_overrides (
+    artifact_id TEXT PRIMARY KEY NOT NULL REFERENCES artifact_artifacts (id) ON DELETE CASCADE,
+    overrides   TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+) WITHOUT ROWID;
+"#,
     ]
 }
 
@@ -285,6 +322,36 @@ pub(crate) fn check_no_browser_storage(ty: &ArtifactType, text: &str) -> Result<
             }
             from = at + api.len();
         }
+    }
+    Ok(())
+}
+
+/// Refuse `capabilities` on an artifact that runs no code: the pane would ask the person for
+/// something nothing could use. A document has its own message. Model writes only.
+pub(crate) fn check_capabilities_run(ty: &ArtifactType, caps: &[ArtifactCapability]) -> Result<()> {
+    let runs_code = matches!(ty, ArtifactType::Html | ArtifactType::React);
+    if !caps.is_empty() && !runs_code && *ty != ArtifactType::Doc {
+        return Err(ArtifactError::CapabilitiesNeedCode);
+    }
+    Ok(())
+}
+
+/// Refuse a markdown artifact whose whole text is one JSON object: that is a structured
+/// document written into the wrong type, and it would be shown as raw JSON. Model writes only.
+pub(crate) fn check_markdown_is_not_json(ty: &ArtifactType, text: &str) -> Result<()> {
+    if *ty != ArtifactType::Markdown {
+        return Ok(());
+    }
+    let t = text.trim();
+    if t.starts_with('{')
+        && matches!(serde_json::from_str::<serde_json::Value>(t), Ok(v) if v.is_object())
+    {
+        return Err(ArtifactError::InvalidDoc(
+            "this markdown is a JSON object, which would be shown as raw text: write the \
+             markdown itself (headings, lists, tables), or use type `doc` with a `doc` object \
+             (see artifact_guide(\"artifact-doc\"))"
+                .into(),
+        ));
     }
     Ok(())
 }
@@ -519,13 +586,15 @@ impl<'c> ArtifactStore<'c> {
                 content,
                 files,
                 capabilities,
-            } => self.create(
+                design,
+            } => self.create_with(
                 conversation_id,
                 artifact_type,
                 title,
                 content,
                 files,
                 capabilities,
+                design.as_deref(),
                 ctx,
             ),
             ArtifactOp::Update {
@@ -539,12 +608,14 @@ impl<'c> ArtifactStore<'c> {
                 path,
                 content,
                 capabilities,
-            } => self.rewrite(
+                design,
+            } => self.rewrite_with(
                 conversation_id,
                 *id,
                 path.as_deref(),
                 content,
                 capabilities.as_deref(),
+                design.as_deref(),
                 ctx,
             ),
         }
@@ -562,6 +633,32 @@ impl<'c> ArtifactStore<'c> {
         capabilities: &[ArtifactCapability],
         ctx: &OpContext,
     ) -> Result<Applied> {
+        self.create_with(
+            conversation_id,
+            artifact_type,
+            title,
+            content,
+            files,
+            capabilities,
+            None,
+            ctx,
+        )
+    }
+
+    /// [`Self::create`] with the artifact's `DESIGN.md` (ADR-0040), for a `html` or `react` one.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_with(
+        &self,
+        conversation_id: Id,
+        artifact_type: &ArtifactType,
+        title: &str,
+        content: &str,
+        files: &[ArtifactFile],
+        capabilities: &[ArtifactCapability],
+        design: Option<&str>,
+        ctx: &OpContext,
+    ) -> Result<Applied> {
+        check_design(artifact_type, design, ctx.author)?;
         check_title(title)?;
         check_content("content", content)?;
         let content = normalise_newlines(content);
@@ -595,6 +692,8 @@ impl<'c> ArtifactStore<'c> {
             check_files(artifact_type, &files)?;
         }
         if ctx.author == Author::Model {
+            check_capabilities_run(artifact_type, capabilities)?;
+            check_markdown_is_not_json(artifact_type, &content)?;
             check_no_browser_storage(artifact_type, &content)?;
             for f in &files {
                 if let FileBody::Text(t) = &f.body {
@@ -642,6 +741,7 @@ impl<'c> ArtifactStore<'c> {
                 content: &content,
                 files: &files,
                 capabilities: &normalise_capabilities(capabilities),
+                design,
             },
             None,
             ctx,
@@ -683,10 +783,10 @@ impl<'c> ArtifactStore<'c> {
         let tx = WriteTx::begin(self.conn)?;
         ensure_in_for_model(tx.conn, id, conversation_id)?;
         let latest = latest_version(tx.conn, id)?;
-        let (target, mut notes) =
-            Target::of(&latest, path, entry_name(&artifact_type_of(tx.conn, id)?))?;
+        let ty = artifact_type_of(tx.conn, id)?;
+        let (target, mut notes) = Target::of(&latest, path, entry_name(&ty))?;
         if ctx.author == Author::Model {
-            check_no_browser_storage(&artifact_type_of(tx.conn, id)?, &new_str)?;
+            check_no_browser_storage(&ty, &new_str)?;
         }
         let text = target.text(&latest)?;
         let at = match find_unique(text, &old_str) {
@@ -704,12 +804,10 @@ impl<'c> ArtifactStore<'c> {
         content.push_str(&text[..at]);
         content.push_str(&new_str);
         content.push_str(&text[at + old_str.len()..]);
-        let content = unfence(
-            &artifact_type_of(tx.conn, id)?,
-            std::borrow::Cow::Owned(content),
-            &mut notes,
-        )
-        .into_owned();
+        if ctx.author == Author::Model {
+            check_markdown_is_not_json(&ty, &content)?;
+        }
+        let content = unfence(&ty, std::borrow::Cow::Owned(content), &mut notes).into_owned();
         let (content, files) = target.replace(&latest, content)?;
         let from = origins_of(tx.conn, id, latest.n)?;
         let version = insert_version(
@@ -720,6 +818,7 @@ impl<'c> ArtifactStore<'c> {
                 content: &content,
                 files: &files,
                 capabilities: &latest.capabilities,
+                design: latest.design.as_deref(),
             },
             Some(latest.n),
             ctx,
@@ -746,11 +845,28 @@ impl<'c> ArtifactStore<'c> {
         capabilities: Option<&[ArtifactCapability]>,
         ctx: &OpContext,
     ) -> Result<Applied> {
+        self.rewrite_with(conversation_id, id, path, content, capabilities, None, ctx)
+    }
+
+    /// [`Self::rewrite`] with a new `DESIGN.md` (ADR-0040); `None` keeps the previous version's.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rewrite_with(
+        &self,
+        conversation_id: Id,
+        id: Id,
+        path: Option<&str>,
+        content: &str,
+        capabilities: Option<&[ArtifactCapability]>,
+        design: Option<&str>,
+        ctx: &OpContext,
+    ) -> Result<Applied> {
         check_content("content", content)?;
         let content = normalise_newlines(content);
         let tx = WriteTx::begin(self.conn)?;
         ensure_in_for_model(tx.conn, id, conversation_id)?;
-        let content = if artifact_type_of(tx.conn, id)? == ArtifactType::Doc {
+        let ty = artifact_type_of(tx.conn, id)?;
+        check_design(&ty, design, ctx.author)?;
+        let content = if ty == ArtifactType::Doc {
             if capabilities.is_some_and(|c| !c.is_empty()) {
                 return Err(ArtifactError::InvalidDoc(
                     "a document takes no `capabilities`".into(),
@@ -761,13 +877,14 @@ impl<'c> ArtifactStore<'c> {
             content
         };
         if ctx.author == Author::Model {
-            check_no_browser_storage(&artifact_type_of(tx.conn, id)?, &content)?;
+            check_capabilities_run(&ty, capabilities.unwrap_or_default())?;
+            check_markdown_is_not_json(&ty, &content)?;
+            check_no_browser_storage(&ty, &content)?;
         }
         let latest = latest_version(tx.conn, id)?;
         let latest_n = latest.n;
-        let (target, mut notes) =
-            Target::of(&latest, path, entry_name(&artifact_type_of(tx.conn, id)?))?;
-        let content = unfence(&artifact_type_of(tx.conn, id)?, content, &mut notes);
+        let (target, mut notes) = Target::of(&latest, path, entry_name(&ty))?;
+        let content = unfence(&ty, content, &mut notes);
         let (content, files) = target.replace(&latest, content.into_owned())?;
         // A rewrite is usually made from the version before it, so it keeps its origins.
         let from = origins_of(tx.conn, id, latest_n)?;
@@ -781,6 +898,7 @@ impl<'c> ArtifactStore<'c> {
                 content: &content,
                 files: &files,
                 capabilities: &capabilities,
+                design: design.or(latest.design.as_deref()),
             },
             Some(latest_n),
             ctx,
@@ -817,6 +935,7 @@ impl<'c> ArtifactStore<'c> {
                 content: &restored.content,
                 files: &restored.files,
                 capabilities: &restored.capabilities,
+                design: restored.design.as_deref(),
             },
             Some(to_n),
             ctx,
@@ -850,7 +969,7 @@ impl<'c> ArtifactStore<'c> {
             .optional()?
             .ok_or(ArtifactError::NotFound { id })?;
         let mut stmt = self.conn.prepare(
-            "SELECT n, content, author, parent_n, message_id, created_at, files, capabilities
+            "SELECT n, content, author, parent_n, message_id, created_at, files, capabilities, design
              FROM artifact_versions WHERE artifact_id = ?1 ORDER BY n",
         )?;
         let versions = stmt
@@ -1213,6 +1332,7 @@ struct Body<'b> {
     content: &'b str,
     files: &'b [ArtifactFile],
     capabilities: &'b [ArtifactCapability],
+    design: Option<&'b str>,
 }
 
 /// Sorted and unique, so versions compare as sets.
@@ -1241,8 +1361,8 @@ fn insert_version(
     let created_at: String = conn.query_row(
         &format!(
             "INSERT INTO artifact_versions
-                (artifact_id, n, content, author, parent_n, message_id, created_at, origins, files, capabilities)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, {NOW}, ?7, ?8, ?9)
+                (artifact_id, n, content, author, parent_n, message_id, created_at, origins, files, capabilities, design)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, {NOW}, ?7, ?8, ?9, ?10)
              RETURNING created_at"
         ),
         params![
@@ -1255,6 +1375,7 @@ fn insert_version(
             ctx.origins.union(from).to_json(),
             files_json(body.files)?,
             capabilities_json(body.capabilities)?,
+            body.design,
         ],
         |r| r.get(0),
     )?;
@@ -1274,11 +1395,38 @@ fn insert_version(
         content: body.content.to_owned(),
         files: body.files.to_vec(),
         capabilities: body.capabilities.to_vec(),
+        design: body.design.map(str::to_owned),
         author: ctx.author,
         parent_n,
         message_id: ctx.message_id,
         created_at,
     })
+}
+
+/// A design rides only on a page that runs: `html` or `react`. A model's design is parsed (the
+/// error names what to fix) and must reach 4.5:1 for page text, muted text and the button label
+/// (ADR-0040 §5.2).
+fn check_design(ty: &ArtifactType, design: Option<&str>, author: Author) -> Result<()> {
+    let Some(text) = design else {
+        return Ok(());
+    };
+    if !matches!(ty, ArtifactType::Html | ArtifactType::React) {
+        return Err(ArtifactError::InvalidDesign(
+            "only `html` and `react` artifacts take a `design`".into(),
+        ));
+    }
+    let d = crate::design::parse(text).map_err(|e| ArtifactError::InvalidDesign(e.0))?;
+    if author == Author::Model {
+        let bad = crate::design::required_findings(&d);
+        if !bad.is_empty() {
+            let list: Vec<String> = bad.iter().map(crate::design::Finding::message).collect();
+            return Err(ArtifactError::InvalidDesign(format!(
+                "these colours are hard to read: {}. Change the colours, or start from a preset",
+                list.join("; ")
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Bump `updated_at` and return the title.
@@ -1303,7 +1451,7 @@ fn latest_n(conn: &Connection, id: Id) -> Result<u32> {
 
 fn latest_version(conn: &Connection, id: Id) -> Result<ArtifactVersion> {
     conn.query_row(
-        "SELECT n, content, author, parent_n, message_id, created_at, files, capabilities
+        "SELECT n, content, author, parent_n, message_id, created_at, files, capabilities, design
          FROM artifact_versions WHERE artifact_id = ?1 ORDER BY n DESC LIMIT 1",
         [id.to_string()],
         read_version,
@@ -1314,7 +1462,7 @@ fn latest_version(conn: &Connection, id: Id) -> Result<ArtifactVersion> {
 
 fn version(conn: &Connection, id: Id, n: u32) -> Result<ArtifactVersion> {
     conn.query_row(
-        "SELECT n, content, author, parent_n, message_id, created_at, files, capabilities
+        "SELECT n, content, author, parent_n, message_id, created_at, files, capabilities, design
          FROM artifact_versions WHERE artifact_id = ?1 AND n = ?2",
         params![id.to_string(), n],
         read_version,
@@ -1333,6 +1481,7 @@ fn read_version(r: &Row<'_>) -> rusqlite::Result<Result<ArtifactVersion>> {
     let created_at: String = r.get(5)?;
     let files: Option<String> = r.get(6)?;
     let capabilities: Option<String> = r.get(7)?;
+    let design: Option<String> = r.get(8)?;
     Ok((|| {
         Ok(ArtifactVersion {
             n,
@@ -1347,6 +1496,7 @@ fn read_version(r: &Row<'_>) -> rusqlite::Result<Result<ArtifactVersion>> {
                 Some(j) => serde_json::from_str(&j)
                     .map_err(|e| ArtifactError::Corrupt(format!("capabilities: {e}")))?,
             },
+            design,
             author: parse_author(&author)?,
             parent_n,
             message_id: message_id.as_deref().map(parse_id).transpose()?,
@@ -1400,6 +1550,59 @@ fn corrupt_sql(e: impl std::fmt::Display) -> rusqlite::Error {
 impl ArtifactStore<'_> {
     /// The origins of version `n` (ADR-0022): a caller putting its content into a run adds
     /// them to the run.
+    /// The person's saved design choices for an artifact, checked again on the way out.
+    pub fn design_overrides(&self, id: Id) -> Result<Option<crate::design::Overrides>> {
+        let json: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT overrides FROM artifact_design_overrides WHERE artifact_id = ?1",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        json.map(|j| crate::design::parse_overrides(&j).map_err(|e| ArtifactError::Corrupt(e.0)))
+            .transpose()
+    }
+
+    /// Save the person's design choices (replacing the last), after checking them. Makes no version.
+    pub fn set_design_overrides(&self, id: Id, overrides: &crate::design::Overrides) -> Result<()> {
+        let json =
+            serde_json::to_string(overrides).map_err(|e| ArtifactError::Corrupt(e.to_string()))?;
+        crate::design::parse_overrides(&json).map_err(|e| ArtifactError::InvalidDesign(e.0))?;
+        // Make sure the artifact exists, so the foreign key never decides.
+        artifact_type_of(self.conn, id)?;
+        self.conn.execute(
+            &format!(
+                "INSERT INTO artifact_design_overrides (artifact_id, overrides, updated_at)
+                 VALUES (?1, ?2, {NOW})
+                 ON CONFLICT (artifact_id) DO UPDATE SET overrides = ?2, updated_at = {NOW}"
+            ),
+            params![id.to_string(), json],
+        )?;
+        Ok(())
+    }
+
+    /// The CSS for version `n`'s design with the person's choices on top, or `None` when the
+    /// version has no design (it then looks as it did before designs existed).
+    pub fn design_css(
+        &self,
+        id: Id,
+        n: u32,
+        mode: crate::design::Mode,
+    ) -> Result<Option<crate::design::Compiled>> {
+        let v = version(self.conn, id, n)?;
+        let Some(text) = v.design else {
+            return Ok(None);
+        };
+        let mut d = crate::design::parse(&text).map_err(|e| ArtifactError::Corrupt(e.0))?;
+        if let Some(o) = self.design_overrides(id)? {
+            d = d
+                .with_overrides(&o)
+                .map_err(|e| ArtifactError::Corrupt(e.0))?;
+        }
+        Ok(Some(crate::design::compile(&d, mode)))
+    }
+
     pub fn version_origins(&self, id: Id, n: u32) -> Result<Origins> {
         origins_of(self.conn, id, n)
     }
@@ -1446,7 +1649,7 @@ pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Resul
                 changed += conn.execute(
                     &format!(
                         "UPDATE artifact_versions SET content = ?3, redacted_at = {NOW}, \
-                         origins = NULL, files = NULL WHERE artifact_id = ?1 AND n = ?2"
+                         origins = NULL, files = NULL, design = NULL WHERE artifact_id = ?1 AND n = ?2"
                     ),
                     params![id, n, removal.marker()],
                 )?;
@@ -1616,6 +1819,7 @@ pub(crate) mod tests {
             .apply(
                 conv,
                 &ArtifactOp::Create {
+                    design: None,
                     capabilities: Vec::new(),
                     files: Vec::new(),
                     artifact_type: ArtifactType::Html,
@@ -1655,6 +1859,7 @@ pub(crate) mod tests {
             .apply(
                 conv,
                 &ArtifactOp::Create {
+                    design: None,
                     capabilities: Vec::new(),
                     files: Vec::new(),
                     artifact_type: ArtifactType::Mermaid,
@@ -1811,6 +2016,7 @@ pub(crate) mod tests {
             .apply(
                 conv,
                 &ArtifactOp::Rewrite {
+                    design: None,
                     id,
                     path: None,
                     content: format!("```mermaid\n{DIAGRAM}\n```"),
@@ -1845,6 +2051,162 @@ pub(crate) mod tests {
         );
     }
 
+    fn model_create(
+        store: &ArtifactStore<'_>,
+        artifact_type: ArtifactType,
+        content: &str,
+        capabilities: Vec<ArtifactCapability>,
+    ) -> Result<Applied> {
+        store.apply(
+            Id::new(),
+            &ArtifactOp::Create {
+                design: None,
+                capabilities,
+                files: Vec::new(),
+                artifact_type,
+                title: "Meal Plan".into(),
+                content: content.into(),
+            },
+            &OpContext::model(None),
+        )
+    }
+
+    #[test]
+    fn markdown_that_is_one_json_object_is_refused_and_says_what_to_do() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let json = r#"{"title": "Plan", "sections": [{"heading": "Meal Plan"}]}"#;
+        let e = model_create(&store, ArtifactType::Markdown, json, vec![]).unwrap_err();
+        let text = e.to_string();
+        assert!(
+            text.contains("JSON object") && text.contains("type `doc`"),
+            "{text}"
+        );
+        assert!(!text.contains("Meal Plan"), "the text isn't echoed: {text}");
+        // Real markdown, and markdown that merely mentions braces, are kept.
+        for ok in [
+            "# Plan\n\n- eggs",
+            "{not json} is fine",
+            "[1, 2]",
+            "{\"a\": 1} and more",
+        ] {
+            model_create(&store, ArtifactType::Markdown, ok, vec![]).unwrap();
+        }
+        // Code in JSON is code, not markdown.
+        model_create(
+            &store,
+            ArtifactType::Code {
+                language: "json".into(),
+            },
+            json,
+            vec![],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn the_update_path_keeps_the_same_two_rules() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let made = |ty, content: &str, caps| {
+            store
+                .apply(
+                    conv,
+                    &ArtifactOp::Create {
+                        design: None,
+                        capabilities: caps,
+                        files: Vec::new(),
+                        artifact_type: ty,
+                        title: "T".into(),
+                        content: content.into(),
+                    },
+                    &OpContext::user(),
+                )
+                .unwrap()
+                .artifact_id
+        };
+        // Markdown turned into a JSON object by an edit, or by a rewrite, is refused.
+        let md = made(ArtifactType::Markdown, "# Plan\nTODO", vec![]);
+        let edit = |old: &str, new: &str| {
+            store.apply(
+                conv,
+                &ArtifactOp::Update {
+                    id: md,
+                    path: None,
+                    old_str: old.into(),
+                    new_str: new.into(),
+                },
+                &OpContext::model(None),
+            )
+        };
+        assert!(edit("# Plan\nTODO", "{\"a\": 1}").is_err());
+        edit("TODO", "- eggs").unwrap();
+        let rewrite = |content: &str, caps: Option<Vec<ArtifactCapability>>, id| {
+            store.apply(
+                conv,
+                &ArtifactOp::Rewrite {
+                    design: None,
+                    id,
+                    path: None,
+                    content: content.into(),
+                    capabilities: caps,
+                },
+                &OpContext::model(None),
+            )
+        };
+        assert!(rewrite("{\"a\": 1}", None, md).is_err());
+        // Capabilities on a code artifact are refused on a rewrite; none passes, even on an
+        // artifact an older version stored with some.
+        let code = made(
+            ArtifactType::Code {
+                language: "text".into(),
+            },
+            "x",
+            vec![ArtifactCapability::Storage],
+        );
+        let e = rewrite("y", Some(vec![ArtifactCapability::Storage]), code).unwrap_err();
+        assert!(matches!(e, ArtifactError::CapabilitiesNeedCode), "{e}");
+        rewrite("y", None, code).unwrap();
+        rewrite("z", Some(vec![]), code).unwrap();
+    }
+
+    #[test]
+    fn a_document_with_capabilities_is_refused_on_create_and_rewrite() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let doc = r#"{"schema":"almend.doc/1","title":"T","blocks":[{"type":"paragraph","content":[{"type":"text","text":"hi"}]}]}"#;
+        let e = model_create(
+            &store,
+            ArtifactType::Doc,
+            doc,
+            vec![ArtifactCapability::Storage],
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("takes no `capabilities`"), "{e}");
+    }
+
+    #[test]
+    fn capabilities_on_an_artifact_that_runs_no_code_are_refused() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let storage = vec![ArtifactCapability::Storage];
+        for ty in [
+            ArtifactType::Code {
+                language: "text".into(),
+            },
+            ArtifactType::Markdown,
+            ArtifactType::Svg,
+            ArtifactType::Mermaid,
+        ] {
+            let e = model_create(&store, ty, "x", storage.clone()).unwrap_err();
+            assert!(matches!(e, ArtifactError::CapabilitiesNeedCode), "{e}");
+        }
+        for ty in [ArtifactType::Html, ArtifactType::React] {
+            model_create(&store, ty, "x", storage.clone()).unwrap();
+        }
+    }
+
     #[test]
     fn create_writes_v1_without_parent() {
         let conn = db();
@@ -1855,6 +2217,7 @@ pub(crate) mod tests {
             .apply(
                 conv,
                 &ArtifactOp::Create {
+                    design: None,
                     capabilities: Vec::new(),
                     files: Vec::new(),
                     artifact_type: ArtifactType::Code {
@@ -1981,6 +2344,7 @@ pub(crate) mod tests {
             .apply(
                 conv,
                 &ArtifactOp::Rewrite {
+                    design: None,
                     capabilities: None,
                     path: None,
                     id,
@@ -2055,6 +2419,7 @@ pub(crate) mod tests {
             .apply(
                 conv_a,
                 &ArtifactOp::Rewrite {
+                    design: None,
                     capabilities: None,
                     path: None,
                     id: Id::new(),
@@ -3193,6 +3558,245 @@ mod capability_tests {
         assert!(
             c.execute(
                 "UPDATE artifact_versions SET capabilities = NULL WHERE artifact_id = ?1",
+                [id.to_string()]
+            )
+            .is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod design_tests {
+    use super::tests::db;
+    use super::*;
+    use crate::design::{Mode, Overrides};
+    use dn_core::origin::MARKER_REVOKED;
+
+    const WARM: &str = "---\nname: Trip\ncolors:\n  primary: \"#A8501C\"\nspacing: { density: roomy }\n---\n## Overview\nWarm.\n";
+
+    fn make(
+        store: &ArtifactStore<'_>,
+        conv: Id,
+        ty: ArtifactType,
+        design: Option<&str>,
+    ) -> Result<Id> {
+        store
+            .create_with(
+                conv,
+                &ty,
+                "Page",
+                "<p>x</p>",
+                &[],
+                &[],
+                design,
+                &OpContext::model(None),
+            )
+            .map(|a| a.artifact_id)
+    }
+
+    #[test]
+    fn a_design_is_stored_with_its_version_and_carried_forward() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let id = make(&store, conv, ArtifactType::Html, Some(WARM)).unwrap();
+        assert_eq!(store.latest(id).unwrap().design.as_deref(), Some(WARM));
+        // An edit, a rewrite with no design, and a rollback keep it.
+        let u = store
+            .update(conv, id, None, "x", "y", &OpContext::model(None))
+            .unwrap();
+        assert_eq!(u.version.design.as_deref(), Some(WARM));
+        let r = store
+            .rewrite(conv, id, None, "<p>z</p>", None, &OpContext::model(None))
+            .unwrap();
+        assert_eq!(r.version.design.as_deref(), Some(WARM));
+        // A rewrite with a new design replaces it for that version only.
+        let preset = crate::design::preset("forest").unwrap();
+        let r2 = store
+            .rewrite_with(
+                conv,
+                id,
+                None,
+                "<p>w</p>",
+                None,
+                Some(preset),
+                &OpContext::model(None),
+            )
+            .unwrap();
+        assert_eq!(r2.version.design.as_deref(), Some(preset));
+        let back = store
+            .rollback(conv, id, 1, &OpContext::model(None))
+            .unwrap();
+        assert_eq!(back.version.design.as_deref(), Some(WARM));
+        assert_eq!(
+            store.get(id).unwrap().versions[0].design.as_deref(),
+            Some(WARM)
+        );
+    }
+
+    #[test]
+    fn an_artifact_with_no_design_has_none() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let id = make(&store, Id::new(), ArtifactType::React, None).unwrap();
+        assert!(store.latest(id).unwrap().design.is_none());
+        assert!(store.design_css(id, 1, Mode::System).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_bad_design_is_refused_with_a_reason_for_the_model() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let e = make(&store, conv, ArtifactType::Html, Some("name: x")).unwrap_err();
+        assert!(
+            matches!(&e, ArtifactError::InvalidDesign(m) if m.contains("---")),
+            "{e}"
+        );
+        let hard =
+            "---\nname: X\ncolors:\n  primary: \"#FFFF00\"\n  on-primary: \"#FFFFFF\"\n---\n";
+        let e = make(&store, conv, ArtifactType::Html, Some(hard)).unwrap_err();
+        assert!(e.to_string().contains("4.5:1"), "{e}");
+        // Only pages that run take one.
+        let e = make(&store, conv, ArtifactType::Markdown, Some(WARM)).unwrap_err();
+        assert!(e.to_string().contains("only `html` and `react`"), "{e}");
+        let e = make(&store, conv, ArtifactType::Svg, Some(WARM)).unwrap_err();
+        assert!(matches!(e, ArtifactError::InvalidDesign(_)));
+        // A rewrite is checked the same way.
+        let id = make(&store, conv, ArtifactType::Html, None).unwrap();
+        let e = store
+            .rewrite_with(
+                conv,
+                id,
+                None,
+                "x",
+                None,
+                Some("nope"),
+                &OpContext::model(None),
+            )
+            .unwrap_err();
+        assert!(matches!(e, ArtifactError::InvalidDesign(_)));
+        assert_eq!(store.get(id).unwrap().versions.len(), 1);
+    }
+
+    #[test]
+    fn the_css_is_the_designs_with_the_persons_choices_on_top() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let id = make(&store, Id::new(), ArtifactType::Html, Some(WARM)).unwrap();
+        let css = store.design_css(id, 1, Mode::Light).unwrap().unwrap().css;
+        assert!(css.contains("--dn-color-accent:#A8501C;"));
+        assert!(css.contains("--dn-space-8:40px;"));
+        let o = Overrides {
+            primary: Some("#1F7A4D".into()),
+            density: Some(crate::design::Density::Compact),
+            ..Overrides::default()
+        };
+        store.set_design_overrides(id, &o).unwrap();
+        assert_eq!(store.design_overrides(id).unwrap(), Some(o.clone()));
+        let css = store.design_css(id, 1, Mode::Light).unwrap().unwrap().css;
+        assert!(css.contains("--dn-color-accent:#1F7A4D;"));
+        assert!(css.contains("--dn-space-8:32px;"));
+        // Saving again replaces; no version was made.
+        store
+            .set_design_overrides(id, &Overrides::default())
+            .unwrap();
+        assert_eq!(
+            store.design_overrides(id).unwrap(),
+            Some(Overrides::default())
+        );
+        assert_eq!(store.get(id).unwrap().versions.len(), 1);
+        // A value that is not a colour is refused, and so is an unknown artifact.
+        let bad = Overrides {
+            primary: Some("red".into()),
+            ..Overrides::default()
+        };
+        assert!(matches!(
+            store.set_design_overrides(id, &bad),
+            Err(ArtifactError::InvalidDesign(_))
+        ));
+        assert!(matches!(
+            store.set_design_overrides(Id::new(), &Overrides::default()),
+            Err(ArtifactError::NotFound { .. })
+        ));
+    }
+
+    #[test]
+    fn a_blob_changed_behind_the_stores_back_is_not_trusted_on_read() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let id = make(&store, Id::new(), ArtifactType::Html, Some(WARM)).unwrap();
+        store
+            .set_design_overrides(id, &Overrides::default())
+            .unwrap();
+        conn.execute(
+            "UPDATE artifact_design_overrides SET overrides = '{\"primary\":\"url(x)\"}'",
+            [],
+        )
+        .unwrap();
+        assert!(matches!(
+            store.design_overrides(id),
+            Err(ArtifactError::Corrupt(_))
+        ));
+        assert!(store.design_css(id, 1, Mode::Light).is_err());
+    }
+
+    #[test]
+    fn deleting_the_artifact_deletes_its_overrides_and_a_redaction_clears_the_design() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let origin = OriginId::mcp("gmail").unwrap();
+        let tagged = OpContext::model(None).with_origins(Origins::one(
+            origin.clone(),
+            Stamp {
+                generation: 0,
+                first_at_ms: 1,
+            },
+        ));
+        let a = store
+            .create_with(
+                conv,
+                &ArtifactType::Html,
+                "T",
+                "mail text",
+                &[],
+                &[],
+                Some(WARM),
+                &tagged,
+            )
+            .unwrap();
+        store
+            .set_design_overrides(a.artifact_id, &Overrides::default())
+            .unwrap();
+        remove_by_origin(
+            &conn,
+            &Removal::Revoke {
+                origin,
+                up_to_generation: 0,
+            },
+        )
+        .unwrap();
+        let v = store.latest(a.artifact_id).unwrap();
+        assert_eq!(v.content, MARKER_REVOKED);
+        assert!(v.design.is_none(), "the design goes with the content");
+        store.delete_conversation(conv).unwrap();
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM artifact_design_overrides", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn a_version_still_cannot_be_changed_after_it_is_written() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let id = make(&store, Id::new(), ArtifactType::Html, Some(WARM)).unwrap();
+        assert!(
+            conn.execute(
+                "UPDATE artifact_versions SET design = 'other' WHERE artifact_id = ?1",
                 [id.to_string()]
             )
             .is_err()

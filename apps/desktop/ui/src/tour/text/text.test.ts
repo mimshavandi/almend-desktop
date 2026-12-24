@@ -62,14 +62,14 @@ describe("the tour's text in every language", () => {
   });
 
   it("the controls are called what the app's own English labels say, in every language, until the controls are translated", () => {
-    // SetDefault.tsx: "Use for Chat" and "Set as default"; Settings: "Settings › General › Help and legal".
+    // SetDefault.tsx: "Use for Chat" and "Set as default"; Settings: "Settings › About › Help and legal".
     expect(en.controls).toEqual({
       downloadModel: "Download model",
       open: "Open",
       useForChat: "Use for new chats",
       setAsDefault: "Set as default",
       chat: "New chats",
-      settingsPath: "Settings › General › Help and legal",
+      settingsPath: "Settings › About › Help and legal",
       skillSummarize: "Summarize",
       skillWriteEmail: "Write email",
     });
@@ -143,7 +143,7 @@ describe("the tour's text in every language", () => {
     expect(t.chooseModel.menu).toBe(
       "Your model is ready. Almend never picks one for you, so open <strong>Set as default</strong> and choose <strong>New chats</strong> to answer chats with it.",
     );
-    expect(t.toasts.stopped).toBe("Tour stopped. Replay it in Settings › General › Help and legal. Your checklist is in the sidebar.");
+    expect(t.toasts.stopped).toBe("Tour stopped. Replay it in Settings › About › Help and legal. Your checklist is in the sidebar.");
     expect(t.card.progress("3", "4")).toBe("3 of 4 essentials done");
   });
 });

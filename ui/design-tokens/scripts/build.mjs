@@ -1,6 +1,7 @@
 // Generates tokens.css + tokens.ts from tokens.json and verifies WCAG contrast pairs.
 // Usage: node scripts/build.mjs            (write files)
 //        node scripts/build.mjs --check    (fail if files are stale or contrast fails)
+import { baseProblems, minify as baseMinify, selfTest as baseSelfTest } from "./base-check.mjs";
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -136,7 +137,22 @@ export const ARTIFACT_STYLE = ${JSON.stringify(artifact, null, 2)} as const;
 export type ArtifactTheme = keyof typeof ARTIFACT_STYLE;
 `;
 
-const out = { "tokens.css": css, "tokens.ts": ts, "artifact-tokens.css": artifactCss, "artifact-tokens.ts": artifactTs };
+// The base layer (ADR-0024 Amendment D, D.8 item 1): one @layer dn-base block, :where() selectors only,
+// allowlisted tokens only, no forbidden construct, and within the size budget (D.6).
+const BASE_BUDGET = 5000;
+const baseSrc = readFileSync(join(root, "artifact-base.css"), "utf8");
+const baseFail = (list) => { for (const m of list) console.error(`artifact-base.css: ${m}`); process.exit(1); };
+const selfBad = baseSelfTest(allowlist);
+if (selfBad.length) { for (const m of selfBad) console.error(`base-check self-test: ${m}`); process.exit(1); }
+const baseBad = baseProblems(baseSrc, allowlist, BASE_BUDGET);
+if (baseBad.length) baseFail(baseBad);
+const baseMin = baseMinify(baseSrc);
+const baseTs = `// GENERATED from artifact-base.css by scripts/build.mjs — do not edit. ADR-0024 Amendment D.
+/** The base layer html and react artifact documents get after the starter tokens, minified. */
+export const ARTIFACT_BASE = ${JSON.stringify(baseMin)};
+`;
+
+const out = { "tokens.css": css, "tokens.ts": ts, "artifact-tokens.css": artifactCss, "artifact-tokens.ts": artifactTs, "artifact-base.ts": baseTs };
 let stale = false;
 for (const [f, body] of Object.entries(out)) {
   const p = join(root, f);

@@ -37,6 +37,17 @@ impl Default for FakeChatModel {
     }
 }
 
+/// How long the fake "loads" before it answers, standing in for a local model's weights:
+/// zero unless `ALMEND_FAKE_LOAD_MS` says (the e2e suite sets it to see the loading state).
+pub fn load_delay() -> Duration {
+    let ms = std::env::var("ALMEND_FAKE_LOAD_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0)
+        .min(10_000);
+    Duration::from_millis(ms)
+}
+
 /// First line of the HTML artifact the fake makes ("make an HTML artifact"), then the
 /// update it applies ("update the artifact"). The e2e suite checks for these strings.
 pub const FAKE_ARTIFACT_V1: &str = "Version one";
@@ -205,6 +216,51 @@ impl FakeChatModel {
         }
         let offered = |name: &str| req.tools.iter().any(|t| t.name == name);
         let last = req.messages.last();
+        let asked = req
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.role == Role::User)
+            .map(|m| text_of(m).to_lowercase())
+            .unwrap_or_default();
+        // "make runaway artifacts": a model that makes the same artifact over and over, each time
+        // a little different. The agent stops it (the e2e checks the note and the tab strip).
+        if asked.contains("runaway artifacts") && offered("artifact_create") {
+            let n = req.messages.iter().filter(|m| m.role == Role::Tool).count();
+            return (
+                "Making another one.".into(),
+                Some(ToolCall {
+                    id: format!("fake_runaway_{n}"),
+                    name: "artifact_create".into(),
+                    arguments: serde_json::json!({
+                        "type": "code",
+                        "language": "text",
+                        "title": "Meal Plan",
+                        "content": format!("Meal plan, attempt {n}"),
+                    }),
+                }),
+            );
+        }
+        // "make a refused artifact": a code file that asks for storage, which the store refuses.
+        if asked.contains("refused artifact")
+            && offered("artifact_create")
+            && last.is_some_and(|m| m.role != Role::Tool)
+        {
+            return (
+                "Making a refused artifact.".into(),
+                Some(ToolCall {
+                    id: "fake_refused".into(),
+                    name: "artifact_create".into(),
+                    arguments: serde_json::json!({
+                        "type": "code",
+                        "language": "text",
+                        "title": "Shopping List",
+                        "content": "eggs, milk",
+                        "capabilities": ["storage"],
+                    }),
+                }),
+            );
+        }
         if let Some(m) = last.filter(|m| m.role == Role::Tool) {
             let ok = text_of(m).contains("\"ok\":true");
             return (
@@ -435,6 +491,15 @@ impl ChatModel for FakeChatModel {
             .iter()
             .map(|m| m.content.len() as u32)
             .sum::<u32>();
+        // The e2e suite's two stand-ins for a model that is slow to start and for a stream
+        // that dies: the last message asks for them.
+        let asked = req
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.role == Role::User)
+            .map(text_of)
+            .unwrap_or_default();
         Box::pin(FakeStream {
             output_tokens: chunks.len() as u32,
             input_tokens,
@@ -442,13 +507,28 @@ impl ChatModel for FakeChatModel {
             tool_call,
             delay: self.delay,
             sleep: None,
+            first_wait: asked.contains("take your time").then_some(FIRST_TOKEN_WAIT),
+            drop_after: asked
+                .contains("drop the stream")
+                .then_some(DROP_AFTER_CHUNKS),
+            sent: 0,
             done_reason: FinishReason::Stop,
             done: false,
         })
     }
 }
 
+/// "take your time": nothing arrives for this long, as from a big model reading the prompt.
+const FIRST_TOKEN_WAIT: Duration = Duration::from_millis(3_000);
+/// "drop the stream": the connection dies after this many chunks.
+const DROP_AFTER_CHUNKS: usize = 8;
+
 struct FakeStream {
+    /// Silence before the first chunk, once.
+    first_wait: Option<Duration>,
+    /// The stream fails after this many chunks.
+    drop_after: Option<usize>,
+    sent: usize,
     chunks: VecDeque<String>,
     tool_call: Option<ToolCall>,
     delay: Duration,
@@ -465,6 +545,24 @@ impl futures_core::Stream for FakeStream {
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         if self.done {
             return Poll::Ready(None);
+        }
+        if let Some(wait) = self.first_wait {
+            let sleep = self
+                .sleep
+                .get_or_insert_with(|| Box::pin(tokio::time::sleep(wait)));
+            if sleep.as_mut().poll(cx).is_pending() {
+                return Poll::Pending;
+            }
+            self.sleep = None;
+            self.first_wait = None;
+        }
+        if self.drop_after.is_some_and(|n| self.sent >= n) {
+            self.done = true;
+            return Poll::Ready(Some(Err(dn_core::CoreError::ModelUnavailable {
+                user_message: "The connection to the model was lost.".into(),
+                developer_message: "dev fake: the stream was dropped on request".into(),
+                recovery: vec![],
+            })));
         }
         if !self.delay.is_zero() {
             let delay = self.delay;
@@ -483,7 +581,10 @@ impl futures_core::Stream for FakeStream {
             return Poll::Ready(Some(Ok(StreamEvent::ToolCall { call })));
         }
         Poll::Ready(Some(Ok(match self.chunks.pop_front() {
-            Some(text) => StreamEvent::TextDelta { text },
+            Some(text) => {
+                self.sent += 1;
+                StreamEvent::TextDelta { text }
+            }
             None => {
                 self.done = true;
                 StreamEvent::Done {
@@ -552,6 +653,33 @@ mod tests {
             applied.version.capabilities,
             [dn_core::artifact::ArtifactCapability::Storage]
         );
+    }
+
+    /// The e2e's refused artifact is refused by the real store (so its card shows Failed), and
+    /// its runaway one is the same call each time with only its text changing.
+    #[test]
+    fn the_refused_and_runaway_artifacts_do_what_the_e2e_expects() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        for m in dn_artifacts::migrations() {
+            conn.execute_batch(m).unwrap();
+        }
+        let store = dn_artifacts::ArtifactStore::new(&conn);
+        let tools = dn_artifacts::protocol::tool_specs();
+        for (prompt, refused) in [
+            ("Make a refused artifact", true),
+            ("Make runaway artifacts", false),
+        ] {
+            let mut req = test_support::request(prompt);
+            req.tools = tools.clone();
+            let (_, call) = FakeChatModel::plan(&req);
+            let r = dn_artifacts::execute_tool_call(
+                &store,
+                dn_core::Id::new(),
+                &call.unwrap(),
+                &dn_artifacts::OpContext::model(None),
+            );
+            assert_eq!(r.is_err(), refused, "{prompt}");
+        }
     }
 
     /// The e2e's model artifact asks for the model, and its revision keeps that (#863).

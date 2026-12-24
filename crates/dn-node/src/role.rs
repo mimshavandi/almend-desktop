@@ -139,6 +139,74 @@ fn keep(store: &dyn SecretStore, licence_text: &str, now: i64) -> Result<String,
     licence::add(store, licence::trusted(), licence_text, now, None)
 }
 
+fn open_store(
+    data_dir: &Path,
+    env: server::Env<'_>,
+) -> Result<Box<dyn server::ServerStore>, String> {
+    config::check_private_dir(data_dir)?;
+    let config = NodeConfig::load(data_dir)?;
+    server::open(&config.secrets.choice(), data_dir, env)
+        .map_err(|e| format!("couldn't open the secret store: {e}"))
+}
+
+/// Replaces the licence of the Node this computer holds, through the Node's own check (so a
+/// licence that ends earlier than the one in use is refused), and keeps the refresh token
+/// that came with it (ADR-0041 §6). A running Node picks it up at its next check.
+pub fn replace_licence(
+    data_dir: &Path,
+    licence_text: &str,
+    refresh_token: Option<&str>,
+    env: server::Env<'_>,
+    now: i64,
+) -> Result<String, String> {
+    let store = open_store(data_dir, env)?;
+    let recorded = licence::newest_recorded_in(&data_dir.join(config::DATABASE_FILE));
+    let message = licence::add(&*store, licence::trusted(), licence_text, now, recorded)?;
+    if let Some(token) = refresh_token {
+        licence::keep_refresh_token(&*store, token)?;
+    }
+    Ok(message)
+}
+
+/// Keeps the refresh token of a licence that was just activated.
+pub fn keep_refresh_token(
+    data_dir: &Path,
+    refresh_token: &str,
+    env: server::Env<'_>,
+) -> Result<(), String> {
+    licence::keep_refresh_token(&*open_store(data_dir, env)?, refresh_token)
+}
+
+/// The refresh token, for the Plan screen's subscription page. `None` for a licence without one.
+pub fn refresh_token(
+    data_dir: &Path,
+    env: server::Env<'_>,
+) -> Result<Option<dn_secrets::Secret>, String> {
+    open_store(data_dir, env)?
+        .get(&licence::refresh_id())
+        .map_err(|e| format!("the secret store couldn't be read ({e})"))
+}
+
+/// What the licence service last said about the subscription.
+pub fn subscription(
+    data_dir: &Path,
+    env: server::Env<'_>,
+) -> Result<Option<licence::Subscription>, String> {
+    licence::subscription(&*open_store(data_dir, env)?)
+}
+
+/// Keeps what a refresh the app made brought (when the Node isn't running to make it).
+pub fn apply_refresh(
+    data_dir: &Path,
+    answer: &licence::RefreshAnswer,
+    env: server::Env<'_>,
+    now: i64,
+) -> Result<String, String> {
+    let store = open_store(data_dir, env)?;
+    let recorded = licence::newest_recorded_in(&data_dir.join(config::DATABASE_FILE));
+    licence::apply_refresh(&*store, licence::trusted(), answer, now, recorded)
+}
+
 /// "Delete all local data" for the role: the Node's keys, licence, database and folder.
 /// The Node must not be running (the app doesn't start it yet; when it does, it stops it
 /// first). Nothing happens when this computer holds no role.

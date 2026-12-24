@@ -29,6 +29,8 @@ export interface RunActivity {
   lastAt: number;
   /** Characters of reasoning received so far. */
   reasoning: number;
+  /** The model whose weights are being loaded right now (its reference), or null. */
+  loading: string | null;
 }
 
 export interface ChatState {
@@ -81,6 +83,7 @@ function applyActivity(a: RunActivity, ev: ChatEvent, at: number): RunActivity |
     ...a,
     lastAt: at,
     reasoning: ev.type === "reasoning_delta" ? a.reasoning + [...ev.text].length : a.reasoning,
+    loading: ev.type === "model_loading" ? ev.model : ev.type === "model_loaded" ? null : a.loading,
   };
 }
 
@@ -107,6 +110,8 @@ function applyEvent(m: StoredMessage, ev: ChatEvent): StoredMessage {
       };
     case "error":
       return { ...m, status: "error", finish_reason: "error", error: ev.message };
+    case "model_loading":
+    case "model_loaded":
     case "artifact_changed":
     case "summarising":
     case "summarised":
@@ -202,7 +207,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       const buffered = state.pending[assistant.id] ?? [];
       let tools = state.tools;
       let sum: Pick<ChatState, "summary" | "summarising"> = state;
-      let activity: RunActivity | null = { id: assistant.id, since: action.at, lastAt: action.at, reasoning: 0 };
+      let activity: RunActivity | null = { id: assistant.id, since: action.at, lastAt: action.at, reasoning: 0, loading: null };
       for (const ev of buffered) {
         assistant = applyEvent(assistant, ev);
         tools = applyTools(tools, ev);
@@ -270,5 +275,5 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
 /** Regenerate is offered on the last message when it is a finished assistant answer. */
 export function canRegenerate(state: ChatState): boolean {
   const last = state.messages[state.messages.length - 1];
-  return state.streamingId === null && last !== undefined && last.role === "assistant";
+  return state.streamingId === null && !state.awaiting && last !== undefined && last.role === "assistant";
 }

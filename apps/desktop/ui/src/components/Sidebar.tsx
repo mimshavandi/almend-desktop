@@ -45,11 +45,14 @@ interface Props {
 }
 
 export function Sidebar(p: Props) {
-  // The pinned projects, by name. The open project stays in the list while it is open, marked
-  // "not pinned", so the page you are on is never missing from the navigation.
+  // The pinned projects, by name: only those, so the list matches its heading.
   const shownProjects = p.projects
-    .filter((x) => p.pinnedProjects.includes(x.id) || x.id === p.activeProject)
+    .filter((x) => p.pinnedProjects.includes(x.id))
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+  // A project page that has no row in the list (not pinned, or still being made) keeps the
+  // page you are on in the navigation by marking Projects as the current entry.
+  const projectsCurrent =
+    p.projectsOpen || (p.activeProject !== null && (p.activeProject === "new" || !p.pinnedProjects.includes(p.activeProject)));
   return (
     <nav className="sidebar" aria-label="Chats">
       <button
@@ -66,8 +69,8 @@ export function Sidebar(p: Props) {
 
       <button
         type="button"
-        className={p.projectsOpen ? "nav active" : "nav"}
-        aria-current={p.projectsOpen ? "page" : undefined}
+        className={projectsCurrent ? "nav active" : "nav"}
+        aria-current={projectsCurrent ? "page" : undefined}
         onClick={p.onOpenProjects}
         data-testid="open-projects"
         data-tour="projects"
@@ -119,7 +122,6 @@ export function Sidebar(p: Props) {
                       >
                         <Folder {...ICON} aria-hidden="true" />
                         <span className="project-open-name">{x.name}</span>
-                        {!p.pinnedProjects.includes(x.id) && <span className="conv-tag">not pinned</span>}
                       </button>
                     </li>
                   );
