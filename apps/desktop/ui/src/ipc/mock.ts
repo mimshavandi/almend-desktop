@@ -724,7 +724,17 @@ export function createMockApi(): Api {
       onEvent({ type: "text_delta", message_id: a.id, offset, text: w });
       timers.set(cid, window.setTimeout(tick, 18));
     };
-    timers.set(cid, window.setTimeout(tick, 120));
+    // "take your time": the model loads for a while, then thinks before its first word (what a
+    // big local model does), so the row's Loading and Thinking states can be seen here.
+    if (/take your time/i.test(q)) {
+      onEvent({ type: "model_loading", message_id: a.id, model: "local:dev-fake" });
+      timers.set(cid, window.setTimeout(() => {
+        onEvent({ type: "model_loaded", message_id: a.id });
+        timers.set(cid, window.setTimeout(tick, 6000));
+      }, 5000));
+    } else {
+      timers.set(cid, window.setTimeout(tick, 120));
+    }
     return () => {
       window.clearTimeout(timers.get(cid));
       timers.delete(cid);

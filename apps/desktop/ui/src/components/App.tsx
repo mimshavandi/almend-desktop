@@ -245,6 +245,28 @@ function Shell({
     const c = isIpcError(e) ? e.consent : undefined;
     setConsent(c?.server_id != null ? { server_id: c.server_id, name: c.name } : null);
   };
+  /**
+   * A turn that couldn't start. "Busy" means an answer is running in this chat that the screen
+   * isn't showing (another window started it, or this one lost track): it is loaded and shown,
+   * with its progress and Stop, instead of an error with nothing behind it.
+   */
+  const showRunningOrFail = async (id: Id, e: unknown, created = false) => {
+    if (isIpcError(e) && e.code === "busy") {
+      try {
+        const messages = await api.listMessages(id);
+        // Only into the chat that is open. A chat this very call created may not be in the
+        // ref yet (it updates on the next render); an empty new chat is never reopened.
+        const stillHere = openIdRef.current === id || (created && openIdRef.current === null);
+        if (stillHere && messages.some((m) => m.status === "streaming")) {
+          dispatch({ kind: "open", conversationId: id, messages, summary: chat.summary });
+          return;
+        }
+      } catch {
+        // Falls through to the error below.
+      }
+    }
+    failed(e);
+  };
   // Answers that failed because nobody knows the model's context size (design ContextSize):
   // message id → model ref; and the models whose size was saved since.
   const [contextNeeded, setContextNeeded] = useState<Record<Id, string>>({});
@@ -273,6 +295,8 @@ function Shell({
   const tabsByChatRef = useRef(tabsByChat);
   tabsByChatRef.current = tabsByChat;
   const openIdRef = useRef<Id | null>(null);
+  // A retry is starting (set synchronously, unlike chat.awaiting, which a double click outruns).
+  const retrying = useRef(false);
   const announceRef = useRef<((msg: string) => void) | null>(null);
   const shownApprovals = useRef<Set<Id>>(new Set());
   openIdRef.current = chat.conversationId;
@@ -794,9 +818,11 @@ function Shell({
       setError(null);
       setConsent(null);
       dispatch({ kind: "sending" });
+      let id = chat.conversationId;
+      let created = false;
       try {
-        let id = chat.conversationId;
         if (id === null) {
+          created = true;
           // The picked model is set when the chat is created, so one that can't answer
           // creates nothing (#944).
           const c = await api.createConversation(newChatProject, pendingModel);
@@ -812,7 +838,8 @@ function Shell({
         return true;
       } catch (e) {
         dispatch({ kind: "turn_failed" });
-        failed(e);
+        if (id !== null) await showRunningOrFail(id, e, created);
+        else failed(e);
         return false;
       }
     },
@@ -912,7 +939,10 @@ function Shell({
 
   const regenerate = useCallback(async () => {
     const id = chat.conversationId;
-    if (id === null) return;
+    // One retry at a time: a second press while the first is starting does nothing. The ref
+    // is set at once, so two presses inside one render (a double click) can't both pass.
+    if (id === null || retrying.current || chat.awaiting || chat.streamingId !== null) return;
+    retrying.current = true;
     setError(null);
     dispatch({ kind: "sending" });
     try {
@@ -921,9 +951,11 @@ function Shell({
       noteAnswerSkill(turn);
     } catch (e) {
       dispatch({ kind: "turn_failed" });
-      failed(e);
+      await showRunningOrFail(id, e);
+    } finally {
+      retrying.current = false;
     }
-  }, [api, chat.conversationId, onEvent, noteAnswerSkill]);
+  }, [api, chat.conversationId, chat.awaiting, chat.streamingId, onEvent, noteAnswerSkill]);
 
   /** Edits a sent message and answers it; null once started, or why it couldn't be saved. */
   const editMessage = useCallback(
@@ -1455,7 +1487,7 @@ function Shell({
                 presets={presets}
                 model={chatModelRef}
                 defaultModel={model}
-                streaming={chat.streamingId !== null}
+                streaming={chat.streamingId !== null || chat.awaiting}
                 limited={limited}
                 open={pickerOpen}
                 onOpenChange={setPickerOpen}

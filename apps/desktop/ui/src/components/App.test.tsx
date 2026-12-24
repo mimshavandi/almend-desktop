@@ -1602,6 +1602,111 @@ describe("App", () => {
       );
       expect(screen.getByRole("button", { name: /Wait for the reply to finish, or stop it/ })).toBeTruthy();
     });
+
+    it("can't switch the model while a send is starting either", async () => {
+      const { api } = fakeApi();
+      withModels(api);
+      api.sendMessage = () => new Promise(() => {});
+      render(<App api={api} />);
+      const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+      fireEvent.change(box, { target: { value: "hi" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      await waitFor(() =>
+        expect((screen.getByRole("button", { name: /^Model for this chat:/ }) as HTMLButtonElement).disabled).toBe(true),
+      );
+    });
+  });
+
+  const doneUsage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 };
+
+  it("shows the turn at once and says Loading <model>, then Thinking, with Stop in the row", async () => {
+    const { api, emit } = fakeApi();
+    let stops = 0;
+    api.stopGeneration = async () => {
+      stops += 1;
+      return true;
+    };
+    render(<App api={api} />);
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "hi" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByTestId("run-progress")).toBeTruthy();
+    expect(screen.getByText("Thinking…")).toBeTruthy();
+    act(() => emit({ type: "model_loading", message_id: "id-3", model: "local:m1" }));
+    expect(await screen.findByText(/^Loading .+…$/)).toBeTruthy();
+    expect(screen.getByTestId("run-progress").getAttribute("data-stage")).toBe("loading");
+    expect(screen.getByText(/seconds? so far/)).toBeTruthy();
+    act(() => emit({ type: "model_loaded", message_id: "id-3" }));
+    expect(await screen.findByText("Thinking…")).toBeTruthy();
+    expect(screen.queryByText(/^Loading /)).toBeNull();
+    // Stop is in the row, beside the time, as well as in the message box.
+    fireEvent.click(screen.getByTestId("run-stop"));
+    await waitFor(() => expect(stops).toBe(1));
+  });
+
+  it("a retry shows its answer's progress at once, and a second press meanwhile does nothing", async () => {
+    const { api, emit, msgs } = fakeApi();
+    let started = 0;
+    api.regenerate = async (cid) => {
+      started += 1;
+      const list = msgs.get(cid) ?? [];
+      const old = list[list.length - 1]!;
+      // The new answer exists and has said nothing yet (the model is still loading).
+      const next = { ...old, id: "id-9", content: [{ type: "text" as const, text: "" }], status: "streaming" as const };
+      return structuredClone({ user_message: null, assistant_message: next, title: null, skill: null, grants_reset: false });
+    };
+    render(<App api={api} />);
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "hi" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await screen.findByTestId("run-progress");
+    // The answer finishes: in the store (what a reload reads) and on the stream.
+    const answer = [...msgs.values()][0]!.at(-1)!;
+    answer.content = [{ type: "text", text: "Hello" }];
+    answer.status = "complete";
+    act(() => emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "Hello" }));
+    act(() => emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: doneUsage }));
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    // A double click: both presses land before the screen has re-rendered.
+    act(() => {
+      fireEvent.click(retry);
+      fireEvent.click(retry);
+    });
+    expect(await screen.findByTestId("run-progress")).toBeTruthy();
+    // The button is gone while it runs, so a later press can't start another.
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(started).toBe(1);
+    // The retry's model loads: its row says so, then moves on.
+    act(() => emit({ type: "model_loading", message_id: "id-9", model: "local:dev-fake" }));
+    expect(screen.getByTestId("run-progress").getAttribute("data-stage")).toBe("loading");
+    act(() => emit({ type: "model_loaded", message_id: "id-9" }));
+    expect(screen.getByTestId("run-progress").getAttribute("data-stage")).toBe("waiting");
+  });
+
+  it("a retry refused as busy loads and shows the answer that is running, with Stop, not an error", async () => {
+    const { api, emit, msgs } = fakeApi();
+    // Another window started an answer for this chat meanwhile.
+    api.regenerate = async (cid) => {
+      const list = msgs.get(cid) ?? [];
+      const last = list[list.length - 1];
+      if (last !== undefined) last.status = "streaming";
+      throw { code: "busy", message: "An answer is already streaming in this chat." };
+    };
+    render(<App api={api} />);
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "hi" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await screen.findByTestId("run-progress");
+    // The answer finishes: in the store (what a reload reads) and on the stream.
+    const answer = [...msgs.values()][0]!.at(-1)!;
+    answer.content = [{ type: "text", text: "Hello" }];
+    answer.status = "complete";
+    act(() => emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "Hello" }));
+    act(() => emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: doneUsage }));
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.getByTestId("message-assistant").getAttribute("data-status")).toBe("streaming"));
+    expect(screen.getByRole("button", { name: "Stop answer" })).toBeTruthy();
+    expect(screen.queryByText("An answer is already streaming in this chat.")).toBeNull();
   });
 
   it("keeps the prompt when sending fails", async () => {
