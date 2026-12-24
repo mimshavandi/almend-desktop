@@ -1,8 +1,8 @@
 # ADR-0039: Local models come from a curated, tested catalogue; every other model comes by connection
 
-**Status:** Proposed · **Date:** 2026-12-24 · **Deciders:** project owner, lead · **Supersedes in part:** [ADR-0011](0011-model-sources.md) (§1 search and add from any Hugging Face repo, §3 the add-model deep link, Hugging Face cache discovery; §2, the curated catalogue, becomes the only local source); **amends:** [ADR-0030](0030-open-model-link-host.md) (the `almend://models/add` link in `capability_missing`) and [ADR-0029](0029-setup-helper.md) (§7 below) · **Relates to:** [ADR-0003](0003-inference-layer.md), [ADR-0029](0029-setup-helper.md), [ADR-0030](0030-open-model-link-host.md), [ADR-0033](0033-roles.md)
+**Status:** Accepted (owner approved, 2026-12-24) · **Date:** 2026-12-24 · **Deciders:** project owner, lead · **Supersedes in part:** [ADR-0011](0011-model-sources.md) (§1 search and add from any Hugging Face repo, §3 the add-model deep link, Hugging Face cache discovery; §2, the curated catalogue, becomes the only local source); **amends:** [ADR-0030](0030-open-model-link-host.md) (the `almend://models/add` link in `capability_missing`) and [ADR-0029](0029-setup-helper.md) (§7 below) · **Relates to:** [ADR-0003](0003-inference-layer.md), [ADR-0029](0029-setup-helper.md), [ADR-0030](0030-open-model-link-host.md), [ADR-0033](0033-roles.md)
 
-This is a design note for the owner to review. **Nothing is built before the owner approves it.** Screens are not drawn here; they go to the Design System for review once the direction is approved (§8).
+The owner approved this note on 2026-12-24, with the thresholds of §1, the grace release of §7, no signed catalogue file for v1 (§3) and Huge starting at 96 GB (§6) as written below. Screens are not drawn here; they go to the Design System for the owner's review before any interface is built (§8).
 
 ## Context
 
@@ -20,9 +20,9 @@ A person who adds a model the app can't drive sees a broken app, not a weak mode
 
 ### 1. The test gate
 
-A model (or adapter, §9) is listed only after it passes `dn eval` against the real app's tool loop, with the numbers recorded in its catalogue entry (§3). Suites, with **proposed** thresholds for the owner to settle:
+A model (or adapter, §9) is listed only after it passes `dn eval` against the real app's tool loop, with the numbers recorded in its catalogue entry (§3). Suites and thresholds (the owner approved them; they are revisited after the first full run):
 
-| Suite | Today | Proposed pass |
+| Suite | Today | Pass |
 |---|---|---|
 | Tool calls: valid call, right tool, right arguments | `dn eval` blocks and tool fixtures | ≥ 90% |
 | Artifacts: ten graded tasks, 20 rounds each (200 runs) | `dn eval artifacts` | ≥ 75% solved, lower bound of the 95% interval ≥ 65% |
@@ -47,7 +47,7 @@ Keep `crates/dn-models/catalog.json`: `id`, `name`, `repo` (the original publish
 - `provider` and `size`: its cell in the grid (§6), and whether it is the cell's default.
 - `origin`: `publisher` or `almend` (§4), with, for `almend`, the source revision and the recipe.
 
-**Signing.** The catalogue is compiled into the app and changes with a release, as today; an urgent removal uses the signed denylist (`apps/desktop/models/denylist.json`, Ed25519, verified like the Connect catalogue). **Open question:** do we later want a signed catalogue file that updates between releases, with the same key and checks? Recommended: no for v1. A release is a few days; the denylist covers the urgent case; a second signed file adds a key to guard and an update path to attack.
+**Signing.** The catalogue is compiled into the app and changes with a release, as today; an urgent removal uses the signed denylist (`apps/desktop/models/denylist.json`, Ed25519, verified like the Connect catalogue). **Decided:** no signed catalogue file between releases for v1. A release is a few days; the denylist covers the urgent case; a second signed file adds a key to guard and an update path to attack.
 
 ### 4. Our own Hugging Face repo
 
@@ -86,7 +86,7 @@ The file budget is the app's own rule (a computer's GPU budget is two thirds of 
 Things the table does not say, and the owner should know:
 
 - **Newer releases exist.** As of this note (2026-12-24), Qwen3.5 (released early 2026, Apache-2.0) and Mistral 3 (Ministral 3, Mistral Large 3, December 2025, Apache-2.0) are newer than the models the catalogue holds, and later ones may exist. Each cell takes the publisher's newest model that our llama.cpp runs and that passes the gate; older ones stay only if the newer fails.
-- **Huge is mostly empty today.** Qwen3 235B-A22B at Q4_K_M is about 142 GB, which needs a 256 GB computer, not 96 GB; a 2-bit file (about 89 GB) fits 128 GB but would understate quality and is not a fair test. Mistral's large open model has 675B parameters; its Q4_K_M is about 405 GB and fits no personal computer. **Open question for the owner:** is Huge's lower edge 96 GB, in which case the first Huge entries are more likely gpt-oss 120B (about 63 GB; phase 2) or a Qwen3.5 mid-size mixture-of-experts at 3-bit, or is it 128 GB or more?
+- **Huge is mostly empty today.** Qwen3 235B-A22B at Q4_K_M is about 142 GB, which needs a 256 GB computer, not 96 GB; a 2-bit file (about 89 GB) fits 128 GB but would understate quality and is not a fair test. Mistral's large open model has 675B parameters; its Q4_K_M is about 405 GB and fits no personal computer. **Decided:** Huge starts at 96 GB. Its Qwen cell takes the newest Qwen (for example a Qwen3.5 mid-size model) that fits about 64 GiB and passes the gate; Mistral's Huge cell may stay empty, and the screen says so. gpt-oss 120B (about 63 GB; phase 2) is the other likely first entry.
 - **Medium and Large overlap on Mistral:** Ministral 14B (about 8 GB) is Medium; Mistral Small 24B (14.3 GB) is Large.
 - **Llama 3.2 3B stops being the default recommendation for new chats.** It solves 2% of the artifact tasks and, in the Roles evaluation, chose the right role less often than Qwen3 8B (45% against 88%). It is not in the grid in phase 1. The Small column's 3B to 4B models take over the 8 GB recommendation, and the catalogue's `recommended.memory_gb` is replaced by the grid. It can stay as the setup helper's model if that job passes its own check (§7).
 
@@ -103,7 +103,7 @@ Other models come by connection: a provider key (BYOK), the person's own server 
 
 **Two other ADRs change with this.** ADR-0030's `capability_missing` answer carried the `almend://models/add` link; it carries a link to the catalogue screen, filtered by capability, instead. ADR-0029 tells the person "you can still add models yourself" and keeps the setup helper outside the catalogue; the sentence becomes "connect your own", and the helper becomes a catalogue entry with its own check (its quantised file is small; it is not a chat default, so it needs the tool-call and licence checks, not the artifacts suite).
 
-**Migration for existing installs.** Update never deletes a file. A model on disk that is not in the catalogue is listed once under "Not in the catalogue" with its size and a **Remove** button; chats and Roles that used it show "model not available" and ask for another. A one-time notice says why and points to "connect your own server". **Open question for the owner:** one release of grace, where such models keep working labelled "not tested", or removal at once? Recommended: one release, so nobody loses a working setup the day they update; the removal date is then in the notice.
+**Migration for existing installs.** Update never deletes a file. A model on disk that is not in the catalogue is listed once under "Not in the catalogue" with its size and a **Remove** button; chats and Roles that used it show "model not available" and ask for another. A one-time notice says why and points to "connect your own server". **Decided:** one release of grace. Such models keep working, labelled "not tested", so nobody loses a working setup the day they update; the removal date is in the notice.
 
 ### 8. Screens
 
@@ -121,7 +121,7 @@ A LoRA adapter that passes ships through the same catalogue, as an entry of kind
 4. **Qwen3 4B** (Small): needs downloading; also run once with tools and artifacts, as an experiment to see how far down they go (Small stays off unless the owner changes it).
 5. **Ministral 3 3B, 8B and 14B** (Small and Medium): need downloading.
 6. **Qwen3.5 and Mistral 3 models** that run in our llama.cpp, in the cells above, before Qwen3 and Mistral Small are fixed as defaults.
-7. **Qwen3 235B-A22B and Mistral's large model** (Huge): last; sized against §6's open question first.
+7. **Qwen3 235B-A22B and Mistral's large model** (Huge): last; fitted to the 64 GiB budget of §6 first.
 
 Models on the Mac outside phase 1 (gpt-oss 20B and 120B, Gemma 4 12B and 26B-A4B, Llama 3.1 8B, Llama 3.2 3B) wait for phase 2. Larger models in the Hugging Face cache (Qwen3 32B, Llama 3.3 70B) are not listed.
 
