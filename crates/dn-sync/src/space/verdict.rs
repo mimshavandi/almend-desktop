@@ -114,6 +114,16 @@ pub fn judge(chain: &Chain, opened: &Opened) -> Result<Verdict> {
     let Some(role) = author_role(chain, change.author, c.head_pos, change.seq) else {
         return Ok(Verdict::Refuse(Refused::NotAMember));
     };
+    let marks = change
+        .ops
+        .iter()
+        .filter(|op| super::marks::read(op).is_some())
+        .count();
+    if marks > super::marks::MAX_PER_CHANGE {
+        return Ok(Verdict::Refuse(Refused::BadOp(
+            "a change carries 8 removal marks at most",
+        )));
+    }
     for op in &change.ops {
         let needed = match super::marks::read(op) {
             Some(Ok(mark)) => {

@@ -578,3 +578,67 @@ fn a_dismissal_ends_a_pending_removal_too() {
     assert_eq!(removal::settle(&w.conn, w.sc.chain()).unwrap(), 1);
     assert!(removal::pending(&w.conn, w.sc.chain()).unwrap().is_empty());
 }
+
+#[test]
+fn a_change_carries_eight_marks_at_most() {
+    let w = world();
+    let chain = w.sc.chain();
+    let k = key(&w.sc);
+    let target = Target::Device(w.cy.2.id());
+    let ops = |n: usize| -> Vec<Op> {
+        (0..n)
+            .map(|_| op(target, &removal_request(chain, &w.cy.1, target)))
+            .collect()
+    };
+    let eight = change(chain, &k, &w.cy.1, 1, chain.head_pos(), ops(MAX_PER_CHANGE));
+    assert_eq!(judge(chain, &eight).unwrap(), Verdict::Accept);
+    let nine = change(
+        chain,
+        &k,
+        &w.cy.1,
+        1,
+        chain.head_pos(),
+        ops(MAX_PER_CHANGE + 1),
+    );
+    assert!(matches!(
+        judge(chain, &nine).unwrap(),
+        Verdict::Refuse(Refused::BadOp(_))
+    ));
+    // Of the eight, one is kept: one live mark per author and target.
+    assert_eq!(keep(&w.conn, chain, &eight).unwrap(), 1);
+}
+
+#[test]
+fn a_later_mark_by_the_same_author_is_kept_once_the_first_ends() {
+    let mut w = world();
+    let k = key(&w.sc);
+    let chain = w.sc.chain().clone();
+    let target = Target::Device(w.cy.2.id());
+    let first = mark(&chain, &k, &w.cy.1, 1, target);
+    let second = mark(&chain, &k, &w.cy.1, 2, target);
+    assert_eq!(keep(&w.conn, &chain, &first).unwrap(), 1);
+    assert_eq!(keep(&w.conn, &chain, &second).unwrap(), 0);
+    // Another author's mark for the same target is kept.
+    let by_owner = mark(&chain, &k, &w.ben.1, 1, Target::Member(w.cy.0));
+    assert_eq!(keep(&w.conn, &chain, &by_owner).unwrap(), 1);
+    w.sc.dismiss_removal(&w.steward, &[request_of(&first)], "superseded")
+        .unwrap();
+    let after = w.sc.chain().clone();
+    assert_eq!(settle(&w.conn, &after).unwrap(), 1);
+    assert_eq!(keep(&w.conn, &after, &second).unwrap(), 1);
+}
+
+#[test]
+fn the_steward_cant_apply_a_mark_the_chain_has_ended() {
+    let mut w = world();
+    let k = key(&w.sc);
+    let chain = w.sc.chain().clone();
+    let m = mark(&chain, &k, &w.cy.1, 1, Target::Device(w.cy.2.id()));
+    w.sc.dismiss_removal(&w.steward, &[request_of(&m)], "superseded")
+        .unwrap();
+    let seen = |_: DeviceId, _: &[u8; 16]| Ok(Seen::New);
+    let refused = check_marked(w.sc.chain(), &m, &request_of(&m), seen)
+        .unwrap()
+        .unwrap_err();
+    assert!(matches!(refused.why, Asked::Invalid(_)));
+}
