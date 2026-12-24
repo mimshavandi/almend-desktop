@@ -392,6 +392,10 @@ impl<'m> Worker<'m> {
         if !out.finish() {
             return Ok(());
         }
+        // A tool call that couldn't run is not the answer: the turn fails, with the reason.
+        if let Some(why) = out.parser.refused() {
+            return Err(InferenceError::Runtime(why.into()));
+        }
         if out.parser.tool_calls() > 0 {
             finish = FinishReason::ToolCalls;
         }
@@ -545,6 +549,14 @@ impl Reader {
         }
     }
 
+    /// A tool call that did not run (see [`TagParser::refused`]); harmony reads none from text.
+    fn refused(&self) -> Option<&'static str> {
+        match self {
+            Self::Tags(t) => t.refused(),
+            Self::Harmony(_) => None,
+        }
+    }
+
     fn tool_calls(&self) -> u32 {
         match self {
             Self::Tags(t) => t.tool_calls(),
@@ -653,6 +665,10 @@ impl Emitter<'_, '_> {
             }
             // A harmony model that began a turn that isn't the assistant's.
             if matches!(&self.parser, Reader::Harmony(h) if h.stopped()) {
+                return Flow::Stop(FinishReason::Stop);
+            }
+            // A call that can't run: stop writing; the turn fails with the reason.
+            if self.parser.refused().is_some() {
                 return Flow::Stop(FinishReason::Stop);
             }
         }

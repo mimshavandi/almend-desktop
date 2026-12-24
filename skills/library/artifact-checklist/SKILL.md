@@ -1,7 +1,8 @@
 ---
 name: artifact-checklist
 description: "A to-do, packing or shopping list that remembers what is ticked: real checkboxes, saved on this computer."
-allowed-tools: []
+allowed-tools:
+  - artifact.*
 license: Apache-2.0
 ---
 Call `artifact_guide("artifact-design")` too if you have not read it.

@@ -1,7 +1,9 @@
 ---
 name: artifact-design
 description: "How to design any interactive page you write as an artifact: layout, states, keyboard use, contrast, safe text."
-allowed-tools: []
+allowed-tools:
+  - artifact.*
+  - contrast.check
 license: Apache-2.0
 ---
 Read this once before you write a `react` or `html` artifact. If the page is a list, tracker, table, dashboard, form or plan, also call `artifact_guide` for that kind, when there is one.
