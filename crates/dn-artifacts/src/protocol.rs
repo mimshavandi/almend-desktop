@@ -70,7 +70,7 @@ pub const TYPE_NAMES: [&str; 7] = ["html", "react", "svg", "mermaid", "markdown"
 
 /// The libraries a React artifact may import (ADR-0024 §3): the bare names of the sandbox's
 /// library set, `LIBS` in ui/artifact-sandbox/scripts/libs.mjs. Change both together.
-pub const ARTIFACT_LIBRARIES: [&str; 13] = [
+pub const ARTIFACT_LIBRARIES: [&str; 14] = [
     "react",
     "react/jsx-runtime",
     "react-dom",
@@ -84,6 +84,7 @@ pub const ARTIFACT_LIBRARIES: [&str; 13] = [
     "mathjs",
     "date-fns",
     "tailwindcss",
+    "@almend/ui",
 ];
 
 const ARTIFACT_CREATE_DESCRIPTION: &str = "Create an artifact: a self-contained document shown \

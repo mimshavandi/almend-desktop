@@ -11,6 +11,7 @@ import { readFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 /**
  * Bare name → [package, output file, how it's built]. The artifact tool's description names
@@ -32,6 +33,8 @@ const LIBS = {
   // A side-effect import (`import "tailwindcss"`): the browser build generates CSS from class
   // names in the frame.
   tailwindcss: ["@tailwindcss/browser", "tailwind.js", "script"],
+  // Our own kit (ADR-0040 §6): kit/index.tsx with its stylesheet, versioned by kit/package.json.
+  "@almend/ui": ["@almend/ui", "ui.js", "local"],
 };
 
 /** The names every library shares instead of bundling its own copy. */
@@ -77,6 +80,8 @@ function entry(require, spec, pkg, kind) {
       return `export * from ${JSON.stringify(spec)};\n${spec === "xlsx" ? `export { default } from "xlsx";\n` : ""}`;
     case "script":
       return `import ${JSON.stringify(pkg)};\n`;
+    case "local":
+      return `export * from ${JSON.stringify(join(dirname(fileURLToPath(import.meta.url)), "..", "kit", "index.tsx"))};\n`;
   }
 }
 
@@ -88,11 +93,12 @@ export async function buildLibs(root, dist, { updateLock = false } = {}) {
   const require = createRequire(join(root, "package.json"));
   // Read from node_modules directly: some packages (d3) don't export ./package.json.
   const pkgVersion = (pkg) => JSON.parse(readFileSync(join(root, "node_modules", pkg, "package.json"), "utf8")).version;
+  const kitVersion = JSON.parse(readFileSync(join(root, "kit", "package.json"), "utf8")).version;
   const imports = {};
   const files = [];
   for (const [spec, [pkg, file, kind]] of Object.entries(LIBS)) {
     // The URL's folder: the bare name's package, without a scope (`/` can't be in it).
-    const dir = `${spec.split("/")[0]}@${pkgVersion(pkg)}`;
+    const dir = `${spec.split("/")[0].replace(/^@/, "")}@${kind === "local" ? kitVersion : pkgVersion(pkg)}`;
     const path = `/lib/${dir}/${file}`;
     const r = await build({
       stdin: { contents: entry(require, spec, pkg, kind), resolveDir: root, loader: "js" },
@@ -102,6 +108,8 @@ export async function buildLibs(root, dist, { updateLock = false } = {}) {
       target: ["es2022", "safari16"],
       platform: "browser",
       define: { "process.env.NODE_ENV": '"production"' },
+      loader: { ".css": "text" },
+      jsx: "automatic",
       legalComments: "eof",
       plugins: [shared(require, spec)],
       write: false,
