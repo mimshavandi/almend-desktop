@@ -2383,7 +2383,10 @@ fn delete_all_waits_for_a_database_being_opened() {
         drop(opening);
         let failed = deleting.join().unwrap();
         // Whatever the open made is deleted after it; nothing opens again.
-        assert!(failed.is_empty() || path.exists(), "{failed:?}");
+        assert!(
+            !path.exists() || reported(&failed, "brief"),
+            "the database is still there and delete_all didn't report it: {failed:?}"
+        );
         let e = backend::AppBackend::new(&st)
             .db_execute(
                 &caller,
