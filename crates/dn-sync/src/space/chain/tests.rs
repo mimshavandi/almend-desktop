@@ -686,6 +686,7 @@ fn a_takeover_by_a_device_never_named_is_refused_unchecked_and_append_never_foll
         based_on: b64::encode(&chain.head()),
         standby_entry: b64::encode(&[1u8; 32]),
         claim: signed.clone(),
+        cosign: None,
         request_mailbox: mailbox(&standby.public()),
     });
     let by_standby = next(&chain, &standby, 1, takeover.clone());

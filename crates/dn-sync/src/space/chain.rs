@@ -255,6 +255,9 @@ pub struct Takeover {
     /// The hash of the `SetStandby` that names the standby.
     pub standby_entry: String,
     pub claim: SignedMessage,
+    /// The claim's co-signature by a third owner's device, where the chain at `based_on`
+    /// needs one (A1.2 step 3).
+    pub cosign: Option<SignedMessage>,
     pub request_mailbox: Mailbox,
 }
 
@@ -1524,8 +1527,8 @@ impl Chain {
     /// The backup owner that stands at the head, with the hash of the `SetStandby` that named
     /// it (a claim's `standby_entry`): `None` if none was named, or the designation is void
     /// because its device or member was removed, its member is no longer an owner, or the
-    /// steward changed since (A1.1). A device's accepted urgent removal against the standby
-    /// voids it on that device too: that is the device's check ([`super::standby::check`]).
+    /// steward changed since (A1.1). An urgent removal against the standby doesn't void it:
+    /// an owner who objects refuses to co-sign the claim ([`super::standby::cosign`]).
     pub fn standby(&self) -> Option<(DeviceId, [u8; 32])> {
         let d = self.st.standby?;
         let device = self.current_device(d.device).ok()?;

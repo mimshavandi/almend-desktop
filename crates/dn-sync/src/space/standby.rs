@@ -9,6 +9,12 @@
 //!   `based_on` (hash and position), `old_steward`, `waiting` (the request itself) and
 //!   `reason` (`offline` or `lost`). The standby signs it with [`claim`] and sends it in an
 //!   ordinary space envelope to every member device and to the steward's request mailbox.
+//! - **Another owner co-signs it** ([`cosign`]) when the chain holds a third owner: an owner
+//!   member that is neither the steward's member nor the standby's ([`needs_cosign`]). The
+//!   co-signature, `dn-space-takeover-cosign v1`, names the space, term, `based_on`, the
+//!   standby and the claim's hash, and travels beside the claim. **Not co-signing is how an
+//!   owner objects:** a co-signature is signed data, so every device decides alike. In a
+//!   space with no third owner none is needed, and none is accepted.
 //! - **Every device checks it at first sight** ([`check`]) and records the time it first saw
 //!   it on its own clock ([`see`]): the takeover's 24-hour wait counts from there, on each
 //!   device, whatever the claim's `signed_at` says.
@@ -156,12 +162,18 @@ pub fn read(bytes: &[u8]) -> Result<Claim> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckedClaim {
     signed: SignedClaim,
+    cosign: Option<SignedCosign>,
     claim: Claim,
 }
 
 impl CheckedClaim {
     pub fn signed(&self) -> &SignedClaim {
         &self.signed
+    }
+
+    /// Its co-signature, where the chain needs one.
+    pub fn cosign(&self) -> Option<&SignedCosign> {
+        self.cosign.as_ref()
     }
 }
 
@@ -177,8 +189,10 @@ impl std::ops::Deref for CheckedClaim {
 pub enum Refused {
     Malformed(&'static str),
     /// The signer isn't the standby `standby_entry` names, or the designation is void at
-    /// this device's head, through the chain or an urgent removal this device accepted.
+    /// this device's head.
     NotTheStandby,
+    /// The co-signature is missing, not needed, or doesn't hold: says why.
+    Cosign(&'static str),
     /// The waiting request isn't one the standby may claim on: says why.
     Waiting(&'static str),
     /// Signed more than 5 minutes ahead of this device's clock.
@@ -196,17 +210,37 @@ pub enum Refused {
     OtherBranch,
 }
 
-/// Checks a claim against the chain at this device's head and its clock `now_ms`. `marked`
-/// holds the devices of the urgent removals this device accepted ([`super::marks::marked`]):
-/// one against the standby voids its designation here (A1.1). Only the standby that stands
-/// at this device's head, unmarked, gets an answer about the chain (`Superseded`, `Behind`,
-/// `OtherBranch`): anyone else is `NotTheStandby`, and is sent nothing.
+/// Checks a claim and its co-signature against the chain at this device's head and its
+/// clock `now_ms`. Only the standby that stands at this device's head gets an answer about
+/// the chain (`Superseded`, `Behind`, `OtherBranch`): anyone else is `NotTheStandby`, and is
+/// sent nothing. The co-signature is checked last ([`check_cosign`]).
 pub fn check(
     chain: &Chain,
     signed: &SignedClaim,
+    cosign: Option<&SignedCosign>,
     now_ms: i64,
-    marked: &BTreeSet<DeviceId>,
 ) -> Result<std::result::Result<CheckedClaim, Refused>> {
+    let claim = match check_claim(chain, signed, now_ms)? {
+        Ok(c) => c,
+        Err(why) => return Ok(Err(why)),
+    };
+    if let Err(why) = check_cosign(chain, signed, &claim, cosign, now_ms) {
+        return Ok(Err(why));
+    }
+    Ok(Ok(CheckedClaim {
+        signed: signed.clone(),
+        cosign: cosign.cloned(),
+        claim,
+    }))
+}
+
+/// Every check of [`check`] but the co-signature's: what the standby runs before it asks
+/// for one, and a co-signer before it gives one.
+fn check_claim(
+    chain: &Chain,
+    signed: &SignedClaim,
+    now_ms: i64,
+) -> Result<std::result::Result<Claim, Refused>> {
     let c = match read(&signed.bytes) {
         Ok(c) => c,
         Err(SyncError::Protocol(why)) => return Ok(Err(Refused::Malformed(why))),
@@ -233,7 +267,7 @@ pub fn check(
     if now_ms > c.signed_at.saturating_add(MAX_AGE_MS) {
         return Ok(Err(Refused::Expired));
     }
-    if chain.standby() != Some((c.signer, c.standby_entry)) || marked.contains(&c.signer) {
+    if chain.standby() != Some((c.signer, c.standby_entry)) {
         return Ok(Err(Refused::NotTheStandby));
     }
     let (hash, pos) = c.based_on;
@@ -253,10 +287,7 @@ pub fn check(
     if let Err(why) = waiting_ok(chain, &c.waiting, c.signed_at) {
         return Ok(Err(Refused::Waiting(why)));
     }
-    Ok(Ok(CheckedClaim {
-        signed: signed.clone(),
-        claim: c,
-    }))
+    Ok(Ok(c))
 }
 
 /// The waiting request is validly signed by a current device, unexpired at `at`, not
@@ -301,15 +332,15 @@ pub(crate) fn waiting_ok(
 }
 
 /// The standby's claim, signed as `me`, over the waiting request it holds. It runs the checks
-/// every device will run, with the urgent removals this device accepted (`marked`), so it
-/// doesn't send a claim they would refuse.
+/// every device will run but the co-signature's, so it doesn't send a claim they would
+/// refuse. Where the chain needs one ([`needs_cosign`]), the standby then asks a third
+/// owner's device for it ([`cosign`]).
 pub fn claim(
     me: &DeviceKeys,
     chain: &Chain,
     waiting: &SignedRequest,
     reason: Reason,
     now_ms: i64,
-    marked: &BTreeSet<DeviceId>,
 ) -> Result<std::result::Result<SignedClaim, Refused>> {
     let Some((standby, entry)) = chain.standby() else {
         return Ok(Err(Refused::NotTheStandby));
@@ -343,7 +374,209 @@ pub fn claim(
         signature: me.sign(&bytes),
         bytes,
     };
-    Ok(check(chain, &signed, now_ms, marked)?.map(|_| signed))
+    Ok(check_claim(chain, &signed, now_ms)?.map(|_| signed))
+}
+
+const COSIGN_PREFIX: &[u8] = b"dn-space-takeover-cosign v1\n";
+/// The most a co-signature's bytes may be.
+const MAX_COSIGN: usize = 2 * 1024;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CosignWire {
+    space: String,
+    signer: String,
+    signed_at: i64,
+    nonce: String,
+    term: u64,
+    based_on: BasedOnWire,
+    standby: String,
+    claim: String,
+}
+
+/// A co-signature's signed bytes and signature, as it travels beside its claim and in the
+/// `Takeover`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignedCosign {
+    pub bytes: Vec<u8>,
+    pub signature: [u8; 64],
+}
+
+/// A co-signature as read from its bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cosign {
+    pub space: super::SpaceId,
+    /// The co-signing device.
+    pub signer: DeviceId,
+    pub signed_at: i64,
+    pub nonce: [u8; 16],
+    pub term: u64,
+    pub based_on: ([u8; 32], u64),
+    pub standby: DeviceId,
+    /// The hash of the signed claim ([`SignedClaim::hash`]).
+    pub claim: [u8; 32],
+}
+
+/// Reads a co-signature's bytes: the size, the label, one object in canonical form. The
+/// signature isn't checked here.
+pub fn read_cosign(bytes: &[u8]) -> Result<Cosign> {
+    let bad = |what| SyncError::Protocol(what);
+    if bytes.len() > MAX_COSIGN {
+        return Err(bad("a co-signature that is too large"));
+    }
+    let body = bytes
+        .strip_prefix(COSIGN_PREFIX)
+        .ok_or(bad("not a co-signature"))?;
+    let value: Value = serde_json::from_slice(body).map_err(|_| bad("unreadable co-signature"))?;
+    if canonical_json(&value).ok().as_deref() != Some(body) {
+        return Err(bad("a co-signature not in canonical JSON"));
+    }
+    let w: CosignWire =
+        serde_json::from_value(value).map_err(|_| bad("unreadable co-signature"))?;
+    let id = |text: &str, what| lower_hex(text, what).map_err(|_| bad("bad id in a co-signature"));
+    Ok(Cosign {
+        space: crate::change::GroupId(
+            b64::decode_array::<16>(&w.space).ok_or(bad("bad space in a co-signature"))?,
+        ),
+        signer: DeviceId(id(&w.signer, "signer")?),
+        signed_at: w.signed_at,
+        nonce: id(&w.nonce, "nonce")?,
+        term: w.term,
+        based_on: (
+            b64::decode_array::<32>(&w.based_on.hash).ok_or(bad("bad hash"))?,
+            w.based_on.pos,
+        ),
+        standby: DeviceId(id(&w.standby, "standby")?),
+        claim: b64::decode_array::<32>(&w.claim).ok_or(bad("bad hash"))?,
+    })
+}
+
+/// The owner members who may co-sign a claim on this chain (A1.2 step 3): current owners
+/// other than the steward's member and the standby's. Empty when the chain names no standby.
+fn cosigners(chain: &Chain) -> BTreeSet<super::MemberId> {
+    let member_of = |d: DeviceId| chain.device(d).map(|x| x.member);
+    let Some(standby) = chain.standby().and_then(|(d, _)| member_of(d)) else {
+        return BTreeSet::new();
+    };
+    let steward = member_of(chain.steward());
+    chain
+        .current_devices()
+        .map(|(_, d)| d.member)
+        .filter(|m| Some(*m) != steward && *m != standby)
+        .filter(|m| {
+            chain
+                .member(*m)
+                .is_some_and(|x| !x.removed && x.role == super::Role::Owner)
+        })
+        .collect()
+}
+
+/// Whether a claim on this chain needs a co-signature: it holds a third owner, with a current
+/// device, beside the steward's member and the standby's. A fact of the chain, so every
+/// device decides alike.
+pub fn needs_cosign(chain: &Chain) -> bool {
+    !cosigners(chain).is_empty()
+}
+
+/// A third owner's device `me` co-signs `claim`, after the checks every device runs on the
+/// claim itself and these: the chain needs a co-signature, `me` is a current device of an
+/// owner who may give one, and the claim is dated no earlier than 5 minutes before this
+/// device's clock, so a co-signature never vouches for a back-dated claim. Its person has
+/// seen the claim, its reason and the waiting change, and chose to co-sign; not co-signing is
+/// how an owner objects.
+pub fn cosign(
+    me: &DeviceKeys,
+    chain: &Chain,
+    signed: &SignedClaim,
+    now_ms: i64,
+) -> Result<std::result::Result<SignedCosign, Refused>> {
+    let claim = match check_claim(chain, signed, now_ms)? {
+        Ok(c) => c,
+        Err(why) => return Ok(Err(why)),
+    };
+    let mine = chain.device(me.id()).filter(|d| d.removed.is_none());
+    if !mine.is_some_and(|d| cosigners(chain).contains(&d.member)) {
+        return Ok(Err(Refused::Cosign("only a third owner's device co-signs")));
+    }
+    if claim.signed_at < now_ms.saturating_sub(AHEAD_MS) {
+        return Ok(Err(Refused::Cosign(
+            "a claim dated before it reached this device",
+        )));
+    }
+    let mut nonce = [0u8; 16];
+    aws_lc_rs::rand::fill(&mut nonce).map_err(|_| SyncError::Crypto("random"))?;
+    let w = CosignWire {
+        space: b64::encode(&chain.space().0),
+        signer: me.id().to_hex(),
+        signed_at: now_ms,
+        nonce: hex(&nonce),
+        term: chain.term(),
+        based_on: BasedOnWire {
+            hash: b64::encode(&claim.based_on.0),
+            pos: claim.based_on.1,
+        },
+        standby: claim.signer.to_hex(),
+        claim: b64::encode(&signed.hash()),
+    };
+    let value = serde_json::to_value(&w).map_err(|_| SyncError::Protocol("encode co-signature"))?;
+    let mut bytes = COSIGN_PREFIX.to_vec();
+    bytes.extend(canonical_json(&value).map_err(|_| SyncError::Protocol("encode co-signature"))?);
+    Ok(Ok(SignedCosign {
+        signature: me.sign(&bytes),
+        bytes,
+    }))
+}
+
+/// The co-signature check (A1.2 step 4), on the chain at the claim's `based_on`: where the
+/// chain needs one, it is signed by a current device of a third owner, names this space, the
+/// chain's term, the claim's `based_on`, its signer as the standby and its hash, and is
+/// signed no earlier than the claim and no later than 5 minutes ahead of this device's clock
+/// (`now_ms`; `None` for a check that doesn't look at the clock). Where the chain needs none,
+/// none is accepted.
+pub(crate) fn check_cosign(
+    chain: &Chain,
+    signed: &SignedClaim,
+    claim: &Claim,
+    cosign: Option<&SignedCosign>,
+    now_ms: impl Into<Option<i64>>,
+) -> std::result::Result<(), Refused> {
+    let allowed = cosigners(chain);
+    let Some(cs) = cosign else {
+        return match allowed.is_empty() {
+            true => Ok(()),
+            false => Err(Refused::Cosign("a claim another owner hasn't co-signed")),
+        };
+    };
+    if allowed.is_empty() {
+        return Err(Refused::Cosign(
+            "a co-signature in a space with no third owner",
+        ));
+    }
+    let c = read_cosign(&cs.bytes).map_err(|_| Refused::Cosign("a malformed co-signature"))?;
+    let device = chain
+        .device(c.signer)
+        .filter(|d| d.removed.is_none() && allowed.contains(&d.member))
+        .ok_or(Refused::Cosign("a co-signature by no third owner's device"))?;
+    device
+        .keys
+        .verify_strict(&cs.bytes, &cs.signature)
+        .map_err(|_| Refused::Cosign("a co-signature whose signature doesn't verify"))?;
+    if c.space != chain.space()
+        || c.term != chain.term()
+        || c.based_on != claim.based_on
+        || c.standby != claim.signer
+        || c.claim != signed.hash()
+    {
+        return Err(Refused::Cosign("a co-signature for another claim"));
+    }
+    if c.signed_at < claim.signed_at
+        || now_ms
+            .into()
+            .is_some_and(|now| c.signed_at > now.saturating_add(AHEAD_MS))
+    {
+        return Err(Refused::Cosign("a co-signature dated out of bounds"));
+    }
+    Ok(())
 }
 
 /// Whether the chain has stopped the claim: it holds an entry at `based_on` + 1. Part of the
@@ -353,18 +586,12 @@ pub fn stopped(chain: &Chain, claim: &Claim) -> bool {
 }
 
 /// Where a device also sends a request unanswered since `asked_at`: the standby's sync
-/// mailbox, once an hour has passed and the chain names a standby that no urgent removal this
-/// device accepted (`marked`) names.
-pub fn copy_to(
-    chain: &Chain,
-    asked_at: i64,
-    now_ms: i64,
-    marked: &BTreeSet<DeviceId>,
-) -> Option<(DeviceId, Mailbox)> {
+/// mailbox, once an hour has passed and the chain names a standby.
+pub fn copy_to(chain: &Chain, asked_at: i64, now_ms: i64) -> Option<(DeviceId, Mailbox)> {
     if now_ms.saturating_sub(asked_at) < COPY_AFTER_MS {
         return None;
     }
-    let (standby, _) = chain.standby().filter(|(d, _)| !marked.contains(d))?;
+    let (standby, _) = chain.standby()?;
     Some((standby, chain.device(standby)?.mailbox.clone()))
 }
 
