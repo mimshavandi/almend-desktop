@@ -36,7 +36,6 @@ async function watchStage(name) {
     const check = () => {
       if (document.querySelector(`[data-testid="run-progress"][data-stage="${n}"]`)) seen[n] = true;
     };
-    check();
     new MutationObserver(check).observe(document.body, {
       subtree: true,
       childList: true,
