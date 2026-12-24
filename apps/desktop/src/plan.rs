@@ -172,7 +172,13 @@ pub async fn plan_view(state: AppStateRef<'_>) -> IpcResult<PlanView> {
     } else {
         (None, false)
     };
-    let waiting_for_payment = kept_claim(st)?.is_some();
+    // A damaged record still counts as waiting, so Stop waiting can remove it.
+    let waiting_for_payment = st
+        .keys
+        .store
+        .get(&claim_id())
+        .map_err(|e| IpcError::new("plan", format!("the keychain couldn't be read ({e})")))?
+        .is_some();
     let reminders_shown = st.settings()?.plan_reminders_shown.into_iter().collect();
     Ok(PlanView {
         node,
@@ -215,6 +221,14 @@ pub async fn plan_start_trial(
 /// Starts a purchase: keeps the claim and returns the checkout page to open in the browser.
 #[tauri::command]
 pub async fn plan_buy(state: AppStateRef<'_>) -> IpcResult<String> {
+    // A second claim would replace the first one's secret, and a paid first checkout would
+    // then arrive only by Restore.
+    if kept_claim(state.inner())?.is_some() {
+        return Err(IpcError::new(
+            "plan_waiting",
+            "A purchase is already waiting. Check it, or stop waiting, before you start another.",
+        ));
+    }
     let claim = service()?.claim().await.map_err(service_error)?;
     let kept = serde_json::to_string(&KeptClaim {
         claim_id: claim.claim_id.clone(),
@@ -234,6 +248,9 @@ pub async fn plan_buy(state: AppStateRef<'_>) -> IpcResult<String> {
 /// with the service and forgets the claim. Returns whether it arrived.
 #[tauri::command]
 pub async fn plan_check_payment(state: AppStateRef<'_>) -> IpcResult<bool> {
+    // One check at a time, so a licence that arrives is stored and confirmed once.
+    static CHECKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = CHECKING.lock().await;
     let st = state.inner();
     let Some(claim) = kept_claim(st)? else {
         return Ok(false);
@@ -249,22 +266,24 @@ pub async fn plan_check_payment(state: AppStateRef<'_>) -> IpcResult<bool> {
             refresh_token,
         }) => {
             store_licence(st, licence, Some(refresh_token)).await?;
-            // The licence is stored: a failed confirmation only leaves the claim for the
-            // service to delete after 7 days, and the next check confirms again.
+            forget_claim(st)?;
+            // The licence is stored and the claim forgotten: a failed confirmation only leaves
+            // the claim for the service to delete after 7 days.
             if let Err(e) = service
                 .claim_done(&claim.claim_id, &claim.claim_secret)
                 .await
             {
                 tracing::warn!("the licence service wasn't told the purchase arrived: {e}");
-                return Ok(true);
             }
-            forget_claim(st)?;
             Ok(true)
         }
         Err(e) if e.code() == Some("unknown_claim") => {
             // Unpaid claims are deleted after 24 hours: nothing was bought with it.
             forget_claim(st)?;
-            Ok(false)
+            Err(IpcError::new(
+                "plan_claim_expired",
+                "That checkout expired, and nothing was bought with it. Start again with Get Almend Mesh.",
+            ))
         }
         Err(e) => Err(service_error(e)),
     }
@@ -296,25 +315,30 @@ pub async fn plan_restore(
         .restore(email.trim(), code.trim())
         .await
         .map_err(service_error)?;
-    // The service lists one licence per active subscription; the first stored wins the
-    // "ends earlier" check, so the longest goes first.
+    // The service lists one licence per active subscription. The longest is tried first;
+    // one that can't be stored doesn't hide the others, and if none can, the first refusal
+    // is the answer.
     found.sort_by_key(|i| std::cmp::Reverse(licence_end(&i.licence)));
-    let Some(best) = found.into_iter().next() else {
-        return Err(IpcError::new(
-            "plan_no_purchase",
-            "No purchase was found for that email.",
-        ));
-    };
-    store_licence(state.inner(), best.licence, Some(best.refresh_token)).await?;
-    plan_view(state).await
+    let mut refused = None;
+    for issued in found {
+        match store_licence(state.inner(), issued.licence, Some(issued.refresh_token)).await {
+            Ok(()) => return plan_view(state).await,
+            Err(e) => {
+                refused.get_or_insert(e);
+            }
+        }
+    }
+    Err(refused.unwrap_or_else(|| {
+        IpcError::new("plan_no_purchase", "No purchase was found for that email.")
+    }))
 }
 
 /// When a licence ends, read without checking it (only to order them; storing checks it).
-fn licence_end(text: &str) -> i64 {
+/// One that can't be read goes last.
+fn licence_end(text: &str) -> Option<i64> {
     serde_json::from_str::<serde_json::Value>(text)
         .ok()
         .and_then(|v| v.get("payload")?.get("expires_at")?.as_i64())
-        .unwrap_or(i64::MAX)
 }
 
 /// Check now: fetches the licence's renewal and the subscription's state from the service.
@@ -384,9 +408,12 @@ mod tests {
     fn licences_are_ordered_by_their_end() {
         let a = r#"{"payload":{"expires_at":10}}"#;
         let never = r#"{"payload":{}}"#;
-        assert_eq!(licence_end(a), 10);
-        assert_eq!(licence_end(never), i64::MAX);
-        assert_eq!(licence_end("junk"), i64::MAX);
+        assert_eq!(licence_end(a), Some(10));
+        assert_eq!(licence_end(never), None);
+        assert_eq!(licence_end("junk"), None);
+        let mut ends = [None, Some(10), Some(30)];
+        ends.sort_by_key(|e| std::cmp::Reverse(*e));
+        assert_eq!(ends, [Some(30), Some(10), None]);
     }
 
     #[test]

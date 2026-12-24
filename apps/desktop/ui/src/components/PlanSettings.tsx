@@ -107,7 +107,12 @@ export function PlanSettings({ api }: { api: Api }) {
     }
   };
 
+  // Asks whether the payment arrived; true when waiting is over (it arrived, or a problem
+  // needs the person). One question at a time.
+  const checking = useRef(false);
   const checkPayment = useCallback(async () => {
+    if (checking.current) return false;
+    checking.current = true;
     try {
       if (await api.planCheckPayment()) {
         setCheckout("done");
@@ -121,12 +126,29 @@ export function PlanSettings({ api }: { api: Api }) {
         return true;
       }
     } catch (e) {
+      // Not reaching almend.ai for a moment doesn't end the wait; the next ask tries again.
+      if (errorCode(e) === "plan_unreachable" && Date.now() < pollUntil.current) return false;
       setProblem(errorMessage(e));
       setCheckout("slow");
+      await refresh();
       return true;
+    } finally {
+      checking.current = false;
     }
     return false;
   }, [api, refresh]);
+
+  const [notYet, setNotYet] = useState(false);
+  const checkNowPayment = async () => {
+    setProblem(null);
+    setNotYet(false);
+    setBusy(true);
+    try {
+      if (!(await checkPayment())) setNotYet(true);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (checkout !== "waiting") return;
@@ -212,7 +234,7 @@ export function PlanSettings({ api }: { api: Api }) {
       variant={primary ? "primary" : "secondary"}
       icon={<OpensBrowser />}
       loading={busy}
-      disabled={busy || checkout === "waiting"}
+      disabled={busy || checkout === "waiting" || view.waiting_for_payment}
       aria-label={`${label}, opens your browser`}
       onClick={() => void buy()}
     >
@@ -248,7 +270,7 @@ export function PlanSettings({ api }: { api: Api }) {
         Your plan {body.badge}
       </h2>
       <div role="status" className="dn-visually-hidden">
-        {announce}
+        {checkout === "done" ? "" : announce}
       </div>
       {checkout === "waiting" && (
         <InlineMessage
@@ -267,7 +289,7 @@ export function PlanSettings({ api }: { api: Api }) {
           tone="info"
           action={
             <>
-              <Button size="sm" onClick={() => void checkPayment()}>
+              <Button size="sm" loading={busy} disabled={busy} onClick={() => void checkNowPayment()}>
                 Check now
               </Button>{" "}
               <Button size="sm" variant="ghost" onClick={() => void cancelCheckout()}>
@@ -278,6 +300,7 @@ export function PlanSettings({ api }: { api: Api }) {
         >
           Still waiting for the payment. If you paid, it can take a minute to arrive. Stopping charges nothing; a payment
           made later still arrives by email, and Restore a purchase finds it.
+          {notYet && " Not there yet."}
         </InlineMessage>
       )}
       {checkout === "done" && announce !== "" && <InlineMessage tone="success">{announce}</InlineMessage>}
@@ -446,7 +469,7 @@ function planBody(a: BodyArgs): { badge: ReactNode; content: ReactNode; actions:
       );
     }
     const renewal =
-      sub?.state === "cancelled" ? (
+      sub?.state === "cancelled" || sub?.state === "ended" ? (
         <>
           <dt>Ends</dt>
           <dd>
@@ -483,7 +506,7 @@ function planBody(a: BodyArgs): { badge: ReactNode; content: ReactNode; actions:
       ),
       actions: view.from_service ? (
         <>
-          {a.manageButton(sub?.state === "cancelled")}
+          {a.manageButton(sub?.state === "cancelled" || sub?.state === "ended")}
           {a.enter}
         </>
       ) : (
@@ -739,6 +762,7 @@ function EnterLicenceDialog({
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
 
   const openFile = async (file: File | undefined) => {
     if (file === undefined) return;
@@ -776,15 +800,17 @@ function EnterLicenceDialog({
           onChange={(e) => setText(e.target.value)}
         />
       </label>
-      <label className="dn-btn dn-btn-ghost dn-btn-sm plan-file">
+      <Button variant="ghost" size="sm" className="plan-file" onClick={() => fileRef.current?.click()}>
         Open file…
-        <input
-          type="file"
-          accept=".json,application/json"
-          className="dn-visually-hidden"
-          onChange={(e) => void openFile(e.target.files?.[0])}
-        />
-      </label>
+      </Button>
+      <input
+        ref={fileRef}
+        type="file"
+        accept=".json,application/json"
+        hidden
+        aria-label="Licence file"
+        onChange={(e) => void openFile(e.target.files?.[0])}
+      />
       {error !== null && <InlineMessage tone="error">{error}</InlineMessage>}
       <div className="dn-dialog-actions">
         <Button onClick={onClose}>Cancel</Button>
@@ -806,11 +832,10 @@ export function usePlanReminder(api: Api, openPlan: () => void, answering: boole
     // Never while an answer is being written: it waits for the answer to finish.
     if (answering || asked.current) return;
     asked.current = true;
-    let gone = false;
     void api
       .planView()
       .then((view) => {
-        if (gone || view.node.role !== "active") return;
+        if (view.node.role !== "active") return;
         const l = view.node.licence;
         if ((l.state !== "valid" && l.state !== "ended") || l.kind !== "trial") return;
         const end = l.state === "valid" ? l.expires_at : l.state === "ended" ? l.ended_at : null;
@@ -819,7 +844,9 @@ export function usePlanReminder(api: Api, openPlan: () => void, answering: boole
         if (!ended && end - nowSecs() > 3 * DAY) return;
         const key = `${end}:${ended ? "ended" : "ending"}`;
         if (view.reminders_shown.includes(key)) return;
-        void api.planReminderShown(key).catch(() => {});
+        void api.planReminderShown(key).catch((e: unknown) =>
+          toast({ tone: "error", title: `Couldn't note that this reminder was shown, so it may show again. ${errorMessage(e)}` }),
+        );
         toast({
           tone: "info",
           duration: Infinity,
@@ -829,9 +856,8 @@ export function usePlanReminder(api: Api, openPlan: () => void, answering: boole
           action: { label: `Get ${PLAN_NAME}`, onAction: openPlan },
         });
       })
+      // A plan that can't be read shows its error on the Plan screen; the reminder waits
+      // for the next start.
       .catch(() => {});
-    return () => {
-      gone = true;
-    };
   }, [api, openPlan, toast, answering]);
 }

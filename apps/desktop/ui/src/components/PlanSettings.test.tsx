@@ -173,6 +173,37 @@ describe("Settings › Plan (#1486)", () => {
     expect(screen.getByRole("button", { name: "Check now" })).toBeTruthy();
   });
 
+  it("while a purchase waits, Get is off and Check now says when it isn't there yet", async () => {
+    let asked = 0;
+    const { api } = fakeApi({ ...free, waiting_for_payment: true }, {
+      planCheckPayment: async () => {
+        asked += 1;
+        return false;
+      },
+    } as Partial<Api>);
+    show(api);
+    expect(await screen.findByText(/Still waiting for the payment/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Get Almend Mesh, opens your browser" })).toHaveProperty("disabled", true);
+    fireEvent.click(screen.getByRole("button", { name: "Check now" }));
+    expect(await screen.findByText(/Not there yet/)).toBeTruthy();
+    expect(asked).toBe(1);
+  });
+
+  it("an expired checkout says so and stops waiting", async () => {
+    let view: PlanView = { ...free, waiting_for_payment: true };
+    const { api } = fakeApi(view, {
+      planView: async () => view,
+      planCheckPayment: async () => {
+        view = { ...view, waiting_for_payment: false };
+        throw { code: "plan_claim_expired", message: "That checkout expired, and nothing was bought with it." };
+      },
+    } as Partial<Api>);
+    show(api);
+    fireEvent.click(await screen.findByRole("button", { name: "Check now" }));
+    expect(await screen.findByText(/That checkout expired/)).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText(/Still waiting for the payment/)).toBeNull());
+  });
+
   it("a subscription that renews: facts and Manage subscription", async () => {
     const end = now() + 300 * DAY;
     const { api, calls } = fakeApi(
