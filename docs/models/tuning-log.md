@@ -107,6 +107,21 @@ and min-p 0.05 for every model (#1364). Publishers recommend other settings. The
   - Gemma 4 (1.0, top-k 64) and gpt-oss 20B (1.0, top-p 1.0, no min-p): more varied output;
     pass rate the same or slightly lower, a drop of up to 1–2 cases. These are the most likely
     to regress.
-- **Observed:** not measured yet.
-- **Result:** open
+- **Observed:** prompts that made an artifact, per repeat (of 20), before → after:
+  | Model | Before | After | Verdict |
+  |---|---|---|---|
+  | Qwen2.5 0.5B | 13, 9, 13 | 9, 10, 14 | ships |
+  | Llama 3.2 3B | 19, 19, 19 | 18, 18, 19 | **regresses** (mean 18.3 < 19) |
+  | Qwen3 4B | 19, 20, 20 | 19, 19, 19 | ships (mean 19 = lowest before) |
+  | Gemma 4 E2B | 9, 14, 9 | 14, 9, 9 | ships |
+  | Llama 3.1 8B | 20, 20, 19 | 19, 20, 19 | ships |
+  | Qwen3 8B | 19, 20, 20 | 19, 20, 20 | ships |
+  | Gemma 4 12B QAT | 6, 8, 6 | 5, 8, 8 | ships |
+  | gpt-oss 20B | 19, 20, 20 | 19, 18, 20 | ships (mean 19 = lowest before) |
+  | Mistral Small 24B | 20, 20, 20 | 20, 20, 20 | ships |
+  | Gemma 4 26B A4B | 0, 0, 0 | 0, 0, 0 | ships, unmeasured: no tool calls under either setting |
+  | Qwen3 30B A3B (Q4_K_M, IQ4_XS) | 20, 20, 20 | 20, 20, 20 | ships |
+  The predictions held except Llama 3.2 3B, which lost about one case; Gemma 4 and gpt-oss did
+  not drop. Gemma 4 26B makes no artifact calls at all here, a separate problem.
+- **Result:** accepted for every model but Llama 3.2 3B, which keeps the general settings.
 

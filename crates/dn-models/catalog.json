@@ -32,7 +32,6 @@
       "quant": "Q4_K_M",
       "params_b": 3.2,
       "capabilities": ["chat"],
-      "sampling": {"default": {"temperature": 0.6, "top_p": 0.9}},
       "license": "llama3.2",
       "recommended": {"memory_gb": 8},
       "notes": "Good default for 8 GB machines.",

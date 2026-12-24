@@ -522,8 +522,9 @@ mod tests {
     #[test]
     fn every_chat_model_has_its_publishers_sampling_unless_the_publisher_gives_none() {
         // Phi-4 mini: Microsoft's card and generation_config give no sampling settings (its
-        // code examples use temperature 0), so it keeps the general ones (#1364).
-        const NONE_GIVEN: &[&str] = &["phi-4-mini-instruct-q4_k_m"];
+        // code examples use temperature 0), so it keeps the general ones (#1364). Llama 3.2 3B:
+        // Meta's 0.6 / 0.9 made fewer artifacts than the general settings, so it keeps those.
+        const NONE_GIVEN: &[&str] = &["phi-4-mini-instruct-q4_k_m", "llama-3.2-3b-instruct-q4_k_m"];
         for e in &Catalog::builtin().models {
             let chat = !e.capabilities.contains(&Capability::Embedding);
             assert_eq!(
