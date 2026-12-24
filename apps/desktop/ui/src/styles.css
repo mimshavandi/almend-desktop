@@ -597,19 +597,23 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
   display: flex; flex-direction: column; gap: var(--dn-space-3); padding: var(--dn-space-3);
 }
 .artifact-list { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--dn-space-1); min-width: 0; }
-.artifact-list > .artifact-tab { flex: 0 1 auto; min-width: 0; }
+.artifact-list > .artifact-tab-wrap { flex: 0 1 auto; min-width: 0; }
 .artifact-list > button:not(.artifact-tab) { flex: none; }
-.artifact-tab {
-  display: inline-flex; align-items: center; gap: var(--dn-space-1); max-width: 100%;
-  min-height: var(--dn-hit-target); padding: 0 var(--dn-space-2);
+.artifact-tab-wrap {
+  display: inline-flex; align-items: center; max-width: 100%;
   border: 1px solid var(--dn-color-border); border-radius: var(--dn-radius-md);
-  background: var(--dn-color-surface); color: var(--dn-color-text-muted); cursor: pointer;
+  background: var(--dn-color-surface); color: var(--dn-color-text-muted);
+}
+.artifact-tab-wrap:hover { color: var(--dn-color-text); background: var(--dn-color-surface-sunken); }
+.artifact-tab-wrap.selected { color: var(--dn-color-text); border-color: var(--dn-color-accent); }
+.artifact-tab {
+  display: inline-flex; align-items: center; gap: var(--dn-space-1); flex: 0 1 auto; min-width: 0;
+  min-height: var(--dn-hit-target); padding: 0 var(--dn-space-1) 0 var(--dn-space-2);
+  border: 0; border-radius: var(--dn-radius-md); background: transparent; color: inherit; cursor: pointer;
   font-size: var(--dn-text-sm);
 }
 .artifact-tab span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.artifact-tab:hover { color: var(--dn-color-text); background: var(--dn-color-surface-sunken); }
-.artifact-tab.selected { color: var(--dn-color-text); border-color: var(--dn-color-accent); }
-.artifact-tab:focus-visible { outline: 2px solid var(--dn-color-focus); outline-offset: 2px; }
+.artifact-tab:focus-visible, .artifact-tab-close:focus-visible { outline: 2px solid var(--dn-color-focus); outline-offset: -2px; }
 .artifact-host { min-width: 0; }
 
 /* ArtifactPermissions (ADR-0024 §4): drawn by the app in the view's slots, outside the frame. */

@@ -4,7 +4,7 @@
 // the bar's "…" menu (Design System ArtifactHeader).
 // The sandbox package is loaded only when an artifact is shown (its renderers are large).
 
-import { ArrowLeft, ChevronDown, FileCode, FileText, Image, LayoutTemplate, Network, Sparkles } from "lucide-react";
+import { ArrowLeft, ChevronDown, FileCode, FileText, Image, LayoutTemplate, Network, Sparkles, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import type { ArtifactView as SandboxView, Artifact as SandboxArtifact, FixRequest, KeyPress } from "@dn-artifacts";
@@ -27,7 +27,12 @@ export async function sha256Hex(text: string): Promise<string> {
 export interface ArtifactPaneProps {
   /** The app's IPC (the dev mock in a browser). */
   api: Api;
+  /** Every artifact of the chat, oldest first. */
   artifacts: ArtifactSummary[];
+  /** The ones that have a tab, in the order they were opened; the rest are in the "more" menu. */
+  openTabs: Id[];
+  /** The tab's × (also a middle click, ⌘/Ctrl+W on the tab): closes it; the last one closes the pane. */
+  onCloseTab: (id: Id) => void;
   /** The artifact shown, with every version; `null` while none is open (or loading). */
   detail: ArtifactDetail | null;
   /** Frame shell on the artifact origin (see `artifactFrameUrl`). */
@@ -199,7 +204,22 @@ export function ArtifactPane(p: ArtifactPaneProps) {
   const latest = useRef(p);
   latest.current = p;
   const hasDetail = p.detail !== null;
-  const { tabs, more } = splitTabs(p.artifacts, p.detail?.id);
+  const openList = p.openTabs.flatMap((id) => p.artifacts.find((a) => a.id === id) ?? []);
+  const { tabs } = splitTabs(openList, p.detail?.id);
+  // Everything without a tab: closed ones and, past MAX_TABS, open ones.
+  const more = p.artifacts.filter((a) => !tabs.some((t) => t.id === a.id));
+  const nav = useRef<HTMLElement>(null);
+  // After a close, focus goes to the tab that is shown now, not to the page.
+  const refocus = useRef(false);
+  useEffect(() => {
+    if (!refocus.current) return;
+    refocus.current = false;
+    nav.current?.querySelector<HTMLElement>('[aria-current="true"]')?.focus();
+  });
+  const closeTab = (id: Id) => {
+    refocus.current = true;
+    p.onCloseTab(id);
+  };
   // The app's own repairs of an error (autoRepair.ts): a bounded loop, with its state outside the
   // pane, only for what the model made in this session, and only in the chat that is open.
   const waiting = useRef<FixRequest | null>(null);
@@ -422,26 +442,56 @@ export function ArtifactPane(p: ArtifactPaneProps) {
         </div>
       ) : (
         <div className="artifact-pane-body">
-          {p.artifacts.length > 1 && (
-            <nav className="artifact-list" aria-label="Artifacts in this chat">
-              {tabs.map((a) => (
-                <button
-                  key={a.id}
-                  type="button"
-                  className={`artifact-tab${a.id === p.detail?.id ? " selected" : ""}`}
-                  aria-current={a.id === p.detail?.id ? "true" : undefined}
-                  onClick={() => p.onOpen(a.id)}
-                  data-testid="artifact-tab"
-                >
-                  <TypeIcon type={a.artifact_type} />
-                  <span>{a.title}</span>
-                </button>
-              ))}
+          {(tabs.length > 0 || more.length > 0) && (
+            <nav ref={nav} className="artifact-list" aria-label="Artifacts in this chat">
+              {tabs.map((a) => {
+                const selected = a.id === p.detail?.id;
+                return (
+                  <div
+                    key={a.id}
+                    className={`artifact-tab-wrap${selected ? " selected" : ""}`}
+                    onKeyDown={(e) => {
+                      // ⌘W / Ctrl+W on a focused tab (or its ×) closes it.
+                      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "w") {
+                        e.preventDefault();
+                        closeTab(a.id);
+                      }
+                    }}
+                    // A middle click closes it; its mouse-down would start scrolling on Windows.
+                    onMouseDown={(e) => e.button === 1 && e.preventDefault()}
+                    onAuxClick={(e) => {
+                      if (e.button !== 1) return;
+                      e.preventDefault();
+                      closeTab(a.id);
+                    }}
+                  >
+                    <button
+                      type="button"
+                      className="artifact-tab"
+                      aria-current={selected ? "true" : undefined}
+                      onClick={() => p.onOpen(a.id)}
+                      data-testid="artifact-tab"
+                    >
+                      <TypeIcon type={a.artifact_type} />
+                      <span>{a.title}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="dn-iconbtn dn-iconbtn-sm artifact-tab-close"
+                      aria-label={`Close ${a.title}`}
+                      onClick={() => closeTab(a.id)}
+                      data-testid="artifact-tab-close"
+                    >
+                      <X {...ICON} aria-hidden="true" />
+                    </button>
+                  </div>
+                );
+              })}
               {more.length > 0 && (
                 <DropdownMenu
                   label={`${more.length} more artifacts in this chat`}
                   trigger={<ChevronDown {...ICON} aria-hidden="true" />}
-                  text={`${more.length} more`}
+                  text={tabs.length === 0 ? "Open an artifact" : `${more.length} more`}
                   align="start"
                   testId="artifact-more"
                   entries={more
