@@ -93,20 +93,48 @@ fn waiting(w: &World, signed_at: i64) -> SignedRequest {
 }
 
 fn claimed(w: &World, at: i64) -> SignedClaim {
-    claim(
-        &w.ben.1,
-        w.sc.chain(),
-        &waiting(w, at),
-        Reason::Offline,
-        at,
-        &BTreeSet::new(),
-    )
-    .unwrap()
-    .unwrap()
+    claim(&w.ben.1, w.sc.chain(), &waiting(w, at), Reason::Offline, at)
+        .unwrap()
+        .unwrap()
 }
 
 fn checked(w: &World, c: &SignedClaim, now: i64) -> std::result::Result<CheckedClaim, Refused> {
-    check(w.sc.chain(), c, now, &BTreeSet::new()).unwrap()
+    check(w.sc.chain(), c, Some(&co(&w.dee.1, c, now)), now).unwrap()
+}
+
+/// `by`'s co-signature of `c`, signed at `at` or, if later, at the claim's `signed_at`, made
+/// with no checks: what any device could send. For a claim that can't be read, it names
+/// nothing.
+fn co(by: &DeviceKeys, c: &SignedClaim, at: i64) -> SignedCosign {
+    let (space, term, based_on, standby, at) = match read(&c.bytes) {
+        Ok(x) => (x.space, 0, x.based_on, x.signer, at.max(x.signed_at)),
+        Err(_) => (GroupId([0; 16]), 0, ([0; 32], 0), DeviceId([0; 16]), at),
+    };
+    forged_cosign(
+        by,
+        CosignWire {
+            space: b64::encode(&space.0),
+            signer: by.id().to_hex(),
+            signed_at: at,
+            nonce: "00".repeat(16),
+            term,
+            based_on: BasedOnWire {
+                hash: b64::encode(&based_on.0),
+                pos: based_on.1,
+            },
+            standby: standby.to_hex(),
+            claim: b64::encode(&c.hash()),
+        },
+    )
+}
+
+fn forged_cosign(by: &DeviceKeys, w: CosignWire) -> SignedCosign {
+    let mut bytes = COSIGN_PREFIX.to_vec();
+    bytes.extend(canonical_json(&serde_json::to_value(&w).unwrap()).unwrap());
+    SignedCosign {
+        signature: by.sign(&bytes),
+        bytes,
+    }
 }
 
 #[test]
@@ -147,24 +175,10 @@ fn only_the_named_standby_claims() {
     let wait = waiting(&w, NOW);
     // Another owner can't, nor can the standby once the designation is void.
     assert_eq!(
-        claim(
-            &w.dee.1,
-            w.sc.chain(),
-            &wait,
-            Reason::Offline,
-            NOW,
-            &BTreeSet::new()
-        )
-        .unwrap(),
+        claim(&w.dee.1, w.sc.chain(), &wait, Reason::Offline, NOW).unwrap(),
         Err(Refused::NotTheStandby)
     );
     let c = claimed(&w, NOW);
-    // A device that accepted an urgent removal against the standby refuses it.
-    let marked = BTreeSet::from([w.ben.1.id()]);
-    assert_eq!(
-        check(w.sc.chain(), &c, NOW, &marked).unwrap(),
-        Err(Refused::NotTheStandby)
-    );
     // Demoted, the standby's claim is refused; a claim of its own after that too.
     w.sc.set_role(
         &w.steward,
@@ -181,8 +195,7 @@ fn only_the_named_standby_claims() {
             w.sc.chain(),
             &waiting(&w, NOW),
             Reason::Offline,
-            NOW,
-            &BTreeSet::new()
+            NOW
         )
         .unwrap(),
         Err(Refused::NotTheStandby)
@@ -195,7 +208,7 @@ fn a_claim_rests_on_a_real_waiting_request() {
     let chain = w.sc.chain();
     let refused = |r: &SignedRequest| {
         matches!(
-            claim(&w.ben.1, chain, r, Reason::Offline, NOW, &BTreeSet::new()).unwrap(),
+            claim(&w.ben.1, chain, r, Reason::Offline, NOW).unwrap(),
             Err(Refused::Waiting(_))
         )
     };
@@ -247,16 +260,9 @@ fn a_claim_rests_on_a_real_waiting_request() {
 fn an_answered_request_can_no_longer_carry_a_claim() {
     let mut w = world();
     let wait = waiting(&w, NOW);
-    let c = claim(
-        &w.ben.1,
-        w.sc.chain(),
-        &wait,
-        Reason::Offline,
-        NOW,
-        &BTreeSet::new(),
-    )
-    .unwrap()
-    .unwrap();
+    let c = claim(&w.ben.1, w.sc.chain(), &wait, Reason::Offline, NOW)
+        .unwrap()
+        .unwrap();
     // The steward answers it: the chain moved, so the claim is superseded.
     let ok = request::check(w.sc.chain(), &wait, NOW, |_, _| Ok(request::Seen::New))
         .unwrap()
@@ -268,15 +274,7 @@ fn an_answered_request_can_no_longer_carry_a_claim() {
         Err(Refused::Superseded { send_from: before })
     );
     assert!(matches!(
-        claim(
-            &w.ben.1,
-            w.sc.chain(),
-            &wait,
-            Reason::Offline,
-            NOW,
-            &BTreeSet::new()
-        )
-        .unwrap(),
+        claim(&w.ben.1, w.sc.chain(), &wait, Reason::Offline, NOW).unwrap(),
         Err(Refused::Waiting(_))
     ));
 }
@@ -336,14 +334,14 @@ fn a_claim_on_a_chain_this_device_doesnt_hold_yet_or_another_branch() {
         .unwrap();
     let c = claimed(&w, NOW);
     assert_eq!(
-        check(&behind, &c, NOW, &BTreeSet::new()).unwrap(),
+        check(&behind, &c, Some(&co(&w.dee.1, &c, NOW)), NOW).unwrap(),
         Err(Refused::Behind)
     );
     // The same position with another entry.
     let mut other = StewardChain::from_parts(behind, &w.steward, clock).unwrap();
     other.standby_stop(&w.steward, &[1; 32]).unwrap();
     assert_eq!(
-        check(other.chain(), &c, NOW, &BTreeSet::new()).unwrap(),
+        check(other.chain(), &c, Some(&co(&w.dee.1, &c, NOW)), NOW).unwrap(),
         Err(Refused::OtherBranch)
     );
 }
@@ -363,11 +361,8 @@ fn a_tampered_or_foreign_claim_is_refused() {
 fn an_unanswered_request_is_copied_to_the_standby_after_an_hour() {
     let w = world();
     let chain = w.sc.chain();
-    assert_eq!(
-        copy_to(chain, NOW, NOW + HOUR_MS - 1, &BTreeSet::new()),
-        None
-    );
-    let (to, mb) = copy_to(chain, NOW, NOW + HOUR_MS, &BTreeSet::new()).unwrap();
+    assert_eq!(copy_to(chain, NOW, NOW + HOUR_MS - 1), None);
+    let (to, mb) = copy_to(chain, NOW, NOW + HOUR_MS).unwrap();
     assert_eq!(to, w.ben.1.id());
     assert_eq!(mb, chain.device(to).unwrap().mailbox);
     assert_eq!(
@@ -375,26 +370,6 @@ fn an_unanswered_request_is_copied_to_the_standby_after_an_hour() {
         "Ben's desktop is the backup owner"
     );
     assert!(none_notice("Ana's laptop").starts_with("Membership changes stop while Ana's laptop"));
-}
-
-#[test]
-fn a_marked_standby_gets_no_copies_and_makes_no_claim() {
-    let w = world();
-    let chain = w.sc.chain();
-    let marked = BTreeSet::from([w.ben.1.id()]);
-    assert_eq!(copy_to(chain, NOW, NOW + HOUR_MS, &marked), None);
-    assert_eq!(
-        claim(
-            &w.ben.1,
-            chain,
-            &waiting(&w, NOW),
-            Reason::Offline,
-            NOW,
-            &marked
-        )
-        .unwrap(),
-        Err(Refused::NotTheStandby)
-    );
 }
 
 /// Signs `w` as `by` with the fields given, for claims no honest standby makes.
@@ -566,38 +541,18 @@ fn a_superseded_waiting_request_carries_no_claim() {
     )
     .unwrap();
     assert!(matches!(
-        claim(
-            &w.ben.1,
-            w.sc.chain(),
-            &first,
-            Reason::Offline,
-            NOW,
-            &BTreeSet::new()
-        )
-        .unwrap(),
+        claim(&w.ben.1, w.sc.chain(), &first, Reason::Offline, NOW).unwrap(),
         Err(Refused::Waiting(_))
     ));
 }
 
 #[test]
-fn a_cleared_or_marked_former_standby_is_told_nothing_about_the_chain() {
+fn a_cleared_former_standby_is_told_nothing_about_the_chain() {
     let mut w = world();
     let c = claimed(&w, NOW);
-    let behind = w.sc.chain().clone();
-    // Marked here: refused before the chain is looked at, even on a chain it is ahead of.
-    let marked = BTreeSet::from([w.ben.1.id()]);
     w.sc.checkpoint(&w.steward, &crate::change::Vector::default(), &[0; 32])
         .unwrap();
-    let ahead = claimed(&w, NOW);
-    assert_eq!(
-        check(&behind, &ahead, NOW, &marked).unwrap(),
-        Err(Refused::NotTheStandby)
-    );
-    assert_eq!(
-        check(w.sc.chain(), &c, NOW, &marked).unwrap(),
-        Err(Refused::NotTheStandby)
-    );
-    // Unmarked, the standby that stands is sent the entries after its claim.
+    // The standby that stands is sent the entries after its claim.
     assert!(matches!(
         checked(&w, &c, NOW),
         Err(Refused::Superseded { .. })
@@ -628,4 +583,184 @@ fn a_device_keeps_one_claim_per_standby_and_term() {
         NOW + 2 * HOUR_MS
     );
     assert_eq!(first_seen(&w.conn, &space, &second.hash()).unwrap(), None);
+}
+
+#[test]
+fn a_third_owner_co_signs_and_only_one() {
+    let mut w = world();
+    let c = claimed(&w, NOW);
+    let chain = w.sc.chain().clone();
+    assert!(needs_cosign(&chain));
+    // Without a co-signature, refused: not co-signing is how an owner objects.
+    assert!(matches!(
+        check(&chain, &c, None, NOW).unwrap(),
+        Err(Refused::Cosign(_))
+    ));
+    // Dee, the third owner, co-signs it.
+    let by_dee = cosign(&w.dee.1, &chain, &c, NOW).unwrap().unwrap();
+    let ok = check(&chain, &c, Some(&by_dee), NOW).unwrap().unwrap();
+    assert_eq!(ok.cosign(), Some(&by_dee));
+    // The steward's person, the standby's, and an editor can't.
+    let ana_phone = DeviceKeys::generate().unwrap();
+    let ana = chain.device(w.steward.id()).unwrap().member;
+    w.sc.add_device(
+        &w.steward,
+        &ana_phone.public(),
+        DeviceKind::Phone,
+        ana,
+        mailbox(&ana_phone.public()),
+        None,
+    )
+    .unwrap();
+    let chain = w.sc.chain().clone();
+    let c = claimed(&w, NOW);
+    for by in [&w.steward, &ana_phone, &w.ben.1, &w.cy.1] {
+        assert!(matches!(
+            cosign(by, &chain, &c, NOW).unwrap(),
+            Err(Refused::Cosign(_))
+        ));
+        assert!(matches!(
+            check(&chain, &c, Some(&co(by, &c, NOW)), NOW).unwrap(),
+            Err(Refused::Cosign(_))
+        ));
+    }
+    // Dee demoted: no third owner, so none is needed, and none is accepted.
+    w.sc.set_role(
+        &w.steward,
+        w.dee.0,
+        Role::Editor,
+        &[(w.dee.1.id(), 0)],
+        None,
+    )
+    .unwrap();
+    let chain = w.sc.chain().clone();
+    let own = request::sign(
+        &w.ben.1,
+        &chain.space(),
+        Ask::Rotate {},
+        None,
+        NOW,
+        NOW + DAY,
+    )
+    .unwrap();
+    let c = claim(&w.ben.1, &chain, &own, Reason::Offline, NOW)
+        .unwrap()
+        .unwrap();
+    assert!(!needs_cosign(&chain));
+    assert!(check(&chain, &c, None, NOW).unwrap().is_ok());
+    assert!(matches!(
+        check(&chain, &c, Some(&co(&w.dee.1, &c, NOW)), NOW).unwrap(),
+        Err(Refused::Cosign(_))
+    ));
+}
+
+#[test]
+fn a_co_signature_names_this_claim_and_is_dated_within_bounds() {
+    let w = world();
+    let chain = w.sc.chain();
+    let c = claimed(&w, NOW);
+    let other = claimed(&w, NOW);
+    let good = || {
+        let x = read(&c.bytes).unwrap();
+        CosignWire {
+            space: b64::encode(&x.space.0),
+            signer: w.dee.1.id().to_hex(),
+            signed_at: NOW,
+            nonce: "00".repeat(16),
+            term: 0,
+            based_on: BasedOnWire {
+                hash: b64::encode(&x.based_on.0),
+                pos: x.based_on.1,
+            },
+            standby: x.signer.to_hex(),
+            claim: b64::encode(&c.hash()),
+        }
+    };
+    let take = |cs: SignedCosign, now| check(chain, &c, Some(&cs), now).unwrap();
+    assert!(take(forged_cosign(&w.dee.1, good()), NOW).is_ok());
+    let bad = [
+        CosignWire {
+            claim: b64::encode(&other.hash()),
+            ..good()
+        },
+        CosignWire { term: 1, ..good() },
+        CosignWire {
+            space: b64::encode(&[9; 16]),
+            ..good()
+        },
+        CosignWire {
+            based_on: BasedOnWire {
+                hash: b64::encode(&[9; 32]),
+                pos: 0,
+            },
+            ..good()
+        },
+        CosignWire {
+            standby: w.dee.1.id().to_hex(),
+            ..good()
+        },
+        CosignWire {
+            signer: w.cy.1.id().to_hex(),
+            ..good()
+        },
+        // Before the claim.
+        CosignWire {
+            signed_at: NOW - 1,
+            ..good()
+        },
+    ];
+    for wire in bad {
+        assert!(matches!(
+            take(forged_cosign(&w.dee.1, wire), NOW),
+            Err(Refused::Cosign(_))
+        ));
+    }
+    // Signed by another key than the device it names.
+    assert!(matches!(
+        take(forged_cosign(&w.cy.1, good()), NOW),
+        Err(Refused::Cosign(_))
+    ));
+    // More than 5 minutes ahead of this device's clock.
+    let ahead = CosignWire {
+        signed_at: NOW + AHEAD_MS + 1,
+        ..good()
+    };
+    assert!(matches!(
+        take(forged_cosign(&w.dee.1, ahead), NOW),
+        Err(Refused::Cosign(_))
+    ));
+    let ahead = CosignWire {
+        signed_at: NOW + AHEAD_MS,
+        ..good()
+    };
+    assert!(take(forged_cosign(&w.dee.1, ahead), NOW).is_ok());
+    // Junk.
+    let junk = SignedCosign {
+        bytes: b"junk".to_vec(),
+        signature: [0; 64],
+    };
+    assert!(matches!(take(junk, NOW), Err(Refused::Cosign(_))));
+}
+
+#[test]
+fn a_co_signer_never_vouches_for_a_back_dated_or_refused_claim() {
+    let w = world();
+    let chain = w.sc.chain();
+    let c = claimed(&w, NOW);
+    assert!(cosign(&w.dee.1, chain, &c, NOW + AHEAD_MS).unwrap().is_ok());
+    assert!(matches!(
+        cosign(&w.dee.1, chain, &c, NOW + AHEAD_MS + 1).unwrap(),
+        Err(Refused::Cosign(_))
+    ));
+    // A claim every device would refuse: tampered.
+    let mut bent = c.clone();
+    bent.signature[0] ^= 1;
+    assert!(cosign(&w.dee.1, chain, &bent, NOW).unwrap().is_err());
+    // What it signs reads back as this claim.
+    let cs = cosign(&w.dee.1, chain, &c, NOW).unwrap().unwrap();
+    let r = read_cosign(&cs.bytes).unwrap();
+    assert_eq!(r.claim, c.hash());
+    assert_eq!(r.standby, w.ben.1.id());
+    assert_eq!(r.signer, w.dee.1.id());
+    assert_eq!(r.term, chain.term());
 }

@@ -680,6 +680,7 @@ fn a_takeover_is_in_the_format_and_refused_until_supported() {
         based_on: b64::encode(&chain.head()),
         standby_entry: b64::encode(&[1u8; 32]),
         claim: signed.clone(),
+        cosign: None,
         request_mailbox: mailbox(&standby.public()),
     });
     // A `Takeover` is checked against the standby it names, not the steward.
