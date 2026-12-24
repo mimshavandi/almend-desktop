@@ -31,6 +31,9 @@ process.env.ALMEND_DATA_DIR = dataDir;
 process.env.DN_MODELS_DIR = path.join(dataDir, "models");
 // Slow the dev fake model down so Stop lands mid-answer.
 process.env.ALMEND_FAKE_DELAY_MS ??= "80";
+// The fake takes this long to "load" before each answer, as a local model's weights do, so
+// the chat's Loading state is there to see (and every spec runs through it).
+process.env.ALMEND_FAKE_LOAD_MS ??= "1200";
 
 let driver;
 
@@ -117,7 +120,7 @@ async function settleStart() {
 export const config = {
   runner: "local",
   // Explicit order: the chat scenario counts conversations from an empty data dir.
-  specs: ["./specs/chat.e2e.mjs", "./specs/window.e2e.mjs", "./specs/artifacts.e2e.mjs", "./specs/artifact-child.e2e.mjs", "./specs/remote-server.e2e.mjs", "./specs/skills.e2e.mjs"],
+  specs: ["./specs/chat.e2e.mjs", "./specs/working.e2e.mjs", "./specs/window.e2e.mjs", "./specs/artifacts.e2e.mjs", "./specs/artifact-child.e2e.mjs", "./specs/remote-server.e2e.mjs", "./specs/skills.e2e.mjs"],
   maxInstances: 1,
   hostname: "127.0.0.1",
   port: 4444,

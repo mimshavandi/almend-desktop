@@ -23,6 +23,9 @@ pub struct ModelRegistry {
     /// Fixed models that can't make tool calls: they get no `artifact_*` tools and can't
     /// make artifacts.
     no_tools: std::collections::HashSet<String>,
+    /// Fixed models that take this long to "load" (the dev fake and tests, standing in for a
+    /// local model's weights), so the chat's loading state can be seen and tested.
+    load_delay: HashMap<String, std::time::Duration>,
     providers: Mutex<Providers>,
     /// The OpenAI-compatible servers in settings (kept in step by `AppState::save_settings`).
     remotes: Mutex<Vec<RemoteServer>>,
@@ -44,11 +47,37 @@ impl ModelRegistry {
         #[allow(unused_mut)]
         let mut r = Self::default();
         #[cfg(fake_model)]
-        r.register(
+        r.register_slow_load(
             crate::fake::FAKE_MODEL_REF.parse().expect("valid ref"),
             Arc::new(crate::fake::FakeChatModel::default()),
+            crate::fake::load_delay(),
         );
         r
+    }
+
+    /// Registers a fixed backend whose [`Self::get`] takes `delay`, as a local model's
+    /// weights do. A zero delay is [`Self::register`].
+    pub fn register_slow_load(
+        &mut self,
+        model: ModelRef,
+        backend: Arc<dyn ChatModel>,
+        delay: std::time::Duration,
+    ) {
+        self.register(model.clone(), backend);
+        if !delay.is_zero() {
+            self.load_delay.insert(model.to_string(), delay);
+        }
+    }
+
+    /// Whether [`Self::get`] for `model` can take long (seconds): a local model's weights
+    /// are read from disk then. A chat turn loads those off the call that starts it, so the
+    /// chat shows the turn at once and says what it is waiting for.
+    pub fn loads_slowly(&self, model: &ModelRef) -> bool {
+        let key = model.to_string();
+        if self.fixed.contains_key(&key) {
+            return self.load_delay.contains_key(&key);
+        }
+        self.local.is_some() && matches!(model, ModelRef::Local { .. })
     }
 
     /// Registers a fixed backend that supports tool calls (dev fake, tests).
@@ -139,6 +168,9 @@ impl ModelRegistry {
         build: impl FnOnce(ProviderConfig) -> Result<Arc<dyn ProviderAdapter>, CoreError>,
     ) -> Result<Arc<dyn ChatModel>, CoreError> {
         if let Some(m) = self.fixed.get(&model.to_string()) {
+            if let Some(delay) = self.load_delay.get(&model.to_string()) {
+                std::thread::sleep(*delay);
+            }
             return Ok(Arc::clone(m));
         }
         if let (Some(local), ModelRef::Local { model_id }) = (&self.local, model) {

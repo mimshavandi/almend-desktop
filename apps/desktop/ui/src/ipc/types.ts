@@ -336,6 +336,10 @@ export type ChatEvent =
       stop?: "completed" | "length" | "step_limit" | "cancelled" | "token_limit";
     }
   | { type: "error"; message_id: Id; message: string; recovery: RecoveryAction[] }
+  /** The model's weights are being read from disk (a local model): the answer's row says so. */
+  | { type: "model_loading"; message_id: Id; /** The model's reference, as the chat stores it. */ model: string }
+  /** It is loaded and reads the prompt; the first words follow. */
+  | { type: "model_loaded"; message_id: Id }
   /** The earlier messages are being summarised before the answer (ADR-0020 §3). */
   | { type: "summarising"; message_id: Id }
   /** They were: the model now reads `summary` instead of the messages before `first_verbatim`. */

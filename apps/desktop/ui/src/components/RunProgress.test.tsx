@@ -32,7 +32,7 @@ describe("RunProgress", () => {
   });
 
   it("counts the time and says nothing about silence at first", () => {
-    render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0 }} />);
+    render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0, loading: null }} />);
     tick(5000);
     expect(screen.getByText("Thinking…")).toBeTruthy();
     expect(screen.getByText("5 seconds so far")).toBeTruthy();
@@ -40,12 +40,12 @@ describe("RunProgress", () => {
   });
 
   it("shows how much the model has reasoned", () => {
-    render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 1840 }} />);
+    render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 1840, loading: null }} />);
     expect(screen.getByText("Reasoned 1,840 characters so far")).toBeTruthy();
   });
 
   it("says how long nothing has arrived once it has been quiet for a while, and the time keeps counting", () => {
-    render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0 + 3000, reasoning: 0 }} />);
+    render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0 + 3000, reasoning: 0, loading: null }} />);
     tick(14_000);
     expect(screen.queryByText(/No response/)).toBeNull();
     tick(5000);
@@ -56,7 +56,7 @@ describe("RunProgress", () => {
   });
 
   it("announces the silence to a screen reader every 30 seconds, not every second", () => {
-    render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0 }} />);
+    render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0, loading: null }} />);
     const status = screen.getByRole("status");
     tick(20_000);
     expect(status.textContent).toBe("");
@@ -69,16 +69,37 @@ describe("RunProgress", () => {
   });
 
   it("clears the silence line as soon as something arrives", () => {
-    const { rerender } = render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0 }} />);
+    const { rerender } = render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0, loading: null }} />);
     tick(40_000);
     expect(screen.getByText("No response for 40 seconds")).toBeTruthy();
-    rerender(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0 + 40_000, reasoning: 12 }} />);
+    rerender(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0 + 40_000, reasoning: 12, loading: null }} />);
     expect(screen.queryByText(/No response/)).toBeNull();
     expect(screen.getByRole("status").textContent).toBe("");
   });
 
   it("keeps the summarising title", () => {
-    render(<RunProgress summarising activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0 }} />);
+    render(<RunProgress summarising activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0, loading: null }} />);
     expect(screen.getByText("Summarising earlier messages…")).toBeTruthy();
+  });
+});
+
+describe("RunProgress while a model loads", () => {
+  it("says Loading with the model's name, then Thinking once it is loaded", () => {
+    const a = { id: "a1", since: T0, lastAt: T0, reasoning: 0, loading: "local:big" };
+    const { rerender } = render(<RunProgress summarising={false} activity={a} modelName="Llama 3.3 70B" />);
+    expect(screen.getByText("Loading Llama 3.3 70B…")).toBeTruthy();
+    expect(screen.getByTestId("run-progress").getAttribute("data-stage")).toBe("loading");
+    rerender(<RunProgress summarising={false} activity={{ ...a, loading: null }} />);
+    expect(screen.getByText("Thinking…")).toBeTruthy();
+    expect(screen.getByTestId("run-progress").getAttribute("data-stage")).toBe("waiting");
+  });
+
+  it("offers Stop beside the time", () => {
+    const onStop = vi.fn();
+    render(
+      <RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0, loading: null }} onStop={onStop} />,
+    );
+    act(() => screen.getByRole("button", { name: "Stop" }).click());
+    expect(onStop).toHaveBeenCalledTimes(1);
   });
 });
