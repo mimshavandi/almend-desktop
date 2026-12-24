@@ -481,7 +481,9 @@ pub fn needs_cosign(chain: &Chain) -> bool {
 /// A third owner's device `me` co-signs `claim`, after the checks every device runs on the
 /// claim itself and these: the chain needs a co-signature, `me` is a current device of an
 /// owner who may give one, and the claim is dated no earlier than 5 minutes before this
-/// device's clock, so a co-signature never vouches for a back-dated claim. Its person has
+/// device's clock and no later than it, so a co-signature never vouches for a back-dated
+/// claim. The co-signature is dated now: the takeover is signed no earlier than 24 hours
+/// after it, which every device checks from signed data alone. Its person has
 /// seen the claim, its reason and the waiting change, and chose to co-sign; not co-signing is
 /// how an owner objects.
 pub fn cosign(
@@ -501,6 +503,12 @@ pub fn cosign(
     if claim.signed_at < now_ms.saturating_sub(AHEAD_MS) {
         return Ok(Err(Refused::Cosign(
             "a claim dated before it reached this device",
+        )));
+    }
+    // The co-signature is dated now, and the takeover can't come before it plus 24 hours.
+    if claim.signed_at > now_ms {
+        return Ok(Err(Refused::Cosign(
+            "a claim dated after this device's clock",
         )));
     }
     let mut nonce = [0u8; 16];
