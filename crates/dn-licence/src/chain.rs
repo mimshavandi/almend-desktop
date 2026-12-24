@@ -298,7 +298,7 @@ struct ListWire {
 
 /// Why a withdrawal list can't be used. A list is taken whole or not at all.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("the withdrawal list isn't valid ({0})")]
+#[error("Almend's list of withdrawn licences isn't valid ({0})")]
 pub struct ListError(pub String);
 
 fn list_error(what: impl std::fmt::Display) -> ListError {
@@ -377,14 +377,18 @@ impl Withdrawals {
                 .map_err(|_| list_error("a revocation's signature doesn't match"))?;
             let body: RevocationBody =
                 serde_json::from_value(r.body.clone()).map_err(list_error)?;
+            if body.revoked_keys.is_empty() {
+                return Err(list_error("a revocation that names no key"));
+            }
             revoked.extend(body.revoked_keys);
         }
         let mut withdrawn = BTreeSet::new();
         let mut ends = BTreeMap::new();
         for w in &wire.withdrawals {
-            // A revoked key in the list or the build still has a valid certificate here: what
-            // it withdrew applies only to its own licences, which are refused anyway.
+            // What a revoked key withdrew is ignored: it could name only its own licences, and
+            // those are refused anyway. `merge` drops such entries.
             let issuer = match verify_cert(&w.cert, keys) {
+                Ok(k) if revoked.contains(&k.id) => continue,
                 Ok(k) => k,
                 Err(LicenceError::Withdrawn) => continue,
                 Err(e) => return Err(list_error(e)),
@@ -436,23 +440,23 @@ impl Withdrawals {
                 wire.withdrawals.push(w.clone());
             }
         }
-        // A withdrawal by a revoked key has no end recorded and stays; it costs nothing.
+        // Only entries that were checked carry an end. What a revoked key withdrew has none
+        // and is dropped, so a stolen key can't fill the list and block later revocations.
         wire.withdrawals.retain(|w| {
             self.ends
                 .get(&w.signature)
                 .or_else(|| newer.ends.get(&w.signature))
-                .is_none_or(|end| end.saturating_add(MAX_PRO_SECS) >= now)
+                .is_some_and(|end| end.saturating_add(MAX_PRO_SECS) >= now)
         });
-        if serde_json::to_vec(&wire).map_or(0, |b| b.len()) > MAX_LIST_BYTES {
+        if serde_json::to_vec(&wire).map_err(list_error)?.len() > MAX_LIST_BYTES {
             return Err(list_error("too large"));
         }
         Self::from_wire(wire, keys)
     }
 
     /// The list as stored, to be read back with [`Withdrawals::read`].
-    pub fn to_bytes(&self) -> Vec<u8> {
-        // A list of checked values always serializes.
-        serde_json::to_vec(&self.wire).unwrap_or_default()
+    pub fn to_bytes(&self) -> Result<Vec<u8>, ListError> {
+        serde_json::to_vec(&self.wire).map_err(list_error)
     }
 
     /// Whether `licence` may still be used: not signed by a revoked issuing key, and not

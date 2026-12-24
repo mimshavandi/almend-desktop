@@ -354,12 +354,12 @@ fn merging_an_older_or_partial_list_undoes_nothing() {
     assert_eq!(merged.check(&gone), Err(LicenceError::Withdrawn));
 
     // Stored and read back, it says the same.
-    let again = Withdrawals::read(&merged.to_bytes(), &roots).unwrap();
+    let again = Withdrawals::read(&merged.to_bytes().unwrap(), &roots).unwrap();
     assert_eq!(again.check(&gone), Err(LicenceError::Withdrawn));
 
     // Merging the same list twice keeps one copy of each entry.
     let twice = merged.merge(&full, &roots, T0 + 30 * DAY).unwrap();
-    assert_eq!(twice.to_bytes(), merged.to_bytes());
+    assert_eq!(twice.to_bytes().unwrap(), merged.to_bytes().unwrap());
 }
 
 #[test]
@@ -378,7 +378,7 @@ fn a_withdrawal_is_dropped_only_after_every_licence_it_could_name_has_ended() {
 }
 
 #[test]
-fn a_withdrawal_by_a_revoked_key_is_kept_but_harmless() {
+fn a_withdrawal_by_a_revoked_key_is_ignored_and_dropped_on_merge() {
     let s = setup();
     let roots = s.roots();
     let list = Withdrawals::write(
@@ -386,7 +386,85 @@ fn a_withdrawal_by_a_revoked_key_is_kept_but_harmless() {
         &[withdrawal(&s, &["P-1"])],
     )
     .unwrap();
-    assert!(Withdrawals::read(&list, &roots).is_ok());
+    let list = Withdrawals::read(&list, &roots).unwrap();
+    let merged = Withdrawals::empty().merge(&list, &roots, T0).unwrap();
+    let stored: Value = serde_json::from_slice(&merged.to_bytes().unwrap()).unwrap();
+    assert_eq!(stored["withdrawals"].as_array().unwrap().len(), 0);
+    assert_eq!(stored["revocations"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn verify_with_applies_the_list() {
+    let s = setup();
+    let file = s.file(&pro("P-1", T0, 30));
+    let list = Withdrawals::write(&[], &[withdrawal(&s, &["P-1"])]).unwrap();
+    let list = Withdrawals::read(&list, &s.roots()).unwrap();
+    assert_eq!(
+        verify_with(file.as_bytes(), &s.roots(), &list),
+        Err(LicenceError::Withdrawn)
+    );
+    assert!(verify_with(file.as_bytes(), &s.roots(), &Withdrawals::empty()).is_ok());
+}
+
+#[test]
+fn every_part_refuses_unknown_fields_and_bad_entries() {
+    let s = setup();
+    let roots = s.roots();
+    // A certificate body with a field the root didn't mean.
+    let file = s.file(&pro("P-1", T0, 30));
+    let mut value: Value = serde_json::from_str(&file).unwrap();
+    value["cert"]["body"]["extra"] = true.into();
+    assert!(matches!(
+        verify(&serde_json::to_vec(&value).unwrap(), &roots),
+        Err(LicenceError::Certificate(_))
+    ));
+    // A certified file built from text that isn't a certificate.
+    let p = pro("P-1", T0, 30);
+    let sig = s.issuing.sign(&signing_bytes(&p).unwrap());
+    assert!(matches!(
+        write_certified_file(&p, "not json", &sig),
+        Err(LicenceError::Certificate(_))
+    ));
+    assert!(matches!(
+        write_certified_file(&p, "{}", &sig),
+        Err(LicenceError::Certificate(_))
+    ));
+    // A revocation from an unknown root, and one that names no key.
+    let stranger = Key::new();
+    let (_, body, sig) = revocation(&stranger, &["svc-1"]);
+    let list = Withdrawals::write(&[("root-2".into(), body, sig)], &[]).unwrap();
+    assert!(Withdrawals::read(&list, &roots).is_err());
+    let list = Withdrawals::write(&[revocation(&s.root, &[])], &[]).unwrap();
+    assert!(Withdrawals::read(&list, &roots).is_err());
+    // An unknown field inside an entry.
+    let list = Withdrawals::write(&[revocation(&s.root, &["svc-9"])], &[]).unwrap();
+    let mut value: Value = serde_json::from_slice(&list).unwrap();
+    value["revocations"][0]["extra"] = 1.into();
+    assert!(Withdrawals::read(&serde_json::to_vec(&value).unwrap(), &roots).is_err());
+    // A withdrawal made outside its key's dates.
+    let (cert, mut wbody, _) = withdrawal(&s, &["P-1"]);
+    wbody.issued_at = T0 + 91 * DAY;
+    let sig = s.issuing.sign(&withdrawal_signing_bytes(&wbody).unwrap());
+    let list = Withdrawals::write(&[], &[(cert, wbody, sig)]).unwrap();
+    assert!(Withdrawals::read(&list, &roots).is_err());
+}
+
+#[test]
+fn a_merge_that_would_grow_past_the_cap_is_refused() {
+    let s = setup();
+    let roots = s.roots();
+    let big = |n: i64| {
+        let ids: Vec<String> = (0..9_000).map(|i| format!("P-{n}-{i:08}")).collect();
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let (cert, mut body, _) = withdrawal(&s, &ids);
+        body.issued_at += n;
+        let sig = s.issuing.sign(&withdrawal_signing_bytes(&body).unwrap());
+        let bytes = Withdrawals::write(&[], &[(cert, body, sig)]).unwrap();
+        Withdrawals::read(&bytes, &roots).unwrap()
+    };
+    let a = big(1);
+    let b = big(2);
+    assert_eq!(a.merge(&b, &roots, T0), Err(ListError("too large".into())));
 }
 
 #[test]

@@ -185,8 +185,22 @@ pub enum LicenceError {
     Withdrawn,
 }
 
-/// Reads `file` and checks its signature with `keys` (normally [`TRUSTED`]). The dates are
-/// checked separately, by [`Licence::status`].
+/// [`verify`], then [`Withdrawals::check`]: the whole check of ADR-0041 §3, for every caller
+/// that holds a withdrawal list (the Node does).
+pub fn verify_with(
+    file: &[u8],
+    keys: &[PublicKey],
+    withdrawals: &Withdrawals,
+) -> Result<Licence, LicenceError> {
+    let licence = verify(file, keys)?;
+    withdrawals.check(&licence)?;
+    Ok(licence)
+}
+
+/// Reads `file` and checks its signature with `keys` (normally [`TRUSTED`]), and for format 2
+/// the certificate, its caps and [`REVOKED_KEYS`]. It doesn't know withdrawals a device has
+/// learned: use [`verify_with`] where a list is kept. The dates are checked separately, by
+/// [`Licence::status`].
 pub fn verify(file: &[u8], keys: &[PublicKey]) -> Result<Licence, LicenceError> {
     if file.len() > MAX_FILE_BYTES {
         return Err(damaged("too large"));
@@ -198,7 +212,7 @@ pub fn verify(file: &[u8], keys: &[PublicKey]) -> Result<Licence, LicenceError> 
             let issuer = chain::verify_cert(cert, keys)?;
             if issuer.id != envelope.key {
                 return Err(LicenceError::Certificate(
-                    "it is for another key".to_owned(),
+                    "it belongs to another key".to_owned(),
                 ));
             }
             Some(issuer)
@@ -225,10 +239,10 @@ pub fn verify(file: &[u8], keys: &[PublicKey]) -> Result<Licence, LicenceError> 
     )?;
     let payload: Payload =
         serde_json::from_value(envelope.payload).map_err(|e| damaged(&format!("{e}")))?;
-    validate(&payload)?;
     if let Some(i) = &issuer {
         i.covers(payload.kind, payload.issued_at, payload.expires_at)?;
     }
+    validate(&payload)?;
     Ok(Licence {
         key: envelope.key,
         issuing_key: issuer.map(|i| i.id),
