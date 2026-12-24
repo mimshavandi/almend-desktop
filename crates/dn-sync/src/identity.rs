@@ -296,13 +296,18 @@ impl DeviceKeys {
     /// would be a different device, and every pairing would be lost. Stored keys that
     /// can't be read are reported as damaged and left in place.
     pub fn load_or_create(store: &dyn SecretStore) -> Result<Self> {
-        let id = secret_id();
-        if let Some(stored) = store.get(&id)? {
+        Self::load_or_create_at(store, &secret_id())
+    }
+
+    /// [`DeviceKeys::load_or_create`] under another secret id: a shared space's identity
+    /// (ADR-0035 §4.1) is a key pair of the same shape, kept per space.
+    pub(crate) fn load_or_create_at(store: &dyn SecretStore, id: &SecretId) -> Result<Self> {
+        if let Some(stored) = store.get(id)? {
             return Self::from_stored(stored.expose());
         }
         let keys = Self::generate()?;
         let stored = keys.to_stored()?;
-        store.set(&id, &Secret::new(stored.as_str()))?;
+        store.set(id, &Secret::new(stored.as_str()))?;
         Ok(keys)
     }
 }

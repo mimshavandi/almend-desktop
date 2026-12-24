@@ -1,0 +1,1147 @@
+//! The space chain (ADR-0035 §3) and the steward's side that writes it.
+//!
+//! **The chain:**
+//! - A list of entries the steward signs and chains by hash: each entry names the space,
+//!   its position (`n`, 0 for `Create`), the hash of the entry before it and the steward's
+//!   `term`. Every member device keeps the whole chain and checks every entry.
+//! - The first entry, `Create`, names the steward. A joining device checks it against the
+//!   steward the invitation named ([`Chain::from_entries`]), so a chain made up elsewhere is
+//!   refused.
+//! - **A fork** is two entries at one position that the same steward signed. It can only come
+//!   from a misused key; the device stops ([`SyncError::ForkedChain`]). A different entry
+//!   that the steward didn't sign, or that would have been refused at that position, is
+//!   refused as junk, so nobody without the key can make a device stop.
+//! - `Handover` moves the steward role to another owner's desktop or Node that agreed, and
+//!   raises the term by one. Every other entry keeps the term.
+//!
+//! **What the chain checks by itself:** signatures, links, positions and terms; that member
+//! and device ids are new; that roles and cutoffs name current members and cover exactly
+//! their current devices; that each key wrap names the device it is for and the current
+//! epoch; that a `Rotate` covers exactly the current devices; that a removal is followed by a
+//! `Rotate`; and that **the steward's own member is never removed or demoted, nor its device
+//! removed**: the steward hands over first. Who may ask for what is the steward's check on
+//! requests, not the chain's.
+//!
+//! **Keys.** `Create`, `AddDevice` and `Rotate` carry the space key of their epoch wrapped
+//! with HPKE base mode to one device, with the space and the epoch in `info` and the device
+//! id as associated data. A device added later gets only the current epoch's key (§4.1).
+//! Entries travel sealed to each device's space identity ([`seal_entry`]), not with the
+//! space key, so a device that lacks the newest epoch can still read them.
+
+use super::{Mailbox, MemberId, Role, SpaceId};
+use crate::b64;
+use crate::change::Vector;
+use crate::devices::{DeviceKind, clean_name};
+use crate::envelope::GroupKey;
+use crate::identity::{DeviceId, DeviceKeys, PublicIdentity};
+use crate::membership::Wrapped;
+use crate::seal::{Sealed, open_from, seal_to_device};
+use crate::{Result, SyncError};
+use aws_lc_rs::digest::{SHA256, digest};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+const CHAIN_VERSION: u32 = 1;
+/// Most entries a chain may hold, to bound what a device keeps and checks.
+const MAX_ENTRIES: usize = 100_000;
+const WRAP_INFO: &[u8] = b"dn-space v1 space key";
+const ENTRY_INFO: &[u8] = b"dn-space v1 chain entry";
+const HANDOVER_LABEL: &[u8] = b"dn-space-handover-accept v1\n";
+
+/// The request an entry answers: the request's hash and the nonce it applied (§3). Both in
+/// base64url.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Answer {
+    pub request: String,
+    pub nonce: String,
+}
+
+/// The last change accepted from a device under what it had before (its role, or its
+/// membership).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cutoff {
+    pub device: String,
+    pub last_seq: u64,
+}
+
+/// The space starts: its steward, the steward's member (an owner) and epoch 0.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Create {
+    /// The steward's space identity, Ed25519 then X25519.
+    pub steward: String,
+    /// `desktop` or `node`.
+    pub kind: String,
+    pub mailbox: Mailbox,
+    pub owner: String,
+    pub owner_name: String,
+    /// Epoch 0's key, wrapped to the steward.
+    pub key: Wrapped,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddMember {
+    pub member: String,
+    pub name: String,
+    pub role: Role,
+    pub answers: Option<Answer>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddDevice {
+    /// The device's space identity.
+    pub keys: String,
+    pub kind: String,
+    pub member: String,
+    /// Its sync mailbox.
+    pub mailbox: Mailbox,
+    /// The current epoch and its key, wrapped to the device. Only that one (§4.1).
+    pub epoch: u32,
+    pub key: Wrapped,
+    pub answers: Option<Answer>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetRole {
+    pub member: String,
+    pub role: Role,
+    /// For each of the member's devices, the last change judged under the old role.
+    pub cutoffs: Vec<Cutoff>,
+    pub answers: Option<Answer>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveDevice {
+    pub device: String,
+    /// The device that asked.
+    pub requested_by: String,
+    /// The last change accepted from the removed device.
+    pub last_seq: u64,
+    pub answers: Option<Answer>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveMember {
+    pub member: String,
+    pub requested_by: String,
+    /// For each of the member's devices, the last change accepted from it.
+    pub cutoffs: Vec<Cutoff>,
+    pub answers: Option<Answer>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rotate {
+    pub epoch: u32,
+    /// The new key, wrapped to exactly the current devices.
+    pub keys: Vec<Wrapped>,
+    pub answers: Option<Answer>,
+}
+
+/// A device's place in a checkpoint's vector.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VectorEntry {
+    pub device: String,
+    pub seq: u64,
+}
+
+/// A state digest at a vector (§4.3). The digest's form comes with checkpoints; the chain
+/// only checks the shape.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Checkpoint {
+    /// Ordered by device id, each device at most once.
+    pub vector: Vec<VectorEntry>,
+    pub digest: String,
+}
+
+/// The steward role moves to another owner's desktop or Node (§3), signed by the old
+/// steward. The target agreed: `accepted` is its space identity's signature over
+/// [`Chain::handover_accept_bytes`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Handover {
+    pub to: String,
+    /// The hash of the entry before this one.
+    pub based_on: String,
+    pub accepted: String,
+}
+
+/// One space chain entry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "entry", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Event {
+    Create(Create),
+    AddMember(AddMember),
+    AddDevice(AddDevice),
+    SetRole(SetRole),
+    RemoveDevice(RemoveDevice),
+    RemoveMember(RemoveMember),
+    Rotate(Rotate),
+    Checkpoint(Checkpoint),
+    Handover(Handover),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EntryWire {
+    v: u32,
+    space: String,
+    n: u64,
+    prev: String,
+    term: u64,
+    event: Event,
+}
+
+fn read_wire(bytes: &[u8]) -> Result<EntryWire> {
+    let wire: EntryWire =
+        serde_json::from_slice(bytes).map_err(|_| SyncError::Protocol("unreadable space entry"))?;
+    if wire.v != CHAIN_VERSION {
+        return Err(SyncError::Protocol("unknown space chain version"));
+    }
+    Ok(wire)
+}
+
+/// One signed entry, as it travels and is stored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// The exact signed bytes.
+    pub bytes: Vec<u8>,
+    pub signature: [u8; 64],
+}
+
+impl Entry {
+    /// SHA-256 of the bytes and the signature: what the next entry's `prev` names and what a
+    /// change's `head` names.
+    pub fn hash(&self) -> [u8; 32] {
+        let mut input = self.bytes.clone();
+        input.extend_from_slice(&self.signature);
+        let mut h = [0u8; 32];
+        h.copy_from_slice(digest(&SHA256, &input).as_ref());
+        h
+    }
+
+    /// What this entry says, read without checking it.
+    pub fn event(&self) -> Result<Event> {
+        Ok(read_wire(&self.bytes)?.event)
+    }
+}
+
+/// What the chain says about one member.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Member {
+    pub name: String,
+    pub role: Role,
+    pub removed: bool,
+}
+
+/// What the chain says about one member device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Device {
+    /// Its space identity.
+    pub keys: PublicIdentity,
+    pub kind: DeviceKind,
+    pub member: MemberId,
+    pub mailbox: Mailbox,
+    /// `Some(last accepted seq)` once removed.
+    pub removed: Option<u64>,
+}
+
+#[derive(Clone, Debug)]
+struct State {
+    /// The steward of the current term.
+    steward: DeviceId,
+    /// Every term's steward identity, by term.
+    stewards: Vec<PublicIdentity>,
+    term: u64,
+    epoch: u32,
+    members: BTreeMap<MemberId, Member>,
+    devices: BTreeMap<DeviceId, Device>,
+    /// A removal was written and the key isn't rotated yet.
+    must_rotate: bool,
+}
+
+/// A checked space chain.
+#[derive(Clone, Debug)]
+pub struct Chain {
+    entries: Vec<Entry>,
+    hashes: Vec<[u8; 32]>,
+    space: SpaceId,
+    st: State,
+}
+
+fn bad(what: &'static str) -> SyncError {
+    SyncError::Protocol(what)
+}
+
+fn parse_identity(text: &str) -> Result<PublicIdentity> {
+    let b = b64::decode_array::<64>(text).ok_or(bad("bad space identity"))?;
+    Ok(PublicIdentity::from_bytes(&b))
+}
+
+fn parse_kind(text: &str) -> Result<DeviceKind> {
+    match text {
+        "desktop" => Ok(DeviceKind::Desktop),
+        "phone" => Ok(DeviceKind::Phone),
+        "node" => Ok(DeviceKind::Node),
+        _ => Err(bad("bad device kind")),
+    }
+}
+
+fn kind_text(kind: DeviceKind) -> &'static str {
+    crate::transport::kind_name(kind)
+}
+
+/// Device ids are written in lowercase hex; any other spelling is refused, so one device has
+/// one spelling in signed bytes.
+fn parse_device(text: &str) -> Result<DeviceId> {
+    DeviceId::from_hex(text)
+        .filter(|d| d.to_hex() == text)
+        .ok_or(bad("bad device id"))
+}
+
+fn parse_member(text: &str) -> Result<MemberId> {
+    MemberId::from_hex(text).ok_or(bad("bad member id"))
+}
+
+fn parse_hash(text: &str) -> Result<[u8; 32]> {
+    b64::decode_array::<32>(text).ok_or(bad("bad hash"))
+}
+
+fn sig64(text: &str) -> Result<[u8; 64]> {
+    b64::decode_array::<64>(text).ok_or(bad("bad signature"))
+}
+
+fn check_answer(answer: Option<&Answer>) -> Result<()> {
+    if let Some(a) = answer {
+        parse_hash(&a.request)?;
+        b64::decode_array::<16>(&a.nonce).ok_or(bad("bad request nonce"))?;
+    }
+    Ok(())
+}
+
+fn check_name(name: &str) -> Result<()> {
+    if clean_name(name)? != name {
+        return Err(SyncError::BadName);
+    }
+    Ok(())
+}
+
+fn wrap_info(space: &SpaceId, epoch: u32) -> Vec<u8> {
+    let mut info = WRAP_INFO.to_vec();
+    info.extend_from_slice(&space.0);
+    info.extend_from_slice(&epoch.to_be_bytes());
+    info
+}
+
+/// Wraps `key` to `to` with HPKE.
+fn wrap(space: &SpaceId, key: &GroupKey, to: &PublicIdentity) -> Result<Wrapped> {
+    let id = to.id();
+    let sealed = seal_to_device(to, &wrap_info(space, key.epoch), &id.0, key.bytes())?;
+    Ok(Wrapped {
+        device: id.to_hex(),
+        enc: b64::encode(&sealed.enc),
+        ciphertext: b64::encode(&sealed.ciphertext),
+    })
+}
+
+fn unwrap(space: &SpaceId, epoch: u32, w: &Wrapped, me: &DeviceKeys) -> Result<GroupKey> {
+    if parse_device(&w.device)? != me.id() {
+        return Err(bad("that key isn't wrapped to this device"));
+    }
+    let sealed = Sealed {
+        enc: b64::decode(&w.enc).ok_or(bad("bad wrapped key"))?,
+        ciphertext: b64::decode(&w.ciphertext).ok_or(bad("bad wrapped key"))?,
+    };
+    let plain = open_from(me, &wrap_info(space, epoch), &me.id().0, &sealed)?;
+    let bytes: [u8; 32] = plain
+        .as_slice()
+        .try_into()
+        .map_err(|_| bad("bad wrapped key"))?;
+    Ok(GroupKey::from_bytes(epoch, &bytes))
+}
+
+/// What the target of a `Handover` signs: the label, the space, the new term, the hash of the
+/// entry before the `Handover` and the target's device id, all of fixed length.
+fn accept_bytes(space: &SpaceId, term: u64, based_on: &[u8; 32], to: DeviceId) -> Vec<u8> {
+    let mut out = HANDOVER_LABEL.to_vec();
+    out.extend_from_slice(&space.0);
+    out.extend_from_slice(&term.to_be_bytes());
+    out.extend_from_slice(based_on);
+    out.extend_from_slice(&to.0);
+    out
+}
+
+fn entry_info(space: &SpaceId) -> Vec<u8> {
+    let mut info = ENTRY_INFO.to_vec();
+    info.extend_from_slice(&space.0);
+    info
+}
+
+/// Seals an entry to one device's space identity for the trip (§3).
+pub fn seal_entry(space: &SpaceId, entry: &Entry, to: &PublicIdentity) -> Result<Sealed> {
+    let mut plain = entry.bytes.clone();
+    plain.extend_from_slice(&entry.signature);
+    seal_to_device(to, &entry_info(space), &to.id().0, &plain)
+}
+
+/// Opens an entry sealed to `me` for `space`. The entry is still to be checked by
+/// [`Chain::append`].
+pub fn open_entry(space: &SpaceId, me: &DeviceKeys, sealed: &Sealed) -> Result<Entry> {
+    let plain = open_from(me, &entry_info(space), &me.id().0, sealed)?;
+    let split = plain
+        .len()
+        .checked_sub(64)
+        .ok_or(bad("a sealed entry is too short"))?;
+    let mut signature = [0u8; 64];
+    signature.copy_from_slice(&plain[split..]);
+    Ok(Entry {
+        bytes: plain[..split].to_vec(),
+        signature,
+    })
+}
+
+impl Chain {
+    /// Checks a whole chain from its first entry. `steward` is the steward this device pinned
+    /// when it joined (the invitation's, or its own key for the space's creator); a chain
+    /// started by any other key is refused. Later stewards come from `Handover` entries.
+    pub fn from_entries(entries: &[Entry], steward: &PublicIdentity) -> Result<Self> {
+        let first = entries.first().ok_or(bad("empty space chain"))?;
+        let wire = read_wire(&first.bytes)?;
+        let Event::Create(c) = &wire.event else {
+            return Err(bad("a space chain starts with Create"));
+        };
+        let created_by = parse_identity(&c.steward)?;
+        if created_by != *steward {
+            return Err(SyncError::StewardMismatch);
+        }
+        let space = crate::change::GroupId(
+            b64::decode_array::<16>(&wire.space).ok_or(bad("bad space id"))?,
+        );
+        let mut chain = Self {
+            entries: Vec::new(),
+            hashes: Vec::new(),
+            space,
+            st: State {
+                steward: created_by.id(),
+                stewards: vec![created_by],
+                term: 0,
+                epoch: 0,
+                members: BTreeMap::new(),
+                devices: BTreeMap::new(),
+                must_rotate: false,
+            },
+        };
+        for entry in entries {
+            chain.append(entry.clone())?;
+        }
+        Ok(chain)
+    }
+
+    /// Adds the next entry. An entry already held is a no-op; a different one at a held
+    /// position is a fork only if it would have been accepted there ([`Chain::conflict`]).
+    /// The chain is left as it was if any check fails.
+    pub fn append(&mut self, entry: Entry) -> Result<()> {
+        let wire = read_wire(&entry.bytes)?;
+        if wire.space != b64::encode(&self.space.0) {
+            return Err(bad("an entry of another space"));
+        }
+        let n = usize::try_from(wire.n).map_err(|_| bad("bad chain position"))?;
+        if n < self.entries.len() {
+            return if self.entries[n] == entry {
+                Ok(())
+            } else {
+                Err(self.conflict(n, entry))
+            };
+        }
+        // Every entry, a `Handover` included, is signed by the steward of the term before it.
+        let signer = self.st.stewards[self.st.stewards.len() - 1];
+        signer.verify_strict(&entry.bytes, &entry.signature)?;
+        if n != self.entries.len() || n >= MAX_ENTRIES {
+            return Err(bad("space entry out of order"));
+        }
+        let prev = self.hashes.last().copied();
+        if wire.prev != prev.map(|h| b64::encode(&h)).unwrap_or_default() {
+            return Err(SyncError::ForkedChain);
+        }
+        let before = self.st.clone();
+        match self.apply(&wire, prev) {
+            Ok(()) => {
+                self.hashes.push(entry.hash());
+                self.entries.push(entry);
+                Ok(())
+            }
+            Err(e) => {
+                self.st = before;
+                Err(e)
+            }
+        }
+    }
+
+    /// What a different entry at the held position `n` is: a fork only if the steward of
+    /// that place signed it and it passes every check against the chain as it stood there.
+    /// Anything else is refused with its own error, never [`SyncError::ForkedChain`].
+    fn conflict(&self, n: usize, entry: Entry) -> SyncError {
+        if n == 0 {
+            return match self.st.stewards[0].verify_strict(&entry.bytes, &entry.signature) {
+                Ok(()) => SyncError::ForkedChain,
+                Err(e) => e,
+            };
+        }
+        let mut before = match Chain::from_entries(&self.entries[..n], &self.st.stewards[0]) {
+            Ok(chain) => chain,
+            Err(e) => return e,
+        };
+        match before.append(entry) {
+            Ok(()) => SyncError::ForkedChain,
+            Err(SyncError::ForkedChain) => bad("an entry that doesn't follow the one before it"),
+            Err(e) => e,
+        }
+    }
+
+    fn apply(&mut self, wire: &EntryWire, prev: Option<[u8; 32]>) -> Result<()> {
+        let first = wire.n == 0;
+        if first && (!wire.prev.is_empty() || wire.term != 0) {
+            return Err(bad("bad first space entry"));
+        }
+        if !matches!(wire.event, Event::Handover(_)) && wire.term != self.st.term {
+            return Err(bad("an entry names another steward term"));
+        }
+        if self.st.must_rotate
+            && !matches!(
+                wire.event,
+                Event::RemoveDevice(_) | Event::RemoveMember(_) | Event::Rotate(_)
+            )
+        {
+            return Err(bad("a removal is followed by a rotation"));
+        }
+        match (&wire.event, prev) {
+            (Event::Create(c), None) => self.apply_create(c),
+            (Event::Create(_), Some(_)) => Err(bad("Create only starts a space chain")),
+            (_, None) => Err(bad("a space chain starts with Create")),
+            (Event::AddMember(a), Some(_)) => self.apply_add_member(a),
+            (Event::AddDevice(a), Some(_)) => self.apply_add_device(a),
+            (Event::SetRole(s), Some(_)) => self.apply_set_role(s),
+            (Event::RemoveDevice(r), Some(_)) => self.apply_remove_device(r),
+            (Event::RemoveMember(r), Some(_)) => self.apply_remove_member(r),
+            (Event::Rotate(r), Some(_)) => self.apply_rotate(r),
+            (Event::Checkpoint(c), Some(_)) => self.apply_checkpoint(c),
+            (Event::Handover(h), Some(prev)) => self.apply_handover(wire.term, &prev, h),
+        }
+    }
+
+    fn apply_create(&mut self, c: &Create) -> Result<()> {
+        let keys = parse_identity(&c.steward)?;
+        let kind = parse_kind(&c.kind)?;
+        if kind == DeviceKind::Phone {
+            return Err(bad("the steward is a desktop or a Node"));
+        }
+        c.mailbox.owner()?;
+        check_name(&c.owner_name)?;
+        let owner = parse_member(&c.owner)?;
+        if parse_device(&c.key.device)? != keys.id() {
+            return Err(bad("Create carries epoch 0's key for the steward"));
+        }
+        self.st.members.insert(
+            owner,
+            Member {
+                name: c.owner_name.clone(),
+                role: Role::Owner,
+                removed: false,
+            },
+        );
+        self.st.devices.insert(
+            keys.id(),
+            Device {
+                keys,
+                kind,
+                member: owner,
+                mailbox: c.mailbox.clone(),
+                removed: None,
+            },
+        );
+        Ok(())
+    }
+
+    fn apply_add_member(&mut self, a: &AddMember) -> Result<()> {
+        check_answer(a.answers.as_ref())?;
+        check_name(&a.name)?;
+        let id = parse_member(&a.member)?;
+        if self.st.members.contains_key(&id) {
+            return Err(bad("that member id is already used"));
+        }
+        self.st.members.insert(
+            id,
+            Member {
+                name: a.name.clone(),
+                role: a.role,
+                removed: false,
+            },
+        );
+        Ok(())
+    }
+
+    fn apply_add_device(&mut self, a: &AddDevice) -> Result<()> {
+        check_answer(a.answers.as_ref())?;
+        let keys = parse_identity(&a.keys)?;
+        // A device id or signing key is used once in a space, so a removed device can't come
+        // back under its old keys.
+        if self.st.devices.contains_key(&keys.id())
+            || self
+                .st
+                .devices
+                .values()
+                .any(|d| d.keys.ed25519 == keys.ed25519)
+        {
+            return Err(SyncError::AlreadyPaired);
+        }
+        let member = parse_member(&a.member)?;
+        self.current_member(member)?;
+        a.mailbox.owner()?;
+        if a.epoch != self.st.epoch || parse_device(&a.key.device)? != keys.id() {
+            return Err(bad("AddDevice carries the current key for that device"));
+        }
+        self.st.devices.insert(
+            keys.id(),
+            Device {
+                keys,
+                kind: parse_kind(&a.kind)?,
+                member,
+                mailbox: a.mailbox.clone(),
+                removed: None,
+            },
+        );
+        Ok(())
+    }
+
+    fn apply_set_role(&mut self, s: &SetRole) -> Result<()> {
+        check_answer(s.answers.as_ref())?;
+        let id = parse_member(&s.member)?;
+        let current = self.current_member(id)?.role;
+        if current == s.role {
+            return Err(bad("SetRole changes the role"));
+        }
+        if id == self.steward_member() {
+            return Err(bad(
+                "the steward's member can't be demoted; hand the steward role over first",
+            ));
+        }
+        self.check_cutoffs(id, &s.cutoffs)?;
+        if let Some(m) = self.st.members.get_mut(&id) {
+            m.role = s.role;
+        }
+        Ok(())
+    }
+
+    fn apply_remove_device(&mut self, r: &RemoveDevice) -> Result<()> {
+        check_answer(r.answers.as_ref())?;
+        let id = parse_device(&r.device)?;
+        self.current_device(id)?;
+        if id == self.st.steward {
+            return Err(bad(
+                "the steward device can't be removed; hand the steward role over first",
+            ));
+        }
+        self.current_device(parse_device(&r.requested_by)?)?;
+        if let Some(d) = self.st.devices.get_mut(&id) {
+            d.removed = Some(r.last_seq);
+        }
+        self.st.must_rotate = true;
+        Ok(())
+    }
+
+    fn apply_remove_member(&mut self, r: &RemoveMember) -> Result<()> {
+        check_answer(r.answers.as_ref())?;
+        let id = parse_member(&r.member)?;
+        self.current_member(id)?;
+        if id == self.steward_member() {
+            return Err(bad(
+                "the steward's member can't be removed; hand the steward role over first",
+            ));
+        }
+        self.current_device(parse_device(&r.requested_by)?)?;
+        self.check_cutoffs(id, &r.cutoffs)?;
+        for c in &r.cutoffs {
+            if let Some(d) = self.st.devices.get_mut(&parse_device(&c.device)?) {
+                d.removed = Some(c.last_seq);
+            }
+        }
+        if let Some(m) = self.st.members.get_mut(&id) {
+            m.removed = true;
+        }
+        self.st.must_rotate = true;
+        Ok(())
+    }
+
+    fn apply_rotate(&mut self, r: &Rotate) -> Result<()> {
+        check_answer(r.answers.as_ref())?;
+        if Some(r.epoch) != self.st.epoch.checked_add(1) {
+            return Err(bad("epochs go up by one"));
+        }
+        let got = r
+            .keys
+            .iter()
+            .map(|w| parse_device(&w.device))
+            .collect::<Result<BTreeSet<_>>>()?;
+        let want: BTreeSet<DeviceId> = self.current_devices().map(|(id, _)| id).collect();
+        if got.len() != r.keys.len() || got != want {
+            return Err(bad("a rotation covers exactly the current devices"));
+        }
+        self.st.epoch = r.epoch;
+        self.st.must_rotate = false;
+        Ok(())
+    }
+
+    fn apply_checkpoint(&mut self, c: &Checkpoint) -> Result<()> {
+        parse_hash(&c.digest)?;
+        let mut last: Option<DeviceId> = None;
+        for v in &c.vector {
+            let id = parse_device(&v.device)?;
+            if last.is_some_and(|l| l >= id) || !self.st.devices.contains_key(&id) {
+                return Err(bad(
+                    "a checkpoint's vector names known devices, in order, once each",
+                ));
+            }
+            last = Some(id);
+        }
+        Ok(())
+    }
+
+    fn apply_handover(&mut self, term: u64, prev: &[u8; 32], h: &Handover) -> Result<()> {
+        if Some(term) != self.st.term.checked_add(1) {
+            return Err(bad("a handover raises the term by one"));
+        }
+        if parse_hash(&h.based_on)? != *prev {
+            return Err(bad("a handover names the entry before it"));
+        }
+        let to = parse_device(&h.to)?;
+        if to == self.st.steward {
+            return Err(bad("a handover names another device"));
+        }
+        let target = self.current_device(to)?;
+        if target.kind == DeviceKind::Phone
+            || self.current_member(target.member)?.role != Role::Owner
+        {
+            return Err(bad("the steward role goes to an owner's desktop or Node"));
+        }
+        let keys = target.keys;
+        keys.verify_strict(
+            &accept_bytes(&self.space, term, prev, to),
+            &sig64(&h.accepted)?,
+        )?;
+        self.st.steward = to;
+        self.st.stewards.push(keys);
+        self.st.term = term;
+        Ok(())
+    }
+
+    fn current_member(&self, id: MemberId) -> Result<&Member> {
+        self.st
+            .members
+            .get(&id)
+            .filter(|m| !m.removed)
+            .ok_or(bad("not a current member"))
+    }
+
+    fn current_device(&self, id: DeviceId) -> Result<&Device> {
+        self.st
+            .devices
+            .get(&id)
+            .filter(|d| d.removed.is_none())
+            .ok_or(SyncError::UnknownDevice)
+    }
+
+    fn steward_member(&self) -> MemberId {
+        self.st.devices[&self.st.steward].member
+    }
+
+    /// `cutoffs` names exactly the member's current devices, in order, once each.
+    fn check_cutoffs(&self, member: MemberId, cutoffs: &[Cutoff]) -> Result<()> {
+        let want: Vec<DeviceId> = self
+            .current_devices()
+            .filter(|(_, d)| d.member == member)
+            .map(|(id, _)| id)
+            .collect();
+        let got = cutoffs
+            .iter()
+            .map(|c| parse_device(&c.device))
+            .collect::<Result<Vec<_>>>()?;
+        if got != want {
+            return Err(bad(
+                "cutoffs name each of the member's current devices, in order",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn space(&self) -> SpaceId {
+        self.space
+    }
+
+    pub fn epoch(&self) -> u32 {
+        self.st.epoch
+    }
+
+    /// How many times the steward role has moved; 0 for the first steward.
+    pub fn term(&self) -> u64 {
+        self.st.term
+    }
+
+    /// The steward device of the current term.
+    pub fn steward(&self) -> DeviceId {
+        self.st.steward
+    }
+
+    /// The steward identity of `term`, if the chain has reached it.
+    pub fn steward_at(&self, term: u64) -> Option<PublicIdentity> {
+        self.st.stewards.get(usize::try_from(term).ok()?).copied()
+    }
+
+    /// The hash of the last entry (a change's `head`).
+    pub fn head(&self) -> [u8; 32] {
+        self.hashes[self.hashes.len() - 1]
+    }
+
+    /// The position of the last entry (a change's `head_pos`).
+    pub fn head_pos(&self) -> u64 {
+        self.entries.len() as u64 - 1
+    }
+
+    /// The hash of the entry at `pos`, if the chain reaches it.
+    pub fn hash_at(&self, pos: u64) -> Option<[u8; 32]> {
+        self.hashes.get(usize::try_from(pos).ok()?).copied()
+    }
+
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    pub fn member(&self, id: MemberId) -> Option<&Member> {
+        self.st.members.get(&id)
+    }
+
+    /// Any device ever added: a removed one's earlier changes still verify.
+    pub fn device(&self, id: DeviceId) -> Option<&Device> {
+        self.st.devices.get(&id)
+    }
+
+    /// The members now, not removed.
+    pub fn current_members(&self) -> impl Iterator<Item = (MemberId, &Member)> {
+        self.st
+            .members
+            .iter()
+            .filter(|(_, m)| !m.removed)
+            .map(|(id, m)| (*id, m))
+    }
+
+    /// The devices now, not removed, the steward included, in device id order.
+    pub fn current_devices(&self) -> impl Iterator<Item = (DeviceId, &Device)> {
+        self.st
+            .devices
+            .iter()
+            .filter(|(_, d)| d.removed.is_none())
+            .map(|(id, d)| (*id, d))
+    }
+
+    /// What the target device `to` signs to accept the steward role at the next entry.
+    pub fn handover_accept_bytes(&self, to: DeviceId) -> Vec<u8> {
+        accept_bytes(&self.space, self.st.term + 1, &self.head(), to)
+    }
+
+    /// This device's space key for `epoch`, from the entry that gave it to this device.
+    pub fn key_for(&self, me: &DeviceKeys, epoch: u32) -> Result<GroupKey> {
+        let mine = |w: &Wrapped| parse_device(&w.device).is_ok_and(|d| d == me.id());
+        for entry in &self.entries {
+            let wrapped = match read_wire(&entry.bytes)?.event {
+                Event::Create(c) if epoch == 0 && mine(&c.key) => Some(c.key),
+                Event::AddDevice(a) if a.epoch == epoch && mine(&a.key) => Some(a.key),
+                Event::Rotate(r) if r.epoch == epoch => r.keys.into_iter().find(|w| mine(w)),
+                _ => None,
+            };
+            if let Some(w) = wrapped {
+                return unwrap(&self.space, epoch, &w, me);
+            }
+        }
+        Err(bad("this device has no key for that epoch"))
+    }
+}
+
+/// The steward's side: writes and signs entries. It holds the current space key.
+pub struct StewardChain {
+    chain: Chain,
+    key: GroupKey,
+}
+
+impl StewardChain {
+    /// A new space whose steward is this device (`steward`, its space identity for the new
+    /// space), with the creating owner as its first member, and epoch 0's key.
+    pub fn create(
+        steward: &DeviceKeys,
+        space: SpaceId,
+        kind: DeviceKind,
+        mailbox: Mailbox,
+        owner_name: &str,
+    ) -> Result<Self> {
+        let key = GroupKey::generate(0)?;
+        let event = Event::Create(Create {
+            steward: b64::encode(&steward.public().to_bytes()),
+            kind: kind_text(kind).to_owned(),
+            mailbox,
+            owner: MemberId::random()?.to_hex(),
+            owner_name: owner_name.to_owned(),
+            key: wrap(&space, &key, &steward.public())?,
+        });
+        let entry = sign(steward, &space, 0, None, 0, event)?;
+        Ok(Self {
+            chain: Chain::from_entries(&[entry], &steward.public())?,
+            key,
+        })
+    }
+
+    /// A steward's chain as loaded, with its current space key.
+    pub fn from_parts(chain: Chain, key: GroupKey) -> Result<Self> {
+        if key.epoch != chain.epoch() {
+            return Err(bad("the space key isn't the chain's current epoch"));
+        }
+        Ok(Self { chain, key })
+    }
+
+    pub fn chain(&self) -> &Chain {
+        &self.chain
+    }
+
+    pub fn key(&self) -> &GroupKey {
+        &self.key
+    }
+
+    /// Signs the next entry as `steward` and appends it; the chain checks the signer.
+    fn push(&mut self, steward: &DeviceKeys, event: Event) -> Result<Entry> {
+        let c = &self.chain;
+        let term = match event {
+            Event::Handover(_) => c.st.term + 1,
+            _ => c.st.term,
+        };
+        let n = c.entries.len() as u64;
+        let entry = sign(steward, &c.space, n, Some(c.head()), term, event)?;
+        self.chain.append(entry.clone())?;
+        Ok(entry)
+    }
+
+    /// Adds a member; its devices follow with [`StewardChain::add_device`].
+    pub fn add_member(
+        &mut self,
+        steward: &DeviceKeys,
+        name: &str,
+        role: Role,
+        answers: Option<Answer>,
+    ) -> Result<(MemberId, Entry)> {
+        let member = MemberId::random()?;
+        let entry = self.push(
+            steward,
+            Event::AddMember(AddMember {
+                member: member.to_hex(),
+                name: name.to_owned(),
+                role,
+                answers,
+            }),
+        )?;
+        Ok((member, entry))
+    }
+
+    /// Adds a device of `member` with the current key.
+    pub fn add_device(
+        &mut self,
+        steward: &DeviceKeys,
+        keys: &PublicIdentity,
+        kind: DeviceKind,
+        member: MemberId,
+        mailbox: Mailbox,
+        answers: Option<Answer>,
+    ) -> Result<Entry> {
+        let key = wrap(&self.chain.space, &self.key, keys)?;
+        self.push(
+            steward,
+            Event::AddDevice(AddDevice {
+                keys: b64::encode(&keys.to_bytes()),
+                kind: kind_text(kind).to_owned(),
+                member: member.to_hex(),
+                mailbox,
+                epoch: self.key.epoch,
+                key,
+                answers,
+            }),
+        )
+    }
+
+    /// Changes a member's role; `cutoffs` gives, for each of its current devices, the last
+    /// change judged under the old role.
+    pub fn set_role(
+        &mut self,
+        steward: &DeviceKeys,
+        member: MemberId,
+        role: Role,
+        cutoffs: &[(DeviceId, u64)],
+        answers: Option<Answer>,
+    ) -> Result<Entry> {
+        self.push(
+            steward,
+            Event::SetRole(SetRole {
+                member: member.to_hex(),
+                role,
+                cutoffs: cutoff_list(cutoffs),
+                answers,
+            }),
+        )
+    }
+
+    /// Removes a device and rotates the key: two entries.
+    pub fn remove_device(
+        &mut self,
+        steward: &DeviceKeys,
+        device: DeviceId,
+        requested_by: DeviceId,
+        last_seq: u64,
+        answers: Option<Answer>,
+    ) -> Result<[Entry; 2]> {
+        let removed = self.push(
+            steward,
+            Event::RemoveDevice(RemoveDevice {
+                device: device.to_hex(),
+                requested_by: requested_by.to_hex(),
+                last_seq,
+                answers,
+            }),
+        )?;
+        Ok([removed, self.rotate(steward, None)?])
+    }
+
+    /// Removes a member and every device of it, and rotates the key: two entries.
+    pub fn remove_member(
+        &mut self,
+        steward: &DeviceKeys,
+        member: MemberId,
+        requested_by: DeviceId,
+        cutoffs: &[(DeviceId, u64)],
+        answers: Option<Answer>,
+    ) -> Result<[Entry; 2]> {
+        let removed = self.push(
+            steward,
+            Event::RemoveMember(RemoveMember {
+                member: member.to_hex(),
+                requested_by: requested_by.to_hex(),
+                cutoffs: cutoff_list(cutoffs),
+                answers,
+            }),
+        )?;
+        Ok([removed, self.rotate(steward, None)?])
+    }
+
+    /// A new space key, wrapped to the current devices.
+    pub fn rotate(&mut self, steward: &DeviceKeys, answers: Option<Answer>) -> Result<Entry> {
+        let next = GroupKey::generate(self.key.epoch + 1)?;
+        let keys = self
+            .chain
+            .current_devices()
+            .map(|(_, d)| wrap(&self.chain.space, &next, &d.keys))
+            .collect::<Result<Vec<_>>>()?;
+        let entry = self.push(
+            steward,
+            Event::Rotate(Rotate {
+                epoch: next.epoch,
+                keys,
+                answers,
+            }),
+        )?;
+        self.key = next;
+        Ok(entry)
+    }
+
+    /// A checkpoint: `digest` of the space's records at `vector`.
+    pub fn checkpoint(
+        &mut self,
+        steward: &DeviceKeys,
+        vector: &Vector,
+        digest: &[u8; 32],
+    ) -> Result<Entry> {
+        self.push(
+            steward,
+            Event::Checkpoint(Checkpoint {
+                vector: vector
+                    .0
+                    .iter()
+                    .map(|(d, seq)| VectorEntry {
+                        device: d.to_hex(),
+                        seq: *seq,
+                    })
+                    .collect(),
+                digest: b64::encode(digest),
+            }),
+        )
+    }
+
+    /// Hands the steward role to `to`, which signed [`Chain::handover_accept_bytes`]. This
+    /// device is no longer the steward after it, so the chain is given back.
+    pub fn handover(
+        mut self,
+        steward: &DeviceKeys,
+        to: DeviceId,
+        accepted: &[u8; 64],
+    ) -> Result<(Chain, Entry)> {
+        let based_on = b64::encode(&self.chain.head());
+        let entry = self.push(
+            steward,
+            Event::Handover(Handover {
+                to: to.to_hex(),
+                based_on,
+                accepted: b64::encode(accepted),
+            }),
+        )?;
+        Ok((self.chain, entry))
+    }
+}
+
+fn cutoff_list(cutoffs: &[(DeviceId, u64)]) -> Vec<Cutoff> {
+    let mut sorted = cutoffs.to_vec();
+    sorted.sort_by_key(|(d, _)| *d);
+    sorted
+        .into_iter()
+        .map(|(d, last_seq)| Cutoff {
+            device: d.to_hex(),
+            last_seq,
+        })
+        .collect()
+}
+
+fn sign(
+    steward: &DeviceKeys,
+    space: &SpaceId,
+    n: u64,
+    prev: Option<[u8; 32]>,
+    term: u64,
+    event: Event,
+) -> Result<Entry> {
+    let bytes = serde_json::to_vec(&EntryWire {
+        v: CHAIN_VERSION,
+        space: b64::encode(&space.0),
+        n,
+        prev: prev.map(|h| b64::encode(&h)).unwrap_or_default(),
+        term,
+        event,
+    })
+    .map_err(|_| bad("encode space entry"))?;
+    Ok(Entry {
+        signature: steward.sign(&bytes),
+        bytes,
+    })
+}
+
+#[cfg(test)]
+mod tests;
