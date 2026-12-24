@@ -402,9 +402,9 @@ fn a_head_the_author_cant_back_is_refused_and_one_it_can_is_a_fork() {
         backing(chain, &c, Some(&junk)).unwrap(),
         Verdict::HeadMismatch
     );
-    // The author says it has none: refused, counted against it.
+    // No answer (none yet, or the caller stopped waiting): still waiting, never refused.
+    assert_eq!(backing(chain, &c, None).unwrap(), Verdict::HeadMismatch);
     let unbacked = Verdict::Refuse(Refused::UnbackedHead);
-    assert_eq!(backing(chain, &c, None).unwrap(), unbacked);
 
     // The author built on an entry the steward never signed: refused.
     let not_steward = Entry {
@@ -416,6 +416,26 @@ fn a_head_the_author_cant_back_is_refused_and_one_it_can_is_a_fork() {
     let on_junk = open(&seal(&on_junk, &w.editor.1, key).unwrap(), key).unwrap();
     assert_eq!(
         backing(chain, &on_junk, Some(&not_steward)).unwrap(),
+        unbacked
+    );
+
+    // The entry it names can't be read, or claims another place: refused, not an error.
+    let built_on = |claimed: &Entry| {
+        let mut on = c.change.clone();
+        on.head = claimed.hash();
+        open(&seal(&on, &w.editor.1, key).unwrap(), key).unwrap()
+    };
+    let unreadable = Entry {
+        bytes: b"not an entry".to_vec(),
+        signature: [7; 64],
+    };
+    assert_eq!(
+        backing(chain, &built_on(&unreadable), Some(&unreadable)).unwrap(),
+        unbacked
+    );
+    let elsewhere = chain.entries()[1].clone();
+    assert_eq!(
+        backing(chain, &built_on(&elsewhere), Some(&elsewhere)).unwrap(),
         unbacked
     );
 
@@ -455,7 +475,7 @@ fn a_change_that_isnt_the_authors_is_never_counted_as_applied() {
     // An author the chain doesn't know may be in entries it lacks: held, not refused.
     let stranger = DeviceKeys::generate().unwrap();
     let theirs = change(chain, key, &stranger, 1, vec![]);
-    assert_eq!(judge(chain, &theirs).unwrap(), Verdict::Hold);
+    assert_eq!(judge(chain, &theirs).unwrap(), Verdict::HoldUnknownAuthor);
 }
 
 #[test]
