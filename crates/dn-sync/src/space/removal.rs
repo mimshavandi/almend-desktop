@@ -46,7 +46,7 @@ impl Target {
     }
 
     /// The current devices it removes.
-    fn devices(self, chain: &Chain) -> Result<Vec<DeviceId>> {
+    pub(crate) fn devices(self, chain: &Chain) -> Result<Vec<DeviceId>> {
         let devices: Vec<DeviceId> = match self {
             Target::Member(m) => chain
                 .current_devices()
@@ -219,6 +219,19 @@ pub fn cancel(conn: &rusqlite::Connection, space: &SpaceId, request: &[u8; 32]) 
     forget(conn, space, request)
 }
 
+/// Every device this device withholds from in `chain`'s space: its own [`pending`] removals
+/// and the standing urgent removal marks it accepted ([`super::marks::marked`]). What
+/// [`delivery_list`], [`sync_grantees`] and [`holds`] take.
+pub fn withheld(
+    conn: &rusqlite::Connection,
+    chain: &Chain,
+    now_ms: i64,
+) -> Result<BTreeSet<DeviceId>> {
+    let mut out = pending(conn, chain, now_ms)?;
+    out.extend(super::marks::marked(conn, chain)?);
+    Ok(out)
+}
+
 /// Whether to hold a change from `author` rather than judge it: a live removal this device
 /// asked for names it ([`pending`]). Never a refusal: once the chain has the removal, its
 /// cutoff decides which held changes count.
@@ -371,16 +384,18 @@ pub fn not_caught_up(
         .count()
 }
 
-/// The removal confirmation (§6).
-pub fn confirmation(member: &str, not_caught_up: usize) -> String {
+/// The removal confirmation (§6, as Amendment A2.5 changes it): devices stop sending as
+/// soon as they hear of the removal, through its mark or the chain.
+pub fn confirmation(member: &str, not_caught_up: usize, steward_device: &str) -> String {
     let waiting = match not_caught_up {
-        0 => "Every device has caught up.".to_owned(),
-        1 => "1 device hasn't caught up yet.".to_owned(),
-        n => format!("{n} devices haven't caught up yet."),
+        0 => "every device has".to_owned(),
+        1 => "1 hasn't yet".to_owned(),
+        n => format!("{n} haven't yet"),
     };
     format!(
-        "{member} keeps everything they already have from this space. They won't get changes \
-         made after every member's device has caught up. {waiting}"
+        "{member} keeps everything they already have from this space. Devices stop sending \
+         them changes as soon as they hear of this removal; {waiting}. The space is re-keyed \
+         when {steward_device} confirms."
     )
 }
 

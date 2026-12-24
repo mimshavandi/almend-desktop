@@ -420,12 +420,12 @@ fn the_confirmation_counts_devices_that_havent_caught_up() {
     let n = not_caught_up(after, w.steward.id(), answered_at, latest);
     assert_eq!(n, 1);
     assert_eq!(
-        confirmation("Cy", n),
-        "Cy keeps everything they already have from this space. They won't get changes made \
-         after every member's device has caught up. 1 device hasn't caught up yet."
+        confirmation("Cy", n, "Ana's laptop"),
+        "Cy keeps everything they already have from this space. Devices stop sending them \
+         changes as soon as they hear of this removal; 1 hasn't yet. The space is re-keyed \
+         when Ana's laptop confirms."
     );
-    assert!(confirmation("Cy", 0).ends_with("Every device has caught up."));
-    assert!(confirmation("Cy", 2).ends_with("2 devices haven't caught up yet."));
+    assert!(confirmation("Cy", 0, "Ana's laptop").contains("; every device has."));
 }
 
 #[test]

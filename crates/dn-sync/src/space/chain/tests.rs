@@ -691,10 +691,6 @@ fn amendment_a_entries_are_in_the_format_and_refused_until_supported() {
         Event::StandbyStop(StandbyStop {
             claim: b64::encode(&[2u8; 32]),
         }),
-        Event::DismissRemoval(DismissRemoval {
-            targets: vec![b64::encode(&[3u8; 32])],
-            reason: "superseded".into(),
-        }),
     ] {
         let entry = next(&chain, &steward, 0, event.clone());
         assert_eq!(entry.event().unwrap(), event);
@@ -712,4 +708,20 @@ fn amendment_a_entries_are_in_the_format_and_refused_until_supported() {
     let by_standby = next(&chain, &standby, 1, takeover);
     let err = chain.clone().append(by_standby).unwrap_err();
     assert!(matches!(err, SyncError::Protocol(m) if m.contains("isn't supported yet")));
+}
+
+#[test]
+fn a_dismissal_names_each_mark_once_with_a_short_reason() {
+    let (steward, mut sc) = space();
+    let mark = [3u8; 32];
+    sc.dismiss_removal(&steward, &[mark], "superseded").unwrap();
+    assert_eq!(sc.chain().dismissed_by(&mark), Some(steward.id()));
+    assert!(sc.dismiss_removal(&steward, &[mark], "superseded").is_err());
+    assert!(
+        sc.dismiss_removal(&steward, &[[4; 32]], "Not Valid")
+            .is_err()
+    );
+    assert!(sc.dismiss_removal(&steward, &[], "superseded").is_err());
+    let reread = Chain::from_entries(sc.chain().entries(), &steward.public()).unwrap();
+    assert_eq!(reread.dismissed_by(&mark), Some(steward.id()));
 }

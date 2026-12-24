@@ -18,8 +18,8 @@
 //!
 //! **The format is complete from version 1** (Amendment A): `SetStandby`, `StandbyStop`,
 //! `Takeover` and `DismissRemoval` are defined, read and written, so old readers needn't be
-//! upgraded when they come into use. Until then the chain refuses them ("not supported
-//! yet"). A `Takeover` is the one entry not signed by the current steward: it is checked
+//! upgraded when they come into use. Until the backup owner is built the chain refuses the
+//! first three ("not supported yet"). A `Takeover` is the one entry not signed by the current steward: it is checked
 //! against the standby it names ([`Chain::append`]).
 //!
 //! **What the chain checks by itself:** signatures, links, positions and terms; that member
@@ -234,8 +234,8 @@ pub struct Takeover {
     pub request_mailbox: Mailbox,
 }
 
-/// The steward dismisses urgent removal marks, or cutoffs from a voided branch
-/// (Amendment A2.3). Not supported yet.
+/// The steward dismisses urgent removal marks, by their requests' hashes (Amendment A2.3).
+/// Cutoffs from a voided branch (A1.4) come with the backup owner.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DismissRemoval {
@@ -379,6 +379,8 @@ struct State {
     answered: BTreeSet<[u8; 32]>,
     /// The nonce last applied for each request kind and target (`replaces`, §3).
     applied: BTreeMap<(String, String), [u8; 16]>,
+    /// The marks dismissed (A2.3), by request hash, with the steward device that did it.
+    dismissed: BTreeMap<[u8; 32], DeviceId>,
     /// Every nonce an answer applied, whoever signed it: a nonce answers once, so a request
     /// can't take over another's nonce to bring back a `replaces` that was superseded.
     nonces: BTreeSet<[u8; 16]>,
@@ -572,6 +574,7 @@ impl Chain {
                 answered: BTreeSet::new(),
                 applied: BTreeMap::new(),
                 nonces: BTreeSet::new(),
+                dismissed: BTreeMap::new(),
                 request_mailbox: None,
                 old_request_mailboxes: Vec::new(),
                 must_renew_mailbox: false,
@@ -719,13 +722,10 @@ impl Chain {
             (Event::Rotate(r), Some(_)) => self.apply_rotate(r),
             (Event::Checkpoint(c), Some(_)) => self.apply_checkpoint(c),
             (Event::Handover(h), Some(prev)) => self.apply_handover(wire.term, &prev, h),
-            (
-                Event::SetStandby(_)
-                | Event::StandbyStop(_)
-                | Event::Takeover(_)
-                | Event::DismissRemoval(_),
-                Some(_),
-            ) => Err(bad("this space entry isn't supported yet")),
+            (Event::SetStandby(_) | Event::StandbyStop(_) | Event::Takeover(_), Some(_)) => {
+                Err(bad("this space entry isn't supported yet"))
+            }
+            (Event::DismissRemoval(d), Some(_)) => self.apply_dismiss(d),
             (Event::SetRequestMailbox(m), Some(_)) => {
                 m.owner()?;
                 if self.st.request_mailbox.as_ref() == Some(m)
@@ -742,6 +742,31 @@ impl Chain {
         };
         applied?;
         self.note_answer(&wire.event)
+    }
+
+    /// A2.3: the steward dismisses urgent removal marks (by their requests' hashes). Whether
+    /// a mark is against the steward that dismisses it is the device's check: the chain
+    /// doesn't hold marks ([`Chain::dismissed_by`]).
+    fn apply_dismiss(&mut self, d: &DismissRemoval) -> Result<()> {
+        if d.reason.is_empty()
+            || d.reason.len() > 32
+            || !d
+                .reason
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b == b'_')
+        {
+            return Err(bad("a dismissal's reason is a short code"));
+        }
+        if d.targets.is_empty() || d.targets.len() > 256 {
+            return Err(bad("a dismissal names 1 to 256 marks"));
+        }
+        for t in &d.targets {
+            let hash = parse_hash(t)?;
+            if self.st.dismissed.insert(hash, self.st.steward).is_some() {
+                return Err(bad("a mark is dismissed once"));
+            }
+        }
+        Ok(())
     }
 
     /// Keeps what an answering entry says: the request's hash, and the nonce it applied for
@@ -1053,6 +1078,17 @@ impl Chain {
     /// The steward device of the current term.
     pub fn steward(&self) -> DeviceId {
         self.st.steward
+    }
+
+    /// The steward device as of the entry at `pos`.
+    pub fn steward_at_pos(&self, pos: u64) -> Option<DeviceId> {
+        let entry = self.entries.get(usize::try_from(pos).ok()?)?;
+        Some(self.steward_at(read_wire(&entry.bytes).ok()?.term)?.id())
+    }
+
+    /// The steward device that dismissed the mark whose request has this hash, if any.
+    pub fn dismissed_by(&self, request: &[u8; 32]) -> Option<DeviceId> {
+        self.st.dismissed.get(request).copied()
     }
 
     /// The steward identity of `term`, if the chain has reached it.
@@ -1457,6 +1493,22 @@ impl StewardChain {
         )?;
         self.key = next;
         Ok(entry)
+    }
+
+    /// Dismisses urgent removal marks, named by their requests' hashes (A2.3).
+    pub fn dismiss_removal(
+        &mut self,
+        steward: &DeviceKeys,
+        marks: &[[u8; 32]],
+        reason: &str,
+    ) -> Result<Entry> {
+        self.push(
+            steward,
+            Event::DismissRemoval(DismissRemoval {
+                targets: marks.iter().map(|h| b64::encode(h)).collect(),
+                reason: reason.to_owned(),
+            }),
+        )
     }
 
     /// Names the steward's request mailbox (§3); after a removal, a new one.

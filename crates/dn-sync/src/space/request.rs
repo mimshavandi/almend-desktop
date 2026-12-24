@@ -313,6 +313,41 @@ pub fn check(
     now_ms: i64,
     seen: impl FnOnce(DeviceId, &[u8; 16]) -> Result<Seen>,
 ) -> Result<std::result::Result<Checked, Rejected>> {
+    check_at(chain, signed, Some(now_ms), seen)
+}
+
+/// [`check`] for the removal request an urgent removal mark carries (Amendment A2.3):
+/// `request` must be the request of a mark in `opened`, a change this chain accepts. Its
+/// times aren't checked against the clock: the mark's time is fixed by its acceptance, so a
+/// mark outlives its request's `expires_at`.
+pub fn check_marked(
+    chain: &Chain,
+    opened: &super::change::Opened,
+    request: &[u8; 32],
+    seen: impl FnOnce(DeviceId, &[u8; 16]) -> Result<Seen>,
+) -> Result<std::result::Result<Checked, Rejected>> {
+    if super::verdict::judge(chain, opened)? != super::verdict::Verdict::Accept {
+        return Err(SyncError::Protocol("not a change this chain accepts"));
+    }
+    let signed = opened
+        .change
+        .change
+        .ops
+        .iter()
+        .filter_map(super::marks::read)
+        .filter_map(std::result::Result::ok)
+        .map(|m| m.request)
+        .find(|r| r.hash() == *request)
+        .ok_or(SyncError::Protocol("that change carries no such mark"))?;
+    check_at(chain, &signed, None, seen)
+}
+
+fn check_at(
+    chain: &Chain,
+    signed: &SignedRequest,
+    now_ms: Option<i64>,
+    seen: impl FnOnce(DeviceId, &[u8; 16]) -> Result<Seen>,
+) -> Result<std::result::Result<Checked, Rejected>> {
     let r = match read(&signed.bytes) {
         Ok(r) => r,
         Err(why) => return Ok(Err(Refused::Malformed(why).into())),
@@ -337,11 +372,13 @@ pub fn check(
         )
         .into()));
     }
-    if r.signed_at > now_ms.saturating_add(CLOCK_SKEW_MS) {
-        return Ok(Err(Refused::FromTheFuture.into()));
-    }
-    if now_ms > r.expires_at {
-        return Ok(Err(Refused::Expired.into()));
+    if let Some(now_ms) = now_ms {
+        if r.signed_at > now_ms.saturating_add(CLOCK_SKEW_MS) {
+            return Ok(Err(Refused::FromTheFuture.into()));
+        }
+        if now_ms > r.expires_at {
+            return Ok(Err(Refused::Expired.into()));
+        }
     }
     let hash = signed.hash();
     if chain.answered(&hash) {
