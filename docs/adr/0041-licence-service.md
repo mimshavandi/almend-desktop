@@ -1,20 +1,20 @@
 # ADR-0041: The licence service: trials, purchases and renewals, with a short-lived issuing key
 
-**Status:** Accepted (owner, 2026-12-24; Q1–Q12 as recommended, with the two changes in Q1 and Q7) · **Date:** 2026-12-24 · **Deciders:** project owner, lead · **Amends:** [ADR-0014](0014-almend-node.md) §9a (an automatic refresh near a paid licence's end, Q6) · **Relates to:** [ADR-0013](0013-plugin-api.md) §6 (the signed licence), [ADR-0014](0014-almend-node.md) §9a (the Node needs a licence), [ADR-0016](0016-almend-relay.md) (the hosted Relay and its server), [ADR-0017](0017-licence-polyform-shield.md), [ADR-0025](0025-node-is-a-role.md) §9 (For teams activates the Node on the first desktop), `crates/dn-licence`
+**Status:** Accepted (owner, 2026-12-24; Q1–Q12 as recommended, with the two changes in Q1 and Q7) · **Date:** 2026-12-24 · **Deciders:** project owner, lead · **Amends:** [ADR-0014](0014-almend-node.md) §9a (an automatic refresh near a paid licence's end, Q6) · **Relates to:** [ADR-0013](0013-plugin-api.md) §6 (the signed licence), [ADR-0014](0014-almend-node.md) §9a (the Node needs a licence), [ADR-0016](0016-almend-relay.md) (the hosted Relay and its server), [ADR-0017](0017-licence-polyform-shield.md), [ADR-0025](0025-node-is-a-role.md) §9 (the Mesh plan activates the Node on the first desktop), `crates/dn-licence`
 
 ## Context
 
-For teams (the Node, and sync between devices through it) needs a signed licence file, checked offline (ADR-0014 §9a, ADR-0025 §9). Today:
+Almend Mesh, the plan formerly called For teams (the Node, and sync between devices through it), needs a signed licence file, checked offline (ADR-0014 §9a, ADR-0025 §9). Today:
 
-- **`dn-licence` reads and checks format 1**: a JSON envelope `{format, key, payload, signature}`, Ed25519 over the label `almend-licence/1\n` and the canonical payload. `TRUSTED` holds one public key, `2026-1`, whose private half the owner keeps offline. The kinds are `trial`, `founding`, `pro` (the name kept inside files for For teams) and `alpha`.
+- **`dn-licence` reads and checks format 1**: a JSON envelope `{format, key, payload, signature}`, Ed25519 over the label `almend-licence/1\n` and the canonical payload. `TRUSTED` holds one public key, `2026-1`, whose private half the owner keeps offline. The kinds are `trial`, `founding`, `pro` (the name kept inside files for Almend Mesh) and `alpha`.
 - **The Node checks it** at start, daily and at the moment it ends (`dn-node/src/licence.rs`), keeps the latest time seen so a clock moved back buys nothing, and pauses (never deletes) when it ends. The desktop takes the Node role when a pasted licence is in force (`node_role_activate`), and a paired device reads the Node's licence state from the Node's status.
-- **Every licence is signed by hand,** offline, by the owner with a private signing tool. There is no way to start a trial from the app, buy For teams, renew or restore, and no Plan screen.
+- **Every licence is signed by hand,** offline, by the owner with a private signing tool. There is no way to start a trial from the app, buy Almend Mesh, renew or restore, and no Plan screen.
 
-A trial and a purchase have to be signed somewhere online, because anything that lets the app sign its own trial lets it sign itself For teams. The owner decided:
+A trial and a purchase have to be signed somewhere online, because anything that lets the app sign its own trial lets it sign itself Almend Mesh. The owner decided:
 
 - a **licence service** issues trials and paid licences;
 - **one trial per email**, confirmed by a code sent to that address; the trial is **14 days, with no extension** (ADR-0014 §9a);
-- after a trial or a paid period ends, the app goes back to **Free with everything kept**: For teams features pause, nothing is deleted, and buying later picks up where it stopped;
+- after a trial or a paid period ends, the app goes back to **Free with everything kept**: the Mesh plan's features pause, nothing is deleted, and buying later picks up where it stopped;
 - **no return offer** and no nagging;
 - the service runs **for now on the same server as the hosted Relay**, isolated from it, and **moves to its own server before the official launch** (owner, 2026-12-24).
 
@@ -153,7 +153,7 @@ Every request is JSON over HTTPS, `POST` unless noted. **No email, code, token o
 #### 4.4 Renewal, cancellation, failed payments, refunds
 
 - **Renewal:** each yearly payment arrives by webhook; the service signs a new licence for the new period.
-- **Refresh:** `POST /v1/refresh` `{refresh_token}` returns the newest licence for that subscription, the withdrawal list, and the subscription's state: `active` (with `renews_at`), `cancelled` (with `ends_at`), `past_due` (with the date the grace ends) or `ended`. These facts feed the Plan screen; they are not signed and never decide whether For teams runs. Only the licence file does.
+- **Refresh:** `POST /v1/refresh` `{refresh_token}` returns the newest licence for that subscription, the withdrawal list, and the subscription's state: `active` (with `renews_at`), `cancelled` (with `ends_at`), `past_due` (with the date the grace ends) or `ended`. These facts feed the Plan screen; they are not signed and never decide whether Almend Mesh runs. Only the licence file does.
 - **Who refreshes, and when** (question Q6): **the Node**, because it holds the licence and the refresh token, and a Node can run without the app (`dn node`). It refreshes once a day while a service-issued `pro` licence is within 30 days of its end, and when the Plan screen's **Check now** or `dn node licence refresh` asks. It sends only the refresh token. The token moves with the Node role (ADR-0025).
 - **Refresh tokens** don't expire while their subscription exists and aren't rotated (a lost answer must not lock anyone out). Restore adds a new one; all of a subscription's tokens are deleted with its record (§7).
 - **Cancellation:** no new licence is signed; the current one runs to its end.
@@ -171,9 +171,9 @@ It never signs `founding`, `alpha` or licences without an end; never stores a ca
 
 ### 5. Offline use, grace and devices
 
-- **Checking a licence never needs the network.** For teams runs offline for as long as the file says.
+- **Checking a licence never needs the network.** Almend Mesh runs offline for as long as the file says.
 - **Grace:** a paid licence ends 14 days after the paid period, so a renewal has two weeks to arrive by refresh, even when a payment is retried or the computer was offline. A trial has no grace.
-- **No device binding.** The licence names no device and has no device limit; the owner decided there is no device limit for For teams, and device fingerprints are tracking. A file copied to someone else works; a pattern of abuse can be withdrawn. The plan lives on the Node (ADR-0025), and every device paired with that Node follows it, as today.
+- **No device binding.** The licence names no device and has no device limit; the owner decided there is no device limit for Almend Mesh, and device fingerprints are tracking. A file copied to someone else works; a pattern of abuse can be withdrawn. The plan lives on the Node (ADR-0025), and every device paired with that Node follows it, as today.
 
 ### 6. Wiring it into the app
 
@@ -252,7 +252,7 @@ Each step is its own pull request, with a security review.
 
 - **Forged licences are limited, not impossible.** A stolen issuing key forges within its caps until revoked, and offline devices never see the revocation.
 - **A copied licence file works.** No device binding is a choice for privacy and convenience over control.
-- **The service is a single point** for new trials, purchases and renewals, but not for running For teams: existing licences keep working through an outage of up to 14 days.
+- **The service is a single point** for new trials, purchases and renewals, but not for running Almend Mesh: existing licences keep working through an outage of up to 14 days.
 - **Sharing a server with the Relay** puts the issuing key one root break-in away from the Relay. Accepted until launch, with the move written down.
 
 ## Consequences
@@ -266,8 +266,8 @@ Each step is its own pull request, with a security review.
 
 Each had a recommended answer. **The owner accepted all twelve as recommended (2026-12-24)**, with the changes noted in Q1 and Q7.
 
-- **Q1. Plan name on the screen.** The app says "For teams" in place of the previous plan name (owner, 2026-12-20). **Recommended:** the Plan screen says "For teams" too; licence files keep the kind `pro`. **Decided:** the plan gets a new name; **the final name is pending**. The app keeps the plan's name in one string constant, so the rename is a one-line change. Licence files keep the kind `pro` whatever the name.
-- **Q2. Features not yet public** on the Plan screen's "For teams adds" list. **Recommended:** list only what ships (the Node, sync between devices); add others when they ship.
+- **Q1. Plan name on the screen.** The app says "For teams" in place of the previous plan name (owner, 2026-12-20). **Recommended:** the Plan screen says "For teams" too; licence files keep the kind `pro`. **Decided:** the plan is called **Almend Mesh**. The app writes "Almend Mesh" or "the Mesh plan", with Almend nearby, never "Mesh" alone as a name; under the Almend name on the Plan screen, a plain "Mesh adds …" is fine. The app keeps the name in one string constant. Licence files keep the kind `pro`.
+- **Q2. Features not yet public** on the Plan screen's "Mesh adds" list. **Recommended:** list only what ships (the Node, sync between devices); add others when they ship.
 - **Q3. One issuing key for trials and paid licences**, limited by its certificate, instead of a key per kind. **Recommended:** one key (§2.1).
 - **Q4. Where the service's code lives.** **Recommended:** the private repository, with `dn-licence` pinned by revision.
 - **Q5. Device binding.** **Recommended:** none (§5).
