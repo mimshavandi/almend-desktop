@@ -117,16 +117,21 @@ function Harness({ api, initial }: { api: Api; initial: ModelCatalog }) {
   );
 }
 
+/** Opens a server's models dialog from its row icon and returns the dialog. */
+function openModels(name: string): HTMLElement {
+  fireEvent.click(screen.getByRole("button", { name: `Models of ${name}` }));
+  return screen.getByRole("dialog", { name: `Models of ${name}` });
+}
+
 describe("RemoteServersCard", () => {
   it("starts empty, opens the form from Add model server, and shows tool support per model", async () => {
     const f = fake();
     render(<Harness api={f.api} initial={f.catalog()} />);
     expect(screen.getByText("No model servers yet")).toBeTruthy();
     expect(screen.queryByLabelText("Address")).toBeNull();
-    const open = screen.getByRole("button", { name: "Add model server" });
-    expect(open.getAttribute("aria-expanded")).toBe("false");
-    fireEvent.click(open);
-    expect(screen.getByRole("button", { name: "Add model server" }).getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "Add model server" }));
+    // The form opens in a dialog.
+    expect(within(screen.getByRole("dialog", { name: "Add model server" })).getByLabelText("Address")).toBeTruthy();
 
     // A remote http address is refused, with the reason under the field.
     fireEvent.change(screen.getByLabelText("Address"), { target: { value: "http://api.example.com" } });
@@ -145,14 +150,16 @@ describe("RemoteServersCard", () => {
     expect(f.calls.filter((c) => c[0] === "check")).toEqual([["check", "ollama"]]);
     expect(within(server).getByText(/http:\/\/localhost:11434\/v1 · 4 models/)).toBeTruthy();
 
-    const row = (id: string) => server.querySelector(`[data-model="${id}"]`) as HTMLElement;
+    // The models open in a dialog from the row's Models icon.
+    const models = openModels("Ollama");
+    const row = (id: string) => models.querySelector(`[data-model="${id}"]`) as HTMLElement;
     expect(within(row("qwen3:8b")).getByText("Tool calls")).toBeTruthy();
     expect(within(row("tiny")).getByText("No tool calls")).toBeTruthy();
     expect(within(row("nomic-embed-text")).getByText("Embeddings")).toBeTruthy();
     // Only the model whose server doesn't say gets a switch, and it starts off.
     const sw = within(row("mystery")).getByRole("switch", { name: "mystery: tool calls" });
     expect(sw.getAttribute("aria-checked")).toBe("false");
-    expect(server.querySelectorAll('[role="switch"]').length).toBe(1);
+    expect(models.querySelectorAll('[role="switch"]').length).toBe(1);
     fireEvent.click(sw);
     await waitFor(() => expect(f.calls.at(-1)).toEqual(["tools", "ollama", "mystery", true]));
     await waitFor(() =>
@@ -160,6 +167,19 @@ describe("RemoteServersCard", () => {
     );
     // The data-flow sentence is said once for the card, not per server or field.
     expect(screen.getAllByText(/are sent\s+to that server/).length).toBe(1);
+  });
+
+  it("closes the add dialog on Cancel without adding, and clears what was typed", async () => {
+    const f = fake();
+    render(<Harness api={f.api} initial={f.catalog()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Add model server" }));
+    const dialog = screen.getByRole("dialog", { name: "Add model server" });
+    fireEvent.change(within(dialog).getByLabelText("API key (optional)"), { target: { value: "sk-secret" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(f.calls.some((c) => c[0] === "add")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Add model server" }));
+    expect((screen.getByLabelText("API key (optional)") as HTMLInputElement).value).toBe("");
   });
 
   it("shows Unreachable with Retry, and Needs key", async () => {
@@ -267,8 +287,9 @@ describe("RemoteServersCard", () => {
     const server = await screen.findByTestId("remote-server");
     expect(within(server).getByText("Cloud")).toBeTruthy();
     expect(within(server).queryByRole("button", { name: /Answer for/ })).toBeNull();
-    expect(within(server).getByText("Ollama cloud")).toBeTruthy();
-    expect(within(server).getByText("Ollama runs this model on its cloud.")).toBeTruthy();
+    const models = openModels("Ollama");
+    expect(within(models).getByText("Ollama cloud")).toBeTruthy();
+    expect(within(models).getByText("Ollama runs this model on its cloud.")).toBeTruthy();
   });
 
   it("counts an Ollama model it couldn't check as cloud", async () => {
@@ -276,8 +297,10 @@ describe("RemoteServersCard", () => {
     f.add({ ...ollama, models: [{ ...ollama.models[0]!, ollama_unchecked: true }] });
     render(<Harness api={f.api} initial={f.catalog()} />);
     const server = await screen.findByTestId("remote-server");
-    expect(within(server).getByText("Not checked")).toBeTruthy();
-    expect(within(server).getByText(/so it treats it as cloud/)).toBeTruthy();
+    expect(server).toBeTruthy();
+    const models = openModels("Ollama");
+    expect(within(models).getByText("Not checked")).toBeTruthy();
+    expect(within(models).getByText(/so it treats it as cloud/)).toBeTruthy();
   });
 
   it("a model server's chat model has one Set as default menu (Chat, Background); an embedding model gets none", async () => {
@@ -306,7 +329,8 @@ describe("RemoteServersCard", () => {
     );
     const server = await screen.findByTestId("remote-server");
     expect(await within(server).findByText("Connected")).toBeTruthy();
-    const row = (id: string) => server.querySelector(`[data-model="${id}"]`) as HTMLElement;
+    const models = openModels("Ollama");
+    const row = (id: string) => models.querySelector(`[data-model="${id}"]`) as HTMLElement;
     const chat = row("qwen3:8b");
     const embed = row("nomic-embed-text");
     expect(within(embed).queryAllByRole("button", { name: /default|Use for/ })).toHaveLength(0);

@@ -1317,3 +1317,12 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
   .rk-print-title, .rk-print-note { display: block; }
   .rk-key { background: none; border-color: CanvasText; color: CanvasText; }
 }
+
+/* Compact settings lists: one line per item with icon actions; adding and details open in
+   a dialog (Model servers, Providers). */
+.compact-list { list-style: none; margin: var(--dn-space-3) 0 0; padding: 0; border: 1px solid var(--dn-color-border); border-radius: var(--dn-radius-lg); }
+.compact-item { display: flex; align-items: center; gap: var(--dn-space-3); padding: var(--dn-space-2) var(--dn-space-3); }
+.compact-item + .compact-item { border-top: 1px solid var(--dn-color-border); }
+.compact-item .row-main { flex: 1; min-width: 0; }
+.compact-item .row-title { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-2); }
+.compact-icons { display: flex; gap: 2px; flex-shrink: 0; }
