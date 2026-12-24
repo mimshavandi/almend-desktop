@@ -1870,12 +1870,6 @@ impl StewardChain {
         if now_ms < c.signed_at.saturating_add(super::standby::WAIT_MS) {
             return Err(bad("24 hours haven't passed since the claim"));
         }
-        if let Some(cs) = cosign {
-            let cosigned_at = super::standby::read_cosign(&cs.bytes)?.signed_at;
-            if now_ms < cosigned_at.saturating_add(super::standby::WAIT_MS) {
-                return Err(bad("24 hours haven't passed since the co-signature"));
-            }
-        }
         let key = chain.key_for(me, chain.epoch())?;
         let event = Event::Takeover(Takeover {
             new_steward: me.id().to_hex(),

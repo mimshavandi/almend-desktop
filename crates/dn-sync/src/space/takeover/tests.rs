@@ -98,7 +98,11 @@ fn world_full(reason: Reason, third_owner: bool) -> World {
     let dee = member(
         &mut sc,
         &ana,
-        if third_owner { Role::Owner } else { Role::Editor },
+        if third_owner {
+            Role::Owner
+        } else {
+            Role::Editor
+        },
     );
     let cy = member(&mut sc, &ana, Role::Editor);
     let st = standby_statement(
@@ -615,10 +619,14 @@ fn a_takeover_by_a_device_never_named_costs_no_replay() {
 /// A `Takeover` by Ben on `chain` with `claim`, signed at `at` for `term`, with no checks
 /// on the way: what a dishonest standby could send.
 fn raw(w: &World, chain: &Chain, claim: &SignedClaim, term: u64, at: i64) -> Entry {
-    let cosign = w
-        .cosign
-        .as_ref()
-        .map(|_| message(&standby::cosign_for_tests(&w.dee.1, claim, chain.term(), NOW)));
+    let cosign = w.cosign.as_ref().map(|_| {
+        message(&standby::cosign_for_tests(
+            &w.dee.1,
+            claim,
+            chain.term(),
+            NOW,
+        ))
+    });
     raw_with(w, chain, claim, term, at, cosign)
 }
 
@@ -903,9 +911,12 @@ fn if_keeping_the_voided_branch_fails_the_chain_is_unchanged() {
         follow(&c, &mut device, t.clone(), TAKEN).unwrap(),
         Followed::At(_)
     ));
-    c.execute_batch("DROP TABLE sync_space_voided").unwrap();
+    c.execute_batch("ALTER TABLE sync_space_voided RENAME TO gone")
+        .unwrap();
     assert!(follow(&c, &mut device, t, TAKEN + WAIT_MS).is_err());
     assert_eq!(device.head(), back.chain().head());
+    c.execute_batch("ALTER TABLE gone RENAME TO sync_space_voided")
+        .unwrap();
     // Nothing was stored: neither the chain nor the record of following.
     let stored = crate::space::load(&c, &device.space(), &w.ana.public())
         .unwrap()
@@ -1101,9 +1112,13 @@ fn without_a_co_signer_a_stop_signed_during_this_devices_wait_beats_the_takeover
     let (a, _) = both_orders(&w, &back, &t);
     assert_eq!(a.steward(), w.ana.id());
     // A minute before the takeover counts as signed here, still.
-    let just = old_steward(&w, || t_time_here() - 60_000, |sc| {
-        sc.checkpoint(&w.ana, &Vector::default(), &[1; 32]).unwrap();
-    });
+    let just = old_steward(
+        &w,
+        || t_time_here() - 60_000,
+        |sc| {
+            sc.checkpoint(&w.ana, &Vector::default(), &[1; 32]).unwrap();
+        },
+    );
     let (a, _) = both_orders(&w, &just, &t);
     assert_eq!(a.steward(), w.ana.id());
     // From then on, the takeover wins.
@@ -1131,9 +1146,13 @@ fn a_co_signed_takeover_counts_from_its_own_date_on_every_device() {
     let (a, _) = both_orders(&w, &back, &t);
     assert_eq!(a.steward(), w.ben.1.id());
     // And one signed before it wins.
-    let before = old_steward(&w, || TAKEN - 1, |sc| {
-        sc.checkpoint(&w.ana, &Vector::default(), &[1; 32]).unwrap();
-    });
+    let before = old_steward(
+        &w,
+        || TAKEN - 1,
+        |sc| {
+            sc.checkpoint(&w.ana, &Vector::default(), &[1; 32]).unwrap();
+        },
+    );
     let (a, _) = both_orders(&w, &before, &t);
     assert_eq!(a.steward(), w.ana.id());
 }
@@ -1151,11 +1170,22 @@ fn a_takeover_comes_a_day_after_its_co_signature() {
         )
     };
     assert!(matches!(at(NOW + WAIT_MS), Err(SyncError::Protocol(m)) if m.contains("co-signature")));
-    assert!(matches!(at(NOW + HOUR + WAIT_MS - 1), Err(SyncError::Protocol(_))));
+    assert!(matches!(
+        at(NOW + HOUR + WAIT_MS - 1),
+        Err(SyncError::Protocol(_))
+    ));
     assert!(at(NOW + HOUR + WAIT_MS).is_ok());
     // Nor does the standby write one sooner.
     let take = |when| {
-        StewardChain::take_over(w.based.clone(), &w.ben.1, &w.claim, Some(&late), fresh_mailbox(), when, clock)
+        StewardChain::take_over(
+            w.based.clone(),
+            &w.ben.1,
+            &w.claim,
+            Some(&late),
+            fresh_mailbox(),
+            when,
+            clock,
+        )
     };
     assert!(take(NOW + HOUR + WAIT_MS - 1).is_err());
     assert!(take(NOW + HOUR + WAIT_MS).is_ok());
@@ -1248,7 +1278,10 @@ fn following_at_the_head_stores_the_chain_with_the_record() {
     let w = world();
     let (_, t) = takeover(&w);
     let (c, mut device) = (conn(), w.based.clone());
-    assert!(matches!(followed(&c, &mut device, &t), Followed::Now { .. }));
+    assert!(matches!(
+        followed(&c, &mut device, &t),
+        Followed::Now { .. }
+    ));
     let stored = crate::space::load(&c, &device.space(), &w.ana.public())
         .unwrap()
         .unwrap();
@@ -1265,9 +1298,13 @@ fn the_standby_that_took_over_closes_its_race_too() {
     let recorded = TAKEN + HOUR;
     took_over(&c, sc.chain(), recorded).unwrap();
     let mut chain = sc.chain().clone();
-    let back = old_steward(&w, || TAKEN + HOUR / 2, |sc| {
-        sc.checkpoint(&w.ana, &Vector::default(), &[1; 32]).unwrap();
-    });
+    let back = old_steward(
+        &w,
+        || TAKEN + HOUR / 2,
+        |sc| {
+            sc.checkpoint(&w.ana, &Vector::default(), &[1; 32]).unwrap();
+        },
+    );
     // Its takeover counts as signed when it signed it: no wait of its own came after.
     assert_eq!(
         settle_race(&c, &mut chain.clone(), first_after(&w, &back), recorded).unwrap(),
@@ -1291,5 +1328,8 @@ fn a_later_takeover_at_the_same_place_has_a_race_of_its_own() {
     let space = w.based.space();
     record_followed(&c, &space, (5, NOW, TAKEN)).unwrap();
     record_followed(&c, &space, (5, NOW + DAY, TAKEN + DAY)).unwrap();
-    assert_eq!(followed_at(&c, &space, 5).unwrap(), (NOW + DAY, TAKEN + DAY));
+    assert_eq!(
+        followed_at(&c, &space, 5).unwrap(),
+        (NOW + DAY, TAKEN + DAY)
+    );
 }
