@@ -385,32 +385,53 @@ fn a_head_the_author_cant_back_is_refused_and_one_it_can_is_a_fork() {
     assert_eq!(judge(chain, &c).unwrap(), Verdict::HeadMismatch);
 
     assert!(matches!(
-        backing(chain, &c, &alternate),
+        backing(chain, &c, Some(&alternate)),
         Err(SyncError::ForkedChain)
     ));
     // Anything else: refused, counted against the author.
-    let unbacked = Verdict::Refuse(Refused::UnbackedHead);
+    // Not the entry asked for (another hash): still waiting.
     assert_eq!(
-        backing(chain, &c, &chain.entries()[pos as usize]).unwrap(),
-        unbacked
+        backing(chain, &c, Some(&chain.entries()[pos as usize])).unwrap(),
+        Verdict::HeadMismatch
     );
-    let junk = {
-        let mut e = alternate.clone();
-        e.signature[0] ^= 1;
-        e
-    };
-    assert_eq!(backing(chain, &c, &junk).unwrap(), unbacked);
+    let mut junk = alternate.clone();
+    junk.signature[0] ^= 1;
+    assert_eq!(
+        backing(chain, &c, Some(&junk)).unwrap(),
+        Verdict::HeadMismatch
+    );
+    // The author says it has none: refused, counted against it.
+    let unbacked = Verdict::Refuse(Refused::UnbackedHead);
+    assert_eq!(backing(chain, &c, None).unwrap(), unbacked);
+
+    // The author built on an entry the steward never signed: refused.
     let not_steward = Entry {
         signature: w.editor.1.sign(&alternate.bytes),
         bytes: alternate.bytes.clone(),
     };
-    assert_eq!(backing(chain, &c, &not_steward).unwrap(), unbacked);
+    let mut on_junk = c.change.clone();
+    on_junk.head = not_steward.hash();
+    let on_junk = open(&seal(&on_junk, &w.editor.1, key).unwrap(), key).unwrap();
+    assert_eq!(
+        backing(chain, &on_junk, Some(&not_steward)).unwrap(),
+        unbacked
+    );
+
+    // A change whose head matches, or that isn't the author's, gets what `judge` gives.
+    let fine = change(chain, key, &w.editor.1, 1, vec![]);
+    assert_eq!(backing(chain, &fine, None).unwrap(), Verdict::Accept);
+    let mut forged = c.clone();
+    forged.signature = w.viewer.1.sign(&forged.bytes);
+    assert!(matches!(
+        backing(chain, &forged, None),
+        Err(SyncError::BadSignature)
+    ));
     // The chain is untouched.
     assert_eq!(chain.head_pos(), pos);
 }
 
 #[test]
-fn a_change_that_isnt_the_authors_is_an_error_not_a_refusal() {
+fn a_change_that_isnt_the_authors_is_never_counted_as_applied() {
     let w = world();
     let chain = w.sc.chain();
     let key = w.sc.key();
@@ -421,12 +442,18 @@ fn a_change_that_isnt_the_authors_is_an_error_not_a_refusal() {
         Err(SyncError::BadSignature)
     ));
 
+    // A held change from a known author is checked before it is held.
+    let mut ahead = made_at(chain, key, &w.editor.1, 1, vec![], chain.head_pos());
+    ahead.change.head_pos += 5;
+    let mut ahead = open(&seal(&ahead.change, &w.editor.1, key).unwrap(), key).unwrap();
+    assert_eq!(judge(chain, &ahead).unwrap(), Verdict::Hold);
+    ahead.signature = w.viewer.1.sign(&ahead.bytes);
+    assert!(matches!(judge(chain, &ahead), Err(SyncError::BadSignature)));
+
+    // An author the chain doesn't know may be in entries it lacks: held, not refused.
     let stranger = DeviceKeys::generate().unwrap();
     let theirs = change(chain, key, &stranger, 1, vec![]);
-    assert!(matches!(
-        judge(chain, &theirs),
-        Err(SyncError::UnknownDevice)
-    ));
+    assert_eq!(judge(chain, &theirs).unwrap(), Verdict::Hold);
 }
 
 #[test]
@@ -472,4 +499,131 @@ fn a_newer_epoch_in_the_clear_header_says_fetch_the_chain() {
         seal(&other, &w.editor.1, w.sc.key()).unwrap()
     };
     assert!(newer_epoch(&stale, &elsewhere).is_err());
+}
+
+#[test]
+fn a_removed_device_keeps_its_changes_up_to_its_cutoff() {
+    let w = world();
+    let edit = || vec![put("project_file", "f1", json!({}))];
+    let made_under = w.sc.chain().head_pos();
+    let mut sc = StewardChain::from_parts(w.sc.chain().clone(), copy(w.sc.key())).unwrap();
+    sc.remove_device(&w.steward, w.editor.1.id(), w.steward.id(), 4, None)
+        .unwrap();
+    let chain = sc.chain();
+    let key = w.sc.key();
+    let at = |seq| made_at(chain, key, &w.editor.1, seq, edit(), made_under);
+    assert_eq!(judge(chain, &at(4)).unwrap(), Verdict::Accept);
+    assert_eq!(
+        judge(chain, &at(5)).unwrap(),
+        Verdict::Refuse(Refused::NotAMember)
+    );
+    assert!(chain.cut_after(made_under).contains(&w.editor.1.id()));
+    // Made under a head that already holds the removal: no role, whatever the number.
+    let after = made_at(chain, sc.key(), &w.editor.1, 1, edit(), chain.head_pos());
+    assert_eq!(
+        judge(chain, &after).unwrap(),
+        Verdict::Refuse(Refused::NotAMember)
+    );
+}
+
+#[test]
+fn stacked_cutoffs_give_the_lowest_role_and_a_later_promotion_doesnt_lift_it() {
+    let w = world();
+    let made_under = w.sc.chain().head_pos();
+    let mut sc = StewardChain::from_parts(w.sc.chain().clone(), copy(w.sc.key())).unwrap();
+    let id = w.editor.1.id();
+    sc.set_role(&w.steward, w.editor.0, Role::Commenter, &[(id, 2)], None)
+        .unwrap();
+    sc.set_role(&w.steward, w.editor.0, Role::Viewer, &[(id, 6)], None)
+        .unwrap();
+    sc.set_role(&w.steward, w.editor.0, Role::Owner, &[(id, 8)], None)
+        .unwrap();
+    let chain = sc.chain();
+    let comment = |seq: u64| {
+        let op = append("comment", &format!("{}/c{seq}", w.editor.0.to_hex()));
+        made_at(chain, w.sc.key(), &w.editor.1, seq, vec![op], made_under)
+    };
+    // Seq 1-2: editor; 3-6: commenter; 7 on: viewer, the promotion to owner notwithstanding.
+    assert_eq!(judge(chain, &comment(2)).unwrap(), Verdict::Accept);
+    assert_eq!(judge(chain, &comment(5)).unwrap(), Verdict::Accept);
+    assert_eq!(
+        judge(chain, &comment(9)).unwrap(),
+        Verdict::Refuse(Refused::NotAllowed {
+            role: Role::Viewer,
+            needs: Role::Commenter
+        })
+    );
+    // A change made under the promotion is judged as owner.
+    let now = made_at(
+        chain,
+        sc.key(),
+        &w.editor.1,
+        9,
+        vec![put("project", "p", json!({}))],
+        chain.head_pos(),
+    );
+    assert_eq!(judge(chain, &now).unwrap(), Verdict::Accept);
+}
+
+#[test]
+fn the_stewards_own_changes_and_those_after_a_handover_are_judged_like_any() {
+    let mut w = world();
+    let (_, dev2) = member(&mut w.sc, &w.steward, Role::Owner);
+    let accepted = dev2.sign(&w.sc.chain().handover_accept_bytes(dev2.id()));
+    let key = copy(w.sc.key());
+    let (chain, _) = w.sc.handover(&w.steward, dev2.id(), &accepted).unwrap();
+    let setting = || vec![put("space_setting", "s", json!({"links": false}))];
+    assert_eq!(
+        judge(&chain, &change(&chain, &key, &w.steward, 1, setting())).unwrap(),
+        Verdict::Accept
+    );
+    assert_eq!(
+        judge(&chain, &change(&chain, &key, &dev2, 1, setting())).unwrap(),
+        Verdict::Accept
+    );
+    assert_eq!(
+        judge(&chain, &change(&chain, &key, &w.viewer.1, 1, setting())).unwrap(),
+        Verdict::Refuse(Refused::NotAllowed {
+            role: Role::Viewer,
+            needs: Role::Owner
+        })
+    );
+}
+
+#[test]
+fn every_arrival_order_of_two_cutoffs_gives_one_verdict() {
+    let w = world();
+    let edit = || vec![put("project_file", "f1", json!({}))];
+    let c = change(w.sc.chain(), w.sc.key(), &w.editor.1, 5, edit());
+    let mut sc = StewardChain::from_parts(w.sc.chain().clone(), copy(w.sc.key())).unwrap();
+    let id = w.editor.1.id();
+    let first = sc
+        .set_role(&w.steward, w.editor.0, Role::Commenter, &[(id, 7)], None)
+        .unwrap();
+    let second = sc
+        .set_role(&w.steward, w.editor.0, Role::Viewer, &[(id, 3)], None)
+        .unwrap();
+    // Chain entries arrive in order; what varies is when the change arrives among them.
+    let mut verdicts = Vec::new();
+    for change_after in 0..=2 {
+        let mut chain = w.sc.chain().clone();
+        let mut seen = None;
+        for (i, e) in [&first, &second].into_iter().enumerate() {
+            if i == change_after {
+                seen = Some(judge(&chain, &c).unwrap());
+            }
+            chain.append(e.clone()).unwrap();
+        }
+        let last = judge(&chain, &c).unwrap();
+        // A verdict only ever moves from accepted to refused.
+        if let Some(Verdict::Refuse(_)) = seen {
+            assert!(matches!(last, Verdict::Refuse(_)));
+        }
+        verdicts.push(last);
+    }
+    assert!(verdicts.iter().all(|v| *v == verdicts[0]));
+    assert!(matches!(
+        verdicts[0],
+        Verdict::Refuse(Refused::NotAllowed { .. })
+    ));
 }

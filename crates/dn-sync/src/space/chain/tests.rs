@@ -334,7 +334,8 @@ fn a_handover_needs_an_owners_desktop_or_node_that_agreed() {
     wrong_term = {
         let mut wire = read_wire(&wrong_term.bytes).unwrap();
         wire.term = 0;
-        let bytes = serde_json::to_vec(&wire).unwrap();
+        let mut bytes = ENTRY_PREFIX.to_vec();
+        serde_json::to_writer(&mut bytes, &wire).unwrap();
         Entry {
             signature: steward.sign(&bytes),
             bytes,

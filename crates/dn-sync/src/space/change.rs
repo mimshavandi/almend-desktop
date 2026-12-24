@@ -5,8 +5,9 @@
 //! The envelope has dn-sync's outside (version, space id, epoch, salt), so
 //! [`crate::envelope::header`] reads its epoch, but its own HKDF label and associated data,
 //! so a space change never opens as a device group's change or a snapshot, nor the other way
-//! round. [`open`] checks only the seal and the format; the author's signature is checked by
-//! [`super::verdict::judge`], which knows the author's key from the chain.
+//! round. The signed bytes start with their own label too. [`open`] checks only the seal and
+//! the format: **an [`Opened`] change is not authenticated** until
+//! [`super::verdict::judge`] checks the author's signature with its key from the chain.
 
 use crate::b64;
 use crate::change::{Change, MAX_CHANGE_BYTES, Op, Vector};
@@ -19,6 +20,9 @@ use std::collections::BTreeMap;
 
 const VERSION: u32 = 1;
 const LABEL: &[u8] = b"dn-space v1 change";
+/// Signed change bytes start with this label, so the author's signature over a change can't
+/// be taken for one over anything else its space identity signs.
+const PREFIX: &[u8] = b"dn-space-change v1\n";
 
 /// A change in a space, with the chain head its author held.
 #[derive(Clone, Debug, PartialEq)]
@@ -72,7 +76,8 @@ impl SpaceChange {
             head: b64::encode(&self.head),
             head_pos: self.head_pos,
         };
-        let bytes = serde_json::to_vec(&wire).map_err(|_| bad("encode space change"))?;
+        let mut bytes = PREFIX.to_vec();
+        serde_json::to_writer(&mut bytes, &wire).map_err(|_| bad("encode space change"))?;
         if bytes.len() > MAX_CHANGE_BYTES {
             return Err(bad("space change too large"));
         }
@@ -85,8 +90,11 @@ impl SpaceChange {
         if bytes.len() > MAX_CHANGE_BYTES {
             return Err(bad("space change too large"));
         }
+        let json = bytes
+            .strip_prefix(PREFIX)
+            .ok_or(bad("not a space change"))?;
         let wire: Wire =
-            serde_json::from_slice(bytes).map_err(|_| bad("unreadable space change"))?;
+            serde_json::from_slice(json).map_err(|_| bad("unreadable space change"))?;
         if wire.v != VERSION {
             return Err(bad("unknown space change version"));
         }
@@ -213,6 +221,7 @@ mod tests {
         let upper = author.id().to_hex().to_uppercase();
         for bad in [
             good.replace("\"v\":1", "\"v\":2"),
+            good.replace("dn-space-change v1\n", ""),
             good.replace("\"seq\":3", "\"seq\":0"),
             good.replace("\"seq\":3", "\"seq\":5"),
             good.replace(&author.id().to_hex(), &upper),

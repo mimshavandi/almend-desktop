@@ -47,6 +47,9 @@ const MAX_ENTRIES: usize = 100_000;
 const WRAP_INFO: &[u8] = b"dn-space v1 space key";
 const ENTRY_INFO: &[u8] = b"dn-space v1 chain entry";
 const HANDOVER_LABEL: &[u8] = b"dn-space-handover-accept v1\n";
+/// Signed entry bytes start with this label, so a space identity's signature over an entry
+/// can't be taken for one over anything else it signs (changes, requests, consents).
+const ENTRY_PREFIX: &[u8] = b"dn-space-entry v1\n";
 
 /// The request an entry answers: the request's hash and the nonce it applied (§3). Both in
 /// base64url.
@@ -202,8 +205,11 @@ struct EntryWire {
 }
 
 fn read_wire(bytes: &[u8]) -> Result<EntryWire> {
+    let json = bytes
+        .strip_prefix(ENTRY_PREFIX)
+        .ok_or(SyncError::Protocol("not a space chain entry"))?;
     let wire: EntryWire =
-        serde_json::from_slice(bytes).map_err(|_| SyncError::Protocol("unreadable space entry"))?;
+        serde_json::from_slice(json).map_err(|_| SyncError::Protocol("unreadable space entry"))?;
     if wire.v != CHAIN_VERSION {
         return Err(SyncError::Protocol("unknown space chain version"));
     }
@@ -1249,14 +1255,18 @@ fn sign(
     term: u64,
     event: Event,
 ) -> Result<Entry> {
-    let bytes = serde_json::to_vec(&EntryWire {
-        v: CHAIN_VERSION,
-        space: b64::encode(&space.0),
-        n,
-        prev: prev.map(|h| b64::encode(&h)).unwrap_or_default(),
-        term,
-        event,
-    })
+    let mut bytes = ENTRY_PREFIX.to_vec();
+    serde_json::to_writer(
+        &mut bytes,
+        &EntryWire {
+            v: CHAIN_VERSION,
+            space: b64::encode(&space.0),
+            n,
+            prev: prev.map(|h| b64::encode(&h)).unwrap_or_default(),
+            term,
+            event,
+        },
+    )
     .map_err(|_| bad("encode space entry"))?;
     Ok(Entry {
         signature: steward.sign(&bytes),
