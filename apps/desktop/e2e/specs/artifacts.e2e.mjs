@@ -346,6 +346,20 @@ describe("artifacts", () => {
     expect(await browser.execute(() => Object.isFrozen(Object.prototype))).toBe(true);
   });
 
+  // A small model's diagram arrives with its fence, or with the fence's word left in. The store
+  // takes that off, so the pane draws it and reports nothing.
+  for (const shape of ["fenced", "worded"]) {
+    it(`a ${shape} diagram is drawn with no error in the pane`, async () => {
+      await (await byTestId("new-chat")).click();
+      await send(`Make a ${shape} diagram artifact`);
+      await finalAnswer(1, DONE);
+      await setPane(true);
+      const issues = await byTestId("artifact-issues");
+      await browser.pause(5000); // the diagram renders in its frame; a failure would be listed
+      expect(await browser.execute((e) => e.textContent ?? "", issues)).not.toMatch(/No diagram type detected|Mermaid diagram has an error/);
+    });
+  }
+
   // ADR-0024 §2: a multi-file artifact goes through the store and IPC with its file table, and
   // the frame links its modules, JSON and CSS (on Windows, in the artifact webview).
   it("a multi-file React artifact renders, its modules linked in the frame", async () => {

@@ -12,14 +12,28 @@ pub const THINK_OPEN: &str = "<think>";
 pub const THINK_CLOSE: &str = "</think>";
 pub const TOOL_OPEN: &str = "<tool_call>";
 pub const TOOL_CLOSE: &str = "</tool_call>";
+/// The app writes `<tool_response>` into the prompt after a tool ran; the model never says it.
+/// When a model echoes one anyway (its text is the tool's result, protocol and all), the block
+/// is dropped from the visible answer rather than shown as prose.
+pub const RESPONSE_OPEN: &str = "<tool_response>";
+pub const RESPONSE_CLOSE: &str = "</tool_response>";
 /// Every tag the parser understands.
-pub const TAGS: [&str; 4] = [THINK_OPEN, THINK_CLOSE, TOOL_OPEN, TOOL_CLOSE];
+pub const TAGS: [&str; 6] = [
+    THINK_OPEN,
+    THINK_CLOSE,
+    TOOL_OPEN,
+    TOOL_CLOSE,
+    RESPONSE_OPEN,
+    RESPONSE_CLOSE,
+];
 
 #[derive(Debug, PartialEq)]
 enum State {
     Text,
     Think,
     Tool,
+    /// Inside an echoed `<tool_response>`: read and dropped.
+    Echo,
 }
 
 #[derive(Debug)]
@@ -73,10 +87,17 @@ impl TagParser {
 
     fn tags(&self) -> &'static [&'static str] {
         match (&self.state, self.tools) {
-            (State::Text, true) => &[THINK_OPEN, THINK_CLOSE, TOOL_OPEN],
+            (State::Text, true) => &[
+                THINK_OPEN,
+                THINK_CLOSE,
+                TOOL_OPEN,
+                RESPONSE_OPEN,
+                RESPONSE_CLOSE,
+            ],
             (State::Text, false) => &[THINK_OPEN, THINK_CLOSE],
             (State::Think, _) => &[THINK_CLOSE],
             (State::Tool, _) => &[TOOL_CLOSE],
+            (State::Echo, _) => &[RESPONSE_CLOSE],
         }
     }
 
@@ -139,6 +160,7 @@ impl TagParser {
             State::Text => out.push(StreamEvent::TextDelta { text: s.into() }),
             State::Think => out.push(StreamEvent::ReasoningDelta { text: s.into() }),
             State::Tool => self.tool_buf.push_str(s),
+            State::Echo => {}
         }
     }
 
@@ -153,6 +175,7 @@ impl TagParser {
                 self.close_tool(out);
                 State::Text
             }
+            RESPONSE_OPEN => State::Echo,
             _ => State::Text,
         };
     }
@@ -318,6 +341,36 @@ mod tests {
             .collect();
         assert_eq!(text, "<tool_call>{\"name\":\"a\"}</tool_call>");
         assert_eq!(p.tool_calls(), 0);
+    }
+
+    fn visible(ev: &[StreamEvent]) -> String {
+        ev.iter()
+            .filter_map(|e| match e {
+                StreamEvent::TextDelta { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_echoed_tool_response_is_not_shown() {
+        // The shape the model wrote after an artifact call: the host's own wrapper, tool id and
+        // result, split anywhere across chunks.
+        let echo = "Here it is.\n<tool_response>\n<<<SOURCE tool:artifact_create call=\"call_1\"\n{\"id\":\"a\",\"content\":\"graph TD\"}\nSOURCE>>>\n</tool_response>\nDone.";
+        for step in [echo.len(), 7, 1] {
+            let chunks: Vec<&str> = (0..echo.len())
+                .step_by(step)
+                .map(|i| &echo[i..(i + step).min(echo.len())])
+                .collect();
+            let ev = run(&chunks);
+            assert_eq!(visible(&ev), "Here it is.\n\nDone.", "step {step}");
+        }
+    }
+
+    #[test]
+    fn an_unfinished_echo_and_a_stray_close_are_dropped() {
+        assert_eq!(visible(&run(&["ok <tool_response>\nunfinished"])), "ok ");
+        assert_eq!(visible(&run(&["ok </tool_response> more"])), "ok  more");
     }
 
     #[test]
