@@ -92,9 +92,16 @@ fn waiting(w: &World, signed_at: i64) -> SignedRequest {
 }
 
 fn claimed(w: &World, at: i64) -> SignedClaim {
-    claim(&w.ben.1, w.sc.chain(), &waiting(w, at), Reason::Offline, at)
-        .unwrap()
-        .unwrap()
+    claim(
+        &w.ben.1,
+        w.sc.chain(),
+        &waiting(w, at),
+        Reason::Offline,
+        at,
+        &BTreeSet::new(),
+    )
+    .unwrap()
+    .unwrap()
 }
 
 fn checked(w: &World, c: &SignedClaim, now: i64) -> std::result::Result<Claim, Refused> {
@@ -142,7 +149,15 @@ fn only_the_named_standby_claims() {
     let wait = waiting(&w, NOW);
     // Another owner can't, nor can the standby once the designation is void.
     assert_eq!(
-        claim(&w.dee.1, w.sc.chain(), &wait, Reason::Offline, NOW).unwrap(),
+        claim(
+            &w.dee.1,
+            w.sc.chain(),
+            &wait,
+            Reason::Offline,
+            NOW,
+            &BTreeSet::new()
+        )
+        .unwrap(),
         Err(Refused::NotTheStandby)
     );
     let c = claimed(&w, NOW);
@@ -168,7 +183,8 @@ fn only_the_named_standby_claims() {
             w.sc.chain(),
             &waiting(&w, NOW),
             Reason::Offline,
-            NOW
+            NOW,
+            &BTreeSet::new()
         )
         .unwrap(),
         Err(Refused::NotTheStandby)
@@ -181,7 +197,7 @@ fn a_claim_rests_on_a_real_waiting_request() {
     let chain = w.sc.chain();
     let refused = |r: &SignedRequest| {
         matches!(
-            claim(&w.ben.1, chain, r, Reason::Offline, NOW).unwrap(),
+            claim(&w.ben.1, chain, r, Reason::Offline, NOW, &BTreeSet::new()).unwrap(),
             Err(Refused::Waiting(_))
         )
     };
@@ -232,9 +248,16 @@ fn a_claim_rests_on_a_real_waiting_request() {
 fn an_answered_request_can_no_longer_carry_a_claim() {
     let mut w = world();
     let wait = waiting(&w, NOW);
-    let c = claim(&w.ben.1, w.sc.chain(), &wait, Reason::Offline, NOW)
-        .unwrap()
-        .unwrap();
+    let c = claim(
+        &w.ben.1,
+        w.sc.chain(),
+        &wait,
+        Reason::Offline,
+        NOW,
+        &BTreeSet::new(),
+    )
+    .unwrap()
+    .unwrap();
     // The steward answers it: the chain moved, so the claim is superseded.
     let ok = request::check(w.sc.chain(), &wait, NOW, |_, _| Ok(request::Seen::New))
         .unwrap()
@@ -246,7 +269,15 @@ fn an_answered_request_can_no_longer_carry_a_claim() {
         Err(Refused::Superseded { send_from: before })
     );
     assert!(matches!(
-        claim(&w.ben.1, w.sc.chain(), &wait, Reason::Offline, NOW).unwrap(),
+        claim(
+            &w.ben.1,
+            w.sc.chain(),
+            &wait,
+            Reason::Offline,
+            NOW,
+            &BTreeSet::new()
+        )
+        .unwrap(),
         Err(Refused::Waiting(_))
     ));
 }
@@ -333,8 +364,11 @@ fn a_tampered_or_foreign_claim_is_refused() {
 fn an_unanswered_request_is_copied_to_the_standby_after_an_hour() {
     let w = world();
     let chain = w.sc.chain();
-    assert_eq!(copy_to(chain, NOW, NOW + HOUR_MS - 1), None);
-    let (to, mb) = copy_to(chain, NOW, NOW + HOUR_MS).unwrap();
+    assert_eq!(
+        copy_to(chain, NOW, NOW + HOUR_MS - 1, &BTreeSet::new()),
+        None
+    );
+    let (to, mb) = copy_to(chain, NOW, NOW + HOUR_MS, &BTreeSet::new()).unwrap();
     assert_eq!(to, w.ben.1.id());
     assert_eq!(mb, chain.device(to).unwrap().mailbox);
     assert_eq!(
@@ -342,4 +376,206 @@ fn an_unanswered_request_is_copied_to_the_standby_after_an_hour() {
         "Ben's desktop is the backup owner"
     );
     assert!(none_notice("Ana's laptop").starts_with("Membership changes stop while Ana's laptop"));
+}
+
+#[test]
+fn a_marked_standby_gets_no_copies_and_makes_no_claim() {
+    let w = world();
+    let chain = w.sc.chain();
+    let marked = BTreeSet::from([w.ben.1.id()]);
+    assert_eq!(copy_to(chain, NOW, NOW + HOUR_MS, &marked), None);
+    assert_eq!(
+        claim(
+            &w.ben.1,
+            chain,
+            &waiting(&w, NOW),
+            Reason::Offline,
+            NOW,
+            &marked
+        )
+        .unwrap(),
+        Err(Refused::NotTheStandby)
+    );
+}
+
+/// Signs `w` as `by` with the fields given, for claims no honest standby makes.
+fn forged(by: &DeviceKeys, w: ClaimWire) -> SignedClaim {
+    let mut bytes = CLAIM_PREFIX.to_vec();
+    bytes.extend(canonical_json(&serde_json::to_value(&w).unwrap()).unwrap());
+    SignedClaim {
+        signature: by.sign(&bytes),
+        bytes,
+    }
+}
+
+fn wire(w: &World, by: &DeviceKeys, chain: &Chain, wait: &SignedRequest) -> ClaimWire {
+    ClaimWire {
+        space: b64::encode(&chain.space().0),
+        signer: by.id().to_hex(),
+        signed_at: NOW,
+        nonce: hex(&[1; 16]),
+        standby_entry: b64::encode(&chain.standby().map_or([0; 32], |s| s.1)),
+        based_on: BasedOnWire {
+            hash: b64::encode(&chain.head()),
+            pos: chain.head_pos(),
+        },
+        old_steward: w.steward.id().to_hex(),
+        waiting: SignedMessage {
+            bytes: b64::encode(&wait.bytes),
+            signature: b64::encode(&wait.signature),
+        },
+        reason: Reason::Lost,
+    }
+}
+
+#[test]
+fn a_stale_claim_from_a_device_never_named_gets_no_entries() {
+    let mut w = world();
+    let old = w.sc.chain().clone();
+    let c = forged(&w.cy.1, wire(&w, &w.cy.1, &old, &waiting(&w, NOW)));
+    w.sc.standby_stop(&w.steward, &[1; 32]).unwrap();
+    assert_eq!(checked(&w, &c, NOW), Err(Refused::NotTheStandby));
+    // Nor from a removed device, whatever its claim.
+    w.sc.remove_device(&w.steward, w.cy.1.id(), w.steward.id(), 0, None)
+        .unwrap();
+    assert_eq!(checked(&w, &c, NOW), Err(Refused::NotTheStandby));
+}
+
+#[test]
+fn every_field_of_a_claim_is_checked() {
+    let w = world();
+    let chain = w.sc.chain();
+    let wait = waiting(&w, NOW);
+    let base = || wire(&w, &w.ben.1, chain, &wait);
+    // As made, it passes.
+    assert!(checked(&w, &forged(&w.ben.1, base()), NOW).is_ok());
+    let mut c = base();
+    c.old_steward = w.dee.1.id().to_hex();
+    assert!(matches!(
+        checked(&w, &forged(&w.ben.1, c), NOW),
+        Err(Refused::Malformed(_))
+    ));
+    let mut c = base();
+    c.standby_entry = b64::encode(&[9; 32]);
+    assert_eq!(
+        checked(&w, &forged(&w.ben.1, c), NOW),
+        Err(Refused::NotTheStandby)
+    );
+    let mut c = base();
+    c.space = b64::encode(&[7; 16]);
+    assert!(matches!(
+        checked(&w, &forged(&w.ben.1, c), NOW),
+        Err(Refused::Malformed(_))
+    ));
+    // A waiting request of another space, or by a device since removed.
+    let elsewhere = request::sign(
+        &w.dee.1,
+        &GroupId([7; 16]),
+        Ask::Rotate {},
+        None,
+        NOW,
+        NOW + DAY,
+    )
+    .unwrap();
+    let c = wire(&w, &w.ben.1, chain, &elsewhere);
+    assert!(matches!(
+        checked(&w, &forged(&w.ben.1, c), NOW),
+        Err(Refused::Waiting(_))
+    ));
+    // Too large.
+    let mut big = forged(&w.ben.1, base());
+    big.bytes.resize(MAX_CLAIM + 1, b' ');
+    assert!(matches!(checked(&w, &big, NOW), Err(Refused::Malformed(_))));
+}
+
+#[test]
+fn a_void_designation_stops_a_claim_already_made() {
+    let void = |f: &dyn Fn(&mut World)| {
+        let mut w = world();
+        let c = claimed(&w, NOW);
+        f(&mut w);
+        // The chain moved, so the claim no longer rests on the head either way; a fresh one
+        // on the new head is refused as not the standby.
+        assert!(checked(&w, &c, NOW).is_err());
+        let wait = waiting(&w, NOW);
+        let fresh = forged(&w.ben.1, wire(&w, &w.ben.1, w.sc.chain(), &wait));
+        assert_eq!(checked(&w, &fresh, NOW), Err(Refused::NotTheStandby));
+    };
+    void(&|w| {
+        w.sc.remove_member(
+            &w.steward,
+            w.ben.0,
+            w.steward.id(),
+            &[(w.ben.1.id(), 0)],
+            None,
+        )
+        .unwrap();
+    });
+    void(&|w| {
+        w.sc.set_role(
+            &w.steward,
+            w.ben.0,
+            Role::Editor,
+            &[(w.ben.1.id(), 0)],
+            None,
+        )
+        .unwrap();
+    });
+    void(&|w| {
+        w.sc.set_standby(&w.steward, None, None).unwrap();
+    });
+}
+
+#[test]
+fn a_superseded_waiting_request_carries_no_claim() {
+    let mut w = world();
+    // Dee asked to make Cy a viewer, then replaced that with a request the steward applied.
+    let chain = w.sc.chain().clone();
+    let first = request::sign(
+        &w.dee.1,
+        &chain.space(),
+        Ask::SetRole {
+            member: w.cy.0.to_hex(),
+            role: Role::Viewer,
+        },
+        None,
+        NOW,
+        NOW + DAY,
+    )
+    .unwrap();
+    let second = request::sign(
+        &w.dee.1,
+        &chain.space(),
+        Ask::SetRole {
+            member: w.cy.0.to_hex(),
+            role: Role::Commenter,
+        },
+        None,
+        NOW,
+        NOW + DAY,
+    )
+    .unwrap();
+    let ok = request::check(&chain, &second, NOW, |_, _| Ok(request::Seen::New))
+        .unwrap()
+        .unwrap();
+    w.sc.set_role(
+        &w.steward,
+        w.cy.0,
+        Role::Commenter,
+        &[(w.cy.1.id(), 0)],
+        Some(ok.answer),
+    )
+    .unwrap();
+    assert!(matches!(
+        claim(
+            &w.ben.1,
+            w.sc.chain(),
+            &first,
+            Reason::Offline,
+            NOW,
+            &BTreeSet::new()
+        )
+        .unwrap(),
+        Err(Refused::Waiting(_))
+    ));
 }

@@ -82,7 +82,7 @@ pub enum Ask {
 impl Ask {
     /// The kind and target `replaces` is scoped to; `None` for an invitation, which has no
     /// earlier request to replace.
-    fn scope(&self) -> Option<(&'static str, String)> {
+    pub(crate) fn scope(&self) -> Option<(&'static str, String)> {
         match self {
             Ask::Invite { .. } => None,
             Ask::AddDevice { keys, .. } => Some(("add_device", keys.clone())),
@@ -572,15 +572,18 @@ pub(crate) fn allowed(
             if Some(member) != steward_member {
                 return Err(Refused::NotAllowed);
             }
-            if standby.is_some() != statement.is_some() {
-                return Err(Refused::Invalid(
+            match (standby, statement) {
+                (None, None) => Ok(()),
+                (Some(device), Some(statement)) => {
+                    let (id, _) = target_device(device)?;
+                    chain
+                        .check_standby(id, statement, None)
+                        .map_err(|_| Refused::Invalid("that device can't be the backup owner"))
+                }
+                _ => Err(Refused::Invalid(
                     "a backup owner is named with its statement",
-                ));
+                )),
             }
-            if let Some(device) = standby {
-                target_device(device)?;
-            }
-            Ok(())
         }
     }
 }
