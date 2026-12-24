@@ -392,6 +392,10 @@ impl<'m> Worker<'m> {
         if !out.finish() {
             return Ok(());
         }
+        // A tool call that couldn't run is not the answer: the turn fails, with the reason.
+        if let Some(why) = out.parser.refused() {
+            return Err(InferenceError::Runtime(why.into()));
+        }
         if out.parser.tool_calls() > 0 {
             finish = FinishReason::ToolCalls;
         }
@@ -542,6 +546,14 @@ impl Reader {
         match self {
             Self::Tags(t) => t.finish(),
             Self::Harmony(h) => h.finish(),
+        }
+    }
+
+    /// A tool call that did not run (see [`TagParser::refused`]); harmony reads none from text.
+    fn refused(&self) -> Option<&'static str> {
+        match self {
+            Self::Tags(t) => t.refused(),
+            Self::Harmony(_) => None,
         }
     }
 

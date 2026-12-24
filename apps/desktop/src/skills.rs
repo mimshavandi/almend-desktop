@@ -699,6 +699,77 @@ mod tests {
         assert!(checklist.contains("type=\"checkbox\"") && checklist.contains("storage"));
     }
 
+    /// A skill with `allowed-tools: []` leaves the chat with no tools at all, the artifact tools
+    /// included. The two guides are chosen in the composer to make artifacts, so they keep them:
+    /// with none, a local model writes its `<tool_call>` as plain text and nothing is made.
+    #[test]
+    fn the_artifact_guides_keep_the_artifact_tools_when_chosen_for_a_chat() {
+        let bundled = crate::agent::skills_dir(None).expect("repo skills/");
+        let lib = Library::load(Some(&bundled), None);
+        for name in ["artifact-design", "artifact-checklist"] {
+            let skill = lib.get(name).unwrap_or_else(|| panic!("{name} is shipped"));
+            for tool in ["artifact.create", "artifact.update", "artifact.rewrite"] {
+                assert!(skill.allows(tool), "{name} turns off {tool}");
+            }
+        }
+    }
+
+    /// A skill's text must not tell the model to call a tool the skill's `allowed-tools` turns
+    /// off (`artifact_guide` in a skill with `allowed-tools: []` was the bug: the chat had no
+    /// tools, and the model wrote its call as text). An empty list is for a text-only skill,
+    /// and the file says so.
+    #[test]
+    fn a_bundled_skills_text_only_names_tools_it_allows() {
+        let dir = crate::agent::skills_dir(None)
+            .expect("repo skills/")
+            .join("library");
+        let (mut checked, mut skills) = (0, 0);
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let folder = entry.unwrap().path();
+            let file = folder.join(dn_agent::chat_skill::SKILL_FILE);
+            let skill = dn_agent::chat_skill::load(&file)
+                .unwrap_or_else(|e| panic!("{}: {e:?}", file.display()));
+            skills += 1;
+            let allow = ToolAllowlist::new(&skill.allowed_tools).unwrap();
+            let mut texts = vec![skill.instructions.clone()];
+            texts.extend(dn_agent::chat_skill::load_local(&folder, &skill).unwrap());
+            for text in &texts {
+                for token in text.split('`').skip(1).step_by(2) {
+                    // A name like `artifact_guide`; `artifact_guide("x")` is read by its name.
+                    let name = token.split('(').next().unwrap();
+                    let looks_like_tool = !name.is_empty()
+                        && name.contains('_')
+                        && name.chars().all(|c| c.is_ascii_lowercase() || c == '_');
+                    let Some(id) = looks_like_tool
+                        .then(|| crate::artifacts::capability_id(name))
+                        .flatten()
+                    else {
+                        continue;
+                    };
+                    assert!(
+                        allow.allows(&id),
+                        "{}: the text says to use `{name}`, but allowed-tools has no `{id}`",
+                        skill.name
+                    );
+                    checked += 1;
+                }
+            }
+            if skill.allowed_tools.is_empty() {
+                let raw = std::fs::read_to_string(&file).unwrap();
+                assert!(
+                    raw.contains("# Text-only on purpose"),
+                    "{}: an empty allowed-tools needs a comment saying it is text-only on purpose",
+                    skill.name
+                );
+            }
+        }
+        assert!(skills >= 9, "found {skills} bundled skills");
+        assert!(
+            checked >= 4,
+            "the check found no tool names to test: {checked}"
+        );
+    }
+
     #[test]
     fn a_users_skill_the_scanner_blocks_does_not_load_and_says_why() {
         let user = Folder::new();
