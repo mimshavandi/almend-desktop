@@ -265,7 +265,7 @@ impl Refused {
 
     /// Whether a sender can't change the outcome by sending the same request later: the
     /// steward then keeps its nonce with this reason ([`record_nonce`]).
-    fn is_final(&self) -> bool {
+    pub fn is_final(&self) -> bool {
         matches!(
             self,
             Refused::Superseded | Refused::NotAllowed | Refused::Invalid(_)
@@ -392,19 +392,7 @@ fn check_at(
         Seen::Applied => return Ok(Err(Refused::Replayed.into())),
         Seen::Refused(code) => return Ok(Err(Refused::Again(code).into())),
     }
-    if chain.rekey_pending() {
-        return Ok(Err(Refused::RekeyPending.into()));
-    }
-    let refused = if let Some((kind, target)) = r.ask.scope()
-        && chain.applied_nonce(kind, &target) != r.replaces
-    {
-        Some(Refused::Superseded)
-    } else if r.ask.scope().is_none() && r.replaces.is_some() {
-        Some(Refused::Superseded)
-    } else {
-        allowed(chain, signer.member, &r.ask).err()
-    };
-    if let Some(why) = refused {
+    if let Err(why) = holds_now(chain, signer.member, &r) {
         let record = why.is_final().then(|| r.clone());
         return Ok(Err(Rejected { why, record }));
     }
@@ -417,8 +405,50 @@ fn check_at(
     }))
 }
 
+/// The checks that depend on the chain's current state, after the request's own: no rekey
+/// pending, not superseded, and allowed.
+fn holds_now(chain: &Chain, member: MemberId, r: &Request) -> std::result::Result<(), Refused> {
+    if chain.rekey_pending() {
+        return Err(Refused::RekeyPending);
+    }
+    if let Some((kind, target)) = r.ask.scope()
+        && chain.applied_nonce(kind, &target) != r.replaces
+    {
+        return Err(Refused::Superseded);
+    }
+    if r.ask.scope().is_none() && r.replaces.is_some() {
+        return Err(Refused::Superseded);
+    }
+    allowed(chain, member, &r.ask)
+}
+
+/// [`check`]'s verdict on a checked request, again, against the chain as it stands now: what
+/// the steward runs just before it writes the answer, so a change to the chain since the
+/// check (a role lowered, the signer removed, the target gone) can't authorise a stale
+/// request. Its times and the nonce table aren't checked again.
+pub fn recheck(chain: &Chain, checked: &Checked) -> std::result::Result<(), Refused> {
+    let r = &checked.request;
+    let signer = chain
+        .device(r.signer)
+        .filter(|d| d.removed.is_none())
+        .ok_or(Refused::NotAMember)?;
+    let hash =
+        b64::decode_array::<32>(&checked.answer.request).ok_or(Refused::Invalid("bad hash"))?;
+    if chain.answered(&hash) {
+        return Err(Refused::AlreadyAnswered);
+    }
+    if chain.nonce_applied(&r.nonce) {
+        return Err(Refused::Replayed);
+    }
+    holds_now(chain, signer.member, r)
+}
+
 /// Whether `member` may ask for `ask`, and whether the chain can do it as asked.
-fn allowed(chain: &Chain, member: MemberId, ask: &Ask) -> std::result::Result<(), Refused> {
+pub(crate) fn allowed(
+    chain: &Chain,
+    member: MemberId,
+    ask: &Ask,
+) -> std::result::Result<(), Refused> {
     let role = chain
         .member(member)
         .filter(|m| !m.removed)
@@ -587,7 +617,7 @@ const MAX_REASON: usize = 32;
 
 /// Reads a refusal: bounded, signed by the chain's current steward, one canonical JSON
 /// object, for this space, with a reason of lowercase letters and `_`.
-pub fn read_refusal(chain: &Chain, bytes: &[u8], signature: &[u8; 64]) -> Result<Refusal> {
+pub fn read_refusal(chain: &Chain, bytes: &[u8], signature: &[u8; 64]) -> Result<ReadRefusal> {
     if bytes.len() > MAX_REFUSAL {
         return Err(SyncError::Protocol("a refusal that is too large"));
     }
@@ -621,13 +651,44 @@ pub fn read_refusal(chain: &Chain, bytes: &[u8], signature: &[u8; 64]) -> Result
     if space != chain.space() {
         return Err(SyncError::Protocol("a refusal of another space"));
     }
-    Ok(Refusal {
+    Ok(ReadRefusal {
         space,
         request: b64::decode_array::<32>(&w.request).ok_or(SyncError::Protocol("bad hash"))?,
         reason: w.reason,
-        bytes: bytes.to_vec(),
-        signature: *signature,
     })
+}
+
+/// A refusal [`read_refusal`] checked: signed by the current steward, of this space. Only
+/// `read_refusal` makes one, so whatever takes one knows it was checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadRefusal {
+    space: SpaceId,
+    request: [u8; 32],
+    reason: String,
+}
+
+impl ReadRefusal {
+    pub fn space(&self) -> SpaceId {
+        self.space
+    }
+
+    /// The refused request's hash.
+    pub fn request(&self) -> [u8; 32] {
+        self.request
+    }
+
+    pub fn reason(&self) -> &str {
+        &self.reason
+    }
+
+    /// Whether the reason is final ([`Refused::is_final`]): the request can't succeed if
+    /// sent again.
+    pub fn is_final(&self) -> bool {
+        matches!(
+            self.reason.as_str(),
+            "superseded" | "not_allowed" | "invalid"
+        )
+    }
 }
 
 pub(crate) const MIGRATION: &str = "
