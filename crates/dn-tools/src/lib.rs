@@ -49,7 +49,7 @@ pub use config::{
     McpServerConfig, McpTransport, OAuthSettings, SandboxSettings, StdioSandbox, ValueRef,
 };
 pub use executor::{
-    CallContext, CallOrigin, Executor, JobCall, PluginCall, RetryPolicy, ToolOutcome,
+    BuiltinCall, CallContext, CallOrigin, Executor, JobCall, PluginCall, RetryPolicy, ToolOutcome,
 };
 pub use in_process::{InProcessTool, PluginTool};
 pub use ledger::migrations;
