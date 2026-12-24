@@ -10,13 +10,25 @@
 //! together can't pass the limit, whoever started the process and however it got there. The
 //! watch in `lib.rs` still measures the working set of the job's processes once a second and
 //! stops them with a message; the job's limit is the second line.
+//!
+//! The job is also tied to an I/O completion port, so the OS itself says when a process hit
+//! the job's memory limit (`JOB_OBJECT_MSG_JOB_MEMORY_LIMIT`, `JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT`).
+//! A program that fails when the OS refuses its allocation ends without saying why; this message
+//! is how the watch knows it was the limit.
 
+use std::cell::Cell;
 use std::io;
 use std::ptr::{null, null_mut};
-use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
+};
+use windows_sys::Win32::System::IO::{
+    CreateIoCompletionPort, GetQueuedCompletionStatus, OVERLAPPED,
+};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_JOB_MEMORY,
-    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_ASSOCIATE_COMPLETION_PORT,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectAssociateCompletionPortInformation,
     JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation, QueryInformationJobObject,
     SetInformationJobObject, TerminateJobObject,
 };
@@ -24,6 +36,11 @@ use windows_sys::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
     PROCESS_TERMINATE,
 };
+
+/// `JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT` and `JOB_OBJECT_MSG_JOB_MEMORY_LIMIT` from winnt.h
+/// (windows-sys doesn't define them): a process, or the job as a whole, passed its memory limit.
+const MSG_PROCESS_MEMORY_LIMIT: u32 = 9;
+const MSG_JOB_MEMORY_LIMIT: u32 = 10;
 
 /// The most processes one listing returns; a job with more is not measurable.
 const LISTED: usize = 1024;
@@ -39,6 +56,10 @@ struct IdList {
 /// A job holding a server's process tree. The handle is closed when this is dropped.
 pub(crate) struct Job {
     handle: usize,
+    /// The completion port the OS reports the job's events on.
+    port: usize,
+    /// A memory-limit message was seen on the port.
+    limit_hit: Cell<bool>,
 }
 
 impl Job {
@@ -54,10 +75,38 @@ impl Job {
         if raw.is_null() {
             return Err(io::Error::last_os_error());
         }
-        // From here the handle is closed by `Drop`, on every path out.
+        // SAFETY: an invalid file handle with no existing port asks for a new port; the call
+        // returns the port's handle or null, and null is checked before use.
+        let port = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, null_mut(), 0, 1) };
+        if port.is_null() {
+            // SAFETY: `raw` is the job handle just made, closed only here.
+            unsafe { CloseHandle(raw) };
+            return Err(io::Error::last_os_error());
+        }
+        // From here both handles are closed by `Drop`, on every path out.
         let job = Job {
             handle: raw as usize,
+            port: port as usize,
+            limit_hit: Cell::new(false),
         };
+        let association = JOBOBJECT_ASSOCIATE_COMPLETION_PORT {
+            CompletionKey: null_mut(),
+            CompletionPort: job.port as HANDLE,
+        };
+        // SAFETY: `job.handle` is the open job handle; `association` is an initialised
+        // struct of exactly the size passed, and it's the struct this information class takes.
+        // It is set before any process is in the job, so no event is missed.
+        let tied = unsafe {
+            SetInformationJobObject(
+                job.raw(),
+                JobObjectAssociateCompletionPortInformation,
+                (&raw const association).cast(),
+                size_of::<JOBOBJECT_ASSOCIATE_COMPLETION_PORT>() as u32,
+            )
+        };
+        if tied == 0 {
+            return Err(io::Error::last_os_error());
+        }
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         info.BasicLimitInformation.LimitFlags =
             JOB_OBJECT_LIMIT_JOB_MEMORY | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -154,6 +203,7 @@ impl Job {
     }
 
     /// The most committed memory the job has held, in bytes.
+    #[cfg(test)]
     #[allow(unsafe_code)]
     pub(crate) fn peak(&self) -> io::Result<u64> {
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
@@ -175,6 +225,40 @@ impl Job {
         Ok(info.PeakJobMemoryUsed as u64)
     }
 
+    /// Whether the OS has said a process hit the job's memory limit: reads what is waiting on
+    /// the port, and remembers it, so the answer stays true once seen.
+    #[allow(unsafe_code)]
+    pub(crate) fn limit_hit(&self) -> io::Result<bool> {
+        loop {
+            let (mut message, mut key, mut overlapped): (u32, usize, *mut OVERLAPPED) =
+                (0, 0, null_mut());
+            // SAFETY: `self.port` is the open completion port; the three out-pointers are
+            // writable locals of the types the call takes; a zero wait never blocks.
+            let got = unsafe {
+                GetQueuedCompletionStatus(
+                    self.port as HANDLE,
+                    &mut message,
+                    &mut key,
+                    &mut overlapped,
+                    0,
+                )
+            };
+            if got == 0 {
+                let error = io::Error::last_os_error();
+                // Nothing waiting is a timeout; anything else is the port failing, which is
+                // said, never taken for "no news".
+                return if error.raw_os_error() == Some(WAIT_TIMEOUT as i32) {
+                    Ok(self.limit_hit.get())
+                } else {
+                    Err(error)
+                };
+            }
+            if message == MSG_JOB_MEMORY_LIMIT || message == MSG_PROCESS_MEMORY_LIMIT {
+                self.limit_hit.set(true);
+            }
+        }
+    }
+
     /// Ends every process in the job.
     #[allow(unsafe_code)]
     pub(crate) fn terminate(&self) {
@@ -193,9 +277,11 @@ impl Job {
 impl Drop for Job {
     #[allow(unsafe_code)]
     fn drop(&mut self) {
-        // SAFETY: `self.handle` is a job handle this value owns and closes only here.
+        // SAFETY: `self.handle` and `self.port` are handles this value owns and closes only
+        // here.
         unsafe {
             CloseHandle(self.raw());
+            CloseHandle(self.port as HANDLE);
         }
     }
 }

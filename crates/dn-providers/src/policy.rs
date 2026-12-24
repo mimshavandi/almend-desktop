@@ -1,7 +1,7 @@
 //! Gateway policies shared by all providers.
 //!
 //! Reasoning: `Reasoning::Auto` turns thinking on only for callers that write prose the
-//! user reads, and off whenever structured output is requested. Port of the Demios
+//! user reads, and off whenever structured output is requested. Port of the earlier codebase's
 //! caller-tagged policy (concept only, see the PR body for the source reference).
 
 use dn_core::chat::{ChatRequest, Reasoning};

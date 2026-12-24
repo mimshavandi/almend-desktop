@@ -1138,7 +1138,7 @@ pub fn forget(conn: &Connection, what: Forget<'_>) -> Result<Vec<String>> {
     })
 }
 
-/// Every memory with its sources and earlier versions, for Export (`demios-memories.json`).
+/// Every memory with its sources and earlier versions, for Export (`almend-memories.json`).
 pub fn export(conn: &Connection) -> Result<serde_json::Value> {
     let ids: Vec<String> = conn
         .prepare("SELECT id FROM memory_items ORDER BY created_at, id")?
@@ -1149,7 +1149,7 @@ pub fn export(conn: &Connection) -> Result<serde_json::Value> {
         .map(|id| detail(conn, id)?.ok_or_else(|| MemoryError::NotFound(id.clone())))
         .collect::<Result<Vec<_>>>()?;
     let entities = crate::map::export_entities(conn)?;
-    Ok(serde_json::json!({ "format": "demios.memories.v1", "items": items, "entities": entities }))
+    Ok(serde_json::json!({ "format": "almend.memories.v1", "items": items, "entities": entities }))
 }
 
 // ---- an add-on's own memory (ADR-0013 §5, ADR-0020 R6)

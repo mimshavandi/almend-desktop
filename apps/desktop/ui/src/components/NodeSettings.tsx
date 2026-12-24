@@ -178,7 +178,7 @@ type Load = { kind: "loading" } | { kind: "error"; message: string } | { kind: "
 export function NodeSettings({ api, remove }: { api: Api; remove?: string | undefined }) {
   const toast = useToast();
   const [load, setLoad] = useState<Load>({ kind: "loading" });
-  // Through the same native "Open link?" confirm as other links; nothing is sent by Demios.
+  // Through the same native "Open link?" confirm as other links; nothing is sent by Almend.
   const openTeams = async () => {
     try {
       await api.openLink(FOR_TEAMS_URL);

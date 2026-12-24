@@ -858,6 +858,8 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
     padding-top: calc(var(--dn-hit-target) + var(--dn-space-4));
   }
   .artifacts-back { display: inline-flex; position: absolute; top: var(--dn-space-2); left: var(--dn-space-3); }
+  /* The AI-generated badge keeps its icon (and its name for screen readers) so the title keeps room. */
+  .artifacts .dn-av-ai-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -991,6 +993,14 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .dn-menu-sub { font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); color: var(--dn-color-text-subtle); white-space: normal; }
 .dn-menu-value { margin-left: auto; padding-left: var(--dn-space-4); max-width: 12em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--dn-text-xs); color: var(--dn-color-text-subtle); }
 .dn-menu-value + .dn-menu-chevron { margin-left: var(--dn-space-2); }
+/* The artifact's "…" (ArtifactHeader): a dot while a permission waits for an answer. */
+.artifact-menu-trigger { position: relative; }
+/* A ring in the surface colour keeps the dot apart from the icon (an outline: not a shadow). */
+.artifact-menu-dot { position: absolute; top: var(--dn-space-1); right: var(--dn-space-1); width: var(--dn-space-2); height: var(--dn-space-2); border-radius: var(--dn-radius-full); background: var(--dn-color-accent); outline: 2px solid var(--dn-color-surface); }
+.dn-menu-end { margin-left: auto; padding-left: var(--dn-space-4); display: inline-flex; font-size: var(--dn-text-xs); color: var(--dn-color-text-subtle); }
+.dn-menu-info { display: grid; gap: var(--dn-space-1); padding: var(--dn-space-1) var(--dn-space-3) var(--dn-space-2); max-width: 22rem; }
+.dn-menu-info-line { font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); color: var(--dn-color-text-muted); overflow-wrap: anywhere; }
+.dn-menu-info-line:first-child { font-size: var(--dn-text-sm); line-height: var(--dn-leading-sm); color: var(--dn-color-text); font-weight: var(--dn-weight-medium); }
 .dn-menu-sep { height: 1px; margin: var(--dn-space-1) 0; background: var(--dn-color-border); }
 .conv-rename { flex: 1; min-width: 0; padding: var(--dn-space-1) var(--dn-space-2); }
 .conv-rename input { width: 100%; min-height: calc(var(--dn-space-8) - var(--dn-space-1)); padding: 0 var(--dn-space-2); border: 1px solid var(--dn-color-border-strong); border-radius: var(--dn-radius-md); background: var(--dn-color-surface); color: var(--dn-color-text); }

@@ -34,6 +34,7 @@ pub mod narrow;
 pub mod oauth;
 pub mod redact;
 pub mod results;
+mod schema_check;
 pub mod secrets;
 pub mod server_text;
 pub mod token;

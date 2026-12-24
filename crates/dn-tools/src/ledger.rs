@@ -1,4 +1,4 @@
-//! Side-effect ledger (T-CON-03), ported semantics from the Demios `run_side_effects` ledger:
+//! Side-effect ledger (T-CON-03), ported semantics from the the earlier codebase's `run_side_effects` ledger:
 //! `claim → running → succeeded | failed | unknown`.
 //!
 //! - Replaying a **succeeded** key returns the cached output (no second side effect).

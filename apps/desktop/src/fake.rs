@@ -327,6 +327,27 @@ impl FakeChatModel {
                 }),
             );
         }
+        // The shapes a small model gives a diagram: the fence kept, or the fence's word kept.
+        if user.contains("diagram artifact") && offered("artifact_create") {
+            let body = "graph LR\n  Browser --> Server\n  Server --> Browser";
+            let content = if user.contains("fenced") {
+                format!("```mermaid\n{body}\n```")
+            } else {
+                format!("mermaid {body}")
+            };
+            return (
+                "Making a diagram.".into(),
+                Some(ToolCall {
+                    id: "fake_diagram".into(),
+                    name: "artifact_create".into(),
+                    arguments: serde_json::json!({
+                        "type": "mermaid",
+                        "title": "Request flow",
+                        "content": content,
+                    }),
+                }),
+            );
+        }
         if user.contains("chart artifact") && offered("artifact_create") {
             return (
                 "Making a chart artifact.".into(),

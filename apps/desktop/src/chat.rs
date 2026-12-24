@@ -375,6 +375,9 @@ pub fn send_block(
         if holder.conversation_id != conversation_id {
             return Err(IpcError::invalid("That block isn't in this chat."));
         }
+        if !store::is_shown(&db, conversation_id, holder.id)? {
+            return Err(IpcError::invalid(dn_store::block_send::NOT_SHOWN));
+        }
         if dn_store::block_send::already_sent(&db, holder.id, call_id)? {
             return Err(IpcError::invalid(dn_store::block_send::ALREADY_USED));
         }
@@ -5166,6 +5169,39 @@ mod tests {
                 .starts_with("The person pressed the button"),
             "{seen}"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_block_in_a_version_that_is_not_shown_is_refused() {
+        let (st, conv, holder, _model) = shown(button("Summarise")).await;
+        let first = {
+            let db = st.db().unwrap();
+            store::turn_versions_on(&db).unwrap();
+            store::list_messages(&db, conv).unwrap().remove(0)
+        };
+        // Editing the first message makes a new version and hides the answer below the old one.
+        {
+            let db = st.db().unwrap();
+            store::edit_message(&db, conv, first.id, NewMessage::user_text("another")).unwrap();
+        }
+        let before = store::list_messages(&st.db().unwrap(), conv).unwrap().len();
+        let e = click(&st, conv, holder.id, crate::blocks::BlockAction::Click)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{e:?}").contains(dn_store::block_send::NOT_SHOWN),
+            "{e:?}"
+        );
+        {
+            let db = st.db().unwrap();
+            assert_eq!(store::list_messages(&db, conv).unwrap().len(), before);
+            assert!(!dn_store::block_send::already_sent(&db, holder.id, "b1").unwrap());
+            // Back on the version that holds it, the block works again.
+            store::choose_version(&db, conv, first.id).unwrap();
+        }
+        click(&st, conv, holder.id, crate::blocks::BlockAction::Click)
+            .await
+            .unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -632,6 +632,9 @@ pub enum MemoryCheck {
     Within,
     /// Over the limit (this many bytes used); stopped.
     Stopped(u64),
+    /// Windows: the OS said a process reached the job's memory limit (it refuses the
+    /// allocation, so the program fails without saying why); the program is stopped.
+    LimitReached,
     /// The process no longer exists (or its id now belongs to another program).
     Gone,
     /// The memory could not be measured, so the program was stopped (the reason).
@@ -693,27 +696,34 @@ impl MemoryWatch {
         Ok(ids)
     }
 
-    /// Windows: whether the job's committed memory reached its limit, which the OS enforces by
-    /// refusing allocations, so the program fails without saying why. Within 1% of the limit
-    /// counts as reached. The most it held, when it did.
-    fn job_hit_its_limit(&self, limit: u64) -> Option<u64> {
+    /// Windows: whether the OS said a process reached the job's memory limit, which it
+    /// enforces by refusing allocations, so the program fails without saying why. The job's
+    /// completion port carries that message.
+    fn job_hit_its_limit(&self) -> Result<bool, String> {
         #[cfg(windows)]
         {
-            let peak = self.job.as_ref()?.peak().ok()?;
-            (u128::from(peak) * 100 >= u128::from(limit) * 99).then_some(peak)
+            match &self.job {
+                Some(job) => job
+                    .limit_hit()
+                    .map_err(|e| format!("its job's events could not be read: {e}")),
+                None => Ok(false),
+            }
         }
         #[cfg(not(windows))]
         {
-            let _ = limit;
-            None
+            Ok(false)
         }
     }
 
     /// The program is not there: nothing left to watch, unless its job's limit was reached.
-    fn gone(&self, limit: u64) -> MemoryCheck {
-        let hit = self.job_hit_its_limit(limit);
+    fn gone(&self) -> MemoryCheck {
+        let hit = self.job_hit_its_limit();
         self.end_job();
-        hit.map_or(MemoryCheck::Gone, MemoryCheck::Stopped)
+        match hit {
+            Ok(true) => MemoryCheck::LimitReached,
+            Ok(false) => MemoryCheck::Gone,
+            Err(why) => MemoryCheck::Unmeasurable(why),
+        }
     }
 
     /// Ends what the job holds, when there is one.
@@ -746,12 +756,12 @@ impl MemoryWatch {
         );
         let root = Pid::from_u32(self.pid);
         let Some(root_proc) = sys.process(root) else {
-            return self.gone(limit);
+            return self.gone();
         };
         let started = root_proc.start_time();
         match self.started {
             None => self.started = Some(started),
-            Some(first) if first != started => return self.gone(limit),
+            Some(first) if first != started => return self.gone(),
             Some(_) => {}
         }
         #[cfg(unix)]
@@ -769,9 +779,23 @@ impl MemoryWatch {
                     ProcessRefreshKind::nothing(),
                 );
                 if again.process(root).is_none() {
-                    return self.gone(limit);
+                    return self.gone();
                 }
-                // Over the limit already (so the job refused it): measure it plainly.
+                // Over the limit already (so the job refused it): the OS said so, or measure it
+                // plainly.
+                match self.job_hit_its_limit() {
+                    Ok(true) => {
+                        self.end_job();
+                        stop_tree(&sys, root, &[]);
+                        return MemoryCheck::LimitReached;
+                    }
+                    Ok(false) => {}
+                    Err(why) => {
+                        self.end_job();
+                        stop_tree(&sys, root, &[]);
+                        return MemoryCheck::Unmeasurable(why);
+                    }
+                }
                 let tree = tree_of(&sys, root, &[]);
                 let used: u64 = tree
                     .iter()
@@ -787,10 +811,18 @@ impl MemoryWatch {
                 };
             }
         };
-        if let Some(peak) = self.job_hit_its_limit(limit) {
-            self.end_job();
-            stop_tree(&sys, root, &members);
-            return MemoryCheck::Stopped(peak);
+        match self.job_hit_its_limit() {
+            Ok(true) => {
+                self.end_job();
+                stop_tree(&sys, root, &members);
+                return MemoryCheck::LimitReached;
+            }
+            Ok(false) => {}
+            Err(why) => {
+                self.end_job();
+                stop_tree(&sys, root, &members);
+                return MemoryCheck::Unmeasurable(why);
+            }
         }
         let tree = tree_of(&sys, root, &members);
         let used: u64 = tree
@@ -1520,11 +1552,33 @@ mod windows_memory_watch_tests {
         // measured plainly), or measured in the job: both are the stop with its amount.
         let seen = watch.check(1);
         assert!(
-            matches!(seen, MemoryCheck::Stopped(used) if used > 1),
+            matches!(seen, MemoryCheck::LimitReached)
+                || matches!(seen, MemoryCheck::Stopped(used) if used > 1),
             "{seen:?}; the program afterwards: {:?}",
             child.try_wait()
         );
         child.wait().unwrap();
+    }
+
+    #[test]
+    fn the_os_saying_a_process_hit_the_limit_is_what_the_watch_goes_by() {
+        let mut child = program_with_a_child();
+        wait_up(&mut child);
+        // A program already holding more than the job allows (1 MB; a smaller limit is refused): the OS reports it on the job's
+        // port, whether or not the program is still there to be measured.
+        let job =
+            super::winjob::Job::around(child.id(), 1 << 20, started_secs(child.id())).unwrap();
+        let mut said = false;
+        for _ in 0..50 {
+            if job.limit_hit().unwrap() {
+                said = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let ended = child.try_wait().unwrap().is_some();
+        stop(&mut child);
+        assert!(said, "no memory-limit message; the program ended: {ended}");
     }
 
     #[test]

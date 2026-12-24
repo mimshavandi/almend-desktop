@@ -2,8 +2,8 @@
 import Foundation
 
 /// A stand-in for the Rust core, for screenshots and trying the screens without a Node.
-/// Debug builds only: start the app with `-DemiosDemo ready|empty|offline|unpaired`, and
-/// optionally `-DemiosDemoScreen pair|call|phone` to open that screen. Release builds always
+/// Debug builds only: start the app with `-AlmendDemo ready|empty|offline|unpaired`, and
+/// optionally `-AlmendDemoScreen pair|call|phone` to open that screen. Release builds always
 /// use the real core.
 enum DemoScreen: String { case pair, call, phone }
 
@@ -15,13 +15,13 @@ final class DemoPhone: PhoneProtocol, @unchecked Sendable {
 
     static var screen: DemoScreen? {
         let args = ProcessInfo.processInfo.arguments
-        guard let i = args.firstIndex(of: "-DemiosDemoScreen"), i + 1 < args.count else { return nil }
+        guard let i = args.firstIndex(of: "-AlmendDemoScreen"), i + 1 < args.count else { return nil }
         return DemoScreen(rawValue: args[i + 1])
     }
 
     static func fromLaunchArguments() -> DemoPhone? {
         let args = ProcessInfo.processInfo.arguments
-        guard let i = args.firstIndex(of: "-DemiosDemo"), i + 1 < args.count,
+        guard let i = args.firstIndex(of: "-AlmendDemo"), i + 1 < args.count,
               let mode = Mode(rawValue: args[i + 1]) else { return nil }
         return DemoPhone(mode: mode)
     }

@@ -1,4 +1,4 @@
-// The chat's place in the top bar (design: ChatTopBar, approved 2026-12-19): the project, a
+// The chat's place in the top bar (design: ChatTopBar): the project, a
 // "/", and the chat title, which opens the chat menu (ChatMenu). On the left of the chat column;
 // the model chip sits apart on the right.
 

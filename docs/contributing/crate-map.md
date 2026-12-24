@@ -83,7 +83,7 @@ apps/desktop (Tauri shell)        apps/cli (`dn`)        apps/ios (Swift, uses d
 
 | Crate | What it is | Depends on |
 |---|---|---|
-| `apps/desktop` (package `demios-desktop`) | The Tauri 2 app. The Rust side owns all state and logic; the UI in `ui/` renders and calls typed commands. | `dn-addons`, `dn-agent`, `dn-artifacts`, `dn-connect`, `dn-core`, `dn-data`, `dn-inference`, `dn-jobs`, `dn-knowledge`, `dn-memory`, `dn-models`, `dn-node`, `dn-oml`, `dn-plugin-api`, `dn-providers`, `dn-relay`, `dn-runtime`, `dn-sandbox`, `dn-secrets`, `dn-skillscan`, `dn-store`, `dn-sync`, `dn-tools`, `dn-whisper` |
+| `apps/desktop` (package `almend-desktop`) | The Tauri 2 app. The Rust side owns all state and logic; the UI in `ui/` renders and calls typed commands. | `dn-addons`, `dn-agent`, `dn-artifacts`, `dn-connect`, `dn-core`, `dn-data`, `dn-inference`, `dn-jobs`, `dn-knowledge`, `dn-memory`, `dn-models`, `dn-node`, `dn-oml`, `dn-plugin-api`, `dn-providers`, `dn-relay`, `dn-runtime`, `dn-sandbox`, `dn-secrets`, `dn-skillscan`, `dn-store`, `dn-sync`, `dn-tools`, `dn-whisper` |
 | `apps/cli` (package `dn`) | The `dn` command-line tool: run, size, benchmark and download models, run evals, run a Node. A library too, so an add-on build is its own small binary. | `dn-agent`, `dn-artifacts`, `dn-core`, `dn-data`, `dn-inference`, `dn-knowledge`, `dn-memory`, `dn-models`, `dn-node`, `dn-plugin-api`, `dn-providers`, `dn-runtime`, `dn-secrets`, `dn-setup-eval`, `dn-store`, `dn-tools` |
 | `xtask-unsafe` | The CI check for which crates and functions may contain `unsafe`. | none |
 

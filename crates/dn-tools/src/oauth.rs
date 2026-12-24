@@ -1156,6 +1156,40 @@ mod tests {
     use super::*;
     use crate::secrets::MemorySecretStore;
 
+    /// Both sign-in endpoints must be https, on a pinned host, with no port and no userinfo:
+    /// one good and one bad endpoint, in either order, is refused, and so is a look-alike.
+    #[test]
+    fn a_pin_needs_both_the_authorization_and_the_token_endpoint_on_a_pinned_host() {
+        let cfg = McpServerConfig::http("s", "https://mcp.example/mcp");
+        let pinned = OAuthSettings {
+            credential_secret_id: "mcp.s.oauth".into(),
+            scopes: vec![],
+            client_id: None,
+            client_secret_id: None,
+            auth_hosts: vec!["accounts.example".into()],
+        };
+        let check = |auth: &str, token: &str| {
+            let mut m = rmcp::transport::auth::AuthorizationMetadata::default();
+            m.authorization_endpoint = auth.into();
+            m.token_endpoint = token.into();
+            check_auth_hosts(&cfg, &pinned, &m)
+        };
+        let good = "https://accounts.example/o/oauth2/auth";
+        assert!(check(good, "https://accounts.example/token").is_ok());
+        for bad in [
+            "https://evil.example/token",
+            "https://accounts.example.evil.example/token",
+            "https://evil.example/accounts.example",
+            "http://accounts.example/token",
+            "https://accounts.example:8443/token",
+            "https://user:pw@accounts.example/token",
+            "not a url",
+        ] {
+            assert!(check(good, bad).is_err(), "token {bad}");
+            assert!(check(bad, good).is_err(), "authorization {bad}");
+        }
+    }
+
     #[test]
     fn known_oauth_errors_say_what_to_fix() {
         assert!(

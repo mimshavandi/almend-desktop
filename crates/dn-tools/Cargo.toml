@@ -21,6 +21,7 @@ test-key = []
 
 [dependencies]
 zeroize.workspace = true
+tracing.workspace = true
 dn-core.workspace = true
 dn-models.workspace = true
 dn-agent.workspace = true
@@ -37,6 +38,8 @@ aws-lc-rs.workspace = true
 fancy-regex = "0.20.2"
 serde.workspace = true
 serde_json.workspace = true
+# A tool call is checked against the schemas its server declared (#1245).
+jsonschema.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "sync", "time", "process", "net", "io-util"] }
 rusqlite.workspace = true
