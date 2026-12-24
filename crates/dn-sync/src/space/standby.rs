@@ -184,7 +184,7 @@ impl std::ops::Deref for CheckedClaim {
     }
 }
 
-/// Why a device refuses a claim (A1.2 step 3).
+/// Why a device refuses a claim (A1.2 step 4).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refused {
     Malformed(&'static str),
@@ -748,7 +748,7 @@ pub fn settle(conn: &rusqlite::Connection, chain: &Chain, now_ms: i64) -> Result
 }
 
 /// How many hours before `first_seen` the claim was dated, if more than 10 minutes. Shown by
-/// a device that was online when `signed_at` passed (A1.2 step 3).
+/// a device that was online when `signed_at` passed (A1.2 step 4).
 pub fn dated_back_hours(signed_at: i64, first_seen: i64) -> Option<i64> {
     let gap = first_seen.saturating_sub(signed_at);
     (gap > 10 * MINUTE_MS).then_some(gap / HOUR_MS)
