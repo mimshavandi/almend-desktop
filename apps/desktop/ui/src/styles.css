@@ -379,7 +379,9 @@ kbd { font-family: var(--dn-font-sans); font-size: var(--dn-text-xs); color: var
 .web-sources-quote { margin: var(--dn-space-1) 0 0; padding-left: var(--dn-space-2); border-left: 2px solid var(--dn-color-border); overflow-wrap: anywhere; }
 .sources-empty, .sources-mode { margin: var(--dn-space-1) 0 0; }
 .thinking { color: var(--dn-color-text-subtle); font-size: var(--dn-text-sm); }
-.run-progress { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--dn-space-1) var(--dn-space-3); }
+.run-progress { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-1) var(--dn-space-3); }
+.run-spinner { flex: none; }
+.run-title { color: var(--dn-color-text); font-weight: var(--dn-weight-medium); }
 .run-quiet { color: var(--dn-color-text); font-weight: var(--dn-weight-medium); }
 /* SummaryMarker (ADR-0020 §3): a full-width divider where the model reads a summary. */
 .summary-marker { display: grid; gap: var(--dn-space-2); }
@@ -596,7 +598,9 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
   align-self: stretch; justify-self: stretch; min-width: 0; min-height: 0; overflow: auto;
   display: flex; flex-direction: column; gap: var(--dn-space-3); padding: var(--dn-space-3);
 }
-.artifact-list { display: flex; flex-wrap: wrap; gap: var(--dn-space-1); }
+.artifact-list { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--dn-space-1); min-width: 0; }
+.artifact-list > .artifact-tab { flex: 0 1 auto; min-width: 0; }
+.artifact-list > button:not(.artifact-tab) { flex: none; }
 .artifact-tab {
   display: inline-flex; align-items: center; gap: var(--dn-space-1); max-width: 100%;
   min-height: var(--dn-hit-target); padding: 0 var(--dn-space-2);
@@ -974,7 +978,10 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
   z-index: var(--dn-z-popover); min-width: calc(var(--dn-space-16) * 3);
   background: var(--dn-color-surface-raised); border: 1px solid var(--dn-color-border);
   border-radius: var(--dn-radius-lg); box-shadow: var(--dn-shadow-2); padding: var(--dn-space-1);
+  max-height: var(--radix-dropdown-menu-content-available-height); overflow-y: auto;
+  max-width: calc(var(--dn-space-16) * 5);
 }
+.dn-menu-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dn-menu-item {
   display: flex; align-items: center; gap: var(--dn-space-2);
   min-height: var(--dn-hit-target); padding: 0 var(--dn-space-2);

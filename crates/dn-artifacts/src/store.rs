@@ -289,6 +289,36 @@ pub(crate) fn check_no_browser_storage(ty: &ArtifactType, text: &str) -> Result<
     Ok(())
 }
 
+/// Refuse `capabilities` on an artifact that runs no code: the pane would ask the person for
+/// something nothing could use. A document has its own message. Model writes only.
+pub(crate) fn check_capabilities_run(ty: &ArtifactType, caps: &[ArtifactCapability]) -> Result<()> {
+    let runs_code = matches!(ty, ArtifactType::Html | ArtifactType::React);
+    if !caps.is_empty() && !runs_code && *ty != ArtifactType::Doc {
+        return Err(ArtifactError::CapabilitiesNeedCode);
+    }
+    Ok(())
+}
+
+/// Refuse a markdown artifact whose whole text is one JSON object: that is a structured
+/// document written into the wrong type, and it would be shown as raw JSON. Model writes only.
+pub(crate) fn check_markdown_is_not_json(ty: &ArtifactType, text: &str) -> Result<()> {
+    if *ty != ArtifactType::Markdown {
+        return Ok(());
+    }
+    let t = text.trim();
+    if t.starts_with('{')
+        && matches!(serde_json::from_str::<serde_json::Value>(t), Ok(v) if v.is_object())
+    {
+        return Err(ArtifactError::InvalidDoc(
+            "this markdown is a JSON object, which would be shown as raw text: write the \
+             markdown itself (headings, lists, tables), or use type `doc` with a `doc` object \
+             (see artifact_guide(\"artifact-doc\"))"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn check_title(title: &str) -> Result<()> {
     let n = title.chars().count();
     if n > MAX_TITLE_CHARS {
@@ -595,6 +625,8 @@ impl<'c> ArtifactStore<'c> {
             check_files(artifact_type, &files)?;
         }
         if ctx.author == Author::Model {
+            check_capabilities_run(artifact_type, capabilities)?;
+            check_markdown_is_not_json(artifact_type, &content)?;
             check_no_browser_storage(artifact_type, &content)?;
             for f in &files {
                 if let FileBody::Text(t) = &f.body {
@@ -683,10 +715,10 @@ impl<'c> ArtifactStore<'c> {
         let tx = WriteTx::begin(self.conn)?;
         ensure_in_for_model(tx.conn, id, conversation_id)?;
         let latest = latest_version(tx.conn, id)?;
-        let (target, mut notes) =
-            Target::of(&latest, path, entry_name(&artifact_type_of(tx.conn, id)?))?;
+        let ty = artifact_type_of(tx.conn, id)?;
+        let (target, mut notes) = Target::of(&latest, path, entry_name(&ty))?;
         if ctx.author == Author::Model {
-            check_no_browser_storage(&artifact_type_of(tx.conn, id)?, &new_str)?;
+            check_no_browser_storage(&ty, &new_str)?;
         }
         let text = target.text(&latest)?;
         let at = match find_unique(text, &old_str) {
@@ -704,12 +736,10 @@ impl<'c> ArtifactStore<'c> {
         content.push_str(&text[..at]);
         content.push_str(&new_str);
         content.push_str(&text[at + old_str.len()..]);
-        let content = unfence(
-            &artifact_type_of(tx.conn, id)?,
-            std::borrow::Cow::Owned(content),
-            &mut notes,
-        )
-        .into_owned();
+        if ctx.author == Author::Model {
+            check_markdown_is_not_json(&ty, &content)?;
+        }
+        let content = unfence(&ty, std::borrow::Cow::Owned(content), &mut notes).into_owned();
         let (content, files) = target.replace(&latest, content)?;
         let from = origins_of(tx.conn, id, latest.n)?;
         let version = insert_version(
@@ -750,7 +780,8 @@ impl<'c> ArtifactStore<'c> {
         let content = normalise_newlines(content);
         let tx = WriteTx::begin(self.conn)?;
         ensure_in_for_model(tx.conn, id, conversation_id)?;
-        let content = if artifact_type_of(tx.conn, id)? == ArtifactType::Doc {
+        let ty = artifact_type_of(tx.conn, id)?;
+        let content = if ty == ArtifactType::Doc {
             if capabilities.is_some_and(|c| !c.is_empty()) {
                 return Err(ArtifactError::InvalidDoc(
                     "a document takes no `capabilities`".into(),
@@ -761,13 +792,14 @@ impl<'c> ArtifactStore<'c> {
             content
         };
         if ctx.author == Author::Model {
-            check_no_browser_storage(&artifact_type_of(tx.conn, id)?, &content)?;
+            check_capabilities_run(&ty, capabilities.unwrap_or_default())?;
+            check_markdown_is_not_json(&ty, &content)?;
+            check_no_browser_storage(&ty, &content)?;
         }
         let latest = latest_version(tx.conn, id)?;
         let latest_n = latest.n;
-        let (target, mut notes) =
-            Target::of(&latest, path, entry_name(&artifact_type_of(tx.conn, id)?))?;
-        let content = unfence(&artifact_type_of(tx.conn, id)?, content, &mut notes);
+        let (target, mut notes) = Target::of(&latest, path, entry_name(&ty))?;
+        let content = unfence(&ty, content, &mut notes);
         let (content, files) = target.replace(&latest, content.into_owned())?;
         // A rewrite is usually made from the version before it, so it keeps its origins.
         let from = origins_of(tx.conn, id, latest_n)?;
@@ -1843,6 +1875,159 @@ pub(crate) mod tests {
                 .content
                 .starts_with("```mermaid")
         );
+    }
+
+    fn model_create(
+        store: &ArtifactStore<'_>,
+        artifact_type: ArtifactType,
+        content: &str,
+        capabilities: Vec<ArtifactCapability>,
+    ) -> Result<Applied> {
+        store.apply(
+            Id::new(),
+            &ArtifactOp::Create {
+                capabilities,
+                files: Vec::new(),
+                artifact_type,
+                title: "Meal Plan".into(),
+                content: content.into(),
+            },
+            &OpContext::model(None),
+        )
+    }
+
+    #[test]
+    fn markdown_that_is_one_json_object_is_refused_and_says_what_to_do() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let json = r#"{"title": "Plan", "sections": [{"heading": "Meal Plan"}]}"#;
+        let e = model_create(&store, ArtifactType::Markdown, json, vec![]).unwrap_err();
+        let text = e.to_string();
+        assert!(
+            text.contains("JSON object") && text.contains("type `doc`"),
+            "{text}"
+        );
+        assert!(!text.contains("Meal Plan"), "the text isn't echoed: {text}");
+        // Real markdown, and markdown that merely mentions braces, are kept.
+        for ok in [
+            "# Plan\n\n- eggs",
+            "{not json} is fine",
+            "[1, 2]",
+            "{\"a\": 1} and more",
+        ] {
+            model_create(&store, ArtifactType::Markdown, ok, vec![]).unwrap();
+        }
+        // Code in JSON is code, not markdown.
+        model_create(
+            &store,
+            ArtifactType::Code {
+                language: "json".into(),
+            },
+            json,
+            vec![],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn the_update_path_keeps_the_same_two_rules() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let made = |ty, content: &str, caps| {
+            store
+                .apply(
+                    conv,
+                    &ArtifactOp::Create {
+                        capabilities: caps,
+                        files: Vec::new(),
+                        artifact_type: ty,
+                        title: "T".into(),
+                        content: content.into(),
+                    },
+                    &OpContext::user(),
+                )
+                .unwrap()
+                .artifact_id
+        };
+        // Markdown turned into a JSON object by an edit, or by a rewrite, is refused.
+        let md = made(ArtifactType::Markdown, "# Plan\nTODO", vec![]);
+        let edit = |old: &str, new: &str| {
+            store.apply(
+                conv,
+                &ArtifactOp::Update {
+                    id: md,
+                    path: None,
+                    old_str: old.into(),
+                    new_str: new.into(),
+                },
+                &OpContext::model(None),
+            )
+        };
+        assert!(edit("# Plan\nTODO", "{\"a\": 1}").is_err());
+        edit("TODO", "- eggs").unwrap();
+        let rewrite = |content: &str, caps: Option<Vec<ArtifactCapability>>, id| {
+            store.apply(
+                conv,
+                &ArtifactOp::Rewrite {
+                    id,
+                    path: None,
+                    content: content.into(),
+                    capabilities: caps,
+                },
+                &OpContext::model(None),
+            )
+        };
+        assert!(rewrite("{\"a\": 1}", None, md).is_err());
+        // Capabilities on a code artifact are refused on a rewrite; none passes, even on an
+        // artifact an older version stored with some.
+        let code = made(
+            ArtifactType::Code {
+                language: "text".into(),
+            },
+            "x",
+            vec![ArtifactCapability::Storage],
+        );
+        let e = rewrite("y", Some(vec![ArtifactCapability::Storage]), code).unwrap_err();
+        assert!(matches!(e, ArtifactError::CapabilitiesNeedCode), "{e}");
+        rewrite("y", None, code).unwrap();
+        rewrite("z", Some(vec![]), code).unwrap();
+    }
+
+    #[test]
+    fn a_document_with_capabilities_is_refused_on_create_and_rewrite() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let doc = r#"{"schema":"almend.doc/1","title":"T","blocks":[{"type":"paragraph","content":[{"type":"text","text":"hi"}]}]}"#;
+        let e = model_create(
+            &store,
+            ArtifactType::Doc,
+            doc,
+            vec![ArtifactCapability::Storage],
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("takes no `capabilities`"), "{e}");
+    }
+
+    #[test]
+    fn capabilities_on_an_artifact_that_runs_no_code_are_refused() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let storage = vec![ArtifactCapability::Storage];
+        for ty in [
+            ArtifactType::Code {
+                language: "text".into(),
+            },
+            ArtifactType::Markdown,
+            ArtifactType::Svg,
+            ArtifactType::Mermaid,
+        ] {
+            let e = model_create(&store, ty, "x", storage.clone()).unwrap_err();
+            assert!(matches!(e, ArtifactError::CapabilitiesNeedCode), "{e}");
+        }
+        for ty in [ArtifactType::Html, ArtifactType::React] {
+            model_create(&store, ty, "x", storage.clone()).unwrap();
+        }
     }
 
     #[test]

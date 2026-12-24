@@ -215,7 +215,7 @@ export function DropdownMenu({
             if (entry.kind === "item") {
               return (
                 <RMenu.Item
-                  key={entry.label}
+                  key={`item-${i}-${entry.label}`}
                   className={`dn-menu-item${entry.danger === true ? " is-danger" : ""}`}
                   disabled={entry.disabled !== undefined}
                   onSelect={() => {
@@ -224,7 +224,7 @@ export function DropdownMenu({
                   }}
                 >
                   {entry.icon}
-                  <span>{entry.label}</span>
+                  <span className="dn-menu-label">{entry.label}</span>
                   {entry.disabled !== undefined ? (
                     <span className="dn-menu-hint">{entry.disabled}</span>
                   ) : (
