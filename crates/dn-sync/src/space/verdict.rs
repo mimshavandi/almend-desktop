@@ -5,15 +5,15 @@
 //! 1. **Check the author's signature** with its space identity from the chain. A change whose
 //!    signature fails is an error, not a refusal: it isn't the author's, so it must not advance
 //!    the author's vector. An author the chain doesn't know yet may be added in entries this
-//!    device lacks, so its change is held, **unauthenticated**: the caller keeps such holds
-//!    under their own cap, never counted against a member.
+//!    device lacks, so its change is held, **unauthenticated** ([`Verdict::HoldUnknownAuthor`]):
+//!    the caller keeps such holds under their own cap, never counted against a member.
 //! 2. **Hold until the head is known.** A chain that doesn't reach `head_pos` holds the
 //!    change ([`Verdict::Hold`]); the caller fetches the chain and judges again.
 //! 3. **The head must be this device's entry at `head_pos`.** If it isn't
 //!    ([`Verdict::HeadMismatch`]), the caller asks the author for the entry it claims and
 //!    gives the answer to [`backing`]: a steward-signed entry at that place is a fork; an
-//!    entry with that hash the steward didn't sign, or the author's word that it has none,
-//!    refuses the change; anything else leaves it waiting.
+//!    entry with that hash the steward didn't sign refuses the change; no answer, or anything
+//!    else, leaves it waiting.
 //! 4. **The author's role is its role at `head`.** A later cutoff (a `SetRole`, a
 //!    `RemoveDevice` or a `RemoveMember`) whose `last_seq` is below the change's `seq` lowers
 //!    it, or takes it away. A later entry never raises it.
@@ -63,8 +63,13 @@ const OWNER_FIELDS: &[&str] = &["project", "space_setting"];
 /// What a device does with a change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
-    /// The chain doesn't reach `head_pos`: keep the change and fetch the chain.
+    /// The chain doesn't reach `head_pos`: keep the change and fetch the chain. The author's
+    /// signature checked, so it counts against that author's held changes (§8.1).
     Hold,
+    /// The chain doesn't know the author yet: keep the change and fetch the chain. **Not
+    /// authenticated**: anyone with the space key can make one under any device id, so the
+    /// caller keeps these under their own cap, never against a member's quota.
+    HoldUnknownAuthor,
     /// The entry at `head_pos` isn't the change's `head`: ask the author for it ([`backing`]).
     HeadMismatch,
     Accept,
@@ -93,7 +98,7 @@ pub fn judge(chain: &Chain, opened: &Opened) -> Result<Verdict> {
         return Err(SyncError::Protocol("a change of another space"));
     }
     let Some(device) = chain.device(change.author) else {
-        return Ok(Verdict::Hold);
+        return Ok(Verdict::HoldUnknownAuthor);
     };
     device
         .keys
@@ -104,6 +109,8 @@ pub fn judge(chain: &Chain, opened: &Opened) -> Result<Verdict> {
     if chain.hash_at(c.head_pos) != Some(c.head) {
         return Ok(Verdict::HeadMismatch);
     }
+    // The role comes from the chain's cutoffs, never from `change.epoch`: the epoch only says
+    // which key sealed it, and a removed device can still seal under the old key.
     let Some(role) = author_role(chain, change.author, c.head_pos, change.seq) else {
         return Ok(Verdict::Refuse(Refused::NotAMember));
     };
@@ -120,11 +127,15 @@ pub fn judge(chain: &Chain, opened: &Opened) -> Result<Verdict> {
 }
 
 /// After a [`Verdict::HeadMismatch`], what the author's answer shows. `claimed` is the entry
-/// it gave for its `head`, or `None` when it said it has none (or the caller stopped
-/// waiting):
-/// - a second steward-signed entry at `head_pos` stops the chain ([`SyncError::ForkedChain`]);
-/// - an entry with the change's `head` that isn't that, or `None`, refuses the change;
-/// - an entry with another hash or position isn't an answer: the change keeps waiting.
+/// the author gave for its `head`, or `None` while there is no answer, whether the author
+/// hasn't answered, said it has none, or the caller stopped waiting: **`None` never
+/// refuses**, the change stays waiting (§8.1: a fetch that fails for now doesn't refuse), and
+/// counts against its author's held changes.
+/// - An entry with another hash isn't an answer: the change keeps waiting.
+/// - An entry with the change's `head` is the author's own claim (the hash covers its bytes
+///   and signature). If it is a second steward-signed entry at `head_pos`, the chain stops
+///   ([`SyncError::ForkedChain`]). Otherwise, unreadable, at another position, not signed
+///   by the steward or refused there, it refuses the change.
 ///
 /// The change is judged again first, so a change that isn't the author's, or whose head
 /// doesn't mismatch, gets what [`judge`] gives it. `chain` is not changed.
@@ -133,13 +144,13 @@ pub fn backing(chain: &Chain, opened: &Opened, claimed: Option<&Entry>) -> Resul
     if now != Verdict::HeadMismatch {
         return Ok(now);
     }
-    let unbacked = Ok(Verdict::Refuse(Refused::UnbackedHead));
-    let Some(claimed) = claimed else {
-        return unbacked;
-    };
     let c = &opened.change;
-    if claimed.hash() != c.head || claimed.position()? != c.head_pos {
+    let Some(claimed) = claimed.filter(|e| e.hash() == c.head) else {
         return Ok(Verdict::HeadMismatch);
+    };
+    let unbacked = Ok(Verdict::Refuse(Refused::UnbackedHead));
+    if claimed.position().ok() != Some(c.head_pos) {
+        return unbacked;
     }
     match chain.clone().append(claimed.clone()) {
         Err(SyncError::ForkedChain) => Err(SyncError::ForkedChain),
