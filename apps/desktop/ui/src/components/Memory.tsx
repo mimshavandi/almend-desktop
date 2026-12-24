@@ -297,8 +297,8 @@ export function MemoryPage({ api }: { api: Api }) {
               onCheckedChange={(v) => void setSettings(overview.enabled, v, overview.from_paid_models)}
             />
             <Switch
-              label="Suggest memories with cloud models"
-              description="Almend reads each chat answer for things worth remembering. With a cloud model that is one more request, which can cost money. Models on your computer always do."
+              label="Suggest memories with paid models"
+              description="After each answer, Almend checks it for things worth remembering. With a model you pay for per use, that's one more request each time. Models on your computer always do this."
               checked={overview.from_paid_models}
               disabled={!overview.enabled}
               onCheckedChange={(v) => void setSettings(overview.enabled, overview.remember_automatically, v)}

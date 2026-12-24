@@ -1132,14 +1132,22 @@ fn start(
         state.release(conversation_id, token);
         match write {
             Ok(Ok(ev)) => {
+                // Only an answer that finished: not one the person stopped or that failed.
+                let finished = matches!(
+                    &ev,
+                    ChatEvent::Done { finish_reason, .. }
+                        if !matches!(finish_reason, FinishReason::Cancelled | FinishReason::Error)
+                );
                 sink.send(ev);
                 // After the answer is out and stored: it never waits for this.
-                crate::memory_suggest::after_answer(
-                    &state,
-                    conversation_id,
-                    memory_model.0,
-                    memory_model.1,
-                );
+                if finished {
+                    crate::memory_suggest::after_answer(
+                        &state,
+                        conversation_id,
+                        memory_model.0,
+                        memory_model.1,
+                    );
+                }
             }
             Ok(Err(e)) => {
                 tracing::warn!("could not store the answer {message_id}: {e}");

@@ -28,6 +28,23 @@ enum Skip {
     NoConnection,
 }
 
+/// Whether a pass with `model` would cost per use: a model on this computer or network
+/// never does, and neither does one on a free plan the person added from a preset. Any
+/// other cloud model counts as paid, since nothing says otherwise.
+fn pay_per_use(settings: &crate::settings::Settings, model: &ModelRef) -> bool {
+    if crate::origins::locality(settings, model) != dn_core::origin::Locality::Cloud {
+        return false;
+    }
+    let on_a_free_plan = match model {
+        ModelRef::Remote { endpoint_id, .. } => settings
+            .remote_servers
+            .iter()
+            .any(|s| &s.id == endpoint_id && s.preset.is_some()),
+        _ => false,
+    };
+    !on_a_free_plan
+}
+
 /// Reads the turn that just finished, in the background. It never delays or fails the
 /// answer: what goes wrong is logged.
 pub(crate) fn after_answer(
@@ -59,12 +76,14 @@ async fn run(
     model: ModelRef,
     backend: Arc<dyn ChatModel>,
 ) -> Result<Result<dn_memory::extract::Report, Skip>, String> {
-    let paid = {
+    // Listed first, so Stop everything reaches the pass wherever it is.
+    let cancel = dn_agent::CancelToken::new();
+    let _listed = state.track_side_call(&cancel);
+    let blocked = {
         let settings = state.settings().map_err(|e| e.message)?;
-        let cloud = crate::origins::locality(&settings, &model) == dn_core::origin::Locality::Cloud;
-        cloud && !settings.memory_from_paid_models
+        pay_per_use(&settings, &model) && !settings.memory_from_paid_models
     };
-    if paid {
+    if blocked {
         return Ok(Err(Skip::PaidModel));
     }
     let Some(db) = state.memory_db.clone() else {
@@ -100,8 +119,6 @@ async fn run(
         Ok(r) => r,
         Err(skip) => return Ok(Err(skip)),
     };
-    let cancel = dn_agent::CancelToken::new();
-    let _listed = state.track_side_call(&cancel);
     // The pass waits on a model for a while: it has a connection of its own, and runs where
     // a wait doesn't hold up the async workers.
     let report = tauri::async_runtime::spawn_blocking(move || {
@@ -308,6 +325,36 @@ mod tests {
         assert_eq!((r.err(), asked), (Some(Skip::MemoryOff), 0));
         assert_eq!(pending(&st), 0);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn only_a_cloud_model_not_on_a_free_plan_counts_as_paid() {
+        let mut s = crate::settings::Settings::default();
+        let server = |id: &str, url: &str, preset: Option<&str>| crate::settings::RemoteServer {
+            id: id.into(),
+            base_url: url.into(),
+            preset: preset.map(str::to_owned),
+            name: id.into(),
+            family: dn_providers::ServerFamily::Unknown,
+            models: vec![],
+            forwards: None,
+        };
+        s.remote_servers = vec![
+            server("free", "https://api.example.com/v1", Some("some-free-plan")),
+            server("paid", "https://api.example.org/v1", None),
+        ];
+        let remote = |id: &str| ModelRef::Remote {
+            endpoint_id: id.into(),
+            model_id: "m".into(),
+        };
+        assert!(!pay_per_use(&s, &local()));
+        assert!(pay_per_use(&s, &cloud()));
+        assert!(
+            !pay_per_use(&s, &remote("free")),
+            "a free plan isn't per use"
+        );
+        assert!(pay_per_use(&s, &remote("paid")));
+        assert!(pay_per_use(&s, &remote("unknown")), "unsure counts as paid");
     }
 
     #[test]

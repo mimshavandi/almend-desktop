@@ -24,15 +24,15 @@ const ui = (api: Api) =>
   );
 
 describe("Memory page", () => {
-  it("has a switch for cloud models, off to start with, that follows the page's other switches", async () => {
+  it("has a switch for paid models, off to start with, that follows the page's other switches", async () => {
     const api = createMockApi();
     const set = vi.spyOn(api, "setMemorySettings");
     ui(api);
-    const sw = await screen.findByRole("switch", { name: /Suggest memories with cloud models/ });
+    const sw = await screen.findByRole("switch", { name: /Suggest memories with paid models/ });
     expect(sw.getAttribute("aria-checked")).toBe("false");
     fireEvent.click(sw);
     await waitFor(() => expect(set).toHaveBeenCalledWith(true, false, true));
-    await waitFor(() => expect(screen.getByRole("switch", { name: /Suggest memories with cloud models/ }).getAttribute("aria-checked")).toBe("true"));
+    await waitFor(() => expect(screen.getByRole("switch", { name: /Suggest memories with paid models/ }).getAttribute("aria-checked")).toBe("true"));
   });
 
   it("shows the switches, what waits, and the list with its count", async () => {

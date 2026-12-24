@@ -152,9 +152,9 @@ pub struct Settings {
     /// Check for updates once when Almend starts (#95). Off by default; only self-updating
     /// direct downloads ever act on it.
     pub check_updates_at_launch: bool,
-    /// Let chats with a pay-per-use model (a cloud model) read each answer for things worth
+    /// Let chats with a pay-per-use model read each answer for things worth
     /// remembering. Off by default: each read is another request that costs money. A model on
-    /// this computer or the local network is always allowed (Settings › Memory).
+    /// this computer or the local network is always allowed. A cloud model counts as paid unless its server was added from a free-plan preset (Settings › Memory).
     pub memory_from_paid_models: bool,
     /// The one-time "Check for updates when Almend starts?" question was answered (either
     /// way), so it isn't asked again.
