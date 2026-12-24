@@ -1,4 +1,4 @@
-//! `dn eval` (ADR-0020 §8, R0): measures what Demios does with a model, through the same
+//! `dn eval` (ADR-0020 §8, R0): measures what Almend does with a model, through the same
 //! agent loop the app runs, so every case comes with its typed run result.
 //!
 //! Suites:

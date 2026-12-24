@@ -1872,10 +1872,10 @@ export function createMockApi(): Api {
     recoveryKeyDiscard: async () => null,
     recoveryKeySave: async () => true,
     recoveryKeyPrint: async () => null,
-    // Browser preview: `window.demiosMockAddLink("almend://models/add?repo=…&quant=…")`.
+    // Browser preview: `window.almendMockAddLink("almend://models/add?repo=…&quant=…")`.
     watchAddLinks: async (onEvent) => {
-      (window as unknown as { demiosMockAddLink: (url: string) => void }).demiosMockAddLink = (url: string) => {
-        const q = new URL(url.replace("almend://", "https://demios.invalid/")).searchParams;
+      (window as unknown as { almendMockAddLink: (url: string) => void }).almendMockAddLink = (url: string) => {
+        const q = new URL(url.replace("almend://", "https://almend.invalid/")).searchParams;
         onEvent({ repo: q.get("repo") ?? "", file: q.get("file"), quant: q.get("quant"), revision: q.get("revision") });
       };
       return null;
