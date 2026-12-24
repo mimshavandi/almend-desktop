@@ -65,10 +65,10 @@ Use the primary colour for one action per screen. No other colours.
 | Tokens we read | `colors` (10 names above, plus an optional `dark` group of the same names), `typography.headline.fontFamily` and `typography.body.fontFamily`, `rounded.sm/md/lg`, `spacing.unit` and `spacing.density` |
 | Font families | one of three keywords, `sans`, `serif`, `mono`, which the host maps to **system** font stacks. No font file, no web font, no network |
 | `spacing.density` | `compact`, `default` or `roomy` (a string value; the spec accepts unknown spacing values, and does not promise to keep a custom top-level key, so we use none) |
-| Colours | `#rgb`, `#rrggbb` or `oklch()` only, so every value can be checked and derived from |
+| Colours | `#rgb`, `#rrggbb` (a strict pattern) or `oklch(L C H)`. An `oklch` value is **parsed into three bounded numbers and re-emitted** by us; anything else in it (`;`, `{`, `}`, `\`, `/*`, `url`, `var`, `calc`, a fourth part) is refused. The fuzz test covers this |
 | Other tokens | read and kept, never compiled (the spec says unknown names are accepted) |
 | Prose | `Overview`, `Layout` and `Do's and Don'ts`, up to 600 characters each; shown to the model on later edits and to the person; **never put into CSS** |
-| Refused | anchors, aliases, merge keys and YAML tags, a second document, nesting deeper than 3, more than 4 KB, a duplicate token path |
+| Refused | anchors, aliases, merge keys and YAML tags, a second document, nesting deeper than 3, more than 4 KB **of the whole input, checked before the front matter is split off**, a duplicate token path. Refusal is done on the **parsed value** (parse into `serde_yaml_ng::Value`, walk it for tags and non-scalar keys), not by scanning the text, then deserialised into a struct with `deny_unknown_fields` |
 
 **Derived tokens.** The host derives, by fixed formulas tested for 4.5:1: the hover and soft shades of `primary`, its text-safe shade, the focus ring colour, and, when no `dark` group is given, a dark set. A pair that cannot reach 4.5:1 is not silently changed: it is reported by the check (§5) and the panel (§7).
 
@@ -81,7 +81,7 @@ This is a change to the artifact format and needs approval.
 | What | Where | Why |
 |---|---|---|
 | The model's `DESIGN.md` | a nullable `design` TEXT column on `artifact_versions` (new rows only; the table stays append-only, and an `ALTER TABLE … ADD COLUMN` does not fire its update trigger) | It belongs to the version that was built from it, and an older version keeps its own. One migration in `dn-artifacts`' `migrations()` |
-| The person's choices from the Design panel | one new table `artifact_design_overrides (artifact_id PRIMARY KEY, overrides TEXT, updated_at)`, **mutable** | A model rewrite must not wipe what the person chose, and a slider drag must not create a version |
+| The person's choices from the Design panel | one new table `artifact_design_overrides (artifact_id TEXT PRIMARY KEY REFERENCES artifact_artifacts (id) ON DELETE CASCADE, overrides TEXT, updated_at)`, **mutable**. `overrides` is a typed JSON object of the same closed tokens, at most 2 KB, validated on write **and again on read**, with the same value rules as §3, so an imported or synced blob goes through the same checks | A model rewrite must not wipe what the person chose, and a slider drag must not create a version |
 | The effective design | computed: the version's `DESIGN.md` with the overrides applied | "View DESIGN.md" shows it, an export writes it into the exported artifact as `DESIGN.md` |
 
 **Where the lead's wording and this differ.** The flow says the menu "saves back into the artifact's DESIGN.md". Writing a new version per slider move would flood the version list, and a later model edit would carry the person's overrides only if it re-read them. So this ADR saves the person's choices beside the file and merges them when read. The person sees one `DESIGN.md`. Question 1.
@@ -94,7 +94,7 @@ This is a change to the artifact format and needs approval.
 
 ### 5.1 Compile (host, Rust, `dn-artifacts`)
 
-- **Reuse:** `serde_yaml_ng 0.10` is already approved and in the tree (`docs/dependencies.md`, MIT). No new crate. We parse **only the front matter** and only into our closed structure, after refusing anchors and tags (§3).
+- **Reuse:** `serde_yaml_ng 0.10` is already approved and in the tree (`docs/dependencies.md`, MIT). No new crate. We parse **only the front matter** and only into our closed structure, after the value-level refusals of §3.
 - **Output:** one string of CSS, built from a **closed list of properties**, each value written by us from a validated colour, length or keyword. Nothing from the file reaches CSS as text. It sets the starter variables (`--dn-color-accent`, `--dn-radius-md`, and so on, the 64 allowlisted names) and the shadcn-style names the kit reads (`--background`, `--foreground`, `--primary`, `--primary-foreground`, `--muted`, `--border`, `--ring`, `--radius`, mapped to the same values).
 - **Order in the document:** `dn-starter`, then `dn-design` (this CSS, under `:root`), then `dn-base`. The base layer already reads the variables, so the plain elements and the kit follow the design with no further code. A page's own CSS still wins.
 - **The host's new parsing.** The threat model's C7 says the host never parses artifact content. DESIGN.md is parsed by the host. This is a deliberate, small exception: 4 KB, a closed subset, no aliases, a typed result, a fuzz test. Alternative considered: compile in the frame (no host parsing). Rejected because the check results and the live panel both need the compiled values in the host, and a second implementation would drift.
@@ -102,6 +102,8 @@ This is a change to the artifact format and needs approval.
 ### 5.2 The check (before the artifact is shown)
 
 It runs on **every write** of a React or HTML artifact that has a `design`, and on artifacts without one for the checks marked *all*. It runs **in the frame** (the sandbox already reads the code; the host does not parse it) and reports typed findings to the host, as the frame's issues report does today. A finding is `{kind, count, first_line}`; no source text.
+
+**The report is untrusted.** The frame shares a realm with the artifact's code, which can forge or suppress its messages (the sandbox document, C5). So the report is **advisory only**: it never causes a host action, never produces a "passed" badge, and the pane labels its findings "reported by the artifact". The host validates it strictly (an enum for `kind`, integers with caps for `count` and `first_line`, at most 20 entries, the per-render nonce and source checks the bridge already makes). Checks the host can compute itself are computed by the host and are the only ones that gate anything: token contrast from the compiled values. A forged or empty report can at worst skip a retry the model would have been asked to make, which is where the artifact stands today. The eval's design score (§10) uses only host-computed and screenshot-based measures, never this report.
 
 | Check | What it finds | Result |
 |---|---|---|
@@ -135,6 +137,7 @@ The **Design** entry in the artifact menu opens a panel (drawn in the Design Sys
 
 - **Live, no rerun.** The host recompiles the CSS and sends it to the frame as a typed message, `design/css`. The frame sets it as the text of the `dn-design` style element. The CSS is host-built from validated values (§5.1); the artifact cannot send it.
 - **Saved** as the artifact's overrides (§4), so a reload, a new version and an export keep it.
+- **Cosmetic only.** The artifact's code shares the frame's realm and can edit or remove the `dn-design` element, so the 4.5:1 guard protects the person's choices from the panel and the model, not the frame from the artifact. The message carries the per-render nonce and is accepted only after the shell is ready, like the bridge's own messages; the host caps its length and so does the frame; forged, duplicate and oversize `design/css` messages are added to the bridge protocol tests.
 - **Guarded.** The panel never accepts a button colour that fails 4.5:1; it shows the nearest passing one and says so.
 - **Honest on old artifacts.** An artifact that hard-codes its own colours changes only where it uses the app's tokens. The panel says so on such an artifact (§9).
 - Keyboard-complete, native controls, Escape closes. Applies to the one artifact only, never to the app theme.
@@ -175,11 +178,11 @@ Lives in `skills/library/artifact-design/` (today `SKILL.md` and `SKILL.local.md
 | Area | Change |
 |---|---|
 | Frame CSP | **None.** `style-src 'unsafe-inline'` already allows the `dn-design` style element; `font-src` stays unset (system fonts only); no new origin, no network |
-| New frame messages | `design/css` host to frame: a string the host built from validated values; length-capped; the frame sets it as `textContent` of one known element |
-| Check report | frame to host: typed findings only (§5.2), the same kind of channel as the existing issues report; no source text, no HTML |
+| New frame messages | `design/css` host to frame: a string the host built from validated values; length-capped on both sides; nonce and ready-state checked; the frame sets it as `textContent` of one known element; cosmetic only (§7) |
+| Check report | frame to host: typed findings only (§5.2), the same kind of channel as the existing issues report; no source text, no HTML. **Untrusted and advisory**: validated strictly, never gates anything, labelled "reported by the artifact" |
 | Host parsing | the one exception to C7 (§5.1): 4 KB, closed subset, no aliases or tags, fuzzed |
 | Prose in DESIGN.md | model text: shown as text, never in CSS, and part of the model's prompt on later edits like any artifact text |
-| Visual check | A.6's rules: its own sub-run, `artifact_patch` only, no chat tools; images stay inside the cloud-consent rules |
+| Visual check | A.6's rules: its own sub-run, `artifact_patch` only, no chat tools; images stay inside the cloud-consent rules, and in addition: each image is tagged with the origins of the data it may show (artifact storage, tool results), sending one to a **cloud** model needs consent for images as well as for text, and images are never stored or logged |
 | Storage | one column and one table in `dn-artifacts`; no new origin of data |
 
 ## 12. What this needs approved
