@@ -313,6 +313,8 @@ interface Commands {
   stop_everything: { args: Record<string, never>; ret: StopSummary };
   stop_everything_running: { args: Record<string, never>; ret: StopRunning };
   stop_everything_watch: { args: { onRequest: Channel<null> }; ret: null };
+  close_window_watch: { args: { onRequest: Channel<null> }; ret: null };
+  close_window: { args: Record<string, never>; ret: null };
   get_settings: { args: Record<string, never>; ret: Settings };
   update_settings: { args: { settings: Settings }; ret: Settings };
   get_tour: { args: Record<string, never>; ret: TourState };
@@ -697,6 +699,11 @@ export const api = {
   /** The Mac menu's Stop everything: `onRequest` runs when it is chosen. */
   stopEverythingWatch: (onRequest: () => void) =>
     call("stop_everything_watch", { onRequest: channel<null>(() => onRequest()) }),
+  /** The Mac menu's Close Window (⌘W): `onRequest` runs when it is chosen, and the page answers. */
+  closeWindowWatch: (onRequest: () => void) =>
+    call("close_window_watch", { onRequest: channel<null>(() => onRequest()) }),
+  /** Closes this window: what ⌘W does when no artifact tab has the focus. */
+  closeWindow: () => call("close_window", {}),
   getSettings: () => call("get_settings", {}),
   updateSettings: (settings: Settings) => call("update_settings", { settings }),
   getTour: () => call("get_tour", {}),

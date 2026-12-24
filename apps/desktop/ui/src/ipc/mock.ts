@@ -1605,6 +1605,8 @@ export function createMockApi(): Api {
       };
     },
     stopEverythingWatch: async () => null,
+    closeWindowWatch: async () => null,
+    closeWindow: async () => null,
     getSettings: async () => settings,
     getTour: async () => tour,
     setTour: async (t) => {
