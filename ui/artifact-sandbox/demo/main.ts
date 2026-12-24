@@ -87,7 +87,7 @@ const view = new ArtifactView(panel, {
   madeBy: (v) => (v.author === "model" ? "demo model" : null),
   mark: (a, v) =>
     v.author === "model" && a.artifact_type.kind === "html"
-      ? v.content.replace(/<head>/i, '<head><meta name="generator" content="Demios (AI-generated with demo model)">')
+      ? v.content.replace(/<head>/i, '<head><meta name="generator" content="Almend (AI-generated with demo model)">')
       : v.content,
   allowNetwork: (id) => networkAllowed.has(id),
   // The app's theme for the starter tokens: `?theme=light|dark` plays a forced one.

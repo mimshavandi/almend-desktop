@@ -26,7 +26,7 @@ function sse(res, chunks, finish) {
 }
 
 /** A mock Ollama: `/v1/models`, `/api/version`, `/api/show`, `/api/ps` (the model is loaded,
- * so Demios knows its context size, ADR-0020 §2.1), streaming chat with a tool call. */
+ * so Almend knows its context size, ADR-0020 §2.1), streaming chat with a tool call. */
 function mockServer() {
   const chats = [];
   const server = http.createServer((req, res) => {

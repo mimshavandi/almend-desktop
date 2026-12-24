@@ -1,6 +1,6 @@
 # ADR-0013: Plugin API (`dn-plugin-api`): what add-ons may register, and how they stay inside the app's rules
 
-**Status:** Accepted (owner, 2026-11-26), amended (§9, owner 2026-11-26; §10, owner 2026-11-29) · **Date:** 2026-11-25 (amended 2026-11-25 for [ADR-0014](0014-demios-node.md); amended 2026-11-26: missed-run rules; amended 2026-11-26: §9; 2026-11-29: §10) · **Deciders:** project owner, lead · **Extends:** [ADR-0001](0001-repo-and-crate-layout.md), [ADR-0005](0005-agent-skill-manifests.md), [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0009](0009-security-baseline.md)
+**Status:** Accepted (owner, 2026-11-26), amended (§9, owner 2026-11-26; §10, owner 2026-11-29) · **Date:** 2026-11-25 (amended 2026-11-25 for [ADR-0014](0014-almend-node.md); amended 2026-11-26: missed-run rules; amended 2026-11-26: §9; 2026-11-29: §10) · **Deciders:** project owner, lead · **Extends:** [ADR-0001](0001-repo-and-crate-layout.md), [ADR-0005](0005-agent-skill-manifests.md), [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0009](0009-security-baseline.md)
 
 ## Context
 ADR-0001 reserves `dn-plugin-api` as the "stable trait surface that add-ons plug into". Add-ons, including proprietary ones in a separate repository, build on it. ADR-0001 also sets two constraints:
@@ -36,7 +36,7 @@ Every rule below says whether it is **enforced by the host** or is a **review ru
 - **No dynamic loading.** There is no `dlopen`: Rust has no stable ABI, and loading a library needs `unsafe`, which ADR-0009 forbids.
 - **The open-source build links no add-ons and contains no add-on code.** It does contain the generic hooks: the `Plugin` capability source, the in-process handler path in the executor and an empty registry. These stay unused there, and Settings › Add-ons doesn't appear.
 - **The add-on never gets the app's internals.** That rules out a database connection, the `dn_tools::Executor`, the keychain or the webview. It gets a **`Host` handle** of narrow, permission-checked services (§4).
-- **`Host` runs in the desktop app or in a Demios Node** (ADR-0014), the same engine run headless as a service. An add-on build exists for both. The add-on sees the same `Host` API in either, and doesn't know or need to know which one it runs in. Where a service differs (a Node has no window, so `notify()` reaches the user through paired devices), the host says so in that service's documentation, not through a different API.
+- **`Host` runs in the desktop app or in an Almend Node** (ADR-0014), the same engine run headless as a service. An add-on build exists for both. The add-on sees the same `Host` API in either, and doesn't know or need to know which one it runs in. Where a service differs (a Node has no window, so `notify()` reaches the user through paired devices), the host says so in that service's documentation, not through a different API.
 - **The API is shaped as declarations plus messages.** Every argument and result that crosses the boundary is a plain, serialisable value. So a later move to WASM (option B) changes how the boundary is called, not what it says.
 
 **Be honest about trust:** in-process means the add-on runs with the app's privileges. Rust can't stop it from using `std::net`, `std::process` or `std::fs` itself. Its isolation is the `Host` API, code review and signed builds of a first-party, reviewed add-on, **not a sandbox**.
@@ -74,14 +74,14 @@ pub trait Plugin: Send + Sync + 'static {
   - Approval comes from the tier and the user's choice, never from the plugin. There is no "auto-approve" field.
 - **Skills** are chat skills in the `SKILL.md` format (#117/#133), registered as values, with the same parser and the same rule that `allowed-tools` only narrows. A plugin skill can't take a built-in skill's name. Its source shows as the add-on's name.
 - **Background jobs (heartbeat)** are declared with an id, a name, a schedule (an interval, or a local time of day) and a handler.
-  - **They run whenever a runtime is up:** the desktop app while it's open, or a Demios Node (ADR-0014), which runs as a service while its machine is on. They are scheduled by the host.
+  - **They run whenever a runtime is up:** the desktop app while it's open, or an Almend Node (ADR-0014), which runs as a service while its machine is on. They are scheduled by the host.
     - **One scheduler at a time.** When a Node is paired, the Node owns the schedule and the desktop app doesn't run jobs, so a job never runs twice. With no Node, the desktop app runs them while it's open.
     - The desktop app itself still installs no OS daemon or launch agent. Running after the app quits is what a Node is for, and the user installs one as a separate, explicit step.
   - **They are off by default.** The user turns each one on in the add-on's settings and sees its last run, next run and last error. One switch pauses all background jobs.
   - **Quiet hours.** The host honours the user's quiet hours. A run that falls inside them waits until they end.
   - **Missed runs.** When no runtime was up at a job's scheduled time (the app was closed, the Node's machine was off), the runtime works out what was missed when it starts again, from the job's schedule and its last successful run, both stored locally. Nothing is kept on a server for this, and no server runs jobs. Each job has a **missed-run rule**. The add-on proposes it in the job declaration, and the user can change it per job:
     - **`catch_up_once`** (default), with a `fresh_for` window that the add-on declares (for example 6 hours). If the latest missed time is still inside the window, the job runs **once** and is marked "late". If it isn't, the missed run is skipped. Example: a 07:00 brief runs late at 10:00, but not the next day at 07:05, when the next scheduled run is due anyway.
-    - **`ask`**: the user gets one message per job ("*Weekly report* missed 2 runs while Demios was off. Run it now?") with **Run now** and **Skip**. Fits jobs that cost money or send something.
+    - **`ask`**: the user gets one message per job ("*Weekly report* missed 2 runs while Almend was off. Run it now?") with **Run now** and **Skip**. Fits jobs that cost money or send something.
     - **`skip`**: missed runs are dropped. Fits work that's only useful on time, such as a reminder.
   - **Safeguards for missed runs.**
     - **Never a burst.** However many runs were missed, each job catches up at most once, and catch-ups start one at a time.
@@ -185,7 +185,7 @@ To use the text otherwise, an add-on calls `Untrusted::into_inner()`, a named ac
 
 ### 7. Versioning and stability
 - **Major versions.** `dn-plugin-api` has its own semver and an `API_MAJOR` constant. A manifest names the major it was built for.
-  - **A mismatch is refused with a clear error**: "This add-on needs Demios … ; update Demios or the add-on."
+  - **A mismatch is refused with a clear error**: "This add-on needs Almend … ; update Almend or the add-on."
   - There is no compatibility shim and no partial load. Queued purges still run (§5).
 - **Minor versions** only add. Public structs and enums are `#[non_exhaustive]`, and new capabilities come as new methods with default implementations.
   - Removing or changing anything is a major version and needs an ADR.
@@ -205,7 +205,7 @@ To use the text otherwise, an add-on calls `Untrusted::into_inner()`, a named ac
 ### 8. Third-party plugins: not yet
 Third-party, untrusted add-ons would need a real sandbox: WASM components or a separate process. That is option B or C below, with the same host-service API over a message boundary.
 
-This ADR only keeps that path open (§1). It doesn't build it. Until then, third parties extend Demios through **MCP servers** and **skills**.
+This ADR only keeps that path open (§1). It doesn't build it. Until then, third parties extend Almend through **MCP servers** and **skills**.
 
 ### 9. Amendment (accepted, owner 2026-11-26): per-tool limits, withdrawing held calls, add-on views, and tools that always need a fresh approval
 > **Status of this section: accepted (owner, 2026-11-26).** §1–§8 stay as accepted. Where this section changes them, it says so, and this section wins.
@@ -263,7 +263,7 @@ Why: an add-on that reads mail and drafts replies showed four gaps, each of whic
   - Its approval scope is per view (`plugin:<id>:view:<view>`) and never shared with chats.
 - **On a phone or another paired device,** the device asks the runtime (the desktop app or the Node) to render the view. The view document comes back over the paired channel, or sealed through the Relay. The device draws it with the same rules.
 - **Limits** (enforced): at most 200 blocks and 4 levels of nesting, 2,000 characters per text block, 20,000 per draft body, and 10 actions per item.
-- **Versions:** block kinds are `#[non_exhaustive]`. A host that meets a block kind it doesn't know shows "Update Demios to see this part" in its place, and never drops it silently.
+- **Versions:** block kinds are `#[non_exhaustive]`. A host that meets a block kind it doesn't know shows "Update Almend to see this part" in its place, and never drops it silently.
 - New views are designed in the design reference first (ADR-0010, design standard §8).
 
 #### 9.4 (d) Tools that always need a fresh approval (`approval_required`)
@@ -384,7 +384,7 @@ Each addition below is plain, serialisable data, like the rest of the view docum
   - Each verb has typed arguments, which the host checks before it draws the button and again when it's pressed.
   - No verb takes a command name, an address, a path or a script.
   - The host writes each verb's label and its accessible name. The add-on doesn't.
-- **What a press does:** a verb only opens one of the host's own screens or a page in the browser, where the person does the rest. It runs no tool and needs no approval. A host that doesn't know a verb draws no button, and shows "Update Demios to use this" in its place, as §9.3 does for blocks.
+- **What a press does:** a verb only opens one of the host's own screens or a page in the browser, where the person does the rest. It runs no tool and needs no approval. A host that doesn't know a verb draws no button, and shows "Update Almend to use this" in its place, as §9.3 does for blocks.
 - **The first three verbs:**
 
 | Verb | Arguments | What the host checks | What it opens | Label |

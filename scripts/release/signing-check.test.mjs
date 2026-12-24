@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { REQUIRED, signingMode } from "./signing-check.mjs";
 
 const all = (p, extra = {}) => ({ ...Object.fromEntries(REQUIRED[p].map((k) => [k, "x"])), ...extra });
-const mac = (extra = {}) => all("macos", { APPLE_SIGNING_IDENTITY: "Developer ID Application: DigiNote Inc. (ABCDE12345)", ...extra });
+const mac = (extra = {}) => all("macos", { APPLE_SIGNING_IDENTITY: "Developer ID Application: Mahdi Shavandi (ABCDE12345)", ...extra });
 const win = (extra = {}) => all("windows", extra);
 
 test("no secrets: a labelled unsigned build", () => {

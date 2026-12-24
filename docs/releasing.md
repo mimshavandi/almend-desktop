@@ -51,7 +51,7 @@ If a pull request misses its line, a maintainer adds it in a follow-up pull requ
 7. **Sign the Connect catalogue (owner).** If `apps/desktop/connect/catalogue.json` changed since it was last signed, sign it on your own computer with your catalogue key, in the release pull request:
 
    ```sh
-   node scripts/connect/sign-catalogue.mjs ~/path/to/demios-catalogue-key.pem
+   node scripts/connect/sign-catalogue.mjs ~/path/to/almend-catalogue-key.pem
    git add apps/desktop/connect/catalogue.json.sig
    ```
 
@@ -81,7 +81,7 @@ If a pull request misses its line, a maintainer adds it in a follow-up pull requ
 The Connect list (ADR-0018) is used only if the catalogue is signed with the owner's key. The key stays on the owner's own hardware: it is never in the repository, in CI or in repo secrets. To make it, once:
 
 ```sh
-node scripts/connect/new-key.mjs ~/path/outside/the/repo/demios-catalogue-key.pem
+node scripts/connect/new-key.mjs ~/path/outside/the/repo/almend-catalogue-key.pem
 ```
 
 It writes the private key where you say (it refuses a path inside the repository) and the public key to `apps/desktop/connect/catalogue.pub`, which you commit; release builds compile it in. Then sign the catalogue (step 7 above). Anyone who edits the catalogue signs it again with the test key (`node scripts/connect/sign-catalogue.mjs --test`) so debug builds with the `connect-test-key` feature can read it; a test fails until they do.
@@ -126,7 +126,7 @@ The updater secrets are for the planned release workflow. They can also stay at 
 
 ### Windows code signing (owner)
 
-The certificate is an SSL.com individual-validation ("Personal ID") code-signing certificate, valid until 2027-12-23, used through eSigner cloud signing: the private key stays at SSL.com and each signing is an API call. The plan allows 240 signings a year and one credential. Put these four secrets in the `release` environment (Settings › Environments › release, or `gh secret set <NAME> --env release`). Nobody but you needs to see their values, and the workflow never prints them.
+The certificate is an SSL.com individual-validation ("Personal ID") code-signing certificate, valid until 2027-12-23, used through eSigner cloud signing: the private key stays at SSL.com and each signing is an API call. The certificate's yearly signing allowance is 240 signings, with one credential. Put these four secrets in the `release` environment (Settings › Environments › release, or `gh secret set <NAME> --env release`). Nobody but you needs to see their values, and the workflow never prints them.
 
 | Secret | What it is |
 |---|---|
@@ -141,7 +141,7 @@ To get them, once, after SSL.com has issued the certificate:
 2. Open the order again. The eSigner section lists the credential ID, for `ES_CREDENTIAL_ID`. If you can't find it there, SSL.com support can tell you, or you can list your credentials with SSL.com's eSigner API (`credentials/list`).
 3. Create the four secrets. Then run **release-preview** by hand from `main`: the run summary says "N eSigner signings in this run", and the Windows smoke test lists each signed file. Without all four, the Windows installer is built unsigned and labelled so; with only some of them the run fails and names the missing ones.
 
-**What is signed, and how often.** One signed run makes four signings: the app, the speech helper, the Vulkan loader and the installer. 240 a year is about 60 signed runs, so run the workflow by hand from `main` for a release or a check that needs a signed build, not for a look. A tag or another branch never signs and never counts. The signing command (`scripts/release/sign-windows.mjs`) writes each signing to a log and never signs a file it already signed in the same run; the count is in the run summary and in `smoke-windows-signing.txt` in the artifact. The uninstaller `uninstall.exe` is reported in the smoke text, not required.
+**What is signed, and how often.** One signed build makes 10 signings: the app, the speech helper, the Vulkan loader and the installer, plus six files Tauri signs while it builds the installer (five NSIS plugin DLLs and the uninstaller). The certificate's yearly allowance is 240 signings, so about 24 signed builds a year. Only a build started by hand from `main` signs, so start one for a release or a check that needs a signed build, not for a look. A tag or another branch never signs and never counts. The signing command (`scripts/release/sign-windows.mjs`) writes each signing to a log and never signs a file it already signed in the same run; the count is in the run summary and in `smoke-windows-signing.txt` in the artifact. The uninstaller `uninstall.exe` is reported in the smoke text, not required.
 
 **How it signs.** jsign (Apache-2.0, `JSIGN_VERSION` and `JSIGN_SHA256` in the workflow) runs on the runner's Java and calls SSL.com's eSigner API at `https://cs.ssl.com`. The password and the TOTP secret reach jsign only through environment variables, not its command line. Each signature is time-stamped by SSL.com's RFC 3161 server (`http://ts.ssl.com`), so it stays valid after the certificate expires. To move to a newer jsign, change the two values together: the SHA-256 is the one GitHub shows next to `jsign-<version>.jar` on [the release page](https://github.com/ebourg/jsign/releases).
 

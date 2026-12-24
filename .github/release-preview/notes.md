@@ -36,11 +36,8 @@ These installers are for trying the app early. Please know that:
   - Linux: `~/.local/share/ai.almend.app`
 
   Uninstalling also keeps them (on Windows, unless you tick "Delete the application data" in the uninstaller). To remove everything, use Settings › General › **Delete all local data** first. Provider keys are in your system keychain, not in that folder.
-- **Almend Desktop is a new app id.** Chats, settings and downloaded models from the earlier Demios Desktop preview aren't carried over. Remove the old app (and its data folder) when you no longer need it. The old app keeps its data here:
-  - macOS: `~/Library/Application Support/io.demios.app` (chats and settings) and `~/Library/Application Support/demios/models` (models); remove the old app by dragging "Demios Desktop" from Applications to the Trash.
-  - Windows: `%LOCALAPPDATA%\io.demios.app` and `%LOCALAPPDATA%\demios\models`; remove the old app in Settings › Apps › Demios Desktop › Uninstall (ticking "Delete the application data" there deletes the old chats and settings).
-  - Linux: `~/.local/share/io.demios.app` and `~/.local/share/demios/models`; the `.deb` and `.rpm` replace the old `demios-desktop` package.
-  - API keys saved by the old app stay in your system keychain under "io.demios.app"; add them again in Almend Desktop, then remove the old entries.
+- **Almend Desktop is a new app id.** The first time you open it, it copies your chats, settings, downloaded models and saved keys from the earlier version, checks the copy, and says what it brought over. The earlier version's data stays where it was and keeps working; remove it when you no longer need it.
+  - Linux: the `.deb` and `.rpm` replace the old `demios-desktop` package.
 - Answers come from the AI model you choose and can be wrong. Check important facts.
 
 ## Downloads

@@ -1,6 +1,6 @@
 # dn-sync: how devices and the Node keep one data set
 
-**Status:** Draft for review · **Date:** 2026-11-26 · **Implements:** [ADR-0014](../adr/0014-demios-node.md) §2, §3, §6 and §8 (action 1), with [ADR-0016](../adr/0016-demios-relay.md) §4.3 · **Crate:** `dn-sync`
+**Status:** Draft for review · **Date:** 2026-11-26 · **Implements:** [ADR-0014](../adr/0014-almend-node.md) §2, §3, §6 and §8 (action 1), with [ADR-0016](../adr/0016-almend-relay.md) §4.3 · **Crate:** `dn-sync`
 
 This note specifies sync before any sync code is written. It covers:
 - what a record is;

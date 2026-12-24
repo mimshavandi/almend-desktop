@@ -80,7 +80,7 @@ impl ChatMessage {
 /// OpenAI's search models, Gemini's grounding.
 ///
 /// **Untrusted.** `title` and `cited_text` come from web pages, and the provider already
-/// put the search results into the model's context without passing Demios' untrusted-text
+/// put the search results into the model's context without passing the earlier codebase's untrusted-text
 /// format. When either is shown, or given to a model again, it goes through
 /// [`crate::untrusted::block`]; `url` is shown as text and opened only through the app's
 /// link confirmation.
@@ -132,7 +132,7 @@ pub fn flat_schema(schema: &serde_json::Value) -> serde_json::Value {
     out
 }
 
-/// Whether the model should think before answering (port of Demios's caller-tagged policy).
+/// Whether the model should think before answering (port of the earlier codebase's caller-tagged policy).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
@@ -306,7 +306,7 @@ pub enum LimitSource {
     Loaded,
     /// The provider or server reported it for this model.
     Provider,
-    /// Demios' table of published sizes.
+    /// the earlier codebase's table of published sizes.
     Published,
     /// The person set it for this model.
     User,
