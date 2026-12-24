@@ -257,6 +257,7 @@ Each step is its own pull request, with a security review.
 
 ## Consequences
 
+- The plan earlier called "For teams" is now **Almend Mesh**. Earlier ADRs and the changelog keep the old name as history; the app and the user docs say "Almend Mesh" or "the Mesh plan".
 - ADR-0014 §9a's "an online refresh happens only when the user asks" changes: the Node refreshes a paid licence by itself once a day in its last 30 days (§4.4, Q6). The check itself still never needs the network.
 - `dn-licence` gains format 2; format 1 licences signed by a root keep working.
 - The owner holds a recurring task: certify an issuing key every 60 days.
