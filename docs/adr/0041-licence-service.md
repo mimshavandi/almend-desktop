@@ -1,6 +1,6 @@
 # ADR-0041: The licence service: trials, purchases and renewals, with a short-lived issuing key
 
-**Status:** Proposed (for the owner's review; nothing is built with this document) · **Date:** 2026-12-24 · **Deciders:** project owner, lead · **Amends:** [ADR-0014](0014-almend-node.md) §9a (an automatic refresh near a paid licence's end, if Q6 is accepted) · **Relates to:** [ADR-0013](0013-plugin-api.md) §6 (the signed licence), [ADR-0014](0014-almend-node.md) §9a (the Node needs a licence), [ADR-0016](0016-almend-relay.md) (the hosted Relay and its server), [ADR-0017](0017-licence-polyform-shield.md), [ADR-0025](0025-node-is-a-role.md) §9 (For teams activates the Node on the first desktop), `crates/dn-licence`
+**Status:** Accepted (owner, 2026-12-24; Q1–Q12 as recommended, with the two changes in Q1 and Q7) · **Date:** 2026-12-24 · **Deciders:** project owner, lead · **Amends:** [ADR-0014](0014-almend-node.md) §9a (an automatic refresh near a paid licence's end, Q6) · **Relates to:** [ADR-0013](0013-plugin-api.md) §6 (the signed licence), [ADR-0014](0014-almend-node.md) §9a (the Node needs a licence), [ADR-0016](0016-almend-relay.md) (the hosted Relay and its server), [ADR-0017](0017-licence-polyform-shield.md), [ADR-0025](0025-node-is-a-role.md) §9 (For teams activates the Node on the first desktop), `crates/dn-licence`
 
 ## Context
 
@@ -129,7 +129,7 @@ Every request is JSON over HTTPS, `POST` unless noted. **No email, code, token o
 
 #### 4.1 Email codes (trial and restore)
 
-- `POST /v1/code` `{email, purpose: "trial" | "restore"}` sends a 6-digit code from Almend's own address, through the mail provider's authenticated submission (DKIM-signed, SPF-aligned). The email holds the code and one sentence, nothing else. The answer is the same whether or not the address has had a trial, so the endpoint can't be used to test addresses.
+- `POST /v1/code` `{email, purpose: "trial" | "restore"}` sends a 6-digit code from `license@almend.ai`, a send-only mailbox used for nothing else, with replies going to `hello@almend.ai`, through the mail provider's authenticated submission (DKIM-signed, SPF-aligned). The email holds the code and one sentence, nothing else. The answer is the same whether or not the address has had a trial, so the endpoint can't be used to test addresses.
 - A code works for 15 minutes and for 5 tries, and is stored only as a keyed hash. At most 3 codes per address per hour, 10 per network (IPv4 /24, IPv6 /56) per hour, and 200 code emails per hour in all, counted in memory only.
 - **Every other endpoint is limited too**, per network and in all: `/claim` 10 an hour, `/claim/status` and `/refresh` 60 a minute, `/restore` and `/portal` 10 an hour. The service learns the client's address only from `X-Forwarded-For` on requests from Caddy on the same machine, as the Relay does, and keeps it only in those counters.
 - The email is compared after trimming and lower-casing. `name+tag@` counts as its own address (question Q8).
@@ -257,22 +257,22 @@ Each step is its own pull request, with a security review.
 
 ## Consequences
 
-- ADR-0014 §9a's "an online refresh happens only when the user asks" changes: the Node refreshes a paid licence by itself once a day in its last 30 days (§4.4), if the owner agrees (Q6). The check itself still never needs the network.
+- ADR-0014 §9a's "an online refresh happens only when the user asks" changes: the Node refreshes a paid licence by itself once a day in its last 30 days (§4.4, Q6). The check itself still never needs the network.
 - `dn-licence` gains format 2; format 1 licences signed by a root keep working.
 - The owner holds a recurring task: certify an issuing key every 60 days.
 - The privacy page and the user docs gain the trial, purchase and refresh before they ship.
 
 ## Questions for the owner
 
-Each has a recommended answer.
+Each had a recommended answer. **The owner accepted all twelve as recommended (2026-12-24)**, with the changes noted in Q1 and Q7.
 
-- **Q1. Plan name on the screen.** The app says "For teams" in place of the previous plan name (owner, 2026-12-20). **Recommended:** the Plan screen says "For teams" too; licence files keep the kind `pro`.
+- **Q1. Plan name on the screen.** The app says "For teams" in place of the previous plan name (owner, 2026-12-20). **Recommended:** the Plan screen says "For teams" too; licence files keep the kind `pro`. **Decided:** the plan gets a new name; **the final name is pending**. The app keeps the plan's name in one string constant, so the rename is a one-line change. Licence files keep the kind `pro` whatever the name.
 - **Q2. Features not yet public** on the Plan screen's "For teams adds" list. **Recommended:** list only what ships (the Node, sync between devices); add others when they ship.
 - **Q3. One issuing key for trials and paid licences**, limited by its certificate, instead of a key per kind. **Recommended:** one key (§2.1).
 - **Q4. Where the service's code lives.** **Recommended:** the private repository, with `dn-licence` pinned by revision.
 - **Q5. Device binding.** **Recommended:** none (§5).
 - **Q6. Automatic refresh** once a day while a paid licence is within 30 days of its end, sending only the refresh token, as an exception to "refresh only when the user asks". **Recommended:** yes; otherwise a renewal that was paid for still ends unless the person clicks **Check now** in time.
-- **Q7. Sending address.** The server needs a mailbox password to send codes. **Recommended:** a separate send-only mailbox for the service, with replies going to the main address, so a break-in can't read the main inbox.
+- **Q7. Sending address.** The server needs a mailbox password to send codes. **Recommended:** a separate send-only mailbox for the service, with replies going to the main address, so a break-in can't read the main inbox. **Decided:** `license@almend.ai`, send-only, Reply-To `hello@almend.ai`. The owner creates it and puts its password in the service's credentials (§8) directly.
 - **Q8. Email matching.** **Recommended:** trim and lower-case only; `name+tag@` counts as another address (some repeat trials accepted rather than guessing providers' rules).
 - **Q9. Grace for paid licences.** **Recommended:** 14 days after the paid period; none for trials.
 - **Q10. Backups of the service's database.** **Recommended:** daily, encrypted with a key the owner holds, kept off the server for 30 days.
@@ -281,5 +281,5 @@ Each has a recommended answer.
 
 ## Action items
 
-- Owner: answer Q1–Q12; approve the PlanSettings design.
+- Owner: choose the plan's final name (Q1); create `license@almend.ai`.
 - Lead: file the follow-up issue to move the service to its own server before the official launch (§8), and the rollout steps of §9 as issues once the owner accepts this ADR.
