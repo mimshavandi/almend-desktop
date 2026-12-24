@@ -1098,11 +1098,19 @@ pub fn wipe(state: &AppState) -> Vec<String> {
         failed.push("add-on settings".into());
     }
     // Kept records stay owned, so a later Delete all still finds them once the add-on no
-    // longer declares them or is gone.
+    // longer declares them or is gone. One that can't be tracked is deleted after all.
     for (id, key) in kept {
         if let Err(e) = store::claim(&db, store::Owned::Secret, &key, &id) {
             tracing::warn!("could not keep track of a kept add-on time record: {e}");
-            failed.push("add-on secrets in the system keychain".into());
+            let name = key.rsplit('/').next().unwrap_or(&key);
+            if let Err(e) = state
+                .keys
+                .store
+                .delete(&dn_secrets::SecretId::addon(id.as_str(), name))
+            {
+                tracing::warn!("could not delete an add-on secret: {e}");
+                failed.push("add-on secrets in the system keychain".into());
+            }
         }
     }
     if let Err(e) = dn_jobs::store::delete_all(&db).and_then(|()| dn_jobs::held::delete_all(&db)) {

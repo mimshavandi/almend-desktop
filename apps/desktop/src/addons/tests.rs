@@ -3062,5 +3062,10 @@ fn delete_all_keeps_only_declared_time_records_that_hold_a_time() {
             store::owned(&db, store::Owned::Secret, &clock.id).unwrap(),
             vec!["clock/seen".to_owned()]
         );
+        drop(db);
+        // A build without the add-on: the next Delete all finds the record and deletes it.
+        Addons::install(&st, vec![Arc::new(Clock(other.clone(), &[]))]);
+        assert!(wipe(&st).is_empty());
+        assert_eq!(get("clock", "seen"), None);
     });
 }
