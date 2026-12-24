@@ -1,0 +1,253 @@
+# The Linux build (AppImage, deb, rpm; Vulkan), shared by release-preview.yml and release.yml.
+#
+# Two jobs share one definition through YAML anchors: `linux` (never touches the `release`
+# environment) and `linux-release` (in the Environment `release`, because a release's update
+# signature needs the updater's private key). `release-env` picks the one that runs. Linux
+# packages are not code-signed: the AppImage carries the updater's own signature.
+name: build-linux
+on:
+  workflow_call:
+    inputs:
+      prefix:
+        description: "File name start, e.g. Almend-Desktop-0.2.0 (the installers are <prefix>-<os>-<arch>…)"
+        type: string
+        required: true
+      commit:
+        description: "The short commit the build embeds (About shows it)"
+        type: string
+        required: true
+      release-env:
+        description: "Run in the GitHub Environment `release` (its signing secrets); false builds unsigned and never touches it"
+        type: boolean
+        default: false
+      updater:
+        description: "Build with the self-updater and write the update bundles and their signatures (a release)"
+        type: boolean
+        default: false
+      channel:
+        description: "ALMEND_BUILD_CHANNEL, shown on About (preview); empty for a release"
+        type: string
+        default: ""
+permissions:
+  contents: read
+env:
+  GGML_NATIVE: "OFF"
+  CARGO_ABOUT_VERSION: 0.9.3
+  TAURI_DRIVER_VERSION: 2.0.6
+  # Linux runs local models on the GPU through Vulkan (T-INF-24). The loader the AppImage
+  # ships is built from a pinned Khronos release (packaging/vulkan-loader/build.sh). Same
+  # pins as vulkan.yml.
+  VULKAN_SDK_VERSION: 1.4.363.1
+  VULKAN_SDK_SHA256_LINUX: b7867d8ca658563813af666f34b93db87f1b1c7d9d69d97e924c210c7ba33eb8
+  # Release builds must ship the licences screen (apps/desktop/scripts/licenses.mjs).
+  ALMEND_REQUIRE_LICENSES: "1"
+jobs:
+  linux:
+    if: ${{ !inputs.release-env }}
+    # The oldest supported Ubuntu, so the AppImage runs on older glibc too.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 75
+    env: &linux-env
+      ALMEND_BUILD_COMMIT: ${{ inputs.commit }}
+      ALMEND_BUILD_CHANNEL: ${{ inputs.channel }}
+      PREFIX: ${{ inputs.prefix }}
+      UPDATER: ${{ inputs.updater }}
+      ALMEND_FEATURES: ${{ inputs.updater && 'updater' || '' }}
+      FEATURES: ${{ inputs.updater && 'vulkan,updater' || 'vulkan' }}
+      TAURI_UPDATER_ARGS: ${{ inputs.updater && '--config tauri.updater.conf.json' || '' }}
+    steps: &linux-steps
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            apps/desktop/package-lock.json
+            apps/desktop/e2e/package-lock.json
+            ui/artifact-sandbox/package-lock.json
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v1-ggml-baseline
+          key: release-preview
+      - name: Linux deps (webview, AppImage, WebDriver)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev \
+            libfuse2 file webkit2gtk-driver xvfb
+      - name: Cache cargo-about
+        id: cargo-about-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cargo/bin/cargo-about*
+          key: cargo-about-${{ env.CARGO_ABOUT_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Install cargo-about
+        if: steps.cargo-about-cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-about --version ${{ env.CARGO_ABOUT_VERSION }} --locked --features cli --force
+      - run: cargo fetch --locked
+      - run: npm ci
+        working-directory: apps/desktop
+      - name: Vulkan SDK (pinned, checksum verified)
+        run: |
+          set -euo pipefail
+          # The loader's window-system support (xcb, xlib, xrandr, wayland) needs their headers;
+          # llama.cpp links against libvulkan, which the LunarG Linux SDK no longer ships.
+          sudo apt-get install -y libx11-dev libxcb1-dev libxrandr-dev libwayland-dev libvulkan-dev
+          f="vulkansdk-linux-x86_64-$VULKAN_SDK_VERSION.tar.xz"
+          curl -sSfL -o "$RUNNER_TEMP/$f" "https://sdk.lunarg.com/sdk/download/$VULKAN_SDK_VERSION/linux/$f"
+          echo "$VULKAN_SDK_SHA256_LINUX  $RUNNER_TEMP/$f" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/vulkan"
+          tar -xJf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP/vulkan"
+          sdk="$RUNNER_TEMP/vulkan/$VULKAN_SDK_VERSION/x86_64"
+          echo "VULKAN_SDK=$sdk" >> "$GITHUB_ENV"
+          echo "$sdk/bin" >> "$GITHUB_PATH"
+      - name: Vulkan loader (pinned Khronos release, shipped next to the app)
+        shell: bash
+        run: packaging/vulkan-loader/build.sh target/vulkan-loader | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Stage the sandbox launcher
+        run: node scripts/package/stage-sandbox-launcher.mjs && node scripts/package/stage-whisper.mjs
+      - name: tauri build (release)
+        working-directory: apps/desktop
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.updater && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.updater && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+          ALMEND_UPDATER_PUBKEY: ${{ inputs.updater && vars.ALMEND_UPDATER_PUBKEY || '' }}
+        run: npx tauri build --ci --features "$FEATURES" --config tauri.vulkan-linux.conf.json --config tauri.sandbox.conf.json $TAURI_UPDATER_ARGS --bundles appimage,deb,rpm
+      - name: Collect
+        id: c
+        env:
+          UPDATER: ${{ inputs.updater }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cp "$(ls target/release/bundle/appimage/*.AppImage | head -n1)" "out/$PREFIX-linux-x86_64.AppImage"
+          cp "$(ls target/release/bundle/deb/*.deb | head -n1)" "out/$PREFIX-linux-amd64.deb"
+          cp "$(ls target/release/bundle/rpm/*.rpm | head -n1)" "out/$PREFIX-linux-x86_64.rpm"
+          chmod +x "out/$PREFIX-linux-x86_64.AppImage"
+          # The update signature of the AppImage (the package the updater replaces in place).
+          if [ "$UPDATER" = true ]; then cp "$(ls target/release/bundle/appimage/*.AppImage.sig | head -n1)" "out/$PREFIX-linux-x86_64.AppImage.sig"; fi
+          for f in out/*; do echo "- $(basename "$f") (Vulkan build): $(du -k "$f" | cut -f1) KiB"; done >> "$GITHUB_STEP_SUMMARY"
+          # The AppImage carries the pinned loader; deb and rpm depend on the system one.
+          # linuxdeploy strips bundled libraries and rewrites their rpath, so compare the code
+          # (.text), which neither touches, with the loader built from the pinned release.
+          (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/out/$PREFIX-linux-x86_64.AppImage" --appimage-extract usr/lib/libvulkan.so.1 > /dev/null)
+          text() { objcopy -O binary --only-section=.text "$1" "$RUNNER_TEMP/text.bin" && sha256sum "$RUNNER_TEMP/text.bin" | cut -d' ' -f1; }
+          want=$(text target/vulkan-loader/libvulkan.so.1)
+          got=$(text "$RUNNER_TEMP/squashfs-root/usr/lib/libvulkan.so.1")
+          [ "$got" = "$want" ] || { echo "::error::AppImage libvulkan.so.1 code is $got, built loader's $want"; exit 1; }
+          echo "- AppImage bundles the pinned Vulkan loader (.text sha256 $got)" >> "$GITHUB_STEP_SUMMARY"
+          dpkg-deb -f "out/$PREFIX-linux-amd64.deb" Depends | grep -q libvulkan1 || { echo "::error::deb does not depend on libvulkan1"; exit 1; }
+          # The sandbox launcher (ADR-0021 Amendment A, #515) is in every Linux package.
+          # Show what the deb holds, so a failed check below can be read without the file.
+          dpkg-deb -c "out/$PREFIX-linux-amd64.deb" | grep -E ' (\./)?(usr/bin|usr/share/almend|etc)|sandbox' || true
+          mkdir -p "$RUNNER_TEMP/debctl" && dpkg-deb -e "out/$PREFIX-linux-amd64.deb" "$RUNNER_TEMP/debctl" && ls -l "$RUNNER_TEMP/debctl"
+          # No `grep -q` here: it quits at the first match, dpkg-deb gets SIGPIPE, and pipefail fails the line.
+          dpkg-deb -c "out/$PREFIX-linux-amd64.deb" | grep -E ' (\./)?usr/bin/dn-sandbox-launch$' > /dev/null || { echo "::error::deb has no /usr/bin/dn-sandbox-launch"; exit 1; }
+          # The consent flow's helpers and polkit action: root-owned, and the helpers executable.
+          dpkg-deb -c "out/$PREFIX-linux-amd64.deb" > "$RUNNER_TEMP/deb.list"
+          for h in allow remove; do
+            grep -E "^-rwxr-xr-x (root|0)/(root|0) .* (\./)?usr/libexec/almend/almend-sandbox-$h\$" "$RUNNER_TEMP/deb.list" > /dev/null || { echo "::error::deb has no root-owned 0755 almend-sandbox-$h"; exit 1; }
+          done
+          grep -E "^-rw-r--r-- (root|0)/(root|0) .* (\./)?usr/share/polkit-1/actions/ai\.almend\.sandbox\.policy\$" "$RUNNER_TEMP/deb.list" > /dev/null || { echo "::error::deb has no polkit policy"; exit 1; }
+          dpkg-deb -f "out/$PREFIX-linux-amd64.deb" Depends | grep -q pkexec || { echo "::error::deb does not depend on pkexec"; exit 1; }
+          (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/out/$PREFIX-linux-x86_64.AppImage" --appimage-extract usr/bin/dn-sandbox-launch > /dev/null)
+          test -x "$RUNNER_TEMP/squashfs-root/usr/bin/dn-sandbox-launch" || { echo "::error::AppImage has no usr/bin/dn-sandbox-launch"; exit 1; }
+          echo "- deb and AppImage carry dn-sandbox-launch (the rpm is checked in the Fedora smoke test)" >> "$GITHUB_STEP_SUMMARY"
+          echo "bin=target/release/almend-desktop" >> "$GITHUB_OUTPUT"
+      - name: No dev-only code in the binary
+        uses: ./.github/actions/no-dev-code
+        with:
+          bin: ${{ steps.c.outputs.bin }}
+          commit: ${{ inputs.commit }}
+          updater: ${{ inputs.updater }}
+      - name: Cache tauri-driver
+        id: tauri-driver-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cargo/bin/tauri-driver
+          key: tauri-driver-${{ env.TAURI_DRIVER_VERSION }}-${{ runner.os }}-22.04
+      - name: Install tauri-driver
+        if: steps.tauri-driver-cache.outputs.cache-hit != 'true'
+        run: cargo install tauri-driver --version ${{ env.TAURI_DRIVER_VERSION }} --locked --force
+      - run: npm ci
+        working-directory: apps/desktop/e2e
+      - name: Smoke test (.deb install, tauri-driver on the deb and the AppImage, reinstall keeps data, rpm on Fedora)
+        working-directory: apps/desktop/e2e
+        env:
+          TAURI_WEBVIEW_AUTOMATION: "true"
+        run: |
+          set -euo pipefail
+          out="$GITHUB_WORKSPACE/out"
+          deb="$out/$PREFIX-linux-amd64.deb"
+          sudo apt-get install -y "$deb"
+          echo "deb: installed $(dpkg-deb -f "$deb" Package Version | tr '\n' ' ') -> $(command -v almend-desktop)" | tee -a smoke.txt
+          # The launcher is installed next to it, and says whether this kernel can sandbox (recorded; the
+          # runner's kernel isn't the point, the file being there and running is).
+          test -x /usr/bin/dn-sandbox-launch
+          echo "dn-sandbox-launch --check: $(/usr/bin/dn-sandbox-launch --check 2>&1 || true)" | tee -a smoke.txt
+          ALMEND_E2E_APP=/usr/bin/almend-desktop xvfb-run -a npm run smoke
+          echo "deb: tauri-driver smoke passed (main UI rendered)" | tee -a smoke.txt
+          ALMEND_E2E_APP="$out/$PREFIX-linux-x86_64.AppImage" xvfb-run -a npm run smoke
+          echo "AppImage: tauri-driver smoke passed (main UI rendered)" | tee -a smoke.txt
+          # Reinstall: run the installed app once on the real data dir, then reinstall the deb.
+          data="${XDG_DATA_HOME:-$HOME/.local/share}/ai.almend.app"
+          rm -rf "$data"
+          # Startup under xvfb takes ~30 s (AT-SPI bus timeout), so wait for the database.
+          xvfb-run -a almend-desktop > app.log 2>&1 &
+          run=$!
+          for i in $(seq 1 45); do [ -f "$data/almend.sqlite3" ] && break; sleep 2; done
+          sleep 3
+          kill "$run" 2>/dev/null || true; pkill -f /usr/bin/almend-desktop || true; wait "$run" 2>/dev/null || true
+          test -f "$data/almend.sqlite3" || { echo "::error::no database in $data"; cat app.log; ls -la "$data" || true; exit 1; }
+          # No GPU on this runner: the Vulkan build must say it runs models on the processor.
+          grep -F "local models: Local models run on the processor" app.log \
+            || { echo "::error::the app did not report CPU mode"; cat app.log; exit 1; }
+          echo "deb: no GPU here, app reports CPU mode ($(grep -F 'local models:' app.log | head -1))" | tee -a smoke.txt
+          echo keep > "$data/reinstall-check.txt"
+          before="$(sha256sum "$data/almend.sqlite3")"
+          sudo apt-get install -y --reinstall "$deb"
+          test -f "$data/reinstall-check.txt" && [ "$(sha256sum "$data/almend.sqlite3")" = "$before" ] \
+            || { echo "::error::reinstall changed local data"; exit 1; }
+          echo "deb reinstall: local data kept ($data)" | tee -a smoke.txt
+          sudo apt-get remove -y "$(dpkg-deb -f "$deb" Package)" > /dev/null
+          echo "deb remove: local data kept=$(test -f "$data/reinstall-check.txt" && echo true || echo false)" | tee -a smoke.txt
+          # .rpm (Fedora, openSUSE): metadata and dependencies, then install it in a Fedora
+          # container (dnf resolves its Requires) and check the app starts under Xvfb.
+          rpmf="$out/$PREFIX-linux-x86_64.rpm"
+          docker run --rm -v "$out:/out:ro" -e RPM="/out/$(basename "$rpmf")" fedora:latest bash -euo pipefail -c '
+            rpm -qpi "$RPM" | sed -n "1,/^Description/p"
+            echo "Requires:"; rpm -qpR "$RPM" | sed "s/^/  /"
+            dnf -y -q install "$RPM" xorg-x11-server-Xvfb procps-ng > /dev/null
+            echo "rpm: installed $(rpm -q "$(rpm -qp --qf "%{NAME}" "$RPM")") on $(. /etc/os-release; echo "$PRETTY_NAME")"
+            test -x /usr/bin/dn-sandbox-launch || { echo "rpm: no /usr/bin/dn-sandbox-launch"; exit 1; }
+            echo "rpm: dn-sandbox-launch installed next to the app"
+            Xvfb :99 > /dev/null 2>&1 & export DISPLAY=:99
+            almend-desktop > /tmp/app.log 2>&1 & pid=$!
+            db="$HOME/.local/share/ai.almend.app/almend.sqlite3"
+            for i in $(seq 1 45); do [ -f "$db" ] && break; kill -0 $pid || { cat /tmp/app.log; exit 1; }; sleep 2; done
+            sleep 3
+            kill -0 $pid || { echo "app exited"; cat /tmp/app.log; exit 1; }
+            [ -f "$db" ] || { echo "no database after 90 s"; cat /tmp/app.log; exit 1; }
+            grep -F "local models: Local models run on the processor" /tmp/app.log || { echo "no CPU-mode line"; cat /tmp/app.log; exit 1; }
+            echo "rpm: app started under Xvfb (pid $pid alive, database created, CPU mode reported)"
+          ' 2>&1 | tee rpm.txt
+          grep -E "^rpm: " rpm.txt >> smoke.txt
+          cp rpm.txt "$out/smoke-linux-rpm.txt"
+          cp smoke.txt "$out/smoke-linux.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: installer-linux-x64
+          path: out/
+          retention-days: 1
+          if-no-files-found: error
+
+  # The same build in the Environment `release`, for a release: the updater's private key is
+  # a secret there. No Linux signing exists; the packages are labelled unsigned in the notes.
+  linux-release:
+    if: ${{ inputs.release-env }}
+    environment: release
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env: *linux-env
+    steps: *linux-steps
+

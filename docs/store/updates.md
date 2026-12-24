@@ -46,20 +46,20 @@ Then:
    - commit the contents of `almend.key.pub` as `plugins.updater.pubkey` in `apps/desktop/tauri.conf.json`, or
    - set it as the build environment variable `ALMEND_UPDATER_PUBKEY` (for example a repository *variable*, not a secret). It wins over the config.
 
-## What a release must publish (proposed release job)
+## What a release publishes
 
-No release workflow exists yet. When one is added, its direct-download jobs need, per OS:
+`.github/workflows/release.yml` (see [Releasing](../releasing.md#the-release-workflow)) builds each direct-download platform with the updater on, per OS:
 
 ```bash
-ALMEND_DISTRIBUTION=direct ALMEND_FEATURES=updater npm run tauri build -- --features updater --config tauri.updater.conf.json
+ALMEND_FEATURES=updater npm run tauri build -- --features updater --config tauri.updater.conf.json
 ```
 
-`ALMEND_FEATURES=updater` makes the open-source licences list (`scripts/licenses.mjs`) include the updater's crates. Run it with `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` in the job environment, taken from the secrets above. `tauri.updater.conf.json` turns on `bundle.createUpdaterArtifacts`, so the build also writes the update bundle and its `.sig` file. On macOS that's the `.app.tar.gz`, on Windows the `.msi` or `-setup.exe`, on Linux the `.AppImage`.
+`ALMEND_DISTRIBUTION` stays unset (a direct download). `ALMEND_FEATURES=updater` makes the open-source licences list (`scripts/licenses.mjs`) include the updater's crates. The build runs with `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` and `ALMEND_UPDATER_PUBKEY` in the step's environment, from the secrets above; nothing is passed on a command line. `tauri.updater.conf.json` turns on `bundle.createUpdaterArtifacts`, so the build also writes the update bundle and its `.sig` file. On macOS that's the `.app.tar.gz`, on Windows the `-setup.exe`, on Linux the `.AppImage`. A release has no build without the updater key.
 
-The job then uploads to the GitHub release:
+The draft release holds:
 
-- the installers and update bundles, with their `.sig` files;
-- `latest.json`, in the shape the Tauri updater reads:
+- the installers and update bundles, with their `.sig` files, named `Almend-Desktop-<version>-<os>-<arch>.<ext>`;
+- `latest.json`, written by `scripts/release/latest-json.mjs`, in the shape the Tauri updater reads:
 
 ```json
 {
@@ -67,14 +67,16 @@ The job then uploads to the GitHub release:
   "notes": "The version's section of CHANGELOG.md",
   "pub_date": "2027-01-15T10:00:00Z",
   "platforms": {
-    "darwin-aarch64": { "signature": "<contents of the .sig>", "url": "https://github.com/mimshavandi/almend-desktop/releases/download/v0.2.0/Almend.Desktop_aarch64.app.tar.gz" },
+    "darwin-aarch64": { "signature": "<contents of the .sig>", "url": "https://github.com/mimshavandi/almend-desktop/releases/download/v0.2.0/Almend-Desktop-0.2.0-macos-arm64.app.tar.gz" },
     "darwin-x86_64": { "signature": "…", "url": "…" },
     "windows-x86_64": { "signature": "…", "url": "…" },
-    "linux-x86_64": { "signature": "…", "url": "…" }
+    "linux-x86_64-appimage": { "signature": "…", "url": "…" }
   }
 }
 ```
 
-`tauri-apps/tauri-action` can build, sign, upload and write `latest.json` in one step. The MSIX and Flatpak jobs use neither the feature nor the signing secrets.
+- macOS and Windows are listed only when their installers are code-signed, so an installed, signed app is never offered an unsigned update.
+- The Linux key names the package. The updater looks for `linux-x86_64-<appimage|deb|rpm>` first and then plain `linux-x86_64`; only the AppImage is listed, so a `.deb` or `.rpm` install is never offered a package it can't install. Those users download the new package by hand.
+- `SHA256SUMS.txt`.
 
-Never print the key or the password in a log, and never pass them on a command line; use the environment variables.
+The MSIX and Flatpak jobs use neither the feature nor the signing secrets. Never print the key or the password in a log, and never pass them on a command line; use the environment variables.
