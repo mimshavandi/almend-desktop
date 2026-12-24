@@ -311,16 +311,21 @@ struct StatementWire {
     /// The steward's space identity and the standby's, in base64url.
     steward: String,
     standby: String,
+    /// The steward's term: a statement names one term, so it is never used in another.
+    term: u64,
     signed_at: i64,
     expires_at: i64,
 }
 
 /// A standby statement, signed by the standby device's space identity `me`, for the space's
-/// steward `steward`. It lives from `signed_at` to `expires_at`, at most 7 days.
+/// steward `steward` in its term `term`. It lives from `signed_at` to `expires_at`, at most
+/// 7 days. Its expiry is checked at the `SetStandby`'s `signed_at`, which the steward sets:
+/// the steward is trusted not to back-date one to use a lapsed statement within its term.
 pub fn standby_statement(
     me: &DeviceKeys,
     space: &SpaceId,
     steward: &PublicIdentity,
+    term: u64,
     signed_at: i64,
     expires_at: i64,
 ) -> Result<SignedMessage> {
@@ -328,6 +333,7 @@ pub fn standby_statement(
         space: b64::encode(&space.0),
         steward: b64::encode(&steward.to_bytes()),
         standby: b64::encode(&me.public().to_bytes()),
+        term,
         signed_at,
         expires_at,
     })
@@ -1031,8 +1037,8 @@ impl Chain {
 
     /// Whether `device` may be named the backup owner with `statement` (A1.1): a current
     /// desktop or Node of another owner than the steward's, whose statement, in canonical
-    /// form, is signed by it and names this space, the current steward and itself, and lives
-    /// at most 7 days. With `at`, the statement must also be valid then: a `SetStandby`'s
+    /// form, is signed by it and names this space, the current steward and its term, and
+    /// itself, and lives at most 7 days. With `at`, the statement must also be valid then: a `SetStandby`'s
     /// `signed_at`. The steward's request check runs it without a time.
     pub fn check_standby(
         &self,
@@ -1066,6 +1072,7 @@ impl Chain {
         if w.space != b64::encode(&self.space.0)
             || w.steward != b64::encode(&steward.to_bytes())
             || w.standby != b64::encode(&keys.to_bytes())
+            || w.term != self.st.term
         {
             return Err(bad(
                 "a standby statement names this space, its steward and the standby",
@@ -1494,11 +1501,6 @@ impl Chain {
             .current_member(device.member)
             .is_ok_and(|m| m.role == Role::Owner);
         (owner && d.term == self.st.term).then(|| (d.device, self.hashes[d.pos as usize]))
-    }
-
-    /// Whether a `SetStandby` ever named `device`, void or not.
-    pub fn was_named(&self, device: DeviceId) -> bool {
-        self.st.named.contains(&device)
     }
 
     /// The steward devices that dismissed the mark (or pending removal) whose request has

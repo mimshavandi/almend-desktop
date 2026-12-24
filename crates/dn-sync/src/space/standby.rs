@@ -152,6 +152,26 @@ pub fn read(bytes: &[u8]) -> Result<Claim> {
     })
 }
 
+/// A claim [`check`] accepted, with its signed bytes: what [`see`] records.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckedClaim {
+    signed: SignedClaim,
+    claim: Claim,
+}
+
+impl CheckedClaim {
+    pub fn signed(&self) -> &SignedClaim {
+        &self.signed
+    }
+}
+
+impl std::ops::Deref for CheckedClaim {
+    type Target = Claim;
+    fn deref(&self) -> &Claim {
+        &self.claim
+    }
+}
+
 /// Why a device refuses a claim (A1.2 step 3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refused {
@@ -178,13 +198,15 @@ pub enum Refused {
 
 /// Checks a claim against the chain at this device's head and its clock `now_ms`. `marked`
 /// holds the devices of the urgent removals this device accepted ([`super::marks::marked`]):
-/// one against the standby voids its designation here (A1.1).
+/// one against the standby voids its designation here (A1.1). Only the standby that stands
+/// at this device's head, unmarked, gets an answer about the chain (`Superseded`, `Behind`,
+/// `OtherBranch`): anyone else is `NotTheStandby`, and is sent nothing.
 pub fn check(
     chain: &Chain,
     signed: &SignedClaim,
     now_ms: i64,
     marked: &BTreeSet<DeviceId>,
-) -> Result<std::result::Result<Claim, Refused>> {
+) -> Result<std::result::Result<CheckedClaim, Refused>> {
     let c = match read(&signed.bytes) {
         Ok(c) => c,
         Err(SyncError::Protocol(why)) => return Ok(Err(Refused::Malformed(why))),
@@ -211,22 +233,19 @@ pub fn check(
     if now_ms > c.signed_at.saturating_add(MAX_AGE_MS) {
         return Ok(Err(Refused::Expired));
     }
-    let (hash, pos) = c.based_on;
-    match chain.hash_at(pos) {
-        // A current device's claim on a chain this device doesn't hold yet: it fetches the
-        // chain and checks again. Its first sight is recorded only then, so the wait can only
-        // be longer.
-        None => return Ok(Err(Refused::Behind)),
-        Some(h) if h != hash => return Ok(Err(Refused::OtherBranch)),
-        // Entries go back only to a device that was named the standby.
-        Some(_) if pos < chain.head_pos() && chain.was_named(c.signer) => {
-            return Ok(Err(Refused::Superseded { send_from: pos + 1 }));
-        }
-        Some(_) if pos < chain.head_pos() => return Ok(Err(Refused::NotTheStandby)),
-        Some(_) => {}
-    }
     if chain.standby() != Some((c.signer, c.standby_entry)) || marked.contains(&c.signer) {
         return Ok(Err(Refused::NotTheStandby));
+    }
+    let (hash, pos) = c.based_on;
+    match chain.hash_at(pos) {
+        // A claim on a chain this device doesn't hold yet: it fetches the chain and checks
+        // again. Its first sight is recorded only then, so the wait can only be longer.
+        None => return Ok(Err(Refused::Behind)),
+        Some(h) if h != hash => return Ok(Err(Refused::OtherBranch)),
+        Some(_) if pos < chain.head_pos() => {
+            return Ok(Err(Refused::Superseded { send_from: pos + 1 }));
+        }
+        Some(_) => {}
     }
     if c.old_steward != chain.steward() {
         return Ok(Err(Refused::Malformed("a claim names another old steward")));
@@ -234,7 +253,10 @@ pub fn check(
     if let Err(why) = waiting_ok(chain, &c.waiting, c.signed_at) {
         return Ok(Err(Refused::Waiting(why)));
     }
-    Ok(Ok(c))
+    Ok(Ok(CheckedClaim {
+        signed: signed.clone(),
+        claim: c,
+    }))
 }
 
 /// The waiting request is validly signed by a current device, unexpired at `at`, not
@@ -368,33 +390,54 @@ pub(crate) fn resign(
 pub(crate) const MIGRATION: &str = "
 -- Takeover claims this device checked (ADR-0035 Amendment A1.2), with when it first saw each
 -- on its own clock: a device follows a takeover only 24 hours after that.
+-- One claim per standby and term: a later claim by the same standby in the same term
+-- replaces the earlier one, and its wait starts again.
 CREATE TABLE sync_space_claims (
     space      BLOB    NOT NULL CHECK (length(space) = 16),
     claim      BLOB    NOT NULL CHECK (length(claim) = 32),
+    signer     BLOB    NOT NULL CHECK (length(signer) = 16),
+    term       INTEGER NOT NULL,
     signed_at  INTEGER NOT NULL,
     first_seen INTEGER NOT NULL,
     bytes      BLOB    NOT NULL,
     signature  BLOB    NOT NULL CHECK (length(signature) = 64),
-    PRIMARY KEY (space, claim)
+    PRIMARY KEY (space, claim),
+    UNIQUE (space, signer, term)
 ) WITHOUT ROWID;
 ";
 
 /// Records a claim [`check`] accepted, first seen at `now_ms`. Seeing it again changes
-/// nothing. Returns when this device first saw it.
+/// nothing. A device keeps one claim per standby and term: another claim by the same standby
+/// in the same term replaces it, first seen now, so sending a new claim only makes the
+/// standby's own wait longer. Returns when this device first saw it.
 pub fn see(
     conn: &rusqlite::Connection,
     chain: &Chain,
-    signed: &SignedClaim,
-    claim: &Claim,
+    checked: &CheckedClaim,
     now_ms: i64,
 ) -> Result<i64> {
     let space = chain.space();
+    let (signed, claim) = (&checked.signed, &checked.claim);
+    let term = i64::try_from(chain.term()).map_err(|_| SyncError::Protocol("bad term"))?;
     conn.execute(
-        "INSERT INTO sync_space_claims (space, claim, signed_at, first_seen, bytes, signature)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT DO NOTHING",
+        "DELETE FROM sync_space_claims
+         WHERE space = ?1 AND signer = ?2 AND term = ?3 AND claim <> ?4",
+        rusqlite::params![
+            space.0.as_slice(),
+            claim.signer.0.as_slice(),
+            term,
+            signed.hash().as_slice()
+        ],
+    )?;
+    conn.execute(
+        "INSERT INTO sync_space_claims
+         (space, claim, signer, term, signed_at, first_seen, bytes, signature)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT DO NOTHING",
         rusqlite::params![
             space.0.as_slice(),
             signed.hash().as_slice(),
+            claim.signer.0.as_slice(),
+            term,
             claim.signed_at,
             now_ms,
             signed.bytes,
