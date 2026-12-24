@@ -864,3 +864,63 @@ fn only_the_stewards_member_names_the_backup_owner() {
     };
     assert!(verdict(chain, &ask(&laptop, chain, clear)).is_ok());
 }
+
+#[test]
+fn a_backup_owner_request_is_checked_as_the_chain_would() {
+    let mut w = world();
+    let ana = w.sc.chain().device(w.steward.id()).unwrap().member;
+    let (phone, own) = (
+        DeviceKeys::generate().unwrap(),
+        DeviceKeys::generate().unwrap(),
+    );
+    w.sc.add_device(
+        &w.steward,
+        &phone.public(),
+        DeviceKind::Phone,
+        w.owner2.0,
+        mailbox(&phone.public()),
+        None,
+    )
+    .unwrap();
+    w.sc.add_device(
+        &w.steward,
+        &own.public(),
+        DeviceKind::Desktop,
+        ana,
+        mailbox(&own.public()),
+        None,
+    )
+    .unwrap();
+    let chain = w.sc.chain();
+    let steward = chain.steward_at(chain.term()).unwrap();
+    for d in [&phone, &own, &w.viewer.1] {
+        let st =
+            crate::space::chain::standby_statement(d, &chain.space(), &steward, NOW, NOW + DAY)
+                .unwrap();
+        let name = Ask::SetStandby {
+            standby: Some(d.id().to_hex()),
+            statement: Some(st),
+        };
+        assert!(matches!(
+            verdict(chain, &ask(&own, chain, name)),
+            Err(Refused::Invalid(_))
+        ));
+    }
+    // A statement signed by another device than the one named.
+    let st = crate::space::chain::standby_statement(
+        &w.viewer.1,
+        &chain.space(),
+        &steward,
+        NOW,
+        NOW + DAY,
+    )
+    .unwrap();
+    let name = Ask::SetStandby {
+        standby: Some(w.owner2.1.id().to_hex()),
+        statement: Some(st),
+    };
+    assert!(matches!(
+        verdict(chain, &ask(&own, chain, name)),
+        Err(Refused::Invalid(_))
+    ));
+}

@@ -193,7 +193,7 @@ pub fn check(
     if c.space != chain.space() {
         return Ok(Err(Refused::Malformed("a claim of another space")));
     }
-    let Some(signer) = chain.device(c.signer) else {
+    let Some(signer) = chain.device(c.signer).filter(|d| d.removed.is_none()) else {
         return Ok(Err(Refused::NotTheStandby));
     };
     if signer
@@ -213,11 +213,16 @@ pub fn check(
     }
     let (hash, pos) = c.based_on;
     match chain.hash_at(pos) {
+        // A current device's claim on a chain this device doesn't hold yet: it fetches the
+        // chain and checks again. Its first sight is recorded only then, so the wait can only
+        // be longer.
         None => return Ok(Err(Refused::Behind)),
         Some(h) if h != hash => return Ok(Err(Refused::OtherBranch)),
-        Some(_) if pos < chain.head_pos() => {
+        // Entries go back only to a device that was named the standby.
+        Some(_) if pos < chain.head_pos() && chain.was_named(c.signer) => {
             return Ok(Err(Refused::Superseded { send_from: pos + 1 }));
         }
+        Some(_) if pos < chain.head_pos() => return Ok(Err(Refused::NotTheStandby)),
         Some(_) => {}
     }
     if chain.standby() != Some((c.signer, c.standby_entry)) || marked.contains(&c.signer) {
@@ -259,6 +264,11 @@ pub(crate) fn waiting_ok(
     if chain.answered(&waiting.hash()) {
         return Err("a request already answered");
     }
+    if let Some((kind, target)) = r.ask.scope()
+        && chain.applied_nonce(kind, &target) != r.replaces
+    {
+        return Err("a request superseded by a later one");
+    }
     request::allowed(chain, device.member, &r.ask)
         .map_err(|_| "a request its signer may not make")?;
     if matches!(r.ask, Ask::SetStandby { .. }) {
@@ -269,13 +279,15 @@ pub(crate) fn waiting_ok(
 }
 
 /// The standby's claim, signed as `me`, over the waiting request it holds. It runs the checks
-/// every device will run, so it doesn't send a claim they would refuse.
+/// every device will run, with the urgent removals this device accepted (`marked`), so it
+/// doesn't send a claim they would refuse.
 pub fn claim(
     me: &DeviceKeys,
     chain: &Chain,
     waiting: &SignedRequest,
     reason: Reason,
     now_ms: i64,
+    marked: &BTreeSet<DeviceId>,
 ) -> Result<std::result::Result<SignedClaim, Refused>> {
     let Some((standby, entry)) = chain.standby() else {
         return Ok(Err(Refused::NotTheStandby));
@@ -309,7 +321,7 @@ pub fn claim(
         signature: me.sign(&bytes),
         bytes,
     };
-    Ok(check(chain, &signed, now_ms, &BTreeSet::new())?.map(|_| signed))
+    Ok(check(chain, &signed, now_ms, marked)?.map(|_| signed))
 }
 
 /// Whether the chain has stopped the claim: it holds an entry at `based_on` + 1. Part of the
@@ -319,12 +331,18 @@ pub fn stopped(chain: &Chain, claim: &Claim) -> bool {
 }
 
 /// Where a device also sends a request unanswered since `asked_at`: the standby's sync
-/// mailbox, once an hour has passed and the chain names a standby.
-pub fn copy_to(chain: &Chain, asked_at: i64, now_ms: i64) -> Option<(DeviceId, Mailbox)> {
+/// mailbox, once an hour has passed and the chain names a standby that no urgent removal this
+/// device accepted (`marked`) names.
+pub fn copy_to(
+    chain: &Chain,
+    asked_at: i64,
+    now_ms: i64,
+    marked: &BTreeSet<DeviceId>,
+) -> Option<(DeviceId, Mailbox)> {
     if now_ms.saturating_sub(asked_at) < COPY_AFTER_MS {
         return None;
     }
-    let (standby, _) = chain.standby()?;
+    let (standby, _) = chain.standby().filter(|(d, _)| !marked.contains(d))?;
     Some((standby, chain.device(standby)?.mailbox.clone()))
 }
 

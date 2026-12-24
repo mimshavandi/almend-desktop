@@ -53,6 +53,7 @@ use crate::membership::Wrapped;
 use crate::seal::{Sealed, open_from, seal_to_device};
 use crate::{Result, SyncError};
 use aws_lc_rs::digest::{SHA256, digest};
+use dn_plugin_api::canonical_json;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use zeroize::Zeroizing;
@@ -312,18 +313,16 @@ pub fn standby_statement(
     signed_at: i64,
     expires_at: i64,
 ) -> Result<SignedMessage> {
-    let mut bytes = STANDBY_LABEL.to_vec();
-    serde_json::to_writer(
-        &mut bytes,
-        &StatementWire {
-            space: b64::encode(&space.0),
-            steward: b64::encode(&steward.to_bytes()),
-            standby: b64::encode(&me.public().to_bytes()),
-            signed_at,
-            expires_at,
-        },
-    )
+    let value = serde_json::to_value(StatementWire {
+        space: b64::encode(&space.0),
+        steward: b64::encode(&steward.to_bytes()),
+        standby: b64::encode(&me.public().to_bytes()),
+        signed_at,
+        expires_at,
+    })
     .map_err(|_| bad("encode standby statement"))?;
+    let mut bytes = STANDBY_LABEL.to_vec();
+    bytes.extend(canonical_json(&value).map_err(|_| bad("encode standby statement"))?);
     Ok(SignedMessage {
         signature: b64::encode(&me.sign(&bytes)),
         bytes: b64::encode(&bytes),
@@ -448,6 +447,8 @@ struct State {
     nonces: BTreeSet<[u8; 16]>,
     /// The last `SetStandby` that named a device, until one clears it.
     standby: Option<Designation>,
+    /// Every device a `SetStandby` ever named.
+    named: BTreeSet<DeviceId>,
     request_mailbox: Option<Mailbox>,
     /// Every request mailbox named before, which is never named again: going back to an old
     /// one would bring back the grants of devices removed since.
@@ -640,6 +641,7 @@ impl Chain {
                 nonces: BTreeSet::new(),
                 dismissed: BTreeMap::new(),
                 standby: None,
+                named: BTreeSet::new(),
                 request_mailbox: None,
                 old_request_mailboxes: Vec::new(),
                 must_renew_mailbox: false,
@@ -853,11 +855,32 @@ impl Chain {
             return Ok(());
         };
         let id = parse_device(standby)?;
-        let device = self.current_device(id)?;
-        let keys = device.keys;
-        if device.kind == DeviceKind::Phone
-            || self.current_member(device.member)?.role != Role::Owner
-            || device.member == self.steward_member()
+        self.check_standby(id, statement, Some(signed_at))?;
+        self.st.named.insert(id);
+        self.st.standby = Some(Designation {
+            device: id,
+            pos: self.st.at,
+            term: self.st.term,
+        });
+        Ok(())
+    }
+
+    /// Whether `device` may be named the backup owner with `statement` (A1.1): a current
+    /// desktop or Node of another owner than the steward's, whose statement, in canonical
+    /// form, is signed by it and names this space, the current steward and itself, and lives
+    /// at most 7 days. With `at`, the statement must also be valid then: a `SetStandby`'s
+    /// `signed_at`. The steward's request check runs it without a time.
+    pub fn check_standby(
+        &self,
+        device: DeviceId,
+        statement: &SignedMessage,
+        at: Option<i64>,
+    ) -> Result<()> {
+        let d = self.current_device(device)?;
+        let keys = d.keys;
+        if d.kind == DeviceKind::Phone
+            || self.current_member(d.member)?.role != Role::Owner
+            || d.member == self.steward_member()
         {
             return Err(bad(
                 "the backup owner is a desktop or Node of another owner than the steward",
@@ -865,10 +888,16 @@ impl Chain {
         }
         let bytes = b64::decode(&statement.bytes).ok_or(bad("bad standby statement"))?;
         keys.verify_strict(&bytes, &sig64(&statement.signature)?)?;
-        let w: StatementWire = bytes
+        let json = bytes
             .strip_prefix(STANDBY_LABEL)
-            .and_then(|json| serde_json::from_slice(json).ok())
-            .ok_or(bad("unreadable standby statement"))?;
+            .ok_or(bad("not a standby statement"))?;
+        let value: serde_json::Value =
+            serde_json::from_slice(json).map_err(|_| bad("unreadable standby statement"))?;
+        if canonical_json(&value).ok().as_deref() != Some(json) {
+            return Err(bad("a standby statement not in canonical JSON"));
+        }
+        let w: StatementWire =
+            serde_json::from_value(value).map_err(|_| bad("unreadable standby statement"))?;
         let steward = self.st.stewards[self.st.stewards.len() - 1];
         if w.space != b64::encode(&self.space.0)
             || w.steward != b64::encode(&steward.to_bytes())
@@ -880,16 +909,10 @@ impl Chain {
         }
         let lifetime = w.expires_at.checked_sub(w.signed_at);
         if lifetime.is_none_or(|l| l <= 0 || l > MAX_STATEMENT_MS)
-            || signed_at < w.signed_at
-            || signed_at > w.expires_at
+            || at.is_some_and(|t| t < w.signed_at || t > w.expires_at)
         {
             return Err(bad("a standby statement valid when the entry was signed"));
         }
-        self.st.standby = Some(Designation {
-            device: id,
-            pos: self.st.at,
-            term: self.st.term,
-        });
         Ok(())
     }
 
@@ -1225,8 +1248,7 @@ impl Chain {
     /// it (a claim's `standby_entry`): `None` if none was named, or the designation is void
     /// because its device or member was removed, its member is no longer an owner, or the
     /// steward changed since (A1.1). A device's accepted urgent removal against the standby
-    /// voids it on that device too: that is the device's check
-    /// ([`super::takeover::check_claim`]).
+    /// voids it on that device too: that is the device's check ([`super::standby::check`]).
     pub fn standby(&self) -> Option<(DeviceId, [u8; 32])> {
         let d = self.st.standby?;
         let device = self.current_device(d.device).ok()?;
@@ -1234,6 +1256,11 @@ impl Chain {
             .current_member(device.member)
             .is_ok_and(|m| m.role == Role::Owner);
         (owner && d.term == self.st.term).then(|| (d.device, self.hashes[d.pos as usize]))
+    }
+
+    /// Whether a `SetStandby` ever named `device`, void or not.
+    pub fn was_named(&self, device: DeviceId) -> bool {
+        self.st.named.contains(&device)
     }
 
     /// The steward devices that dismissed the mark (or pending removal) whose request has
