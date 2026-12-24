@@ -153,7 +153,7 @@ Lives in `skills/library/artifact-design/` (today `SKILL.md` and `SKILL.local.md
 
 | Decision | Rule (draft) |
 |---|---|
-| Density by artifact type (owner, 2026-12-24) | dashboard, table, game and tool: **compact** (32px controls, `spacing.unit` 4px); form, document and reader (plan, report, recipe): **roomy** (40px controls, `spacing.unit` 5px); anything else: default (36px, 4px). A preset's own density is a starting value; the type's rule applies when the model writes the spec, and the person can still change it in the panel |
+| Density by artifact type (owner, 2026-12-24) | dashboard, table, game and tool: **compact** (32px controls, `spacing.unit` 4px); form, document and reader (plan, report, recipe): **roomy** (40px controls, `spacing.unit` 5px); anything else: default (36px, `spacing.unit` 4.5px). A control is eight units high, so the unit is 4, 4.5 or 5px. A preset's own density is a starting value; the type's rule applies when the model writes the spec, and the person can still change it in the panel |
 | Control choice | binary: switch; 2 to 5 short options: segmented buttons; 6 or more: select; a number in a range: slider; a free number: input |
 | Stat tile or plain number | three or more headline numbers, or a number with a change: tiles; one number in a sentence: plain text |
 | Layout by pane width | under 480px: one column; 480 to 720px: two columns of tiles; over 720px: sidebar or toolbar plus content |
