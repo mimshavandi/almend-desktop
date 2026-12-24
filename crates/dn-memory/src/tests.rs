@@ -505,7 +505,7 @@ fn export_holds_every_item_with_sources_and_versions() {
     )
     .unwrap();
     let e = export(&c).unwrap();
-    assert_eq!(e["format"], "demios.memories.v1");
+    assert_eq!(e["format"], "almend.memories.v1");
     assert_eq!(e["items"][0]["sources"][0]["title"], "Trip to Lisbon");
 }
 

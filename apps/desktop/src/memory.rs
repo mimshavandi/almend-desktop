@@ -570,7 +570,7 @@ pub fn export_json(state: &AppState) -> IpcResult<serde_json::Value> {
         }
     }
     Ok(serde_json::json!({
-        "format": "demios.memories.v1",
+        "format": "almend.memories.v1",
         "items": items,
         "entities": entities,
     }))
