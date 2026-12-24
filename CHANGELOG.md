@@ -8,7 +8,7 @@ Only changes people using the app or the `dn` command-line tool can notice are l
 
 ### Added
 
-- **Artifacts page:** **Artifacts** in the sidebar lists every artifact of every chat, with search by title, filters for type and project, sorting, and a grid or list. A card opens the artifact in its chat; its menu can go to the chat, copy, save as…, rename or delete (with Undo). PRNUM
+- **Artifacts page:** **Artifacts** in the sidebar lists every artifact of every chat, with search by title, filters for type and project, sorting, and a grid or list. A card opens the artifact in its chat; its menu can go to the chat, copy, save as…, rename or delete (with Undo) ([#1504](https://github.com/mimshavandi/almend-desktop/pull/1504)).
 - **Search:** a **Search** row in the sidebar (⌘K, Ctrl+K) finds chats and projects by their titles and names, with the keyboard or the mouse. Message text isn't searched, and incognito chats never show up in it ([#1497](https://github.com/mimshavandi/almend-desktop/pull/1497)).
 - **Pinned chats:** chats can be pinned as well as projects. **Pin** is the first entry of a chat's menu (in the sidebar and in the top bar); pinned chats are listed with pinned projects under **Pinned**, and the section is only there while something is pinned ([#1490](https://github.com/mimshavandi/almend-desktop/pull/1490)).
 - **Your earlier data comes with you:** the first time Almend starts after the app id changed, it copies your chats and settings, downloaded models and saved keys from the earlier version, checks the copy, and says what it brought over. The earlier version's data is never changed or deleted. If the copy can't be checked, Almend says why and doesn't start with an empty folder.
