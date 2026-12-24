@@ -30,6 +30,12 @@
 //! without a co-signature no later than [`HOLD_AFTER_MS`] after first sight: an old-steward
 //! entry at that position after that is refused.
 //!
+//! **What callers must do.** A device runs [`standby::check`] and [`standby::see`] when a
+//! claim arrives, not only when its `Takeover` does: first sight starts the wait, and
+//! [`hold_until`] needs it. Every check here runs before any replay of the chain, and the
+//! old steward's key can sign any number of entries, so a caller rate-limits the peers whose
+//! rival branches ([`keep_losing_branch`]) or races fail. No caller in this crate does yet.
+//!
 //! **The losing branch is void, but its cutoffs stand** ([`keep_voided`], [`held`]): a
 //! `RemoveMember`, `RemoveDevice`, or `SetRole` to a lower role from it holds its target, as
 //! a standing urgent removal does, until the winning steward writes the same cutoff or a
@@ -63,6 +69,10 @@ pub enum Followed {
     At(i64),
     /// The claim failed A1.2 step 4's check at this device's first sight: it never follows.
     Refused(standby::Refused),
+}
+
+fn is_takeover(entry: &Entry) -> bool {
+    matches!(entry.event(), Ok(Event::Takeover(_)))
 }
 
 fn takeover_of(entry: &Entry) -> Result<super::chain::Takeover> {
@@ -154,6 +164,13 @@ pub fn hold_until(
     Ok(until)
 }
 
+/// When a claim with no co-signature can no longer be taken over: 7 days after it, and the
+/// 24 hours after that. An old-steward entry [`hold_until`] held is applied then, so a
+/// `Takeover` racing it after that is refused.
+fn claim_end(claimed_at: i64) -> i64 {
+    claimed_at.saturating_add(standby::MAX_AGE_MS + standby::WAIT_MS)
+}
+
 /// How long after first sight of a claim, with no co-signature, this device takes an
 /// old-steward entry at its place as a stop or a race: its own wait, then the race window.
 pub const HOLD_AFTER_MS: i64 = standby::WAIT_MS + RACE_WINDOW_MS;
@@ -192,19 +209,28 @@ pub fn follow(
             Ok(()) => return Err(SyncError::Protocol("not a race")),
         }
     }
+    let signed = claim_of(&t)?;
+    let claimed_at = standby::read(&signed.bytes)?.signed_at;
+    if claimed_at > now_ms.saturating_add(standby::AHEAD_MS) {
+        return Ok(Followed::Refused(standby::Refused::FromTheFuture));
+    }
     if entry.signed_at()? > now_ms.saturating_add(standby::AHEAD_MS) {
         return Ok(Followed::At(entry.signed_at()? - standby::AHEAD_MS));
     }
-    let signed = claim_of(&t)?;
+    if n < held && t.cosign.is_none() && now_ms > claim_end(claimed_at) {
+        return Ok(Followed::Refused(standby::Refused::Expired));
+    }
     // The chain as the claim found it: what came after `based_on`, on either branch, has no
     // say in whether the claim stood.
     let base = chain.prefix(n)?;
     let first = match standby::first_seen(conn, &base.space(), &signed.hash())? {
         Some(first) => first,
-        None => match standby::check(&base, &signed, cosign_of(&t)?.as_ref(), now_ms)? {
-            Ok(checked) => standby::see(conn, &base, &checked, now_ms)?,
-            Err(why) => return Ok(Followed::Refused(why)),
-        },
+        None => {
+            match standby::check_with_takeover(&base, &signed, cosign_of(&t)?.as_ref(), now_ms)? {
+                Ok(checked) => standby::see(conn, &base, &checked, now_ms)?,
+                Err(why) => return Ok(Followed::Refused(why)),
+            }
+        }
     };
     let at = first.saturating_add(standby::WAIT_MS);
     if now_ms < at {
@@ -427,9 +453,12 @@ pub fn keep_losing_branch(
     // Cheap checks first: who signed the first entry, whether this device still keeps a
     // branch there, and when its race closes here. Only then a replay.
     chain.check_signer(first)?;
+    // One slot per position and signer: at one position, a branch that starts with a
+    // `Takeover` is signed by the standby that stood there, any other by the old steward.
     let kept: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM sync_space_voided WHERE space = ?1 AND base = ?2)",
-        rusqlite::params![chain.space().0.as_slice(), n as i64 - 1],
+        "SELECT EXISTS (SELECT 1 FROM sync_space_voided
+                        WHERE space = ?1 AND base = ?2 AND takeover = ?3)",
+        rusqlite::params![chain.space().0.as_slice(), n as i64 - 1, is_takeover(first)],
         |r| r.get(0),
     )?;
     if kept {
@@ -442,6 +471,25 @@ pub fn keep_losing_branch(
     // after this device could have followed it.
     let t_time = match first.event()? {
         Event::Takeover(t) => {
+            // A standby the winning branch removed or demoted plants no cutoffs.
+            let standby = DeviceId::from_hex(&t.new_steward)
+                .ok_or(SyncError::Protocol("a bad id in a takeover"))?;
+            let stands = chain
+                .device(standby)
+                .filter(|d| d.removed.is_none())
+                .and_then(|d| chain.member(d.member))
+                .is_some_and(|m| !m.removed && m.role == Role::Owner);
+            if !stands {
+                return Err(SyncError::Protocol(
+                    "a takeover by a standby this chain removed or demoted isn't kept",
+                ));
+            }
+            let claimed_at = standby::read(&claim_of(&t)?.bytes)?.signed_at;
+            if t.cosign.is_none() && now_ms > claim_end(claimed_at) {
+                return Err(SyncError::Protocol(
+                    "that takeover came after its claim could be taken over: not kept",
+                ));
+            }
             let seen = standby::first_seen(conn, &chain.space(), &claim_of(&t)?.hash())?.ok_or(
                 SyncError::Protocol(
                     "a takeover whose claim this device hasn't seen: follow it first",
@@ -510,6 +558,8 @@ CREATE TABLE sync_space_voided (
     space  BLOB    NOT NULL CHECK (length(space) = 16),
     entry  BLOB    NOT NULL CHECK (length(entry) = 32),
     base   INTEGER NOT NULL,
+    -- Whether the branch starts with a `Takeover`: at one position, that tells its signer.
+    takeover INTEGER NOT NULL CHECK (takeover IN (0, 1)),
     member BLOB    CHECK (length(member) = 16),
     device BLOB    CHECK (length(device) = 16),
     role   TEXT,
@@ -542,6 +592,7 @@ pub fn keep_voided(
     now_ms: i64,
 ) -> Result<()> {
     let bad = || SyncError::Protocol("a bad id in a voided entry");
+    let takeover = voided.first().is_some_and(is_takeover);
     for entry in voided {
         let (member, device, role) = match entry.event()? {
             _ if !cutoffs => (None, None, None),
@@ -567,12 +618,14 @@ pub fn keep_voided(
             _ => (None, None, None),
         };
         conn.execute(
-            "INSERT INTO sync_space_voided (space, entry, base, member, device, role, kept_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT DO NOTHING",
+            "INSERT INTO sync_space_voided
+             (space, entry, base, takeover, member, device, role, kept_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT DO NOTHING",
             rusqlite::params![
                 chain.space().0.as_slice(),
                 entry.hash().as_slice(),
                 i64::try_from(base).map_err(|_| SyncError::Protocol("bad position"))?,
+                takeover,
                 member.map(|m| m.0.to_vec()),
                 device.map(|d| d.0.to_vec()),
                 role.map(super::marks::role_text),

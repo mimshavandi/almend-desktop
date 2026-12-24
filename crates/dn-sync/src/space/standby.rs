@@ -220,7 +220,32 @@ pub fn check(
     cosign: Option<&SignedCosign>,
     now_ms: i64,
 ) -> Result<std::result::Result<CheckedClaim, Refused>> {
-    let claim = match check_claim(chain, signed, now_ms)? {
+    check_at(chain, signed, cosign, now_ms, false)
+}
+
+/// [`check`], for the claim of a `Takeover` the chain has accepted: in a space that needs a
+/// co-signature, a claim more than 7 days old is still taken. The chain holds the
+/// `Takeover` to within 7 days of the claim and 24 hours after the co-signature, and the
+/// co-signer refused a back-dated claim, so a device that comes back later than that still
+/// follows, after its own 24 hours. Without a co-signature a device judges the claim's age
+/// by its own clock, and an expired claim stays refused.
+pub fn check_with_takeover(
+    chain: &Chain,
+    signed: &SignedClaim,
+    cosign: Option<&SignedCosign>,
+    now_ms: i64,
+) -> Result<std::result::Result<CheckedClaim, Refused>> {
+    check_at(chain, signed, cosign, now_ms, needs_cosign(chain))
+}
+
+fn check_at(
+    chain: &Chain,
+    signed: &SignedClaim,
+    cosign: Option<&SignedCosign>,
+    now_ms: i64,
+    late_ok: bool,
+) -> Result<std::result::Result<CheckedClaim, Refused>> {
+    let claim = match check_claim(chain, signed, now_ms, late_ok)? {
         Ok(c) => c,
         Err(why) => return Ok(Err(why)),
     };
@@ -240,6 +265,7 @@ fn check_claim(
     chain: &Chain,
     signed: &SignedClaim,
     now_ms: i64,
+    late_ok: bool,
 ) -> Result<std::result::Result<Claim, Refused>> {
     let c = match read(&signed.bytes) {
         Ok(c) => c,
@@ -264,7 +290,7 @@ fn check_claim(
     if c.signed_at > now_ms.saturating_add(AHEAD_MS) {
         return Ok(Err(Refused::FromTheFuture));
     }
-    if now_ms > c.signed_at.saturating_add(MAX_AGE_MS) {
+    if !late_ok && now_ms > c.signed_at.saturating_add(MAX_AGE_MS) {
         return Ok(Err(Refused::Expired));
     }
     if chain.standby() != Some((c.signer, c.standby_entry)) {
@@ -374,7 +400,7 @@ pub fn claim(
         signature: me.sign(&bytes),
         bytes,
     };
-    Ok(check_claim(chain, &signed, now_ms)?.map(|_| signed))
+    Ok(check_claim(chain, &signed, now_ms, false)?.map(|_| signed))
 }
 
 const COSIGN_PREFIX: &[u8] = b"dn-space-takeover-cosign v1\n";
@@ -492,7 +518,7 @@ pub fn cosign(
     signed: &SignedClaim,
     now_ms: i64,
 ) -> Result<std::result::Result<SignedCosign, Refused>> {
-    let claim = match check_claim(chain, signed, now_ms)? {
+    let claim = match check_claim(chain, signed, now_ms, false)? {
         Ok(c) => c,
         Err(why) => return Ok(Err(why)),
     };
@@ -729,23 +755,31 @@ pub fn first_seen(
         .optional()?)
 }
 
-/// Forgets the claims no device can follow any more: 7 days after a claim's `signed_at`,
-/// the last first sight a device accepts, and the 24 hours after it. A claim the chain
+/// Forgets the claims no device can follow any more: 24 hours after the later of its first
+/// sight here and 7 days after its `signed_at`, the last first sight a device accepts
+/// without a co-signature. A claim the chain
 /// stopped is kept until then too: a `Takeover` resting on it can still win a race against
 /// the entry that stopped it (A1.4), and its first sight here must not start again. Returns
 /// how many it forgets.
 pub fn settle(conn: &rusqlite::Connection, chain: &Chain, now_ms: i64) -> Result<usize> {
     let space = chain.space();
-    let mut stmt = conn.prepare("SELECT claim, bytes FROM sync_space_claims WHERE space = ?1")?;
+    let mut stmt =
+        conn.prepare("SELECT claim, bytes, first_seen FROM sync_space_claims WHERE space = ?1")?;
     let rows = stmt
         .query_map([space.0.as_slice()], |r| {
-            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?))
+            Ok((
+                r.get::<_, Vec<u8>>(0)?,
+                r.get::<_, Vec<u8>>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut n = 0;
-    for (hash, bytes) in rows {
+    for (hash, bytes, first) in rows {
         let c = read(&bytes)?;
-        if now_ms > c.signed_at.saturating_add(MAX_AGE_MS + WAIT_MS) {
+        // A co-signed claim first seen late ([`check_with_takeover`]) is kept through its wait.
+        let last = c.signed_at.saturating_add(MAX_AGE_MS).max(first);
+        if now_ms > last.saturating_add(WAIT_MS) {
             n += conn.execute(
                 "DELETE FROM sync_space_claims WHERE space = ?1 AND claim = ?2",
                 rusqlite::params![space.0.as_slice(), hash],
