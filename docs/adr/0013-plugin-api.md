@@ -1,6 +1,6 @@
 # ADR-0013: Plugin API (`dn-plugin-api`): what add-ons may register, and how they stay inside the app's rules
 
-**Status:** Accepted (owner, 2026-11-26), amended (§9, owner 2026-11-26; §10, owner 2026-11-29) · **Date:** 2026-11-25 (amended 2026-11-25 for [ADR-0014](0014-almend-node.md); amended 2026-11-26: missed-run rules; amended 2026-11-26: §9; 2026-11-29: §10) · **Deciders:** project owner, lead · **Extends:** [ADR-0001](0001-repo-and-crate-layout.md), [ADR-0005](0005-agent-skill-manifests.md), [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0009](0009-security-baseline.md)
+**Status:** Accepted (owner, 2026-11-26), amended (§9, owner 2026-11-26; §10, owner 2026-11-29; §11, owner 2026-12-24) · **Date:** 2026-11-25 (amended 2026-11-25 for [ADR-0014](0014-almend-node.md); amended 2026-11-26: missed-run rules; amended 2026-11-26: §9; 2026-11-29: §10; 2026-12-24: §11) · **Deciders:** project owner, lead · **Extends:** [ADR-0001](0001-repo-and-crate-layout.md), [ADR-0005](0005-agent-skill-manifests.md), [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0009](0009-security-baseline.md)
 
 ## Context
 ADR-0001 reserves `dn-plugin-api` as the "stable trait surface that add-ons plug into". Add-ons, including proprietary ones in a separate repository, build on it. ADR-0001 also sets two constraints:
@@ -433,7 +433,7 @@ Each addition below is plain, serialisable data, like the rest of the view docum
 2. The app: views (§9.3 with this section), with registration, a read-tier render command, and a renderer drawn from the design reference (`MeetingBrief` first), with every state.
 3. The Connect catalogue (ADR-0018): an optional thread address template on mail entries.
 
-### 11. Amendment (proposed, 2026-12-24): time records kept through "Delete all"
+### 11. Amendment (accepted, owner 2026-12-24): time records kept through "Delete all"
 
 **Why.** A licensed add-on checks its licence offline and keeps the latest time it has seen, so setting the clock back can't bring an ended licence back (§6). Under §5 step 3, "Delete all local data" deletes that record with every other secret. After that, adding the ended licence file again with the clock set back would work.
 
