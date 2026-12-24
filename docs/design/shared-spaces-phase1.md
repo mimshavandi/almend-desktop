@@ -1,6 +1,6 @@
 # Shared spaces, phase 1: design and build plan
 
-**Status:** Draft for review · **Date:** 2026-12-19 · **Implements:** [ADR-0035](../adr/0035-shared-spaces.md) §11 phase 1 · **Builds on:** [dn-sync design](dn-sync.md), [ADR-0016](../adr/0016-demios-relay.md), [ADR-0014](../adr/0014-demios-node.md), [ADR-0025](../adr/0025-node-is-a-role.md), [ADR-0007](../adr/0007-local-storage-and-secrets.md)
+**Status:** Draft for review · **Date:** 2026-12-19 · **Implements:** [ADR-0035](../adr/0035-shared-spaces.md) §11 phase 1 · **Builds on:** [dn-sync design](dn-sync.md), [ADR-0016](../adr/0016-almend-relay.md), [ADR-0014](../adr/0014-almend-node.md), [ADR-0025](../adr/0025-node-is-a-role.md), [ADR-0007](../adr/0007-local-storage-and-secrets.md)
 
 This is a plan, not code. **Phase 1** shares one project between people over the Relay, with no organisation and no company sign-in:
 - a steward, space chains and per-space identities;

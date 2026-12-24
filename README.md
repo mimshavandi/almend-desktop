@@ -65,9 +65,9 @@ A **preview build** of Almend Desktop 0.1.0 is available for macOS, Windows and 
 | Debian, Ubuntu (amd64) | `…-linux-amd64.deb` |
 | Fedora, openSUSE (x86_64) | `…-linux-x86_64.rpm` |
 
-**The preview builds aren't signed**, so your system warns you the first time you open the app. The current preview, 0.1.0-preview, is still called Demios Desktop: that is the name on its download files and in your system's warning. The next preview is called Almend Desktop.
+**The preview builds aren't signed**, so your system warns you the first time you open the app. The current preview, 0.1.0-preview, was built under the app's earlier name: that is the name on its download files and in your system's warning. The next preview is called Almend Desktop.
 
-- **macOS:** open the `.dmg` and drag **Demios Desktop** to Applications. Open it once and close the warning, then go to **System Settings → Privacy & Security** and select **Open Anyway**.
+- **macOS:** open the `.dmg` and drag the app to Applications. Open it once and close the warning, then go to **System Settings → Privacy & Security** and select **Open Anyway**.
 - **Windows:** run the `-setup.exe`; it installs for you only, without an administrator. If SmartScreen says "Windows protected your PC", select **More info → Run anyway**.
 - **Linux:**
   - AppImage: `chmod +x Demios-Desktop-*.AppImage`, then run it. If it says FUSE is missing, install `libfuse2` (`libfuse2t64` on Ubuntu 24.04).
