@@ -102,7 +102,9 @@ describe("McpServersCard", () => {
     ui(api);
     expect(await screen.findByText("No tool servers yet")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Add tool server" }));
-    expect(document.activeElement?.textContent).toBe("Add a tool server");
+    // It opens in a dialog, on Name.
+    expect(screen.getByRole("dialog", { name: "Add a tool server" })).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("Name")));
 
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Work Files" } });
     fireEvent.change(screen.getByLabelText("Command"), { target: { value: "/usr/bin/mcp-files" } });
@@ -166,7 +168,56 @@ describe("McpServersCard", () => {
     fireEvent.change(screen.getByLabelText("Command"), { target: { value: "/x" } });
     fireEvent.click(screen.getByRole("button", { name: "Add tool server" }));
     expect(await screen.findByText(/already exists/)).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Add a tool server" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "Add a tool server" })).toBeTruthy();
+  });
+
+  it("opens in a dialog over the list; the list stays, and Esc closes it after asking about typed text", async () => {
+    const { api } = fake({ servers: [tracker], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } });
+    ui(api);
+    expect(await screen.findByTestId("mcp-server-row")).toBeTruthy();
+    const add = screen.getByRole("button", { name: "Add tool server" });
+    fireEvent.click(add);
+    const dialog = await screen.findByRole("dialog", { name: "Add a tool server" });
+    // The card did not turn into the form: its row and heading are still there.
+    expect(screen.getByRole("heading", { name: "Tool servers", hidden: true })).toBeTruthy();
+    expect(screen.getByTestId("mcp-server-row")).toBeTruthy();
+
+    // Nothing typed: Esc closes it, and focus goes back to the button.
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(add));
+
+    // Typed text: Esc asks first; Keep editing keeps the text, Discard closes.
+    fireEvent.click(add);
+    const again = await screen.findByRole("dialog", { name: "Add a tool server" });
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Half done" } });
+    fireEvent.keyDown(again, { key: "Escape" });
+    expect(await screen.findByText("You have unsaved changes.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("Half done");
+    fireEvent.keyDown(again, { key: "Escape" });
+    fireEvent.click(await screen.findByRole("button", { name: "Discard changes" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("the dialog stays open while a save is running, so a server can't be added twice", async () => {
+    let finish: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      finish = r;
+    });
+    const { api } = fake({ servers: [], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } });
+    const slow: Api = { ...api, saveMcpServer: async (...a) => (await gate, api.saveMcpServer(...a)) };
+    ui(slow);
+    fireEvent.click(await screen.findByRole("button", { name: "Add tool server" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add a tool server" });
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Files" } });
+    fireEvent.change(screen.getByLabelText("Command"), { target: { value: "/usr/bin/mcp-files" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add tool server" }));
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.getByRole("dialog", { name: "Add a tool server" })).toBeTruthy();
+    expect(screen.queryByText("You have unsaved changes.")).toBeNull();
+    finish();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("signs in and out, follows live status, and removes at once with Undo", async () => {
@@ -361,6 +412,9 @@ describe("McpServersCard", () => {
     expect(screen.getByText("Needs a choice")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Edit server" }));
     const sandboxedRadio = (await screen.findByRole("radio", { name: "Sandboxed" })) as HTMLInputElement;
+    expect(screen.getByRole("dialog", { name: "Edit Notes folder" })).toBeTruthy();
+    expect(screen.getByText("Choose how it runs before it can start.")).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(sandboxedRadio));
     expect(sandboxedRadio.checked).toBe(false);
     expect((screen.getByRole("radio", { name: /Run without sandbox/ }) as HTMLInputElement).checked).toBe(false);
     expect(screen.getByText("Choose how it runs", { selector: "span" })).toBeTruthy();
