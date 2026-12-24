@@ -4,9 +4,9 @@
 //! Stuck caps (#513), each a stop that says why in plain words ([`RunOutcome::stop_note`]):
 //! - the same tool call (same tool, same arguments) asked for [`LoopConfig::max_identical_calls`]
 //!   times in one run: that call doesn't run, and the run stops;
-//! - the same tool asked for [`LoopConfig::max_near_identical_calls`] times with the same
-//!   short arguments and only the text it writes (a page, a document) differing: that call doesn't run,
-//!   and the run stops;
+//! - a tool that creates (its name has "create") asked for [`LoopConfig::max_near_identical_calls`]
+//!   times with the same short arguments and only the text it writes differing: that call doesn't
+//!   run, and the run stops. Edits, rewrites and writes to one place are never counted;
 //! - [`LoopConfig::max_tool_error_streak`] tool calls in a row came back as errors;
 //! - the run took longer than [`LoopConfig::time_limit`]. It's checked between steps, while
 //!   the model streams, and between tool calls: a tool that has started is never cut off.
@@ -41,9 +41,10 @@ pub struct LoopConfig {
     pub conversation_id: Option<dn_core::Id>,
     /// Stop when the same tool call is asked for this many times in one run (#513).
     pub max_identical_calls: u32,
-    /// Stop when the same tool is called this many times in one run with the same arguments
-    /// apart from long text: a model making "Meal Plan" again and again, each page a little
-    /// different, is stuck as much as one repeating itself exactly.
+    /// Stop when a tool that creates (its name has "create") is called this many times in one
+    /// run with the same arguments apart from the text it writes: a model making "Meal Plan"
+    /// again and again, each page a little different, is stuck as much as one repeating itself
+    /// exactly. Edits and writes to one place are not counted: their text is the progress.
     pub max_near_identical_calls: u32,
     /// Stop after this many tool calls in a row came back as errors (#513).
     pub max_tool_error_streak: u32,
@@ -745,7 +746,11 @@ async fn run(
                 return Ok(o);
             }
             // The same call but for its long text: only when there is something left to name it.
-            if let Some(near) = near_key(&call.arguments) {
+            // Only for tools that make something new: an edit, a rewrite or a write to the same
+            // place (an id, a path) is progress when its text differs.
+            if call.name.contains("create")
+                && let Some(near) = near_key(&call.arguments)
+            {
                 let seen = near_counts.entry((call.name.clone(), near)).or_insert(0);
                 *seen += 1;
                 if *seen >= cfg.max_near_identical_calls {
@@ -758,9 +763,10 @@ async fn run(
                     let mut o =
                         outcome(messages, meter, StopReason::RepeatedCall, final_text, &last);
                     o.stop_note = Some(format!(
-                        "Stopped: the model asked for {} {n} times in this request with the \
-                         same title or settings and only the text changing, so it seems stuck. \
-                         What it made so far is kept. Try asking in another way.",
+                        "Stopped: the model made something new with {} {n} times in this \
+                         request, each time with the same title or settings and only the text \
+                         changing, so it seems stuck. What it made so far is kept. Try asking \
+                         in another way.",
                         shown_name(&call.name)
                     ));
                     return Ok(o);

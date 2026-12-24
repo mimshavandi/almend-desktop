@@ -598,6 +598,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 }
 .artifact-list { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--dn-space-1); min-width: 0; }
 .artifact-list > .artifact-tab { flex: 0 1 auto; min-width: 0; }
+.artifact-list > button:not(.artifact-tab) { flex: none; }
 .artifact-tab {
   display: inline-flex; align-items: center; gap: var(--dn-space-1); max-width: 100%;
   min-height: var(--dn-hit-target); padding: 0 var(--dn-space-2);
@@ -975,7 +976,10 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
   z-index: var(--dn-z-popover); min-width: calc(var(--dn-space-16) * 3);
   background: var(--dn-color-surface-raised); border: 1px solid var(--dn-color-border);
   border-radius: var(--dn-radius-lg); box-shadow: var(--dn-shadow-2); padding: var(--dn-space-1);
+  max-height: var(--radix-dropdown-menu-content-available-height); overflow-y: auto;
+  max-width: calc(var(--dn-space-16) * 5);
 }
+.dn-menu-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dn-menu-item {
   display: flex; align-items: center; gap: var(--dn-space-2);
   min-height: var(--dn-hit-target); padding: 0 var(--dn-space-2);

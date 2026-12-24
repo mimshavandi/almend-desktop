@@ -117,6 +117,7 @@ impl ToolExecutor for NotesTools {
             self.run_ids.lock().unwrap().push(ctx.run_id);
             match call.name.as_str() {
                 "search" => Ok(ToolOutput::text("/notes/groceries.md")),
+                n if n.starts_with("thing_") || n == "file_write" => Ok(ToolOutput::text("ok")),
                 "read" if self.block_read => {
                     ctx.cancel.cancelled().await;
                     Err(CoreError::Cancelled)
@@ -839,7 +840,7 @@ async fn the_same_title_again_and_again_with_other_text_is_stopped() {
         vec![
             call(
                 "c",
-                "search",
+                "thing_create",
                 json!({"title": title, "content": format!("page {n}")}),
             ),
             done(FinishReason::ToolCalls, 5, 5),
@@ -877,7 +878,7 @@ async fn the_same_title_again_and_again_with_other_text_is_stopped() {
     assert!(consistent(&out.messages));
     let note = out.stop_note.unwrap();
     assert!(
-        note.contains("“search”") && note.contains("4 times"),
+        note.contains("“thing_create”") && note.contains("4 times"),
         "{note}"
     );
 }
@@ -886,7 +887,7 @@ async fn the_same_title_again_and_again_with_other_text_is_stopped() {
 async fn other_titles_or_only_text_arguments_dont_count_as_near_repeats() {
     let step = |args| {
         vec![
-            call("c", "search", args),
+            call("c", "thing_create", args),
             done(FinishReason::ToolCalls, 5, 5),
         ]
     };
@@ -914,6 +915,45 @@ async fn other_titles_or_only_text_arguments_dont_count_as_near_repeats() {
     .await
     .unwrap();
     assert_eq!(out.result.stop, StopReason::Completed);
+}
+
+#[tokio::test]
+async fn five_edits_rewrites_or_writes_to_one_place_all_run() {
+    for (tool, key) in [
+        ("thing_update", "id"),
+        ("thing_rewrite", "id"),
+        ("file_write", "path"),
+    ] {
+        let mut steps: Vec<_> = (0..5)
+            .map(|n| {
+                vec![
+                    call(
+                        "c",
+                        tool,
+                        json!({key: "same", "content": format!("text {n}"), "new_str": format!("n{n}")}),
+                    ),
+                    done(FinishReason::ToolCalls, 5, 5),
+                ]
+            })
+            .collect();
+        steps.push(vec![text("Done."), done(FinishReason::Stop, 5, 5)]);
+        let model = ScriptedModel::new(steps);
+        let mut c = cfg();
+        c.max_steps = 20;
+        let tools = NotesTools::default();
+        let out = run_loop(
+            &model,
+            &tools,
+            &c,
+            history(),
+            &CancelToken::new(),
+            &mut |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.result.stop, StopReason::Completed, "{tool}");
+        assert_eq!(tools.calls.lock().unwrap().len(), 5, "{tool}");
+    }
 }
 
 #[tokio::test]

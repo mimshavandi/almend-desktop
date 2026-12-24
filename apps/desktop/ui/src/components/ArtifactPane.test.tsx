@@ -67,6 +67,28 @@ describe("the tab strip with sixty artifacts", () => {
   });
 });
 
+describe("the 'more' menu", () => {
+  const many = Array.from({ length: 8 }, (_, i) => ({
+    id: `id-${i}`,
+    title: i === 0 ? "Weekly Meal Plan" : "Shopping List",
+    artifact_type: { kind: "code", language: "text" },
+  })) as never;
+
+  it("opens the artifacts that have no tab, and choosing one opens it", async () => {
+    const onOpen = vi.fn();
+    render(<ArtifactPane {...props} artifacts={many} onOpen={onOpen} />);
+    const more = screen.getByTestId("artifact-more");
+    more.focus();
+    fireEvent.keyDown(more, { key: "Enter" });
+    const items = await screen.findAllByRole("menuitem");
+    expect(items).toHaveLength(4);
+    // The oldest is at the bottom of the list, newest first.
+    expect(items.at(-1)?.textContent).toContain("Weekly Meal Plan");
+    fireEvent.click(items.at(-1)!);
+    expect(onOpen).toHaveBeenCalledWith("id-0");
+  });
+});
+
 describe("sha256Hex", () => {
   // The same as the bridge's `content_hash` in Rust, which refuses a copy from before a removal.
   it("matches the bridge's content hash", async () => {

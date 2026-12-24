@@ -224,7 +224,7 @@ export function DropdownMenu({
                   }}
                 >
                   {entry.icon}
-                  <span>{entry.label}</span>
+                  <span className="dn-menu-label">{entry.label}</span>
                   {entry.disabled !== undefined ? (
                     <span className="dn-menu-hint">{entry.disabled}</span>
                   ) : (
