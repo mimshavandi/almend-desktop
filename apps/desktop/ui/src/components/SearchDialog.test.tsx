@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { useState } from "react";
+import { createRef, useState } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Conversation, ProjectSummary } from "../ipc/types";
 import { SearchDialog } from "./SearchDialog";
@@ -44,6 +44,7 @@ function setup(conversations: Conversation[], projects: ProjectSummary[] = []) {
         projects={projects}
         onOpenChat={(id) => opened.push(`chat ${id}`)}
         onOpenProject={(id) => opened.push(`project ${id}`)}
+        returnFocusTo={createRef<HTMLElement>()}
       />
     );
   }
@@ -116,14 +117,15 @@ describe("SearchDialog", () => {
     const { input } = setup(many);
     type(input, "note");
     expect(options()).toHaveLength(6);
-    fireEvent.click(screen.getByRole("option", { name: "Show all 8" }));
+    fireEvent.click(screen.getByRole("option", { name: "Show all 8 chats" }));
     expect(options()).toHaveLength(8);
   });
 
   it("says when nothing matches, and that message text isn't searched", () => {
     const { input } = setup([chat("c1", "Alpha")]);
     type(input, "zebra");
-    expect(screen.getByRole("heading", { name: "No results for “zebra”" })).toBeTruthy();
+    expect(screen.getByText("No results for “zebra”")).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toBe("No results");
     expect(screen.getByText("Search covers titles and names, not message text.")).toBeTruthy();
     expect(screen.queryByRole("listbox")).toBeNull();
   });
@@ -138,5 +140,42 @@ describe("SearchDialog", () => {
     setup([chat("c1", "Alpha")]);
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("names each group for screen readers and says how many results there are", () => {
+    const { input } = setup([chat("c1", "Alpha plan"), chat("c2", "Beta plan")], [project("p1", "Plans", 2)]);
+    type(input, "plan");
+    expect(screen.getByRole("group", { name: "Chats" })).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Projects" })).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toBe("3 results");
+  });
+
+  it("leaves Enter and the arrows to an input method that is composing", () => {
+    const { input, opened } = setup([chat("c1", "Alpha plan"), chat("c2", "Beta plan")]);
+    type(input, "plan");
+    fireEvent.keyDown(input, { key: "ArrowDown", isComposing: true });
+    expect(screen.getAllByRole("option")[0]!.getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    expect(opened).toEqual([]);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+  });
+
+  it("ignores the arrows when there is nothing to choose", () => {
+    const { input, opened } = setup([]);
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(opened).toEqual([]);
+    expect(input.getAttribute("aria-activedescendant")).toBeNull();
+    expect(screen.getByText("Type to search your chats and projects.")).toBeTruthy();
+  });
+
+  it("limits a new query to five a group again after Show all", () => {
+    const many = Array.from({ length: 8 }, (_, i) => chat(`c${i}`, `Note ${i}`));
+    const { input } = setup(many);
+    type(input, "note");
+    fireEvent.click(screen.getByRole("option", { name: "Show all 8 chats" }));
+    expect(options()).toHaveLength(8);
+    type(input, "note ");
+    expect(options()).toHaveLength(6);
   });
 });

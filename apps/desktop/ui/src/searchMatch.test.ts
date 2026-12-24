@@ -28,4 +28,17 @@ describe("search matching", () => {
     expect(highlights("Café au lait", ["cafe"])).toEqual([[0, 4]]);
     expect(highlights("Un café", ["cafe"])).toEqual([[3, 7]]);
   });
+
+  it("keeps a surrogate pair whole, and an accent written as a separate mark with its letter", () => {
+    expect(highlights("Plan 😀", ["😀"])).toEqual([[5, 7]]);
+    // "e" followed by U+0301
+    expect(highlights("cafe\u0301 au lait", ["cafe"])).toEqual([[0, 5]]);
+    expect(matches("cafe\u0301", ["cafe"])).toBe(true);
+  });
+
+  it("treats a capital sigma, a sigma and a final sigma alike", () => {
+    expect(matches("ΟΔΟΣ", words("οδοσ"))).toBe(true);
+    expect(matches("οδος", words("ΟΔΟΣ"))).toBe(true);
+    expect(highlights("ΟΔΟΣ", ["οδοσ"])).toEqual([[0, 4]]);
+  });
 });

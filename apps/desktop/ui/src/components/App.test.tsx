@@ -2770,6 +2770,24 @@ describe("Search (#1496)", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
+  it("gives focus back to where it was when closed with Esc, starts empty when it opens again, and ignores a held key", async () => {
+    const { api, convs } = fakeApi();
+    convs.push(conv("c1", "Invoice follow-ups", null, 30));
+    render(<App api={api} />);
+    const box = await screen.findByLabelText("Message");
+    box.focus();
+    chord("k");
+    const input = (await screen.findByTestId("search-input")) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "invoice" } });
+    fireEvent.keyDown(window, { key: "k", metaKey: true, ctrlKey: true, repeat: true });
+    expect(screen.getByTestId("search-input")).toBeTruthy();
+    fireEvent.keyDown(input, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(box));
+    chord("k");
+    expect(((await screen.findByTestId("search-input")) as HTMLInputElement).value).toBe("");
+  });
+
   it("opens a project's page from a result", async () => {
     const { api, projects } = fakeApi();
     projects.push(proj("p1", "Thesis"));

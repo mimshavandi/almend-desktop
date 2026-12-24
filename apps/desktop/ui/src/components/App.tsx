@@ -188,6 +188,10 @@ function Shell({
   // Pinned projects (the sidebar) and chats (the top of a project's chat list), #1141.
   const [pins, setPins] = useState<Pins>({ projects: [], chats: [] });
   const [searchOpen, setSearchOpen] = useState(false);
+  const searchOpenRef = useRef(false);
+  searchOpenRef.current = searchOpen;
+  // What had focus when Search opened: it gets it back if nothing is chosen.
+  const searchReturn = useRef<HTMLElement | null>(null);
   // The project a chat that isn't created yet (no message sent) will belong to.
   const [newChatProject, setNewChatProject] = useState<Id | null>(null);
   // Unsaved project edits survive a look at a chat and back.
@@ -1261,6 +1265,13 @@ function Shell({
     });
   }, []);
 
+  // Opens Search (the row or ⌘K), not on top of another dialog, and remembers where focus was.
+  const openSearch = useCallback(() => {
+    if (document.querySelector('[role="dialog"], [role="alertdialog"]') !== null) return;
+    searchReturn.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setSearchOpen(true);
+  }, []);
+
   // Global shortcuts (design-system §7).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -1275,7 +1286,9 @@ function Shell({
         newChat();
       } else if (k === "k" && !e.shiftKey) {
         e.preventDefault();
-        setSearchOpen((v) => !v);
+        if (e.repeat) return;
+        if (searchOpenRef.current) setSearchOpen(false);
+        else openSearch();
       } else if (k === ",") {
         e.preventDefault();
         setView({ kind: "settings", route: lastSettingsRoute() });
@@ -1292,7 +1305,7 @@ function Shell({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [copyLastAnswer, newChat, stop, toggleSidebar]);
+  }, [copyLastAnswer, newChat, openSearch, stop, toggleSidebar]);
 
   // Opens a Settings page; with no route, the one the user had open last (#174).
   const goSettings = (route: SettingsRoute = lastSettingsRoute()) => setView({ kind: "settings", route });
@@ -1507,7 +1520,7 @@ function Shell({
           onTogglePinChat={togglePinChat}
           activeProject={view.kind === "project" ? view.id : null}
           projectsOpen={view.kind === "projects"}
-          onSearch={() => setSearchOpen(true)}
+          onSearch={openSearch}
           onOpenProjects={() => setView({ kind: "projects" })}
           onOpenProject={(id) => setView({ kind: "project", id })}
           onRetryProjects={() => void refreshProjects()}
@@ -1530,8 +1543,16 @@ function Shell({
         onOpenChange={setSearchOpen}
         conversations={conversations}
         projects={projects}
-        onOpenChat={(id) => void open(id)}
-        onOpenProject={(id) => setView({ kind: "project", id })}
+        returnFocusTo={searchReturn}
+        // A chosen result moves to a new view, which takes the focus itself.
+        onOpenChat={(id) => {
+          searchReturn.current = null;
+          void open(id);
+        }}
+        onOpenProject={(id) => {
+          searchReturn.current = null;
+          setView({ kind: "project", id });
+        }}
       />
       <main className="main">
         {startNotice?.kind === "not_encrypted" && noticeOpen && (

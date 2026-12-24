@@ -3,11 +3,11 @@
 // already holds: nothing is sent anywhere, and incognito chats are never listed.
 
 import { Folder, MessageSquare, Search } from "lucide-react";
-import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import type { Conversation, Id, ProjectSummary } from "../ipc/types";
 import { highlights, matches, words } from "../searchMatch";
 import { Dialog } from "./Dialog";
-import { EmptyState, ICON } from "./primitives";
+import { ICON } from "./primitives";
 
 /** How many results a group shows before "Show all". */
 const GROUP_MAX = 5;
@@ -19,6 +19,8 @@ interface Props {
   projects: ProjectSummary[];
   onOpenChat: (id: Id) => void;
   onOpenProject: (id: Id) => void;
+  /** Where focus goes when it closes without opening anything: what had it before. */
+  returnFocusTo: RefObject<HTMLElement | null>;
 }
 
 type Group = "recent" | "chats" | "projects";
@@ -29,7 +31,7 @@ type Row =
 
 const HEADING: Record<Group, string> = { recent: "Recent", chats: "Chats", projects: "Projects" };
 
-export function SearchDialog({ open, onOpenChange, conversations, projects, onOpenChat, onOpenProject }: Props) {
+export function SearchDialog({ open, onOpenChange, conversations, projects, onOpenChat, onOpenProject, returnFocusTo }: Props) {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(0);
   const [expanded, setExpanded] = useState<Group[]>([]);
@@ -37,9 +39,9 @@ export function SearchDialog({ open, onOpenChange, conversations, projects, onOp
   const listRef = useRef<HTMLUListElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // Each time the dialog opens it starts empty.
+  // Closed, it forgets what was typed: the next time it opens it starts empty.
   useEffect(() => {
-    if (open) {
+    if (!open) {
       setQuery("");
       setSelected(0);
       setExpanded([]);
@@ -97,24 +99,39 @@ export function SearchDialog({ open, onOpenChange, conversations, projects, onOp
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    // Enter and the arrows belong to an input method while it composes.
+    if (e.nativeEvent.isComposing || rows.length === 0) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       setSelected(Math.min(current + 1, last));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setSelected(Math.max(current - 1, 0));
-    } else if (e.key === "Home" && e.ctrlKey) {
-      setSelected(0);
     } else if (e.key === "Enter") {
       e.preventDefault();
       choose(rows[current]);
     }
   };
 
-  // Group headings are drawn where the group changes.
-  let shown: Group | null = null;
+  // The rows by group, each group named by its heading for screen readers.
+  const sections: { group: Group; rows: { row: Row; index: number }[] }[] = [];
+  rows.forEach((row, index) => {
+    const last = sections.at(-1);
+    if (last?.group === row.group) last.rows.push({ row, index });
+    else sections.push({ group: row.group, rows: [{ row, index }] });
+  });
+  const found = rows.filter((r) => r.kind !== "more").length;
+  const noResults = ws.length > 0 && rows.length === 0;
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} title="Search" size="medium" focusFirst={inputRef} testId="search-dialog">
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title="Search"
+      size="medium"
+      focusFirst={inputRef}
+      returnFocusTo={returnFocusTo}
+      testId="search-dialog"
+    >
       <div className="ss">
         <div className="ss-box">
           <Search {...ICON} aria-hidden="true" />
@@ -124,7 +141,7 @@ export function SearchDialog({ open, onOpenChange, conversations, projects, onOp
             role="combobox"
             aria-label="Search chats and projects"
             aria-expanded={rows.length > 0}
-            aria-controls={listId}
+            aria-controls={rows.length > 0 ? listId : undefined}
             aria-activedescendant={rows.length > 0 ? `${listId}-${current}` : undefined}
             aria-autocomplete="list"
             placeholder="Search chats and projects"
@@ -133,51 +150,59 @@ export function SearchDialog({ open, onOpenChange, conversations, projects, onOp
             onChange={(e) => {
               setQuery(e.target.value);
               setSelected(0);
+              setExpanded([]);
             }}
             onKeyDown={onKeyDown}
             data-testid="search-input"
           />
         </div>
-        {ws.length > 0 && rows.length === 0 ? (
-          <EmptyState title={`No results for “${query.trim()}”`}>Search covers titles and names, not message text.</EmptyState>
-        ) : ws.length === 0 && rows.length === 0 ? (
+        <span className="dn-visually-hidden" role="status">
+          {ws.length === 0 ? "" : noResults ? "No results" : `${found} ${found === 1 ? "result" : "results"}`}
+        </span>
+        {noResults ? (
+          <div className="dn-empty">
+            <p className="ss-empty-title">No results for “{query.trim()}”</p>
+            <p>Search covers titles and names, not message text.</p>
+          </div>
+        ) : rows.length === 0 ? (
           <p className="dn-help ss-none">Type to search your chats and projects.</p>
         ) : (
           <ul className="ss-list" id={listId} role="listbox" aria-label="Results" ref={listRef}>
-            {rows.map((row, i) => {
-              const heading = row.group !== shown ? HEADING[row.group] : null;
-              shown = row.group;
-              return (
-                <Fragment key={row.kind === "more" ? `more-${row.group}` : `${row.kind}-${row.id}`}>
-                  {heading !== null && (
-                    <li className="ss-group" role="presentation">
-                      {heading}
-                    </li>
-                  )}
-                  <li
-                    id={`${listId}-${i}`}
-                    role="option"
-                    aria-selected={i === current}
-                    className={i === current ? "ss-item is-sel" : "ss-item"}
-                    onMouseMove={() => setSelected(i)}
-                    onClick={() => choose(row)}
-                    data-testid="search-result"
-                  >
-                    {row.kind === "more" ? (
-                      <span className="ss-more">Show all {row.count}</span>
-                    ) : (
-                      <>
-                        {row.kind === "chat" ? <MessageSquare {...ICON} aria-hidden="true" /> : <Folder {...ICON} aria-hidden="true" />}
-                        <span className="ss-title">
-                          <Marked title={row.title} ws={ws} />
+            {sections.map((sec) => (
+              <li key={sec.group} role="presentation">
+                <span className="ss-group" id={`${listId}-${sec.group}`}>
+                  {HEADING[sec.group]}
+                </span>
+                <ul role="group" aria-labelledby={`${listId}-${sec.group}`} className="ss-sub">
+                  {sec.rows.map(({ row, index }) => (
+                    <li
+                      key={row.kind === "more" ? `more-${row.group}` : `${row.kind}-${row.id}`}
+                      id={`${listId}-${index}`}
+                      role="option"
+                      aria-selected={index === current}
+                      className={index === current ? "ss-item is-sel" : "ss-item"}
+                      onMouseMove={() => setSelected(index)}
+                      onClick={() => choose(row)}
+                      data-testid="search-result"
+                    >
+                      {row.kind === "more" ? (
+                        <span className="ss-more">
+                          Show all {row.count} {row.group}
                         </span>
-                        {row.context !== "" && <span className="ss-ctx">{row.context}</span>}
-                      </>
-                    )}
-                  </li>
-                </Fragment>
-              );
-            })}
+                      ) : (
+                        <>
+                          {row.kind === "chat" ? <MessageSquare {...ICON} aria-hidden="true" /> : <Folder {...ICON} aria-hidden="true" />}
+                          <span className="ss-title">
+                            <Marked title={row.title} ws={ws} />
+                          </span>
+                          {row.context !== "" && <span className="ss-ctx">{row.context}</span>}
+                        </>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </li>
+            ))}
           </ul>
         )}
         <p className="ss-foot dn-help">↑ ↓ to move · Enter to open · Esc to close</p>
