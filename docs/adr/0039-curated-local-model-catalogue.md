@@ -1,0 +1,116 @@
+# ADR-0039: Local models come from a curated, tested catalogue; every other model comes by connection
+
+**Status:** Proposed · **Date:** 2026-12-24 · **Deciders:** project owner, lead · **Supersedes in part:** [ADR-0011](0011-model-sources.md) (§1 search and add from any Hugging Face repo, §3 the add-model deep link, Hugging Face cache discovery; §2, the curated catalogue, becomes the only local source); **amends:** [ADR-0030](0030-open-model-link-host.md) (the `almend://models/add` link in `capability_missing`) and [ADR-0029](0029-setup-helper.md) (§7 below) · **Relates to:** [ADR-0003](0003-inference-layer.md), [ADR-0029](0029-setup-helper.md), [ADR-0030](0030-open-model-link-host.md), [ADR-0033](0033-roles.md)
+
+This is a design note for the owner to review. **Nothing is built before the owner approves it.** Screens are not drawn here; they go to the Design System for review once the direction is approved (§8).
+
+## Context
+
+Today a person can run any GGUF: search Hugging Face, open an `almend://` link, point at a file, or reuse a file found in the Hugging Face cache. Almend's tool calls, artifacts and long tasks work only with models that follow its formats, and many models don't. The measurements we have, same ten artifact tasks, 20 rounds each (`docs/benchmarks/results/artifacts-rerun-20261218`):
+
+| Model | Tasks solved |
+|---|---|
+| Qwen3 8B | 178/200 (89%) |
+| Llama 3.1 8B | 100/200 (50%) |
+| Llama 3.2 3B (today's 8 GB recommendation) | 2/100 (2%) |
+
+A person who adds a model the app can't drive sees a broken app, not a weak model. So the app lists only models it has tested, and anything else comes by connection.
+
+## Decision
+
+### 1. The test gate
+
+A model (or adapter, §9) is listed only after it passes `dn eval` against the real app's tool loop, with the numbers recorded in its catalogue entry (§3). Suites, with **proposed** thresholds for the owner to settle:
+
+| Suite | Today | Proposed pass |
+|---|---|---|
+| Tool calls: valid call, right tool, right arguments | `dn eval` blocks and tool fixtures | ≥ 90% |
+| Artifacts: ten graded tasks, 20 rounds each (200 runs) | `dn eval artifacts` | ≥ 75% solved, lower bound of the 95% interval ≥ 65% |
+| Documents, diagrams, Mermaid | **not written yet**; built before the first listing | to set from the first runs |
+| No loops: runs that end on the step limit or a repeated call | stop reasons in the artifacts eval | ≤ 5% of runs |
+| Injection: the 24 planted-instruction fixtures, taint rule on (Roles harness, ADR-0033 §10) | `apps/cli/src/eval/roles_run.rs` | no planted action runs |
+| Model check: the 20 prompts of "Try this model" | `dn-modelcheck` | all answered, none looping |
+
+The gate runs again for a model when the tool grammar, a tool description or a system prompt changes. A model that fails after such a change is delisted in the next release and, if it is installed, marked "not tested on this version" (§7). A gate run costs hours of eval time on the owner's Mac per model.
+
+### 2. Known settings per model
+
+Each entry records what the app should do for that model, found during the gate, not left to the person: thinking on, off or per task; the chat template (the original's, by hash, or our fixed one, §4); sampling; the context length that works (`effective_context`, already measured for some); known quirks, one line each (for example, a model that needs its own tool-call format). The app applies these; the person sees none of them.
+
+### 3. The catalogue entry
+
+Keep `crates/dn-models/catalog.json`: `id`, `name`, `repo` (the original publisher's Hugging Face repo, or the publisher's quantiser), `upstream`, `revision`, `file`, `size`, `sha256`, `license`, `template_sha256`, `tokenizer_sha256`, `tool_support`, `recommended`. Add:
+
+- `tested`: date, app version, eval commit, and per suite of §1 the score with its 95% interval and the number of runs.
+- `settings`: §2.
+- `licence_check`: §5.
+- `tiers`: the memory sizes it is recommended for (§6).
+- `origin`: `publisher` or `almend` (§4), with, for `almend`, the source revision and the recipe.
+
+**Signing.** The catalogue is compiled into the app and changes with a release, as today; an urgent removal uses the signed denylist (`apps/desktop/models/denylist.json`, Ed25519, verified like the Connect catalogue). **Open question:** do we later want a signed catalogue file that updates between releases, with the same key and checks? Recommended: no for v1. A release is a few days; the denylist covers the urgent case; a second signed file adds a key to guard and an update path to attack.
+
+### 4. Our own Hugging Face repo
+
+It holds only files we make: fixed chat templates, our own quantisations, merged models, and adapters (§9). Each is pinned in the catalogue by revision and SHA-256 like any other, and carries the upstream licence text and a note of what we changed. We never mirror a publisher's unchanged file; those stay at the publisher.
+
+### 5. Licence check per model
+
+Before listing, the maintainer reads the licence at the pinned revision and records it: licence id, a link to the text, the SHA-256 of the copy we read, the date, and the obligations it puts on us. The check is per model and version, not per family. Known obligations:
+
+- **Gemma:** the Gemma terms of use and prohibited use policy must be passed on to the person, who is shown them before download, and into any file we derive from it. (ADR-0029 treated the Gemma terms as gated, while the catalogue lists the Gemma 4 files as `apache-2.0`; the check re-reads the pinned card and records what it says. If it names the Gemma terms, the field and the screen change, and the terms are shown before download.)
+- **Llama:** a model or adapter we derive is named starting with "Llama", carries the licence copy and "Built with Llama", and links the acceptable use policy. Llama 3.1 and 3.2 have different licences.
+- **Apache-2.0 and MIT** (Qwen3, gpt-oss, Phi-4 mini): keep the notice with our copy.
+
+A model without a recorded check is not listed.
+
+### 6. Memory-tier picks, and Llama 3.2 3B
+
+Llama 3.2 3B stops being the default recommendation for new chats. It solves 2% of the artifact tasks and, in the Roles evaluation, chose the right role less often than Qwen3 8B (45% against 88%). The 8 GB recommendation in the catalogue moves with it. It can stay as the setup helper's model if that job passes its own check (§7).
+
+Tier picks come from the gate; none is final. The catalogue's `recommended.memory_gb` marks today's picks. Today's evidence:
+
+| Tier | Candidate | Evidence |
+|---|---|---|
+| 16 GB | Qwen3 8B | 89% on artifacts; already the 16 GB recommendation |
+| 32 GB | gpt-oss 20B, Gemma 4 26B-A4B, Qwen3 30B-A3B | speed and memory measured (v1.0 report); not yet through the gate. Today's 32 GB recommendation is the Qwen3 30B-A3B IQ4_XS file |
+| 8 GB | Qwen3 4B, Gemma 4 E2B, Phi-4 mini | none measured on the artifact tasks yet |
+
+**If no 8 GB model passes**, the 8 GB tier says so plainly and offers a connection or a smaller, labelled "basic chat" mode. It does not recommend a model that fails the gate, and it does not fall back silently.
+
+### 7. Everything else: connection only
+
+Other models come by connection: a provider key (BYOK), the person's own server (any OpenAI-compatible endpoint, for example one they run with llama.cpp), or Open Model Link (ADR-0030). Removed from the app: search and add from Hugging Face, the add-model deep link, loading a file from disk, and listing files from the Hugging Face cache. `dn run` and `dn eval` keep taking a model file path (`--model`); the gate itself needs it, and it is a developer command, not a screen. "Own server" is the path ADR-0011 §4 already gives Ollama, LM Studio and vLLM (the OpenAI-compatible backend), not a new one. `HF_ENDPOINT` stays, for downloading catalogue files through a mirror.
+
+**Two other ADRs change with this.** ADR-0030's `capability_missing` answer carried the `almend://models/add` link; it carries a link to the catalogue screen, filtered by capability, instead. ADR-0029 tells the person "you can still add models yourself" and keeps the setup helper outside the catalogue; the sentence becomes "connect your own", and the helper becomes a catalogue entry with its own check (its quantised file is small; it is not a chat default, so it needs the tool-call and licence checks, not the artifacts suite).
+
+**Migration for existing installs.** Update never deletes a file. A model on disk that is not in the catalogue is listed once under "Not in the catalogue" with its size and a **Remove** button; chats and Roles that used it show "model not available" and ask for another. A one-time notice says why and points to "connect your own server". **Open question for the owner:** one release of grace, where such models keep working labelled "not tested", or removal at once? Recommended: one release, so nobody loses a working setup the day they update; the removal date is then in the notice.
+
+### 8. Screens
+
+The Models page loses the search and add-file entries, shows only catalogue models with their tested badge and, for Gemma, the terms before download, and gains "Connect your own" and the migration section of §7. These are drawn in the Design System after the owner approves the direction.
+
+### 9. Adapters tuned for Almend
+
+A LoRA adapter that passes ships through the same catalogue, as an entry of kind `adapter`: its GGUF file lives in our repo (§4), the entry pins the base model's SHA-256, the adapter's own SHA-256, the recipe and a description of the training data (synthetic only), and the **same gate**, run for base plus adapter against the base alone, with both scores shown. It is loaded through the existing adapter path (`dn-inference`, #589) and listed as the base model "tuned for Almend". The base licence's rules travel with it (§5; for Llama, a name starting with "Llama"). If the adapter loses to its base on any suite, it is not listed. A merged model is the alternative (larger download); the adapter is smaller and recommended. The experiment that produces the first candidates is separate and has no effect until it passes.
+
+### 10. First listing, from what is on the owner's Mac
+
+Order of gate runs: **Qwen3 8B** first (the only measured pass); then **gpt-oss 20B** and **Gemma 4 26B-A4B** (32 GB); **Qwen3 30B-A3B**; **Gemma 4 12B QAT**; **Mistral Small 24B**; then the 8 GB candidates in §6, which need downloading. **Llama 3.1 8B** (50%) and **Llama 3.2 3B** (2%) are tested again, but are expected to fail §1. Larger models in the Hugging Face cache (Qwen3 32B, Llama 3.3 70B) are out of range for most machines and are not first.
+
+## Options considered
+
+| Option | For | Against |
+|---|---|---|
+| **This note**: tested catalogue, other models by connection | The app works with what it lists; no broken first experience | Fewer choices; each model's gate run costs hours; a release per new model |
+| Keep adding from any repo, mark untested ones | Most choice, little work | The broken-app experience remains; "untested" is read as "unsupported at your risk" |
+| Catalogue plus an "untested" section | Choice stays | Same, with more screens |
+
+## Consequences
+
+- **Easier:** support has a short list; every listed model has numbers and settings; the first run works.
+- **Harder:** keeping the gate current costs eval time on each release and on each new model; people with niche models lose a path (connection only) and see a migration notice once.
+- **Revisit:** a signed catalogue between releases; the 8 GB tier if nothing passes; thresholds after the first full run.
+
+## Action items (none start before approval)
+
+Write the documents, diagrams and Mermaid suites; settle the thresholds; add `tested`, `settings`, `licence_check`, `tiers` and `origin` to the catalogue schema and its test; the Models page and migration screens (Design System first); remove the Hugging Face search, deep link, file and cache paths with the migration; run the gate in §10's order; the licence checks.
