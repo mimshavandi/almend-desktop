@@ -2783,10 +2783,11 @@ describe("Projects", () => {
     expect(await screen.findByText("No files yet")).toBeTruthy();
     expect(screen.getByText("None yet")).toBeTruthy();
     expect(screen.getByText("Not set")).toBeTruthy();
-    // The new project is open, so the sidebar keeps it in view, marked not pinned.
-    const item = screen.getByTestId("project-item");
-    expect(item.textContent).toContain("Thesis");
-    expect(item.textContent).toContain("not pinned");
+    // It isn't pinned, so it is not under Pinned projects (#1477); the page you are on is
+    // still in the navigation: Projects is the current entry.
+    expect(screen.queryByTestId("project-item")).toBeNull();
+    expect(screen.getByText(/Nothing pinned/)).toBeTruthy();
+    expect(screen.getByTestId("open-projects").getAttribute("aria-current")).toBe("page");
   });
 
   it("shows an error with Retry when projects can't load", async () => {
@@ -3036,6 +3037,32 @@ describe("Pinned projects and chats (#1141)", () => {
     fireEvent.click(within(page).getByRole("button", { name: "Pin Work" }));
     expect(await within(sidebar).findByText(/Nothing pinned/)).toBeTruthy();
     expect(within(sidebar).queryAllByTestId("project-item")).toHaveLength(0);
+  });
+
+  it("never lists a project that isn't pinned, even while its page is open (#1477)", async () => {
+    const { api, projects, project } = fakeApi();
+    projects.push(proj("p1", "Work"), proj("p2", "Thesis"));
+    project.pins.projects.push("p1");
+    render(<App api={api} />);
+    const sidebar = await screen.findByRole("navigation", { name: "Chats" });
+    await waitFor(() => expect(within(sidebar).getAllByTestId("project-item").map((i) => i.textContent)).toEqual(["Work"]));
+    const projectsNav = within(sidebar).getByTestId("open-projects");
+    expect(projectsNav.getAttribute("aria-current")).toBeNull();
+
+    // An unpinned project's page: still one pinned row, and Projects is the current entry.
+    fireEvent.click(projectsNav);
+    const page = await screen.findByTestId("projects-page");
+    fireEvent.click(within(page).getByRole("button", { name: "Thesis" }));
+    await screen.findByRole("heading", { level: 1, name: "Thesis" });
+    expect(within(sidebar).getAllByTestId("project-item").map((i) => i.textContent)).toEqual(["Work"]);
+    expect(within(sidebar).queryByText("not pinned")).toBeNull();
+    expect(projectsNav.getAttribute("aria-current")).toBe("page");
+
+    // A pinned project's page: its own row is current, Projects is not.
+    fireEvent.click(within(sidebar).getByTestId("project-item"));
+    await screen.findByRole("heading", { level: 1, name: "Work" });
+    expect(within(sidebar).getByTestId("project-item").getAttribute("aria-current")).toBe("page");
+    expect(projectsNav.getAttribute("aria-current")).toBeNull();
   });
 
   it("pins from the project's home, and the Projects page lists pinned ones first whatever the sort", async () => {
