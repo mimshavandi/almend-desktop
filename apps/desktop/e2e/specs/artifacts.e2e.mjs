@@ -365,7 +365,7 @@ describe("artifacts", () => {
   it("a runaway model is stopped, and its artifacts don't flood the tab strip", async () => {
     await (await byTestId("new-chat")).click();
     await send("Make runaway artifacts");
-    await browser.waitUntil(async () => /Stopped: the model asked for/.test(await browser.execute(() => document.body.innerText)), {
+    await browser.waitUntil(async () => /Stopped: the model made something new with/.test(await browser.execute(() => document.body.innerText)), {
       timeout: 60_000,
       timeoutMsg: "the run was never stopped",
     });
