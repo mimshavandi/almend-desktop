@@ -24,6 +24,7 @@ import type {
   ApprovalDecision,
   ApprovalPrompt,
   ArtifactDetail,
+  LibraryRow,
   ArtifactGrant,
   ChatEvent,
   AnswerSkill,
@@ -870,10 +871,32 @@ export function createMockApi(): Api {
       onEvent({ type: "done", message_id: a.id, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 }, stop: "completed" });
     }, 200);
   };
+  // Deleted with Undo: hidden at once, like the real store (it purges them at the next start).
+  const deletedArtifacts = new Set<string>();
   const findArtifact = (cid: string, aid: string): ArtifactDetail => {
     const x = artifacts.find((y) => y.id === aid && y.conversation_id === cid);
     if (x === undefined) throw { code: "not_found", message: "That artifact isn't in this chat." };
+    if (deletedArtifacts.has(aid)) throw { code: "artifact_deleted", message: "This artifact was deleted." };
     return x;
+  };
+  const libraryRow = (x: ArtifactDetail): LibraryRow => {
+    const chat = convs.find((c) => c.id === x.conversation_id);
+    const project = projects.find((p) => p.id === chat?.project_id);
+    const last = x.versions.at(-1);
+    return {
+      id: x.id,
+      conversation_id: x.conversation_id,
+      chat_title: chat?.title ?? "Chat",
+      project_id: project?.id ?? null,
+      project_name: project?.name ?? null,
+      artifact_type: x.artifact_type,
+      title: x.title,
+      latest_n: last?.n ?? 0,
+      file_count: 0,
+      created_at: x.versions[0]?.created_at ?? iso(),
+      updated_at: last?.created_at ?? iso(),
+      excerpt: ["markdown", "code", "mermaid"].includes(x.artifact_type.kind) ? (last?.content.slice(0, 160) ?? null) : null,
+    };
   };
 
   const knowledge: { offer: KnowledgeStatus["offer"]; started: number | null; state: DownloadState } = {
@@ -2053,6 +2076,50 @@ export function createMockApi(): Api {
         .filter((x) => x.conversation_id === cid)
         .map((x) => ({ id: x.id, conversation_id: cid, artifact_type: x.artifact_type, title: x.title, latest_n: x.versions.at(-1)?.n ?? 0, created_at: x.versions[0]?.created_at ?? iso(), updated_at: x.versions.at(-1)?.created_at ?? iso() })),
     getArtifact: async (cid, aid) => structuredClone(findArtifact(cid, aid)),
+    listAllArtifacts: async (query = null) => {
+      const q = query ?? {};
+      const live = artifacts
+        .filter((x) => !deletedArtifacts.has(x.id) && !deleted.has(x.conversation_id))
+        .filter((x) => convs.find((c) => c.id === x.conversation_id)?.incognito !== true)
+        .map(libraryRow)
+        .filter((r) => q.project_id === undefined || (q.project_id === "none" ? r.project_id === null : r.project_id === q.project_id));
+      const words = (q.search ?? "").toLowerCase().split(/\s+/).filter((w) => w !== "");
+      const rows = live
+        .filter((r) => (q.kinds === undefined || q.kinds.length === 0 || q.kinds.includes(r.artifact_type.kind)))
+        .filter((r) => words.every((w) => r.title.toLowerCase().includes(w)))
+        .sort((a, b) =>
+          q.sort === "name"
+            ? a.title.localeCompare(b.title)
+            : q.sort === "created"
+              ? b.created_at.localeCompare(a.created_at)
+              : b.updated_at.localeCompare(a.updated_at),
+        );
+      const from = q.cursor === undefined ? 0 : Number(q.cursor);
+      const limit = q.limit ?? 50;
+      const items = rows.slice(from, from + limit);
+      return { items, next_cursor: from + limit < rows.length ? String(from + limit) : null, total: rows.length, total_unfiltered: live.length };
+    },
+    renameArtifact: async (cid, aid, title) => {
+      const x = findArtifact(cid, aid);
+      const t = title.trim();
+      if (t === "") throw { code: "invalid", message: "An artifact needs a name." };
+      x.title = t;
+      return { id: x.id, conversation_id: cid, artifact_type: x.artifact_type, title: x.title, latest_n: x.versions.at(-1)?.n ?? 0, created_at: x.versions[0]?.created_at ?? iso(), updated_at: iso() };
+    },
+    deleteArtifact: async (cid, aid) => {
+      findArtifact(cid, aid);
+      deletedArtifacts.add(aid);
+      return null;
+    },
+    restoreArtifact: async (_cid, aid) => {
+      deletedArtifacts.delete(aid);
+      return null;
+    },
+    // The browser mock has no save dialog: it behaves as if the person closed it.
+    exportArtifact: async (cid, aid) => {
+      findArtifact(cid, aid);
+      return { status: "cancelled", made_safe: false };
+    },
     // The browser mock has no bridge: every request is refused, as with no grant.
     artifactPermissions: async (_cid, aid) => ({
       grants: artifactGrants.filter((g) => g.id === aid).map(({ id: _, ...g }) => g),

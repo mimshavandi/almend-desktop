@@ -41,6 +41,15 @@ When the model makes or changes an artifact, a card appears in its answer with t
 
 Each artifact runs in a sealed-off frame: it can't reach your files, the rest of the app or the internet, unless you allow network access for it (see below).
 
+## The Artifacts page
+
+**Artifacts** in the sidebar, under Projects, lists every artifact of every chat in one place, so you can find one without remembering which chat made it. Chats in Recently deleted and incognito chats are not included.
+
+- **Find:** type part of a title in **Search artifacts**, or narrow the list with **Type** and **Project**. **Sort by** changes the order (recent activity, name, date created). The line under the filters says how many there are, or how many matched, such as "3 of 12 artifacts". **Grid** and **List** change the layout; Almend remembers your choice.
+- **Each card** shows the artifact's type, its title, the project and chat it came from, and when it last changed. For a document, a diagram or code it also shows the first lines of the text. Nothing is run or drawn from an artifact on this page, so a web page or an app only runs when you open it.
+- **Open** (select the card) goes to the artifact's chat and shows it in the artifact pane. The **More actions** menu on a card has Open, **Go to chat**, **Copy** (the latest version's text; for an artifact with several files use Save as…), **Save as…** (asks where to save; a script is saved as plain text so it can't run by accident), **Rename** and **Delete**.
+- **Delete** removes the artifact at once and offers **Undo** for ten seconds. After that it stays restorable until the next time Almend starts.
+
 ## Versions
 
 Each time the model changes an artifact, it becomes a new version. Open the **…** menu at the top right of the artifact and use **Versions**, or **Previous version** and **Next version**, to look at earlier ones. The shortcuts ⌥⌘← and ⌥⌘→ do the same on a Mac (Ctrl+Alt+← and → on Windows and Linux). When you're looking at an older version, the pane says which version is the latest, and **Back to latest** takes you there.

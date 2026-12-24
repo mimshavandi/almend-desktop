@@ -34,6 +34,9 @@ import type {
   ArtifactGrant,
   ArtifactPermissionsView,
   ArtifactSummary,
+  ExportResult,
+  LibraryPage,
+  LibraryQuery,
   LocalModelEvent,
   CheckEvent,
   CheckResult,
@@ -359,6 +362,11 @@ interface Commands {
   reopen_unknown_outcome: { args: { key: string }; ret: null };
   list_artifacts: { args: { conversationId: Id }; ret: ArtifactSummary[] };
   get_artifact: { args: { conversationId: Id; artifactId: Id }; ret: ArtifactDetail };
+  list_all_artifacts: { args: { query: LibraryQuery | null }; ret: LibraryPage };
+  rename_artifact: { args: { conversationId: Id; artifactId: Id; title: string }; ret: ArtifactSummary };
+  delete_artifact: { args: { conversationId: Id; artifactId: Id }; ret: null };
+  restore_artifact: { args: { conversationId: Id; artifactId: Id }; ret: null };
+  export_artifact: { args: { conversationId: Id; artifactId: Id; version: number | null }; ret: ExportResult };
   rollback_artifact: {
     args: { conversationId: Id; artifactId: Id; toVersion: number };
     ret: ArtifactDetail;
@@ -761,6 +769,16 @@ export const api = {
   listArtifacts: (conversationId: Id) => call("list_artifacts", { conversationId }),
   getArtifact: (conversationId: Id, artifactId: Id) =>
     call("get_artifact", { conversationId, artifactId }),
+  /** The Artifacts page: every artifact of every chat, one filtered and sorted page at a time. */
+  listAllArtifacts: (query: LibraryQuery | null = null) => call("list_all_artifacts", { query }),
+  renameArtifact: (conversationId: Id, artifactId: Id, title: string) =>
+    call("rename_artifact", { conversationId, artifactId, title }),
+  /** Hidden at once, gone for good at the next start; `restoreArtifact` is its Undo. */
+  deleteArtifact: (conversationId: Id, artifactId: Id) => call("delete_artifact", { conversationId, artifactId }),
+  restoreArtifact: (conversationId: Id, artifactId: Id) => call("restore_artifact", { conversationId, artifactId }),
+  /** Asks where to save, then writes the artifact there (`version`: the latest when none). */
+  exportArtifact: (conversationId: Id, artifactId: Id, version: number | null = null) =>
+    call("export_artifact", { conversationId, artifactId, version }),
   rollbackArtifact: (conversationId: Id, artifactId: Id, toVersion: number) =>
     call("rollback_artifact", { conversationId, artifactId, toVersion }),
   artifactPermissions: (conversationId: Id, artifactId: Id) =>

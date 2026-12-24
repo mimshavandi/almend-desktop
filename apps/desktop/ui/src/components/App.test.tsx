@@ -781,10 +781,43 @@ function fakeApi() {
       responses.push([requestId, decision]);
       return null;
     },
-    listArtifacts: async (cid) =>
-      artifacts
+    // Like a real call, it answers after the page has rendered (a microtask would not).
+    listArtifacts: async (cid) => {
+      await new Promise((r) => setTimeout(r, 0));
+      return artifacts
         .filter((a) => a.conversation_id === cid)
-        .map((a) => ({ id: a.id, conversation_id: cid, artifact_type: a.artifact_type, title: a.title, latest_n: a.versions.length, created_at: "", updated_at: "" })),
+        .map((a) => ({ id: a.id, conversation_id: cid, artifact_type: a.artifact_type, title: a.title, latest_n: a.versions.length, created_at: "", updated_at: "" }));
+    },
+    listAllArtifacts: async () => {
+      const items = artifacts.map((a) => {
+        const chat = convs.find((c) => c.id === a.conversation_id);
+        const project = projects.find((p) => p.id === chat?.project_id);
+        return {
+          id: a.id,
+          conversation_id: a.conversation_id,
+          chat_title: chat?.title ?? "Chat",
+          project_id: project?.id ?? null,
+          project_name: project?.name ?? null,
+          artifact_type: a.artifact_type,
+          title: a.title,
+          latest_n: a.versions.length,
+          file_count: 0,
+          created_at: "2026-12-01T10:00:00Z",
+          updated_at: "2026-12-02T10:00:00Z",
+          excerpt: null,
+        };
+      });
+      return { items, next_cursor: null, total: items.length, total_unfiltered: items.length };
+    },
+    renameArtifact: async (cid, aid, title) => {
+      const a = artifacts.find((x) => x.id === aid);
+      if (!a) throw { code: "not_found", message: "gone" };
+      a.title = title;
+      return { id: aid, conversation_id: cid, artifact_type: a.artifact_type, title, latest_n: a.versions.length, created_at: "", updated_at: "" };
+    },
+    deleteArtifact: async () => null,
+    restoreArtifact: async () => null,
+    exportArtifact: async () => ({ status: "cancelled", made_safe: false }),
     getArtifact: async (_cid, aid) => {
       const a = artifacts.find((x) => x.id === aid);
       if (!a) throw { code: "not_found", message: "gone" };
@@ -2745,6 +2778,56 @@ const conv = (id: string, title: string, project_id: string | null, updated_at =
   incognito: false,
   created_at: 0,
   updated_at,
+});
+
+describe("Artifacts page (#1498)", () => {
+  const html = (id: string, conversation_id: string, title: string) => ({
+    id,
+    conversation_id,
+    artifact_type: { kind: "html" as const },
+    title,
+    versions: [{ n: 1, content: "<h1>Hi</h1>", author: "model" as const, parent_n: null, message_id: null, created_at: "2026-12-01T10:00:00Z", model: "local:dev-fake" }],
+  });
+
+  it("opens from the sidebar, lists artifacts of every chat, and a card opens it in its own chat's pane", async () => {
+    const { api, convs, artifacts } = fakeApi();
+    convs.push(conv("c1", "Invoice follow-ups", null, 30), conv("c2", "Landing page", null, 20));
+    artifacts.push(html("a1", "c1", "Chaser email"), html("a2", "c2", "Pricing page"));
+    render(<App api={api} />);
+    const row = await screen.findByTestId("open-artifacts");
+    expect(row.textContent).toBe("Artifacts");
+    fireEvent.click(row);
+    expect(await screen.findByRole("heading", { level: 1, name: "Artifacts" })).toBeTruthy();
+    expect(row.getAttribute("aria-current")).toBe("page");
+    expect(await screen.findAllByTestId("library-item")).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "Pricing page" }));
+    await waitFor(() => expect(screen.queryByTestId("artifacts-page")).toBeNull());
+    await waitFor(() => expect(shown.artifacts.at(-1)?.id).toBe("a2"));
+    expect(row.getAttribute("aria-current")).toBeNull();
+    expect(screen.getByTestId("artifact-host").hidden).toBe(false);
+  });
+
+  it("goes to the chat from a card's menu without picking an artifact", async () => {
+    const { api, convs, artifacts } = fakeApi();
+    convs.push(conv("c1", "Invoice follow-ups", null, 30));
+    artifacts.push(html("a1", "c1", "Chaser email"));
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByTestId("open-artifacts"));
+    fireEvent.keyDown(await screen.findByRole("button", { name: "More actions for “Chaser email”" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Go to chat" }));
+    await waitFor(() => expect(screen.queryByTestId("artifacts-page")).toBeNull());
+    expect((await screen.findAllByText("Invoice follow-ups")).length).toBeGreaterThan(0);
+  });
+
+  it("shows an empty library with a way to start a chat", async () => {
+    const { api } = fakeApi();
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByTestId("open-artifacts"));
+    expect(await screen.findByText("No artifacts yet")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "New chat" }));
+    await waitFor(() => expect(screen.queryByTestId("artifacts-page")).toBeNull());
+  });
 });
 
 describe("Search (#1496)", () => {

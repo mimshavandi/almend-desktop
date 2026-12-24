@@ -1,4 +1,4 @@
-import { Folder, FolderOpen, MessageSquarePlus, MoreHorizontal, Search, Settings } from "lucide-react";
+import { Folder, FolderOpen, LayoutTemplate, MessageSquarePlus, MoreHorizontal, Search, Settings } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { errorMessage, type AddonViewSummary, type Conversation, type Id, type ProjectSummary } from "../ipc/types";
 import { mod } from "../platform";
@@ -28,6 +28,9 @@ interface Props {
   /** Opens the search dialog (⌘K). */
   onSearch: () => void;
   onOpenProjects: () => void;
+  /** The Artifacts page is open. */
+  artifactsOpen: boolean;
+  onOpenArtifacts: () => void;
   onOpenProject: (id: Id) => void;
   onRetryProjects: () => void;
   /** Add-on views that have their own sidebar entry, and the one open (ADR-0013 §9.3). */
@@ -118,6 +121,17 @@ export function Sidebar(p: Props) {
       >
         <FolderOpen {...ICON} aria-hidden="true" />
         Projects
+      </button>
+
+      <button
+        type="button"
+        className={p.artifactsOpen ? "nav active" : "nav"}
+        aria-current={p.artifactsOpen ? "page" : undefined}
+        onClick={p.onOpenArtifacts}
+        data-testid="open-artifacts"
+      >
+        <LayoutTemplate {...ICON} aria-hidden="true" />
+        Artifacts
       </button>
 
       <span className="dn-visually-hidden" role="status">

@@ -1395,6 +1395,58 @@ export interface ArtifactDetail {
   versions: ArtifactVersionView[];
 }
 
+// ---- the Artifacts library (apps/desktop/src/artifact_library.rs)
+
+/** The type kinds the library filters by. */
+export type LibraryKind = "html" | "react" | "svg" | "mermaid" | "markdown" | "code" | "doc";
+export type LibrarySort = "recent" | "name" | "created";
+
+/** What a page asks for; every field may be left out. */
+export interface LibraryQuery {
+  /** A page's `next_cursor`; none for the first page. */
+  cursor?: string;
+  limit?: number;
+  kinds?: LibraryKind[];
+  /** Words in the title. */
+  search?: string;
+  /** A project's id, or `"none"` for chats outside any project. */
+  project_id?: string;
+  sort?: LibrarySort;
+}
+
+/** One artifact as a card needs it: no contents, only a short plain-text excerpt of a text type. */
+export interface LibraryRow {
+  id: Id;
+  conversation_id: Id;
+  chat_title: string;
+  project_id: Id | null;
+  project_name: string | null;
+  artifact_type: ArtifactType;
+  title: string;
+  latest_n: number;
+  /** 0 for a single-file artifact. */
+  file_count: number;
+  created_at: string;
+  updated_at: string;
+  excerpt: string | null;
+}
+
+export interface LibraryPage {
+  items: LibraryRow[];
+  next_cursor: string | null;
+  /** How many match the filters. */
+  total: number;
+  /** How many there are without a filter (the project filter included). */
+  total_unfiltered: number;
+}
+
+/** Where "Save as…" ended: written, or the person closed the dialog. */
+export interface ExportResult {
+  status: "saved" | "cancelled";
+  /** A name was changed to be safe (`.txt` added to a script's). */
+  made_safe: boolean;
+}
+
 // ---- add-ons (ADR-0013; apps/desktop/src/addons)
 
 /** A permission an add-on can ask for. */
