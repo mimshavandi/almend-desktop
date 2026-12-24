@@ -19,6 +19,7 @@
 //! - [`removal`]: removing a member or device, and leaving (§6).
 //! - [`marks`]: urgent removal, before the steward confirms (Amendment A2).
 //! - [`standby`]: the backup owner's takeover claim (Amendment A1.2).
+//! - [`takeover`]: following a takeover, and races with the old steward (A1.2–A1.4).
 
 pub mod chain;
 pub mod change;
@@ -26,6 +27,7 @@ pub mod marks;
 pub mod removal;
 pub mod request;
 pub mod standby;
+pub mod takeover;
 pub mod verdict;
 
 pub use chain::{Chain, CutoffAt, Device, Entry, Event, Member, StewardChain};

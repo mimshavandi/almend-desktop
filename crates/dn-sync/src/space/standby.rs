@@ -346,6 +346,25 @@ pub fn copy_to(
     Some((standby, chain.device(standby)?.mailbox.clone()))
 }
 
+/// `claim` with its fields edited by `edit`, signed again by `by`: for tests of claims no
+/// honest standby makes.
+#[cfg(test)]
+pub(crate) fn resign(
+    by: &DeviceKeys,
+    claim: &SignedClaim,
+    edit: impl FnOnce(&mut serde_json::Value),
+) -> SignedClaim {
+    let json = claim.bytes.strip_prefix(CLAIM_PREFIX).unwrap();
+    let mut v: serde_json::Value = serde_json::from_slice(json).unwrap();
+    edit(&mut v);
+    let mut bytes = CLAIM_PREFIX.to_vec();
+    bytes.extend(canonical_json(&v).unwrap());
+    SignedClaim {
+        signature: by.sign(&bytes),
+        bytes,
+    }
+}
+
 pub(crate) const MIGRATION: &str = "
 -- Takeover claims this device checked (ADR-0035 Amendment A1.2), with when it first saw each
 -- on its own clock: a device follows a takeover only 24 hours after that.
