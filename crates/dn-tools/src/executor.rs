@@ -1351,6 +1351,14 @@ impl Executor {
     fn check_result(cap: &McpCapability, out: &McpCallOutput) -> Result<(), ToolError> {
         use crate::schema_check::{Refused, check};
         let (Some(schema), Some(value)) = (&cap.spec.output_schema, &out.structured_content) else {
+            if cap.spec.output_schema.is_some() {
+                // The server promised a shape and sent none: nothing to check, and the person
+                // and the model get the text as before; the developer is told.
+                tracing::warn!(
+                    capability = %cap.spec.id,
+                    "the tool declares an outputSchema but returned no structuredContent"
+                );
+            }
             return Ok(());
         };
         let why = match check(schema, value) {
