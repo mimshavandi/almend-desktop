@@ -824,7 +824,7 @@ mod tests {
             }
             if skill.allowed_tools.is_empty() {
                 for f in files {
-                    let raw = std::fs::read_to_string(&f).unwrap();
+                    let raw = std::fs::read_to_string(&f).unwrap().replace("\r\n", "\n");
                     assert!(
                         raw.contains("\n# Text-only on purpose")
                             && raw.contains("\nallowed-tools: []\n")
