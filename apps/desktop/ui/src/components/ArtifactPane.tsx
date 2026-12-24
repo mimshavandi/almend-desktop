@@ -108,12 +108,12 @@ export function TypeIcon({ type }: { type: ArtifactType }): ReactElement {
 
 /**
  * App shortcuts (App.tsx, design-system §7) that still work while the artifact has focus: new
- * chat, settings, sidebar. Artifact code can post a "key" report without any key being pressed,
+ * chat, search, settings, sidebar. Artifact code can post a "key" report without any key being pressed,
  * so only shortcuts that just move around the app are passed on. Stop (⌘/Ctrl+.) and copy last
  * answer (⌘/Ctrl+Shift+C) are not: a forged report could cancel every answer or overwrite the
  * clipboard.
  */
-export const FRAME_SHORTCUTS: ReadonlySet<string> = new Set(["n", ",", "\\"]);
+export const FRAME_SHORTCUTS: ReadonlySet<string> = new Set(["n", "k", ",", "\\"]);
 
 /** Forwarded shortcuts closer together than this are dropped (a forged report can't loop one). */
 export const FRAME_SHORTCUT_GAP_MS = 500;
