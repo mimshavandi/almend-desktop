@@ -1,5 +1,7 @@
 /* The base layer html and react artifacts start from (ADR-0024 Amendment D): one cascade layer at the lowest priority, :where() selectors only, the allowlisted --dn- tokens only. Source of artifact-base.ts; scripts/build.mjs checks it (D.8). */
 @layer dn-base {
+  :where(*, ::before, ::after) { box-sizing: border-box; }
+  :where(html) { overflow-x: hidden; }
   :where(body) { margin: 0; padding: var(--dn-space-4); background: var(--dn-color-bg); color: var(--dn-color-text); font: var(--dn-weight-regular) var(--dn-text-md)/var(--dn-leading-md) var(--dn-font-sans); }
   :where(h1, h2, h3, h4, h5, h6) { margin: var(--dn-space-4) 0 var(--dn-space-2); font-weight: var(--dn-weight-semibold); color: var(--dn-color-text); }
   :where(h1) { font-size: var(--dn-text-2xl); line-height: var(--dn-leading-2xl); }

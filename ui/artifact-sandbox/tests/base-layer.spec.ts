@@ -14,7 +14,7 @@ const base = (html: string): string | null => /<style id="dn-base">([^<]*)<\/sty
 // Pinned: a change to the sheet changes this and must be made on purpose (rerun
 // `node ui/design-tokens/scripts/build.mjs`, then update the hash). This test is the pin: the build checks the rules, not the text. The card the owner approved
 // (docs/design/artifact-base.html) is built from the same source file.
-const GOLDEN = "314a16872481bafba12495e9d953b725bee6a2f39d63fe0ffe855d5f2872a83d";
+const GOLDEN = "14ee880610c2366c44dd343f72c30ef23dc91e7fac61bf4bb5699050773398b5";
 
 test("only html and react documents get the base layer, after the starter tokens, whatever the settings", () => {
   for (const [kind, content] of [["html", "<p>a</p>"], ["react", "x"], ["svg", "<svg></svg>"], ["markdown", "# a"], ["mermaid", "graph TD; A-->B"], ["code", "x"]] as const) {
@@ -150,6 +150,38 @@ test("unlayered page CSS wins for padding too, and a page that redeclares the la
   const y = await style(f, "#y", ["background-color", "min-height"]);
   expect(y["background-color"]).toBe("rgb(0, 128, 0)");
   expect(y["min-height"]).toBe("32px");
+});
+
+test("a full-width box with padding and a border doesn't make the page scroll sideways", async ({ page }) => {
+  await page.goto("/demo/index.html");
+  await show(page, { kind: "html" }, `<div id="w" style="width:100%;padding:24px;border:2px solid #888">wide</div><input id="i" style="width:100%;padding:12px">`);
+  const f = frame(page);
+  await expect(f.locator("#w")).toBeVisible();
+  const over = await f.locator("html").evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(over).toBeLessThanOrEqual(0);
+  // The page's own overflow still wins.
+  await show(page, { kind: "html" }, `<style>html{overflow-x:scroll}</style><p>x</p>`);
+  await expect(f.getByText("x")).toBeVisible();
+  expect(await f.locator("html").evaluate((el) => getComputedStyle(el).overflowX)).toBe("scroll");
+});
+
+test("a React artifact with no styling gets the app's font, a filled button and no sideways scroll", async ({ page }) => {
+  await page.goto("/demo/index.html");
+  await show(
+    page,
+    { kind: "react" },
+    `export default function App() {
+  return (<div><h1>Snake</h1><canvas id="c" width="900" height="300" /><p><button>Pause</button></p></div>);
+}`,
+  );
+  const f = frame(page);
+  await expect(f.getByRole("button", { name: "Pause" })).toBeVisible();
+  const b = await style(f, "button", ["background-color", "color"]);
+  const h = await style(f, "h1", ["font-family"]);
+  expect(h["font-family"]).not.toMatch(/^(Times|serif)/i);
+  // A filled button: its background is not the browser's grey or transparent.
+  expect(b["background-color"]).not.toMatch(/rgba\(0, 0, 0, 0\)|rgb\(239, 239, 239\)/);
+  expect(await f.locator("html").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
 });
 
 test("the common reset keeps the page readable", async ({ page }) => {
