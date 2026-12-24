@@ -57,12 +57,21 @@ final class AppModel {
         }
     }
 
-    /// Application Support/demios-phone.db, readable only while the phone is unlocked.
+    /// Application Support/almend-phone.db, readable only while the phone is unlocked. A
+    /// database the earlier build named `demios-phone.db` is renamed first (its side files
+    /// first, the database itself last, so an interrupted rename is finished next start).
     private static func storePath() throws -> String {
         let fm = FileManager.default
         let dir = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         try fm.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: dir.path)
-        return dir.appendingPathComponent("demios-phone.db").path
+        for suffix in ["-wal", "-shm", ""] {
+            let old = dir.appendingPathComponent("demios-phone.db" + suffix)
+            let new = dir.appendingPathComponent("almend-phone.db" + suffix)
+            if fm.fileExists(atPath: old.path) && !fm.fileExists(atPath: new.path) {
+                try fm.moveItem(at: old, to: new)
+            }
+        }
+        return dir.appendingPathComponent("almend-phone.db").path
     }
 
     func reloadPaired() {

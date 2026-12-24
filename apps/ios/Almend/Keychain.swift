@@ -5,12 +5,14 @@ import Security
 /// Items stay on this device: `WhenUnlockedThisDeviceOnly`, never synced to iCloud or
 /// restored from a backup to another phone.
 final class Keychain: KeyStore, @unchecked Sendable {
-    private let service = "io.demios.phone"
+    private let service = "ai.almend.phone"
+    /// What the earlier build called this phone's keychain service: read once, then moved.
+    private let oldService = "io.demios.phone"
 
-    private func query(_ name: String) -> [String: Any] {
+    private func query(_ name: String, service: String? = nil) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
+            kSecAttrService as String: service ?? self.service,
             kSecAttrAccount as String: name,
             kSecAttrSynchronizable as String: kCFBooleanFalse as Any,
         ]
@@ -21,8 +23,8 @@ final class Keychain: KeyStore, @unchecked Sendable {
         return .Keychain(reason: text)
     }
 
-    func get(name: String) throws -> String? {
-        var q = query(name)
+    private func read(_ name: String, service: String) throws -> String? {
+        var q = query(name, service: service)
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
@@ -38,6 +40,21 @@ final class Keychain: KeyStore, @unchecked Sendable {
         default:
             throw failure(status)
         }
+    }
+
+    /// An item under the current service; one only under the earlier service is moved to the
+    /// current one first (written, read back, then removed from the old), and any failure of
+    /// that is thrown, never skipped.
+    func get(name: String) throws -> String? {
+        if let found = try read(name, service: service) { return found }
+        guard let old = try read(name, service: oldService) else { return nil }
+        try set(name: name, value: old)
+        guard try read(name, service: service) == old else {
+            throw MobileError.Keychain(reason: "an item moved from the earlier version isn't readable")
+        }
+        let status = SecItemDelete(query(name, service: oldService) as CFDictionary)
+        if status != errSecSuccess && status != errSecItemNotFound { throw failure(status) }
+        return old
     }
 
     func set(name: String, value: String) throws {
