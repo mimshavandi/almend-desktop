@@ -108,6 +108,8 @@ pub fn line(e: &Entry, chat_title: Option<&str>) -> String {
         "arguments": e.arguments,
         "fingerprint": e.fingerprint,
         "via_device": e.via_device,
+        // What the row's content came from: a line outlives a later revocation, so it says.
+        "origins": (!e.origins.is_empty()).then(|| e.origins.to_json()).flatten(),
     })
     .to_string()
 }
@@ -138,6 +140,7 @@ mod tests {
             settle_key: Some("SECRET-KEY".into()),
             confirmed: false,
             answered_at_ms: None,
+            origins: Default::default(),
         }
     }
 
@@ -172,6 +175,23 @@ mod tests {
         assert_eq!(v["result"], "done");
         assert_eq!(v["who"]["chat"], "Trip");
         assert!(!l.contains("SECRET-KEY"));
+    }
+
+    #[test]
+    fn a_row_from_a_connected_service_says_where_it_came_from() {
+        let mut e = entry(0, "a", Outcome::Done);
+        e.origins = dn_core::origin::Origins::one(
+            dn_core::origin::OriginId::mcp("mail").unwrap(),
+            dn_core::origin::Stamp {
+                generation: 1,
+                first_at_ms: 1,
+            },
+        );
+        let v: serde_json::Value = serde_json::from_str(&line(&e, None)).unwrap();
+        assert!(v["origins"].as_str().unwrap().contains("mail"));
+        let plain: serde_json::Value =
+            serde_json::from_str(&line(&entry(0, "a", Outcome::Done), None)).unwrap();
+        assert!(plain["origins"].is_null());
     }
 
     #[test]
