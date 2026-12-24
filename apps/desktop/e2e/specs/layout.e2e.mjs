@@ -22,17 +22,26 @@ async function send(text) {
   await browser.keys("Enter");
 }
 
-/** Sizes the window and waits until the page is that wide. */
-async function resizeTo(width) {
-  await browser.setWindowSize(width, 820);
+/**
+ * Sizes the window until the page is at least `min` CSS pixels wide (never narrower: below
+ * 1024 the artifact pane overlays the chat and the check would be about another layout). The
+ * window frame can make the page a few pixels narrower than the window, so the window grows
+ * a little at a time.
+ */
+async function resizeTo(width, min = width) {
   let last = 0;
-  await browser.waitUntil(
-    async () => {
-      last = await browser.execute(() => window.innerWidth);
-      return Math.abs(last - width) <= SLACK;
-    },
-    { timeout: 10_000, interval: 100, timeoutMsg: `asked for ${width}px; the page is ${last}px wide` },
-  );
+  for (const extra of [0, 8, 16, 32, 64]) {
+    await browser.setWindowSize(width + extra, 820);
+    await browser.waitUntil(
+      async () => {
+        last = await browser.execute(() => window.innerWidth);
+        return last >= min;
+      },
+      { timeout: 3_000, interval: 100 },
+    ).catch(() => {});
+    if (last >= min) return last;
+  }
+  throw new Error(`asked for ${width}px (at least ${min}); the page is ${last}px wide`);
 }
 
 /** What the message list and the wide parts of the last answer measure, in CSS pixels. */
@@ -49,12 +58,18 @@ function measure() {
       table: box(answer.querySelector(".md-table")),
       link: box(answer.querySelector("a")),
       pane: document.querySelector('[data-testid="artifact-pane"]') !== null,
+      // "fixed" is the narrow layout, where the pane covers the chat.
+      paneLayout: (() => {
+        const pane = document.querySelector('[data-testid="artifact-pane"]');
+        return pane === null ? null : getComputedStyle(pane.closest(".artifacts") ?? pane).position;
+      })(),
     };
   });
 }
 
 describe("a wide reply (#1537)", () => {
-  after(async () => resizeTo(WIDE));
+  // The suite holds the window at 1280 (wdio.conf.mjs allows 100px less for a window frame).
+  after(async () => resizeTo(WIDE, WIDE - 100));
 
   it("keeps the message list from scrolling sideways, with the artifact pane open", async () => {
     await (await byTestId("new-chat")).waitForExist({ timeout: 60_000 });
@@ -66,11 +81,15 @@ describe("a wide reply (#1537)", () => {
     await finalAnswer(1, END);
     expect((await $$('[data-testid="message-assistant"]')).length).toBeGreaterThan(1);
 
-    for (const width of [WIDE, 1024]) {
-      await resizeTo(width);
+    for (const [width, min] of [[WIDE, WIDE - 100], [1024, 1024]]) {
+      const inner = await resizeTo(width, min);
       const m = await measure();
-      const at = `at ${width}px: ${JSON.stringify(m)}`;
+      const at = `at ${inner}px: ${JSON.stringify(m)}`;
+      for (const part of ["list", "code", "table", "link"]) {
+        expect(m[part], `no ${part} in the last answer (is it the wide reply?) ${at}`).not.toBeNull();
+      }
       expect(m.pane, `the artifact pane is open ${at}`).toBe(true);
+      expect(m.paneLayout, `the pane sits next to the chat, not over it ${at}`).not.toBe("fixed");
       // The message list does not scroll sideways.
       expect(m.list.scrollWidth, `the message list scrolls sideways ${at}`).toBeLessThanOrEqual(m.list.clientWidth);
       // The code block and the table are each wider inside than they are shown, and stay in the list.

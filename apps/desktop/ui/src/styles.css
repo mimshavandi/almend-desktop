@@ -405,7 +405,7 @@ kbd { font-family: var(--dn-font-sans); font-size: var(--dn-text-xs); color: var
 .msg-footer .dn-badge { margin-left: var(--dn-space-1); }
 
 .md > :first-child { margin-top: 0; }
-.md > :last-child { margin-bottom: 0; }
+.md > :last-child, .md > .md-table:last-child { margin-bottom: 0; }
 .md p, .md ul, .md ol, .md blockquote, .md pre, .md .md-table { margin: 0 0 var(--dn-space-3); }
 .md h1, .md h2, .md h3 { font-size: var(--dn-text-lg); line-height: var(--dn-leading-lg); font-weight: var(--dn-weight-semibold); margin: var(--dn-space-4) 0 var(--dn-space-2); }
 .md blockquote { border-left: 2px solid var(--dn-color-border-strong); padding-left: var(--dn-space-3); color: var(--dn-color-text-muted); }

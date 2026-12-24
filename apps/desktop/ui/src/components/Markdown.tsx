@@ -51,8 +51,6 @@ export function Markdown({ source, onOpenLink }: { source: string; onOpenLink?: 
     // A table that scrolls sideways can be reached from the keyboard.
     ref.current?.querySelectorAll(".md-table").forEach((box) => {
       box.setAttribute("tabindex", "0");
-      box.setAttribute("role", "region");
-      box.setAttribute("aria-label", "Table");
     });
     ref.current?.querySelectorAll("pre.code").forEach((pre) => {
       if (pre.querySelector("button.code-copy") !== null) return;
