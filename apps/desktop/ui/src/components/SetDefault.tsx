@@ -13,7 +13,7 @@ import { Badge, Button, ICON } from "./primitives";
 export interface Defaults {
   catalog: ModelCatalog;
   /** Saves `modelRef` as `slot`'s model and confirms it ("Now used for Chat"). */
-  setDefault: (slot: SlotInfo, modelRef: string) => void;
+  setDefault: (slot: SlotInfo, modelRef: string, name: string) => void;
 }
 
 export const DefaultsContext = createContext<Defaults | null>(null);
@@ -50,17 +50,17 @@ export function SetDefault({
     <>
       {tasks.filter(isDefault).map((slot) => (
         <Badge key={slot.slot_id} tone="accent">
-          Default for {slot.slot_id === "chat" ? "new chats" : slot.label}
+          Default for {useFor(slot)}
         </Badge>
       ))}
       {open.length === 1 && (
         <Button
           size="sm"
-          aria-label={`Use for ${open[0]!.label} (${name})`}
-          onClick={() => d.setDefault(open[0]!, modelRef)}
+          aria-label={`Use for ${useFor(open[0]!)} (${name})`}
+          onClick={() => d.setDefault(open[0]!, modelRef, name)}
           {...tourMark("button")}
         >
-          Use for {open[0]!.label}
+          Use for {useFor(open[0]!)}
         </Button>
       )}
       {open.length > 1 && (
@@ -74,7 +74,7 @@ export function SetDefault({
           <RMenu.Portal>
             <RMenu.Content className="dn-menu" align="end" sideOffset={4} aria-label={`Set ${name} as default for`}>
               {open.map((slot) => (
-                <RMenu.Item key={slot.slot_id} className="dn-menu-item" onSelect={() => d.setDefault(slot, modelRef)}>
+                <RMenu.Item key={slot.slot_id} className="dn-menu-item" onSelect={() => d.setDefault(slot, modelRef, name)}>
                   <span>{slot.label}</span>
                 </RMenu.Item>
               ))}
@@ -85,3 +85,6 @@ export function SetDefault({
     </>
   );
 }
+
+// The slot as it reads after "Use for" / "Default for": the New chats slot in lower case.
+const useFor = (slot: SlotInfo) => (slot.slot_id === "chat" ? "new chats" : slot.label);
