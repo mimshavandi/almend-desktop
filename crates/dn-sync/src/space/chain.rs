@@ -1005,17 +1005,19 @@ impl Chain {
         if d.targets.is_empty() || d.targets.len() > 256 {
             return Err(bad("a dismissal names 1 to 256 marks"));
         }
+        let mut named = BTreeSet::new();
         for t in &d.targets {
-            let hash = parse_hash(t)?;
-            if !self
-                .st
+            if !named.insert(parse_hash(t)?) {
+                return Err(bad("a dismissal names each mark once"));
+            }
+        }
+        // A mark this steward dismissed before is skipped: the dismissal stands either way.
+        for hash in named {
+            self.st
                 .dismissed
                 .entry(hash)
                 .or_default()
-                .insert(self.st.steward)
-            {
-                return Err(bad("a steward dismisses a mark once"));
-            }
+                .insert(self.st.steward);
         }
         Ok(())
     }

@@ -39,14 +39,13 @@ pub enum Target {
 }
 
 impl Target {
-    fn ask(self) -> Ask {
+    pub(crate) fn ask(self) -> Ask {
         match self {
             Target::Member(m) => Ask::RemoveMember { member: m.to_hex() },
             Target::Device(d) => Ask::RemoveDevice { device: d.to_hex() },
         }
     }
 
-    /// The current devices it removes.
     /// Whether the chain has removed the target already (or never had it).
     pub(crate) fn gone(self, chain: &Chain) -> bool {
         match self {
@@ -73,6 +72,7 @@ impl Target {
             .any(|by| chain.device(by).map(|d| d.member) != target)
     }
 
+    /// The current devices it removes.
     pub(crate) fn devices(self, chain: &Chain) -> Result<Vec<DeviceId>> {
         let devices: Vec<DeviceId> = match self {
             Target::Member(m) => chain

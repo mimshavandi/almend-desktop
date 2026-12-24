@@ -336,17 +336,21 @@ pub fn check_marked(
     if super::verdict::judge(chain, opened)? != super::verdict::Verdict::Accept {
         return Err(SyncError::Protocol("not a change this chain accepts"));
     }
-    let signed = opened
+    let mark = opened
         .change
         .change
         .ops
         .iter()
         .filter_map(super::marks::read)
         .filter_map(std::result::Result::ok)
-        .map(|m| m.request)
-        .find(|r| r.hash() == *request)
+        .find(|m| m.request.hash() == *request)
         .ok_or(SyncError::Protocol("that change carries no such mark"))?;
-    check_at(chain, &signed, None, seen)
+    if super::marks::ended_by_chain(chain, mark.target, request) {
+        return Ok(Err(
+            Refused::Invalid("a removal mark the chain has ended").into()
+        ));
+    }
+    check_at(chain, &mark.request, None, seen)
 }
 
 fn check_at(
