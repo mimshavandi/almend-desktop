@@ -589,3 +589,52 @@ fn a_stored_chain_is_never_overwritten_by_another() {
         Err(SyncError::StewardMismatch)
     ));
 }
+
+#[test]
+fn an_old_place_is_signed_only_by_the_steward_of_its_term() {
+    let (steward, mut sc) = space();
+    let (_, new_dev) = add(&mut sc, &steward, Role::Owner, DeviceKind::Desktop);
+    let before = sc.chain().clone();
+    let accepted = new_dev.sign(&before.handover_accept_bytes(new_dev.id()));
+    let (chain, _) = sc.handover(&steward, new_dev.id(), &accepted).unwrap();
+    let add_cy = || {
+        Event::AddMember(AddMember {
+            member: MemberId::random().unwrap().to_hex(),
+            name: "Cy".into(),
+            role: Role::Viewer,
+            answers: None,
+        })
+    };
+    // At the handover's own place: the new steward's entry is junk, the old one's a fork.
+    let by_new = next(&before, &new_dev, 0, add_cy());
+    assert!(matches!(
+        chain.clone().append(by_new),
+        Err(SyncError::BadSignature)
+    ));
+    let by_old = next(&before, &steward, 0, add_cy());
+    assert!(matches!(
+        chain.clone().append(by_old),
+        Err(SyncError::ForkedChain)
+    ));
+}
+
+#[test]
+fn a_chain_is_read_in_order_once_each() {
+    let (steward, mut sc) = space();
+    sc.add_member(&steward, "Cy", Role::Viewer, None).unwrap();
+    let e = sc.chain().entries();
+    let repeated = [e[0].clone(), e[1].clone(), e[1].clone()];
+    assert!(Chain::from_entries(&repeated, &steward.public()).is_err());
+}
+
+#[test]
+fn saving_a_copy_behind_the_stored_chain_is_not_a_fork() {
+    let (steward, mut sc) = space();
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(crate::space::MIGRATION).unwrap();
+    let behind = sc.chain().clone();
+    sc.add_member(&steward, "Cy", Role::Viewer, None).unwrap();
+    crate::space::save(&conn, sc.chain()).unwrap();
+    let err = crate::space::save(&conn, &behind).unwrap_err();
+    assert!(matches!(err, SyncError::Protocol(_)), "{err:?}");
+}

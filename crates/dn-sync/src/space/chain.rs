@@ -440,7 +440,11 @@ impl Chain {
                 must_rotate: false,
             },
         };
-        for entry in entries {
+        for (i, entry) in entries.iter().enumerate() {
+            // In order and once each: a repeat would be a no-op, so it is refused here.
+            if read_wire(&entry.bytes)?.n != i as u64 {
+                return Err(bad("space entries out of order"));
+            }
             chain.append(entry.clone())?;
         }
         Ok(chain)
@@ -489,12 +493,28 @@ impl Chain {
     /// What a different entry at the held position `n` is: a fork only if the steward of
     /// that place signed it and it passes every check against the chain as it stood there.
     /// Anything else is refused with its own error, never [`SyncError::ForkedChain`].
+    ///
+    /// The signature is checked first, against the steward of the term of the entry before
+    /// `n`, so junk costs one verification and only a steward-signed entry costs a replay.
+    /// A former steward's key still signs for the positions of its own term: misused after a
+    /// handover, it can stop devices by forking its own history, as any steward key can.
     fn conflict(&self, n: usize, entry: Entry) -> SyncError {
+        let term = match n.checked_sub(1).map(|p| read_wire(&self.entries[p].bytes)) {
+            None => 0,
+            Some(Ok(wire)) => wire.term,
+            Some(Err(e)) => return e,
+        };
+        let Some(signer) = usize::try_from(term)
+            .ok()
+            .and_then(|t| self.st.stewards.get(t))
+        else {
+            return bad("a held entry names an unknown term");
+        };
+        if let Err(e) = signer.verify_strict(&entry.bytes, &entry.signature) {
+            return e;
+        }
         if n == 0 {
-            return match self.st.stewards[0].verify_strict(&entry.bytes, &entry.signature) {
-                Ok(()) => SyncError::ForkedChain,
-                Err(e) => e,
-            };
+            return SyncError::ForkedChain;
         }
         let mut before = match Chain::from_entries(&self.entries[..n], &self.st.stewards[0]) {
             Ok(chain) => chain,
@@ -1011,6 +1031,7 @@ impl StewardChain {
         last_seq: u64,
         answers: Option<Answer>,
     ) -> Result<[Entry; 2]> {
+        let before = self.chain.clone();
         let removed = self.push(
             steward,
             Event::RemoveDevice(RemoveDevice {
@@ -1020,7 +1041,7 @@ impl StewardChain {
                 answers,
             }),
         )?;
-        Ok([removed, self.rotate(steward, None)?])
+        self.with_rotation(steward, before, removed)
     }
 
     /// Removes a member and every device of it, and rotates the key: two entries.
@@ -1032,6 +1053,7 @@ impl StewardChain {
         cutoffs: &[(DeviceId, u64)],
         answers: Option<Answer>,
     ) -> Result<[Entry; 2]> {
+        let before = self.chain.clone();
         let removed = self.push(
             steward,
             Event::RemoveMember(RemoveMember {
@@ -1041,12 +1063,31 @@ impl StewardChain {
                 answers,
             }),
         )?;
-        Ok([removed, self.rotate(steward, None)?])
+        self.with_rotation(steward, before, removed)
+    }
+
+    /// The `Rotate` that follows a removal. The two go together: if the rotation can't be
+    /// written, the removal is taken back out of the chain too, so the steward is never left
+    /// holding a removal nobody received.
+    fn with_rotation(
+        &mut self,
+        steward: &DeviceKeys,
+        before: Chain,
+        removed: Entry,
+    ) -> Result<[Entry; 2]> {
+        match self.rotate(steward, None) {
+            Ok(rotated) => Ok([removed, rotated]),
+            Err(e) => {
+                self.chain = before;
+                Err(e)
+            }
+        }
     }
 
     /// A new space key, wrapped to the current devices.
     pub fn rotate(&mut self, steward: &DeviceKeys, answers: Option<Answer>) -> Result<Entry> {
-        let next = GroupKey::generate(self.key.epoch + 1)?;
+        let epoch = self.key.epoch.checked_add(1).ok_or(bad("no epochs left"))?;
+        let next = GroupKey::generate(epoch)?;
         let keys = self
             .chain
             .current_devices()

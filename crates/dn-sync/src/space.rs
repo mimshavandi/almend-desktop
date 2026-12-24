@@ -179,6 +179,11 @@ pub fn save(conn: &rusqlite::Connection, chain: &Chain) -> Result<()> {
 fn save_entries(conn: &rusqlite::Connection, chain: &Chain) -> Result<()> {
     let space = chain.space().0;
     let stored = read_rows(conn, &space)?;
+    if stored.len() > chain.entries().len() {
+        return Err(SyncError::Protocol(
+            "the stored space chain is ahead of this copy; load it again",
+        ));
+    }
     for (i, row) in stored.iter().enumerate() {
         let same = chain.entries().get(i).is_some_and(|e| {
             row.0 == i as i64
@@ -217,7 +222,8 @@ fn read_rows(conn: &rusqlite::Connection, space: &[u8; 16]) -> Result<Vec<Row>> 
 
 /// Loads and checks the stored chain of `space`, if any, against the steward this device
 /// pinned when it joined (the one in the invitation, or its own key for the space's
-/// creator).
+/// creator). The caller keeps that pin apart from the chain: a pin read back from the
+/// stored chain itself would check nothing.
 pub fn load(
     conn: &rusqlite::Connection,
     space: &SpaceId,
