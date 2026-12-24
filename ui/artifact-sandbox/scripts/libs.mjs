@@ -37,6 +37,19 @@ const LIBS = {
   "@almend/ui": ["@almend/ui", "ui.js", "local"],
 };
 
+/** The kit's files with `\r\n` read as `\n`, so the pinned hash is the same on every checkout. */
+function lf() {
+  return {
+    name: "lf",
+    setup(b) {
+      b.onLoad({ filter: /[\\/]kit[\\/].*\.(tsx?|css)$/ }, async (a) => ({
+        contents: (await readFile(a.path, "utf8")).replace(/\r\n/g, "\n"),
+        loader: a.path.endsWith(".css") ? "text" : a.path.endsWith(".tsx") ? "tsx" : "ts",
+      }));
+    },
+  };
+}
+
 /** The names every library shares instead of bundling its own copy. */
 const SHARED = ["react", "react/jsx-runtime", "react-dom", "react-dom/client"];
 
@@ -111,7 +124,7 @@ export async function buildLibs(root, dist, { updateLock = false } = {}) {
       loader: { ".css": "text" },
       jsx: "automatic",
       legalComments: "eof",
-      plugins: [shared(require, spec)],
+      plugins: [lf(), shared(require, spec)],
       write: false,
       logLevel: "warning",
     });

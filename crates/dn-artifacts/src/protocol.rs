@@ -101,7 +101,7 @@ const ARTIFACT_CREATE_DESCRIPTION: &str = "Create an artifact: a self-contained 
     A React artifact may import only these libraries, which are bundled offline: react, \
     react-dom, recharts (charts), lucide-react (icons), d3, three (3D), papaparse (CSV), xlsx \
     (SheetJS spreadsheets), mathjs and date-fns. For Tailwind CSS classes, add `import \"tailwindcss\";`. \
-    Any other import fails. A larger React app can be several files: give `files` instead of \
+    Import only these; any other import is not supported. A larger React app can be several files: give `files` instead of \
     `content`, with `index.tsx` (the entry) plus other modules, imported by relative path \
     (`./chart`), `.css`, data files (`.json`, `.csv` or `.txt`, or any text file with `?raw`) \
     and images or fonts in Base64. A React artifact that should remember things between visits \

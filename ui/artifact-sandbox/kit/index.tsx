@@ -169,6 +169,9 @@ export interface SelectProps {
   options: readonly { value: string; label: ReactNode; disabled?: boolean }[];
   placeholder?: string;
   disabled?: boolean;
+  /** Submitted with a surrounding form. */
+  name?: string;
+  required?: boolean;
   className?: string;
   "aria-label"?: string;
 }
@@ -200,56 +203,73 @@ export const Slider = forwardRef<ElementRef<typeof RadixSlider.Root>, ComponentP
   const f = useContext(FieldContext);
   const n = (rest.value ?? rest.defaultValue ?? [0]).length;
   return (
-    <RadixSlider.Root ref={ref} className={cx("dnk-slider", className)} aria-labelledby={f ? `${f.id}-label` : undefined} {...rest}>
+    <RadixSlider.Root ref={ref} className={cx("dnk-slider", className)} {...rest}>
       <RadixSlider.Track className="dnk-track">
         <RadixSlider.Range className="dnk-range" />
       </RadixSlider.Track>
       {Array.from({ length: n }, (_, i) => (
-        <RadixSlider.Thumb key={i} className="dnk-thumb" aria-label={rest["aria-label"]} />
+        // The thumb is the control: it carries the name and the Field's links.
+        <RadixSlider.Thumb
+          key={i}
+          className="dnk-thumb"
+          {...(f ? { id: i === 0 ? f.id : `${f.id}-${i}`, "aria-labelledby": `${f.id}-label`, "aria-describedby": f.describedBy, "aria-invalid": f.invalid || undefined } : {})}
+          {...(rest["aria-label"] ? { "aria-label": rest["aria-label"] } : {})}
+        />
       ))}
     </RadixSlider.Root>
   );
 });
 export const Switch = forwardRef<ElementRef<typeof RadixSwitch.Root>, ComponentPropsWithoutRef<typeof RadixSwitch.Root>>(function Switch({ className, ...rest }, ref) {
-  const f = useContext(FieldContext);
   return (
-    <RadixSwitch.Root ref={ref} className={cx("dnk-sw", className)} {...(f ? { id: f.id } : {})} {...rest}>
+    <RadixSwitch.Root ref={ref} className={cx("dnk-sw", className)} {...useFieldProps()} {...rest}>
       <RadixSwitch.Thumb className="dnk-sw-thumb" />
     </RadixSwitch.Root>
   );
 });
 
 /* Table */
-export function Table({ className, ...rest }: HTMLAttributes<HTMLTableElement>) {
+export const Table = forwardRef<HTMLTableElement, HTMLAttributes<HTMLTableElement>>(function Table({ className, ...rest }, ref) {
   return (
     <div className="dnk-table-wrap">
-      <table className={cx("dnk-table", className)} {...rest} />
+      <table ref={ref} className={cx("dnk-table", className)} {...rest} />
     </div>
   );
-}
-export const TableHeader = (p: HTMLAttributes<HTMLTableSectionElement>) => <thead {...p} />;
-export const TableBody = (p: HTMLAttributes<HTMLTableSectionElement>) => <tbody {...p} />;
-export const TableRow = (p: HTMLAttributes<HTMLTableRowElement>) => <tr {...p} />;
-export function TableHead({ numeric, className, ...rest }: ThHTMLAttributes<HTMLTableCellElement> & { numeric?: boolean }) {
-  return <th className={cx(numeric && "dnk-num", className)} {...rest} />;
-}
-export function TableCell({ numeric, className, ...rest }: TdHTMLAttributes<HTMLTableCellElement> & { numeric?: boolean }) {
-  return <td className={cx(numeric && "dnk-num", className)} {...rest} />;
-}
+});
+export const TableHeader = forwardRef<HTMLTableSectionElement, HTMLAttributes<HTMLTableSectionElement>>(function TableHeader(p, ref) {
+  return <thead ref={ref} {...p} />;
+});
+export const TableBody = forwardRef<HTMLTableSectionElement, HTMLAttributes<HTMLTableSectionElement>>(function TableBody(p, ref) {
+  return <tbody ref={ref} {...p} />;
+});
+export const TableRow = forwardRef<HTMLTableRowElement, HTMLAttributes<HTMLTableRowElement>>(function TableRow(p, ref) {
+  return <tr ref={ref} {...p} />;
+});
+export const TableHead = forwardRef<HTMLTableCellElement, ThHTMLAttributes<HTMLTableCellElement> & { numeric?: boolean }>(function TableHead({ numeric, className, ...rest }, ref) {
+  return <th ref={ref} className={cx(numeric && "dnk-num", className)} {...rest} />;
+});
+export const TableCell = forwardRef<HTMLTableCellElement, TdHTMLAttributes<HTMLTableCellElement> & { numeric?: boolean }>(function TableCell({ numeric, className, ...rest }, ref) {
+  return <td ref={ref} className={cx(numeric && "dnk-num", className)} {...rest} />;
+});
 
-/* Stat tile: a label, a big value and, optionally, a change (`up` in the success colour, `down` in the danger one). */
+/* Stat tile: a label, a big value and, optionally, a change. With a `trend`, the change gets an arrow and a hidden word as well as its colour (`up` success, `down` danger); without one it is neutral. */
 export interface StatTileProps extends Omit<HTMLAttributes<HTMLDivElement>, "children"> {
   label: ReactNode;
   value: ReactNode;
   change?: ReactNode;
   trend?: "up" | "down";
 }
-export function StatTile({ label, value, change, trend = "up", className, ...rest }: StatTileProps) {
+export function StatTile({ label, value, change, trend, className, ...rest }: StatTileProps) {
   return (
     <div className={cx("dnk-stat", className)} {...rest}>
       <div className="dnk-stat-label">{label}</div>
       <div className="dnk-stat-value">{value}</div>
-      {change !== undefined ? <div className={cx("dnk-stat-change", trend === "up" ? "dnk-stat-up" : "dnk-stat-down")}>{change}</div> : null}
+      {change !== undefined ? (
+        <div className={cx("dnk-stat-change", trend === "up" && "dnk-stat-up", trend === "down" && "dnk-stat-down")}>
+          {trend ? <span aria-hidden="true">{trend === "up" ? "▲ " : "▼ "}</span> : null}
+          {trend ? <span className="dnk-sr">{trend === "up" ? "Up " : "Down "}</span> : null}
+          {change}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -261,7 +281,7 @@ export function Stats({ className, ...rest }: HTMLAttributes<HTMLDivElement>) {
 /* Toolbar and the full-window app layout */
 export function Toolbar({ title, children, className, ...rest }: Omit<HTMLAttributes<HTMLElement>, "title"> & { title?: ReactNode }) {
   return (
-    <header role="toolbar" className={cx("dnk-toolbar", className)} {...rest}>
+    <header className={cx("dnk-toolbar", className)} {...rest}>
       {title !== undefined ? <h1 className="dnk-toolbar-title">{title}</h1> : null}
       {children}
     </header>

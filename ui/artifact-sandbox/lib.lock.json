@@ -12,5 +12,5 @@
   "/lib/mathjs@15.3.0/mathjs.js": "f1f707bf50bf2c1aee1ce7fd893993bc3e8c32652868fbe0f28b05c20f5fcdf4",
   "/lib/date-fns@4.4.0/date-fns.js": "514053025b76dee6377324b3c0cde8fc572b756eda4c085281d196f7e03f8e6a",
   "/lib/tailwindcss@4.3.5/tailwind.js": "ab2719758bb225e1a321540d2740043c2ee0f24b62e5c81ea07afd75ee969c46",
-  "/lib/almend@0.1.0/ui.js": "a534a5c262edf2d53add1243d20de640d2f6018425198580d7d19b36de8ebc73"
+  "/lib/almend@0.1.0/ui.js": "f9fba75d5d97c88f68f996d4966f7fd82028000d5de96922d323c0698ec10a4c"
 }

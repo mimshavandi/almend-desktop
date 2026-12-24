@@ -1,5 +1,5 @@
-/* The artifact kit's styles (ADR-0040 §6). One cascade layer after the base layer and below any page CSS (unlayered), so a page's own rules always win. Only --dn- tokens from the starter set; no raw colours. */
-@layer dn-base, dn-kit;
+/* The artifact kit's styles (ADR-0040 §6). One cascade layer after the base layer and below Tailwind's utilities and any page CSS (unlayered), so a page's own rules always win. The first line fixes the whole layer order, Tailwind's own layers included: its preflight (`base`) must stay below the base layer and the kit. Sizes small (28px), large (40px), segmented buttons and select items are fixed; only the default control height follows the density. Only --dn- tokens from the starter set; no raw colours. */
+@layer theme, base, dn-base, components, dn-kit, utilities;
 @layer dn-kit {
   .dnk-btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--dn-space-2); box-sizing: border-box; height: var(--dn-space-8); margin: 0; padding: 0 var(--dn-space-3); border: 1px solid transparent; border-radius: var(--dn-radius-md); background: var(--dn-color-accent); color: var(--dn-color-text-on-accent); font: var(--dn-weight-medium) var(--dn-text-base)/var(--dn-leading-base) var(--dn-font-sans); white-space: nowrap; cursor: pointer; text-decoration: none; transition: background var(--dn-motion-fast) var(--dn-motion-ease); }
   .dnk-btn:hover { background: var(--dn-color-accent-hover); border-color: transparent; }
@@ -80,14 +80,16 @@
   .dnk-stat { background: var(--dn-color-surface); color: var(--dn-color-text); border: 1px solid var(--dn-color-border); border-radius: var(--dn-radius-lg); padding: var(--dn-space-3) var(--dn-space-4); }
   .dnk-stat-label { font-size: var(--dn-text-xs); color: var(--dn-color-text-muted); }
   .dnk-stat-value { font-size: var(--dn-text-2xl); font-weight: var(--dn-weight-semibold); line-height: var(--dn-leading-2xl); font-variant-numeric: tabular-nums; }
-  .dnk-stat-change { font-size: var(--dn-text-xs); }
+  .dnk-stat-change { font-size: var(--dn-text-xs); color: var(--dn-color-text-muted); }
   .dnk-stat-up { color: var(--dn-color-success); }
   .dnk-stat-down { color: var(--dn-color-danger); }
+  .dnk-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .dnk-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: var(--dn-space-3); }
 
   .dnk-toolbar { display: flex; align-items: center; gap: var(--dn-space-2); padding: var(--dn-space-2) var(--dn-space-4); background: var(--dn-color-surface); border-bottom: 1px solid var(--dn-color-border); }
   .dnk-toolbar-title { margin: 0 auto 0 0; font-size: var(--dn-text-md); font-weight: var(--dn-weight-semibold); line-height: var(--dn-leading-md); }
 
+  /* Fills the window by cancelling the base layer's body padding (--dn-space-4); a page that changes that padding sets the same margin itself. */
   .dnk-app { display: flex; flex-direction: column; min-height: 100vh; margin: calc(var(--dn-space-4) * -1); }
   .dnk-app-main { flex: 1; display: grid; gap: var(--dn-space-4); align-content: start; padding: var(--dn-space-4); min-width: 0; }
 

@@ -10,7 +10,7 @@ import { AppLayout, Badge, Button, Card, CardContent, CardDescription, CardFoote
 export default function App() {
   const [level, setLevel] = useState("medium");
   const [on, setOn] = useState(false);
-  const [plan, setPlan] = useState("free");
+  const [plan, setPlan] = useState("small");
   const [vol, setVol] = useState([40]);
   return (
     <AppLayout toolbar={<Toolbar title="Kit"><Segmented aria-label="Difficulty" value={level} onValueChange={setLevel} options={[{ value: "easy", label: "Easy" }, { value: "medium", label: "Medium" }, { value: "hard", label: "Hard" }]} /></Toolbar>}>
@@ -21,9 +21,9 @@ export default function App() {
           <Field label="Name" hint="Shown on your profile."><Input defaultValue="Ada" /></Field>
           <Field label="Email" error="Enter a full address."><Input defaultValue="ada@" /></Field>
           <Field label="Bio"><Textarea defaultValue="Maths." /></Field>
-          <Field label="Plan"><Select value={plan} onValueChange={setPlan} options={[{ value: "free", label: "Free" }, { value: "team", label: "Team" }]} /></Field>
-          <Field label="Volume"><Slider value={vol} onValueChange={setVol} max={100} /></Field>
-          <Field label="Weekly email"><Switch checked={on} onCheckedChange={setOn} /></Field>
+          <Field label="Plan"><Select value={plan} onValueChange={setPlan} options={[{ value: "small", label: "Small" }, { value: "large", label: "Large" }]} /></Field>
+          <Field label="Volume" hint="0 to 100."><Slider value={vol} onValueChange={setVol} max={100} /></Field>
+          <Field label="Weekly email" hint="Sent on Mondays."><Switch checked={on} onCheckedChange={setOn} /></Field>
           <p data-testid="state">{level}|{plan}|{vol[0]}|{String(on)}</p>
         </CardContent>
         <CardFooter><Button variant="outline">Cancel</Button><Button>Save</Button><Button variant="danger" disabled>Delete</Button></CardFooter>
@@ -49,8 +49,25 @@ test("every part renders in a React artifact, with no issue shown", async ({ pag
   await expect(f.getByLabel("Email", { exact: true })).toHaveAttribute("aria-invalid", "true");
   await expect(f.getByLabel("Name", { exact: true })).toHaveAttribute("aria-describedby", /.+/);
   await expect(f.getByRole("alert")).toHaveText("Enter a full address.");
-  // The disabled button is flat grey and can't be pressed.
-  await expect(f.getByRole("button", { name: "Delete" })).toBeDisabled();
+  // Slider and switch are named by their Field's label and described by its hint.
+  await expect(f.getByRole("slider", { name: "Volume" })).toHaveAccessibleDescription("0 to 100.");
+  await expect(f.getByRole("switch", { name: "Weekly email" })).toHaveAccessibleDescription("Sent on Mondays.");
+  // The disabled button is flat grey (the sunken surface) and can't be pressed.
+  const del = f.getByRole("button", { name: "Delete" });
+  await expect(del).toBeDisabled();
+  await expect(del).toHaveCSS("cursor", "not-allowed");
+  const sunken = await f.locator("body").evaluate((b) => {
+    const p = document.createElement("i");
+    p.style.background = "var(--dn-color-surface-sunken)";
+    b.append(p);
+    const c = getComputedStyle(p).backgroundColor;
+    p.remove();
+    return c;
+  });
+  await expect(del).toHaveCSS("background-color", sunken);
+  // A change with a trend carries an arrow and a word, not only a colour.
+  await expect(f.getByText("+8%")).toContainText("Up");
+  await expect(f.getByText("+9%")).toContainText("Down");
   // Table: numbers on the right.
   await expect(f.getByRole("cell", { name: "$120.00" })).toHaveCSS("text-align", "end");
   // Stat tiles: up in the success colour, down in the danger one (they differ).
@@ -64,7 +81,7 @@ test("the parts work by keyboard and mouse", async ({ page }) => {
   await page.evaluate((src) => window.dnDemo.show({ kind: "react" }, src), KIT);
   const f = frame(page);
   const state = f.getByTestId("state");
-  await expect(state).toHaveText("medium|free|40|false", { timeout: 15_000 });
+  await expect(state).toHaveText("medium|small|40|false", { timeout: 15_000 });
   // Segmented: one pressed at a time.
   await f.getByRole("button", { name: "Hard" }).click();
   await expect(f.getByRole("button", { name: "Hard" })).toHaveAttribute("aria-pressed", "true");
@@ -73,12 +90,12 @@ test("the parts work by keyboard and mouse", async ({ page }) => {
   await f.getByRole("switch").click();
   await expect(f.getByRole("switch")).toHaveAttribute("aria-checked", "true");
   // Slider by arrow key.
-  await f.getByRole("slider").focus();
+  await f.getByRole("slider", { name: "Volume" }).focus();
   await page.keyboard.press("ArrowRight");
   // Select: open, choose.
   await f.getByRole("combobox").click();
-  await f.getByRole("option", { name: "Team" }).click();
-  await expect(state).toHaveText("hard|team|41|true");
+  await f.getByRole("option", { name: "Large" }).click();
+  await expect(state).toHaveText("hard|large|41|true");
   // Tabs: the second panel replaces the first.
   await expect(f.getByText("Order list")).toBeVisible();
   await f.getByRole("tab", { name: "Products" }).click();
@@ -118,6 +135,13 @@ test("a control's height follows the density, and a page's own CSS and Tailwind 
   await expect(f.getByTestId("mine")).toHaveCSS("background-color", "rgb(1, 2, 3)");
   const bg = (id: string) => f.getByTestId(id).evaluate((e) => getComputedStyle(e).backgroundColor);
   expect(await bg("tw")).not.toBe(await bg("plain"));
+  // Tailwind's preflight (its `base` layer) must not strip the kit: the plain button keeps its fill, border and padding.
+  expect(await bg("plain")).not.toBe("rgba(0, 0, 0, 0)");
+  await expect(f.getByTestId("plain")).toHaveCSS("border-top-width", "1px");
+  await expect(f.getByTestId("plain")).not.toHaveCSS("padding-left", "0px");
+  // The layer order is the first thing the kit's style says, Tailwind's layers included.
+  const css = (await f.locator("style#dn-kit").textContent()) ?? "";
+  expect(css.startsWith("/*") ? css.replace(/^\/\*[\s\S]*?\*\/\s*/, "") : css).toMatch(/^@layer theme, base, dn-base, components, dn-kit, utilities;/);
 });
 
 test("the kit's stylesheet uses only starter tokens and no raw colours", () => {
@@ -136,8 +160,9 @@ test("the kit's stylesheet uses only starter tokens and no raw colours", () => {
   expect(bare.match(/#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?|oklch|hwb)\(/g)).toBeNull();
   // Every class the components use has a rule (the names are `dnk-`: the frame's own `dn-` ones are taken).
   const tsx = readFileSync(new URL("../kit/index.tsx", import.meta.url), "utf8");
+  const selectors = new Set((bare.match(/\.dnk-[\w-]+/g) ?? []).map((c) => c.slice(1)));
   const classes = new Set(tsx.match(/dnk-[\w-]+/g));
-  expect([...classes].filter((c) => !bare.includes(`.${c}`))).toEqual([]);
+  expect([...classes].filter((c) => !selectors.has(c))).toEqual([]);
   // Nothing outside the one layer.
   expect(bare).not.toMatch(/!important|@import|url\(/);
 });
