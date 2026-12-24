@@ -29,6 +29,21 @@ export interface DocumentOptions {
   files?: ArtifactFile[];
   /** The app's theme when it builds the document (ADR-0010 Amendment A): following the system, or forced. */
   theme?: ArtifactTheme;
+  /**
+   * The CSS the host compiled from the artifact's DESIGN.md (ADR-0040), built by the host from
+   * validated values: html and react only, as `<style id="dn-design">` after the starter tokens.
+   * Refused when it is too long or holds a `<`.
+   */
+  designCss?: string;
+}
+
+/** The most CSS the frame takes from the host for a design. The host's own cap is lower. */
+export const DESIGN_CSS_MAX = 16384;
+
+function designStyle(css: string | undefined): string {
+  if (css === undefined) return "";
+  if (css.length > DESIGN_CSS_MAX || css.includes("<")) throw new Error("the design's CSS was refused");
+  return `<style id="dn-design">${css}</style>`;
 }
 
 /** Inline runtime scripts, loaded lazily per artifact type (see runtimes.ts). */
@@ -162,6 +177,8 @@ export function buildDocument(type: ArtifactType, content: string, rt: Runtimes,
     // The starter tokens (ADR-0010 Amendment A): html and react only, variables and nothing else.
     type.kind === "html" || type.kind === "react"
       ? `<style id="dn-starter">${ARTIFACT_STYLE[opts.theme ?? "system"]}</style>` +
+        // The artifact's design (ADR-0040): the starter variables set again from its DESIGN.md.
+        designStyle(opts.designCss) +
         // The base layer (ADR-0024 Amendment D): after the tokens it reads, before any page CSS.
         `<style id="dn-base">${ARTIFACT_BASE}</style>`
       : "",

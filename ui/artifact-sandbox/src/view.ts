@@ -40,6 +40,8 @@ export interface ArtifactViewOptions {
   allowNetwork?: (artifactId: string) => boolean;
   /** The app's theme for the starter tokens (ADR-0010 Amendment A): `system` unless the person forced one. Read when each render starts. */
   theme?: () => "system" | "light" | "dark";
+  /** The CSS compiled from a version's DESIGN.md (ADR-0040), or nothing for a version with no design. Read when each render starts. */
+  designCss?: (artifact: Artifact, version: ArtifactVersion) => string | undefined;
   /** "Allow network for this artifact" in the blocked-network notice. The view re-renders after. */
   onAllowNetwork?: (artifactId: string) => void;
   maxHeight?: number;
@@ -354,6 +356,7 @@ export class ArtifactView {
       allowNetwork: this.opts.allowNetwork?.(a.id) ?? false,
       files: v.files,
       theme: this.opts.theme?.() ?? "system",
+      designCss: this.opts.designCss?.(a, v),
       bridge,
     });
   }
