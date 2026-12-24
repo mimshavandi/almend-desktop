@@ -85,6 +85,10 @@ pub enum ArtifactError {
     )]
     CapabilitiesNeedCode,
 
+    /// A `design` (a DESIGN.md) breaks a rule (ADR-0040), phrased for the model.
+    #[error("design: {0}")]
+    InvalidDesign(String),
+
     /// A multi-file artifact's files break a rule (ADR-0024 §2), phrased for the model.
     #[error("{0}")]
     InvalidFiles(String),

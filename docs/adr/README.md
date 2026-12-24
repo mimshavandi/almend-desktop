@@ -42,3 +42,4 @@ Format: Context → Decision → Options (table) → Trade-offs → Consequences
 | [0037](0037-more-connectors-brokers-and-registry.md) | More connectors: a larger signed catalogue | Accepted |
 | [0038](0038-local-data-encryption.md) | Encrypting Almend's own local data: what it would protect against, and what we would build | Accepted |
 | [0040](0040-artifact-design-spec.md) | A design spec before the build: DESIGN.md per artifact, a UI kit, a deterministic check and live design settings | Accepted |
+| [0041](0041-licence-service.md) | The licence service: trials, purchases and renewals, with a short-lived issuing key | Accepted |

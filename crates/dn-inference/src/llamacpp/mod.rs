@@ -49,7 +49,7 @@ use crate::stream::{ChannelStream, Item};
 use crate::tags;
 use crate::{
     BackendCaps, CheckedTemplate, InferenceBackend, InferenceError, KvCacheQuant, LoadOptions,
-    ModelHandle, ModelLocation, ModelSpec, MoeOffload, Result,
+    ModelHandle, ModelLocation, ModelSampling, ModelSpec, MoeOffload, Result, Sampling,
 };
 use dn_core::chat::{ChatRequest, StreamEvent};
 use dn_providers::{Effort, ReasoningPolicy};
@@ -1083,7 +1083,7 @@ fn grammar_err(what: &str, e: impl std::fmt::Display) -> InferenceError {
     InferenceError::Runtime(format!("{what} grammar: {e}"))
 }
 
-fn sampler(l: &Loaded, req: &ChatRequest) -> Result<LlamaSampler> {
+fn sampler(l: &Loaded, req: &ChatRequest, effort: Effort) -> Result<LlamaSampler> {
     let mut chain = vec![];
     if l.harmony && !req.tools.is_empty() {
         // A harmony call isn't grammar-constrained: a lazy grammar can't match the control
@@ -1105,19 +1105,48 @@ fn sampler(l: &Loaded, req: &ChatRequest) -> Result<LlamaSampler> {
                 .map_err(|e| grammar_err("response_schema", e))?,
         );
     }
-    let temp = req.temperature.unwrap_or(0.7);
-    if temp <= 0.0 {
+    let s = sampling(
+        l.opts.sampling,
+        l.thinks && effort != Effort::Off,
+        req.temperature,
+    );
+    if s.temperature <= 0.0 {
         chain.push(LlamaSampler::greedy());
     } else {
+        if let Some(k) = s.top_k {
+            chain.push(LlamaSampler::top_k(k as i32));
+        }
+        if let Some(p) = s.top_p {
+            chain.push(LlamaSampler::top_p(p, 1));
+        }
+        if let Some(p) = s.min_p {
+            chain.push(LlamaSampler::min_p(p, 1));
+        }
         chain.extend([
-            LlamaSampler::top_k(40),
-            LlamaSampler::top_p(0.95, 1),
-            LlamaSampler::min_p(0.05, 1),
-            LlamaSampler::temp(temp),
+            LlamaSampler::temp(s.temperature),
             LlamaSampler::dist(seed()),
         ]);
     }
     Ok(LlamaSampler::chain_simple(chain))
+}
+
+/// What a request samples with: its own temperature with the general filters when it sets
+/// one; otherwise the model's settings from the catalogue (its thinking set when the model
+/// thinks this time), else the general ones (#1364).
+fn sampling(model: Option<ModelSampling>, thinking: bool, temperature: Option<f32>) -> Sampling {
+    if let Some(t) = temperature {
+        return Sampling {
+            temperature: t,
+            ..Sampling::GENERAL
+        };
+    }
+    let Some(m) = model else {
+        return Sampling::GENERAL;
+    };
+    match m.thinking {
+        Some(t) if thinking => t,
+        _ => m.default,
+    }
 }
 
 fn seed() -> u32 {
@@ -1282,6 +1311,52 @@ fn panic_message(p: &(dyn std::any::Any + Send)) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_without_a_temperature_samples_with_the_models_own_settings() {
+        let own = Sampling {
+            temperature: 0.6,
+            top_p: Some(0.9),
+            top_k: None,
+            min_p: None,
+        };
+        let thinking = Sampling {
+            temperature: 0.6,
+            top_p: Some(0.95),
+            top_k: Some(20),
+            min_p: Some(0.0),
+        };
+        let m = ModelSampling {
+            default: own,
+            thinking: Some(thinking),
+        };
+        assert_eq!(sampling(Some(m), false, None), own);
+        assert_eq!(
+            sampling(Some(m), true, None),
+            thinking,
+            "thinking now: its own set"
+        );
+        let plain = ModelSampling {
+            default: own,
+            thinking: None,
+        };
+        assert_eq!(sampling(Some(plain), true, None), own);
+        assert_eq!(
+            sampling(None, true, None),
+            Sampling::GENERAL,
+            "no settings: the general"
+        );
+        // A request that sets a temperature keeps it, with the general filters, whatever the
+        // model's settings.
+        let fixed = sampling(Some(m), true, Some(0.0));
+        assert_eq!(
+            fixed,
+            Sampling {
+                temperature: 0.0,
+                ..Sampling::GENERAL
+            }
+        );
+    }
 
     #[cfg(unix)]
     #[test]

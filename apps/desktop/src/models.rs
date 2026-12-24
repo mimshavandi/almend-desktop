@@ -15,6 +15,7 @@ use dn_core::{CoreError, RecoveryAction};
 use dn_providers::{ProviderAdapter, ProviderConfig, ProviderKind, SourceEntry};
 use serde::Serialize;
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
@@ -23,6 +24,9 @@ pub struct ModelRegistry {
     /// Fixed models that can't make tool calls: they get no `artifact_*` tools and can't
     /// make artifacts.
     no_tools: std::collections::HashSet<String>,
+    /// Fixed models that take this long to "load" (the dev fake and tests, standing in for a
+    /// local model's weights), so the chat's loading state can be seen and tested.
+    load_delay: HashMap<String, std::time::Duration>,
     providers: Mutex<Providers>,
     /// The OpenAI-compatible servers in settings (kept in step by `AppState::save_settings`).
     remotes: Mutex<Vec<RemoteServer>>,
@@ -44,11 +48,37 @@ impl ModelRegistry {
         #[allow(unused_mut)]
         let mut r = Self::default();
         #[cfg(fake_model)]
-        r.register(
+        r.register_slow_load(
             crate::fake::FAKE_MODEL_REF.parse().expect("valid ref"),
             Arc::new(crate::fake::FakeChatModel::default()),
+            crate::fake::load_delay(),
         );
         r
+    }
+
+    /// Registers a fixed backend whose [`Self::get`] takes `delay`, as a local model's
+    /// weights do. A zero delay is [`Self::register`].
+    pub fn register_slow_load(
+        &mut self,
+        model: ModelRef,
+        backend: Arc<dyn ChatModel>,
+        delay: std::time::Duration,
+    ) {
+        self.register(model.clone(), backend);
+        if !delay.is_zero() {
+            self.load_delay.insert(model.to_string(), delay);
+        }
+    }
+
+    /// Whether [`Self::get`] for `model` can take long (seconds): a local model's weights
+    /// are read from disk then. A chat turn loads those off the call that starts it, so the
+    /// chat shows the turn at once and says what it is waiting for.
+    pub fn loads_slowly(&self, model: &ModelRef) -> bool {
+        let key = model.to_string();
+        if self.fixed.contains_key(&key) {
+            return self.load_delay.contains_key(&key);
+        }
+        self.local.is_some() && matches!(model, ModelRef::Local { .. })
     }
 
     /// Registers a fixed backend that supports tool calls (dev fake, tests).
@@ -127,7 +157,31 @@ impl ModelRegistry {
 
     /// The backend for `model`. Blocking: may read the key from the keychain.
     pub fn get(&self, model: &ModelRef, keys: &Keys) -> Result<Arc<dyn ChatModel>, CoreError> {
-        self.get_with(model, keys, dn_providers::build)
+        self.get_with(model, keys, &AtomicBool::new(false), dn_providers::build)
+    }
+
+    /// [`Self::get`] for a turn that can be stopped: a local model whose load is still
+    /// running when `abandoned` is set is unloaded when it finishes, not kept.
+    pub fn get_unless(
+        &self,
+        model: &ModelRef,
+        keys: &Keys,
+        abandoned: &AtomicBool,
+    ) -> Result<Arc<dyn ChatModel>, CoreError> {
+        self.get_with(model, keys, abandoned, dn_providers::build)
+    }
+
+    /// The cheap checks that say a local model can't load, with no I/O: refused before a turn
+    /// reserves its chat. `Ok` for every other model.
+    pub fn preflight(&self, model: &ModelRef) -> Result<(), CoreError> {
+        match (&self.local, model) {
+            (Some(local), ModelRef::Local { model_id })
+                if !self.fixed.contains_key(&model.to_string()) =>
+            {
+                local.preflight_chat(model_id).map(drop)
+            }
+            _ => Ok(()),
+        }
     }
 
     /// [`Self::get`] with the adapter constructor passed in (tests use it to change the key
@@ -136,15 +190,19 @@ impl ModelRegistry {
         &self,
         model: &ModelRef,
         keys: &Keys,
+        abandoned: &AtomicBool,
         build: impl FnOnce(ProviderConfig) -> Result<Arc<dyn ProviderAdapter>, CoreError>,
     ) -> Result<Arc<dyn ChatModel>, CoreError> {
         if let Some(m) = self.fixed.get(&model.to_string()) {
+            if let Some(delay) = self.load_delay.get(&model.to_string()) {
+                std::thread::sleep(*delay);
+            }
             return Ok(Arc::clone(m));
         }
         if let (Some(local), ModelRef::Local { model_id }) = (&self.local, model) {
             // Called on a blocking thread (chat turns run in spawn_blocking): loading the
             // weights can take seconds.
-            let r = tauri::async_runtime::block_on(local.chat_model(model_id));
+            let r = tauri::async_runtime::block_on(local.chat_model_unless(model_id, abandoned));
             // A Hub or cache file that fails to load may have changed or gone on disk: re-scan
             // so the list shows what is there now.
             if r.is_err() && local.is_external(model_id) {
@@ -726,7 +784,7 @@ mod tests {
         reg.invalidate("anthropic");
         assert!(!reg.cached("anthropic"));
         // The key changes while the real get() builds the adapter: it's not cached.
-        reg.get_with(&m, &keys, |cfg| {
+        reg.get_with(&m, &keys, &AtomicBool::new(false), |cfg| {
             reg.invalidate("anthropic");
             dn_providers::build(cfg)
         })

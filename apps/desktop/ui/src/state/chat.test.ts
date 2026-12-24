@@ -185,12 +185,12 @@ describe("chatReducer", () => {
 
     it("starts when the turn does, counts reasoning, and notes when anything last arrived", () => {
       let s = started(1000);
-      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 1000, reasoning: 0 });
+      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 1000, reasoning: 0, loading: null });
       s = chatReducer(s, { kind: "event", event: reasoning("abcd"), at: 3000 });
       s = chatReducer(s, { kind: "event", event: reasoning("ef"), at: 4000 });
-      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 4000, reasoning: 6 });
+      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 4000, reasoning: 6, loading: null });
       s = chatReducer(s, { kind: "event", event: delta("Hi", "a1", 0), at: 9000 });
-      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 9000, reasoning: 6 });
+      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 9000, reasoning: 6, loading: null });
     });
 
     it("ends with the answer, and when the turn fails", () => {
@@ -220,9 +220,47 @@ describe("chatReducer", () => {
         conversationId: "c1",
         turn: { user_message: null, assistant_message: msg("a2", "assistant", "", "streaming"), title: "t", skill: null, grants_reset: false },
       });
-      expect(s.activity).toEqual({ id: "a2", since: 9000, lastAt: 9000, reasoning: 0 });
+      expect(s.activity).toEqual({ id: "a2", since: 9000, lastAt: 9000, reasoning: 0, loading: null });
       s = chatReducer(s, { kind: "event", event: reasoning("zzzz", "a1"), at: 9500 });
-      expect(s.activity).toEqual({ id: "a2", since: 9000, lastAt: 9000, reasoning: 0 });
+      expect(s.activity).toEqual({ id: "a2", since: 9000, lastAt: 9000, reasoning: 0, loading: null });
+    });
+
+    it("says which model is loading until it is loaded, even when the event came before the turn's reply", () => {
+      let s = started(1000);
+      s = chatReducer(s, { kind: "event", event: { type: "model_loading", message_id: "a1", model: "local:big" }, at: 2000 });
+      expect(s.activity?.loading).toBe("local:big");
+      s = chatReducer(s, { kind: "event", event: { type: "model_loaded", message_id: "a1" }, at: 9000 });
+      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 9000, reasoning: 0, loading: null });
+      // The same events, buffered while the send was in flight.
+      let b = chatReducer(opened, { kind: "sending" });
+      b = chatReducer(b, { kind: "event", event: { type: "model_loading", message_id: "a1", model: "local:big" }, at: 1500 });
+      b = chatReducer(b, {
+        kind: "turn_started",
+        at: 2000,
+        conversationId: "c1",
+        turn: { user_message: msg("u1", "user", "q"), assistant_message: msg("a1", "assistant", "", "streaming"), title: "t", skill: null, grants_reset: false },
+      });
+      expect(b.activity?.loading).toBe("local:big");
+    });
+
+    it("a load that fails or is stopped ends with error or done and no model_loaded; nothing keeps saying Loading", () => {
+      for (const end of [
+        { type: "error", message_id: "a1", message: "couldn't be loaded", recovery: [] } as ChatEvent,
+        done(),
+      ]) {
+        let s = started(1000);
+        s = chatReducer(s, { kind: "event", event: { type: "model_loading", message_id: "a1", model: "local:big" }, at: 2000 });
+        expect(s.activity?.loading).toBe("local:big");
+        s = chatReducer(s, { kind: "event", event: end, at: 3000 });
+        expect(s.activity).toBeNull();
+        expect(s.streamingId).toBeNull();
+      }
+    });
+
+    it("offers no retry while a send or retry is still starting", () => {
+      const done1 = chatReducer(started(1000), { kind: "event", event: done(), at: 2000 });
+      expect(canRegenerate(done1)).toBe(true);
+      expect(canRegenerate(chatReducer(done1, { kind: "sending" }))).toBe(false);
     });
 
     it("counts characters, not UTF-16 units", () => {

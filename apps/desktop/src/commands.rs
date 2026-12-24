@@ -2091,6 +2091,7 @@ mod tests {
         dn_models::CatalogEntry {
             recommended: None,
             effective_context: None,
+            sampling: None,
             id: id.into(),
             name: format!("Model {id}"),
             repo: "o/r".into(),

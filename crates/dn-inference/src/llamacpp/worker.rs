@@ -335,7 +335,7 @@ impl<'m> Worker<'m> {
             return Ok(());
         }
 
-        let mut sampler = sampler(l, req)?;
+        let mut sampler = sampler(l, req, effort)?;
         let mut out = Emitter {
             tx,
             vocab: &vocab,
