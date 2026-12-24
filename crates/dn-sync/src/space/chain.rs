@@ -875,22 +875,6 @@ impl Chain {
         Ok(Race::Won { voided, base })
     }
 
-    /// Voids the chain from position `n` on: a followed `Takeover` that loses after all,
-    /// because this device accepted an urgent removal against its standby (A1.2 step 5).
-    pub(crate) fn void_from(&mut self, n: usize) -> Result<Vec<Entry>> {
-        if n == 0 || n >= self.entries.len() {
-            return Err(bad("nothing to void there"));
-        }
-        let mut next = Chain::from_entries(&self.entries[..n], &self.st.stewards[0])?;
-        let voided = self.entries[n..].to_vec();
-        next.voided = std::mem::take(&mut self.voided);
-        for v in &voided {
-            next.voided.insert(v.hash(), n as u64 - 1);
-        }
-        *self = next;
-        Ok(voided)
-    }
-
     /// For an entry in a branch this device voided, the position of the last entry the
     /// branches share: a change whose `head` is that entry is judged there (A1.4).
     pub fn voided_base(&self, hash: &[u8; 32]) -> Option<u64> {

@@ -521,17 +521,24 @@ fn a_standby_this_device_marked_removed_never_takes_over_here() {
         follow(&c, &mut device, t.clone(), TAKEN + WAIT_MS).unwrap(),
         Followed::Never
     );
-    // A device that accepts the mark only after following goes back.
+    // A device that accepts the mark only after following stays: any owner could sign one
+    // later with a `head` before the takeover, and a mark never cuts off the steward.
     let (c2, mut later) = (conn(), w.based.clone());
     assert!(matches!(
         followed(&c2, &mut later, &t),
         Followed::Now { .. }
     ));
-    assert_eq!(unfollow(&c2, &mut later).unwrap(), None);
-    marks::keep(&c2, &w.based, &mark).unwrap();
-    assert_eq!(unfollow(&c2, &mut later).unwrap(), Some(vec![t]));
-    assert_eq!(later.head(), w.based.head());
-    assert_eq!(later.steward(), w.ana.id());
+    assert_eq!(marks::keep(&c2, &later, &mark).unwrap(), 1);
+    assert_eq!(later.steward(), w.ben.1.id());
+    assert!(
+        !removal::withheld(&c2, &later)
+            .unwrap()
+            .contains(&w.ben.1.id())
+    );
+    assert!(matches!(
+        follow(&c2, &mut later, t, TAKEN + 2 * WAIT_MS).unwrap(),
+        Followed::Now { .. }
+    ));
 }
 
 #[test]

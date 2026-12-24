@@ -255,11 +255,14 @@ pub fn keep(conn: &rusqlite::Connection, chain: &Chain, opened: &Opened) -> Resu
     let c = &opened.change;
     let author = c.change.author;
     let member = chain.device(author).ok_or(SyncError::UnknownDevice)?.member;
+    // Where `judge` judged it: a change made on a branch this device voided counts at the
+    // last entry the branches share.
+    let head_pos = chain.voided_base(&c.head).unwrap_or(c.head_pos);
     let mut n = 0;
     for op in &c.change.ops {
         let Some(mark) = read(op) else { continue };
         let mark = mark.map_err(SyncError::Protocol)?;
-        let needs = needs(chain, &mark, c.head_pos, author, member).map_err(SyncError::Protocol)?;
+        let needs = needs(chain, &mark, head_pos, author, member).map_err(SyncError::Protocol)?;
         let live = kept(conn, chain)?
             .into_iter()
             .any(|k| k.author == author && k.target == mark.target && !ended(chain, &k));
@@ -278,7 +281,7 @@ pub fn keep(conn: &rusqlite::Connection, chain: &Chain, opened: &Opened) -> Resu
                 mark.request.hash().as_slice(),
                 author.0.as_slice(),
                 i64::try_from(c.change.seq).map_err(|_| SyncError::Protocol("bad seq"))?,
-                i64::try_from(c.head_pos).map_err(|_| SyncError::Protocol("bad head"))?,
+                i64::try_from(head_pos).map_err(|_| SyncError::Protocol("bad head"))?,
                 role_text(needs),
                 m,
                 d
@@ -389,8 +392,8 @@ pub fn settle(conn: &rusqlite::Connection, chain: &Chain) -> Result<usize> {
 }
 
 /// Whether this device accepted a standing mark against `device` or its member whose `head`
-/// is at or before `upto`: such a mark against a standby makes its `Takeover` lose here
-/// (A1.2 step 5).
+/// is at or before `upto`: such a mark against a standby keeps this device from following
+/// its `Takeover` (A1.2 step 5).
 pub(crate) fn against(
     conn: &rusqlite::Connection,
     chain: &Chain,

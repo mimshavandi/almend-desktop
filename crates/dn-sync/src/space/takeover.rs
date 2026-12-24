@@ -10,8 +10,12 @@
 //!   together, after being offline, waits too, so a back-dated claim makes no device follow
 //!   sooner;
 //! - this device accepted no urgent removal against the standby's device or member whose
-//!   `head` is at or before `based_on`. One accepted after following makes the `Takeover`
-//!   lose here ([`unfollow`]).
+//!   `head` is at or before `based_on`.
+//!
+//! **A mark accepted after following changes nothing**, unlike A1.2 step 5 as written: a
+//! mark's `head` is its author's claim, so an owner could sign one at any later time with a
+//! `head` before the `Takeover` and undo it, with every removal the new steward made. Once
+//! followed, the standby is the steward, and a mark never cuts off the steward (A2.4).
 //!
 //! **A race** between an old-steward entry and a `Takeover` at one position is settled by
 //! [`super::chain::Chain::settle_race`]'s table, from signed data only, so every device ends
@@ -126,26 +130,6 @@ pub fn settle_race(conn: &rusqlite::Connection, chain: &mut Chain, entry: Entry)
         keep_voided(conn, chain, voided, *base)?;
     }
     Ok(race)
-}
-
-/// After this device accepts an urgent removal: a `Takeover` it followed whose standby that
-/// removal names, with a `head` at or before the `Takeover`'s `based_on`, loses here after
-/// all (A1.2 step 5). The chain goes back to `based_on`; returns the voided entries.
-pub fn unfollow(conn: &rusqlite::Connection, chain: &mut Chain) -> Result<Option<Vec<Entry>>> {
-    for (n, entry) in chain.entries().iter().enumerate() {
-        let Ok(Event::Takeover(t)) = entry.event() else {
-            continue;
-        };
-        let standby_id = crate::identity::DeviceId::from_hex(&t.new_steward)
-            .ok_or(SyncError::Protocol("bad device id"))?;
-        let base = n as u64 - 1;
-        if super::marks::against(conn, chain, standby_id, base)? {
-            let voided = chain.void_from(n)?;
-            keep_voided(conn, chain, &voided, base)?;
-            return Ok(Some(voided));
-        }
-    }
-    Ok(None)
 }
 
 pub(crate) const MIGRATION: &str = "
