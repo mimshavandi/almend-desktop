@@ -11,8 +11,9 @@
 
 use std::sync::RwLock;
 
-use dn_licence::{Kind, Licence, PublicKey, Status};
+use dn_licence::{Kind, Licence, PublicKey, Status, Withdrawals};
 use dn_secrets::{Secret, SecretId, SecretStore};
+use serde::{Deserialize, Serialize};
 
 /// Where the licence file is kept in the secret store.
 pub fn licence_id() -> SecretId {
@@ -23,6 +24,24 @@ pub fn licence_id() -> SecretId {
 pub fn seen_id() -> SecretId {
     SecretId::device("licence.seen")
 }
+
+/// The newest list of withdrawn licences and revoked keys this Node has (ADR-0041 §2.4).
+pub fn withdrawn_id() -> SecretId {
+    SecretId::device("licence.withdrawn")
+}
+
+/// The token that fetches a paid licence's renewals from the licence service (ADR-0041 §4.4).
+pub fn refresh_id() -> SecretId {
+    SecretId::device("licence.refresh")
+}
+
+/// What the licence service last said about the subscription, for the Plan screen.
+pub fn subscription_id() -> SecretId {
+    SecretId::device("licence.subscription")
+}
+
+/// A paid licence is refreshed by itself once it is this close to its end: 30 days.
+pub const REFRESH_WITHIN_SECS: i64 = 30 * 86_400;
 
 /// How often the licence is checked while the Node runs.
 pub const CHECK_SECS: i64 = 86_400;
@@ -62,7 +81,11 @@ pub fn check(
             };
         }
     };
-    let licence = match dn_licence::verify(text.expose().as_bytes(), keys) {
+    let withdrawals = match read_withdrawals(store, keys) {
+        Ok(w) => w,
+        Err(reason) => return Status::Unusable { reason },
+    };
+    let licence = match dn_licence::verify_with(text.expose().as_bytes(), keys, &withdrawals) {
         Ok(l) => l,
         Err(e) => return Status::unusable(&e),
     };
@@ -131,8 +154,27 @@ pub fn newest_recorded_in(db: &std::path::Path) -> Option<i64> {
     newest_recorded(&conn)
 }
 
+/// The withdrawal list kept in the store; none kept yet is an empty list. A list that can't be
+/// read makes the licence unusable rather than being ignored: ignoring it would undo
+/// withdrawals.
+fn read_withdrawals(store: &dyn SecretStore, keys: &[PublicKey]) -> Result<Withdrawals, String> {
+    match store.get(&withdrawn_id()) {
+        Ok(None) => Ok(Withdrawals::empty()),
+        Ok(Some(text)) => Withdrawals::read(text.expose().as_bytes(), keys).map_err(|e| {
+            format!("{e}; remove `licence.withdrawn` from the secret store and refresh the licence")
+        }),
+        Err(e) => Err(format!("the secret store couldn't be read ({e})")),
+    }
+}
+
+/// When a licence ends; `None` (never) is the latest.
+fn end_key(l: &Licence) -> i64 {
+    l.payload.expires_at.unwrap_or(i64::MAX)
+}
+
 /// Checks `text` and keeps it as the Node's licence. A file that doesn't check out, doesn't
-/// include the Node or has ended is refused, and the licence kept before stays.
+/// include the Node, has ended, or ends before the licence in use (a trial over a paid
+/// licence, say) is refused, and the licence kept before stays.
 pub fn add(
     store: &dyn SecretStore,
     keys: &[PublicKey],
@@ -140,7 +182,9 @@ pub fn add(
     now: i64,
     recorded: Option<i64>,
 ) -> Result<String, String> {
-    let licence = dn_licence::verify(text.as_bytes(), keys)
+    let withdrawals = read_withdrawals(store, keys)
+        .map_err(|e| format!("That licence can't be checked: {e}. Nothing was changed."))?;
+    let licence = dn_licence::verify_with(text.as_bytes(), keys, &withdrawals)
         .map_err(|e| format!("That licence can't be used: {e}. Nothing was changed."))?;
     let seen = later(read_seen(store)?, recorded);
     let at = dn_licence::checked_now(now, seen)
@@ -160,10 +204,164 @@ pub fn add(
         }
         Status::Missing => unreachable!("a checked licence is never missing"),
     }
+    if let Some(current) = in_use(store, keys, &withdrawals, at)
+        && end_key(&licence) < end_key(&current)
+    {
+        let until = current.payload.expires_at.map_or_else(
+            || "with no end".to_owned(),
+            |e| format!("until {}", date(e)),
+        );
+        return Err(format!(
+            "That licence ends on {}, before the licence in use ({until}). Nothing was changed.",
+            licence.payload.expires_at.map(date).unwrap_or_default()
+        ));
+    }
     store
         .set(&licence_id(), &Secret::new(text.to_owned()))
         .map_err(|e| format!("couldn't keep the licence in the secret store: {e}"))?;
     Ok(added(&licence, at))
+}
+
+/// The licence kept now, if it can still be used at `at`.
+fn in_use(
+    store: &dyn SecretStore,
+    keys: &[PublicKey],
+    withdrawals: &Withdrawals,
+    at: i64,
+) -> Option<Licence> {
+    let text = store.get(&licence_id()).ok()??;
+    let licence = dn_licence::verify_with(text.expose().as_bytes(), keys, withdrawals).ok()?;
+    licence
+        .status(dn_licence::NODE, at)
+        .allows_use()
+        .then_some(licence)
+}
+
+/// Keeps the token that fetches renewals. It is 32 bytes in hex, from the licence service.
+pub fn keep_refresh_token(store: &dyn SecretStore, token: &str) -> Result<(), String> {
+    let token = token.trim();
+    if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("the licence service sent a refresh token that isn't one".into());
+    }
+    store
+        .set(&refresh_id(), &Secret::new(token.to_owned()))
+        .map_err(|e| format!("couldn't keep the refresh token in the secret store: {e}"))
+}
+
+/// The subscription's state, as the licence service reports it (ADR-0041 §4.4). Not signed:
+/// it is shown, and never decides whether the Node may work. Only the licence does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubscriptionState {
+    Active,
+    Cancelled,
+    PastDue,
+    Ended,
+}
+
+/// What the licence service answers to a refresh.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct RefreshAnswer {
+    /// The newest licence file for the subscription.
+    pub licence: String,
+    /// The withdrawal list, as JSON.
+    pub withdrawals: serde_json::Value,
+    pub state: SubscriptionState,
+    #[serde(default)]
+    pub renews_at: Option<i64>,
+    #[serde(default)]
+    pub ends_at: Option<i64>,
+    #[serde(default)]
+    pub grace_until: Option<i64>,
+}
+
+/// What the Node keeps of the last refresh, for the Plan screen.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Subscription {
+    pub state: SubscriptionState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renews_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grace_until: Option<i64>,
+    /// When the licence service last answered, Unix seconds.
+    pub checked_at: i64,
+}
+
+/// The last refresh's facts, if there was one.
+pub fn subscription(store: &dyn SecretStore) -> Result<Option<Subscription>, String> {
+    match store.get(&subscription_id()) {
+        Ok(None) => Ok(None),
+        Ok(Some(text)) => serde_json::from_str(text.expose())
+            .map(Some)
+            .map_err(|e| format!("the record of the last licence refresh is damaged ({e})")),
+        Err(e) => Err(format!("the secret store couldn't be read ({e})")),
+    }
+}
+
+/// Whether the Node should refresh by itself now: a refresh token is kept, and the licence in
+/// use is a paid one from the licence service within [`REFRESH_WITHIN_SECS`] of its end (or
+/// already in its last days of grace and ended).
+pub fn refresh_due(store: &dyn SecretStore, keys: &[PublicKey], now: i64) -> bool {
+    if !matches!(store.get(&refresh_id()), Ok(Some(_))) {
+        return false;
+    }
+    let Ok(Some(text)) = store.get(&licence_id()) else {
+        return false;
+    };
+    let Ok(licence) = dn_licence::verify(text.expose().as_bytes(), keys) else {
+        return false;
+    };
+    licence.issuing_key.is_some()
+        && licence.payload.kind == Kind::Pro
+        && licence
+            .payload
+            .expires_at
+            .is_some_and(|end| end.saturating_sub(now) <= REFRESH_WITHIN_SECS)
+}
+
+/// Keeps what a refresh brought: the withdrawal list merged into the one kept, the newer
+/// licence (through [`add`], so a licence that ends earlier is refused), and the
+/// subscription's facts. Returns what to tell the person.
+pub fn apply_refresh(
+    store: &dyn SecretStore,
+    keys: &[PublicKey],
+    answer: &RefreshAnswer,
+    now: i64,
+    recorded: Option<i64>,
+) -> Result<String, String> {
+    let list = serde_json::to_vec(&answer.withdrawals)
+        .map_err(|e| format!("the licence service's withdrawal list can't be read ({e})"))?;
+    let newer = Withdrawals::read(&list, keys).map_err(|e| e.to_string())?;
+    let kept = read_withdrawals(store, keys)?;
+    let merged = kept
+        .merge(&newer, keys, now)
+        .map_err(|e| e.to_string())?
+        .to_bytes()
+        .map_err(|e| e.to_string())?;
+    let merged = String::from_utf8(merged).map_err(|e| e.to_string())?;
+    store
+        .set(&withdrawn_id(), &Secret::new(merged))
+        .map_err(|e| format!("couldn't keep the withdrawal list in the secret store: {e}"))?;
+    let facts = Subscription {
+        state: answer.state,
+        renews_at: answer.renews_at,
+        ends_at: answer.ends_at,
+        grace_until: answer.grace_until,
+        checked_at: now,
+    };
+    let facts = serde_json::to_string(&facts).map_err(|e| e.to_string())?;
+    store
+        .set(&subscription_id(), &Secret::new(facts))
+        .map_err(|e| format!("couldn't keep the subscription's state in the secret store: {e}"))?;
+    let current = store
+        .get(&licence_id())
+        .map_err(|e| format!("the secret store couldn't be read ({e})"))?;
+    if current.as_ref().map(|t| t.expose().trim()) == Some(answer.licence.trim()) {
+        return Ok("The licence is up to date.".into());
+    }
+    add(store, keys, &answer.licence, now, recorded)
 }
 
 /// "Licence added: For teams, licensed to Jo Rivera until 31 Dec 2027." and the like.
@@ -244,13 +442,28 @@ pub fn next_check_in(status: &Status, now: i64) -> i64 {
 /// The licence's state as the Node keeps it while running.
 pub struct Gate {
     status: RwLock<Status>,
+    /// The person asked for a refresh (`dn node licence refresh`, the Plan screen).
+    refresh_asked: std::sync::atomic::AtomicBool,
 }
 
 impl Gate {
     pub fn new(status: Status) -> Self {
         Self {
             status: RwLock::new(status),
+            refresh_asked: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Asks the licence loop to refresh at its next turn.
+    pub fn ask_refresh(&self) {
+        self.refresh_asked
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether a refresh was asked for since the last time this was called.
+    pub fn take_refresh_asked(&self) -> bool {
+        self.refresh_asked
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
     }
 
     pub fn get(&self) -> Status {
@@ -357,6 +570,68 @@ pub mod test_key {
     /// A For teams licence for the Node that ends far in the future.
     pub fn pro() -> String {
         file(Kind::Pro, &[dn_licence::NODE], 1_000_000_000, None)
+    }
+
+    /// When the test issuing key's certificate starts; it runs 90 days.
+    pub const CERT_FROM: i64 = 1_790_000_000;
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// An issuing key, certified by the test root, as the licence service would hold one.
+    fn issuing() -> &'static (Ed25519KeyPair, String) {
+        static ISSUING: OnceLock<(Ed25519KeyPair, String)> = OnceLock::new();
+        ISSUING.get_or_init(|| {
+            let pair = Ed25519KeyPair::generate().unwrap();
+            let body = dn_licence::CertBody {
+                id: "svc-test".into(),
+                ed25519: hex(pair.public_key().as_ref()),
+                not_before: CERT_FROM,
+                not_after: CERT_FROM + dn_licence::chain::MAX_CERT_SECS,
+                kinds: [
+                    (Kind::Trial, dn_licence::chain::MAX_TRIAL_SECS),
+                    (Kind::Pro, dn_licence::chain::MAX_PRO_SECS),
+                ]
+                .into(),
+                may_withdraw: true,
+            };
+            let sig = key()
+                .pair
+                .sign(&dn_licence::chain::cert_signing_bytes(&body).unwrap());
+            let cert = dn_licence::chain::write_cert(&body, "test", sig.as_ref()).unwrap();
+            (pair, cert)
+        })
+    }
+
+    /// A paid licence for the Node from the licence service's (test) issuing key.
+    pub fn certified(issue_id: &str, issued_at: i64, expires_at: i64) -> String {
+        let payload = Payload {
+            issue_id: issue_id.into(),
+            licensee: "jo@example.com".into(),
+            kind: Kind::Pro,
+            entitlements: vec![dn_licence::NODE.into()],
+            issued_at,
+            expires_at: Some(expires_at),
+        };
+        let (pair, cert) = issuing();
+        let sig = pair.sign(&dn_licence::signing_bytes(&payload).unwrap());
+        dn_licence::write_certified_file(&payload, cert, sig.as_ref()).unwrap()
+    }
+
+    /// The licence service's withdrawal list, withdrawing these issue ids.
+    pub fn withdrawals(issue_ids: &[&str], issued_at: i64) -> serde_json::Value {
+        let (pair, cert) = issuing();
+        let body = dn_licence::WithdrawalBody {
+            key: "svc-test".into(),
+            withdrawn: issue_ids.iter().map(|id| (*id).to_owned()).collect(),
+            issued_at,
+        };
+        let sig = pair.sign(&dn_licence::chain::withdrawal_signing_bytes(&body).unwrap());
+        let cert = serde_json::from_str(cert).unwrap();
+        let list =
+            dn_licence::Withdrawals::write(&[], &[(cert, body, sig.as_ref().to_vec())]).unwrap();
+        serde_json::from_slice(&list).unwrap()
     }
 }
 
@@ -539,6 +814,121 @@ mod tests {
             add(&store, test_key::keys(), &pro, T0, None).unwrap(),
             "Licence added: For teams, licensed to Jo Rivera until 23 Dec 2027."
         );
+    }
+
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn answer(licence: &str, withdrawn: &[&str]) -> RefreshAnswer {
+        RefreshAnswer {
+            licence: licence.to_owned(),
+            withdrawals: test_key::withdrawals(withdrawn, T0),
+            state: SubscriptionState::Active,
+            renews_at: Some(T0 + 300 * DAY),
+            ends_at: None,
+            grace_until: None,
+        }
+    }
+
+    #[test]
+    fn a_licence_that_ends_earlier_than_the_one_in_use_is_refused() {
+        let store = MemoryStore::new();
+        let year = test_key::certified("P-1", T0, T0 + 379 * DAY);
+        add(&store, test_key::keys(), &year, T0, None).unwrap();
+        let trial = test_key::file(Kind::Trial, &["node"], T0, Some(T0 + 14 * DAY));
+        let err = add(&store, test_key::keys(), &trial, T0, None).unwrap_err();
+        assert!(err.contains("before the licence in use"), "{err}");
+        assert_eq!(store.get(&licence_id()).unwrap().unwrap().expose(), year);
+    }
+
+    #[test]
+    fn a_withdrawn_licence_is_refused_and_stops_the_node() {
+        let store = MemoryStore::new();
+        let file = test_key::certified("P-1", T0, T0 + 379 * DAY);
+        add(&store, test_key::keys(), &file, T0, None).unwrap();
+        keep_refresh_token(&store, TOKEN).unwrap();
+        // The refresh brings the same licence and a list that withdraws it (a refund).
+        let said = apply_refresh(
+            &store,
+            test_key::keys(),
+            &answer(&file, &["P-1"]),
+            T0 + DAY,
+            None,
+        )
+        .unwrap();
+        assert_eq!(said, "The licence is up to date.");
+        let status = check(&store, test_key::keys(), T0 + DAY, None);
+        assert!(
+            matches!(&status, Status::Unusable { reason } if reason.contains("withdrawn")),
+            "{status:?}"
+        );
+        // Entering it again doesn't bring it back.
+        let err = add(&store, test_key::keys(), &file, T0 + DAY, None).unwrap_err();
+        assert!(err.contains("withdrawn"), "{err}");
+        // A later refresh with a list that leaves it out doesn't either: withdrawals add up.
+        apply_refresh(
+            &store,
+            test_key::keys(),
+            &answer(&file, &[]),
+            T0 + 2 * DAY,
+            None,
+        )
+        .unwrap();
+        let status = check(&store, test_key::keys(), T0 + 2 * DAY, None);
+        assert!(matches!(status, Status::Unusable { .. }), "{status:?}");
+    }
+
+    #[test]
+    fn a_refresh_keeps_the_renewal_and_the_subscriptions_state() {
+        let store = MemoryStore::new();
+        let first = test_key::certified("P-1", T0, T0 + 40 * DAY);
+        add(&store, test_key::keys(), &first, T0, None).unwrap();
+        assert!(!refresh_due(&store, test_key::keys(), T0), "no token yet");
+        keep_refresh_token(&store, TOKEN).unwrap();
+        assert!(!refresh_due(&store, test_key::keys(), T0), "40 days left");
+        assert!(refresh_due(&store, test_key::keys(), T0 + 11 * DAY));
+
+        let renewal = test_key::certified("P-2", T0 + 11 * DAY, T0 + 390 * DAY);
+        let said = apply_refresh(
+            &store,
+            test_key::keys(),
+            &answer(&renewal, &[]),
+            T0 + 11 * DAY,
+            None,
+        )
+        .unwrap();
+        assert!(said.starts_with("Licence added: For teams"), "{said}");
+        assert_eq!(store.get(&licence_id()).unwrap().unwrap().expose(), renewal);
+        assert!(!refresh_due(&store, test_key::keys(), T0 + 11 * DAY));
+        assert_eq!(
+            subscription(&store).unwrap().unwrap(),
+            Subscription {
+                state: SubscriptionState::Active,
+                renews_at: Some(T0 + 300 * DAY),
+                ends_at: None,
+                grace_until: None,
+                checked_at: T0 + 11 * DAY,
+            }
+        );
+    }
+
+    #[test]
+    fn a_licence_signed_by_hand_is_never_refreshed() {
+        let store = store_with(&test_key::file(
+            Kind::Pro,
+            &["node"],
+            T0,
+            Some(T0 + 10 * DAY),
+        ));
+        keep_refresh_token(&store, TOKEN).unwrap();
+        assert!(!refresh_due(&store, test_key::keys(), T0));
+    }
+
+    #[test]
+    fn a_refresh_token_must_be_one() {
+        let store = MemoryStore::new();
+        assert!(keep_refresh_token(&store, "short").is_err());
+        assert!(keep_refresh_token(&store, &"g".repeat(64)).is_err());
+        assert_eq!(store.get(&refresh_id()).unwrap(), None);
     }
 
     #[test]

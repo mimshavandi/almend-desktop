@@ -34,6 +34,7 @@ pub mod control;
 #[cfg(unix)]
 pub mod delete;
 pub mod licence;
+pub mod licence_service;
 pub mod role;
 pub mod zone;
 
@@ -86,6 +87,41 @@ pub fn pair_address(config: &NodeConfig, address: Option<String>) -> Result<Stri
             config.listen.port()
         )),
     }
+}
+
+/// `dn node licence refresh`: asks the running Node to fetch its licence's renewal now, or
+/// fetches it straight into the secret store when no Node runs.
+pub async fn licence_refresh_command(data_dir: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    if data_dir.join(control::SOCKET_FILE).exists() {
+        return match control::client_request(data_dir, &control::Request::RefreshLicence).await? {
+            control::Reply::RefreshAsked => {
+                eprintln!(
+                    "Asked the Node to refresh its licence. Its log and `dn node status` show the result."
+                );
+                Ok(())
+            }
+            _ => Err("the Node answered something else".into()),
+        };
+    }
+    config::check_private_dir(data_dir)?;
+    let config = NodeConfig::load(data_dir)?;
+    let store = server::open(&config.secrets.choice(), data_dir, &|k| std::env::var_os(k))
+        .map_err(|e| format!("couldn't open the secret store: {e}"))?;
+    let token = store
+        .get(&licence::refresh_id())
+        .map_err(|e| format!("the secret store couldn't be read ({e})"))?
+        .ok_or("This Node's licence has no refresh token, so there is nothing to refresh. Add a new licence with `dn node licence add`.")?;
+    let service = licence_service::LicenceService::from_env(&|k| std::env::var_os(k))?;
+    let answer = service
+        .refresh(token.expose())
+        .await
+        .map_err(|e| e.to_string())?;
+    let recorded = licence::newest_recorded_in(&data_dir.join(config::DATABASE_FILE));
+    let message =
+        licence::apply_refresh(&*store, licence::trusted(), &answer, now_secs(), recorded)?;
+    eprintln!("{message}");
+    Ok(())
 }
 
 /// `dn node licence add`: through the running Node when there is one, so it uses the
@@ -641,6 +677,57 @@ async fn flush_activity_at_stop(tools: &Arc<connect_tools::ConnectTools>) -> boo
         .unwrap_or(false)
 }
 
+/// Refreshes the licence from the licence service when the person asked, or by itself in a
+/// paid licence's last 30 days (ADR-0041 §4.4). Returns whether anything was kept. A refresh
+/// that fails changes nothing: the licence kept still decides, and the Plan screen shows when
+/// the service last answered.
+async fn refresh_licence(
+    gate: &licence::Gate,
+    secrets: &dyn SecretStore,
+    db: &Mutex<Connection>,
+) -> bool {
+    let asked = gate.take_refresh_asked();
+    if !asked && !licence::refresh_due(secrets, licence::trusted(), now_secs()) {
+        return false;
+    }
+    let token = match secrets.get(&licence::refresh_id()) {
+        Ok(Some(t)) => t,
+        Ok(None) => {
+            eprintln!("dn node: no licence refresh: this licence has no refresh token");
+            return false;
+        }
+        Err(e) => {
+            eprintln!("dn node: no licence refresh: the secret store couldn't be read ({e})");
+            return false;
+        }
+    };
+    let service = match licence_service::LicenceService::from_env(&|k| std::env::var_os(k)) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("dn node: no licence refresh: {e}");
+            return false;
+        }
+    };
+    let answer = match service.refresh(token.expose()).await {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("dn node: couldn't refresh the licence: {e}");
+            return false;
+        }
+    };
+    let recorded = licence::newest_recorded(&lock(db));
+    match licence::apply_refresh(secrets, licence::trusted(), &answer, now_secs(), recorded) {
+        Ok(message) => {
+            eprintln!("dn node: licence refreshed. {message}");
+            true
+        }
+        Err(e) => {
+            eprintln!("dn node: the refreshed licence wasn't kept: {e}");
+            false
+        }
+    }
+}
+
 /// Runs jobs only while the licence allows it: checks the licence at least once a day, at
 /// the moment it ends and when asked, and starts or stops the scheduler to match. Devices'
 /// sync and pairing read the same [`licence::Gate`].
@@ -665,7 +752,8 @@ async fn licence_loop(
     let mut jobs: Option<Jobs> = None;
     let mut first = true;
     loop {
-        let status = if first {
+        let refreshed = refresh_licence(&gate, &*secrets, &db).await;
+        let status = if first && !refreshed {
             gate.get()
         } else {
             licence::check(
@@ -1067,6 +1155,11 @@ impl control::NodeOps for Shared {
 
     fn pairing_refused(&self) -> Option<String> {
         self.base.licence.refusal()
+    }
+
+    fn refresh_licence(&self) {
+        self.base.licence.ask_refresh();
+        self.recheck.notify_one();
     }
 
     fn devices(&self) -> Result<Vec<control::DeviceRow>, String> {
