@@ -6,7 +6,7 @@
 //!   ([`crate::template::is_embedding`]).
 //! - **Chat**: it has a chat template (in the GGUF, or stored next to it from the repo's
 //!   `tokenizer_config.json`). Every local chat renders with that template (T-INF-23).
-//! - **Base**: neither; a text model without a chat template, which Demios can't chat with.
+//! - **Base**: neither; a text model without a chat template, which Almend can't chat with.
 //!
 //! Tool calls ([`ToolSupport`], the same values as the app's `ModelRegistry::tool_support`):
 //! `Supported` when the chat template handles a `tools` list or writes a tool-call marker the
@@ -23,7 +23,7 @@ use std::path::Path;
 pub enum ModelKind {
     Chat,
     Embedding,
-    /// A text model without a chat template: not usable for chat in Demios.
+    /// A text model without a chat template: not usable for chat in Almend.
     Base,
 }
 

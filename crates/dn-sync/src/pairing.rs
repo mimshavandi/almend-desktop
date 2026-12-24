@@ -661,7 +661,7 @@ mod tests {
     fn relay_offer(address: Option<&str>) -> PairingOffer {
         let node = DeviceKeys::generate().unwrap();
         let route = RelayRoute {
-            url: "https://relay.example.net/demios".into(),
+            url: "https://relay.example.net/almend".into(),
             mailbox: MailboxId([3; 32]),
         };
         PairingOffer::with_route(address, Some(route), node.public(), NOW).unwrap()
@@ -672,7 +672,7 @@ mod tests {
         for address in [None, Some("node.example.net:7443")] {
             let offer = relay_offer(address);
             let url = offer.link().to_url();
-            assert!(url.starts_with("almend://pair?v=2&r=https://relay.example.net/demios&m="));
+            assert!(url.starts_with("almend://pair?v=2&r=https://relay.example.net/almend&m="));
             let link = PairingLink::parse(&url, NOW).unwrap();
             assert_eq!(&link, offer.link());
             assert_eq!(link.address.as_deref(), address);
@@ -685,7 +685,7 @@ mod tests {
         let mailbox = MailboxId([3; 32]).to_b64();
         for bad in [
             good.replace(&format!("&m={mailbox}"), ""),
-            good.replace("&r=https://relay.example.net/demios", ""),
+            good.replace("&r=https://relay.example.net/almend", ""),
             good.replace(&mailbox, "AAAA"),
         ] {
             assert!(
@@ -707,7 +707,7 @@ mod tests {
         }
         for url in [
             "https://relay.example.net",
-            "https://relay.example.net:8443/demios/v1",
+            "https://relay.example.net:8443/almend/v1",
             "https://[fd00::1]",
             "https://[fd00::1]:8443",
         ] {

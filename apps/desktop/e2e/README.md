@@ -33,7 +33,7 @@ The app is a **debug** build with `--features dev-fake-model,custom-protocol`: t
 ```sh
 cargo install tauri-driver --version 2.0.6 --locked
 npm --prefix apps/desktop ci && npm --prefix apps/desktop run build
-cargo build -p demios-desktop --features dev-fake-model,custom-protocol
+cargo build -p almend-desktop --features dev-fake-model,custom-protocol
 cd apps/desktop/e2e && npm ci && npm test        # Linux headless: xvfb-run -a npm test
 ```
 - Linux needs `webkitgtk-webdriver` (Ubuntu 24.04+; `webkit2gtk-driver` on older releases).
@@ -67,8 +67,8 @@ config and release builds are unchanged.
 
 To reproduce locally on Windows, build the same way:
 ```powershell
-$env:TAURI_CONFIG = '{"app":{"windows":[{"label":"main","title":"Demios","width":1280,"height":820,"minWidth":900,"minHeight":560,"additionalBrowserArgs":"--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port=0 --enable-automation"}]}}'
-cargo build -p demios-desktop --features dev-fake-model,custom-protocol
+$env:TAURI_CONFIG = '{"app":{"windows":[{"label":"main","title":"Almend","width":1280,"height":820,"minWidth":900,"minHeight":560,"additionalBrowserArgs":"--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port=0 --enable-automation"}]}}'
+cargo build -p almend-desktop --features dev-fake-model,custom-protocol
 ```
 (The CI step derives this from `tauri.conf.json`, so keep the two in step if you copy it.)
 
@@ -99,7 +99,7 @@ macOS has no WebDriver for WKWebView, so run this before every release, on a sig
 For testing real models before releases are signed (#51). The `preview` workflow (`.github/workflows/preview.yml`) makes a release build for Apple silicon: `tauri build`, with local inference (llama.cpp + Metal) on, no dev fake model and no e2e flags. A step checks that the binary contains no dev-only strings. The build is **not signed or notarized** and **not published**: it's a workflow artifact, kept 14 days and visible to repo collaborators only.
 
 - **Run it:** Actions › preview › Run workflow (on any branch), or push a tag `preview-*`. From a terminal: `gh workflow run preview --ref <branch>`.
-- **Get it:** the run's Artifacts list has `Demios-Desktop-<version>-preview-<sha>-macos-arm64` (a `.dmg` and an `.app.zip`), or use `gh run download <run-id>`. The run summary lists the commit, version and sizes. Settings › About shows "Preview build (unsigned), commit <sha>".
+- **Get it:** the run's Artifacts list has `Almend-Desktop-<version>-preview-<sha>-macos-arm64` (a `.dmg` and an `.app.zip`), or use `gh run download <run-id>`. The run summary lists the commit, version and sizes. Settings › About shows "Preview build (unsigned), commit <sha>".
 - **Open it:** macOS blocks unsigned apps the first time. Right-click (Control-click) the app › **Open** › **Open**. On macOS 15 and later, if there is no Open button, try to open the app once, then use **System Settings › Privacy & Security › Open Anyway**. Or run `xattr -dr com.apple.quarantine "/Applications/Almend Desktop.app"`.
 - **Expected:** `codesign -dv` reports an ad-hoc signature (or none), and `spctl -a -vv` reports *rejected*. Keychain prompts name the app as unsigned, and you'll be asked again after each new build.
 
@@ -142,18 +142,18 @@ Expect:
 - A composer draft you were typing is still there when you go back to the chat.
 
 **macOS (.app / DMG)**
-- `Contents/Info.plist` › `CFBundleURLTypes` lists **only** the `demios` scheme.
+- `Contents/Info.plist` › `CFBundleURLTypes` lists **only** the `almend` scheme.
 - With the app running, a link brings the same window forward. No second window or Dock icon appears.
 - Cold start: quit the app, then open a link. The app starts and shows the confirmation, not the last chat.
 
 **Windows (MSI and NSIS)**
-- The installer registers **only** `HKCU\Software\Classes\demios`, with no other keys or file associations. Check with `reg query HKCU\Software\Classes\demios /s`.
+- The installer registers **only** `HKCU\Software\Classes\almend`, with no other keys or file associations. Check with `reg query HKCU\Software\Classes\almend /s`.
 - Uninstalling removes that key.
 - With the app running, a link focuses it, and no second process stays in Task Manager.
 - Cold start shows the confirmation.
 
 **Linux (.deb / .rpm / AppImage / Flatpak)**
-- The `.desktop` file's `MimeType=` is **only** `x-scheme-handler/almend;`. `xdg-mime query default x-scheme-handler/almend` names Demios.
+- The `.desktop` file's `MimeType=` is **only** `x-scheme-handler/almend;`. `xdg-mime query default x-scheme-handler/almend` names Almend.
 - A packaged release doesn't rewrite `~/.local/share/applications` at launch. Only dev builds and the AppImage register the scheme at run time.
 - Single instance works over D-Bus: a link while the app runs focuses the existing window, and `pgrep -c almend-desktop` stays 1.
 - Flatpak: a link from the host browser reaches the sandboxed app through the portal and opens the confirmation.

@@ -1,7 +1,7 @@
 //! The signed, offline licence file (ADR-0013 §6, ADR-0014 §9a).
 //!
 //! A licence is a small JSON file: who it's for, what it includes, what kind it is and when
-//! it ends, signed with Ed25519 by Demios. This crate reads and checks it on the device.
+//! it ends, signed with Ed25519 by Almend. This crate reads and checks it on the device.
 //! There is no network code here: nothing is sent anywhere, at any time.
 //!
 //! # The file (format 1)
@@ -103,7 +103,7 @@ impl Kind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Payload {
-    /// Demios's id for this licence, for a refresh the person asks for.
+    /// Almend's id for this licence, for a refresh the person asks for.
     pub issue_id: String,
     /// Who it is for, shown as plain text.
     pub licensee: String,

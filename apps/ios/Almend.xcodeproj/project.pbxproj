@@ -7,16 +7,16 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		D3A0000000000000000000B1 /* DemiosCore.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = D3A0000000000000000000F1 /* DemiosCore.xcframework */; };
+		D3A0000000000000000000B1 /* AlmendCore.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = D3A0000000000000000000F1 /* AlmendCore.xcframework */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		D3A0000000000000000000F1 /* DemiosCore.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = DemiosCore.xcframework; path = build/DemiosCore.xcframework; sourceTree = "<group>"; };
-		D3A0000000000000000000F2 /* Demios.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Demios.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		D3A0000000000000000000F1 /* AlmendCore.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = AlmendCore.xcframework; path = build/AlmendCore.xcframework; sourceTree = "<group>"; };
+		D3A0000000000000000000F2 /* Almend.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Almend.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
-		D3A0000000000000000000S1 /* Demios */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Demios; sourceTree = "<group>"; };
+		D3A0000000000000000000S1 /* Almend */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Almend; sourceTree = "<group>"; };
 		D3A0000000000000000000S2 /* Core bindings */ = {isa = PBXFileSystemSynchronizedRootGroup; name = "Core bindings"; path = build/Swift; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
@@ -25,7 +25,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				D3A0000000000000000000B1 /* DemiosCore.xcframework in Frameworks */,
+				D3A0000000000000000000B1 /* AlmendCore.xcframework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -35,7 +35,7 @@
 		D3A0000000000000000000G1 = {
 			isa = PBXGroup;
 			children = (
-				D3A0000000000000000000S1 /* Demios */,
+				D3A0000000000000000000S1 /* Almend */,
 				D3A0000000000000000000S2 /* Core bindings */,
 				D3A0000000000000000000G3 /* Frameworks */,
 				D3A0000000000000000000G2 /* Products */,
@@ -45,7 +45,7 @@
 		D3A0000000000000000000G2 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				D3A0000000000000000000F2 /* Demios.app */,
+				D3A0000000000000000000F2 /* Almend.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -53,7 +53,7 @@
 		D3A0000000000000000000G3 /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
-				D3A0000000000000000000F1 /* DemiosCore.xcframework */,
+				D3A0000000000000000000F1 /* AlmendCore.xcframework */,
 			);
 			name = Frameworks;
 			sourceTree = "<group>";
@@ -61,9 +61,9 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		D3A0000000000000000000T1 /* Demios */ = {
+		D3A0000000000000000000T1 /* Almend */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = D3A0000000000000000000L2 /* Build configuration list for PBXNativeTarget "Demios" */;
+			buildConfigurationList = D3A0000000000000000000L2 /* Build configuration list for PBXNativeTarget "Almend" */;
 			buildPhases = (
 				D3A0000000000000000000P1 /* Sources */,
 				D3A0000000000000000000P2 /* Frameworks */,
@@ -74,12 +74,12 @@
 			dependencies = (
 			);
 			fileSystemSynchronizedGroups = (
-				D3A0000000000000000000S1 /* Demios */,
+				D3A0000000000000000000S1 /* Almend */,
 				D3A0000000000000000000S2 /* Core bindings */,
 			);
-			name = Demios;
-			productName = Demios;
-			productReference = D3A0000000000000000000F2 /* Demios.app */;
+			name = Almend;
+			productName = Almend;
+			productReference = D3A0000000000000000000F2 /* Almend.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -97,7 +97,7 @@
 					};
 				};
 			};
-			buildConfigurationList = D3A0000000000000000000L1 /* Build configuration list for PBXProject "Demios" */;
+			buildConfigurationList = D3A0000000000000000000L1 /* Build configuration list for PBXProject "Almend" */;
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
@@ -111,7 +111,7 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				D3A0000000000000000000T1 /* Demios */,
+				D3A0000000000000000000T1 /* Almend */,
 			);
 		};
 /* End PBXProject section */
@@ -197,7 +197,7 @@
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				MARKETING_VERSION = 0.1;
-				PRODUCT_BUNDLE_IDENTIFIER = io.demios.phone;
+				PRODUCT_BUNDLE_IDENTIFIER = ai.almend.phone;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
@@ -224,7 +224,7 @@
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				MARKETING_VERSION = 0.1;
-				PRODUCT_BUNDLE_IDENTIFIER = io.demios.phone;
+				PRODUCT_BUNDLE_IDENTIFIER = ai.almend.phone;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
@@ -238,7 +238,7 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		D3A0000000000000000000L1 /* Build configuration list for PBXProject "Demios" */ = {
+		D3A0000000000000000000L1 /* Build configuration list for PBXProject "Almend" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				D3A0000000000000000000C1 /* Debug */,
@@ -247,7 +247,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		D3A0000000000000000000L2 /* Build configuration list for PBXNativeTarget "Demios" */ = {
+		D3A0000000000000000000L2 /* Build configuration list for PBXNativeTarget "Almend" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				D3A0000000000000000000C3 /* Debug */,

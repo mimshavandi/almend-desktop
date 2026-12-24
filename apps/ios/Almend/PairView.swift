@@ -52,9 +52,9 @@ struct PairView: View {
         .interactiveDismissDisabled(isNumbers)
         #if DEBUG
         .onAppear {
-            // `-DemiosPairLink <link>` pastes a link and connects, for testing without a camera.
+            // `-AlmendPairLink <link>` pastes a link and connects, for testing without a camera.
             let args = ProcessInfo.processInfo.arguments
-            if let i = args.firstIndex(of: "-DemiosPairLink"), i + 1 < args.count, step == .paste {
+            if let i = args.firstIndex(of: "-AlmendPairLink"), i + 1 < args.count, step == .paste {
                 link = args[i + 1]
                 connect()
             }
