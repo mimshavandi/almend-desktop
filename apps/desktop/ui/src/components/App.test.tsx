@@ -1618,6 +1618,11 @@ describe("App", () => {
     // The button is gone while it runs, so a later press can't start another.
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(started).toBe(1);
+    // The retry's model loads: its row says so, then moves on.
+    act(() => emit({ type: "model_loading", message_id: "id-9", model: "local:dev-fake" }));
+    expect(screen.getByTestId("run-progress").getAttribute("data-stage")).toBe("loading");
+    act(() => emit({ type: "model_loaded", message_id: "id-9" }));
+    expect(screen.getByTestId("run-progress").getAttribute("data-stage")).toBe("waiting");
   });
 
   it("a retry refused as busy loads and shows the answer that is running, with Stop, not an error", async () => {

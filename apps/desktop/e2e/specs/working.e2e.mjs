@@ -62,10 +62,23 @@ describe("what the chat shows before an answer starts", () => {
     const before = (await allByTestId("message-assistant")).length;
     // Retry: the new answer's row is there at once (it shows Loading), not nothing.
     await (await $("button=Retry")).click();
-    await browser.waitUntil(async () => (await stage()) === "loading", {
-      timeout: 5_000,
-      timeoutMsg: "the retry showed nothing while the model loaded",
-    });
+    try {
+      await browser.waitUntil(async () => (await stage()) === "loading", {
+        timeout: 5_000,
+        interval: 100,
+      });
+    } catch (e) {
+      // Say what the screen showed instead, so a failure here can be read from the log.
+      const shown = await browser.execute(() => {
+        const rows = [...document.querySelectorAll('[data-testid="message-assistant"]')];
+        const alerts = [...document.querySelectorAll('[role="alert"], .dn-inline-message')];
+        return {
+          rows: rows.map((r) => `${r.getAttribute("data-status")}: ${(r.textContent ?? "").slice(0, 120)}`),
+          alerts: alerts.map((a) => (a.textContent ?? "").slice(0, 160)),
+        };
+      });
+      throw new Error(`the retry showed nothing while the model loaded: ${JSON.stringify(shown)}`, { cause: e });
+    }
     expect((await allByTestId("message-assistant")).length).toBe(before);
     // The fake drops this stream again; the chat is free afterwards, never "already streaming".
     await waitForStatus("error");
