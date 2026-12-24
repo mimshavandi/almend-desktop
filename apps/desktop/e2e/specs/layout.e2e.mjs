@@ -12,6 +12,11 @@ const END = "The end of the wide reply.";
 const WIDE = 1280;
 const SLACK = 4;
 
+/** WebdriverIO's `expect` takes no message, so a failed check says what it was about here. */
+function check(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
 const byTestId = (id) => $(`[data-testid="${id}"]`);
 
 async function send(text) {
@@ -86,19 +91,19 @@ describe("a wide reply (#1537)", () => {
       const m = await measure();
       const at = `at ${inner}px: ${JSON.stringify(m)}`;
       for (const part of ["list", "code", "table", "link"]) {
-        expect(m[part], `no ${part} in the last answer (is it the wide reply?) ${at}`).not.toBeNull();
+        check(m[part] !== null, `no ${part} in the last answer (is it the wide reply?) ${at}`);
       }
-      expect(m.pane, `the artifact pane is open ${at}`).toBe(true);
-      expect(m.paneLayout, `the pane sits next to the chat, not over it ${at}`).not.toBe("fixed");
+      check(m.pane, `the artifact pane is not open ${at}`);
+      check(m.paneLayout !== "fixed", `the pane covers the chat instead of sitting next to it ${at}`);
       // The message list does not scroll sideways.
-      expect(m.list.scrollWidth, `the message list scrolls sideways ${at}`).toBeLessThanOrEqual(m.list.clientWidth);
+      check(m.list.scrollWidth <= m.list.clientWidth, `the message list scrolls sideways ${at}`);
       // The code block and the table are each wider inside than they are shown, and stay in the list.
-      expect(m.code.scrollWidth, `the code block does not scroll ${at}`).toBeGreaterThan(m.code.clientWidth);
-      expect(m.code.right, `the code block leaves the list ${at}`).toBeLessThanOrEqual(m.list.right + SLACK);
-      expect(m.table.scrollWidth, `the table does not scroll ${at}`).toBeGreaterThan(m.table.clientWidth);
-      expect(m.table.right, `the table leaves the list ${at}`).toBeLessThanOrEqual(m.list.right + SLACK);
+      check(m.code.scrollWidth > m.code.clientWidth, `the code block does not scroll ${at}`);
+      check(m.code.right <= m.list.right + SLACK, `the code block leaves the list ${at}`);
+      check(m.table.scrollWidth > m.table.clientWidth, `the table does not scroll ${at}`);
+      check(m.table.right <= m.list.right + SLACK, `the table leaves the list ${at}`);
       // The long link wraps inside the answer.
-      expect(m.link.right, `the link leaves the list ${at}`).toBeLessThanOrEqual(m.list.right + SLACK);
+      check(m.link.right <= m.list.right + SLACK, `the link leaves the list ${at}`);
     }
   });
 });
