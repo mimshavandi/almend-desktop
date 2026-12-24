@@ -433,6 +433,19 @@ Each addition below is plain, serialisable data, like the rest of the view docum
 2. The app: views (§9.3 with this section), with registration, a read-tier render command, and a renderer drawn from the design reference (`MeetingBrief` first), with every state.
 3. The Connect catalogue (ADR-0018): an optional thread address template on mail entries.
 
+### 11. Amendment (proposed, 2026-12-24): time records kept through "Delete all"
+
+**Why.** A licensed add-on checks its licence offline and keeps the latest time it has seen, so setting the clock back can't bring an ended licence back (§6). Under §5 step 3, "Delete all local data" deletes that record with every other secret. After that, adding the ended licence file again with the clock set back would work.
+
+**Decision.**
+- **An add-on may declare a secret as a kept time record** at registration: `Registrar::kept_time(name)`, at most `MAX_KEPT_TIMES` (4).
+- **The host keeps it through "Delete all" only while it holds a time:** a Unix time in seconds, as plain decimal digits, from 0 to the end of the year 9999 (`is_kept_time`). The host reads it before deleting. Any other value, a value it can't read, and every secret the add-on didn't declare are deleted as before.
+- **A kept record must hold nothing personal.** That is the add-on's declaration and a review rule. The host's check makes sure the record is a number in that range, so it can't hold text such as an address or a name. It can't tell a time from another number.
+- **The record stays in the ownership registry**, so a later "Delete all" still finds it once the add-on stops declaring it or leaves the build. The add-on's own `delete_all` may still delete it.
+- **Only the desktop host wipes add-on secrets this way.** On a Node, `dn node delete-all` is unchanged.
+
+**Trade-off.** "Delete all" leaves one number per declared record on the computer, so a licence clock guard survives it. A person who wants that gone too can remove the keychain entries named `addon/<id>/<name>` themselves.
+
 ## Options considered
 
 | Option | Isolation | Fit for heartbeat, settings and memory | Effort | New dependencies | Notes |

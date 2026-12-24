@@ -510,6 +510,22 @@ impl Addons {
             .collect()
     }
 
+    /// The time records each add-on in this build declared that Delete all keeps
+    /// (`Registrar::kept_time`), whether or not it runs now: Delete all marks every add-on
+    /// stopped before the host wipes.
+    pub(crate) fn kept_times(&self) -> std::collections::BTreeMap<String, BTreeSet<String>> {
+        lock(&self.entries)
+            .iter()
+            .filter_map(|e| {
+                let r = e.registrations.as_ref()?;
+                Some((
+                    e.manifest.id.as_str().to_owned(),
+                    r.kept_times.iter().cloned().collect(),
+                ))
+            })
+            .collect()
+    }
+
     /// The migrations of loaded add-on `id`, for its database.
     pub(crate) fn migrations_of(&self, id: &PluginId) -> Option<&'static [&'static str]> {
         lock(&self.entries)
@@ -1055,12 +1071,21 @@ pub fn wipe(state: &AppState) -> Vec<String> {
         return vec!["add-on data".into()];
     };
     let plugins = store::known_plugins(&db).unwrap_or_default();
+    let declared = state.addons.kept_times();
+    let mut kept = Vec::new();
     for p in plugins {
         if let Ok(id) = PluginId::new(&p) {
             for key in store::owned(&db, store::Owned::Secret, &id).unwrap_or_default() {
                 // Keys are `<add-on id>/<name>`.
                 let name = key.rsplit('/').next().unwrap_or(&key);
                 let sid = dn_secrets::SecretId::addon(id.as_str(), name);
+                // A time record the add-on declared, still holding only a time, stays.
+                if declared.get(id.as_str()).is_some_and(|d| d.contains(name))
+                    && holds_a_time(state, &sid)
+                {
+                    kept.push((id.clone(), key.clone()));
+                    continue;
+                }
                 if let Err(e) = state.keys.store.delete(&sid) {
                     tracing::warn!("could not delete an add-on secret: {e}");
                     failed.push("add-on secrets in the system keychain".into());
@@ -1072,12 +1097,26 @@ pub fn wipe(state: &AppState) -> Vec<String> {
         tracing::warn!("could not delete add-on settings: {e}");
         failed.push("add-on settings".into());
     }
+    // Kept records stay owned, so a later Delete all still finds them once the add-on no
+    // longer declares them or is gone.
+    for (id, key) in kept {
+        if let Err(e) = store::claim(&db, store::Owned::Secret, &key, &id) {
+            tracing::warn!("could not keep track of a kept add-on time record: {e}");
+            failed.push("add-on secrets in the system keychain".into());
+        }
+    }
     if let Err(e) = dn_jobs::store::delete_all(&db).and_then(|()| dn_jobs::held::delete_all(&db)) {
         tracing::warn!("could not delete background jobs: {e}");
         failed.push("background jobs and waiting calls".into());
     }
     failed.dedup();
     failed
+}
+
+/// Whether the secret `sid` holds only a time (`dn_plugin_api::is_kept_time`). One that
+/// can't be read is not kept.
+fn holds_a_time(state: &AppState, sid: &dn_secrets::SecretId) -> bool {
+    matches!(state.keys.store.get(sid), Ok(Some(v)) if dn_plugin_api::is_kept_time(v.expose()))
 }
 
 /// The answer from the consent dialog.
