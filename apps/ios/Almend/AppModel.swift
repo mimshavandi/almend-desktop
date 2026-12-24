@@ -57,12 +57,43 @@ final class AppModel {
         }
     }
 
-    /// Application Support/demios-phone.db, readable only while the phone is unlocked.
+    /// Application Support/almend-phone.db, readable only while the phone is unlocked. A
+    /// database the earlier build named `demios-phone.db` is renamed first (its side files
+    /// first, the database itself last, so an interrupted rename is finished next start).
     private static func storePath() throws -> String {
         let fm = FileManager.default
         let dir = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         try fm.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: dir.path)
-        return dir.appendingPathComponent("demios-phone.db").path
+        try renameEarlierStore(in: dir, fm)
+        return dir.appendingPathComponent("almend-phone.db").path
+    }
+
+    /// Moves the earlier build's database to its new name. A move is finished when it was
+    /// interrupted (side files first, the database last: a side file already at the new name
+    /// is skipped). When the same file exists under both names, or a new side file has no
+    /// database to go with, nothing is moved: SQLite could pair a database with the wrong
+    /// log, so it is said and left as it is.
+    private static func renameEarlierStore(in dir: URL, _ fm: FileManager) throws {
+        func name(_ prefix: String, _ suffix: String) -> String { prefix + "-phone.db" + suffix }
+        func has(_ prefix: String, _ suffix: String) -> Bool {
+            fm.fileExists(atPath: dir.appendingPathComponent(name(prefix, suffix)).path)
+        }
+        let sides = ["-wal", "-shm"]
+        if has("demios", "") {
+            if has("almend", "") { throw StoreRenameError.twoDatabases }
+            for side in sides where has("demios", side) && has("almend", side) {
+                throw StoreRenameError.leftover(name("almend", side), also: name("demios", side))
+            }
+            for suffix in sides + [""] where has("demios", suffix) {
+                try fm.moveItem(
+                    at: dir.appendingPathComponent(name("demios", suffix)),
+                    to: dir.appendingPathComponent(name("almend", suffix)))
+            }
+        } else if !has("almend", "") {
+            for side in sides where has("almend", side) {
+                throw StoreRenameError.leftover(name("almend", side), also: nil)
+            }
+        }
     }
 
     func reloadPaired() {
@@ -112,5 +143,22 @@ final class AppModel {
         online = false
         lastList = nil
         waiting = .loading
+    }
+}
+
+/// Why the earlier database can't be renamed. Nothing is changed in any of these cases.
+enum StoreRenameError: LocalizedError {
+    case twoDatabases
+    case leftover(String, also: String?)
+
+    var errorDescription: String? {
+        switch self {
+        case .twoDatabases:
+            return "Almend found two databases on this phone, demios-phone.db and almend-phone.db, and didn't choose between them. Nothing was changed: both files were left as they are."
+        case let .leftover(file, also?):
+            return "Almend found \(file) and \(also) on this phone and didn't choose between them. Nothing was changed: both files were left as they are."
+        case let .leftover(file, nil):
+            return "Almend found \(file) on this phone with no database to go with it. Nothing was changed: the file was left as it is."
+        }
     }
 }

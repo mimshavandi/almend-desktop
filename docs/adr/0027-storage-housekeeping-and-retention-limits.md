@@ -71,7 +71,7 @@ Logs go to standard error and are not kept. The desktop writes one line per fini
 
 ### 1.5 The phone app
 
-One small database (`demios-phone.db`, complete file protection) with pairing and Node link state; keys are in the Keychain. It holds no chats or models, and has no growth worth limiting.
+One small database (`almend-phone.db`, complete file protection; a database the earlier build named `demios-phone.db` is renamed on first start) with pairing and Node link state; keys are in the Keychain. It holds no chats or models, and has no growth worth limiting.
 
 ### 1.6 The database file never shrinks
 
