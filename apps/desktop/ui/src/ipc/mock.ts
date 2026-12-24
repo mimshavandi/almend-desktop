@@ -2094,8 +2094,29 @@ export function createMockApi(): Api {
           (f.text === null || r.title.toLowerCase().includes(f.text.toLowerCase())) &&
           (f.before_id === null || r.id < f.before_id),
       );
-      return { entries: rows.slice(0, 50), more: rows.length > 50, keep_full_text: activityFullText, unrecorded: 0, waiting: 0 };
+      const count = <K,>(key: (r: ActivityRow) => K) => {
+        const m = new Map<K, number>();
+        for (const r of rows) m.set(key(r), (m.get(key(r)) ?? 0) + 1);
+        return [...m.entries()].sort((a, b) => b[1] - a[1]);
+      };
+      return {
+        entries: rows.slice(0, 10),
+        more: rows.length > 10,
+        keep_full_text: activityFullText,
+        unrecorded: 0,
+        waiting: 0,
+        summary: {
+          total: rows.length,
+          by_result: count((r) => r.outcome).map(([outcome, n]) => ({ outcome, count: n })),
+          by_tool: count((r) => r.capability_id).map(([capability_id, n]) => ({
+            capability_id,
+            title: rows.find((r) => r.capability_id === capability_id)!.title,
+            count: n,
+          })),
+        },
+      };
     },
+    exportActivity: async () => "almend-activity.jsonl",
     nodeActivityStatus: async () => ({
       paired: false,
       name: null,

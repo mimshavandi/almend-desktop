@@ -576,19 +576,6 @@ pub fn export_json(state: &AppState) -> IpcResult<serde_json::Value> {
     }))
 }
 
-/// The export holds the person's memories: readable by them only, where the system allows.
-fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut o = std::fs::OpenOptions::new();
-    o.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.mode(0o600);
-    }
-    o.open(path)?.write_all(bytes)
-}
-
 // ---- commands
 
 #[tauri::command]
@@ -684,33 +671,22 @@ pub async fn export_memories(
     window: tauri::Window,
     state: AppStateRef<'_>,
 ) -> IpcResult<Option<String>> {
-    use tauri_plugin_dialog::DialogExt;
     let json = blocking(&state, |s| export_json(s)).await?;
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    app.dialog()
-        .file()
-        .set_title("Export memories")
-        .set_file_name("almend-memories.json")
-        .add_filter("JSON", &["json"])
-        .set_parent(&window)
-        .save_file(move |picked| {
-            let _ = tx.send(picked);
-        });
-    let picked = rx.await.map_err(|_| {
-        IpcError::new(
-            "internal",
-            "The save dialog closed unexpectedly. Try again.",
-        )
-    })?;
-    let Some(path) = picked else {
+    let Some(path) = crate::export_file::ask_save_path(
+        &app,
+        &window,
+        "Export memories",
+        "almend-memories.json",
+        "JSON",
+        &["json"],
+    )
+    .await?
+    else {
         return Ok(None);
     };
-    let path = path
-        .into_path()
-        .map_err(|_| IpcError::invalid("That isn't a place on this computer."))?;
     let text = serde_json::to_string_pretty(&json)
         .map_err(|_| IpcError::new("internal", "Couldn't write the export."))?;
-    write_private(&path, text.as_bytes()).map_err(|e| {
+    crate::export_file::write_private(&path, text.as_bytes()).map_err(|e| {
         tracing::warn!("memory export: {e}");
         IpcError::new(
             "io",

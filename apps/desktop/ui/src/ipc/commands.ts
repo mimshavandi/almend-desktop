@@ -170,6 +170,7 @@ interface Commands {
   launch_update_check: { args: Record<string, never>; ret: UpdateCheck | null };
   delete_all_local_data: { args: Record<string, never>; ret: null };
   list_activity: { args: { filter: ActivityFilter }; ret: ActivityView };
+  export_activity: { args: { filter: ActivityFilter }; ret: string | null };
   delete_activity: { args: Record<string, never>; ret: null };
   node_activity_status: { args: Record<string, never>; ret: NodeActivityStatus };
   retry_node_activity: { args: Record<string, never>; ret: NodeActivityStatus };
@@ -474,6 +475,8 @@ export const api = {
   deleteAllLocalData: () => call("delete_all_local_data", {}),
   localDataSummary: () => call("local_data_summary", {}),
   listActivity: (filter: ActivityFilter) => call("list_activity", { filter }),
+  /** Asks where to save, then writes every matching call there (JSON Lines). `null`: cancelled. */
+  exportActivity: (filter: ActivityFilter) => call("export_activity", { filter }),
   /** "Delete activity": every row, and the fingerprint key. */
   deleteActivity: () => call("delete_activity", {}),
   /** What is known about the paired Node's activity rows (no screen uses it yet). */

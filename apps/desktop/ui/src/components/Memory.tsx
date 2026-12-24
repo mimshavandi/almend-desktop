@@ -569,26 +569,26 @@ function Toolbar({
 }
 
 function MemoryRow({ m, onWhy, onEdit, onDelete }: { m: MemoryItem; onWhy: () => void; onEdit: () => void; onDelete: () => void }) {
+  // One line each; the whole memory and where it came from only when asked for. The full
+  // content of every memory is in "Export memories".
   const [more, setMore] = useState(false);
-  const long = m.text.length > 240 || m.text.split("\n").length > 3;
   const name = short(m.text);
   return (
     <div className="row" data-testid="memory-row">
       <div className="row-main">
-        <span className={`row-title memory-text${long && !more ? " memory-clamp" : ""}`}>{m.text}</span>
-        {long && (
-          <span>
-            <Button size="sm" variant="ghost" aria-expanded={more} onClick={() => setMore(!more)}>
-              {more ? "Show less" : "Show more"}
-            </Button>
-          </span>
-        )}
-        <span className="dn-help">{helpLine(m)}</span>
+        <span className={`row-title memory-text${more ? "" : " memory-oneline"}`}>{m.text}</span>
         {m.third_party && (
           <span className="dn-help">
             <Badge tone="warning">From someone else</Badge>
           </span>
         )}
+        {more && <span className="dn-help">{helpLine(m)}</span>}
+        <span>
+          <Button size="sm" variant="ghost" aria-expanded={more} onClick={() => setMore(!more)}>
+            {more ? "Hide details" : "Show details"}
+            <span className="dn-visually-hidden"> of “{name}”</span>
+          </Button>
+        </span>
       </div>
       <div className="row-actions">
         <IconButton label={`Why Almend remembers “${name}”`} onClick={onWhy}>
