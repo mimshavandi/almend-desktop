@@ -687,7 +687,10 @@ async fn refresh_licence(
     db: &Mutex<Connection>,
 ) -> bool {
     let asked = gate.take_refresh_asked();
-    if !asked && !licence::refresh_due(secrets, licence::trusted(), now_secs()) {
+    if !asked
+        && !(licence::refresh_due(secrets, licence::trusted(), now_secs())
+            && gate.try_refresh_at(now_secs()))
+    {
         return false;
     }
     let token = match secrets.get(&licence::refresh_id()) {

@@ -43,6 +43,20 @@ pub fn subscription_id() -> SecretId {
 /// A paid licence is refreshed by itself once it is this close to its end: 30 days.
 pub const REFRESH_WITHIN_SECS: i64 = 30 * 86_400;
 
+/// The Node refreshes by itself at most this often: once a day, with some slack.
+pub const REFRESH_EVERY_SECS: i64 = 20 * 3_600;
+
+/// Text from the licence service or a licence file, made safe to print and show: no control
+/// characters (terminal escapes) and no characters that reorder or hide text.
+pub fn printable(text: &str) -> String {
+    text.chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .collect()
+}
+
 /// How often the licence is checked while the Node runs.
 pub const CHECK_SECS: i64 = 86_400;
 
@@ -182,6 +196,18 @@ pub fn add(
     now: i64,
     recorded: Option<i64>,
 ) -> Result<String, String> {
+    keep_checked(store, keys, text, now, recorded)
+        .map(|m| printable(&m))
+        .map_err(|e| printable(&e))
+}
+
+fn keep_checked(
+    store: &dyn SecretStore,
+    keys: &[PublicKey],
+    text: &str,
+    now: i64,
+    recorded: Option<i64>,
+) -> Result<String, String> {
     let withdrawals = read_withdrawals(store, keys)
         .map_err(|e| format!("That licence can't be checked: {e}. Nothing was changed."))?;
     let licence = dn_licence::verify_with(text.as_bytes(), keys, &withdrawals)
@@ -307,6 +333,11 @@ pub fn refresh_due(store: &dyn SecretStore, keys: &[PublicKey], now: i64) -> boo
     if !matches!(store.get(&refresh_id()), Ok(Some(_))) {
         return false;
     }
+    if let Ok(Some(last)) = subscription(store)
+        && (0..REFRESH_EVERY_SECS).contains(&now.saturating_sub(last.checked_at))
+    {
+        return false;
+    }
     let Ok(Some(text)) = store.get(&licence_id()) else {
         return false;
     };
@@ -331,6 +362,21 @@ pub fn apply_refresh(
     now: i64,
     recorded: Option<i64>,
 ) -> Result<String, String> {
+    keep_refresh(store, keys, answer, now, recorded)
+        .map(|m| printable(&m))
+        .map_err(|e| printable(&e))
+}
+
+fn keep_refresh(
+    store: &dyn SecretStore,
+    keys: &[PublicKey],
+    answer: &RefreshAnswer,
+    now: i64,
+    recorded: Option<i64>,
+) -> Result<String, String> {
+    // The same clock check as a licence gets, so a clock moved ahead can't prune the list.
+    let now = dn_licence::checked_now(now, later(read_seen(store)?, recorded))
+        .map_err(|e| format!("The licence wasn't refreshed: {e}"))?;
     let list = serde_json::to_vec(&answer.withdrawals)
         .map_err(|e| format!("the licence service's withdrawal list can't be read ({e})"))?;
     let newer = Withdrawals::read(&list, keys).map_err(|e| e.to_string())?;
@@ -361,7 +407,9 @@ pub fn apply_refresh(
     if current.as_ref().map(|t| t.expose().trim()) == Some(answer.licence.trim()) {
         return Ok("The licence is up to date.".into());
     }
-    add(store, keys, &answer.licence, now, recorded)
+    keep_checked(store, keys, &answer.licence, now, recorded).map_err(|e| {
+        format!("The list of withdrawn licences and the subscription's state were updated. {e}")
+    })
 }
 
 /// "Licence added: For teams, licensed to Jo Rivera until 31 Dec 2027." and the like.
@@ -444,6 +492,9 @@ pub struct Gate {
     status: RwLock<Status>,
     /// The person asked for a refresh (`dn node licence refresh`, the Plan screen).
     refresh_asked: std::sync::atomic::AtomicBool,
+    /// When the Node last tried a refresh by itself, so a service that fails isn't asked at
+    /// every turn of the loop.
+    last_try: std::sync::atomic::AtomicI64,
 }
 
 impl Gate {
@@ -451,6 +502,7 @@ impl Gate {
         Self {
             status: RwLock::new(status),
             refresh_asked: std::sync::atomic::AtomicBool::new(false),
+            last_try: std::sync::atomic::AtomicI64::new(i64::MIN),
         }
     }
 
@@ -464,6 +516,18 @@ impl Gate {
     pub fn take_refresh_asked(&self) -> bool {
         self.refresh_asked
             .swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Records a refresh the Node tries by itself at `now`; false if it tried less than
+    /// [`REFRESH_EVERY_SECS`] ago.
+    pub fn try_refresh_at(&self, now: i64) -> bool {
+        let last = self.last_try.load(std::sync::atomic::Ordering::SeqCst);
+        if (0..REFRESH_EVERY_SECS).contains(&now.saturating_sub(last)) {
+            return false;
+        }
+        self.last_try
+            .store(now, std::sync::atomic::Ordering::SeqCst);
+        true
     }
 
     pub fn get(&self) -> Status {
@@ -921,6 +985,78 @@ mod tests {
         ));
         keep_refresh_token(&store, TOKEN).unwrap();
         assert!(!refresh_due(&store, test_key::keys(), T0));
+    }
+
+    #[test]
+    fn the_node_refreshes_by_itself_at_most_once_a_day() {
+        let store = MemoryStore::new();
+        add(
+            &store,
+            test_key::keys(),
+            &test_key::certified("P-1", T0, T0 + 20 * DAY),
+            T0,
+            None,
+        )
+        .unwrap();
+        keep_refresh_token(&store, TOKEN).unwrap();
+        let file = store.get(&licence_id()).unwrap().unwrap();
+        apply_refresh(
+            &store,
+            test_key::keys(),
+            &answer(file.expose(), &[]),
+            T0,
+            None,
+        )
+        .unwrap();
+        assert!(
+            !refresh_due(&store, test_key::keys(), T0 + 3_600),
+            "answered an hour ago"
+        );
+        assert!(refresh_due(&store, test_key::keys(), T0 + DAY));
+
+        let gate = Gate::new(Status::Missing);
+        assert!(gate.try_refresh_at(T0));
+        assert!(
+            !gate.try_refresh_at(T0 + 3_600),
+            "a failed try isn't repeated at once"
+        );
+        assert!(gate.try_refresh_at(T0 + DAY));
+    }
+
+    #[test]
+    fn a_refresh_that_brings_an_earlier_licence_says_what_was_kept() {
+        let store = MemoryStore::new();
+        let year = test_key::certified("P-1", T0, T0 + 379 * DAY);
+        add(&store, test_key::keys(), &year, T0, None).unwrap();
+        let shorter = test_key::certified("P-2", T0, T0 + 30 * DAY);
+        let err =
+            apply_refresh(&store, test_key::keys(), &answer(&shorter, &[]), T0, None).unwrap_err();
+        assert!(
+            err.starts_with(
+                "The list of withdrawn licences and the subscription's state were updated."
+            ),
+            "{err}"
+        );
+        assert!(err.contains("before the licence in use"), "{err}");
+        assert_eq!(store.get(&licence_id()).unwrap().unwrap().expose(), year);
+        assert!(subscription(&store).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_refresh_with_the_clock_moved_back_is_refused() {
+        let store = MemoryStore::new();
+        let file = test_key::certified("P-1", T0, T0 + 379 * DAY);
+        add(&store, test_key::keys(), &file, T0, None).unwrap();
+        check(&store, test_key::keys(), T0 + 10 * DAY, None);
+        let err =
+            apply_refresh(&store, test_key::keys(), &answer(&file, &[]), T0, None).unwrap_err();
+        assert!(err.starts_with("The licence wasn't refreshed"), "{err}");
+        assert_eq!(subscription(&store).unwrap(), None);
+    }
+
+    #[test]
+    fn text_from_outside_is_printed_without_escapes() {
+        assert_eq!(printable("a\u{1b}]52;c;x\u{7}b\u{202e}c\n"), "a]52;c;xbc");
     }
 
     #[test]

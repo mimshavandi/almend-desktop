@@ -40,6 +40,9 @@ pub enum ServiceError {
         message: String,
         tries_left: Option<u32>,
     },
+    /// The service had a problem of its own.
+    #[error("almend.ai couldn't answer right now (error {0}). Try again later.")]
+    Server(u16),
     /// The service answered something that isn't what it should.
     #[error("almend.ai didn't answer as expected ({0}). Nothing changed on this computer.")]
     Unexpected(String),
@@ -56,7 +59,7 @@ impl ServiceError {
 }
 
 /// A new purchase, waiting for its payment.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 pub struct Claim {
     pub claim_id: String,
     pub claim_secret: String,
@@ -64,14 +67,14 @@ pub struct Claim {
 }
 
 /// A licence with the token that fetches its renewals.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 pub struct Issued {
     pub licence: String,
     pub refresh_token: String,
 }
 
 /// Where a purchase stands.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum ClaimState {
     Pending,
@@ -79,6 +82,31 @@ pub enum ClaimState {
         licence: String,
         refresh_token: String,
     },
+}
+
+// The claim secret and refresh token never show in a log, even through `{:?}`.
+impl std::fmt::Debug for Claim {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Claim")
+            .field("claim_id", &self.claim_id)
+            .field("checkout_url", &self.checkout_url)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for Issued {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Issued").finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for ClaimState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Pending => "Pending",
+            Self::Ready { .. } => "Ready { .. }",
+        })
+    }
 }
 
 /// Why an email code is asked for.
@@ -170,16 +198,21 @@ impl LicenceService {
             bytes.extend_from_slice(&chunk);
         }
         if status.is_success() {
-            return serde_json::from_slice(&bytes)
-                .map_err(|e| ServiceError::Unexpected(e.to_string()));
+            return serde_json::from_slice(&bytes).map_err(|_| {
+                ServiceError::Unexpected("the answer isn't in the expected form".into())
+            });
         }
-        if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
-            if let Ok(refusal) = serde_json::from_slice::<Refusal>(&bytes)
-                && status == StatusCode::TOO_MANY_REQUESTS
-            {
-                return Err(refusal.into());
-            }
-            return Err(ServiceError::Unreachable);
+        if status.is_server_error() {
+            return Err(ServiceError::Server(status.as_u16()));
+        }
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            return Err(serde_json::from_slice::<Refusal>(&bytes)
+                .unwrap_or_else(|_| Refusal {
+                    error: "rate_limited".into(),
+                    message: "Too many tries. Wait a few minutes, then try again.".into(),
+                    tries_left: None,
+                })
+                .into());
         }
         match serde_json::from_slice::<Refusal>(&bytes) {
             Ok(refusal) => Err(refusal.into()),
@@ -297,10 +330,8 @@ struct Refusal {
 impl From<Refusal> for ServiceError {
     fn from(r: Refusal) -> Self {
         // The service's words are shown as they are, but can't flood the screen or hide text.
-        let message: String = r
-            .message
+        let message: String = crate::licence::printable(&r.message)
             .chars()
-            .filter(|c| !c.is_control())
             .take(300)
             .collect();
         Self::Refused {
@@ -319,6 +350,25 @@ impl From<Refusal> for ServiceError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secrets_never_show_in_debug() {
+        let issued = Issued {
+            licence: "l".into(),
+            refresh_token: "tok-secret".into(),
+        };
+        let claim = Claim {
+            claim_id: "c".into(),
+            claim_secret: "claim-secret".into(),
+            checkout_url: "https://almend.ai/buy".into(),
+        };
+        let ready = ClaimState::Ready {
+            licence: "l".into(),
+            refresh_token: "tok-secret".into(),
+        };
+        let shown = format!("{issued:?} {claim:?} {ready:?}");
+        assert!(!shown.contains("secret"), "{shown}");
+    }
 
     #[test]
     fn only_https_or_this_machine() {
