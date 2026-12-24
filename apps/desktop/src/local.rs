@@ -544,6 +544,7 @@ fn external_entry(
     CatalogEntry {
         recommended: None,
         effective_context: None,
+        sampling: None,
         quant: dn_models::hub::quant_label(&variant).unwrap_or_default(),
         id,
         name,
@@ -687,6 +688,20 @@ pub fn load_options(
             prompt_cache
         },
         ..options_for(&dn_models::fit(&fp, machine).recommended, fp.n_layer)
+    }
+}
+
+/// The catalogue's sampling settings for the engine (#1364).
+fn model_sampling(m: dn_models::ModelSampling) -> dn_inference::ModelSampling {
+    let one = |s: dn_models::Sampling| dn_inference::Sampling {
+        temperature: s.temperature,
+        top_p: s.top_p,
+        top_k: s.top_k,
+        min_p: s.min_p,
+    };
+    dn_inference::ModelSampling {
+        default: one(m.default),
+        thinking: m.thinking.map(one),
     }
 }
 
@@ -2154,6 +2169,7 @@ impl<B: InferenceBackend> LocalModels<B> {
                 .await
                 .unwrap_or_default()
         };
+        opts.sampling = e.sampling.map(model_sampling);
         checked.confirm_load(&mut opts)?;
         let m = LoadedModel::load(Arc::clone(&self.backend), &ModelSpec::gguf(path), &opts)
             .await
@@ -2288,6 +2304,7 @@ mod tests {
         CatalogEntry {
             recommended: None,
             effective_context: None,
+            sampling: None,
             id: id.into(),
             name: format!("Model {id}"),
             repo: "org/repo".into(),
