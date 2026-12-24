@@ -1564,9 +1564,10 @@ mod windows_memory_watch_tests {
     fn the_os_saying_a_process_hit_the_limit_is_what_the_watch_goes_by() {
         let mut child = program_with_a_child();
         wait_up(&mut child);
-        // A program already holding more than the job allows: the OS reports it on the job's
+        // A program already holding more than the job allows (1 MB; a smaller limit is refused): the OS reports it on the job's
         // port, whether or not the program is still there to be measured.
-        let job = super::winjob::Job::around(child.id(), 1, started_secs(child.id())).unwrap();
+        let job =
+            super::winjob::Job::around(child.id(), 1 << 20, started_secs(child.id())).unwrap();
         let mut said = false;
         for _ in 0..50 {
             if job.limit_hit().unwrap() {
