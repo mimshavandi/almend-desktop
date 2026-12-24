@@ -82,6 +82,11 @@ fn two_owners() -> World {
     world_full(Reason::Offline, false)
 }
 
+/// [`two_owners`], with `reason`.
+fn two_owners_with(reason: Reason) -> World {
+    world_full(reason, false)
+}
+
 fn world_full(reason: Reason, third_owner: bool) -> World {
     let ana = DeviceKeys::generate().unwrap();
     let mut sc = StewardChain::create(
@@ -360,7 +365,8 @@ fn a_lost_steward_device_is_removed_right_after() {
 
 #[test]
 fn a_stop_during_the_wait_wins_however_the_chains_arrive() {
-    let w = world();
+    // Without a co-signature: in a co-signed space only an entry against the standby wins.
+    let w = two_owners();
     // The steward came back an hour after the claim and stopped it.
     let back = old_steward(&w, at_1h, |sc| {
         sc.standby_stop(&w.ana, &w.claim.hash()).unwrap();
@@ -527,7 +533,7 @@ fn a_removal_in_a_voided_branch_stays_in_force() {
 
 #[test]
 fn a_voided_removal_of_the_winning_steward_is_dropped() {
-    let w = world_with(Reason::Lost);
+    let w = two_owners_with(Reason::Lost);
     let (mut ben_sc, t) = takeover(&w);
     ben_sc
         .remove_device(&w.ben.1, w.ana.id(), w.ben.1.id(), 0, None)
@@ -930,7 +936,7 @@ fn if_keeping_the_voided_branch_fails_the_chain_is_unchanged() {
 
 #[test]
 fn a_device_that_kept_its_branch_learns_the_other_branchs_cutoffs() {
-    let w = world();
+    let w = two_owners();
     let (mut ben_sc, t) = takeover(&w);
     ben_sc
         .remove_member(&w.ben.1, w.cy.0, w.ben.1.id(), &[(w.cy.1.id(), 0)], None)
@@ -1133,27 +1139,30 @@ fn without_a_co_signer_a_stop_signed_during_this_devices_wait_beats_the_takeover
 }
 
 #[test]
-fn a_co_signed_takeover_counts_from_its_own_date_on_every_device() {
+fn a_co_signed_offline_takeover_loses_only_to_an_entry_against_the_standby() {
     let w = world();
     let (_, t) = takeover(&w);
-    // The same on a device that first saw the claim late.
-    assert_eq!(t_time(&t, TAKEN).unwrap(), TAKEN);
-    assert_eq!(t_time(&t, TAKEN + 3 * DAY).unwrap(), TAKEN);
-    // So an old-steward entry signed after it loses, wherever it lands.
-    let back = old_steward(&w, at_26h, |sc| {
-        sc.checkpoint(&w.ana, &Vector::default(), &[1; 32]).unwrap();
-    });
-    let (a, _) = both_orders(&w, &back, &t);
-    assert_eq!(a.steward(), w.ben.1.id());
-    // And one signed before it wins.
-    let before = old_steward(
-        &w,
-        || TAKEN - 1,
-        |sc| {
+    // A benign old-steward entry loses, whatever date it carries: before the claim, during
+    // the wait, or after.
+    for when in [at_1h as fn() -> i64, || TAKEN - 1, at_26h] {
+        let back = old_steward(&w, when, |sc| {
             sc.checkpoint(&w.ana, &Vector::default(), &[1; 32]).unwrap();
-        },
-    );
-    let (a, _) = both_orders(&w, &before, &t);
+        });
+        let (a, _) = both_orders(&w, &back, &t);
+        assert_eq!(a.steward(), w.ben.1.id());
+    }
+    // A stop too, once the takeover exists.
+    let stop = old_steward(&w, at_1h, |sc| {
+        sc.standby_stop(&w.ana, &w.claim.hash()).unwrap();
+    });
+    let (a, _) = both_orders(&w, &stop, &t);
+    assert_eq!(a.steward(), w.ben.1.id());
+    // Removing the standby wins.
+    let removed = old_steward(&w, at_1h, |sc| {
+        sc.remove_device(&w.ana, w.ben.1.id(), w.ana.id(), 0, None)
+            .unwrap();
+    });
+    let (a, _) = both_orders(&w, &removed, &t);
     assert_eq!(a.steward(), w.ana.id());
 }
 
@@ -1192,8 +1201,8 @@ fn a_takeover_comes_a_day_after_its_co_signature() {
 }
 
 #[test]
-fn with_reason_lost_only_an_entry_against_the_standby_beats_the_takeover() {
-    let w = world_with(Reason::Lost);
+fn without_a_co_signer_and_reason_lost_only_an_entry_against_the_standby_wins() {
+    let w = two_owners_with(Reason::Lost);
     let (_, t) = takeover(&w);
     // The lost key's stop, an hour after the claim: the takeover wins.
     let stop = old_steward(&w, at_1h, |sc| {
@@ -1216,7 +1225,7 @@ fn with_reason_lost_only_an_entry_against_the_standby_beats_the_takeover() {
 
 #[test]
 fn the_race_closes_a_day_after_following_and_the_lost_removal_stands() {
-    let w = world_with(Reason::Lost);
+    let w = two_owners_with(Reason::Lost);
     let (mut ben_sc, t) = takeover(&w);
     ben_sc
         .remove_device(&w.ben.1, w.ana.id(), w.ben.1.id(), 0, None)
@@ -1391,7 +1400,7 @@ fn a_takeover_comes_through_a_removal_the_steward_didnt_finish() {
 
 #[test]
 fn a_losing_takeover_branch_is_kept_only_while_its_race_could_run() {
-    let w = world();
+    let w = two_owners();
     let (mut ben_sc, t) = takeover(&w);
     ben_sc
         .remove_member(&w.ben.1, w.cy.0, w.ben.1.id(), &[(w.cy.1.id(), 0)], None)
@@ -1420,4 +1429,156 @@ fn a_takeover_dated_ahead_that_fails_its_checks_is_refused_not_awaited() {
     let t = raw_with(&w, &w.based, &w.claim, next, TAKEN, None);
     let mut device = w.based.clone();
     assert!(follow(&conn(), &mut device, t, TAKEN - DAY).is_err());
+}
+
+/// A device that was offline for the whole window holds the old steward's entry as an
+/// ordinary one, then gets the claim and the takeover at once, a week later.
+fn offline_all_along(
+    w: &World,
+    back: &StewardChain,
+    t: &Entry,
+) -> (rusqlite::Connection, Chain, Followed) {
+    let c = conn();
+    let mut device = w.based.clone();
+    for e in &back.chain().entries()[w.based.entries().len()..] {
+        device.append(e.clone()).unwrap();
+    }
+    let late = TAKEN + 5 * DAY;
+    assert!(matches!(
+        follow(&c, &mut device, t.clone(), late).unwrap(),
+        Followed::At(_)
+    ));
+    let followed = follow(&c, &mut device, t.clone(), late + WAIT_MS).unwrap();
+    (c, device, followed)
+}
+
+#[test]
+fn co_signed_and_lost_nothing_the_old_key_signs_there_counts() {
+    let w = world_with(Reason::Lost);
+    let (_, t) = takeover(&w);
+    // Back-dated to an hour after the claim: it removes the standby, then Cy.
+    let thief = old_steward(&w, at_1h, |sc| {
+        sc.remove_device(&w.ana, w.ben.1.id(), w.ana.id(), 0, None)
+            .unwrap();
+        sc.set_request_mailbox(&w.ana, fresh_mailbox()).unwrap();
+        sc.remove_member(&w.ana, w.cy.0, w.ana.id(), &[(w.cy.1.id(), 0)], None)
+            .unwrap();
+        sc.set_request_mailbox(&w.ana, fresh_mailbox()).unwrap();
+    });
+    // Every device ends on the takeover: online ones, and one offline for the whole window.
+    let (a, _) = both_orders(&w, &thief, &t);
+    assert_eq!(a.steward(), w.ben.1.id());
+    let (c, device, outcome) = offline_all_along(&w, &thief, &t);
+    assert!(matches!(outcome, Followed::Now { .. }));
+    assert_eq!(device.steward(), w.ben.1.id());
+    // The old key's removal of Cy doesn't stand.
+    assert!(held(&c, &device).unwrap().is_empty());
+    // Nor is a branch of it kept from another device.
+    let (c, mut fresh) = (conn(), w.based.clone());
+    assert!(matches!(followed(&c, &mut fresh, &t), Followed::Now { .. }));
+    let branch = thief.chain().entries()[w.based.entries().len()..].to_vec();
+    let err = keep_losing_branch(&c, &mut fresh, &branch, after_wait());
+    assert!(matches!(err, Err(SyncError::Protocol(m)) if m.contains("agreed was lost")));
+}
+
+#[test]
+fn co_signed_and_offline_a_device_offline_all_along_decides_as_the_others() {
+    let w = world();
+    let (_, t) = takeover(&w);
+    // A benign entry dated before the takeover: the takeover wins there too.
+    let benign = old_steward(
+        &w,
+        || TAKEN - 1,
+        |sc| {
+            sc.checkpoint(&w.ana, &Vector::default(), &[1; 32]).unwrap();
+        },
+    );
+    let (_, device, outcome) = offline_all_along(&w, &benign, &t);
+    assert!(matches!(outcome, Followed::Now { .. }));
+    assert_eq!(device.steward(), w.ben.1.id());
+    // Removing the standby: the old steward's entry wins there, as on every device.
+    let removed = old_steward(&w, at_1h, |sc| {
+        sc.remove_device(&w.ana, w.ben.1.id(), w.ana.id(), 0, None)
+            .unwrap();
+    });
+    let (_, device, outcome) = offline_all_along(&w, &removed, &t);
+    assert_eq!(outcome, Followed::Lost);
+    assert_eq!(device.steward(), w.ana.id());
+}
+
+#[test]
+fn without_a_co_signer_a_late_old_steward_entry_is_held_and_loses_to_the_takeover() {
+    let w = two_owners();
+    let (_, t) = takeover(&w);
+    let back = old_steward(&w, at_1h, |sc| {
+        sc.checkpoint(&w.ana, &Vector::default(), &[1; 32]).unwrap();
+        sc.checkpoint(&w.ana, &Vector::default(), &[2; 32]).unwrap();
+    });
+    let e = first_after(&w, &back);
+    let second = back.chain().entries()[w.based.entries().len() + 1].clone();
+    let c = conn();
+    let mut device = w.based.clone();
+    // This device saw the claim at `NOW`.
+    let read = standby::check(&device, &w.claim, None, NOW)
+        .unwrap()
+        .unwrap();
+    standby::see(&c, &device, &read, NOW).unwrap();
+    // Within its wait and the race window, the entry applies.
+    assert_eq!(
+        hold_until(&c, &device, &e, NOW + HOLD_AFTER_MS).unwrap(),
+        None
+    );
+    // After that, it is held until the claim can no longer be taken over.
+    let until = NOW + standby::MAX_AGE_MS + WAIT_MS;
+    assert_eq!(
+        hold_until(&c, &device, &e, NOW + HOLD_AFTER_MS + 1).unwrap(),
+        Some(until)
+    );
+    assert_eq!(hold_until(&c, &device, &e, until + 1).unwrap(), None);
+    // Only the next entry, at the claim's place: not one past it, nor one on a chain that
+    // has moved past `based_on`.
+    let after = NOW + HOLD_AFTER_MS + 1;
+    assert_eq!(hold_until(&c, &device, &second, after).unwrap(), None);
+    let mut moved = device.clone();
+    moved.append(e.clone()).unwrap();
+    assert_eq!(hold_until(&c, &moved, &second, after).unwrap(), None);
+    // The takeover comes meanwhile and is followed; the held entry then comes too late.
+    let late = NOW + HOLD_AFTER_MS + HOUR;
+    assert!(matches!(
+        follow(&c, &mut device, t.clone(), late).unwrap(),
+        Followed::Now { .. }
+    ));
+    let err = settle_race(&c, &mut device, e, late);
+    assert!(matches!(err, Err(SyncError::Protocol(m)) if m.contains("settled")));
+    // In a co-signed space nothing is held: signed data decides.
+    let w2 = world();
+    let c2 = conn();
+    let read = standby::check(&w2.based, &w2.claim, w2.cosign.as_ref(), NOW)
+        .unwrap()
+        .unwrap();
+    standby::see(&c2, &w2.based, &read, NOW).unwrap();
+    let back2 = old_steward(&w2, at_1h, |sc| {
+        sc.checkpoint(&w2.ana, &Vector::default(), &[1; 32])
+            .unwrap();
+    });
+    let e2 = first_after(&w2, &back2);
+    assert_eq!(
+        hold_until(&c2, &w2.based, &e2, NOW + HOLD_AFTER_MS + 1).unwrap(),
+        None
+    );
+}
+
+/// The residual of a space with no third owner (A1.5): a device that never saw the claim
+/// until the window was over can't tell a late honest stop from a back-dated one, and ranks
+/// by the date the old key gave it.
+#[test]
+fn without_a_co_signer_a_device_offline_all_along_takes_the_old_keys_date() {
+    let w = two_owners();
+    let (_, t) = takeover(&w);
+    let back_dated = old_steward(&w, at_1h, |sc| {
+        sc.checkpoint(&w.ana, &Vector::default(), &[1; 32]).unwrap();
+    });
+    let (_, device, outcome) = offline_all_along(&w, &back_dated, &t);
+    assert_eq!(outcome, Followed::Lost);
+    assert_eq!(device.steward(), w.ana.id());
 }

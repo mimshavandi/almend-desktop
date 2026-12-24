@@ -19,13 +19,16 @@
 //! every device judges alike.
 //!
 //! **A race** between an old-steward entry and a `Takeover` at one position is settled by
-//! the table in A1.4 ([`settle_race`], [`t_time`]). A co-signed `Takeover` counts as signed
-//! at its own `signed_at`, which the chain holds to at least 24 hours after the
-//! co-signature's, so back-dating it needs the co-signer. One without a co-signature counts
-//! as signed no earlier than this device first saw its claim, plus 24 hours, less 5 minutes,
-//! so a back-dated `Takeover` doesn't beat a stop signed during this device's wait. With reason `lost`, only
-//! an entry against the standby beats it. **The race closes** [`RACE_WINDOW_MS`] after this
-//! device followed: an old-steward entry at that position after that is refused.
+//! the table in A1.4 ([`settle_race`]). A co-signed `Takeover` is decided from signed data
+//! alone, so a device that was offline for the whole window decides as the others: with
+//! reason `lost` it beats every old-steward entry, and the voided branch's cutoffs aren't
+//! kept; with `offline`, only an entry against the standby beats it. Without a co-signature,
+//! `T` counts as signed no earlier than this device first saw its claim, plus 24 hours, less
+//! 5 minutes ([`t_time`]); with reason `lost`, only an entry against the standby beats it;
+//! and an old-steward entry that comes more than 48 hours after first sight is held
+//! ([`hold_until`]). **The race closes** [`RACE_WINDOW_MS`] after this device followed, and
+//! without a co-signature no later than [`HOLD_AFTER_MS`] after first sight: an old-steward
+//! entry at that position after that is refused.
 //!
 //! **The losing branch is void, but its cutoffs stand** ([`keep_voided`], [`held`]): a
 //! `RemoveMember`, `RemoveDevice`, or `SetRole` to a lower role from it holds its target, as
@@ -90,18 +93,70 @@ fn cosign_of(t: &super::chain::Takeover) -> Result<Option<SignedCosign>> {
         .transpose()
 }
 
-/// When a `Takeover` counts as signed in a race on this device (A1.4). With a co-signature,
-/// its own `signed_at`, which the chain holds to at least 24 hours after the co-signature's:
-/// the same on every device. Without one, no earlier than this device's first sight of its
-/// claim (`first_seen`) plus 24 hours, less 5 minutes, since this device could follow it no
-/// sooner.
+/// When a `Takeover` with no co-signature counts as signed in a race on this device (A1.4):
+/// no earlier than this device's first sight of its claim (`first_seen`) plus 24 hours, less
+/// 5 minutes, since this device could follow it no sooner. A co-signed one is decided
+/// without it.
 pub fn t_time(t: &Entry, first_seen: i64) -> Result<i64> {
-    let signed_at = t.signed_at()?;
-    if takeover_of(t)?.cosign.is_some() {
-        return Ok(signed_at);
-    }
-    Ok(signed_at.max(first_seen.saturating_add(standby::WAIT_MS - standby::AHEAD_MS)))
+    Ok(t.signed_at()?
+        .max(first_seen.saturating_add(standby::WAIT_MS - standby::AHEAD_MS)))
 }
+
+/// Whether a third owner agreed that the old steward's key is lost: then nothing it signs at
+/// the `Takeover`'s place counts, its cutoffs included (A1.4).
+fn lost_and_cosigned(t: &Entry) -> Result<bool> {
+    let tk = takeover_of(t)?;
+    Ok(
+        tk.cosign.is_some()
+            && standby::read(&claim_of(&tk)?.bytes)?.reason == standby::Reason::Lost,
+    )
+}
+
+/// Without a co-signature, an old-steward entry at a seen claim's `based_on` + 1 that comes
+/// more than [`HOLD_AFTER_MS`] after this device first saw the claim is held, not applied,
+/// until the claim can no longer be taken over: the time this returns (A1.4). A `Takeover`
+/// that comes meanwhile follows as usual, and the held entry then comes too late to race it.
+/// `None`: apply it now.
+pub fn hold_until(
+    conn: &rusqlite::Connection,
+    chain: &Chain,
+    entry: &Entry,
+    now_ms: i64,
+) -> Result<Option<i64>> {
+    let at_head = usize::try_from(entry.position()?).ok() == Some(chain.entries().len());
+    if !at_head || matches!(entry.event()?, Event::Takeover(_)) || standby::needs_cosign(chain) {
+        return Ok(None);
+    }
+    let mut until = None;
+    let mut stmt = conn
+        .prepare("SELECT signed_at, first_seen, bytes FROM sync_space_claims WHERE space = ?1")?;
+    let seen = stmt
+        .query_map([chain.space().0.as_slice()], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, Vec<u8>>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (signed_at, first_seen, bytes) in seen {
+        let claim = standby::read(&bytes)?;
+        let late = now_ms > first_seen.saturating_add(HOLD_AFTER_MS);
+        if late && claim.based_on == (chain.head(), chain.head_pos()) {
+            let end = signed_at
+                .saturating_add(standby::MAX_AGE_MS)
+                .saturating_add(standby::WAIT_MS);
+            if now_ms <= end {
+                until = until.max(Some(end));
+            }
+        }
+    }
+    Ok(until)
+}
+
+/// How long after first sight of a claim, with no co-signature, this device takes an
+/// old-steward entry at its place as a stop or a race: its own wait, then the race window.
+pub const HOLD_AFTER_MS: i64 = standby::WAIT_MS + RACE_WINDOW_MS;
 
 /// Follows a `Takeover` (`entry`) if this device may now; see the module's docs. At the
 /// claim's first sight here it checks the claim and records it, so the wait starts now. When
@@ -169,7 +224,12 @@ pub fn follow(
     match next.race(entry.clone(), t_time(&entry, first)?)? {
         Race::Kept => Ok(Followed::Lost),
         Race::Won { voided, base } => {
-            keep_then_swap(conn, chain, next, &voided, base, now_ms, Some(followed))?;
+            let lost = Voided {
+                entries: &voided,
+                base,
+                cutoffs: !lost_and_cosigned(&entry)?,
+            };
+            keep_then_swap(conn, chain, next, lost, now_ms, Some(followed))?;
             Ok(Followed::Now { voided })
         }
     }
@@ -233,25 +293,40 @@ fn followed_at(conn: &rusqlite::Connection, space: &SpaceId, pos: u64) -> Result
     ))
 }
 
+/// A branch that lost here: its entries, from the race's position on, the position of the
+/// last entry the branches share, and whether its cutoffs stand ([`keep_voided`]).
+struct Voided<'a> {
+    entries: &'a [Entry],
+    base: u64,
+    cutoffs: bool,
+}
+
 /// Keeps the voided branch, records the `Takeover` followed if one was (`followed`), and
-/// stores `next` in place of the stored chain after `base`, in one transaction, then moves
-/// `chain` to `next`: if storing fails, all of it is left as it was.
+/// stores `next` in place of the stored chain after the branch's `base`, in one
+/// transaction, then moves `chain` to `next`: if storing fails, all of it is left as it
+/// was.
 fn keep_then_swap(
     conn: &rusqlite::Connection,
     chain: &mut Chain,
     mut next: Chain,
-    voided: &[Entry],
-    base: u64,
+    lost: Voided,
     now_ms: i64,
     followed: Option<(u64, i64, i64)>,
 ) -> Result<()> {
     // A savepoint, so this works inside a caller's transaction; dropped, it rolls back.
     let sp = dn_store::savepoint(conn, "sync_space_swap")?;
-    keep_voided(conn, &mut next, voided, base, now_ms)?;
+    keep_voided(
+        conn,
+        &mut next,
+        lost.entries,
+        lost.base,
+        lost.cutoffs,
+        now_ms,
+    )?;
     if let Some(f) = followed {
         record_followed(conn, &next.space(), f)?;
     }
-    super::replace_after(conn, &next, base)?;
+    super::replace_after(conn, &next, lost.base)?;
     sp.release()?;
     *chain = next;
     Ok(())
@@ -273,7 +348,13 @@ fn open_race(
         .filter(|e| matches!(e.event(), Ok(Event::Takeover(_))))
         .ok_or(SyncError::Protocol("no takeover held at that place"))?;
     let (first, followed) = followed_at(conn, &chain.space(), n)?;
-    if now_ms > followed.saturating_add(RACE_WINDOW_MS) {
+    // With no co-signature, the race also closes when an entry held back would have been
+    // (`hold_until`).
+    let mut closes = followed.saturating_add(RACE_WINDOW_MS);
+    if takeover_of(held)?.cosign.is_none() {
+        closes = closes.min(first.saturating_add(HOLD_AFTER_MS));
+    }
+    if now_ms > closes {
         return Err(SyncError::Protocol(
             "the old steward signed this after the takeover had settled here: not kept",
         ));
@@ -294,7 +375,12 @@ pub fn settle_race(
     let mut next = chain.clone();
     let race = next.settle_race(entry, t_time)?;
     if let Race::Won { voided, base } = &race {
-        keep_then_swap(conn, chain, next, voided, *base, now_ms, None)?;
+        let lost = Voided {
+            entries: voided,
+            base: *base,
+            cutoffs: true,
+        };
+        keep_then_swap(conn, chain, next, lost, now_ms, None)?;
     }
     Ok(race)
 }
@@ -369,7 +455,15 @@ pub fn keep_losing_branch(
             }
             t_time(first, seen)?
         }
-        _ => open_race(conn, chain, first, now_ms)?,
+        _ => {
+            let t_time = open_race(conn, chain, first, now_ms)?;
+            if lost_and_cosigned(&chain.entries()[n])? {
+                return Err(SyncError::Protocol(
+                    "a branch of the key a third owner agreed was lost isn't kept",
+                ));
+            }
+            t_time
+        }
     };
     let mut branch = chain.prefix(n)?;
     for e in entries {
@@ -381,7 +475,12 @@ pub fn keep_losing_branch(
         ));
     }
     let next = chain.clone();
-    keep_then_swap(conn, chain, next, entries, n as u64 - 1, now_ms, None)
+    let lost = Voided {
+        entries,
+        base: n as u64 - 1,
+        cutoffs: true,
+    };
+    keep_then_swap(conn, chain, next, lost, now_ms, None)
 }
 
 /// The most entries of one losing branch another device sends that this device keeps.
@@ -439,11 +538,13 @@ pub fn keep_voided(
     chain: &mut Chain,
     voided: &[Entry],
     base: u64,
+    cutoffs: bool,
     now_ms: i64,
 ) -> Result<()> {
     let bad = || SyncError::Protocol("a bad id in a voided entry");
     for entry in voided {
         let (member, device, role) = match entry.event()? {
+            _ if !cutoffs => (None, None, None),
             Event::RemoveMember(r) => (
                 Some(MemberId::from_hex(&r.member).ok_or_else(bad)?),
                 None,

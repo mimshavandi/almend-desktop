@@ -875,8 +875,9 @@ impl Chain {
     ///
     /// | Case | Winner |
     /// |---|---|
+    /// | The `Takeover` is co-signed, with reason `lost` | the `Takeover` |
     /// | The old-steward entry removes the standby's device or member, demotes its member below owner, or names or clears a standby | the old-steward entry |
-    /// | Else, with reason `offline`, it is signed before the `Takeover`'s time (`t_time`) | the old-steward entry |
+    /// | Else, with no co-signature and reason `offline`, it is signed before the `Takeover`'s time (`t_time`) | the old-steward entry |
     /// | Else | the `Takeover` |
     ///
     /// If `entry` wins, the held branch from that position on is void, and the voided
@@ -1785,6 +1786,12 @@ fn takeover_wins(before: &Chain, t: &Entry, e: &Entry, t_time: i64) -> Result<bo
     };
     let claim = b64::decode(&tk.claim.bytes).ok_or(bad("bad claim"))?;
     let lost = super::standby::read(&claim)?.reason == super::standby::Reason::Lost;
+    // A third owner agreed with the claim. With reason `lost`, nothing the old key signs at
+    // this place counts; with `offline`, only the first row does (A1.4).
+    let cosigned = tk.cosign.is_some();
+    if cosigned && lost {
+        return Ok(true);
+    }
     let standby = parse_device(&tk.new_steward)?;
     let member = before
         .device(standby)
@@ -1797,9 +1804,10 @@ fn takeover_wins(before: &Chain, t: &Entry, e: &Entry, t_time: i64) -> Result<bo
         Event::SetStandby(_) => true,
         _ => false,
     };
-    // With reason `lost`, `E.signed_at` is chosen by the key the claim calls lost: only the
-    // first row lets it win.
-    Ok(!against && (lost || ew.signed_at >= t_time.max(tw.signed_at)))
+    // With reason `lost`, `E.signed_at` is chosen by the key the claim calls lost; with a
+    // co-signature, no device ranks by a time `E` declares about itself: only the first row
+    // lets it win.
+    Ok(!against && (lost || cosigned || ew.signed_at >= t_time.max(tw.signed_at)))
 }
 
 /// The steward's side: writes and signs entries. It holds the current space key and the
