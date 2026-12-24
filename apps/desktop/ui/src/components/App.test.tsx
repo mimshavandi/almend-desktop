@@ -906,6 +906,64 @@ describe("App", () => {
     expect(shown.opts?.allowNetwork?.("art-1")).toBe(false);
   });
 
+  it("adds a tab for each artifact, keeps the others when one is opened again, and closes tabs with their ×", async () => {
+    const { api, emit, artifacts } = fakeApi();
+    render(<App api={api} />);
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "Make two artifacts" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByRole("button", { name: "Stop answer" })).toBeTruthy();
+    const conv = "id-1";
+    const assistantId = "id-3";
+    const make = (id: string, title: string) =>
+      artifacts.push({
+        id,
+        conversation_id: conv,
+        artifact_type: { kind: "html" },
+        title,
+        versions: [{ n: 1, content: `<h1>${title}</h1>`, author: "model", parent_n: null, message_id: assistantId, created_at: "2026-11-24T10:00:00Z", model: "local:dev-fake" }],
+      });
+    const changed = (id: string, title: string) =>
+      act(() => {
+        emit({ type: "artifact_changed", message_id: assistantId, conversation_id: conv, artifact_id: id, title, version: 1 });
+      });
+    const tabTitles = () => screen.queryAllByTestId("artifact-tab").map((t) => t.textContent);
+    make("art-1", "Snake Game");
+    changed("art-1", "Snake Game");
+    await waitFor(() => expect(tabTitles()).toEqual(["Snake Game"]));
+    make("art-2", "Airport Dashboard");
+    changed("art-2", "Airport Dashboard");
+    await waitFor(() => expect(tabTitles()).toEqual(["Snake Game", "Airport Dashboard"]));
+    const shownTab = () => screen.getAllByTestId("artifact-tab").find((t) => t.getAttribute("aria-current") === "true")?.textContent;
+    expect(shownTab()).toBe("Airport Dashboard");
+
+    // Closing the shown, last tab moves to the previous one.
+    fireEvent.click(screen.getByRole("button", { name: "Close Airport Dashboard" }));
+    expect(tabTitles()).toEqual(["Snake Game"]);
+    expect(shownTab()).toBe("Snake Game");
+
+    // Opening it again from its card adds the tab back and shows it; the other tab stays.
+    fireEvent.click(screen.getByRole("button", { name: "Open Airport Dashboard" }));
+    expect(tabTitles()).toEqual(["Snake Game", "Airport Dashboard"]);
+    expect(shownTab()).toBe("Airport Dashboard");
+    // Opening the one that is open only shows it.
+    fireEvent.click(screen.getByRole("button", { name: "Open Snake Game" }));
+    expect(tabTitles()).toEqual(["Snake Game", "Airport Dashboard"]);
+    expect(shownTab()).toBe("Snake Game");
+
+    // Closing the shown, first tab moves to the next one; closing the last one closes the pane.
+    fireEvent.click(screen.getByRole("button", { name: "Close Snake Game" }));
+    expect(tabTitles()).toEqual(["Airport Dashboard"]);
+    expect(shownTab()).toBe("Airport Dashboard");
+    fireEvent.click(screen.getByRole("button", { name: "Close Airport Dashboard" }));
+    expect(screen.queryByTestId("artifact-pane")).toBeNull();
+
+    // Showing the pane again: no tab is open, and the artifacts are in the menu.
+    fireEvent.click(screen.getByRole("button", { name: "Show artifacts" }));
+    expect(tabTitles()).toEqual([]);
+    expect(screen.getByTestId("artifact-more").textContent).toContain("Open an artifact");
+  });
+
   it("starts with the artifact pane closed when the window is too narrow to show it beside the chat", async () => {
     const matchMedia = vi.fn((q: string) => ({ matches: q === "(max-width: 1023px)" }) as MediaQueryList);
     vi.stubGlobal("matchMedia", matchMedia);
