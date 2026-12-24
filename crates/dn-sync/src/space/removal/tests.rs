@@ -113,39 +113,45 @@ fn a_removal_stops_delivery_at_the_requester_at_once_and_at_others_when_they_app
 
     // The owner asks to remove the editor: its own delivery stops at once.
     let r = ask(&w.conn, &chain, o_desk, Target::Member(e), NOW, NOW + DAY).unwrap();
-    let mine = pending(&w.conn, &chain.space()).unwrap();
+    let mine = pending(&w.conn, &chain, NOW).unwrap();
     assert_eq!(mine, BTreeSet::from([e_desk.id()]));
     let to =
         |list: Vec<(DeviceId, Mailbox)>| list.into_iter().map(|(d, _)| d).collect::<BTreeSet<_>>();
     assert!(!to(delivery_list(&chain, o_desk.id(), &mine)).contains(&e_desk.id()));
-    assert!(holds(&mine, &chain, e_desk.id()));
+    assert!(holds(&mine, e_desk.id()));
     // Another device that hasn't heard of it still delivers to the editor.
     assert!(to(delivery_list(&chain, w.steward.id(), &BTreeSet::new())).contains(&e_desk.id()));
 
     // The steward confirms: removal, rotation and a new request mailbox, all together.
     let c = checked(&chain, &r).unwrap();
-    let entries = answer(&mut w.sc, &w.steward, &c, |_| 4, Some(fresh_mailbox())).unwrap();
+    let entries = answer(
+        &mut w.sc,
+        &w.steward,
+        &c,
+        |_| Some(4),
+        Some(fresh_mailbox()),
+    )
+    .unwrap();
     assert_eq!(entries.len(), 3);
     let after = w.sc.chain();
     assert!(after.answered(&r.hash()));
     assert!(!after.rekey_pending());
 
     // A device applying it stops delivering to the editor and rotates its mailbox.
-    let applied = applied_since(after, chain.head_pos(), chain.epoch());
+    let applied = applied_since(after, w.steward.id(), chain.head_pos(), chain.epoch());
     assert_eq!(applied.removed, BTreeSet::from([e_desk.id()]));
     assert!(applied.rotated && applied.rotate_mailbox());
     assert!(!to(delivery_list(after, w.steward.id(), &BTreeSet::new())).contains(&e_desk.id()));
     assert!(
-        sync_grantees(after, w.steward.id())
+        sync_grantees(after, w.steward.id(), &BTreeSet::new())
             .iter()
             .all(|g| g.id() != e_desk.id())
     );
     assert_ne!(after.request_mailbox(), chain.request_mailbox());
 
     // The requester settles its pending removal once the chain has it.
-    assert_eq!(settle(&w.conn, after).unwrap(), 1);
-    assert!(pending(&w.conn, &after.space()).unwrap().is_empty());
-    assert!(!holds(&BTreeSet::from([e_desk.id()]), after, e_desk.id()));
+    assert_eq!(settle(&w.conn, after, NOW).unwrap(), 1);
+    assert!(pending(&w.conn, after, NOW).unwrap().is_empty());
 }
 
 #[test]
@@ -164,7 +170,14 @@ fn changes_up_to_the_last_seq_are_kept_and_after_it_refused() {
     )
     .unwrap();
     let c = checked(&chain, &r).unwrap();
-    answer(&mut w.sc, &w.steward, &c, |_| 3, Some(fresh_mailbox())).unwrap();
+    answer(
+        &mut w.sc,
+        &w.steward,
+        &c,
+        |_| Some(3),
+        Some(fresh_mailbox()),
+    )
+    .unwrap();
     let after = w.sc.chain();
     let made_before = chain.head_pos();
     assert_eq!(
@@ -193,7 +206,14 @@ fn the_rotation_leaves_out_the_removed_devices() {
     )
     .unwrap();
     let c = checked(&chain, &r).unwrap();
-    answer(&mut w.sc, &w.steward, &c, |_| 0, Some(fresh_mailbox())).unwrap();
+    answer(
+        &mut w.sc,
+        &w.steward,
+        &c,
+        |_| Some(0),
+        Some(fresh_mailbox()),
+    )
+    .unwrap();
     let after = w.sc.chain();
     let epoch = after.epoch();
     assert_eq!(epoch, chain.epoch() + 1);
@@ -211,7 +231,14 @@ fn a_member_may_leave_but_the_last_owner_may_not() {
     let (e, e_desk) = (w.editor.0, &w.editor.1);
     let leave = ask(&w.conn, &chain, e_desk, Target::Member(e), NOW, NOW + DAY).unwrap();
     let c = checked(&chain, &leave).unwrap();
-    answer(&mut w.sc, &w.steward, &c, |_| 0, Some(fresh_mailbox())).unwrap();
+    answer(
+        &mut w.sc,
+        &w.steward,
+        &c,
+        |_| Some(0),
+        Some(fresh_mailbox()),
+    )
+    .unwrap();
     assert!(w.sc.chain().member(e).unwrap().removed);
 
     // The steward's member is the owner that is always there: it can't leave.
@@ -257,15 +284,27 @@ fn a_refused_removal_resumes_delivery() {
     )
     .unwrap();
     assert_eq!(checked(chain, &r), Err(Refused::NotAllowed));
-    assert!(pending(&w.conn, &chain.space()).unwrap().contains(&phone));
+    assert!(pending(&w.conn, chain, NOW).unwrap().contains(&phone));
     let refusal =
         request::refuse(&w.steward, &chain.space(), &r.hash(), &Refused::NotAllowed).unwrap();
     let read = request::read_refusal(chain, &refusal.bytes, &refusal.signature).unwrap();
-    assert_eq!(
-        drop_refused(&w.conn, &chain.space(), &read.request).unwrap(),
-        1
-    );
-    assert!(pending(&w.conn, &chain.space()).unwrap().is_empty());
+    // A refusal of another request, or one that lets it succeed later, ends nothing.
+    let other =
+        request::refuse(&w.steward, &chain.space(), &[3; 32], &Refused::NotAllowed).unwrap();
+    let other = request::read_refusal(chain, &other.bytes, &other.signature).unwrap();
+    assert_eq!(drop_refused(&w.conn, &other).unwrap(), 0);
+    let early = request::refuse(
+        &w.steward,
+        &chain.space(),
+        &r.hash(),
+        &Refused::FromTheFuture,
+    )
+    .unwrap();
+    let early = request::read_refusal(chain, &early.bytes, &early.signature).unwrap();
+    assert_eq!(drop_refused(&w.conn, &early).unwrap(), 0);
+    assert!(pending(&w.conn, chain, NOW).unwrap().contains(&phone));
+    assert_eq!(drop_refused(&w.conn, &read).unwrap(), 1);
+    assert!(pending(&w.conn, chain, NOW).unwrap().is_empty());
 }
 
 #[test]
@@ -284,10 +323,10 @@ fn the_steward_writes_all_three_entries_or_none() {
     .unwrap();
     let c = checked(&chain, &r).unwrap();
     // A request mailbox exists, so a new one is needed.
-    assert!(answer(&mut w.sc, &w.steward, &c, |_| 0, None).is_err());
+    assert!(answer(&mut w.sc, &w.steward, &c, |_| Some(0), None).is_err());
     // The old one again is refused by the chain, and everything is taken back.
     let old = chain.request_mailbox().cloned();
-    assert!(answer(&mut w.sc, &w.steward, &c, |_| 0, old).is_err());
+    assert!(answer(&mut w.sc, &w.steward, &c, |_| Some(0), old).is_err());
     assert_eq!(w.sc.chain().entries().len(), chain.entries().len());
     assert_eq!(w.sc.key().epoch, chain.epoch());
     assert!(!w.sc.chain().answered(&r.hash()));
@@ -302,7 +341,16 @@ fn the_steward_writes_all_three_entries_or_none() {
     )
     .unwrap();
     let c = checked(&chain, &rotate).unwrap();
-    assert!(answer(&mut w.sc, &w.steward, &c, |_| 0, Some(fresh_mailbox())).is_err());
+    assert!(
+        answer(
+            &mut w.sc,
+            &w.steward,
+            &c,
+            |_| Some(0),
+            Some(fresh_mailbox())
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -323,7 +371,7 @@ fn asking_needs_a_current_target() {
     );
     let nobody = Target::Member(MemberId([9; 16]));
     assert!(ask(&w.conn, chain, &w.steward, nobody, NOW, NOW + DAY).is_err());
-    assert!(pending(&w.conn, &chain.space()).unwrap().is_empty());
+    assert!(pending(&w.conn, chain, NOW).unwrap().is_empty());
     let r = ask(
         &w.conn,
         chain,
@@ -351,18 +399,234 @@ fn the_confirmation_counts_devices_that_havent_caught_up() {
     )
     .unwrap();
     let c = checked(&chain, &r).unwrap();
-    answer(&mut w.sc, &w.steward, &c, |_| 0, Some(fresh_mailbox())).unwrap();
+    answer(
+        &mut w.sc,
+        &w.steward,
+        &c,
+        |_| Some(0),
+        Some(fresh_mailbox()),
+    )
+    .unwrap();
     let after = w.sc.chain();
-    let removal_pos = chain.head_pos() + 1;
-    let o_desk = w.owner2.1.id();
-    // The owner's desktop made a change under the removal; its phone hasn't been heard from.
-    let latest = |d: DeviceId| (d == o_desk).then_some(after.head_pos());
-    let n = not_caught_up(after, w.steward.id(), removal_pos, latest);
+    let answered_at = after.head_pos();
+    let (o_desk, o_phone) = (w.owner2.1.id(), w.owner2.2.id());
+    // The desktop made a change under the whole answer; the phone only under the removal,
+    // before the `Rotate`, so it may still seal under the old key.
+    let latest = |d: DeviceId| {
+        (d == o_desk)
+            .then_some(answered_at)
+            .or((d == o_phone).then_some(chain.head_pos() + 1))
+    };
+    let n = not_caught_up(after, w.steward.id(), answered_at, latest);
     assert_eq!(n, 1);
     assert_eq!(
         confirmation("Cy", n),
         "Cy keeps everything they already have from this space. They won't get changes made \
          after every member's device has caught up. 1 device hasn't caught up yet."
     );
-    assert!(confirmation("Cy", 0).ends_with("0 devices haven't caught up yet."));
+    assert!(confirmation("Cy", 0).ends_with("Every device has caught up."));
+    assert!(confirmation("Cy", 2).ends_with("2 devices haven't caught up yet."));
+}
+
+#[test]
+fn a_device_the_member_gains_after_the_request_is_covered_too() {
+    let mut w = world();
+    let chain = w.sc.chain().clone();
+    let e = w.editor.0;
+    let r = ask(
+        &w.conn,
+        &chain,
+        &w.owner2.1,
+        Target::Member(e),
+        NOW,
+        NOW + DAY,
+    )
+    .unwrap();
+    // The editor adds a device before the steward answers.
+    let late = device(&mut w.sc, &w.steward, e, DeviceKind::Phone);
+    let now = w.sc.chain().clone();
+    let mine = pending(&w.conn, &now, NOW).unwrap();
+    assert_eq!(mine, BTreeSet::from([w.editor.1.id(), late.id()]));
+    assert!(holds(&mine, late.id()));
+    assert!(
+        delivery_list(&now, w.owner2.1.id(), &mine)
+            .iter()
+            .all(|(d, _)| *d != late.id())
+    );
+    assert!(
+        sync_grantees(&now, w.owner2.1.id(), &mine)
+            .iter()
+            .all(|g| g.id() != late.id())
+    );
+    // The steward's answer removes both, with a cutoff for each.
+    let c = checked(&now, &r).unwrap();
+    let key = GroupKey::from_bytes(w.sc.key().epoch, w.sc.key().bytes());
+    let made_before = now.head_pos();
+    answer(
+        &mut w.sc,
+        &w.steward,
+        &c,
+        |d| Some(if d == late.id() { 1 } else { 2 }),
+        Some(fresh_mailbox()),
+    )
+    .unwrap();
+    let after = w.sc.chain();
+    for (dev, last) in [(&w.editor.1, 2), (&late, 1)] {
+        assert_eq!(
+            judge(after, &edit(after, &key, dev, last, made_before)).unwrap(),
+            Verdict::Accept
+        );
+        assert_eq!(
+            judge(after, &edit(after, &key, dev, last + 1, made_before)).unwrap(),
+            Verdict::Refuse(Judged::NotAMember)
+        );
+        assert!(after.key_for(dev, after.epoch()).is_err());
+    }
+    assert!(
+        request::grantees(after)
+            .iter()
+            .all(|g| g.id() != late.id() && g.id() != w.editor.1.id())
+    );
+    let applied = applied_since(after, w.steward.id(), made_before, now.epoch());
+    assert_eq!(
+        applied.removed,
+        BTreeSet::from([w.editor.1.id(), late.id()])
+    );
+    assert_eq!(settle(&w.conn, after, NOW).unwrap(), 1);
+}
+
+#[test]
+fn a_pending_removal_ends_at_its_expiry_or_when_taken_back() {
+    let w = world();
+    let chain = w.sc.chain();
+    let phone = w.owner2.2.id();
+    let r = ask(
+        &w.conn,
+        chain,
+        &w.owner2.1,
+        Target::Device(phone),
+        NOW,
+        NOW + DAY,
+    )
+    .unwrap();
+    assert!(pending(&w.conn, chain, NOW + DAY).unwrap().contains(&phone));
+    assert!(pending(&w.conn, chain, NOW + DAY + 1).unwrap().is_empty());
+    assert_eq!(settle(&w.conn, chain, NOW + DAY + 1).unwrap(), 1);
+    let r2 = ask(
+        &w.conn,
+        chain,
+        &w.owner2.1,
+        Target::Device(phone),
+        NOW,
+        NOW + DAY,
+    )
+    .unwrap();
+    assert_ne!(r.hash(), r2.hash());
+    assert_eq!(cancel(&w.conn, &chain.space(), &r2.hash()).unwrap(), 1);
+    assert!(pending(&w.conn, chain, NOW).unwrap().is_empty());
+}
+
+#[test]
+fn two_requests_naming_one_device_each_keep_it_held() {
+    let w = world();
+    let chain = w.sc.chain();
+    let (o, phone) = (w.owner2.0, w.owner2.2.id());
+    let _by_device = ask(
+        &w.conn,
+        chain,
+        &w.steward,
+        Target::Device(phone),
+        NOW,
+        NOW + DAY,
+    )
+    .unwrap();
+    let by_member = ask(
+        &w.conn,
+        chain,
+        &w.steward,
+        Target::Member(o),
+        NOW,
+        NOW + DAY,
+    )
+    .unwrap();
+    let refused = request::refuse(
+        &w.steward,
+        &chain.space(),
+        &by_member.hash(),
+        &Refused::NotAllowed,
+    )
+    .unwrap();
+    let refused = request::read_refusal(chain, &refused.bytes, &refused.signature).unwrap();
+    drop_refused(&w.conn, &refused).unwrap();
+    assert_eq!(
+        pending(&w.conn, chain, NOW).unwrap(),
+        BTreeSet::from([phone])
+    );
+}
+
+#[test]
+fn a_device_that_is_removed_itself_does_not_carry_on() {
+    let mut w = world();
+    let chain = w.sc.chain().clone();
+    let e_desk = &w.editor.1;
+    let r = ask(
+        &w.conn,
+        &chain,
+        e_desk,
+        Target::Member(w.editor.0),
+        NOW,
+        NOW + DAY,
+    )
+    .unwrap();
+    let c = checked(&chain, &r).unwrap();
+    answer(
+        &mut w.sc,
+        &w.steward,
+        &c,
+        |_| Some(0),
+        Some(fresh_mailbox()),
+    )
+    .unwrap();
+    let applied = applied_since(w.sc.chain(), e_desk.id(), chain.head_pos(), chain.epoch());
+    assert!(applied.me_removed);
+    assert!(!applied.rotate_mailbox());
+}
+
+#[test]
+fn a_role_change_or_a_plain_rotation_removes_nobody() {
+    let mut w = world();
+    let chain = w.sc.chain().clone();
+    let e_desk = w.editor.1.id();
+    w.sc.set_role(&w.steward, w.editor.0, Role::Viewer, &[(e_desk, 3)], None)
+        .unwrap();
+    w.sc.rotate(&w.steward, None).unwrap();
+    let applied = applied_since(
+        w.sc.chain(),
+        w.steward.id(),
+        chain.head_pos(),
+        chain.epoch(),
+    );
+    assert!(applied.removed.is_empty());
+    assert!(applied.rotated);
+    assert!(!applied.rotate_mailbox());
+}
+
+#[test]
+fn the_steward_needs_a_last_seq_for_every_removed_device() {
+    let mut w = world();
+    let chain = w.sc.chain().clone();
+    let r = ask(
+        &w.conn,
+        &chain,
+        &w.steward,
+        Target::Member(w.owner2.0),
+        NOW,
+        NOW + DAY,
+    )
+    .unwrap();
+    let c = checked(&chain, &r).unwrap();
+    let phone = w.owner2.2.id();
+    let partial = |d: DeviceId| (d != phone).then_some(1);
+    assert!(answer(&mut w.sc, &w.steward, &c, partial, Some(fresh_mailbox())).is_err());
+    assert_eq!(w.sc.chain().entries().len(), chain.entries().len());
 }

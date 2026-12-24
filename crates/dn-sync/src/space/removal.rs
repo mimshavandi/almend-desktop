@@ -2,9 +2,10 @@
 //!
 //! 1. **The device that asks** signs a removal request ([`ask`]) and, at once, stops
 //!    delivering to the removed devices and holds their new changes: it keeps them as
-//!    **pending removals** in its own table until the chain settles them ([`settle`]) or the
-//!    steward refuses the request ([`drop_refused`]). Holding never refuses: once the chain
-//!    has the removal, its cutoff decides which held changes count (§8).
+//!    **pending removals** in its own table until the chain carries them out or they expire
+//!    ([`settle`]), the steward's signed refusal ends them ([`drop_refused`]), or the user
+//!    takes them back ([`cancel`]). Holding never refuses: once the chain has the removal,
+//!    its cutoff decides which held changes count (§8).
 //! 2. **The steward** answers with `RemoveMember` or `RemoveDevice`, giving the last `seq` it
 //!    accepted from each removed device, then `Rotate`, with the new key wrapped only to the
 //!    remaining devices, then a new request mailbox, so removed devices lose their grants
@@ -23,7 +24,7 @@
 //! ([`super::request::check`]).
 
 use super::chain::Answer;
-use super::request::{Ask, Checked, SignedRequest, sign};
+use super::request::{Ask, Checked, Refusal, SignedRequest, sign};
 use super::{Chain, Mailbox, MemberId, SpaceId, StewardChain};
 use crate::identity::{DeviceId, DeviceKeys, PublicIdentity};
 use crate::{Result, SyncError};
@@ -71,22 +72,26 @@ impl Target {
 }
 
 pub(crate) const MIGRATION: &str = "
--- Removals this device asked for that the chain hasn't settled yet (ADR-0035 §6): it
--- delivers nothing to these devices and holds their new changes meanwhile.
+-- Removal requests this device sent that the chain hasn't carried out yet (ADR-0035 §6):
+-- while one is live, this device delivers nothing to its target's devices and holds their
+-- new changes. One row per request; a member's devices are read from the chain each time,
+-- so a device the member gains meanwhile is covered too.
 CREATE TABLE sync_space_pending_removals (
-    space    BLOB    NOT NULL CHECK (length(space) = 16),
-    device   BLOB    NOT NULL CHECK (length(device) = 16),
-    request  BLOB    NOT NULL CHECK (length(request) = 32),
-    asked_at INTEGER NOT NULL,
-    PRIMARY KEY (space, device)
+    space      BLOB    NOT NULL CHECK (length(space) = 16),
+    request    BLOB    NOT NULL CHECK (length(request) = 32),
+    member     BLOB    CHECK (length(member) = 16),
+    device     BLOB    CHECK (length(device) = 16),
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY (space, request),
+    CHECK ((member IS NULL) <> (device IS NULL))
 ) WITHOUT ROWID;
 ";
 
-/// Asks for a removal as `me`: signs the request and records its devices as pending
-/// removals, in one transaction. It replaces nothing: once a removal of a target is applied,
-/// the target is gone. The caller sends
-/// the request to the steward's request mailbox, and resends until it is answered or
-/// refused.
+/// Asks for a removal as `me`: signs the request and records it as pending, so delivery to
+/// the target stops at once. It replaces nothing: once a removal of a target is applied, the
+/// target is gone. The caller sends the request to the steward's request mailbox and resends
+/// until it is answered or refused; a request that expires unanswered stops holding, so a
+/// caller still waiting asks again before then.
 pub fn ask(
     conn: &rusqlite::Connection,
     chain: &Chain,
@@ -95,87 +100,134 @@ pub fn ask(
     now_ms: i64,
     expires_at: i64,
 ) -> Result<SignedRequest> {
-    let devices = target.devices(chain)?;
+    target.devices(chain)?;
     let request = sign(me, &chain.space(), target.ask(), None, now_ms, expires_at)?;
-    let hash = request.hash();
-    let sp = dn_store::savepoint(conn, "sync_space_ask_removal")?;
-    let recorded = devices.iter().try_for_each(|d| {
-        conn.execute(
-            "INSERT INTO sync_space_pending_removals (space, device, request, asked_at)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (space, device) DO UPDATE SET request = ?3, asked_at = ?4",
-            rusqlite::params![
-                chain.space().0.as_slice(),
-                d.0.as_slice(),
-                hash.as_slice(),
-                now_ms
-            ],
-        )
-        .map(|_| ())
-    });
-    match recorded {
-        Ok(()) => sp.release()?,
-        Err(e) => {
-            if let Err(re) = sp.rollback() {
-                eprintln!("space removal: rolling back failed: {re}");
-            }
-            return Err(e.into());
-        }
-    }
+    let (member, device) = match target {
+        Target::Member(m) => (Some(m.0.to_vec()), None),
+        Target::Device(d) => (None, Some(d.0.to_vec())),
+    };
+    conn.execute(
+        "INSERT INTO sync_space_pending_removals (space, request, member, device, expires_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params![
+            chain.space().0.as_slice(),
+            request.hash().as_slice(),
+            member,
+            device,
+            expires_at
+        ],
+    )?;
     Ok(request)
 }
 
-/// The devices this device has asked to remove that the chain hasn't removed yet.
-pub fn pending(conn: &rusqlite::Connection, space: &SpaceId) -> Result<BTreeSet<DeviceId>> {
-    let mut stmt =
-        conn.prepare("SELECT device FROM sync_space_pending_removals WHERE space = ?1")?;
-    let rows = stmt.query_map([space.0.as_slice()], |r| r.get::<_, Vec<u8>>(0))?;
-    let mut out = BTreeSet::new();
+/// The live removals this device asked for in `space`, with their requests' hashes.
+fn live(
+    conn: &rusqlite::Connection,
+    space: &SpaceId,
+    now_ms: i64,
+) -> Result<Vec<([u8; 32], Target)>> {
+    let mut stmt = conn.prepare(
+        "SELECT request, member, device FROM sync_space_pending_removals
+         WHERE space = ?1 AND expires_at >= ?2",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![space.0.as_slice(), now_ms], |r| {
+        Ok((
+            r.get::<_, Vec<u8>>(0)?,
+            r.get::<_, Option<Vec<u8>>>(1)?,
+            r.get::<_, Option<Vec<u8>>>(2)?,
+        ))
+    })?;
+    let damaged = || SyncError::Protocol("a damaged pending removal");
+    let mut out = Vec::new();
     for row in rows {
-        let bytes: [u8; 16] = row?
-            .try_into()
-            .map_err(|_| SyncError::Protocol("a damaged pending removal"))?;
-        out.insert(DeviceId(bytes));
+        let (request, member, device) = row?;
+        let request: [u8; 32] = request.try_into().map_err(|_| damaged())?;
+        let target = match (member, device) {
+            (Some(m), None) => Target::Member(MemberId(m.try_into().map_err(|_| damaged())?)),
+            (None, Some(d)) => Target::Device(DeviceId(d.try_into().map_err(|_| damaged())?)),
+            _ => return Err(damaged()),
+        };
+        out.push((request, target));
     }
     Ok(out)
 }
 
-/// Forgets the pending removals the chain has carried out. Returns how many.
-pub fn settle(conn: &rusqlite::Connection, chain: &Chain) -> Result<usize> {
-    let mut n = 0;
-    for device in pending(conn, &chain.space())? {
-        if chain.device(device).is_some_and(|d| d.removed.is_some()) {
-            n += conn.execute(
-                "DELETE FROM sync_space_pending_removals WHERE space = ?1 AND device = ?2",
-                rusqlite::params![chain.space().0.as_slice(), device.0.as_slice()],
-            )?;
+/// The current devices named by a live removal this device asked for.
+pub fn pending(
+    conn: &rusqlite::Connection,
+    chain: &Chain,
+    now_ms: i64,
+) -> Result<BTreeSet<DeviceId>> {
+    let mut out = BTreeSet::new();
+    for (_, target) in live(conn, &chain.space(), now_ms)? {
+        // A target the chain has removed already names no current device.
+        out.extend(target.devices(chain).unwrap_or_default());
+    }
+    Ok(out)
+}
+
+/// Forgets the pending removals the chain has carried out, and those past their expiry.
+/// Returns how many.
+pub fn settle(conn: &rusqlite::Connection, chain: &Chain, now_ms: i64) -> Result<usize> {
+    let space = chain.space();
+    let mut n = conn.execute(
+        "DELETE FROM sync_space_pending_removals WHERE space = ?1 AND expires_at < ?2",
+        rusqlite::params![space.0.as_slice(), now_ms],
+    )?;
+    for (request, target) in live(conn, &space, now_ms)? {
+        let done = match target {
+            Target::Member(m) => chain.member(m).is_none_or(|x| x.removed),
+            Target::Device(d) => chain.device(d).is_none_or(|x| x.removed.is_some()),
+        };
+        if done {
+            n += forget(conn, &space, &request)?;
         }
     }
     Ok(n)
 }
 
-/// Forgets the pending removals of a request the steward refused (its signed refusal names
-/// `request`, [`super::request::read_refusal`]): delivery to those devices resumes, and their
-/// held changes are judged as usual.
-pub fn drop_refused(
-    conn: &rusqlite::Connection,
-    space: &SpaceId,
-    request: &[u8; 32],
-) -> Result<usize> {
+fn forget(conn: &rusqlite::Connection, space: &SpaceId, request: &[u8; 32]) -> Result<usize> {
     Ok(conn.execute(
         "DELETE FROM sync_space_pending_removals WHERE space = ?1 AND request = ?2",
         rusqlite::params![space.0.as_slice(), request.as_slice()],
     )?)
 }
 
-/// Whether to hold a change from `author` rather than judge it: a removal this device asked
-/// for names it and the chain hasn't carried it out yet.
-pub fn holds(pending: &BTreeSet<DeviceId>, chain: &Chain, author: DeviceId) -> bool {
-    pending.contains(&author) && chain.device(author).is_some_and(|d| d.removed.is_none())
+/// Refusal reasons that leave the request able to succeed later: they don't end the hold.
+const PASSING: &[&str] = &[
+    "from_the_future",
+    "rekey_pending",
+    "already_answered",
+    "replayed",
+];
+
+/// Ends the hold of a request the steward refused. `refusal` comes from
+/// [`super::request::read_refusal`], which checked the steward's signature and the space:
+/// nothing else may end a hold, so a forged refusal can't bring back delivery. A reason that
+/// still lets the request succeed (it was early, a rekey was pending, or it was answered)
+/// ends nothing. Returns how many requests it ended (0 or 1).
+pub fn drop_refused(conn: &rusqlite::Connection, refusal: &Refusal) -> Result<usize> {
+    if PASSING.contains(&refusal.reason.as_str()) {
+        return Ok(0);
+    }
+    forget(conn, &refusal.space, &refusal.request)
+}
+
+/// Takes back a removal this device asked for: delivery to the target resumes. The request
+/// may still reach the steward, which applies it if it is valid.
+pub fn cancel(conn: &rusqlite::Connection, space: &SpaceId, request: &[u8; 32]) -> Result<usize> {
+    forget(conn, space, request)
+}
+
+/// Whether to hold a change from `author` rather than judge it: a live removal this device
+/// asked for names it ([`pending`]). Never a refusal: once the chain has the removal, its
+/// cutoff decides which held changes count.
+pub fn holds(pending: &BTreeSet<DeviceId>, author: DeviceId) -> bool {
+    pending.contains(&author)
 }
 
 /// Whom `me` delivers to, and where: the chain's current devices, less `me` and the
-/// devices in `pending`. The one answer fan-out, forwarding and serving use.
+/// devices in `pending` ([`pending`]). The one answer fan-out, forwarding and serving use.
 pub fn delivery_list(
     chain: &Chain,
     me: DeviceId,
@@ -188,24 +240,30 @@ pub fn delivery_list(
         .collect()
 }
 
-/// Whom `me`'s sync mailbox grants delivery to: every other current device.
-pub fn sync_grantees(chain: &Chain, me: DeviceId) -> Vec<PublicIdentity> {
+/// Whom `me`'s sync mailbox grants delivery to: [`delivery_list`]'s devices.
+pub fn sync_grantees(
+    chain: &Chain,
+    me: DeviceId,
+    pending: &BTreeSet<DeviceId>,
+) -> Vec<PublicIdentity> {
     chain
         .current_devices()
-        .filter(|(id, _)| *id != me)
+        .filter(|(id, _)| *id != me && !pending.contains(id))
         .map(|(_, d)| d.keys)
         .collect()
 }
 
 /// The steward's answer to a removal request that passed [`super::request::check`]:
 /// `RemoveMember` or `RemoveDevice` with the last `seq` it accepted from each removed device
-/// (`last_seq`, from its own vector), `Rotate`, and, once a request mailbox exists, the new
-/// one (`new_mailbox`, made by the caller). All of them, or none.
+/// (`last_seq`, from its own vector; a device it has nothing for is an error, never a
+/// guess), `Rotate`, and, once a request mailbox exists, the new one (`new_mailbox`, made by
+/// the caller). All of them, or none. Devices are caught up once their changes name the last
+/// of these entries ([`not_caught_up`]).
 pub fn answer(
     sc: &mut StewardChain,
     steward: &DeviceKeys,
     checked: &Checked,
-    last_seq: impl Fn(DeviceId) -> u64,
+    last_seq: impl Fn(DeviceId) -> Option<u64>,
     new_mailbox: Option<Mailbox>,
 ) -> Result<Vec<super::chain::Entry>> {
     let target = match &checked.request.ask {
@@ -228,13 +286,18 @@ pub fn answer(
     );
     let by = checked.request.signer;
     let answers: Option<Answer> = Some(checked.answer.clone());
-    let devices = target.devices(sc.chain())?;
+    let cutoffs = target
+        .devices(sc.chain())?
+        .into_iter()
+        .map(|d| {
+            last_seq(d).map(|s| (d, s)).ok_or(SyncError::Protocol(
+                "the steward has no last seq for a removed device",
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
     let mut entries = match target {
-        Target::Member(m) => {
-            let cutoffs: Vec<_> = devices.iter().map(|d| (*d, last_seq(*d))).collect();
-            sc.remove_member(steward, m, by, &cutoffs, answers)?
-        }
-        Target::Device(d) => sc.remove_device(steward, d, by, last_seq(d), answers)?,
+        Target::Member(m) => sc.remove_member(steward, m, by, &cutoffs, answers)?,
+        Target::Device(d) => sc.remove_device(steward, d, by, cutoffs[0].1, answers)?,
     }
     .to_vec();
     if let Some(mailbox) = new_mailbox {
@@ -249,28 +312,31 @@ pub fn answer(
     Ok(entries)
 }
 
-/// What the entries after position `since` changed for a remaining device: whom they
-/// removed, and whether the key was rotated. A device that sees removals stops delivering to
-/// them, seals with [`Chain::epoch`]'s key, and rotates its sync mailbox for
-/// [`sync_grantees`] (dn-sync §10.2).
+/// What the entries after position `since` changed for this device (`me`): whom they
+/// removed, and whether the key was rotated. A remaining device that sees removals stops
+/// delivering to them, seals with [`Chain::epoch`]'s key, and rotates its sync mailbox for
+/// [`sync_grantees`] (dn-sync §10.2). **If `me` is among the removed** (it left, or was
+/// removed), it does none of that: it stops syncing the space, and an honest client offers
+/// to delete it (§6).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Applied {
     pub removed: BTreeSet<DeviceId>,
     pub rotated: bool,
+    pub me_removed: bool,
 }
 
 impl Applied {
     /// Whether this device's sync mailbox must be rotated.
     pub fn rotate_mailbox(&self) -> bool {
-        !self.removed.is_empty()
+        !self.removed.is_empty() && !self.me_removed
     }
 }
 
 /// [`Applied`] for the entries after `since`; `epoch_then` is the epoch this device sealed
 /// with before them.
-pub fn applied_since(chain: &Chain, since: u64, epoch_then: u32) -> Applied {
+pub fn applied_since(chain: &Chain, me: DeviceId, since: u64, epoch_then: u32) -> Applied {
     // A removal is a cutoff that leaves no role.
-    let removed = chain
+    let removed: BTreeSet<DeviceId> = chain
         .cut_after(since)
         .into_iter()
         .filter(|d| {
@@ -281,31 +347,34 @@ pub fn applied_since(chain: &Chain, since: u64, epoch_then: u32) -> Applied {
         })
         .collect();
     Applied {
+        me_removed: removed.contains(&me),
         removed,
         rotated: chain.epoch() != epoch_then,
     }
 }
 
-/// How many remaining devices other than `me` haven't caught up with the removal at chain
-/// position `removal_pos`: whose latest change known here names an earlier `head_pos`
-/// (`latest_head`), or that none is known from. A change's `head_pos` is signed by its
-/// author, so this counts only what devices have shown.
+/// How many remaining devices other than `me` haven't caught up with a removal: whose latest
+/// change known here (`latest_head`) names a `head_pos` before `answered_at`, the position of
+/// the last entry of the steward's answer (its new request mailbox, or its `Rotate`), or that
+/// none is known from. Before that entry a device may still seal under the old key. A
+/// change's `head_pos` is signed by its author, so this counts only what devices have shown.
 pub fn not_caught_up(
     chain: &Chain,
     me: DeviceId,
-    removal_pos: u64,
+    answered_at: u64,
     latest_head: impl Fn(DeviceId) -> Option<u64>,
 ) -> usize {
     chain
         .current_devices()
         .filter(|(id, _)| *id != me)
-        .filter(|(id, _)| latest_head(*id).is_none_or(|h| h < removal_pos))
+        .filter(|(id, _)| latest_head(*id).is_none_or(|h| h < answered_at))
         .count()
 }
 
 /// The removal confirmation (§6).
 pub fn confirmation(member: &str, not_caught_up: usize) -> String {
     let waiting = match not_caught_up {
+        0 => "Every device has caught up.".to_owned(),
         1 => "1 device hasn't caught up yet.".to_owned(),
         n => format!("{n} devices haven't caught up yet."),
     };
