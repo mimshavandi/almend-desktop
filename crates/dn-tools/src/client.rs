@@ -192,7 +192,16 @@ struct Conn {
     _memory_watch: Option<AbortOnDrop>,
 }
 
-struct AbortOnDrop(tokio::task::AbortHandle);
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl AbortOnDrop {
+    /// Lets the watch finish what it was doing (up to `wait`), instead of ending it: when the
+    /// handshake fails because the program was stopped for its memory, the watch is the one
+    /// that knows, and it says so only once it has looked (#1426).
+    async fn settle(mut self, wait: std::time::Duration) {
+        let _ = tokio::time::timeout(wait, &mut self.0).await;
+    }
+}
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
@@ -202,6 +211,9 @@ impl Drop for AbortOnDrop {
 
 /// How often a local server's memory is checked.
 const MEMORY_POLL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How long a failed handshake waits for the memory watch to say whether it stopped the program.
+const MEMORY_SETTLE: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl Conn {
     async fn close(mut self) {
@@ -403,7 +415,7 @@ impl McpClient {
                 break;
             }
         });
-        AbortOnDrop(task.abort_handle())
+        AbortOnDrop(task)
     }
 
     /// Last stderr lines of a stdio server (for developer messages; may contain paths).
@@ -831,10 +843,20 @@ impl McpClient {
                     }),
                     Err(e) => {
                         guard.terminate().await;
+                        // A program stopped for its memory (or by the OS at its limit) ends the
+                        // handshake before the watch has said so: it is given a moment to, so the
+                        // error names the real reason, and the server stays stopped.
+                        memory_watch.settle(MEMORY_SETTLE).await;
+                        let stopped = self.memory_stopped.lock().ok().and_then(|m| m.clone());
                         let tail = self.diagnostic_tail();
                         Err(self.err(
                             ToolErrorKind::Connection,
-                            format!("initialize failed: {e}; stderr: {tail}"),
+                            match stopped {
+                                Some(why) => {
+                                    format!("{why} (initialize failed: {e}; stderr: {tail})")
+                                }
+                                None => format!("initialize failed: {e}; stderr: {tail}"),
+                            },
                         ))
                     }
                 }
