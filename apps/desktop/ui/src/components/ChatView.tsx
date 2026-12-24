@@ -375,7 +375,7 @@ export function ChatView(p: Props) {
 
   return (
     <section className="chat" aria-label="Conversation">
-      <div className="messages" ref={listRef}>
+      <div className="messages" ref={listRef} data-testid="messages">
         <div className="column">
           {!empty && <h1 className="dn-visually-hidden">{p.title}</h1>}
           {startCard && (
