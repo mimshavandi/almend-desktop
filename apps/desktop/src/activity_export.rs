@@ -56,7 +56,7 @@ impl Summary {
     pub fn finish(mut self) -> Self {
         self.by_tool
             .sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.title.cmp(&b.title)));
-        self.by_result.sort_by(|a, b| b.count.cmp(&a.count));
+        self.by_result.sort_by_key(|r| std::cmp::Reverse(r.count));
         self
     }
 }
