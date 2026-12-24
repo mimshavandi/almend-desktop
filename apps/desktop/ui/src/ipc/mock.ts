@@ -604,12 +604,12 @@ export function createMockApi(): Api {
   // Context sizes the person set (design ContextSize).
   const contextSizes: Record<string, number> = {};
   let nodeView: NodeOverview = noNode();
-  // Settings › Plan: Free until a trial, a purchase or a licence. The code "000000" is wrong;
+  // Settings › Plan: Free until a trial, a purchase or a licence. The code "00000000" is wrong;
   // "had@example.com" has already had a trial.
   let planView: PlanView = { node: { role: "not_active" }, subscription: null, from_service: false, waiting_for_payment: false, reminders_shown: [] };
   const planNow = () => Math.floor(Date.now() / 1000);
   const planCheckCode = (code: string) => {
-    if (code.trim() === "000000") throw { code: "plan_wrong_code", message: "That code doesn't match. 4 tries left." };
+    if (code.trim() === "00000000") throw { code: "plan_wrong_code", message: "That code doesn't match. 4 tries left." };
   };
   let joinLink = "";
   const timers = new Map<string, number>();

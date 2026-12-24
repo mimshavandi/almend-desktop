@@ -20,6 +20,8 @@ const GRACE = 14 * DAY;
 const POLL_MS = 3_000;
 const POLL_FOR_MS = 120_000;
 const MAX_LICENCE_BYTES = 64 * 1024;
+/** The emailed code's length (ADR-0041 §4.1). */
+const CODE_DIGITS = 8;
 
 type Load =
   | { kind: "loading" }
@@ -576,7 +578,7 @@ function throughNode(name: string, licence: NodeLicence): string {
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-/** Start the trial, or restore a purchase: an email, then the emailed 6-digit code. */
+/** Start the trial, or restore a purchase: an email, then the emailed 8-digit code. */
 function CodeDialog({
   api,
   mode,
@@ -699,7 +701,7 @@ function CodeDialog({
             autoFocus
             value={email}
             error={fieldError}
-            help="We send a 6-digit code to check it. It's used for your trial and receipts, never for marketing."
+            help="We send an 8-digit code to check it. It's used for your trial and receipts, never for marketing."
             onChange={(e) => setEmail(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && void send()}
           />
@@ -714,7 +716,7 @@ function CodeDialog({
       ) : (
         <>
           <p>
-            Enter the 6-digit code we sent to <bdi>{email.trim()}</bdi>. It works for 15 minutes.
+            Enter the 8-digit code we sent to <bdi>{email.trim()}</bdi>. It works for 15 minutes.
           </p>
           <TextField
             ref={codeRef}
@@ -722,11 +724,11 @@ function CodeDialog({
             inputMode="numeric"
             autoComplete="one-time-code"
             dir="ltr"
-            maxLength={6}
+            maxLength={CODE_DIGITS}
             value={code}
             help="Not there? Check your spam folder."
             onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
-            onKeyDown={(e) => e.key === "Enter" && code.length === 6 && void finish()}
+            onKeyDown={(e) => e.key === "Enter" && code.length === CODE_DIGITS && void finish()}
           />
           <div className="plan-code-links">
             <Button variant="ghost" size="sm" disabled={wait > 0 || busy} onClick={() => void send()}>
@@ -739,7 +741,7 @@ function CodeDialog({
           {errorBox}
           <div className="dn-dialog-actions">
             <Button onClick={() => setStep("email")}>Back</Button>
-            <Button variant="primary" loading={busy} disabled={busy || code.length !== 6} onClick={() => void finish()}>
+            <Button variant="primary" loading={busy} disabled={busy || code.length !== CODE_DIGITS} onClick={() => void finish()}>
               {mode === "trial" ? "Start trial" : "Restore"}
             </Button>
           </div>

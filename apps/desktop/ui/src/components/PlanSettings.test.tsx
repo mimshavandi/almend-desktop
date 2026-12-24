@@ -109,12 +109,12 @@ describe("Settings › Plan (#1486)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send code" }));
     expect(await screen.findByRole("heading", { name: "Check your email" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Send again in \d+ s/ })).toHaveProperty("disabled", true);
-    fireEvent.change(screen.getByLabelText("Code"), { target: { value: "12a3456" } });
-    expect((screen.getByLabelText("Code") as HTMLInputElement).value).toBe("123456");
+    fireEvent.change(screen.getByLabelText("Code"), { target: { value: "12a345678" } });
+    expect((screen.getByLabelText("Code") as HTMLInputElement).value).toBe("12345678");
     fireEvent.click(screen.getByRole("button", { name: "Start trial" }));
     expect(await screen.findByText("Almend Mesh trial, 14 days left.")).toBeTruthy();
     expect(calls).toContainEqual(["code", "jo@example.com", false]);
-    expect(calls).toContainEqual(["trial", "jo@example.com", "123456"]);
+    expect(calls).toContainEqual(["trial", "jo@example.com", "12345678"]);
   });
 
   it("an email that had a trial is offered Restore a purchase", async () => {
@@ -127,7 +127,7 @@ describe("Settings › Plan (#1486)", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Start 14-day trial" }));
     fireEvent.change(screen.getByLabelText("Email"), { target: { value: "jo@example.com" } });
     fireEvent.click(screen.getByRole("button", { name: "Send code" }));
-    fireEvent.change(await screen.findByLabelText("Code"), { target: { value: "123456" } });
+    fireEvent.change(await screen.findByLabelText("Code"), { target: { value: "12345678" } });
     fireEvent.click(screen.getByRole("button", { name: "Start trial" }));
     expect(await screen.findByText(/This email has already had a trial. To keep using Almend Mesh/)).toBeTruthy();
     fireEvent.click(screen.getAllByRole("button", { name: "Restore a purchase" }).at(-1)!);

@@ -189,7 +189,7 @@ pub async fn plan_view(state: AppStateRef<'_>) -> IpcResult<PlanView> {
     })
 }
 
-/// Sends a 6-digit code to `email` for a trial (`restore` false) or a restore.
+/// Sends an 8-digit code to `email` for a trial (`restore` false) or a restore.
 #[tauri::command]
 pub async fn plan_send_code(email: String, restore: bool) -> IpcResult<()> {
     let purpose = if restore {
