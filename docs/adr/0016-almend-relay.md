@@ -1,6 +1,6 @@
-# ADR-0016: Demios Relay: encrypted store-and-forward mailboxes, addressed by public key
+# ADR-0016: Almend Relay: encrypted store-and-forward mailboxes, addressed by public key
 
-**Status:** Accepted (owner, 2026-11-26) · **Date:** 2026-11-25 (amended 2026-11-26: licence, ADR-0017; 2026-12-02: mailbox id binds both keys; Amendment B, node calls, accepted 2026-12-10; Amendment C, call-mailbox exchange, proposed 2026-12-11) · **Deciders:** project owner, lead · **Extends:** [ADR-0009](0009-security-baseline.md), [ADR-0014](0014-demios-node.md), [ADR-0015](0015-encrypted-sharing-and-forms.md) · **Issue:** #207
+**Status:** Accepted (owner, 2026-11-26) · **Date:** 2026-11-25 (amended 2026-11-26: licence, ADR-0017; 2026-12-02: mailbox id binds both keys; Amendment B, node calls, accepted 2026-12-10; Amendment C, call-mailbox exchange, proposed 2026-12-11) · **Deciders:** project owner, lead · **Extends:** [ADR-0009](0009-security-baseline.md), [ADR-0014](0014-almend-node.md), [ADR-0015](0015-encrypted-sharing-and-forms.md) · **Issue:** #207
 
 ## Context
 Several features need to hand something to a device that isn't online right now:
@@ -10,7 +10,7 @@ Several features need to hand something to a device that isn't online right now:
 - an invitation to a shared space (a later feature), for someone who isn't online;
 - a webhook from a third-party service (mail, calendar, GitHub) for an add-on, while the user's Node is down.
 
-Each of these could get its own small server. That would mean several services to secure, several retention rules and several privacy sections. This ADR makes it **one service, the Demios Relay**: an encrypted, store-and-forward **mailbox** per device or per purpose, addressed by a public key.
+Each of these could get its own small server. That would mean several services to secure, several retention rules and several privacy sections. This ADR makes it **one service, the Almend Relay**: an encrypted, store-and-forward **mailbox** per device or per purpose, addressed by a public key.
 
 **What the Relay is not.**
 - It **never decrypts** what it holds.
@@ -69,7 +69,7 @@ Each form link has an **open** mailbox. The respondent's browser seals each resp
 #### 4.2 Approval requests and notifications to the phone
 - The Node delivers each held approval or notification, sealed, to the phone's **restricted** mailbox (ADR-0014 §6).
 - **If the phone turned push on,** the Relay sends a **content-free** wake-up through Apple's or Google's push service ("Something is waiting", nothing more). The phone then fetches from its mailbox or connects to the Node directly.
-- **This is the push relay** that ADR-0014 §4 describes. There's no separate service. Push needs the app's push credentials, so for push on the official phone app, it's the Demios-hosted Relay or nothing. A self-hosted Relay can't send official app pushes. Instead it can wake the phone through the user's own UnifiedPush or ntfy server on Android.
+- **This is the push relay** that ADR-0014 §4 describes. There's no separate service. Push needs the app's push credentials, so for push on the official phone app, it's the Almend-hosted Relay or nothing. A self-hosted Relay can't send official app pushes. Instead it can wake the phone through the user's own UnifiedPush or ntfy server on Android.
 - The answer to an approval goes back the same way, signed by the phone, to the Node's mailbox, unless the phone reaches the Node directly.
 
 #### 4.3 Sync when devices aren't online together
@@ -134,10 +134,10 @@ The setup screen says: "The Relay receives these events in the clear and encrypt
 
 ### 7. Source code, licence and self-hosting
 - **The Relay is in this repository,** client and server, under the same licence as the rest of it: PolyForm Shield 1.0.0 (ADR-0017). The server is a small Rust service, `dn relay run`. Its storage holds only ciphertext and per-mailbox limits. The protocol is fully specified here, so anyone can check what the app sends and what the server keeps.
-- **What the licence allows:** anyone can read, build, audit, change and run the Relay, for themselves or their organisation, including on a public address for their own devices and their own form respondents. What it doesn't allow is using it for a product or service that competes with Demios, such as offering a hosted Relay to others. That never lapses.
+- **What the licence allows:** anyone can read, build, audit, change and run the Relay, for themselves or their organisation, including on a public address for their own devices and their own form respondents. What it doesn't allow is using it for a product or service that competes with Almend, such as offering a hosted Relay to others. That never lapses.
 - **Not gated in code.** The server has no licence check, feature flags or limits tied to who runs it.
 - **Anyone can run one.** A user's Node can run its own Relay (`dn node` with the Relay switched on, or `dn relay run` on its own) on a public address. The app then uses that Relay for everything except official phone push (§4.2).
-- **The app uses one Relay at a time,** shown in Settings › Node and Settings › Shared links: the Demios-hosted Relay, the user's own, or none.
+- **The app uses one Relay at a time,** shown in Settings › Node and Settings › Shared links: the Almend-hosted Relay, the user's own, or none.
   - **With none,** the features that need it say so, for example "Forms need a Relay to collect responses while your computer is off". Nothing quietly changes to another route.
 - **The Relay is never required for the basics.** Chats, models, tools, a Node on the local network, and direct sync all work without it.
 
@@ -151,11 +151,11 @@ The Relay is cheap to run because it deletes what it delivers:
 Quotas on the hosted Relay keep the worst case bounded per mailbox. Whether some uses get larger quotas, and at what price, is a product decision outside this ADR. Which plans include a hosted Relay, and organisation features built on it, are decided outside this ADR. A self-hosted Relay costs its operator only their own machine and bandwidth.
 
 ### 9. GDPR roles
-- **The Relay's operator** (DigiNote, Inc. for the hosted Relay) **processes ciphertext on the user's behalf**: a processor under Art. 28 for the mailbox contents and their metadata. Encrypted personal data is still personal data for the party that holds the key, so this ADR doesn't claim GDPR doesn't apply.
+- **The Relay's operator** (the publisher of Almend for the hosted Relay) **processes ciphertext on the user's behalf**: a processor under Art. 28 for the mailbox contents and their metadata. Encrypted personal data is still personal data for the party that holds the key, so this ADR doesn't claim GDPR doesn't apply.
 - **For webhooks with full payload or notify only** (§4.5), the operator **briefly processes plaintext** as a processor, in memory only. The user can turn this off per source.
 - **The network addresses used for rate limits** are the operator's own processing, for the security of the service, held in memory as a daily salted hash.
 - **Form respondents and invitees** aren't the Relay's users. The form or invitation owner is the controller for what they collect (ADR-0015 §9).
-- **A self-hosted Relay** involves no Demios processing at all. Its operator is responsible for it.
+- **A self-hosted Relay** involves no Almend processing at all. Its operator is responsible for it.
 - **The privacy policy gets a Relay section** in a separate, later PR for the owner to approve, together with ADR-0015's sharing section and the hosted-service terms. This section is not legal advice.
 
 ## Options considered
@@ -174,7 +174,7 @@ Quotas on the hosted Relay keep the worst case bounded per mailbox. Whether some
 |---|---|---|
 | **Per device and per purpose, by public key (chosen)** | Ids don't link a user's mailboxes; timing and addresses still can | Matches who holds which key |
 | One mailbox per person | Every use linked by one id | Simpler; rejected for privacy |
-| Accounts with a user name | Fully linked, and needs a password store | Rejected: no Demios account |
+| Accounts with a user name | Fully linked, and needs a password store | Rejected: no Almend account |
 
 ### Webhooks while the Node is down
 
@@ -195,7 +195,7 @@ Quotas on the hosted Relay keep the worst case bounded per mailbox. Whether some
 | Sender accounts | Rejected: respondents and webhook sources have none |
 
 ## Trade-offs
-- **Metadata stays visible:** mailbox ids, sizes, timing and network addresses at the moment of a request. Per-purpose mailboxes, padding and not storing addresses reduce what that reveals. They don't remove it. A user who wants none of it with Demios runs their own Relay or uses none.
+- **Metadata stays visible:** mailbox ids, sizes, timing and network addresses at the moment of a request. Per-purpose mailboxes, padding and not storing addresses reduce what that reveals. They don't remove it. A user who wants none of it with Almend runs their own Relay or uses none.
 - **Webhooks pass through the Relay in the clear** for an instant. That's the price of receiving events while the Node is down. It's off per source, and "notify only" keeps bodies out.
 - **Official phone push needs the hosted Relay.** That's a platform rule. A self-hosted setup can use the user's own Android push server, and on iOS approvals wait until the phone opens the app.
 - **TTL and caps** mean a device offline for weeks catches up directly, not from the Relay. That's deliberate: the Relay holds messages in transit, not the user's data.

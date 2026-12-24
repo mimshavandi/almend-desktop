@@ -1,4 +1,4 @@
-# Demios for iPhone (early)
+# Almend for iPhone (early)
 
 The iPhone companion app (ADR-0019): pair with your Almend Node and see what's waiting for you there. The app is SwiftUI over the Rust core `crates/dn-mobile`, through UniFFI.
 
