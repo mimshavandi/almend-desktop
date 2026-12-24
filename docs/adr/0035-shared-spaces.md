@@ -393,7 +393,7 @@ Slack first, then Microsoft Teams, through **official APIs only**, on the member
 - **`SetStandby`** is a new chain entry, signed by the steward like every entry. It holds `standby` (the device's space identity, or `null` to clear it) and the statement. Devices check the statement's signature, its expiry at the entry's `signed_at`, and that it names the current steward.
 - **Who may name it:** only the person whose device is the steward, on the steward device itself or by a request from one of their own devices. Any other request for `SetStandby` is refused. A backup owner can become steward without anyone else's approval, so naming one is the steward's choice alone. Other owners can request removals and invitations (§7), but they don't get the steward's own powers (§8).
 - **Which device can be the standby:** a desktop or Node member device of **another** owner, never a phone (as in ADR-0025 §4.3), and never a device of the steward's own person, because both could be lost together.
-- **A designation is void** at any head where its device is removed, its member is removed or demoted below owner, or the steward changes (by `Handover` or `Takeover`). The steward clears it with `SetStandby { standby: null }` in the same answer, and the new steward's person is asked to name one.
+- **A designation is void** at any head where its device is removed, its member is removed or demoted below owner, or the steward changes (by `Handover` or `Takeover`). It is also void on a device while that device has accepted an urgent removal (A2) against the standby's device or member. The steward clears it with `SetStandby { standby: null }` in the same answer, and the new steward's person is asked to name one.
 - **Every member sees** "‹backup› is the backup owner" in the activity list, as for every chain entry. A space with none keeps §3's behaviour, and the membership screen says "Membership changes stop while ‹device› is offline. Add a backup owner so they don't."
 
 #### A1.2 When the backup owner takes over
@@ -409,7 +409,7 @@ The trigger is: **the steward has been offline for 24 hours while a membership c
    - `reason`: `offline` or `lost` (A1.3).
    It goes inside an ordinary space envelope to every member device's sync mailbox, the steward's included, and to the steward's request mailbox, so a steward that returns sees it first.
 3. **Each device checks the claim at first sight**, and refuses it unless:
-   - the signer is the standby that `standby_entry` names, and that designation isn't void at the device's head;
+   - the signer is the standby that `standby_entry` names, and that designation isn't void at the device's head, including through an accepted mark (A1.1);
    - `waiting` is validly signed, unexpired at the claim's `signed_at`, not answered at the device's head, and of a kind its signer may request;
    - `signed_at` is no more than 5 minutes ahead of the device's clock and no more than 7 days old;
    - `based_on` is the device's own head. If the device holds steward entries after it, the claim is superseded, and the device sends those entries to the standby.
@@ -418,7 +418,8 @@ The trigger is: **the steward has been offline for 24 hours while a membership c
 5. **Takeover.** The standby writes **`Takeover`** at `based_on` + 1 once 24 hours have passed on its own clock since the claim's `signed_at`, provided it holds no stop and its head is still `based_on`. A device follows it only when all of these hold:
    - the `Takeover`'s `signed_at` is at least 24 hours after the claim's, and no more than 5 minutes ahead of the device's clock;
    - **24 hours have passed on the device's own clock since it first saw the claim.** This holds for every device, as in ADR-0025 §4.2. A device that first sees the claim and the `Takeover` together, after being offline, waits too. Meanwhile it shows "‹backup› took over as steward. This device follows at ‹time›." and holds changes whose `head` is in the new steward's branch;
-   - it holds no old-steward entry at that position that wins under A1.4.
+   - it holds no old-steward entry at that position that wins under A1.4;
+   - it has accepted no urgent removal against the standby's device or member whose `head` is at or before `based_on`. A device that accepts such a mark after following the `Takeover` treats the `Takeover` as losing under A1.4. The rule rests on signed data only, so devices still converge.
    A claim not taken up within 7 days of its `signed_at` expires.
 
 #### A1.3 What `Takeover` holds, and what changes after it
@@ -447,6 +448,9 @@ The rules in A1.2 make a fork unlikely: an honest steward that returns fetches t
 |---|---|
 | `E` is signed before `T` (`E.signed_at` < `T.signed_at`) | `E`: the steward was present before the takeover |
 | `E` is signed at the same time as `T`, or later | `T` |
+| `E` removes the standby's device or member, demotes its member below owner, or clears or replaces the designation | `E`, whatever its `signed_at` |
+
+The third row keeps a back-dated `Takeover` from discarding the steward's removal of the backup owner itself. A compromised old steward key can already win the race (A1.5), so it gives the steward no new power.
 
 - **The losing branch is void**, with one exception: **its cutoffs stand.** A `RemoveMember`, `RemoveDevice`, or `SetRole` to a lower role from a voided branch is treated on each device as a standing urgent removal (A2): the device stops delivering to the target and holds its new changes. This lasts until the winning steward writes the same cutoff, or a `DismissRemoval` naming the voided entry's hash (A2.3). The requester's answer has disappeared from the chain, so the requester resends, as §3 says. A voided cutoff aimed at the winning branch's steward member or device is dropped, because §3 doesn't allow removing the steward. This follows ADR-0025 §3's rule that no fork rule brings back a removed device.
 - **Everything else in the losing branch is undone:** additions, promotions, settings, standby designations and checkpoints.
@@ -460,7 +464,7 @@ The rules in A1.2 make a fork unlikely: an honest steward that returns fetches t
 - **An honest backup owner** takes over only after 24 hours of the steward's silence with a change waiting. Every member device sees the claim for at least 24 hours on its own clock before following.
 - **A malicious backup owner, or one whose device is compromised,**
   - can make the waiting change itself, because it is an owner and may request. So it can become steward after any 24 hours in which the steward is offline. From then on it holds every steward power in §8. That is the trust the steward's person gives by naming it, and it is why only that person may name it (A1.1);
-  - can back-date its claim and `Takeover` so that a steward that came back during the wait loses the race in A1.4. It still can't make any device follow sooner than 24 hours after that device first saw the claim. Devices that were online show the back-dating (A1.2 step 3), and removals stand;
+  - can back-date its claim and `Takeover` so that a steward that came back during the wait loses the race in A1.4, unless the steward's entry removes or demotes the backup owner or clears its designation (A1.4, third row). It still can't make any device follow sooner than 24 hours after that device first saw the claim. Devices that were online show the back-dating (A1.2 step 3), and removals stand;
   - **can't** take over without a designation the steward signed, make any device follow before that device's own 24 hours, or undo a removal.
 - **A compromised old steward key** can win the race with a back-dated entry, so a takeover is final only against an honest old steward. That is §8's compromised steward, which can already do everything listed there. Removals still stand, and with reason `lost` the old device's removal stands too.
 - **Residual:** a stolen steward device that stays online and keeps writing stops blocks the takeover. The takeover restores liveness when the steward is absent. It doesn't defend against a steward that is present and hostile (owner question 2).
@@ -469,7 +473,7 @@ The rules in A1.2 make a fork unlikely: an honest steward that returns fetches t
 
 #### A2.1 What is signed, and by whom
 - **An urgent removal is a space change, not a separate message.** It is one operation in a new append collection, `removal_mark`. It is signed, sealed and delivered like every change (§5.1), with the author's `seq`, `head` and `head_pos`. So §8 judges it like any change: the author's role at `head`, lowered by later cutoffs whose last `seq` is below the mark's. A demoted or removed owner can't make a valid mark after its cutoff, and a mark made before the cutoff stays valid.
-- **It holds** `target` (a member id, or one device's space identity) and **`request`: the signed `RemoveMember` or `RemoveDevice` request itself**, so the steward can apply it from the mark alone.
+- **It holds** `target` (a member id, or one device's space identity) and **`request`: the signed `RemoveMember` or `RemoveDevice` request itself**, so the steward can apply it from the mark alone. The request must name the same target and be signed by the same device as the mark; otherwise the mark is refused whole.
 - **Who may make one** (a new row in §7):
   - an owner, for any member except the steward's member;
   - any member, for one of its own devices (a lost phone), except the steward device.
@@ -478,7 +482,7 @@ The rules in A1.2 make a fork unlikely: an honest steward that returns fetches t
 - **The mark changes nothing in the chain.** It makes each device act on a removal the author was already allowed to request, before the steward confirms it. The steward answers the embedded request as it answers any removal (§3, §6). While the mark stands, the steward ignores the request's `expires_at`: the mark's time is already fixed by its acceptance under §8.
 
 #### A2.2 What a device does on receipt
-1. **Judge it** under §8 like any change. If the device's chain doesn't reach `head_pos`, it holds the mark and fetches the chain, as for every change.
+1. **Judge it** under §8 like any change. If the device's chain doesn't reach `head_pos`, it holds the mark and fetches the chain, as for every change. **A device doesn't act on a mark whose target is the steward's member or device at the device's own head,** even if the mark names an older `head` where it wasn't. That changes only when the device holds the target's changes, never a verdict.
 2. **Once accepted, act at once, without waiting for the steward.** The device:
    - stops delivering new changes to the target's devices, and leaves them out of fan-out, forwarding, checkpoint and snapshot serving, and direct transfer (A3);
    - **holds** the target's changes from then on. It neither applies nor refuses them. If the steward confirms the removal, §6's cutoff `seq` decides which count; if the steward dismisses it, they are judged as usual. The point where holding starts is local to each device and is only a hold boundary: every verdict on a held change still comes from the chain (§8).
@@ -488,7 +492,7 @@ The rules in A1.2 make a fork unlikely: an honest steward that returns fetches t
 #### A2.3 How a mark ends
 A mark has **no time limit.** It ends only through the chain, so an offline steward can't let a real removal lapse:
 - **Confirmed:** the steward's `RemoveMember` or `RemoveDevice` names the mark's request, and §6 applies from there.
-- **Dismissed:** the steward writes the new entry **`DismissRemoval { targets, reason }`**. `targets` lists the hashes of marks, or of cutoffs from a voided branch (A1.4), that it dismisses. It does so when a request is invalid under its check by role (§3): the target is the steward's, or the request is superseded. Each device lifts those holds and judges the held changes as usual (§8).
+- **Dismissed:** the steward writes the new entry **`DismissRemoval { targets, reason }`**. `targets` lists the hashes of marks, or of cutoffs from a voided branch (A1.4), that it dismisses. It does so when a request is invalid under its check by role (§3): the target is the steward's, or the request is superseded. Each device lifts those holds and judges the held changes as usual (§8). **A steward can't dismiss a mark against its own device or member**, so one a backup owner carried into a `Takeover` can't be dismissed by that backup owner; such a mark voids the `Takeover` instead (A1.2 step 5).
 - **Pruned:** once the chain confirms or dismisses a mark, the mark is an ordinary applied change and is compacted like any other (dn-sync §9.2).
 
 #### A2.4 What misuse of a mark is bounded by
