@@ -248,7 +248,7 @@ fn an_accepted_mark_stops_delivery_at_once_before_the_steward_answers() {
     let m = mark(chain, &k, &w.ben.1, 1, Target::Member(w.cy.0));
     // A device other than the author: it hasn't asked for anything itself.
     assert_eq!(keep(&w.conn, chain, &m).unwrap(), 1);
-    let out = withheld(&w.conn, chain, NOW).unwrap();
+    let out = withheld(&w.conn, chain).unwrap();
     assert_eq!(out, BTreeSet::from([cy_desk, cy_phone]));
     let to: BTreeSet<_> = delivery_list(chain, w.dee.1.id(), &out)
         .into_iter()
@@ -330,6 +330,7 @@ fn two_owners_marking_each_other_fail_closed() {
         |_| Some(1),
         Some(fresh_mailbox()),
     )
+    .unwrap()
     .unwrap();
     // ...then the second mark's request, from a member now removed, is refused, and dismissed.
     let after = w.sc.chain().clone();
@@ -349,12 +350,12 @@ fn a_dismissal_lifts_the_hold_and_held_changes_are_judged_as_usual() {
     let chain = w.sc.chain().clone();
     let m = mark(&chain, &k, &w.cy.1, 1, Target::Device(w.cy.2.id()));
     keep(&w.conn, &chain, &m).unwrap();
-    assert!(holds(&withheld(&w.conn, &chain, NOW).unwrap(), w.cy.2.id()));
+    assert!(holds(&withheld(&w.conn, &chain).unwrap(), w.cy.2.id()));
     let held = edit(&chain, &k, &w.cy.2, 1, chain.head_pos());
     w.sc.dismiss_removal(&w.steward, &[request_of(&m)], "superseded")
         .unwrap();
     let after = w.sc.chain();
-    assert!(!holds(&withheld(&w.conn, after, NOW).unwrap(), w.cy.2.id()));
+    assert!(!holds(&withheld(&w.conn, after).unwrap(), w.cy.2.id()));
     assert_eq!(judge(after, &held).unwrap(), Verdict::Accept);
     assert_eq!(settle(&w.conn, after).unwrap(), 1);
 }
@@ -402,6 +403,7 @@ fn once_confirmed_the_cutoff_decides() {
         |_| Some(2),
         Some(fresh_mailbox()),
     )
+    .unwrap()
     .unwrap();
     let after = w.sc.chain();
     assert!(after.answered(&r.hash()));
@@ -451,4 +453,128 @@ fn a_mark_against_the_current_steward_is_not_acted_on() {
         .unwrap();
     assert_eq!(settle(&w.conn, sc.chain()).unwrap(), 0);
     let _ = &mut w.sc;
+}
+
+#[test]
+fn a_mark_whose_request_could_never_be_applied_is_refused_whole() {
+    let w = world();
+    let chain = w.sc.chain();
+    let k = key(&w.sc);
+    let target = Target::Member(w.cy.0);
+    let ask = Ask::RemoveMember {
+        member: w.cy.0.to_hex(),
+    };
+    let too_long = request::sign(
+        &w.ben.1,
+        &chain.space(),
+        ask.clone(),
+        None,
+        NOW,
+        NOW + 8 * DAY,
+    )
+    .unwrap();
+    let replacing =
+        request::sign(&w.ben.1, &chain.space(), ask, Some([1; 16]), NOW, NOW + DAY).unwrap();
+    for r in [too_long, replacing] {
+        let m = change(
+            chain,
+            &k,
+            &w.ben.1,
+            1,
+            chain.head_pos(),
+            vec![op(target, &r)],
+        );
+        assert!(matches!(
+            judge(chain, &m).unwrap(),
+            Verdict::Refuse(Refused::BadOp(_))
+        ));
+    }
+}
+
+#[test]
+fn a_mark_kept_under_its_authors_cutoff_still_holds() {
+    let mut w = world();
+    let k = key(&w.sc);
+    let chain = w.sc.chain().clone();
+    let m = mark(&chain, &k, &w.ben.1, 1, Target::Member(w.cy.0));
+    keep(&w.conn, &chain, &m).unwrap();
+    // Ben is made an editor, but his change 1 falls under the cutoff.
+    w.sc.set_role(
+        &w.steward,
+        w.ben.0,
+        Role::Editor,
+        &[(w.ben.1.id(), 1)],
+        None,
+    )
+    .unwrap();
+    assert!(
+        marked(&w.conn, w.sc.chain())
+            .unwrap()
+            .contains(&w.cy.1.id())
+    );
+    // Cut off below it, the mark ends.
+    let mut w2 = world();
+    let chain = w2.sc.chain().clone();
+    let k = key(&w2.sc);
+    let m = mark(&chain, &k, &w2.ben.1, 1, Target::Member(w2.cy.0));
+    keep(&w2.conn, &chain, &m).unwrap();
+    w2.sc
+        .set_role(
+            &w2.steward,
+            w2.ben.0,
+            Role::Editor,
+            &[(w2.ben.1.id(), 0)],
+            None,
+        )
+        .unwrap();
+    assert!(marked(&w2.conn, w2.sc.chain()).unwrap().is_empty());
+    assert_eq!(settle(&w2.conn, w2.sc.chain()).unwrap(), 1);
+}
+
+#[test]
+fn a_steward_cant_dismiss_a_mark_on_another_device_of_its_member_but_a_later_one_can() {
+    let mut w = world();
+    let k = key(&w.sc);
+    let ana = w.sc.chain().device(w.steward.id()).unwrap().member;
+    let laptop = device(&mut w.sc, &w.steward, ana, DeviceKind::Phone);
+    let chain = w.sc.chain().clone();
+    // The steward's member marks its own laptop; the steward device itself dismisses it.
+    let m = mark(&chain, &k, &w.steward, 1, Target::Device(laptop.id()));
+    assert_eq!(judge(&chain, &m).unwrap(), Verdict::Accept);
+    keep(&w.conn, &chain, &m).unwrap();
+    w.sc.dismiss_removal(&w.steward, &[request_of(&m)], "superseded")
+        .unwrap();
+    assert!(
+        marked(&w.conn, w.sc.chain())
+            .unwrap()
+            .contains(&laptop.id())
+    );
+    // After a handover to Ben's desktop, the new steward's dismissal ends it.
+    let accepted = w
+        .ben
+        .1
+        .sign(&w.sc.chain().handover_accept_bytes(w.ben.1.id()));
+    let (chain, _) = w.sc.handover(&w.steward, w.ben.1.id(), &accepted).unwrap();
+    let mut sc = StewardChain::from_parts(chain, &w.ben.1, clock).unwrap();
+    sc.dismiss_removal(&w.ben.1, &[request_of(&m)], "superseded")
+        .unwrap();
+    assert!(marked(&w.conn, sc.chain()).unwrap().is_empty());
+}
+
+#[test]
+fn a_dismissal_ends_a_pending_removal_too() {
+    let mut w = world();
+    let chain = w.sc.chain().clone();
+    let r = removal::ask(&w.conn, &chain, &w.ben.1, Target::Member(w.cy.0), NOW, DAY)
+        .unwrap()
+        .unwrap();
+    assert!(
+        removal::pending(&w.conn, &chain)
+            .unwrap()
+            .contains(&w.cy.1.id())
+    );
+    w.sc.dismiss_removal(&w.steward, &[r.hash()], "superseded")
+        .unwrap();
+    assert_eq!(removal::settle(&w.conn, w.sc.chain()).unwrap(), 1);
+    assert!(removal::pending(&w.conn, w.sc.chain()).unwrap().is_empty());
 }

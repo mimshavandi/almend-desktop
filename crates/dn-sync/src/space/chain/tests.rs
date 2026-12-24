@@ -715,13 +715,23 @@ fn a_dismissal_names_each_mark_once_with_a_short_reason() {
     let (steward, mut sc) = space();
     let mark = [3u8; 32];
     sc.dismiss_removal(&steward, &[mark], "superseded").unwrap();
-    assert_eq!(sc.chain().dismissed_by(&mark), Some(steward.id()));
+    assert_eq!(
+        sc.chain().dismissed_by(&mark).collect::<Vec<_>>(),
+        [steward.id()]
+    );
     assert!(sc.dismiss_removal(&steward, &[mark], "superseded").is_err());
+    assert!(
+        sc.dismiss_removal(&steward, &[[5; 32], [5; 32]], "superseded")
+            .is_err()
+    );
     assert!(
         sc.dismiss_removal(&steward, &[[4; 32]], "Not Valid")
             .is_err()
     );
     assert!(sc.dismiss_removal(&steward, &[], "superseded").is_err());
     let reread = Chain::from_entries(sc.chain().entries(), &steward.public()).unwrap();
-    assert_eq!(reread.dismissed_by(&mark), Some(steward.id()));
+    assert_eq!(
+        reread.dismissed_by(&mark).collect::<Vec<_>>(),
+        [steward.id()]
+    );
 }

@@ -157,6 +157,15 @@ pub(crate) fn needs(
     if request.space != chain.space() || request.signer != author || !names {
         return Err("a removal mark's request names another target, signer or space");
     }
+    // What the steward checks without a clock is checked here too, so a mark whose request
+    // could never be applied is refused whole rather than holding until it is dismissed.
+    let lifetime = request.expires_at.checked_sub(request.signed_at);
+    if lifetime.is_none_or(|l| l <= 0 || l > super::request::MAX_LIFETIME_MS) {
+        return Err("a removal mark's request lives 7 days at most");
+    }
+    if request.replaces.is_some() {
+        return Err("a removal mark's request replaces nothing");
+    }
     let steward = chain
         .steward_at_pos(head_pos)
         .ok_or("no steward at that head")?;
@@ -228,7 +237,8 @@ fn parse_role(t: &str) -> Result<Role> {
 }
 
 /// Keeps the marks in a change this device accepts. The change is judged again here, so only
-/// an accepted change's marks are kept. Returns how many it holds.
+/// an accepted change's marks are kept; a change judged later (held while this device's
+/// chain catches up) is passed here again once it is accepted. Returns how many it keeps.
 pub fn keep(conn: &rusqlite::Connection, chain: &Chain, opened: &Opened) -> Result<usize> {
     if judge(chain, opened)? != Verdict::Accept {
         return Ok(0);
@@ -311,21 +321,12 @@ fn kept(conn: &rusqlite::Connection, chain: &Chain) -> Result<Vec<Kept>> {
 /// Whether the chain has ended a kept mark: confirmed, dismissed by a steward that isn't its
 /// target, or refused on judging it again.
 fn ended(chain: &Chain, k: &Kept) -> bool {
-    let target_gone = match k.target {
-        Target::Member(m) => chain.member(m).is_none_or(|x| x.removed),
-        Target::Device(d) => chain.device(d).is_none_or(|x| x.removed.is_some()),
-    };
-    let dismissed = chain.dismissed_by(&k.request).is_some_and(|by| {
-        // A steward can't dismiss a mark against its own device or member.
-        let by_member = chain.device(by).map(|d| d.member);
-        match k.target {
-            Target::Member(m) => Some(m) != by_member,
-            Target::Device(d) => d != by,
-        }
-    });
     let still_allowed =
         author_role(chain, k.author, k.head_pos, k.seq).is_some_and(|r| r >= k.needs);
-    chain.answered(&k.request) || target_gone || dismissed || !still_allowed
+    chain.answered(&k.request)
+        || k.target.gone(chain)
+        || k.target.dismissed(chain, &k.request)
+        || !still_allowed
 }
 
 /// The current devices of every standing mark this device accepted, except a mark against

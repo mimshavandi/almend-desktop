@@ -47,6 +47,32 @@ impl Target {
     }
 
     /// The current devices it removes.
+    /// Whether the chain has removed the target already (or never had it).
+    pub(crate) fn gone(self, chain: &Chain) -> bool {
+        match self {
+            Target::Member(m) => chain.member(m).is_none_or(|x| x.removed),
+            Target::Device(d) => chain.device(d).is_none_or(|x| x.removed.is_some()),
+        }
+    }
+
+    /// The member the target is, or whose device it is.
+    pub(crate) fn member(self, chain: &Chain) -> Option<MemberId> {
+        match self {
+            Target::Member(m) => Some(m),
+            Target::Device(d) => chain.device(d).map(|x| x.member),
+        }
+    }
+
+    /// Whether a `DismissRemoval` names `request` and was written by a steward that isn't
+    /// the target's member or one of its devices (Amendment A2.3): a steward can't dismiss a
+    /// removal of itself.
+    pub(crate) fn dismissed(self, chain: &Chain, request: &[u8; 32]) -> bool {
+        let target = self.member(chain);
+        chain
+            .dismissed_by(request)
+            .any(|by| chain.device(by).map(|d| d.member) != target)
+    }
+
     pub(crate) fn devices(self, chain: &Chain) -> Result<Vec<DeviceId>> {
         let devices: Vec<DeviceId> = match self {
             Target::Member(m) => chain
@@ -242,16 +268,12 @@ pub fn pending(conn: &rusqlite::Connection, chain: &Chain) -> Result<BTreeSet<De
     Ok(out)
 }
 
-/// Forgets the pending removals the chain has carried out. Returns how many.
+/// Forgets the pending removals the chain has carried out or dismissed. Returns how many.
 pub fn settle(conn: &rusqlite::Connection, chain: &Chain) -> Result<usize> {
     let space = chain.space();
     let mut n = 0;
     for (request, target) in live(conn, &space)? {
-        let done = match target {
-            Target::Member(m) => chain.member(m).is_none_or(|x| x.removed),
-            Target::Device(d) => chain.device(d).is_none_or(|x| x.removed.is_some()),
-        };
-        if done {
+        if target.gone(chain) || target.dismissed(chain, &request) {
             n += forget(conn, &space, &request)?;
         }
     }
@@ -287,12 +309,8 @@ pub fn cancel(conn: &rusqlite::Connection, space: &SpaceId, request: &[u8; 32]) 
 /// Every device this device withholds from in `chain`'s space: its own [`pending`] removals
 /// and the standing urgent removal marks it accepted ([`super::marks::marked`]). What
 /// [`delivery_list`], [`sync_grantees`] and [`holds`] take.
-pub fn withheld(
-    conn: &rusqlite::Connection,
-    chain: &Chain,
-    now_ms: i64,
-) -> Result<BTreeSet<DeviceId>> {
-    let mut out = pending(conn, chain, now_ms)?;
+pub fn withheld(conn: &rusqlite::Connection, chain: &Chain) -> Result<BTreeSet<DeviceId>> {
+    let mut out = pending(conn, chain)?;
     out.extend(super::marks::marked(conn, chain)?);
     Ok(out)
 }

@@ -379,8 +379,9 @@ struct State {
     answered: BTreeSet<[u8; 32]>,
     /// The nonce last applied for each request kind and target (`replaces`, §3).
     applied: BTreeMap<(String, String), [u8; 16]>,
-    /// The marks dismissed (A2.3), by request hash, with the steward device that did it.
-    dismissed: BTreeMap<[u8; 32], DeviceId>,
+    /// The marks dismissed (A2.3), by request hash, with the steward devices that did it: a
+    /// dismissal by a mark's own target ends nothing, so a later steward may dismiss it too.
+    dismissed: BTreeMap<[u8; 32], BTreeSet<DeviceId>>,
     /// Every nonce an answer applied, whoever signed it: a nonce answers once, so a request
     /// can't take over another's nonce to bring back a `replaces` that was superseded.
     nonces: BTreeSet<[u8; 16]>,
@@ -762,8 +763,14 @@ impl Chain {
         }
         for t in &d.targets {
             let hash = parse_hash(t)?;
-            if self.st.dismissed.insert(hash, self.st.steward).is_some() {
-                return Err(bad("a mark is dismissed once"));
+            if !self
+                .st
+                .dismissed
+                .entry(hash)
+                .or_default()
+                .insert(self.st.steward)
+            {
+                return Err(bad("a steward dismisses a mark once"));
             }
         }
         Ok(())
@@ -1086,9 +1093,15 @@ impl Chain {
         Some(self.steward_at(read_wire(&entry.bytes).ok()?.term)?.id())
     }
 
-    /// The steward device that dismissed the mark whose request has this hash, if any.
-    pub fn dismissed_by(&self, request: &[u8; 32]) -> Option<DeviceId> {
-        self.st.dismissed.get(request).copied()
+    /// The steward devices that dismissed the mark (or pending removal) whose request has
+    /// this hash.
+    pub fn dismissed_by(&self, request: &[u8; 32]) -> impl Iterator<Item = DeviceId> + '_ {
+        self.st
+            .dismissed
+            .get(request)
+            .into_iter()
+            .flatten()
+            .copied()
     }
 
     /// The steward identity of `term`, if the chain has reached it.
