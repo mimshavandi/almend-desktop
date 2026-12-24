@@ -1,5 +1,5 @@
 # cargo-about (T-STORE-07): licence texts for the app's Rust dependency graph, shown in
-# Settings › General › Help and legal › Open-source licences. Keep `accepted` in step with deny.toml.
+# Settings › About › Help and legal › Open-source licences. Keep `accepted` in step with deny.toml.
 accepted = [
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",

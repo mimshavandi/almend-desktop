@@ -1225,7 +1225,7 @@ describe("App", () => {
     await waitFor(() => expect(reports).toEqual([["answer", "id-3"]]));
     expect(await screen.findByText("Opened the report form in your browser")).toBeTruthy();
 
-    await openSettings("General");
+    await openSettings("About");
     fireEvent.click(await screen.findByRole("button", { name: "Report a problem" }));
     await waitFor(() => expect(reports).toEqual([["answer", "id-3"], ["problem", null]]));
     // Only kinds and message ids went to the backend: no chat text.
@@ -1296,6 +1296,17 @@ describe("App", () => {
     expect(back.value).toBe("half-written question");
   });
 
+  it("Help and legal is on the About page, not General", async () => {
+    const { api } = fakeApi();
+    render(<App api={api} />);
+    await openSettings("General");
+    expect(screen.queryByRole("heading", { level: 2, name: "Help and legal" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Report a problem" })).toBeNull();
+    settingsSection("About");
+    expect(await screen.findByRole("heading", { level: 2, name: "Help and legal" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Report a problem" })).toBeTruthy();
+  });
+
   it("About opens the privacy policy and accessibility statement through the link confirm", async () => {
     const { api, links } = fakeApi();
     let fail = false;
@@ -1305,7 +1316,7 @@ describe("App", () => {
       return false; // the user cancelled the native confirm
     };
     render(<App api={api} />);
-    await openSettings("General");
+    await openSettings("About");
     fireEvent.click(await screen.findByRole("button", { name: "Privacy policy" }));
     fireEvent.click(await screen.findByRole("button", { name: "Accessibility" }));
     await waitFor(() => expect(links).toEqual(["https://almend.ai/privacy", "https://almend.ai/accessibility"]));
@@ -3710,7 +3721,7 @@ describe("No silent fallbacks (#141)", () => {
     await waitFor(() => expect(screen.queryByTestId("tour-start")).toBeNull());
     expect(screen.queryByTestId("tour-card")).toBeNull();
     expect((await api.getTour()).status).toBe("new");
-    fireEvent.click(screen.getByRole("button", { name: /Settings/ }));
+    await openSettings("About");
     fireEvent.click(await screen.findByTestId("tour-replay"));
     expect(await screen.findByTestId("tour-card")).toBeTruthy();
     expect((await api.getTour()).status).toBe("started");
@@ -3732,7 +3743,7 @@ describe("No silent fallbacks (#141)", () => {
     // The rest of the app keeps its own direction.
     expect(document.documentElement.getAttribute("dir")).toBeNull();
     expect(screen.getByRole("navigation", { name: "Chats" }).closest("[dir='rtl']")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /^Settings/ }));
+    await openSettings("About");
     const replay = await screen.findByTestId("tour-replay");
     expect(replay.textContent).toBe(t.settings.replay);
     expect(replay.getAttribute("dir")).toBe(dirOf(lang));
