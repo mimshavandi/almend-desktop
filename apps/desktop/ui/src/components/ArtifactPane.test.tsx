@@ -147,7 +147,7 @@ describe("closing a tab", () => {
     expect(onCloseTab).toHaveBeenCalledTimes(1);
   });
 
-  it("closes on ⌘W or Ctrl+W in the tab or its ×, and not on a bare W or other combinations", () => {
+  it("closes on ⌘W or Ctrl+W in the tab or its ×, and not on a bare W, other combinations or a held key", () => {
     const onCloseTab = vi.fn();
     render(view({ onCloseTab }));
     const press = (el: HTMLElement, init: KeyboardEventInit) =>
@@ -162,6 +162,7 @@ describe("closing a tab", () => {
     press(tab("Snake Game"), {});
     press(tab("Snake Game"), { metaKey: true, shiftKey: true });
     press(tab("Snake Game"), { ctrlKey: true, altKey: true });
+    press(tab("Snake Game"), { ctrlKey: true, repeat: true });
     expect(onCloseTab).toHaveBeenCalledTimes(3);
   });
 

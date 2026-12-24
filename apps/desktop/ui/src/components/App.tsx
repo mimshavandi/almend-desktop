@@ -1216,7 +1216,8 @@ function Shell({
   // Closing the last tab closes the pane.
   const closeArtifactTab = useCallback(
     (aid: Id) => {
-      const chatId = openIdRef.current;
+      // The chat `openTabs` belongs to: during a switch, the chat being opened has no tabs here yet.
+      const chatId = chat.conversationId;
       if (chatId === null) return;
       const r = closeTab(openTabs, openArtifact, aid);
       setTabsByChat((m) => ({ ...m, [chatId]: r.tabs }));
@@ -1226,7 +1227,7 @@ function Shell({
         writePref("dn.artifacts", false);
       }
     },
-    [openTabs, openArtifact],
+    [chat.conversationId, openTabs, openArtifact],
   );
 
   const restoreArtifact = useCallback(

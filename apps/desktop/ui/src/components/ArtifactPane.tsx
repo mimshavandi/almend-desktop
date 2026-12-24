@@ -452,9 +452,10 @@ export function ArtifactPane(p: ArtifactPaneProps) {
                     className={`artifact-tab-wrap${selected ? " selected" : ""}`}
                     onKeyDown={(e) => {
                       // ⌘W / Ctrl+W on a focused tab (or its ×) closes it.
+                      // A held key doesn't close the next tab too.
                       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "w") {
                         e.preventDefault();
-                        closeTab(a.id);
+                        if (!e.repeat) closeTab(a.id);
                       }
                     }}
                     // A middle click closes it; its mouse-down would start scrolling on Windows.
