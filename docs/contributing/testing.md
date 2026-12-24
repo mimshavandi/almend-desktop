@@ -22,7 +22,7 @@ cargo test --workspace
 | Suite | What it covers | How to run it |
 |---|---|---|
 | Rust unit and integration tests | Every crate; the desktop app's tests run against a temporary database and a fake model | `cargo test --workspace`, or `cargo test -p <crate>` |
-| App feature builds | The app under each Cargo feature CI builds: no default features, `dev-fake-model`, `updater`, `flatpak`, `connect-test-key` | `cargo test -p demios-desktop --features <feature>` |
+| App feature builds | The app under each Cargo feature CI builds: no default features, `dev-fake-model`, `updater`, `flatpak`, `connect-test-key` | `cargo test -p almend-desktop --features <feature>` |
 | Provider tests | The adapters' HTTP, SSE and JSON handling against recorded responses in `crates/dn-providers/tests/fixtures/` | `cargo test -p dn-providers` |
 | Live provider tests | The real providers, with your keys. Ignored by default and never run in CI | `cargo test -p dn-providers --test live -- --ignored --nocapture` (keys in `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`) |
 | Generated types | The TypeScript types in `crates/dn-core/bindings` match the Rust types | `cargo test -p dn-core --features ts ts_bindings` |

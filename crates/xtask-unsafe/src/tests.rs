@@ -374,7 +374,7 @@ fn winjob_is_exactly_the_approved_file() {
 #[test]
 fn windows_sys_features_and_place_are_pinned() {
     let m = |rel: &str, body: &str| manifest_problems(rel, &format!("{PKG}{body}{DENY}"));
-    let feats = "[\"Win32_Foundation\", \"Win32_System_JobObjects\", \"Win32_System_Threading\"]";
+    let feats = "[\"Win32_Foundation\", \"Win32_System_IO\", \"Win32_System_JobObjects\", \"Win32_System_Threading\"]";
     let ok_dep = format!(
         "[target.'cfg(windows)'.dependencies]\nwindows-sys = {{ version = \"0.61\", features = {feats} }}\n"
     );
@@ -685,7 +685,7 @@ fn the_third_reviews_findings() {
             &format!("{PKG}[dependencies]\n{d}\n[lints]\nworkspace = true\n"),
         )
     };
-    assert!(!dep("evil = { git = \"https://x/demios-desktop\", branch = \"evil\" }").is_empty());
+    assert!(!dep("evil = { git = \"https://x/almend-desktop\", branch = \"evil\" }").is_empty());
     assert!(!dep("evil = { version = \"1\", registry = \"other\" }").is_empty());
     assert!(dep("serde = \"1\"").is_empty());
     assert!(!workspace_problems("[workspace.dependencies]\nevil = { git = \"https://x\" }\n[workspace.lints.rust]\nunsafe_code = \"forbid\"\n").is_empty());

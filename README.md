@@ -2,6 +2,8 @@
 
 A source-available desktop app for chatting with AI models you choose: one running on your own computer, or a provider you reach with your own API key. No account needed.
 
+Website: [almend.ai](https://almend.ai/)
+
 ## Why Almend Desktop
 
 - **Local first.** Chats and settings stay in a database on your computer. Models from the catalogue run on your machine, and nothing leaves it.
@@ -42,7 +44,13 @@ Versions in app stores (Mac App Store, Microsoft Store, Flathub) are not planned
 
 ## Screenshots
 
-Screenshots coming with the first release.
+![A chat in Almend with an answer about Rust's Option type that includes a highlighted code block. The sidebar lists earlier chats.](docs/images/chat.png)
+
+![A weekend packing list, an HTML artifact the model made, open in the side pane next to the chat. Some boxes are ticked. The pane marks it as AI-generated and names the model.](docs/images/artifact.png)
+
+![A tool approval prompt. The model wants to write a file, and the prompt shows the tool, a warning that it can delete or overwrite, and the exact arguments it will receive, with the choices Allow once and Deny.](docs/images/tool-approval.png)
+
+Screenshots: gpt-oss 20B running on this computer.
 
 ## Install
 
@@ -57,9 +65,9 @@ A **preview build** of Almend Desktop 0.1.0 is available for macOS, Windows and 
 | Debian, Ubuntu (amd64) | `…-linux-amd64.deb` |
 | Fedora, openSUSE (x86_64) | `…-linux-x86_64.rpm` |
 
-**The preview builds aren't signed**, so your system warns you the first time you open the app. The current preview, 0.1.0-preview, is still called Demios Desktop: that is the name on its download files and in your system's warning. The next preview is called Almend Desktop.
+**The preview builds aren't signed**, so your system warns you the first time you open the app. The current preview, 0.1.0-preview, was built under the app's earlier name: that is the name on its download files and in your system's warning. The next preview is called Almend Desktop.
 
-- **macOS:** open the `.dmg` and drag **Demios Desktop** to Applications. Open it once and close the warning, then go to **System Settings → Privacy & Security** and select **Open Anyway**.
+- **macOS:** open the `.dmg` and drag the app to Applications. Open it once and close the warning, then go to **System Settings → Privacy & Security** and select **Open Anyway**.
 - **Windows:** run the `-setup.exe`; it installs for you only, without an administrator. If SmartScreen says "Windows protected your PC", select **More info → Run anyway**.
 - **Linux:**
   - AppImage: `chmod +x Demios-Desktop-*.AppImage`, then run it. If it says FUSE is missing, install `libfuse2` (`libfuse2t64` on Ubuntu 24.04).

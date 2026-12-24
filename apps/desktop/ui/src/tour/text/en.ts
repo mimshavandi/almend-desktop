@@ -6,9 +6,9 @@ export const en: TourText = {
   controls: {
     downloadModel: "Download model",
     open: "Open",
-    useForChat: "Use for Chat",
+    useForChat: "Use for new chats",
     setAsDefault: "Set as default",
-    chat: "Chat",
+    chat: "New chats",
     settingsPath: "Settings › General › Help and legal",
     skillSummarize: "Summarize",
     skillWriteEmail: "Write email",

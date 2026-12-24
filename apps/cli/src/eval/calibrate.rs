@@ -439,7 +439,7 @@ mod tests {
             r(Better::B, Some(Better::B)),
             r(Better::Tie, None),
         ];
-        let rep = report(&results, "m-1", "pairwise-v1.md", "abc", "lsha", false);
+        let rep = report(&results, "m-1", "pairwise-v2.md", "abc", "lsha", false);
         assert_eq!(rep["summary"]["judge_errors"], 1);
         assert_eq!(rep["summary"]["complete"], false);
         assert_eq!(rep["summary"]["judged"], 2);

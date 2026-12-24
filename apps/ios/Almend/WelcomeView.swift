@@ -25,7 +25,7 @@ struct WelcomeView: View {
             .navigationTitle("Almend")
             #if DEBUG
             .onAppear {
-                if DemoPhone.screen == .pair || ProcessInfo.processInfo.arguments.contains("-DemiosPairLink") {
+                if DemoPhone.screen == .pair || ProcessInfo.processInfo.arguments.contains("-AlmendPairLink") {
                     pairing = true
                 }
             }

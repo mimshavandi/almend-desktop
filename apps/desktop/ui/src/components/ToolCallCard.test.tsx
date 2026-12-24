@@ -39,7 +39,7 @@ describe("ToolCallCard labels (design ToolCallCard)", () => {
   });
 });
 
-describe("ToolCallAttempts (design, approved 2026-12-19)", () => {
+describe("ToolCallAttempts (design)", () => {
   const tries = [
     { args: { id: "a" }, result: "The model left out a required field, “content”." },
     { args: { id: "a", content: "" }, result: "content is empty\nmore detail" },

@@ -10,7 +10,7 @@
   <name>Almend Desktop</name>
   <summary>Chat with local or cloud AI models</summary>
   <developer id="ai.almend">
-    <name>DigiNote, Inc.</name>
+    <name>Mahdi Shavandi</name>
   </developer>
 
   <description>
@@ -20,7 +20,7 @@
       <li>Or bring your own key. Add an API key for Anthropic, OpenAI or Google Gemini and chat with their models under your own account and their terms.</li>
       <li>See what the model makes. Web pages, small apps, diagrams and documents open next to the chat, run sealed off from your computer, and keep every version.</li>
       <li>Give models tools. Add remote tool servers (MCP). Tools that change something show exactly what they will do and wait for your OK.</li>
-      <li>Your data stays with you. There is no Demios account and no Demios server. Chats and settings stay on your computer, keys stay in your system keyring, and the app collects no usage data. Delete all local data removes everything the app stored, in one step.</li>
+      <li>Your data stays with you. There is no Almend account and no Almend server. Chats and settings stay on your computer, keys stay in your system keyring, and the app collects no usage data. Delete all local data removes everything the app stored, in one step.</li>
     </ul>
     <p>This version runs in the Flatpak sandbox, so it connects to remote (HTTPS) tool servers only and can’t start programs on your computer.</p>
     <p>Answers come from the AI model you chose and can be wrong. Check important facts.</p>

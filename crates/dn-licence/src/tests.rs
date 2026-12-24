@@ -51,6 +51,34 @@ fn a_signed_file_checks_out_and_reads_back() {
 }
 
 #[test]
+fn the_signing_label_says_almend_and_a_signature_under_the_old_one_is_refused() {
+    assert_eq!(SIGNING_LABEL, b"almend-licence/1\n");
+    let key = TestKey::new();
+    let payload = serde_json::to_value(payload()).unwrap();
+    let mut bytes = b"demios-licence/1\n".to_vec();
+    canonical(&payload, &mut bytes).unwrap();
+    let envelope = Envelope {
+        format: FORMAT,
+        key: "test-1".into(),
+        payload,
+        signature: key
+            .pair
+            .sign(&bytes)
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    };
+    assert_eq!(
+        verify(
+            &serde_json::to_vec(&envelope).unwrap(),
+            &[key.public("test-1")]
+        ),
+        Err(LicenceError::Signature)
+    );
+}
+
+#[test]
 fn layout_and_key_order_dont_matter_but_content_does() {
     let key = TestKey::new();
     let file = key.sign(&payload(), "test-1");

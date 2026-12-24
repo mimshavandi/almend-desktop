@@ -428,8 +428,12 @@ function ModelsPage({
   const shown: ModelsTab = addLink !== null ? "device" : tab;
   const defaults: Defaults = {
     catalog,
-    setDefault: (slot, modelRef) =>
-      onSave({ ...s, slots: { ...s.slots, [slot.slot_id]: modelRef } }, `${slot.label} model`, `Now used for ${slot.label}`),
+    setDefault: (slot, modelRef, name) =>
+      onSave(
+        { ...s, slots: { ...s.slots, [slot.slot_id]: modelRef } },
+        `${slot.label} model`,
+        slot.slot_id === "chat" ? `New chats will use ${name}` : `Now used for ${slot.label}`,
+      ),
   };
   return (
     <DefaultsContext.Provider value={defaults}>

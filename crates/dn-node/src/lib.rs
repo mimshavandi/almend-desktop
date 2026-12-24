@@ -4053,7 +4053,7 @@ mod tests {
         init_unlicensed(
             &dir.0,
             SecretsConfig::SystemdCredential {
-                name: "demios".into(),
+                name: "almend".into(),
             },
         );
         let Err(e) = Node::start(&dir.0, Vec::new(), &no_env).await else {

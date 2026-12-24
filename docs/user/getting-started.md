@@ -6,9 +6,9 @@
 
 A preview build of Almend Desktop 0.1.0 is available for macOS (Apple silicon and Intel), Windows 10 and 11, and Linux (AppImage, `.deb` and `.rpm`). Download it from [almend.ai/download](https://almend.ai/download/) or from the [GitHub release](https://github.com/mimshavandi/almend-desktop/releases/tag/v0.1.0-preview.8cd482c). The release notes say which file is for your system.
 
-The preview isn't signed, so your system warns you the first time you open it. The current preview, 0.1.0-preview, is still called Demios Desktop: that is the name on its download files and in your system's warning. The next preview is called Almend Desktop.
+The preview isn't signed, so your system warns you the first time you open it. The current preview, 0.1.0-preview, was built under the app's earlier name: that is the name on its download files and in your system's warning. The next preview is called Almend Desktop.
 
-- **macOS:** open the `.dmg` and drag **Demios Desktop** to Applications. Open the app once and close the warning. Then go to **System Settings → Privacy & Security**, find "Demios Desktop was blocked" and select **Open Anyway**.
+- **macOS:** open the `.dmg` and drag **Almend Desktop** to Applications. Open the app once and close the warning. Then go to **System Settings → Privacy & Security**, find "Almend Desktop was blocked" and select **Open Anyway**.
 - **Windows:** run the `-setup.exe`. It installs for you only and doesn't need an administrator. If SmartScreen says "Windows protected your PC", select **More info**, then **Run anyway**.
 - **Linux:** make the AppImage executable (`chmod +x`) and run it, or install the `.deb` with `sudo apt install ./<file>.deb`, or the `.rpm` with `sudo dnf install ./<file>.rpm`. On openSUSE, add `--allow-unsigned-rpm` to `zypper install`.
 
@@ -50,7 +50,7 @@ A step that needs a model waits until you have one. A download keeps running in 
 
 To play it again, or to bring the checklist back, go to **Settings → General → Help and legal → Replay the tour**.
 
-The tour speaks your computer's language when Almend has it: English, Deutsch, Français, Español, Italiano, العربية and فارسی. Arabic and Persian read right to left. In any other language it is in English. The rest of the app is in English for now, so the tour names each control as the app labels it, such as **Download model** or **Use for Chat**.
+The tour speaks your computer's language when Almend has it: English, Deutsch, Français, Español, Italiano, العربية and فارسی. Arabic and Persian read right to left. In any other language it is in English. The rest of the app is in English for now, so the tour names each control as the app labels it, such as **Download model** or **Use for Chat**. See [Language](language.md).
 
 ## Send your first message
 

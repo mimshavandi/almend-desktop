@@ -859,7 +859,8 @@ export type BlockAction = { kind: "click" } | { kind: "submit"; values: Record<s
 /** What the start says about how the data is stored (the window says it once). */
 export type StartNotice =
   | { kind: "encrypted" }
-  | { kind: "not_encrypted"; reason: "encryption_failed" | "no_password_store"; details: string };
+  | { kind: "not_encrypted"; reason: "encryption_failed" | "no_password_store"; details: string }
+  | { kind: "brought_over"; data_files: number; model_files: number; keys: number; skipped: string[] };
 
 /** How the app is starting; the page shows the app only once it is `ready`. */
 export type StartPhase =

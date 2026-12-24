@@ -723,6 +723,37 @@ impl AppState {
         &self.db
     }
 
+    /// After a first start that brought the earlier app's data over: copies the keys that are
+    /// named in that data (tool servers and their sign-ins, remote servers). See
+    /// [`crate::old_install`].
+    pub(crate) fn bring_over_later_keys(
+        &self,
+        dir: &std::path::Path,
+    ) -> Result<(), crate::old_install::MoveError> {
+        use dn_secrets::SecretId;
+        let fail = |e: &str| crate::old_install::MoveError(e.to_owned());
+        let settings = self.settings().map_err(|e| fail(&e.message))?;
+        let mut ids: Vec<SecretId> = settings
+            .remote_servers
+            .iter()
+            .map(|r| SecretId::provider(r.key_id()))
+            .collect();
+        let mut mcp = mcp_secret_ids(&settings.mcp_servers);
+        mcp.extend(
+            settings::known_mcp_secret_ids(&*self.db().map_err(|e| fail(&e.message))?)
+                .map_err(|e| fail(&e.to_string()))?,
+        );
+        mcp.sort();
+        mcp.dedup();
+        ids.extend(mcp.into_iter().map(SecretId::mcp));
+        crate::old_install::bring_over_later_keys(
+            dir,
+            &dn_secrets::KeyringStore::new(crate::old_install::OLD_APP_ID),
+            self.keys.store.as_ref(),
+            &ids,
+        )
+    }
+
     /// The folder the app keeps its data in, or `None` for an in-memory state.
     pub(crate) fn data_dir(&self) -> Option<&std::path::Path> {
         self.data_dir.as_deref()
@@ -2733,6 +2764,10 @@ mod tests {
             let (tx_busy, busy) = std::sync::mpsc::channel();
             *WRITER_BUSY.lock().unwrap() = Some(tx_busy);
             exec.set_activity_busy_handler_for_test(tell_busy);
+            // The row's retry budget (5 s from when it is queued) is not what this test
+            // measures: a loaded runner can starve the writer thread past it, and the row is
+            // then counted unrecorded, as it should be (#1410).
+            exec.set_activity_budget_for_test(std::time::Duration::from_secs(600));
             for i in 0..CALLS {
                 let mut c = st.db().unwrap();
                 let tx = c.transaction().unwrap();
@@ -2753,8 +2788,15 @@ mod tests {
             *WRITER_BUSY.lock().unwrap() = None;
             let written = exec.with_activity_connection(activity_count);
             // The lock was let go within each row's budget: all written, none counted.
+            // Written or counted, never lost; then, with the long budget, all written.
+            let unrecorded = exec.activity_unrecorded() as i64;
+            assert_eq!(
+                written + unrecorded,
+                CALLS as i64,
+                "written {written}, unrecorded {unrecorded}"
+            );
             assert_eq!(written, CALLS as i64);
-            assert_eq!(exec.activity_unrecorded(), 0);
+            assert_eq!(unrecorded, 0);
             let probes: i64 = st
                 .db()
                 .unwrap()

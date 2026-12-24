@@ -1018,6 +1018,39 @@ impl AppState {
             // (ADR-0022 §3).
             self.purge_server_content(&cfg.id)?;
         }
+        // What was decided about the old server goes before the new config is saved, so a
+        // failure after this leaves nothing approved for it. A new address also ends the
+        // person's answer about cloud models; any change of what it runs or reaches (an
+        // environment entry, a header, the sandbox) ends the review of its tools and their
+        // saved ways of asking. The hash of what it is now is recorded with it.
+        {
+            let keychain = |e: String| {
+                IpcError::new("keychain", format!("Couldn't check the tool server: {e}"))
+            };
+            let key = crate::tool_review::trust_key(self.keys.store.as_ref()).map_err(keychain)?;
+            let new_hash = crate::tool_review::trust_tag(&key, &cfg).map_err(keychain)?;
+            let changed = match &existing {
+                Some(e) => crate::tool_review::trust_tag(&key, e).map_err(keychain)? != new_hash,
+                None => false,
+            };
+            let mut settings = self.settings()?;
+            // The servers as they are get their records first, as when the tools load: when
+            // this save makes the key, the one-time keep for what was approved before the
+            // record isn't lost to it.
+            crate::tool_review::sync_destinations(&mut settings, &key).map_err(keychain)?;
+            if moved {
+                let origin = format!("mcp:{}", cfg.id);
+                settings.cloud_consent.remove(&origin);
+                settings.cloud_consent_asked.remove(&origin);
+            }
+            if changed {
+                crate::tool_review::forget_review_of_moved(&mut settings, &cfg.id);
+            }
+            settings
+                .reviewed_destinations
+                .insert(cfg.id.clone(), new_hash);
+            self.save_settings(&settings)?;
+        }
         match servers.iter_mut().find(|s| s.id == cfg.id) {
             Some(s) => *s = cfg.clone(),
             None => servers.push(cfg.clone()),
@@ -1027,14 +1060,6 @@ impl AppState {
             // The sign-in and "allow in this chat" grants were for the old destination.
             self.forget_mcp_sign_in(&cfg.id)?;
             self.clear_mcp_grants(&cfg.id);
-            // So was the person's answer about cloud models: a new address asks again.
-            let mut settings = self.settings()?;
-            let origin = format!("mcp:{}", cfg.id);
-            let allowed = settings.cloud_consent.remove(&origin);
-            let asked = settings.cloud_consent_asked.remove(&origin);
-            if allowed || asked {
-                self.save_settings(&settings)?;
-            }
         }
         Ok(cfg)
     }
@@ -1786,6 +1811,225 @@ mod tests {
         responder.abort();
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_address_forgets_the_review_and_the_run_without_asking_of_its_tools() {
+        use dn_core::capability::ApprovalPolicy;
+        let (st, _exec, _keys, _rx) = app_with_exec();
+        st.save_mcp_server(&http("work", vec![], false), None)
+            .unwrap();
+        st.save_mcp_server(&http("other", vec![], false), None)
+            .unwrap();
+        {
+            let mut s = st.settings().unwrap();
+            for server in ["work", "other"] {
+                s.reviewed_tools
+                    .entry(server.into())
+                    .or_default()
+                    .insert("send".into(), "v2:abc".into());
+                s.tool_overrides.insert(
+                    format!("mcp.{server}.send"),
+                    dn_tools::CapabilityOverride {
+                        approval: Some(ApprovalPolicy::Auto),
+                        disabled: true,
+                        ..Default::default()
+                    },
+                );
+                s.tool_overrides.insert(
+                    format!("mcp.{server}.read"),
+                    dn_tools::CapabilityOverride {
+                        approval: Some(ApprovalPolicy::Auto),
+                        ..Default::default()
+                    },
+                );
+            }
+            st.save_settings(&s).unwrap();
+        }
+        let moved = ServerInput {
+            id: "work".into(),
+            name: None,
+            transport: TransportInput::StreamableHttp {
+                url: "https://elsewhere.example/mcp".into(),
+                headers: vec![],
+                oauth: false,
+                scopes: vec![],
+                client_id: None,
+                client_secret: None,
+                auth_hosts: Vec::new(),
+            },
+        };
+        st.save_mcp_server(&moved, Some("work")).unwrap();
+        let s = st.settings().unwrap();
+        // The moved server: no review record, no saved way of asking; "off" stays.
+        assert!(!s.reviewed_tools.contains_key("work"));
+        assert_eq!(
+            s.tool_overrides["mcp.work.send"],
+            dn_tools::CapabilityOverride {
+                disabled: true,
+                ..Default::default()
+            }
+        );
+        assert!(!s.tool_overrides.contains_key("mcp.work.read"));
+        // Another server is untouched.
+        assert_eq!(s.reviewed_tools["other"]["send"], "v2:abc");
+        assert_eq!(
+            s.tool_overrides["mcp.other.read"].approval,
+            Some(ApprovalPolicy::Auto)
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_server_edited_outside_the_app_or_in_its_headers_loses_its_review() {
+        use dn_core::capability::ApprovalPolicy;
+        let (st, _exec, _keys, _rx) = app_with_exec();
+        st.save_mcp_server(&http("work", vec![], false), None)
+            .unwrap();
+        let review = |st: &crate::state::AppState| {
+            let mut s = st.settings().unwrap();
+            s.reviewed_tools
+                .entry("work".into())
+                .or_default()
+                .insert("send".into(), "v2:abc".into());
+            s.tool_overrides.insert(
+                "mcp.work.send".into(),
+                dn_tools::CapabilityOverride {
+                    approval: Some(ApprovalPolicy::Auto),
+                    ..Default::default()
+                },
+            );
+            st.save_settings(&s).unwrap();
+        };
+        // The save recorded what the server is.
+        assert!(
+            st.settings()
+                .unwrap()
+                .reviewed_destinations
+                .contains_key("work")
+        );
+
+        // Edited in the app: another header (same address) ends the review.
+        review(&st);
+        let with_header = ServerInput {
+            id: "work".into(),
+            name: None,
+            transport: TransportInput::StreamableHttp {
+                url: "https://mcp.example.test/mcp".into(),
+                headers: vec![secret("X-Team", Some("a"))],
+                oauth: false,
+                scopes: vec![],
+                client_id: None,
+                client_secret: None,
+                auth_hosts: Vec::new(),
+            },
+        };
+        st.save_mcp_server(&with_header, Some("work")).unwrap();
+        let s = st.settings().unwrap();
+        assert!(!s.reviewed_tools.contains_key("work"));
+        assert!(!s.tool_overrides.contains_key("mcp.work.send"));
+        review(&st);
+        let mut s = st.settings().unwrap();
+        let cfg = s
+            .mcp_servers
+            .iter()
+            .find(|c| c.id == "work")
+            .unwrap()
+            .clone();
+        let key = crate::tool_review::trust_key(st.keys.store.as_ref()).unwrap();
+        assert_eq!(
+            s.reviewed_destinations["work"],
+            crate::tool_review::trust_tag(&key, &cfg).unwrap()
+        );
+
+        // Edited in the settings file instead: the next load of the tools notices.
+        if let dn_tools::McpTransport::StreamableHttp { url, .. } = &mut s
+            .mcp_servers
+            .iter_mut()
+            .find(|c| c.id == "work")
+            .unwrap()
+            .transport
+        {
+            *url = "https://elsewhere.example/mcp".into();
+        }
+        s.reviewed_tools
+            .entry("work".into())
+            .or_default()
+            .insert("send".into(), "v2:abc".into());
+        s.tool_overrides.insert(
+            "mcp.work.send".into(),
+            dn_tools::CapabilityOverride {
+                approval: Some(ApprovalPolicy::Auto),
+                ..Default::default()
+            },
+        );
+        assert!(crate::tool_review::sync_destinations(&mut s, &key).unwrap());
+        assert!(!s.reviewed_tools.contains_key("work"));
+        assert!(!s.tool_overrides.contains_key("mcp.work.send"));
+        let now = crate::tool_review::trust_tag(&key, &s.mcp_servers[0]).unwrap();
+        assert_eq!(s.reviewed_destinations["work"], now);
+        // Nothing changed since: nothing to do.
+        assert!(!crate::tool_review::sync_destinations(&mut s, &key).unwrap());
+
+        // A forged record: the entry deleted (or never there) with a review filled in.
+        s.reviewed_destinations.remove("work");
+        s.reviewed_tools
+            .entry("work".into())
+            .or_default()
+            .insert("send".into(), "v2:abc".into());
+        s.tool_overrides.insert(
+            "mcp.work.send".into(),
+            dn_tools::CapabilityOverride {
+                approval: Some(ApprovalPolicy::Auto),
+                ..Default::default()
+            },
+        );
+        assert!(crate::tool_review::sync_destinations(&mut s, &key).unwrap());
+        assert!(!s.reviewed_tools.contains_key("work"));
+        assert!(!s.tool_overrides.contains_key("mcp.work.send"));
+        // A tag made by anything but the keychain's key is not the record either.
+        s.reviewed_destinations
+            .insert("work".into(), "0".repeat(64));
+        s.reviewed_tools
+            .entry("work".into())
+            .or_default()
+            .insert("send".into(), "v2:abc".into());
+        assert!(crate::tool_review::sync_destinations(&mut s, &key).unwrap());
+        assert!(!s.reviewed_tools.contains_key("work"));
+
+        // A removed server's record goes.
+        s.mcp_servers.clear();
+        assert!(crate::tool_review::sync_destinations(&mut s, &key).unwrap());
+        assert!(s.reviewed_destinations.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn applying_the_tool_policy_drops_a_review_that_has_no_record_before_the_executor_gets_overrides()
+     {
+        use dn_core::capability::ApprovalPolicy;
+        let (st, exec, _keys, _rx) = app_with_exec();
+        st.save_mcp_server(&http("work", vec![], false), None)
+            .unwrap();
+        // The settings file edited by hand: no record for the server, a review and a way of
+        // asking filled in.
+        let mut s = st.settings().unwrap();
+        s.reviewed_destinations.clear();
+        s.reviewed_tools
+            .entry("work".into())
+            .or_default()
+            .insert("send".into(), "v2:abc".into());
+        s.tool_overrides.insert(
+            "mcp.work.send".into(),
+            dn_tools::CapabilityOverride {
+                approval: Some(ApprovalPolicy::Auto),
+                ..Default::default()
+            },
+        );
+        st.save_settings(&s).unwrap();
+        st.apply_tool_policy(&exec, None).unwrap();
+        let s = st.settings().unwrap();
+        assert!(!s.reviewed_tools.contains_key("work"));
+        assert!(!s.tool_overrides.contains_key("mcp.work.send"));
+        assert!(s.reviewed_destinations.contains_key("work"));
+    }
+
     /// Removing a remote model server ends the grants of every chat that used it, so a server
     /// added again under the same name (the same id) at another address starts without them.
     #[tokio::test(flavor = "multi_thread")]
@@ -2068,7 +2312,7 @@ mod tests {
     fn a_restart_during_the_window_finishes_the_removal() {
         let dir = std::env::temp_dir().join(format!("dn-mcp-undo-{}", dn_core::Id::new()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("demios.db");
+        let path = dir.join("almend.db");
         let keys = crate::secrets::Keys::memory();
         let start = || {
             let conn = dn_store::open(&path, &crate::state::migration_sets()).unwrap();
@@ -2251,7 +2495,7 @@ mod tests {
         // A program that doesn't exist: connecting fails fast after the approval step.
         McpServerConfig::stdio(
             id,
-            "/nonexistent/demios-test-mcp",
+            "/nonexistent/almend-test-mcp",
             args.iter().map(|a| a.to_string()).collect(),
         )
         .unsandboxed()
@@ -2436,7 +2680,7 @@ mod tests {
         }
         let r = LaunchRequest::of(&cfg).unwrap();
         let t = r.dialog_text();
-        assert!(t.contains("\"/nonexistent/demios-test-mcp\""));
+        assert!(t.contains("\"/nonexistent/almend-test-mcp\""));
         assert!(t.contains("\"/tmp; rm -rf ~\""), "{t}");
         assert!(t.contains("\"\""), "an empty argument is visible");
         assert!(t.contains("API_TOKEN (secret, not shown)"), "{t}");
@@ -3150,7 +3394,7 @@ mod tests {
         let edited = |args: &[&str], sb: dn_tools::StdioSandbox| {
             let mut c = McpServerConfig::stdio(
                 "notes",
-                "/nonexistent/demios-test-mcp",
+                "/nonexistent/almend-test-mcp",
                 args.iter().map(|a| a.to_string()).collect(),
             );
             if let McpTransport::Stdio { sandbox, .. } = &mut c.transport {
