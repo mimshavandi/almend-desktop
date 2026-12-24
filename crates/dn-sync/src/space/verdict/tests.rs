@@ -19,8 +19,8 @@ struct World {
     viewer: (MemberId, DeviceKeys),
 }
 
-fn copy(k: &GroupKey) -> GroupKey {
-    GroupKey::from_bytes(k.epoch, k.bytes())
+fn clock() -> i64 {
+    1_800_000_000_000
 }
 
 fn mailbox(d: &DeviceKeys) -> Mailbox {
@@ -50,6 +50,7 @@ fn world() -> World {
         DeviceKind::Desktop,
         mailbox(&steward),
         "Ana",
+        clock,
     )
     .unwrap();
     let editor = member(&mut sc, &steward, Role::Editor);
@@ -252,7 +253,7 @@ fn a_later_cutoff_below_a_changes_number_refuses_it_and_one_at_or_above_keeps_it
     assert_eq!(judge(w.sc.chain(), &c3).unwrap(), Verdict::Accept);
 
     // Demoted with the cutoff below 3: refused, and named for undo.
-    let mut below = StewardChain::from_parts(w.sc.chain().clone(), copy(w.sc.key())).unwrap();
+    let mut below = StewardChain::from_parts(w.sc.chain().clone(), &w.steward, clock).unwrap();
     below
         .set_role(
             &w.steward,
@@ -274,7 +275,7 @@ fn a_later_cutoff_below_a_changes_number_refuses_it_and_one_at_or_above_keeps_it
     );
 
     // With the cutoff at 3: kept.
-    let mut at = StewardChain::from_parts(w.sc.chain().clone(), copy(w.sc.key())).unwrap();
+    let mut at = StewardChain::from_parts(w.sc.chain().clone(), &w.steward, clock).unwrap();
     at.set_role(
         &w.steward,
         w.editor.0,
@@ -286,7 +287,7 @@ fn a_later_cutoff_below_a_changes_number_refuses_it_and_one_at_or_above_keeps_it
     assert_eq!(judge(at.chain(), &c3).unwrap(), Verdict::Accept);
 
     // Removed with the cutoff below 3: no role at all.
-    let mut removed = StewardChain::from_parts(w.sc.chain().clone(), copy(w.sc.key())).unwrap();
+    let mut removed = StewardChain::from_parts(w.sc.chain().clone(), &w.steward, clock).unwrap();
     removed
         .remove_member(
             &w.steward,
@@ -317,7 +318,7 @@ fn devices_reach_the_same_verdict_whichever_order_they_learn_things_in() {
     let w = world();
     let edit = || vec![put("project_file", "f1", json!({"name": "a"}))];
     let c = change(w.sc.chain(), w.sc.key(), &w.editor.1, 5, edit());
-    let mut steward = StewardChain::from_parts(w.sc.chain().clone(), copy(w.sc.key())).unwrap();
+    let mut steward = StewardChain::from_parts(w.sc.chain().clone(), &w.steward, clock).unwrap();
     let demotion = steward
         .set_role(
             &w.steward,
@@ -371,7 +372,8 @@ fn a_head_the_author_cant_back_is_refused_and_one_it_can_is_a_fork() {
     let alternate = {
         let mut other = StewardChain::from_parts(
             Chain::from_entries(&chain.entries()[..pos as usize], &w.steward.public()).unwrap(),
-            copy(key),
+            &w.steward,
+            clock,
         )
         .unwrap();
         other
@@ -506,7 +508,7 @@ fn a_removed_device_keeps_its_changes_up_to_its_cutoff() {
     let w = world();
     let edit = || vec![put("project_file", "f1", json!({}))];
     let made_under = w.sc.chain().head_pos();
-    let mut sc = StewardChain::from_parts(w.sc.chain().clone(), copy(w.sc.key())).unwrap();
+    let mut sc = StewardChain::from_parts(w.sc.chain().clone(), &w.steward, clock).unwrap();
     sc.remove_device(&w.steward, w.editor.1.id(), w.steward.id(), 4, None)
         .unwrap();
     let chain = sc.chain();
@@ -530,7 +532,7 @@ fn a_removed_device_keeps_its_changes_up_to_its_cutoff() {
 fn stacked_cutoffs_give_the_lowest_role_and_a_later_promotion_doesnt_lift_it() {
     let w = world();
     let made_under = w.sc.chain().head_pos();
-    let mut sc = StewardChain::from_parts(w.sc.chain().clone(), copy(w.sc.key())).unwrap();
+    let mut sc = StewardChain::from_parts(w.sc.chain().clone(), &w.steward, clock).unwrap();
     let id = w.editor.1.id();
     sc.set_role(&w.steward, w.editor.0, Role::Commenter, &[(id, 2)], None)
         .unwrap();
@@ -570,7 +572,7 @@ fn the_stewards_own_changes_and_those_after_a_handover_are_judged_like_any() {
     let mut w = world();
     let (_, dev2) = member(&mut w.sc, &w.steward, Role::Owner);
     let accepted = dev2.sign(&w.sc.chain().handover_accept_bytes(dev2.id()));
-    let key = copy(w.sc.key());
+    let key = GroupKey::from_bytes(w.sc.key().epoch, w.sc.key().bytes());
     let (chain, _) = w.sc.handover(&w.steward, dev2.id(), &accepted).unwrap();
     let setting = || vec![put("space_setting", "s", json!({"links": false}))];
     assert_eq!(
@@ -595,7 +597,7 @@ fn every_arrival_order_of_two_cutoffs_gives_one_verdict() {
     let w = world();
     let edit = || vec![put("project_file", "f1", json!({}))];
     let c = change(w.sc.chain(), w.sc.key(), &w.editor.1, 5, edit());
-    let mut sc = StewardChain::from_parts(w.sc.chain().clone(), copy(w.sc.key())).unwrap();
+    let mut sc = StewardChain::from_parts(w.sc.chain().clone(), &w.steward, clock).unwrap();
     let id = w.editor.1.id();
     let first = sc
         .set_role(&w.steward, w.editor.0, Role::Commenter, &[(id, 7)], None)

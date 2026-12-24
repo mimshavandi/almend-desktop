@@ -40,6 +40,7 @@ fn world() -> World {
         DeviceKind::Desktop,
         mailbox(&steward.public()),
         "Ana",
+        || NOW,
     )
     .unwrap();
     let owner2 = member(&mut sc, &steward, Role::Owner);
@@ -492,4 +493,160 @@ fn every_current_device_holds_a_request_grant_and_the_mailbox_is_in_the_chain() 
     w.sc.remove_device(&w.steward, w.viewer.1.id(), w.steward.id(), 0, None)
         .unwrap();
     assert_eq!(grantees(w.sc.chain()).len(), 2);
+}
+
+#[test]
+fn times_that_would_overflow_are_malformed_not_a_panic() {
+    let w = world();
+    let chain = w.sc.chain();
+    // Canonical JSON holds integers up to 2^53, so the extremes can't be signed or read.
+    assert!(
+        sign(
+            &w.viewer.1,
+            &chain.space(),
+            Ask::Rotate {},
+            None,
+            -1,
+            i64::MAX
+        )
+        .is_err()
+    );
+    let good = ask(&w.viewer.1, chain, Ask::Rotate {});
+    let text = String::from_utf8(good.bytes).unwrap();
+    let huge = text.replace(&format!("{}", NOW + DAY), &i64::MAX.to_string());
+    assert!(read(huge.as_bytes()).is_err());
+    // The largest that can be: still refused, and no overflow.
+    let max = (1i64 << 53) - 1;
+    for (signed_at, expires_at) in [(-max, max), (max, -max)] {
+        let r = sign(
+            &w.viewer.1,
+            &chain.space(),
+            Ask::Rotate {},
+            None,
+            signed_at,
+            expires_at,
+        )
+        .unwrap();
+        assert!(
+            matches!(verdict(chain, &r), Err(Refused::Malformed(_))),
+            "{signed_at} {expires_at}"
+        );
+    }
+}
+
+#[test]
+fn a_new_device_reusing_a_known_signing_key_is_refused_before_anything_is_written() {
+    let mut w = world();
+    let viewer_key = w.viewer.1.public();
+    // The viewer's signing key with a fresh agreement key: another id, the same signer.
+    let fresh = DeviceKeys::generate().unwrap().public();
+    let mut bytes = viewer_key.to_bytes();
+    bytes[32..].copy_from_slice(&fresh.to_bytes()[32..]);
+    let crafted = PublicIdentity::from_bytes(&bytes);
+    assert_ne!(crafted.id(), viewer_key.id());
+    let add = Ask::AddDevice {
+        keys: b64::encode(&crafted.to_bytes()),
+        device_kind: "desktop".into(),
+        mailbox: mailbox(&fresh),
+    };
+    let invite = Ask::Invite {
+        name: "Cy".into(),
+        role: Role::Viewer,
+        device: b64::encode(&crafted.to_bytes()),
+        device_kind: "desktop".into(),
+        mailbox: mailbox(&fresh),
+    };
+    // Removed devices count too.
+    w.sc.remove_device(&w.steward, w.viewer.1.id(), w.steward.id(), 0, None)
+        .unwrap();
+    let chain = w.sc.chain();
+    for a in [add, invite] {
+        assert!(
+            matches!(
+                verdict(chain, &ask(&w.steward, chain, a.clone())),
+                Err(Refused::Invalid(_))
+            ),
+            "{a:?}"
+        );
+    }
+}
+
+#[test]
+fn a_nonce_answers_once_whoever_signs_it() {
+    let mut w = world();
+    let first = ask(&w.steward, w.sc.chain(), Ask::Rotate {});
+    let checked = verdict(w.sc.chain(), &first).unwrap();
+    let nonce = checked.request.nonce;
+    w.sc.rotate(&w.steward, Some(checked.answer)).unwrap();
+    assert!(w.sc.chain().nonce_applied(&nonce));
+
+    // Another owner's request that takes over that nonce is a replay.
+    let other = &w.owner2.1;
+    let text = String::from_utf8(ask(other, w.sc.chain(), Ask::Rotate {}).bytes).unwrap();
+    let old = read(text.as_bytes()).unwrap().nonce;
+    let bytes = text.replace(&hex(&old), &hex(&nonce)).into_bytes();
+    let reused = SignedRequest {
+        signature: other.sign(&bytes),
+        bytes,
+    };
+    assert_eq!(verdict(w.sc.chain(), &reused), Err(Refused::Replayed));
+
+    // And the chain itself refuses a second entry applying it.
+    let answer = Answer {
+        request: b64::encode(&reused.hash()),
+        nonce: b64::encode(&nonce),
+    };
+    assert!(w.sc.rotate(&w.steward, Some(answer)).is_err());
+}
+
+#[test]
+fn what_the_chain_records_of_answers_survives_a_reload() {
+    let mut w = world();
+    let r = ask(
+        &w.steward,
+        w.sc.chain(),
+        Ask::SetRole {
+            member: w.viewer.0.to_hex(),
+            role: Role::Editor,
+        },
+    );
+    let checked = verdict(w.sc.chain(), &r).unwrap();
+    w.sc.set_role(
+        &w.steward,
+        w.viewer.0,
+        Role::Editor,
+        &[(w.viewer.1.id(), 0)],
+        Some(checked.answer),
+    )
+    .unwrap();
+    let reloaded = Chain::from_entries(w.sc.chain().entries(), &w.steward.public()).unwrap();
+    assert!(reloaded.answered(&r.hash()));
+    assert!(reloaded.nonce_applied(&checked.request.nonce));
+    assert_eq!(
+        reloaded.applied_nonce("set_role", &w.viewer.0.to_hex()),
+        Some(checked.request.nonce)
+    );
+}
+
+#[test]
+fn after_a_removal_the_request_mailbox_is_a_new_one() {
+    let mut w = world();
+    let first = DeviceKeys::generate().unwrap().public();
+    w.sc.set_request_mailbox(&w.steward, mailbox(&first))
+        .unwrap();
+    w.sc.remove_device(&w.steward, w.viewer.1.id(), w.steward.id(), 0, None)
+        .unwrap();
+    assert!(
+        w.sc.set_request_mailbox(&w.steward, mailbox(&first))
+            .is_err()
+    );
+    let second = DeviceKeys::generate().unwrap().public();
+    w.sc.set_request_mailbox(&w.steward, mailbox(&second))
+        .unwrap();
+    assert_eq!(w.sc.chain().request_mailbox(), Some(&mailbox(&second)));
+    assert!(
+        grantees(w.sc.chain())
+            .iter()
+            .all(|g| g.id() != w.viewer.1.id())
+    );
 }
