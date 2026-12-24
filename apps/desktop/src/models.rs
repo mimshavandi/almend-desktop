@@ -15,6 +15,7 @@ use dn_core::{CoreError, RecoveryAction};
 use dn_providers::{ProviderAdapter, ProviderConfig, ProviderKind, SourceEntry};
 use serde::Serialize;
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
@@ -156,7 +157,31 @@ impl ModelRegistry {
 
     /// The backend for `model`. Blocking: may read the key from the keychain.
     pub fn get(&self, model: &ModelRef, keys: &Keys) -> Result<Arc<dyn ChatModel>, CoreError> {
-        self.get_with(model, keys, dn_providers::build)
+        self.get_with(model, keys, &AtomicBool::new(false), dn_providers::build)
+    }
+
+    /// [`Self::get`] for a turn that can be stopped: a local model whose load is still
+    /// running when `abandoned` is set is unloaded when it finishes, not kept.
+    pub fn get_unless(
+        &self,
+        model: &ModelRef,
+        keys: &Keys,
+        abandoned: &AtomicBool,
+    ) -> Result<Arc<dyn ChatModel>, CoreError> {
+        self.get_with(model, keys, abandoned, dn_providers::build)
+    }
+
+    /// The cheap checks that say a local model can't load, with no I/O: refused before a turn
+    /// reserves its chat. `Ok` for every other model.
+    pub fn preflight(&self, model: &ModelRef) -> Result<(), CoreError> {
+        match (&self.local, model) {
+            (Some(local), ModelRef::Local { model_id })
+                if !self.fixed.contains_key(&model.to_string()) =>
+            {
+                local.preflight_chat(model_id).map(drop)
+            }
+            _ => Ok(()),
+        }
     }
 
     /// [`Self::get`] with the adapter constructor passed in (tests use it to change the key
@@ -165,6 +190,7 @@ impl ModelRegistry {
         &self,
         model: &ModelRef,
         keys: &Keys,
+        abandoned: &AtomicBool,
         build: impl FnOnce(ProviderConfig) -> Result<Arc<dyn ProviderAdapter>, CoreError>,
     ) -> Result<Arc<dyn ChatModel>, CoreError> {
         if let Some(m) = self.fixed.get(&model.to_string()) {
@@ -176,7 +202,7 @@ impl ModelRegistry {
         if let (Some(local), ModelRef::Local { model_id }) = (&self.local, model) {
             // Called on a blocking thread (chat turns run in spawn_blocking): loading the
             // weights can take seconds.
-            let r = tauri::async_runtime::block_on(local.chat_model(model_id));
+            let r = tauri::async_runtime::block_on(local.chat_model_unless(model_id, abandoned));
             // A Hub or cache file that fails to load may have changed or gone on disk: re-scan
             // so the list shows what is there now.
             if r.is_err() && local.is_external(model_id) {
@@ -758,7 +784,7 @@ mod tests {
         reg.invalidate("anthropic");
         assert!(!reg.cached("anthropic"));
         // The key changes while the real get() builds the adapter: it's not cached.
-        reg.get_with(&m, &keys, |cfg| {
+        reg.get_with(&m, &keys, &AtomicBool::new(false), |cfg| {
             reg.invalidate("anthropic");
             dn_providers::build(cfg)
         })

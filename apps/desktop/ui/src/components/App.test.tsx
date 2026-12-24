@@ -1609,9 +1609,13 @@ describe("App", () => {
     act(() => emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "Hello" }));
     act(() => emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: doneUsage }));
     const retry = await screen.findByRole("button", { name: "Retry" });
-    fireEvent.click(retry);
+    // A double click: both presses land before the screen has re-rendered.
+    act(() => {
+      fireEvent.click(retry);
+      fireEvent.click(retry);
+    });
     expect(await screen.findByTestId("run-progress")).toBeTruthy();
-    // The button is gone while it runs, so a second press can't start another.
+    // The button is gone while it runs, so a later press can't start another.
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(started).toBe(1);
   });

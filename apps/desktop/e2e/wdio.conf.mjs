@@ -31,9 +31,6 @@ process.env.ALMEND_DATA_DIR = dataDir;
 process.env.DN_MODELS_DIR = path.join(dataDir, "models");
 // Slow the dev fake model down so Stop lands mid-answer.
 process.env.ALMEND_FAKE_DELAY_MS ??= "80";
-// The fake takes this long to "load" before each answer, as a local model's weights do, so
-// the chat's Loading state is there to see (and every spec runs through it).
-process.env.ALMEND_FAKE_LOAD_MS ??= "1200";
 
 let driver;
 
@@ -149,7 +146,10 @@ export const config = {
 
   // tauri-driver stays up for the whole worker, so reloadSession() relaunches the app
   // against the same data dir.
-  async beforeSession() {
+  async beforeSession(_config, _caps, specs) {
+    // Only the spec about the chat's working state wants the fake to "load" before each answer,
+    // as a local model's weights do; the others run without that wait.
+    process.env.ALMEND_FAKE_LOAD_MS = specs.some((f) => f.includes("working.e2e")) ? "1200" : "0";
     const args = [];
     if (win && process.env.MSEDGEDRIVER) args.push("--native-driver", process.env.MSEDGEDRIVER);
     driver = spawn(tauriDriver, args, { stdio: [null, process.stdout, process.stderr] });

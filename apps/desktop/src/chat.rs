@@ -18,6 +18,7 @@ use dn_store::chat::{self as store, MessageOutcome, MessageStatus, NewMessage, S
 use dn_tools::CapabilityResolver;
 use serde::Serialize;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Events streamed to the UI for one turn. `message_id` is the turn's assistant message
 /// (the placeholder); tool messages of the run appear after `done` via `list_messages`.
@@ -74,7 +75,8 @@ pub enum ChatEvent {
         recovery: Vec<RecoveryAction>,
     },
     /// The model's weights are being read from disk (a local model; many seconds for a big
-    /// one): the answer's row says "Loading <model>…" until [`ChatEvent::ModelLoaded`].
+    /// one): the answer's row says "Loading <model>…" until [`ChatEvent::ModelLoaded`]. A load
+    /// that fails or is stopped is followed by `Error` or `Done` with no `ModelLoaded`.
     ModelLoading {
         message_id: Id,
         /// The model's reference, as the chat stores it.
@@ -253,6 +255,9 @@ fn model_for_turn(state: &AppState, conversation_id: Id) -> IpcResult<(ModelRef,
         Err(e) => return Err(chosen.and_then(|m| wont_fit_error(state, &m)).unwrap_or(e)),
     };
     if state.models.loads_slowly(&model) {
+        // The slow read happens in the turn; what needs no read is refused here, before the
+        // chat is reserved or anything is written (#944).
+        state.models.preflight(&model).map_err(model_error)?;
         return Ok((model, TurnBackend::Load));
     }
     let backend = state.models.get(&model, &state.keys).map_err(model_error)?;
@@ -963,7 +968,7 @@ enum LoadEnd {
 
 /// Loads the turn's local model off the call that started the turn, telling the chat
 /// meanwhile ([`ChatEvent::ModelLoading`]), and giving up at once if the person stops the
-/// answer first (the load itself finishes on its own thread and stays cached for the next).
+/// answer first (the read finishes on its own thread, which then unloads what it read).
 async fn load_backend(
     state: &Arc<AppState>,
     model: &ModelRef,
@@ -975,13 +980,21 @@ async fn load_backend(
         message_id,
         model: model.to_string(),
     });
+    // Set on Stop: the read can't be interrupted, so the thread unloads what it read
+    // instead of keeping it (and stops a queued load from starting).
+    let abandoned = Arc::new(AtomicBool::new(false));
     let load = {
-        let (state, model) = (Arc::clone(state), model.clone());
-        tauri::async_runtime::spawn_blocking(move || state.models.get(&model, &state.keys))
+        let (state, model, abandoned) = (Arc::clone(state), model.clone(), Arc::clone(&abandoned));
+        tauri::async_runtime::spawn_blocking(move || {
+            state.models.get_unless(&model, &state.keys, &abandoned)
+        })
     };
     let loaded = tokio::select! {
         r = load => r,
-        _ = cancel.cancelled() => return Err(LoadEnd::Cancelled),
+        _ = cancel.cancelled() => {
+            abandoned.store(true, Ordering::SeqCst);
+            return Err(LoadEnd::Cancelled);
+        }
     };
     let backend = match loaded {
         Ok(Ok(b)) => b,
@@ -4284,6 +4297,63 @@ mod tests {
             st.settings().unwrap().slots.get("chat").map(String::as_str),
             Some("local:tiny"),
             "the slot keeps the user's only model"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_local_model_that_cant_load_is_refused_before_anything_is_written() {
+        // Chosen for the chat but not downloaded: the checks refuse it up front (#944),
+        // so there is no user message, no answer and no errored row, and the chat is free.
+        let dir = std::env::temp_dir().join(format!("dn-chat-preflight-{}", Id::new()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let catalog = dn_models::Catalog {
+            version: 1,
+            models: vec![dn_models::CatalogEntry {
+                recommended: None,
+                effective_context: None,
+                id: "ghost".into(),
+                name: "Ghost".into(),
+                repo: "o/r".into(),
+                revision: "x".into(),
+                file: "ghost.gguf".into(),
+                size: 5,
+                sha256: "aa".into(),
+                quant: "Q4_K_M".into(),
+                params_b: 0.1,
+                capabilities: vec![dn_core::model::Capability::Chat],
+                license: "mit".into(),
+                notes: String::new(),
+                tool_support: None,
+                template_sha256: None,
+                tokenizer_sha256: None,
+                load: None,
+                upstream: None,
+            }],
+        };
+        let local = crate::local::LocalModels::new(
+            dir.clone(),
+            catalog,
+            dn_models::Machine::cpu_only(16 << 30),
+        );
+        let mut s = AppState::in_memory().unwrap();
+        s.models = crate::models::ModelRegistry::default();
+        s.models.local = Some(Arc::new(local));
+        let st = Arc::new(s);
+        let conv = st.create_conversation().unwrap();
+        store::set_conversation_model(&st.db().unwrap(), conv.id, "local:ghost").unwrap();
+        let (_e, s1) = sink();
+        let st2 = Arc::clone(&st);
+        let conv_id = conv.id;
+        let err = tokio::task::spawn_blocking(move || send(&st2, conv_id, "hi".into(), s1))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(err.message.contains("local:ghost"), "{}", err.message);
+        assert!(
+            store::list_messages(&st.db().unwrap(), conv.id)
+                .unwrap()
+                .is_empty()
         );
         let _ = std::fs::remove_dir_all(dir);
     }

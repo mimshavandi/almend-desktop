@@ -50,25 +50,39 @@ export function RunProgress({
     : loading
       ? `Loading ${modelName ?? activity.loading}…`
       : "Thinking…";
-  if (activity === null) return <span className="thinking">{title}</span>;
+  if (activity === null) {
+    return (
+      <span className="thinking" role="status">
+        {title}
+      </span>
+    );
+  }
   const idle = now - activity.lastAt;
   const quiet = idle >= QUIET_SECONDS * 1000;
   const announced = quiet ? Math.floor(idle / 1000 / ANNOUNCE_EVERY) * ANNOUNCE_EVERY : 0;
   return (
     <span className="thinking run-progress" data-testid="run-progress" data-stage={loading ? "loading" : "waiting"}>
       <LoaderCircle {...ICON} className="dn-spin run-spinner" aria-hidden="true" />
-      <span className="run-title">{title}</span>
+      <span className="run-title" role="status">
+        {title}
+      </span>
       <span className="dn-help">{`${formatWait(now - activity.since)} so far`}</span>
       {activity.reasoning > 0 && (
         <span className="dn-help">{`Reasoned ${activity.reasoning.toLocaleString()} characters so far`}</span>
       )}
       {quiet && <span className="run-quiet">{`No response for ${formatWait(idle)}`}</span>}
       {onStop !== undefined && (
-        <Button size="sm" variant="secondary" onClick={onStop} data-testid="run-stop">
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={onStop}
+          aria-label="Stop this answer"
+          data-testid="run-stop"
+        >
           Stop
         </Button>
       )}
-      <span className="dn-visually-hidden" role="status" aria-live="polite">
+      <span className="dn-visually-hidden" role="status" aria-live="polite" data-testid="run-silence">
         {announced > 0 ? `No response for ${announced} seconds` : ""}
       </span>
     </span>

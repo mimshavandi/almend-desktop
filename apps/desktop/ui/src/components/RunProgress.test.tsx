@@ -57,7 +57,7 @@ describe("RunProgress", () => {
 
   it("announces the silence to a screen reader every 30 seconds, not every second", () => {
     render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0, loading: null }} />);
-    const status = screen.getByRole("status");
+    const status = screen.getByTestId("run-silence");
     tick(20_000);
     expect(status.textContent).toBe("");
     tick(10_000);
@@ -74,7 +74,7 @@ describe("RunProgress", () => {
     expect(screen.getByText("No response for 40 seconds")).toBeTruthy();
     rerender(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0 + 40_000, reasoning: 12, loading: null }} />);
     expect(screen.queryByText(/No response/)).toBeNull();
-    expect(screen.getByRole("status").textContent).toBe("");
+    expect(screen.getByTestId("run-silence").textContent).toBe("");
   });
 
   it("keeps the summarising title", () => {
@@ -99,7 +99,17 @@ describe("RunProgress while a model loads", () => {
     render(
       <RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0, loading: null }} onStop={onStop} />,
     );
-    act(() => screen.getByRole("button", { name: "Stop" }).click());
+    // Not "Stop answer": that is the message box's own button, and the two must tell apart.
+    act(() => screen.getByRole("button", { name: "Stop this answer" }).click());
     expect(onStop).toHaveBeenCalledTimes(1);
+  });
+
+  it("announces its stage in a live region, not the per-second counter", () => {
+    const a = { id: "a1", since: T0, lastAt: T0, reasoning: 0, loading: "local:big" };
+    const { rerender } = render(<RunProgress summarising={false} activity={a} modelName="Big" />);
+    expect(screen.getByText("Loading Big…").getAttribute("role")).toBe("status");
+    rerender(<RunProgress summarising={false} activity={{ ...a, loading: null }} />);
+    expect(screen.getByText("Thinking…").getAttribute("role")).toBe("status");
+    expect(screen.getByText(/so far/).getAttribute("role")).toBeNull();
   });
 });

@@ -336,7 +336,7 @@ export type ChatEvent =
       stop?: "completed" | "length" | "step_limit" | "cancelled" | "token_limit";
     }
   | { type: "error"; message_id: Id; message: string; recovery: RecoveryAction[] }
-  /** The model's weights are being read from disk (a local model): the answer's row says so. */
+  /** The model's weights are being read from disk (a local model): the answer's row says so. A load that fails or is stopped ends with `error` or `done` and no `model_loaded`. */
   | { type: "model_loading"; message_id: Id; /** The model's reference, as the chat stores it. */ model: string }
   /** It is loaded and reads the prompt; the first words follow. */
   | { type: "model_loaded"; message_id: Id }

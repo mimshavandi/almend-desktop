@@ -243,6 +243,20 @@ describe("chatReducer", () => {
       expect(b.activity?.loading).toBe("local:big");
     });
 
+    it("a load that fails or is stopped ends with error or done and no model_loaded; nothing keeps saying Loading", () => {
+      for (const end of [
+        { type: "error", message_id: "a1", message: "couldn't be loaded", recovery: [] } as ChatEvent,
+        done(),
+      ]) {
+        let s = started(1000);
+        s = chatReducer(s, { kind: "event", event: { type: "model_loading", message_id: "a1", model: "local:big" }, at: 2000 });
+        expect(s.activity?.loading).toBe("local:big");
+        s = chatReducer(s, { kind: "event", event: end, at: 3000 });
+        expect(s.activity).toBeNull();
+        expect(s.streamingId).toBeNull();
+      }
+    });
+
     it("offers no retry while a send or retry is still starting", () => {
       const done1 = chatReducer(started(1000), { kind: "event", event: done(), at: 2000 });
       expect(canRegenerate(done1)).toBe(true);

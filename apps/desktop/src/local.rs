@@ -2086,9 +2086,10 @@ impl<B: InferenceBackend> LocalModels<B> {
         Ok(())
     }
 
-    /// The `ChatModel` for `local:<id>`: loads the file on first use. Switching models drops
-    /// the app's reference to the previous one; it is unloaded as soon as no reply uses it.
-    pub async fn chat_model(&self, id: &str) -> Result<Arc<dyn ChatModel>, CoreError> {
+    /// The cheap checks before a chat model loads, with no I/O: the id is known, the model
+    /// chats, is downloaded and fits this computer. A turn runs them before it reserves the
+    /// chat, so a model that can't load is refused before anything is written (#944).
+    pub fn preflight_chat(&self, id: &str) -> Result<CatalogEntry, CoreError> {
         let e = self.find(id).ok_or_else(|| CoreError::ModelUnavailable {
             user_message: format!("`local:{id}` isn't a model this app knows."),
             developer_message: format!("unknown catalogue id {id}"),
@@ -2129,8 +2130,36 @@ impl<B: InferenceBackend> LocalModels<B> {
                 }],
             });
         }
+        Ok(e)
+    }
+
+    /// The `ChatModel` for `local:<id>`: loads the file on first use. Switching models drops
+    /// the app's reference to the previous one; it is unloaded as soon as no reply uses it.
+    pub async fn chat_model(&self, id: &str) -> Result<Arc<dyn ChatModel>, CoreError> {
+        self.chat_model_unless(id, &AtomicBool::new(false)).await
+    }
+
+    /// [`Self::chat_model`] for a turn the person can stop. The weights can't be read
+    /// part-way, so when `abandoned` is set (Stop) or the app is closing, the model is not
+    /// started if it hasn't begun, and is unloaded again if the read finishes afterwards:
+    /// a stopped load never leaves its weights in memory.
+    pub async fn chat_model_unless(
+        &self,
+        id: &str,
+        abandoned: &AtomicBool,
+    ) -> Result<Arc<dyn ChatModel>, CoreError> {
+        let e = self.preflight_chat(id)?;
         let mut loaded = self.loaded.lock().await;
         self.check_open()?;
+        // Stopped while waiting behind another load: don't start this one.
+        let stopped = || CoreError::ModelUnavailable {
+            user_message: "Stopped before the model loaded.".into(),
+            developer_message: format!("load {id} abandoned"),
+            recovery: vec![],
+        };
+        if abandoned.load(Ordering::SeqCst) {
+            return Err(stopped());
+        }
         if let Some((cur, m)) = loaded.as_ref()
             && cur == id
         {
@@ -2165,7 +2194,18 @@ impl<B: InferenceBackend> LocalModels<B> {
                     slot_id: "primary".into(),
                 }],
             })?;
-        let m = Arc::new(Resident::new(m));
+        let m = Resident::new(m);
+        // Stopped, or the app began closing, while the weights were being read: free them now
+        // rather than keep a model nobody is waiting for (and that exit would wait on).
+        if abandoned.load(Ordering::SeqCst) {
+            m.unload_now().await;
+            return Err(stopped());
+        }
+        if let Err(closing) = self.check_open() {
+            m.unload_now().await;
+            return Err(closing);
+        }
+        let m = Arc::new(m);
         *loaded = Some((id.to_string(), Arc::clone(&m)));
         let m: Arc<dyn ChatModel> = m;
         Ok(m)
@@ -3660,6 +3700,123 @@ mod tests {
         assert!(closed(lm.chat_model("a").await.map(drop)));
         assert!(closed(lm.embedding_model("e").await.map(drop)));
         assert_eq!(lock(&rec.0).len(), 2, "nothing was loaded after close");
+    }
+
+    /// A backend whose weight read takes a while, so a load can be stopped half way.
+    struct Slow(Recorder, std::time::Duration);
+
+    impl InferenceBackend for Slow {
+        fn name(&self) -> &'static str {
+            "slow"
+        }
+        fn capabilities(&self) -> BackendCaps {
+            BackendCaps::default()
+        }
+        async fn load(
+            &self,
+            spec: &ModelSpec,
+            opts: &LoadOptions,
+        ) -> dn_inference::Result<ModelHandle> {
+            tokio::time::sleep(self.1).await;
+            self.0.load(spec, opts).await
+        }
+        async fn chat(
+            &self,
+            h: &ModelHandle,
+            r: dn_core::chat::ChatRequest,
+        ) -> dn_inference::Result<TokenStream> {
+            self.0.chat(h, r).await
+        }
+        async fn embed(
+            &self,
+            h: &ModelHandle,
+            t: &[String],
+        ) -> dn_inference::Result<Vec<Vec<f32>>> {
+            self.0.embed(h, t).await
+        }
+        async fn unload(&self, h: ModelHandle) -> dn_inference::Result<()> {
+            self.0.unload(h).await
+        }
+    }
+
+    fn slow_models(ms: u64) -> (Dir, Arc<Slow>, Arc<LocalModels<Slow>>) {
+        let dir = Dir(std::env::temp_dir().join(format!("dn-local-slow-{}", dn_core::Id::new())));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        for id in ["a", "b"] {
+            std::fs::write(dir.0.join(format!("{id}.gguf")), tiny_gguf()).unwrap();
+            std::fs::write(dir.0.join(format!("{id}.gguf.sha256")), "aa").unwrap();
+        }
+        let n = tiny_gguf().len() as u64;
+        let backend = Arc::new(Slow(
+            Recorder::default(),
+            std::time::Duration::from_millis(ms),
+        ));
+        let lm = LocalModels::with_parts(
+            dir.0.clone(),
+            Catalog {
+                version: 1,
+                models: vec![entry("a", n, "aa"), entry("b", n, "aa")],
+            },
+            Machine::cpu_only(16 << 30),
+            pull_fetch(),
+            Arc::clone(&backend),
+        );
+        (dir, backend, Arc::new(lm))
+    }
+
+    fn events(b: &Slow) -> Vec<String> {
+        lock(&(b.0).0).clone()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_load_stopped_half_way_is_unloaded_when_it_finishes_and_the_next_model_loads() {
+        let (_d, backend, lm) = slow_models(300);
+        let abandoned = Arc::new(AtomicBool::new(false));
+        let load = {
+            let (lm, abandoned) = (Arc::clone(&lm), Arc::clone(&abandoned));
+            tokio::spawn(async move { lm.chat_model_unless("a", &abandoned).await.map(drop) })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        abandoned.store(true, Ordering::SeqCst);
+        assert!(
+            load.await.unwrap().is_err(),
+            "a stopped load gives nothing back"
+        );
+        assert_eq!(
+            events(&backend),
+            ["load a", "unload a"],
+            "its weights are freed"
+        );
+        // Another chat's model is not stuck behind it, and nothing stays resident for "a".
+        drop(lm.chat_model("b").await.unwrap());
+        assert_eq!(events(&backend), ["load a", "unload a", "load b"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stopped_turn_queued_behind_a_load_never_starts_its_own() {
+        let (_d, backend, lm) = slow_models(300);
+        let first = {
+            let lm = Arc::clone(&lm);
+            tokio::spawn(async move { lm.chat_model("a").await.map(drop) })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let stopped = AtomicBool::new(true);
+        assert!(lm.chat_model_unless("b", &stopped).await.is_err());
+        first.await.unwrap().unwrap();
+        assert_eq!(events(&backend), ["load a"], "b was never read");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_load_that_finishes_after_the_app_began_closing_is_unloaded() {
+        let (_d, backend, lm) = slow_models(300);
+        let load = {
+            let lm = Arc::clone(&lm);
+            tokio::spawn(async move { lm.chat_model("a").await.map(drop) })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        lm.closed.store(true, Ordering::SeqCst);
+        assert!(load.await.unwrap().is_err());
+        assert_eq!(events(&backend), ["load a", "unload a"]);
     }
 
     #[tokio::test(flavor = "multi_thread")]

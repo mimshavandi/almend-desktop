@@ -27,7 +27,7 @@ WebDriver (WebKitWebDriver on Linux, msedgedriver on Windows).
    - a raw `webkit.messageHandlers.ipc` message with a guessed key creates no conversation;
    - `RTCPeerConnection` is absent.
 
-The app is a **debug** build with `--features dev-fake-model,custom-protocol`: the canned streaming model plus the UI embedded from `dist/`. `ALMEND_DATA_DIR` points at a temp dir for the run, and `ALMEND_FAKE_DELAY_MS=80` slows the stream so Stop lands mid-answer, and `ALMEND_FAKE_LOAD_MS=1200` makes the fake "load" for that long before each answer, as a local model does. In the fake, a message containing "take your time" holds the first word back for 3 seconds and one containing "drop the stream" ends the stream with an error after a few words (`specs/working.e2e.mjs`). Selectors are `data-testid` only.
+The app is a **debug** build with `--features dev-fake-model,custom-protocol`: the canned streaming model plus the UI embedded from `dist/`. `ALMEND_DATA_DIR` points at a temp dir for the run, and `ALMEND_FAKE_DELAY_MS=80` slows the stream so Stop lands mid-answer, and `ALMEND_FAKE_LOAD_MS` makes the fake "load" for that long before each answer, as a local model does (the config sets 1200 for `working.e2e.mjs` only, 0 for the others). In the fake, a message containing "take your time" holds the first word back for 3 seconds and one containing "drop the stream" ends the stream with an error after a few words (`specs/working.e2e.mjs`). Selectors are `data-testid` only.
 
 ## Run locally (Linux or Windows)
 ```sh
