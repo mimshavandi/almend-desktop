@@ -1364,7 +1364,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .lib-open::after { content: ""; position: absolute; inset: 0; }
 .lib-meta { display: flex; align-items: center; gap: var(--dn-space-2); }
 .lib-origin { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.lib-menu { position: relative; z-index: 1; }
+.lib-menu { position: relative; z-index: var(--dn-z-sticky); }
 .lib-card > .lib-menu { position: absolute; top: var(--dn-space-2); right: var(--dn-space-2); background: var(--dn-color-surface); }
 .lib-row > .lib-menu { position: relative; top: auto; right: auto; background: transparent; flex: none; }
 .lib-more { display: flex; justify-content: center; }
