@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Api } from "../ipc/commands";
-import { ArtifactPane, NO_ARTIFACT_TOOLS, appTheme, askedCapabilities, sha256Hex } from "./ArtifactPane";
+import { ArtifactPane, MAX_TABS, NO_ARTIFACT_TOOLS, appTheme, askedCapabilities, sha256Hex, splitTabs } from "./ArtifactPane";
 
 afterEach(cleanup);
 
@@ -31,6 +31,39 @@ describe("appTheme", () => {
     expect(appTheme(root)).toBe("light");
     root.dataset["theme"] = "other";
     expect(appTheme(root)).toBe("system");
+  });
+});
+
+describe("splitTabs", () => {
+  const ids = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `a${i}` }));
+
+  it("gives every artifact a tab while there are few", () => {
+    expect(splitTabs(ids(MAX_TABS), "a0")).toEqual({ tabs: ids(MAX_TABS), more: [] });
+  });
+
+  it("keeps the open one and the newest, in order, and puts the rest behind 'more'", () => {
+    const r = splitTabs(ids(60), "a2");
+    expect(r.tabs.map((a) => a.id)).toEqual(["a2", "a57", "a58", "a59"]);
+    expect(r.more).toHaveLength(56);
+    expect(r.tabs.length + r.more.length).toBe(60);
+  });
+
+  it("with none open, shows the newest", () => {
+    expect(splitTabs(ids(10), undefined).tabs.map((a) => a.id)).toEqual(["a6", "a7", "a8", "a9"]);
+  });
+});
+
+describe("the tab strip with sixty artifacts", () => {
+  const sixty = Array.from({ length: 60 }, (_, i) => ({
+    id: `00000000-0000-0000-0000-${String(i).padStart(12, "0")}`,
+    title: i % 2 ? "Shopping List" : "Meal Plan",
+    artifact_type: { kind: "code", language: "text" },
+  })) as never;
+
+  it("is one short row and a 'more' menu, never sixty chips", () => {
+    render(<ArtifactPane {...props} artifacts={sixty} />);
+    expect(screen.getAllByTestId("artifact-tab")).toHaveLength(MAX_TABS);
+    expect(screen.getByTestId("artifact-more").textContent).toContain("56 more");
   });
 });
 

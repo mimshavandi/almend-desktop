@@ -832,6 +832,91 @@ async fn the_third_identical_call_doesnt_run_and_the_run_says_why() {
 }
 
 #[tokio::test]
+async fn the_same_title_again_and_again_with_other_text_is_stopped() {
+    // A small model making "Meal Plan" over and over, each time a little different, and a
+    // "Shopping List" between: each title is counted on its own.
+    let step = |title: &str, n: u32| {
+        vec![
+            call(
+                "c",
+                "search",
+                json!({"title": title, "content": format!("page {n}")}),
+            ),
+            done(FinishReason::ToolCalls, 5, 5),
+        ]
+    };
+    let model = ScriptedModel::new(vec![
+        step("Meal Plan", 1),
+        step("Shopping List", 2),
+        step("Meal Plan", 3),
+        step("Shopping List", 4),
+        step("Meal Plan", 5),
+        step("Shopping List", 6),
+        step("Meal Plan", 7),
+        step("Meal Plan", 8),
+    ]);
+    let mut c = cfg();
+    c.max_steps = 20;
+    let tools = NotesTools::default();
+    let out = run_loop(
+        &model,
+        &tools,
+        &c,
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.result.stop, StopReason::RepeatedCall);
+    assert_eq!(
+        tools.calls.lock().unwrap().len(),
+        6,
+        "the fourth Meal Plan didn't run"
+    );
+    assert!(consistent(&out.messages));
+    let note = out.stop_note.unwrap();
+    assert!(
+        note.contains("“search”") && note.contains("4 times"),
+        "{note}"
+    );
+}
+
+#[tokio::test]
+async fn other_titles_or_only_text_arguments_dont_count_as_near_repeats() {
+    let step = |args| {
+        vec![
+            call("c", "search", args),
+            done(FinishReason::ToolCalls, 5, 5),
+        ]
+    };
+    let model = ScriptedModel::new(vec![
+        step(json!({"title": "A", "content": "1"})),
+        step(json!({"title": "B", "content": "2"})),
+        step(json!({"title": "C", "content": "3"})),
+        step(json!({"title": "D", "content": "4"})),
+        step(json!({"content": "5"})),
+        step(json!({"content": "6"})),
+        step(json!({"content": "7"})),
+        step(json!({"content": "8"})),
+        vec![text("Done."), done(FinishReason::Stop, 5, 5)],
+    ]);
+    let mut c = cfg();
+    c.max_steps = 20;
+    let out = run_loop(
+        &model,
+        &NotesTools::default(),
+        &c,
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.result.stop, StopReason::Completed);
+}
+
+#[tokio::test]
 async fn different_inputs_dont_count_as_repeats() {
     let step = |args| {
         vec![

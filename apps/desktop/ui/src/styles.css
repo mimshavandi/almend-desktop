@@ -596,7 +596,8 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
   align-self: stretch; justify-self: stretch; min-width: 0; min-height: 0; overflow: auto;
   display: flex; flex-direction: column; gap: var(--dn-space-3); padding: var(--dn-space-3);
 }
-.artifact-list { display: flex; flex-wrap: wrap; gap: var(--dn-space-1); }
+.artifact-list { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--dn-space-1); min-width: 0; }
+.artifact-list > .artifact-tab { flex: 0 1 auto; min-width: 0; }
 .artifact-tab {
   display: inline-flex; align-items: center; gap: var(--dn-space-1); max-width: 100%;
   min-height: var(--dn-hit-target); padding: 0 var(--dn-space-2);
