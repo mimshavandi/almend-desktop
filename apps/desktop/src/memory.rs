@@ -56,6 +56,8 @@ pub struct ScopeView {
 pub struct MemoryOverview {
     pub enabled: bool,
     pub remember_automatically: bool,
+    /// Chats with a pay-per-use model may read answers for things to remember.
+    pub from_paid_models: bool,
     /// Everywhere first, then each project by name.
     pub scopes: Vec<ScopeView>,
 }
@@ -233,6 +235,7 @@ pub fn overview(state: &AppState) -> IpcResult<MemoryOverview> {
     Ok(MemoryOverview {
         enabled: s.enabled,
         remember_automatically: s.remember_automatically,
+        from_paid_models: crate::settings::load(&db)?.memory_from_paid_models,
         scopes: page_scopes(&db)?
             .into_iter()
             .map(|(k, label)| ScopeView {
@@ -338,9 +341,15 @@ pub fn set_settings(
     state: &AppState,
     enabled: bool,
     remember_automatically: bool,
+    from_paid_models: bool,
 ) -> IpcResult<MemoryOverview> {
     {
         let db = state.db()?;
+        let mut app = crate::settings::load(&db)?;
+        if app.memory_from_paid_models != from_paid_models {
+            app.memory_from_paid_models = from_paid_models;
+            crate::settings::save(&db, &app)?;
+        }
         let old = mem::settings(&db, &Scope::Account)?;
         mem::set_settings(
             &db,
@@ -588,9 +597,10 @@ pub async fn set_memory_settings(
     state: AppStateRef<'_>,
     enabled: bool,
     remember_automatically: bool,
+    from_paid_models: bool,
 ) -> IpcResult<MemoryOverview> {
     blocking(&state, move |s| {
-        set_settings(s, enabled, remember_automatically)
+        set_settings(s, enabled, remember_automatically, from_paid_models)
     })
     .await
 }
@@ -798,7 +808,7 @@ mod tests {
         assert!(restore(&st, token).is_err(), "once");
         assert_eq!(list(&st, &MemoryFilter::default()).unwrap().total, 2);
 
-        set_settings(&st, false, false).unwrap();
+        set_settings(&st, false, false, false).unwrap();
         assert_eq!(
             add(&st, input("x", "account")).unwrap_err().code,
             "memory_off"

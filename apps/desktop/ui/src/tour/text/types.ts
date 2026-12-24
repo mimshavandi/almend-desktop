@@ -96,6 +96,6 @@ export interface TourText {
     hidden: string;
     undo: string;
   };
-  /** In Settings › General › Help and legal. */
+  /** In Settings › About › Help and legal. */
   settings: { take: string; replay: string; about: string };
 }

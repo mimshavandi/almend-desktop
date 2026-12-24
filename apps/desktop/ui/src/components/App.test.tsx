@@ -1226,7 +1226,7 @@ describe("App", () => {
     await waitFor(() => expect(reports).toEqual([["answer", "id-3"]]));
     expect(await screen.findByText("Opened the report form in your browser")).toBeTruthy();
 
-    await openSettings("General");
+    await openSettings("About");
     fireEvent.click(await screen.findByRole("button", { name: "Report a problem" }));
     await waitFor(() => expect(reports).toEqual([["answer", "id-3"], ["problem", null]]));
     // Only kinds and message ids went to the backend: no chat text.
@@ -1297,6 +1297,17 @@ describe("App", () => {
     expect(back.value).toBe("half-written question");
   });
 
+  it("Help and legal is on the About page, not General", async () => {
+    const { api } = fakeApi();
+    render(<App api={api} />);
+    await openSettings("General");
+    expect(screen.queryByRole("heading", { level: 2, name: "Help and legal" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Report a problem" })).toBeNull();
+    settingsSection("About");
+    expect(await screen.findByRole("heading", { level: 2, name: "Help and legal" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Report a problem" })).toBeTruthy();
+  });
+
   it("About opens the privacy policy and accessibility statement through the link confirm", async () => {
     const { api, links } = fakeApi();
     let fail = false;
@@ -1306,7 +1317,7 @@ describe("App", () => {
       return false; // the user cancelled the native confirm
     };
     render(<App api={api} />);
-    await openSettings("General");
+    await openSettings("About");
     fireEvent.click(await screen.findByRole("button", { name: "Privacy policy" }));
     fireEvent.click(await screen.findByRole("button", { name: "Accessibility" }));
     await waitFor(() => expect(links).toEqual(["https://almend.ai/privacy", "https://almend.ai/accessibility"]));
@@ -2784,10 +2795,11 @@ describe("Projects", () => {
     expect(await screen.findByText("No files yet")).toBeTruthy();
     expect(screen.getByText("None yet")).toBeTruthy();
     expect(screen.getByText("Not set")).toBeTruthy();
-    // The new project is open, so the sidebar keeps it in view, marked not pinned.
-    const item = screen.getByTestId("project-item");
-    expect(item.textContent).toContain("Thesis");
-    expect(item.textContent).toContain("not pinned");
+    // It isn't pinned, so it is not under Pinned projects (#1477); the page you are on is
+    // still in the navigation: Projects is the current entry.
+    expect(screen.queryByTestId("project-item")).toBeNull();
+    expect(screen.getByText(/Nothing pinned/)).toBeTruthy();
+    expect(screen.getByTestId("open-projects").getAttribute("aria-current")).toBe("page");
   });
 
   it("shows an error with Retry when projects can't load", async () => {
@@ -3037,6 +3049,32 @@ describe("Pinned projects and chats (#1141)", () => {
     fireEvent.click(within(page).getByRole("button", { name: "Pin Work" }));
     expect(await within(sidebar).findByText(/Nothing pinned/)).toBeTruthy();
     expect(within(sidebar).queryAllByTestId("project-item")).toHaveLength(0);
+  });
+
+  it("never lists a project that isn't pinned, even while its page is open (#1477)", async () => {
+    const { api, projects, project } = fakeApi();
+    projects.push(proj("p1", "Work"), proj("p2", "Thesis"));
+    project.pins.projects.push("p1");
+    render(<App api={api} />);
+    const sidebar = await screen.findByRole("navigation", { name: "Chats" });
+    await waitFor(() => expect(within(sidebar).getAllByTestId("project-item").map((i) => i.textContent)).toEqual(["Work"]));
+    const projectsNav = within(sidebar).getByTestId("open-projects");
+    expect(projectsNav.getAttribute("aria-current")).toBeNull();
+
+    // An unpinned project's page: still one pinned row, and Projects is the current entry.
+    fireEvent.click(projectsNav);
+    const page = await screen.findByTestId("projects-page");
+    fireEvent.click(within(page).getByRole("button", { name: "Thesis" }));
+    await screen.findByRole("heading", { level: 1, name: "Thesis" });
+    expect(within(sidebar).getAllByTestId("project-item").map((i) => i.textContent)).toEqual(["Work"]);
+    expect(within(sidebar).queryByText("not pinned")).toBeNull();
+    expect(projectsNav.getAttribute("aria-current")).toBe("page");
+
+    // A pinned project's page: its own row is current, Projects is not.
+    fireEvent.click(within(sidebar).getByTestId("project-item"));
+    await screen.findByRole("heading", { level: 1, name: "Work" });
+    expect(within(sidebar).getByTestId("project-item").getAttribute("aria-current")).toBe("page");
+    expect(projectsNav.getAttribute("aria-current")).toBeNull();
   });
 
   it("pins from the project's home, and the Projects page lists pinned ones first whatever the sort", async () => {
@@ -3711,7 +3749,7 @@ describe("No silent fallbacks (#141)", () => {
     await waitFor(() => expect(screen.queryByTestId("tour-start")).toBeNull());
     expect(screen.queryByTestId("tour-card")).toBeNull();
     expect((await api.getTour()).status).toBe("new");
-    fireEvent.click(screen.getByRole("button", { name: /Settings/ }));
+    await openSettings("About");
     fireEvent.click(await screen.findByTestId("tour-replay"));
     expect(await screen.findByTestId("tour-card")).toBeTruthy();
     expect((await api.getTour()).status).toBe("started");
@@ -3733,7 +3771,7 @@ describe("No silent fallbacks (#141)", () => {
     // The rest of the app keeps its own direction.
     expect(document.documentElement.getAttribute("dir")).toBeNull();
     expect(screen.getByRole("navigation", { name: "Chats" }).closest("[dir='rtl']")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /^Settings/ }));
+    await openSettings("About");
     const replay = await screen.findByTestId("tour-replay");
     expect(replay.textContent).toBe(t.settings.replay);
     expect(replay.getAttribute("dir")).toBe(dirOf(lang));

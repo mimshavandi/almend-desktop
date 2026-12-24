@@ -40,6 +40,7 @@ pub mod local;
 pub mod mcp;
 pub mod memory;
 pub mod memory_map;
+pub mod memory_suggest;
 pub mod menu;
 pub mod model_check;
 pub mod models;

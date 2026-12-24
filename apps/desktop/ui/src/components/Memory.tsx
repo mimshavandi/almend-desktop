@@ -144,9 +144,9 @@ export function MemoryPage({ api }: { api: Api }) {
     );
   }
 
-  const setSettings = (enabled: boolean, auto: boolean) =>
+  const setSettings = (enabled: boolean, auto: boolean, paid: boolean) =>
     api
-      .setMemorySettings(enabled, auto)
+      .setMemorySettings(enabled, auto, paid)
       .then(setOverview)
       .catch(failed("Couldn't change memory."));
 
@@ -268,7 +268,7 @@ export function MemoryPage({ api }: { api: Api }) {
         <InlineMessage
           tone="info"
           action={
-            <Button size="sm" variant="secondary" onClick={() => void setSettings(true, overview.remember_automatically)}>
+            <Button size="sm" variant="secondary" onClick={() => void setSettings(true, overview.remember_automatically, overview.from_paid_models)}>
               Turn on
             </Button>
           }
@@ -287,14 +287,21 @@ export function MemoryPage({ api }: { api: Api }) {
               label="Use memory"
               description="Chats can use what's below and suggest new things to remember. Turned off, chats neither read nor add memories. What's here stays until you delete it."
               checked={overview.enabled}
-              onCheckedChange={(v) => void setSettings(v, overview.remember_automatically)}
+              onCheckedChange={(v) => void setSettings(v, overview.remember_automatically, overview.from_paid_models)}
             />
             <Switch
               label="Remember without asking"
               description="Save what Almend learns from your own messages straight away, instead of waiting for you. Anything learned from mail, web pages or files other people wrote always waits."
               checked={overview.remember_automatically}
               disabled={!overview.enabled}
-              onCheckedChange={(v) => void setSettings(overview.enabled, v)}
+              onCheckedChange={(v) => void setSettings(overview.enabled, v, overview.from_paid_models)}
+            />
+            <Switch
+              label="Suggest memories with paid models"
+              description="After each answer, Almend checks it for things worth remembering. With a model you pay for per use, that's one more request each time. Models on your computer always do this."
+              checked={overview.from_paid_models}
+              disabled={!overview.enabled}
+              onCheckedChange={(v) => void setSettings(overview.enabled, overview.remember_automatically, v)}
             />
             <p className="dn-help">Almend never saves health details, money matters, ID numbers or passwords.</p>
           </>

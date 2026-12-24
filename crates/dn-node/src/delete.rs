@@ -171,6 +171,22 @@ fn delete_keys(
     {
         deleted += 1;
     }
+    // The licence and what came with it: the refresh token fetches a licence that names the
+    // buyer's email, so it doesn't outlive the Node (ADR-0041 §6).
+    for id in [
+        crate::licence::licence_id(),
+        crate::licence::seen_id(),
+        crate::licence::withdrawn_id(),
+        crate::licence::refresh_id(),
+        crate::licence::subscription_id(),
+    ] {
+        if store
+            .delete(&id)
+            .map_err(|e| format!("couldn't delete the Node's licence: {e}"))?
+        {
+            deleted += 1;
+        }
+    }
     if config.secrets == SecretsConfig::Keychain
         && store
             .delete(&server::legacy_keys_on())

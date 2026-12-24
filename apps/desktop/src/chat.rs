@@ -1158,6 +1158,8 @@ fn start(
             TurnBackend::Ready(b) => Ok(b),
             TurnBackend::Load => load_backend(&state, &model, message_id, &cancel, &*sink).await,
         };
+        // What the memory pass reads the finished turn with: the same guarded model.
+        let mut memory_backend: Option<Arc<dyn ChatModel>> = None;
         let (result, mut calls, run_result) = match loaded {
             Ok(backend) => {
                 let (locality, read, also) = consent;
@@ -1168,6 +1170,7 @@ fn start(
                     read,
                     also,
                 });
+                memory_backend = Some(Arc::clone(&backend));
                 let sized: Arc<dyn ChatModel> = Arc::new(dn_runtime::WithUserSize {
                     inner: Arc::clone(&backend),
                     size: user_size,
@@ -1245,7 +1248,24 @@ fn start(
         state.prune_closed_approvals();
         state.release(conversation_id, token);
         match write {
-            Ok(Ok(ev)) => sink.send(ev),
+            Ok(Ok(ev)) => {
+                // Only an answer that finished: not one the person stopped or that failed.
+                let finished = matches!(
+                    &ev,
+                    ChatEvent::Done { finish_reason, .. }
+                        if !matches!(finish_reason, FinishReason::Cancelled | FinishReason::Error)
+                );
+                sink.send(ev);
+                // After the answer is out and stored: it never waits for this.
+                if let (true, Some(backend)) = (finished, memory_backend) {
+                    crate::memory_suggest::after_answer(
+                        &state,
+                        conversation_id,
+                        model.clone(),
+                        backend,
+                    );
+                }
+            }
             Ok(Err(e)) => {
                 tracing::warn!("could not store the answer {message_id}: {e}");
                 sink.send(ChatEvent::Error {
