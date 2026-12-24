@@ -48,6 +48,7 @@ export function RemoteServersCard({
   const [adding, setAdding] = useState(false);
   const [status, setStatus] = useState<Record<string, RemoteServerStatus | "checking">>({});
   const [modelsOf, setModelsOf] = useState<string | null>(null);
+  const [addBusy, setAddBusy] = useState(false);
   const addRef = useRef<HTMLButtonElement>(null);
   const servers = catalog.remote_servers;
   const presets = usePresets(api);
@@ -205,16 +206,20 @@ export function RemoteServersCard({
                 <IconButton
                   size="sm"
                   label={`Refresh ${s.name}`}
-                  disabled={busy === `refresh:${s.id}`}
-                  onClick={() => void refresh(s)}
+                  aria-busy={busy === `refresh:${s.id}`}
+                  onClick={() => {
+                    if (busy === null) void refresh(s);
+                  }}
                 >
                   <RefreshCw {...ICON} className={busy === `refresh:${s.id}` ? "dn-spin" : undefined} aria-hidden="true" />
                 </IconButton>
                 <IconButton
                   size="sm"
                   label={`Remove ${s.name}`}
-                  disabled={busy === `remove:${s.id}`}
-                  onClick={() => void remove(s)}
+                  aria-busy={busy === `remove:${s.id}`}
+                  onClick={() => {
+                    if (busy === null) void remove(s);
+                  }}
                 >
                   <Trash2 {...ICON} aria-hidden="true" />
                 </IconButton>
@@ -225,13 +230,16 @@ export function RemoteServersCard({
       )}
       <Dialog
         open={adding}
-        onOpenChange={setAdding}
+        onOpenChange={(o) => {
+          // While Add is running the dialog stays: closing it then could add the server twice.
+          if (o || !addBusy) setAdding(o);
+        }}
         title="Add model server"
         size="medium"
         returnFocusTo={addRef}
         testId="add-server-dialog"
       >
-        <AddServerForm api={api} onCatalog={onCatalog} onDone={() => setAdding(false)} />
+        <AddServerForm api={api} onCatalog={onCatalog} onBusy={setAddBusy} onDone={() => setAdding(false)} />
       </Dialog>
       {shownModels !== null && (
         <Dialog
@@ -241,7 +249,6 @@ export function RemoteServersCard({
           }}
           title={`Models of ${shownModels.name}`}
           description={shownModels.models.length === 1 ? "1 model" : `${shownModels.models.length} models`}
-          size="medium"
           returnFocusTo={returnTo}
           testId="server-models-dialog"
         >
@@ -560,10 +567,12 @@ function ModelRow({
 function AddServerForm({
   api,
   onCatalog,
+  onBusy,
   onDone,
 }: {
   api: Api;
   onCatalog: (c: ModelCatalog) => void;
+  onBusy: (busy: boolean) => void;
   onDone: () => void;
 }) {
   const toast = useToast();
@@ -609,6 +618,7 @@ function AddServerForm({
       return;
     }
     setBusy(true);
+    onBusy(true);
     setError(null);
     try {
       const c = await api.addRemoteServer(name, url, key.trim() === "" ? null : key, local ? forwards : null);
@@ -619,18 +629,19 @@ function AddServerForm({
         tone: "success",
         title: `${added?.name ?? "Server"} added: ${n === 0 ? "no models yet" : n === 1 ? "1 model" : `${n} models`}`,
       });
+      onBusy(false);
       onDone();
     } catch (e) {
       setError(errorMessage(e));
     } finally {
       setBusy(false);
+      onBusy(false);
     }
   };
 
   return (
     <form
       className="mcp-form"
-      aria-label="Add model server"
       data-testid="add-server-form"
       onSubmit={(e) => {
         e.preventDefault();
@@ -680,7 +691,7 @@ function AddServerForm({
         onChange={(e) => setKey(e.target.value)}
       />
       <div className="mcp-form-actions">
-        <Button variant="ghost" onClick={onDone}>
+        <Button variant="ghost" disabled={busy} onClick={onDone}>
           Cancel
         </Button>
         <Button type="submit" variant="primary" loading={busy} data-testid="add-server">

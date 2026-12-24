@@ -153,6 +153,16 @@ describe("OpenAI-compatible server", () => {
     expect(await textOf(row)).toContain("Tool calls");
     await browser.keys("Escape");
     await (await byTestId("server-models-dialog")).waitForExist({ reverse: true, timeout: 10_000 });
+
+    // Providers: Add provider opens the free-plan chooser in a dialog, each plan with its terms.
+    await (await $("#models-tab-providers")).click();
+    await (await byTestId("add-provider")).click();
+    const plans = await $('[data-testid="add-provider-dialog"] [role="radiogroup"]');
+    await plans.waitForExist({ timeout: 10_000, timeoutMsg: "Add provider doesn't show the free plans" });
+    expect(await textOf(await byTestId("add-provider-dialog"))).toContain("Their terms");
+    await browser.keys("Escape");
+    await (await byTestId("add-provider-dialog")).waitForExist({ reverse: true, timeout: 10_000 });
+    await (await $("#models-tab-servers")).click();
     // The status check lists the models again: the badge says Connected.
     const server = await byTestId("remote-server");
     await browser.waitUntil(async () => (await textOf(server)).includes("Connected"), {
