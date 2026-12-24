@@ -57,9 +57,14 @@ final class Keychain: KeyStore, @unchecked Sendable {
     }
 
     /// The earlier service's copy of an item, so a deleted or replaced key can't come back.
-    private func removeOld(_ name: String) throws {
+    @discardableResult
+    private func removeOld(_ name: String) throws -> Bool {
         let status = SecItemDelete(query(name, service: oldService) as CFDictionary)
-        if status != errSecSuccess && status != errSecItemNotFound { throw failure(status) }
+        switch status {
+        case errSecSuccess: return true
+        case errSecItemNotFound: return false
+        default: throw failure(status)
+        }
     }
 
     func set(name: String, value: String) throws {
@@ -83,11 +88,11 @@ final class Keychain: KeyStore, @unchecked Sendable {
     }
 
     func delete(name: String) throws -> Bool {
-        try removeOld(name)
+        let hadOld = try removeOld(name)
         let status = SecItemDelete(query(name) as CFDictionary)
         switch status {
         case errSecSuccess: return true
-        case errSecItemNotFound: return false
+        case errSecItemNotFound: return hadOld
         default: throw failure(status)
         }
     }

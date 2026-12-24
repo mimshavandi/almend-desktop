@@ -64,14 +64,29 @@ final class AppModel {
         let fm = FileManager.default
         let dir = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         try fm.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: dir.path)
-        for suffix in ["-wal", "-shm", ""] {
-            let old = dir.appendingPathComponent("demios-phone.db" + suffix)
-            let new = dir.appendingPathComponent("almend-phone.db" + suffix)
-            if fm.fileExists(atPath: old.path) && !fm.fileExists(atPath: new.path) {
-                try fm.moveItem(at: old, to: new)
-            }
-        }
+        try renameEarlierStore(in: dir, fm)
         return dir.appendingPathComponent("almend-phone.db").path
+    }
+
+    /// Moves the earlier build's database to its new name. When both names hold a database,
+    /// or a new side file has no new database to go with, nothing is moved: SQLite could pair
+    /// a database with the wrong log, so it is said and left for the person to resolve.
+    private static func renameEarlierStore(in dir: URL, _ fm: FileManager) throws {
+        let base = "-phone.db"
+        func url(_ name: String, _ suffix: String) -> URL { dir.appendingPathComponent(name + base + suffix) }
+        let oldMain = fm.fileExists(atPath: url("demios", "").path)
+        let newMain = fm.fileExists(atPath: url("almend", "").path)
+        let newSide = ["-wal", "-shm"].contains { fm.fileExists(atPath: url("almend", $0).path) }
+        if oldMain && newMain {
+            throw StoreRenameError.both
+        }
+        if newSide && !newMain {
+            throw StoreRenameError.orphanedSideFile
+        }
+        guard oldMain else { return }
+        for suffix in ["-wal", "-shm", ""] where fm.fileExists(atPath: url("demios", suffix).path) {
+            try fm.moveItem(at: url("demios", suffix), to: url("almend", suffix))
+        }
     }
 
     func reloadPaired() {
@@ -121,5 +136,20 @@ final class AppModel {
         online = false
         lastList = nil
         waiting = .loading
+    }
+}
+
+/// Why the earlier database can't be renamed.
+enum StoreRenameError: LocalizedError {
+    case both
+    case orphanedSideFile
+
+    var errorDescription: String? {
+        switch self {
+        case .both:
+            return "This phone holds two databases, demios-phone.db and almend-phone.db. Almend didn't choose between them, so nothing was changed. Remove the app and install it again to start fresh, and pair it with your Node again."
+        case .orphanedSideFile:
+            return "This phone holds a leftover almend-phone.db-wal or -shm file with no database, so nothing was changed. Remove the app and install it again to start fresh, and pair it with your Node again."
+        }
     }
 }
