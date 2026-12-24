@@ -58,6 +58,10 @@ pub struct TagParser {
     /// Why a tool call was refused instead of shown or run: the answer holds a call that
     /// couldn't run, and the caller fails the turn with this message.
     refused: Option<&'static str>,
+    /// Where the answer's text stands, to tell a tag written as an example from a call: inside
+    /// a code fence, and the current line so far.
+    in_fence: bool,
+    line: String,
 }
 
 impl Default for TagParser {
@@ -82,6 +86,8 @@ impl TagParser {
             calls: 0,
             tools: true,
             refused: None,
+            in_fence: false,
+            line: String::new(),
         }
     }
 
@@ -201,7 +207,10 @@ impl TagParser {
             return;
         }
         match self.state {
-            State::Text => out.push(StreamEvent::TextDelta { text: s.into() }),
+            State::Text => {
+                self.track(s);
+                out.push(StreamEvent::TextDelta { text: s.into() });
+            }
             State::Think => out.push(StreamEvent::ReasoningDelta { text: s.into() }),
             State::Tool => self.tool_buf.push_str(s),
             State::Probe => {}
@@ -212,6 +221,12 @@ impl TagParser {
     fn transition(&mut self, tag: &str, out: &mut Vec<StreamEvent>) {
         self.state = match tag {
             THINK_OPEN => State::Think,
+            // With tools off, a tag in a code fence or code span, or not at the start of a
+            // line, is the model writing about the tag: text.
+            TOOL_OPEN if !self.tools && self.written_as_example() => {
+                self.emit(TOOL_OPEN, out);
+                State::Text
+            }
             TOOL_OPEN => {
                 self.tool_buf.clear();
                 State::Tool
@@ -227,6 +242,25 @@ impl TagParser {
             }
             _ => State::Text,
         };
+    }
+
+    /// Keeps `in_fence` and `line` up to date with text shown.
+    fn track(&mut self, s: &str) {
+        for part in s.split_inclusive('\n') {
+            self.line.push_str(part);
+            if part.ends_with('\n') {
+                if self.line.trim_start().starts_with("```") {
+                    self.in_fence = !self.in_fence;
+                }
+                self.line.clear();
+            }
+        }
+    }
+
+    /// Whether a tag now is inside a code fence or an open code span, or follows text on its
+    /// line.
+    fn written_as_example(&self) -> bool {
+        self.in_fence || self.line.matches('`').count() % 2 == 1 || !self.line.trim().is_empty()
     }
 
     /// `closed`: the closing tag was seen (not the end of the answer). With tools off, a mention
@@ -248,7 +282,9 @@ impl TagParser {
                 });
             }
             // Written as a call but unreadable: never shown as the answer.
-            None if looks_like_call(&raw) => self.refused = Some(UNREADABLE),
+            None if looks_like_call(&raw) => {
+                self.refused = Some(if closed { UNREADABLE } else { CUT_OFF });
+            }
             // Prose that mentions the tag: shown.
             None => out.push(StreamEvent::TextDelta {
                 text: format!("{TOOL_OPEN}{raw}{}", if closed { TOOL_CLOSE } else { "" }),
@@ -259,6 +295,7 @@ impl TagParser {
 
 const NO_TOOLS: &str = "The model tried to call a tool, but no tools were offered for this \
                         answer, so nothing ran.";
+const CUT_OFF: &str = "The answer ended in the middle of a tool call, so nothing ran.";
 const UNREADABLE: &str = "The model wrote a tool call that could not be read, so nothing ran.";
 
 /// Text that is an attempt at a call: JSON with a `name` key.
@@ -502,6 +539,39 @@ mod tests {
             .collect();
         assert_eq!(text, "Use <tool_call> to call a tool");
         assert_eq!(p.refused(), None);
+    }
+
+    #[test]
+    fn a_tag_written_as_an_example_is_text_without_tools() {
+        for text in [
+            "Like this:\n```\n<tool_call>{\"name\":\"a\",\"arguments\":{}}</tool_call>\n```\nDone.",
+            "Write `<tool_call>{\"name\":\"a\"}</tool_call>` to call.",
+            "You write <tool_call>{\"name\":\"a\"}</tool_call> in the answer.",
+        ] {
+            let mut p = TagParser::new().with_tools(false);
+            let mut ev = p.push(text);
+            ev.extend(p.finish());
+            assert_eq!(visible(&ev), text);
+            assert_eq!(p.refused(), None, "{text}");
+        }
+        // A call at the start of a line, outside any fence, is still refused.
+        let mut p = TagParser::new().with_tools(false);
+        p.push("Sure.\n<tool_call>{\"name\":\"a\",\"arguments\":{}}</tool_call>");
+        p.finish();
+        assert_eq!(p.refused(), Some(NO_TOOLS));
+        // After a closed fence the next line is a call again.
+        let mut p = TagParser::new().with_tools(false);
+        p.push("```\nx\n```\n<tool_call>{\"name\":\"a\"}</tool_call>");
+        p.finish();
+        assert_eq!(p.refused(), Some(NO_TOOLS));
+    }
+
+    #[test]
+    fn a_call_cut_off_says_so_and_is_not_called_unreadable() {
+        let mut p = TagParser::new();
+        p.push("<tool_call>{\"name\":\"artifact_create\",\"arguments\":{\"content\":\"abc");
+        p.finish();
+        assert_eq!(p.refused(), Some(CUT_OFF));
     }
 
     #[test]

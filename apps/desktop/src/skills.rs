@@ -714,6 +714,66 @@ mod tests {
         }
     }
 
+    /// The inline code spans of `text`, line by line: a stray backtick spoils only its own
+    /// line, and fenced blocks (templates, code) are skipped.
+    fn code_spans(text: &str) -> Vec<String> {
+        let (mut spans, mut fenced) = (vec![], false);
+        for line in text.lines() {
+            if line.trim_start().starts_with("```") {
+                fenced = !fenced;
+                continue;
+            }
+            if !fenced {
+                // Only a span that closes on its line counts.
+                let parts: Vec<&str> = line.split('`').collect();
+                spans.extend(
+                    (1..parts.len().saturating_sub(1))
+                        .step_by(2)
+                        .map(|i| parts[i].to_string()),
+                );
+            }
+        }
+        spans
+    }
+
+    /// The capability id a code span names, when it names a tool: `artifact_guide(..)`,
+    /// `artifact.update`, `web_search`. A span that isn't tool-shaped has none.
+    fn tool_id(span: &str) -> Option<String> {
+        const NAMESPACES: [&str; 6] = ["artifact", "data", "contrast", "blocks", "memory", "web"];
+        let name = span.split('(').next().unwrap();
+        if name.is_empty()
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '.')
+        {
+            return None;
+        }
+        if let Some(id) = crate::artifacts::capability_id(name) {
+            return Some(id);
+        }
+        let (space, rest) = name.split_once(['.', '_'])?;
+        (NAMESPACES.contains(&space) && !rest.is_empty()).then(|| format!("{space}.{rest}"))
+    }
+
+    #[test]
+    fn the_skill_test_reads_tool_names_the_way_it_says() {
+        // An unbalanced backtick spoils only its own line; fenced code is skipped.
+        let text = "Call `artifact_guide(\"x\")` now.\nA stray ` here.\n```\n`web_search`\n```\nThen `artifact.update`.";
+        assert_eq!(
+            code_spans(text),
+            ["artifact_guide(\"x\")", "artifact.update"]
+        );
+        assert_eq!(tool_id("web_search").as_deref(), Some("web.search"));
+        assert_eq!(
+            tool_id("artifact.update").as_deref(),
+            Some("artifact.update")
+        );
+        assert_eq!(tool_id("data_profile").as_deref(), Some("data.profile"));
+        assert_eq!(tool_id("window.almend.storage"), None);
+        assert_eq!(tool_id(".save"), None);
+        assert_eq!(tool_id("Label"), None);
+    }
+
     /// A skill's text must not tell the model to call a tool the skill's `allowed-tools` turns
     /// off (`artifact_guide` in a skill with `allowed-tools: []` was the bug: the chat had no
     /// tools, and the model wrote its call as text). An empty list is for a text-only skill,
@@ -724,7 +784,8 @@ mod tests {
         let dir = crate::agent::skills_dir(None)
             .expect("repo skills/")
             .join("library");
-        let (mut checked, mut skills) = (0, 0);
+        let mut counts = std::collections::HashMap::<String, usize>::new();
+        let mut skills = 0;
         for entry in std::fs::read_dir(&dir).unwrap() {
             let folder = entry.unwrap().path();
             let file = folder.join(dn_agent::chat_skill::SKILL_FILE);
@@ -735,26 +796,16 @@ mod tests {
             let mut texts = vec![skill.instructions.clone()];
             texts.extend(dn_agent::chat_skill::load_local(&folder, &skill).unwrap());
             for text in &texts {
-                for token in text.split('`').skip(1).step_by(2) {
-                    // A name like `artifact_guide`; `artifact_guide("x")` is read by its name.
-                    let name = token.split('(').next().unwrap();
-                    let looks_like_tool = !name.is_empty()
-                        && name.contains('_')
-                        && name
-                            .chars()
-                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
-                    let Some(id) = looks_like_tool
-                        .then(|| crate::artifacts::capability_id(name))
-                        .flatten()
-                    else {
+                for token in code_spans(text) {
+                    let Some(id) = tool_id(&token) else {
                         continue;
                     };
                     assert!(
                         allow.allows(&id),
-                        "{}: the text says to use `{name}`, but allowed-tools has no `{id}`",
+                        "{}: the text says to use `{token}`, but allowed-tools has no `{id}`",
                         skill.name
                     );
-                    checked += 1;
+                    *counts.entry(skill.name.clone()).or_default() += 1;
                 }
             }
             // The local file's list is not read by the app (the skill's is), so it must match.
@@ -788,10 +839,20 @@ mod tests {
             }
         }
         assert!(skills >= 9, "found {skills} bundled skills");
-        assert!(
-            checked >= 4,
-            "the check found no tool names to test: {checked}"
-        );
+        // Tool names each skill's text (full and local) puts in backticks: a skill that loses
+        // its mentions, or a reader that stops finding them, fails here.
+        for (skill, at_least) in [
+            ("artifact-design", 1),
+            ("artifact-checklist", 1),
+            ("design-review", 2),
+            ("analyze-data-file", 2),
+        ] {
+            let found = counts.get(skill).copied().unwrap_or(0);
+            assert!(
+                found >= at_least,
+                "{skill}: found {found} tool names, expected {at_least}"
+            );
+        }
     }
 
     #[test]

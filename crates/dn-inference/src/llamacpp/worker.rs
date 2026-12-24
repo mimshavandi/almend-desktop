@@ -667,6 +667,10 @@ impl Emitter<'_, '_> {
             if matches!(&self.parser, Reader::Harmony(h) if h.stopped()) {
                 return Flow::Stop(FinishReason::Stop);
             }
+            // A call that can't run: stop writing; the turn fails with the reason.
+            if self.parser.refused().is_some() {
+                return Flow::Stop(FinishReason::Stop);
+            }
         }
         self.reasoning += usize::from(self.parser.reasoning());
         if self.generated >= self.max_new {
