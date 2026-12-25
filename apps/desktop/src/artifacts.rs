@@ -259,7 +259,7 @@ pub struct ArtifactView {
     pub versions: Vec<VersionView>,
 }
 
-fn store_error(e: ArtifactError) -> IpcError {
+pub(crate) fn store_error(e: ArtifactError) -> IpcError {
     match e {
         ArtifactError::NotFound { .. }
         | ArtifactError::NotInChat { .. }
@@ -441,6 +441,13 @@ pub fn list(state: &AppState, conversation_id: Id) -> IpcResult<Vec<ArtifactSumm
 pub fn get(state: &AppState, conversation_id: Id, artifact_id: Id) -> IpcResult<ArtifactView> {
     let db = state.db()?;
     let store = ArtifactStore::new(&db);
+    // A deleted artifact (in its Undo period) is told apart, so the chat's card can say so.
+    if store.is_removed(artifact_id).map_err(store_error)? {
+        return Err(IpcError::new(
+            "artifact_deleted",
+            "This artifact was deleted.",
+        ));
+    }
     if !store
         .exists_in(artifact_id, conversation_id)
         .map_err(store_error)?
@@ -495,6 +502,35 @@ pub fn rollback(
             .map_err(store_error)?;
     }
     get(state, conversation_id, artifact_id)
+}
+
+/// The person's own name for an artifact (the library's Rename). Blocking.
+pub fn rename(
+    state: &AppState,
+    conversation_id: Id,
+    artifact_id: Id,
+    title: &str,
+) -> IpcResult<ArtifactSummary> {
+    let db = state.db()?;
+    ArtifactStore::new(&db)
+        .rename(conversation_id, artifact_id, title)
+        .map_err(store_error)
+}
+
+/// Hides an artifact until the next start (the library's Delete, with Undo). Blocking.
+pub fn delete(state: &AppState, conversation_id: Id, artifact_id: Id) -> IpcResult<()> {
+    let db = state.db()?;
+    ArtifactStore::new(&db)
+        .remove(conversation_id, artifact_id)
+        .map_err(store_error)
+}
+
+/// Undo for [`delete`]. Blocking.
+pub fn restore(state: &AppState, conversation_id: Id, artifact_id: Id) -> IpcResult<()> {
+    let db = state.db()?;
+    ArtifactStore::new(&db)
+        .restore(conversation_id, artifact_id)
+        .map_err(store_error)
 }
 
 // ---- the model side
@@ -570,6 +606,8 @@ pub struct RunTools {
     /// `search_chats` (#346): `None` for a model without tool calls. Offered per call only when
     /// the manifest allows it and the chat may search (see [`crate::chat_search`]).
     pub chats: Option<crate::chat_search::ChatSearch>,
+    /// Where this run's calls of the tools above are listed as activity. `None` in tests.
+    pub activity: Option<Arc<dn_tools::Executor>>,
 }
 
 /// What a run has read, and whether a tool result may reach its model (ADR-0022 §2, §4).
@@ -773,7 +811,10 @@ impl ToolExecutor for RunTools {
                 ctx.origins = ctx.origins.union(&g.read());
             }
             let ctx = &ctx;
-            let out = self.execute_inner(call, ctx).await?;
+            let epoch = self.activity.as_ref().map(|e| e.activity_epoch());
+            let result = self.execute_inner(call, ctx).await;
+            self.record_activity(call, ctx, epoch, &result);
+            let out = result?;
             Ok(match &self.gate {
                 Some(g) => g.admit(g.stamp(call, out)),
                 None => out,
@@ -782,7 +823,48 @@ impl ToolExecutor for RunTools {
     }
 }
 
+/// How the activity list names one of the app's own tools, and whether it handles the
+/// person's own content (then its row keeps only a fingerprint of what it was given).
+fn builtin_listing(name: &str) -> (&'static str, bool) {
+    match name {
+        n if n == dn_tools::contrast::TOOL_NAME => ("Contrast check", false),
+        n if n == crate::blocks::TOOL_NAME => ("Show a chart or block", true),
+        n if n == crate::chat_search::TOOL_NAME => ("Search earlier chats", true),
+        n if crate::data_tools::is_data_tool(n) => ("Read a data file", true),
+        _ => ("Make or change an artifact", true),
+    }
+}
+
 impl RunTools {
+    /// Lists a call of one of the app's own tools in the activity list, as a tool server's
+    /// call is listed. It never fails the call.
+    fn record_activity(
+        &self,
+        call: &ToolCall,
+        ctx: &ToolContext,
+        epoch: Option<u64>,
+        result: &Result<ToolOutput, CoreError>,
+    ) {
+        let (Some(exec), Some(epoch)) = (&self.activity, epoch) else {
+            return;
+        };
+        // An incognito chat leaves nothing behind, not even the fact that a tool ran.
+        if ctx.incognito || !self.is_own_tool(&call.name) {
+            return;
+        }
+        let (title, sensitive) = builtin_listing(&call.name);
+        exec.record_builtin_activity(dn_tools::BuiltinCall {
+            conversation_id: ctx.conversation_id.map(|c| c.to_string()),
+            tool: call.name.clone(),
+            title: title.to_owned(),
+            sensitive,
+            arguments: call.arguments.clone(),
+            failed: !matches!(result, Ok(o) if !o.is_error),
+            origins: ctx.origins.clone(),
+            epoch,
+        });
+    }
+
     fn execute_inner<'a>(
         &'a self,
         call: &'a ToolCall,

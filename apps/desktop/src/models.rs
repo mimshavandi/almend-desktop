@@ -973,6 +973,7 @@ mod tests {
         .unwrap()
         .unwrap();
         let mut stream = backend.chat(ChatRequest {
+            thinking: None,
             model,
             messages: vec![ChatMessage::text(Role::User, "hi")],
             tools: vec![dn_core::chat::ToolSpec {

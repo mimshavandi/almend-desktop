@@ -569,6 +569,7 @@ mod tests {
                 conversation_id: Some(conv),
             }),
             chats: None,
+            activity: None,
         };
         let ctx = |conv: Id, run: Id, incognito: bool| ToolContext {
             agent_id: "assistant.default".into(),

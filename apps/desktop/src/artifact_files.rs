@@ -451,7 +451,7 @@ async fn recheck(alive: &crate::artifact_model::Alive) -> Result<(), BridgeError
 /// Writes `bytes` to a new file next to `path` (mode 0644: never executable, whatever `path`
 /// held before), marks it as downloaded, and renames it over `path`. A symlink at `path` is
 /// replaced, not followed. A place that can't take the mark gets nothing.
-fn write_marked(path: &Path, bytes: &[u8]) -> Result<(), BridgeError> {
+pub(crate) fn write_marked(path: &Path, bytes: &[u8]) -> Result<(), BridgeError> {
     use std::io::Write;
     let dir = path
         .parent()

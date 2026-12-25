@@ -1604,6 +1604,7 @@ mod tests {
             let mut result = msg(Role::Tool, evil);
             result.tool_call_id = Some("c1".into());
             ChatRequest {
+                thinking: None,
                 model: "local:x".parse().unwrap(),
                 messages: vec![msg(Role::System, evil), msg(Role::User, evil), call, result],
                 tools: vec![ToolSpec {
@@ -1668,6 +1669,7 @@ mod tests {
             input_schema: serde_json::json!({"type": "object"}),
         };
         let req = ChatRequest {
+            thinking: None,
             model: "local:x".parse().unwrap(),
             messages: vec![ChatMessage::text(Role::User, "w?"), call, res],
             tools: vec![tool],

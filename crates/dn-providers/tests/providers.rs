@@ -22,6 +22,7 @@ fn cfg(id: &str, kind: ProviderKind, base: &str) -> ProviderConfig {
 
 fn request(model: &str, caller: &str) -> ChatRequest {
     ChatRequest {
+        thinking: None,
         model: model.parse().unwrap(),
         messages: vec![
             ChatMessage::text(Role::System, "Be brief."),

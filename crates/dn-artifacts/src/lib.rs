@@ -7,6 +7,7 @@
 //! [`dn_core::artifact`].
 
 pub mod assets;
+pub mod design;
 pub mod doc;
 pub mod error;
 pub mod files;
@@ -19,9 +20,10 @@ pub mod store;
 pub use error::{ArtifactError, Result};
 pub use protocol::{
     ARTIFACT_LIBRARIES, execute_tool_call, op_from_tool_call, tool_result, tool_specs,
+    tool_specs_with_design,
 };
 pub use storage::{ArtifactData, Grant, MAX_KEY_BYTES, MAX_STORAGE_BYTES};
 pub use store::{
-    Applied, ArtifactStore, ArtifactSummary, OpContext, migrations, origins_present,
-    remove_by_origin, type_name,
+    Applied, ArtifactStore, ArtifactSummary, EXCERPT_CHARS, LibraryEntry, OpContext, migrations,
+    origins_present, remove_by_origin, type_name,
 };
