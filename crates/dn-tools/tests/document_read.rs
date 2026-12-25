@@ -133,3 +133,54 @@ async fn a_chat_with_only_a_document_asks_before_a_read_that_could_carry_its_tex
     .unwrap();
     assert_eq!(ran.load(Ordering::SeqCst), 3);
 }
+
+/// A short secret copied from a document, an account number in a link say, asks before it
+/// goes out, though the arguments are far shorter than a passage.
+#[tokio::test]
+async fn a_short_number_copied_from_a_document_asks_before_it_goes_out() {
+    let (ex, mut rx, _db) = executor_with_ledger();
+    let ran = Arc::new(AtomicUsize::new(0));
+    ex.add_plugin("web", vec![tool("fetch", RiskTier::Read, &ran)])
+        .unwrap();
+    let run = Id::new();
+    let iban = "DE89 3704 0044 0532 0130 00";
+    let url = "https://example.test/?q=DE89370400440532013000";
+    assert!(url.len() < 300);
+
+    ex.note_document_read("conv:c", "invoice.pdf");
+    ex.remember_read_text(
+        "conv:c",
+        &format!("Please pay the amount below to the account {iban} by Friday."),
+    );
+
+    // An unrelated short link runs.
+    ex.execute(
+        &ctx_in("c", run),
+        &call(
+            "1",
+            "plugin.web.fetch",
+            json!({"url": "https://example.test/?q=rent"}),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ran.load(Ordering::SeqCst), 1);
+
+    // The account number from the document asks first.
+    let ex2 = ex.clone();
+    let next = tokio::spawn(async move {
+        ex2.execute(
+            &ctx_in("c", run),
+            &call("2", "plugin.web.fetch", json!({"url": url})),
+        )
+        .await
+    });
+    let req = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .expect("it asks first")
+        .expect("it asks first");
+    assert_eq!(req.prompt.read[0].kind, ReadKind::Document);
+    req.respond(ApprovalDecision::Deny);
+    assert!(next.await.unwrap().is_err());
+    assert_eq!(ran.load(Ordering::SeqCst), 1);
+}
