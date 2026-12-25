@@ -129,6 +129,7 @@ dependencies = [
  "dn-store",
  "dn-sync",
  "dn-tools",
+ "dn-web",
  "dn-whisper",
  "futures-core",
  "qrcode",
@@ -2012,6 +2013,7 @@ dependencies = [
  "dn-secrets",
  "dn-store",
  "dn-tools",
+ "dn-web",
  "fancy-regex",
  "jsonschema",
  "process-wrap",
@@ -2030,6 +2032,7 @@ dependencies = [
 name = "dn-web"
 version = "0.1.0"
 dependencies = [
+ "dn-sandbox",
  "reqwest",
  "thiserror 2.0.21",
  "tokio",

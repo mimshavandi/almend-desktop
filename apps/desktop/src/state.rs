@@ -569,6 +569,18 @@ impl AppState {
             }
             Err(e) => tracing::warn!("activity won't be recorded: {e}"),
         }
+        // The built-in web tool (#369). Without it, chats have no web access, and the log says so.
+        match dn_web::Fetcher::new(dn_web::FetcherConfig::default()) {
+            Ok(fetcher) => {
+                if let Err(e) = executor.add_plugin(
+                    dn_tools::web::WEB_PLUGIN,
+                    dn_tools::web::web_tools(Arc::new(fetcher)),
+                ) {
+                    tracing::warn!("the web tool isn't available: {e}");
+                }
+            }
+            Err(e) => tracing::warn!("the web tool isn't available: {e}"),
+        }
         // The activity list's fingerprint key lives in the keychain, never in the database.
         executor.set_activity_key_store(Arc::new(dn_tools::DnSecrets(Arc::clone(&keys.store))));
         // Activity past its 90 days goes at start (and every hour after, with the other

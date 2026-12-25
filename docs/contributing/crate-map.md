@@ -53,7 +53,7 @@ apps/desktop (Tauri shell)        apps/cli (`dn`)        apps/ios (Swift, uses d
 | `dn-memory` | The memory store: items with scope, trust and sources, the pending queue, purge by source. | `dn-agent`, `dn-core`, `dn-knowledge`, `dn-store` |
 | `dn-data` | Tabular files (CSV, XLSX, XLS, ODS) to a computed fact sheet the model quotes. | `dn-core` |
 | `dn-blocks` | Inline blocks (chart, KPI, table and others) as A2UI data, checked against a schema generated from the catalogue. No other crate depends on it yet. | none |
-| `dn-web` | Web search providers and the local page fetcher with a private-network guard. No other crate depends on it yet. | none |
+| `dn-web` | Web search providers and the local page fetcher with a private-network guard (address rules shared with `dn-sandbox`), and the page outline. `dn-tools` builds the `web.fetch` tool on it. | none |
 | `dn-outlook` | Read-only Outlook mail and calendar through Microsoft Graph, as in-process tools. No other crate depends on it yet. | `dn-agent`, `dn-core`, `dn-tools` |
 | `dn-jobs` | Background jobs: scheduler, missed runs, held approvals, run history. Used by the app and the Node. | `dn-core`, `dn-plugin-api`, `dn-store` |
 | `dn-addons` | The add-on host's parts shared by the app and the Node: ownership and consent tables, loading guards. | `dn-core`, `dn-jobs`, `dn-plugin-api`, `dn-secrets`, `dn-store`, `dn-sync` |

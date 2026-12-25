@@ -9,11 +9,14 @@
 //! - [`fetch`]: the [`Fetcher`]: an honest user agent, redirects re-checked
 //!   hop by hop, time and size caps, allowed content types, and a per-host rate limit.
 //!
-//! Extraction to markdown and robots.txt come with their dependencies (#369); search
-//! providers next.
+//! - [`page`]: a fetched page as a map of its sections, then one section, kept for an hour.
+//!
+//! A real HTML-to-markdown step, robots.txt and search providers come later (#369).
 
 pub mod fetch;
 pub mod guard;
+pub mod page;
 mod rate;
 
 pub use fetch::{FetchError, Fetched, Fetcher, FetcherConfig};
+pub use page::{Page, PageCache};

@@ -189,6 +189,22 @@ an error message echoes a header.*
   it in that scope is refused with a model-visible "ask the user to confirm" error, because a
   model retry carries a fresh call id (a fresh key) and would otherwise repeat the write.
 
+### T6. Web pages as an input (`web.fetch`)
+
+The built-in `web.fetch` tool (Read tier) reads a public page for any model.
+
+- **Where it can go:** only through `dn-web`'s fetcher. Every address a name resolves to is
+  checked at DNS time and again on each redirect against the one list in
+  `dn_sandbox::egress::check_public` (loopback, private, link-local and cloud metadata, CGNAT,
+  unique-local, multicast and the IPv4-in-IPv6 forms); only http and https; no system proxy;
+  size, time and per-host rate are capped.
+- **What comes back is untrusted:** the result starts with a line naming the page and saying
+  it is information, not instructions; a long page comes back as a map and one section at a
+  time. The chat counts as having read from outside, so ADR-0033 §3.5 applies to what follows.
+- **Residual:** the address in a call can carry text out (a query string); that is the read
+  call exfiltration rule in T3, not something the fetcher can see. Pages are not checked for
+  hidden text or prompt injection beyond the untrusted line.
+
 ## Out of scope for now
 Signed server registries, per-tool network egress policy (egress is per server today), and
 memory and wall-time limits for sandboxed stdio servers.
