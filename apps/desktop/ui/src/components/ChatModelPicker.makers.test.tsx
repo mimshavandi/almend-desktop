@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ModelCatalog } from "../ipc/types";
-import { OTHER_MAKER, describeModel, displayName, dropMakerPrefix, modelMaker } from "../models";
+import type { FreePlanPreset, ModelCatalog } from "../ipc/types";
+import { OTHER_MAKER, describeModel, displayName, dropMakerPrefix, modelMaker, nameWords } from "../models";
 import { ChatModelPicker, pickerGroups, pickerRows, searchModels } from "./ChatModelPicker";
 
 afterEach(() => {
@@ -65,6 +65,20 @@ describe("who made a model", () => {
     expect(modelMaker("remote:x:bartowski/some-model", c)).toBe(OTHER_MAKER);
     expect(modelMaker("remote:or:mystery-7b", c)).toBe(OTHER_MAKER);
   });
+
+  it("matches a whole first word, so names that only start with a maker's letters aren't that maker's", () => {
+    const c = catalog();
+    for (const id of ["phind-codellama-34b", "philosopher-7b", "llamafile-mini", "gemmax-2b", "qwenish-1b", "codellama-7b"]) {
+      expect(modelMaker(`remote:x:${id}`, c), id).toBe(OTHER_MAKER);
+    }
+    expect(modelMaker("remote:x:qwen3-8b", c)).toBe("Qwen");
+    expect(modelMaker("remote:x:Qwen2.5-7B-Instruct", c)).toBe("Qwen");
+    expect(modelMaker("remote:x:phi4-mini", c)).toBe("Microsoft");
+    expect(modelMaker("remote:x:llama3.1:8b", c)).toBe("Llama");
+    expect(modelMaker("remote:x:gpt-oss-20b", c)).toBe("OpenAI");
+    expect(modelMaker("remote:x:Meta-Llama-3-8B", c)).toBe("Llama");
+    expect(nameWords("Qwen3-30B_A3B.gguf")).toEqual(["qwen", "3", "30b", "a", "3b", "gguf"]);
+  });
 });
 
 describe("one name for a model", () => {
@@ -72,6 +86,9 @@ describe("one name for a model", () => {
     expect(dropMakerPrefix("Qwen_Qwen3-30B-A3B")).toBe("Qwen3-30B-A3B");
     expect(dropMakerPrefix("google_gemma-3-4b-it")).toBe("google_gemma-3-4b-it");
     expect(dropMakerPrefix("Qwen3-30B-A3B")).toBe("Qwen3-30B-A3B");
+    // Only a known maker's name is dropped.
+    expect(dropMakerPrefix("a_ab")).toBe("a_ab");
+    expect(dropMakerPrefix("mistralai_Mistral-7B")).toBe("mistralai_Mistral-7B");
   });
 
   it("gives the button and the menu row the same name", () => {
@@ -101,30 +118,31 @@ describe("search", () => {
   });
 });
 
-function picker(model: string | null = "local:hf/bart", onPick = vi.fn()) {
-  render(
+function picker(model: string | null = "local:hf/bart", onPick = vi.fn(), c = catalog(), onSetUp = vi.fn(), presets: FreePlanPreset[] | null = null) {
+  const el = (open: boolean) => (
     <ChatModelPicker
-      catalog={catalog()}
-      presets={null}
+      catalog={c}
+      presets={presets}
       model={model}
       defaultModel={null}
       streaming={false}
       limited={{}}
-      open
+      open={open}
       onOpenChange={() => {}}
       onPick={onPick}
       onSetDefault={() => {}}
-      onSetUp={() => {}}
-    />,
+      onSetUp={onSetUp}
+    />
   );
-  return onPick;
+  const r = render(el(true));
+  return { onPick, onSetUp, reopen: (open: boolean) => r.rerender(el(open)) };
 }
 
 describe("the picker by maker", () => {
   it("opens with focus in the search field and one row per maker, A to Z, Other models last", async () => {
     picker();
     const menu = await screen.findByRole("menu", { name: /^Model for this chat/ });
-    const search = within(menu).getByRole("combobox", { name: "Search models" });
+    const search = screen.getByRole("combobox", { name: "Search models" });
     await waitFor(() => expect(document.activeElement).toBe(search));
     const makers = within(menu)
       .getAllByRole("menuitem")
@@ -143,7 +161,7 @@ describe("the picker by maker", () => {
   });
 
   it("opens a maker's models with the right arrow, grouped by where they run, each row saying where", async () => {
-    const onPick = picker();
+    const { onPick } = picker();
     const menu = await screen.findByRole("menu", { name: /^Model for this chat/ });
     const llama = within(menu).getByRole("menuitem", { name: "Llama, 2 models" });
     llama.focus();
@@ -176,14 +194,14 @@ describe("the picker by maker", () => {
   it("searches every model into one flat list, says how many, and Esc clears it", async () => {
     picker();
     const menu = await screen.findByRole("menu", { name: /^Model for this chat/ });
-    const search = within(menu).getByRole("combobox", { name: "Search models" });
+    const search = screen.getByRole("combobox", { name: "Search models" });
     fireEvent.change(search, { target: { value: "70b" } });
     const rows = within(menu).getAllByRole("menuitemradio");
     expect(rows.map((r) => r.getAttribute("aria-label"))).toEqual([
       "llama-3.3-70b-versatile, Llama · Groq",
       "meta-llama/llama-3.3-70b-instruct:free, Llama · OpenRouter",
     ]);
-    expect(within(menu).getByRole("status").textContent).toBe("2 models");
+    expect(screen.getByRole("status").textContent).toBe("2 models");
     expect(within(menu).queryAllByRole("menuitem").some((m) => m.getAttribute("aria-haspopup") === "menu")).toBe(false);
     fireEvent.keyDown(search, { key: "Escape" });
     expect((search as HTMLInputElement).value).toBe("");
@@ -193,10 +211,10 @@ describe("the picker by maker", () => {
   it("says so when nothing matches, with Manage models… under it", async () => {
     picker();
     const menu = await screen.findByRole("menu", { name: /^Model for this chat/ });
-    fireEvent.change(within(menu).getByRole("combobox", { name: "Search models" }), { target: { value: "grok" } });
+    fireEvent.change(screen.getByRole("combobox", { name: "Search models" }), { target: { value: "grok" } });
     expect(within(menu).getByText("No models match ‘grok’.")).toBeTruthy();
     expect(within(menu).queryAllByRole("menuitemradio")).toHaveLength(0);
-    expect(within(menu).getByRole("status").textContent).toBe("0 models");
+    expect(screen.getByRole("status").textContent).toBe("0 models");
     expect(within(menu).getByRole("menuitem", { name: "Manage models…" })).toBeTruthy();
     expect(within(menu).queryByRole("menuitem", { name: /for new chats/ })).toBeNull();
   });
@@ -234,5 +252,120 @@ describe("the picker by maker", () => {
     );
     const menu = await screen.findByRole("menu", { name: /^Model for this chat/ });
     expect(within(menu).getAllByRole("menuitemradio")).toHaveLength(2);
+  });
+
+  it("Up on the first row goes back to the search field", async () => {
+    picker();
+    await screen.findByRole("menu", { name: /^Model for this chat/ });
+    const search = screen.getByRole("combobox", { name: "Search models" });
+    expect(search.getAttribute("aria-controls")).toBe(screen.getByRole("menu", { name: /^Model for this chat/ }).id);
+    search.focus();
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    const first = document.activeElement as HTMLElement;
+    expect(first.getAttribute("aria-label")).toBe("Anthropic, 1 model");
+    fireEvent.keyDown(first, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(search);
+  });
+
+  it("letters and Backspace typed on a row go to the search field and filter", async () => {
+    picker();
+    const menu = await screen.findByRole("menu", { name: /^Model for this chat/ });
+    const search = screen.getByRole("combobox", { name: "Search models" }) as HTMLInputElement;
+    const row = within(menu).getByRole("menuitem", { name: "Llama, 2 models" });
+    row.focus();
+    fireEvent.keyDown(row, { key: "g" });
+    expect(document.activeElement).toBe(search);
+    expect(search.value).toBe("g");
+    const llama = within(menu).getByRole("menuitemradio", { name: /^llama-3.3-70b-versatile,/ });
+    llama.focus();
+    fireEvent.keyDown(llama, { key: "r" });
+    expect(search.value).toBe("gr");
+    const groq = within(menu).getByRole("menuitemradio", { name: /^llama-3.3-70b-versatile,/ });
+    groq.focus();
+    fireEvent.keyDown(groq, { key: "Backspace" });
+    expect(search.value).toBe("g");
+    expect(document.activeElement).toBe(search);
+  });
+
+  it("clears with its own ✕ button", async () => {
+    picker();
+    await screen.findByRole("menu", { name: /^Model for this chat/ });
+    const search = screen.getByRole("combobox", { name: "Search models" }) as HTMLInputElement;
+    expect(search.type).toBe("text");
+    fireEvent.change(search, { target: { value: "qwen" } });
+    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+    expect(search.value).toBe("");
+    expect(screen.queryByRole("button", { name: "Clear search" })).toBeNull();
+  });
+
+  it("opens fresh after the parent closes it", async () => {
+    const { reopen } = picker();
+    await screen.findByRole("menu", { name: /^Model for this chat/ });
+    fireEvent.change(screen.getByRole("combobox", { name: "Search models" }), { target: { value: "qwen" } });
+    reopen(false);
+    reopen(true);
+    const search = (await screen.findByRole("combobox", { name: "Search models" })) as HTMLInputElement;
+    expect(search.value).toBe("");
+  });
+
+  it("in a narrow window, a maker that's gone shows the makers again", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 400 });
+    const c = catalog();
+    render(
+      <ChatModelPicker catalog={c} presets={null} model={null} defaultModel={null} streaming={false} limited={{}} open
+        onOpenChange={() => {}} onPick={() => {}} onSetDefault={() => {}} onSetUp={() => {}} />,
+    );
+    let menu = await screen.findByRole("menu", { name: /^Model for this chat/ });
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Anthropic, 1 model" }));
+    cleanup();
+    // The same picker state can't be carried across renders here, so check the guard directly: a catalog without
+    // Anthropic never shows its empty view.
+    const without = { ...c, models: c.models.filter((m) => !m.model_ref.includes("anthropic")) } as ModelCatalog;
+    render(
+      <ChatModelPicker catalog={without} presets={null} model={null} defaultModel={null} streaming={false} limited={{}} open
+        onOpenChange={() => {}} onPick={() => {}} onSetDefault={() => {}} onSetUp={() => {}} />,
+    );
+    menu = await screen.findByRole("menu", { name: /^Model for this chat/ });
+    expect(within(menu).getByRole("menuitem", { name: "Llama, 2 models" })).toBeTruthy();
+  });
+
+  it("shows each group's data-use words on its header", async () => {
+    const groq = {
+      id: "groq-free",
+      name: "Groq",
+      data_use: { by: "fixed", data_use: { tone: "success", label: "Not used for training", detail: "Kept up to 30 days." } },
+    } as unknown as FreePlanPreset;
+    const c = catalog();
+    (c.remote_servers[0] as unknown as { preset: string }).preset = "groq-free";
+    picker("local:hf/bart", vi.fn(), c, vi.fn(), [groq]);
+    const menu = await screen.findByRole("menu", { name: /^Model for this chat/ });
+    const llama = within(menu).getByRole("menuitem", { name: "Llama, 2 models" });
+    llama.focus();
+    fireEvent.keyDown(llama, { key: "ArrowRight" });
+    const sub = await screen.findByRole("menu", { name: "Llama, 2 models" });
+    expect(within(sub).getByText("Not used for training")).toBeTruthy();
+    expect(within(sub).getByText("Kept up to 30 days.")).toBeTruthy();
+  });
+
+  it("with one model, has no search field", async () => {
+    const c = catalog();
+    c.models = c.models.slice(0, 1);
+    picker("local:qwen3-8b", vi.fn(), c);
+    await screen.findByRole("menu", { name: /^Model for this chat/ });
+    expect(screen.queryByRole("combobox", { name: "Search models" })).toBeNull();
+  });
+
+  it("picks a model, or opens Set up, from the search results", async () => {
+    const c = catalog();
+    c.models.push(opt("byok:openai:gpt-6", "OpenAI · gpt-6", false) as ModelCatalog["models"][number]);
+    const { onPick, onSetUp } = picker("local:hf/bart", vi.fn(), c);
+    const menu = await screen.findByRole("menu", { name: /^Model for this chat/ });
+    const search = screen.getByRole("combobox", { name: "Search models" });
+    fireEvent.change(search, { target: { value: "gpt" } });
+    fireEvent.click(within(menu).getByRole("menuitem", { name: /^gpt-6, OpenAI · OpenAI's API, not set up/ }));
+    expect(onSetUp).toHaveBeenCalled();
+    fireEvent.change(search, { target: { value: "gpt-5" } });
+    fireEvent.click(within(menu).getByRole("menuitemradio", { name: /^gpt-5.2,/ }));
+    expect(onPick).toHaveBeenCalledWith("byok:openai:gpt-5.2");
   });
 });

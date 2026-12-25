@@ -9,8 +9,8 @@ import { TooltipProvider } from "./primitives";
 afterEach(cleanup);
 
 /** Types into the picker's search; the matches come up as one flat list. */
-const searchFor = (menu: HTMLElement, text: string) =>
-  fireEvent.change(within(menu).getByRole("combobox", { name: "Search models" }), { target: { value: text } });
+const searchFor = (_menu: HTMLElement, text: string) =>
+  fireEvent.change(screen.getByRole("combobox", { name: "Search models" }), { target: { value: text } });
 
 const LONG = "NVIDIA-Nemotron-3-Nano-Omni-30B-A3B-Reasoning-GGUF";
 

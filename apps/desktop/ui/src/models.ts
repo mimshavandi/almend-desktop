@@ -80,14 +80,15 @@ export function uploadLine(repo: string): string {
   return owner === null ? "From a file on this computer" : `From ${owner} on Hugging Face`;
 }
 
-/** "Qwen_Qwen3-30B-A3B" is "Qwen3-30B-A3B": a leading "Maker_" that repeats the start of the model's name is dropped
- * (some uploaders add it). Any other name is kept as it is. */
+/** "Qwen_Qwen3-30B-A3B" is "Qwen3-30B-A3B": a leading "Maker_" naming a known maker, repeated at the start of the
+ * model's name, is dropped (some uploaders add it). Any other name is kept as it is. */
 export function dropMakerPrefix(name: string): string {
   const i = name.indexOf("_");
   if (i <= 0) return name;
   const maker = name.slice(0, i).toLowerCase();
   const rest = name.slice(i + 1);
-  return rest.toLowerCase().startsWith(maker) ? rest : name;
+  const known = maker in MAKER_ORGS || maker in MAKER_WORDS;
+  return known && rest.toLowerCase().startsWith(maker) ? rest : name;
 }
 
 /**
@@ -120,25 +121,35 @@ const MAKER_ORGS: Record<string, string> = {
   anthropic: "Anthropic",
 };
 
-/** The start of a model's own name, and its maker. */
-const MAKER_NAMES: [string, string][] = [
-  ["qwen", "Qwen"],
-  ["qwq", "Qwen"],
-  ["llama", "Llama"],
-  ["meta-llama", "Llama"],
-  ["mistral", "Mistral"],
-  ["mixtral", "Mistral"],
-  ["ministral", "Mistral"],
-  ["devstral", "Mistral"],
-  ["codestral", "Mistral"],
-  ["magistral", "Mistral"],
-  ["gemma", "Google"],
-  ["gemini", "Google"],
-  ["phi", "Microsoft"],
-  ["deepseek", "DeepSeek"],
-  ["gpt-oss", "OpenAI"],
-  ["claude", "Anthropic"],
-];
+/** A model name's first word, and its maker. */
+const MAKER_WORDS: Record<string, string> = {
+  qwen: "Qwen",
+  qwq: "Qwen",
+  llama: "Llama",
+  mistral: "Mistral",
+  mixtral: "Mistral",
+  ministral: "Mistral",
+  devstral: "Mistral",
+  codestral: "Mistral",
+  magistral: "Mistral",
+  gemma: "Google",
+  gemini: "Google",
+  phi: "Microsoft",
+  deepseek: "DeepSeek",
+  claude: "Anthropic",
+};
+
+/** Makers named by a name's first two words. */
+const MAKER_TWO_WORDS: Record<string, string> = { "meta llama": "Llama", "gpt oss": "OpenAI" };
+
+/** A name's words, lower case: split on "-", "_", ".", "/", spaces, and where letters meet digits, so "qwen3" is
+ * "qwen", "3" and "phi4" is "phi", "4" ("phind" stays one word). */
+export function nameWords(name: string): string[] {
+  return name
+    .toLowerCase()
+    .split(/[-_./\s]+|(?<=[a-z])(?=\d)/)
+    .filter((w) => w !== "");
+}
 
 /** Each provider whose key is saved makes the models it lists. */
 const PROVIDER_MAKERS: Record<string, string> = { anthropic: "Anthropic", openai: "OpenAI", gemini: "Google" };
@@ -148,8 +159,9 @@ export const OTHER_MAKER = "Other models";
 
 /**
  * Who made a model, from what the model already says and never guessed beyond it: a provider key's own models are
- * that provider's; otherwise the owner part of its id or repository if that's a known maker, else the start of its
- * name matched against a short list, else "Other models".
+ * that provider's; otherwise the owner part of its id or repository if that's a known maker, else its name's first
+ * word (or first two) matched against a short list, else "Other models". The catalogue has no maker field, so its
+ * models follow the same rule.
  */
 export function modelMaker(ref: string, catalog: ModelCatalog | null): string {
   const [scheme, a = "", ...rest] = ref.split(":");
@@ -169,6 +181,7 @@ export function modelMaker(ref: string, catalog: ModelCatalog | null): string {
   }
   const org = owner === null ? undefined : MAKER_ORGS[owner.toLowerCase()];
   if (org !== undefined) return org;
-  const lower = dropMakerPrefix(name).toLowerCase();
-  return MAKER_NAMES.find(([start]) => lower.startsWith(start))?.[1] ?? OTHER_MAKER;
+  const words = nameWords(dropMakerPrefix(name));
+  const two = words.slice(0, 2).join(" ");
+  return MAKER_TWO_WORDS[two] ?? MAKER_WORDS[words[0] ?? ""] ?? OTHER_MAKER;
 }

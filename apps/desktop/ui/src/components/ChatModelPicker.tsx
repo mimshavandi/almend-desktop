@@ -6,8 +6,8 @@
 
 import * as RMenu from "@radix-ui/react-dropdown-menu";
 import * as RTooltip from "@radix-ui/react-tooltip";
-import { Check, ChevronDown, ChevronLeft, ChevronRight, Search } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Search, X } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { DataUse, FreePlanPreset, ModelCatalog } from "../ipc/types";
 import { OTHER_MAKER, describeModel, displayName, modelMaker, uploadLine } from "../models";
 import { DataUseBadge, OPENROUTER_MODEL_USE, dataUseFor, hostsLine } from "./FreePlans";
@@ -177,6 +177,7 @@ export function ChatModelPicker({
   const [openMaker, setOpenMaker] = useState<string | null>(null);
   const narrow = useNarrow();
   const search = useRef<HTMLInputElement>(null);
+  const listId = useId();
   const info = describeModel(model, catalog);
   const groups = catalog === null ? [] : pickerGroups(catalog, presets);
   const rows = catalog === null ? [] : pickerRows(groups, catalog);
@@ -186,6 +187,14 @@ export function ChatModelPicker({
   const name = `Model for this chat: ${info?.text ?? "No model"}.${use !== null ? ` ${use.label}.` : ""}`;
   const matches = searchModels(rows, query);
   const searching = query.trim() !== "";
+  // A maker that's no longer there (its last model removed) shows the makers again, not an empty list.
+  const shownMaker = openMaker !== null && makers.includes(openMaker) ? openMaker : null;
+  // However the menu closes (its own Esc, or the parent), it opens fresh next time.
+  useEffect(() => {
+    if (open) return;
+    setQuery("");
+    setOpenMaker(null);
+  }, [open]);
   // The menu opens with focus in the search field, after the menu has focused itself.
   useEffect(() => {
     if (!open) return;
@@ -193,12 +202,37 @@ export function ChatModelPicker({
     return () => window.clearTimeout(t);
   }, [open]);
 
-  const setOpen = (o: boolean) => {
-    if (!o) {
-      setQuery("");
-      setOpenMaker(null);
+  /** While the person types in the search field, a pointer resting over a row doesn't take focus from it. */
+  const keepTyping = (e: React.PointerEvent) => {
+    if (searching && document.activeElement === search.current) e.preventDefault();
+  };
+
+  /** Keys on a row: Up on the first row goes back to the search field; Home and End go to the first and last row;
+   * letters, digits and Backspace go to the field and filter, instead of the menu's type-ahead. Space and Enter
+   * still pick. */
+  const rowKeys = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const field = search.current;
+    if (field === null || e.target === field) return;
+    const rows = [...e.currentTarget.querySelectorAll<HTMLElement>('[role^="menuitem"]')];
+    if (e.key === "ArrowUp" && rows[0] === e.target) {
+      e.preventDefault();
+      e.stopPropagation();
+      field.focus();
+      return;
     }
-    onOpenChange(o);
+    if (e.key === "Home" || e.key === "End") {
+      e.preventDefault();
+      e.stopPropagation();
+      (e.key === "Home" ? rows[0] : rows.at(-1))?.focus();
+      return;
+    }
+    const printable = e.key.length === 1 && e.key !== " " && !e.ctrlKey && !e.metaKey && !e.altKey;
+    if (printable || e.key === "Backspace") {
+      e.preventDefault();
+      e.stopPropagation();
+      setQuery((q) => (printable ? q + e.key : q.slice(0, -1)));
+      field.focus();
+    }
   };
 
   const trigger = (
@@ -242,6 +276,7 @@ export function ChatModelPicker({
           className="dn-menu-item model-picker-item"
           aria-label={`${o.label}, ${where}, not set up. Set up opens Settings › Models.`}
           onSelect={onSetUp}
+          onPointerMove={keepTyping}
         >
           <span className="model-picker-check" aria-hidden="true" />
           <span className="model-picker-off model-picker-label">
@@ -257,7 +292,13 @@ export function ChatModelPicker({
       .filter((x) => x !== undefined)
       .join(", ");
     return (
-      <RMenu.RadioItem key={o.ref} value={o.ref} className="dn-menu-item model-picker-item" aria-label={spoken}>
+      <RMenu.RadioItem
+        key={o.ref}
+        value={o.ref}
+        className="dn-menu-item model-picker-item"
+        aria-label={spoken}
+        onPointerMove={keepTyping}
+      >
         <span className="model-picker-check" aria-hidden="true">
           <RMenu.ItemIndicator>
             <Check {...ICON} />
@@ -328,7 +369,7 @@ export function ChatModelPicker({
     body = makers.map((m) => makerModels(m));
   } else if (narrow) {
     body =
-      openMaker === null ? (
+      shownMaker === null ? (
         makers.map((m) => (
           <RMenu.Item
             key={m}
@@ -372,7 +413,7 @@ export function ChatModelPicker({
             <span className="model-picker-label">Makers</span>
           </RMenu.Item>
           <RMenu.Separator className="dn-menu-sep" />
-          {makerModels(openMaker)}
+          {makerModels(shownMaker)}
         </>
       );
   } else {
@@ -395,23 +436,27 @@ export function ChatModelPicker({
   }
 
   return (
-    <RMenu.Root open={open} onOpenChange={setOpen}>
+    <RMenu.Root open={open} onOpenChange={onOpenChange}>
       <RMenu.Trigger asChild>{trigger}</RMenu.Trigger>
       <RMenu.Portal>
         <RMenu.Content
           className="dn-menu model-picker-menu"
           align="end"
           sideOffset={4}
-          aria-label="Model for this chat"
+          // The popup holds the search field, a status line and the menu: the field and the status sit outside
+          // the menu, so screen readers reach them as a field and a live region, not as menu items.
+          role="dialog"
+          aria-label="Choose a model for this chat"
         >
           {rows.length > 1 && (
             <div className="model-picker-search">
               <Search {...ICON} aria-hidden="true" />
               <input
                 ref={search}
-                type="search"
+                type="text"
                 role="combobox"
                 aria-expanded="true"
+                aria-controls={listId}
                 aria-autocomplete="list"
                 aria-label="Search models"
                 placeholder="Search models"
@@ -426,37 +471,52 @@ export function ChatModelPicker({
                     return;
                   }
                   if (e.key === "ArrowDown") {
-                    // Into the rows below: the menu takes it from there.
+                    // Into the rows below; Up on the first row comes back here.
                     e.preventDefault();
                     e.stopPropagation();
-                    e.currentTarget.closest('[role="menu"]')?.querySelector<HTMLElement>('[role^="menuitem"]')?.focus();
+                    document.getElementById(listId)?.querySelector<HTMLElement>('[role^="menuitem"]')?.focus();
                     return;
                   }
                   // Letters go to the field, not to the menu's type-ahead.
                   if (e.key !== "Escape" && e.key !== "Tab") e.stopPropagation();
                 }}
               />
+              {query !== "" && (
+                <button
+                  type="button"
+                  className="model-picker-clear"
+                  aria-label="Clear search"
+                  onClick={() => {
+                    setQuery("");
+                    search.current?.focus();
+                  }}
+                >
+                  <X {...ICON} aria-hidden="true" />
+                </button>
+              )}
             </div>
           )}
           <span className="sr-only" role="status">
             {searching ? (matches.length === 1 ? "1 model" : `${matches.length} models`) : ""}
           </span>
-          <RMenu.RadioGroup value={model ?? ""} onValueChange={(ref) => ref !== model && onPick(ref)}>
-            {body}
-          </RMenu.RadioGroup>
-          <RMenu.Separator className="dn-menu-sep" />
-          {model !== null && model !== defaultModel && current?.o.available === true && !(searching && matches.length === 0) && (
-            <RMenu.Item
-              className="dn-menu-item"
-              aria-label={`Use ${current.o.label} for new chats`}
-              onSelect={() => onSetDefault(model, current.o.label)}
-            >
-              Use for new chats
+          <div id={listId} role="menu" aria-label="Model for this chat" onKeyDown={rowKeys}>
+            <RMenu.RadioGroup value={model ?? ""} onValueChange={(ref) => ref !== model && onPick(ref)}>
+              {body}
+            </RMenu.RadioGroup>
+            <RMenu.Separator className="dn-menu-sep" />
+            {model !== null && model !== defaultModel && current?.o.available === true && !(searching && matches.length === 0) && (
+              <RMenu.Item
+                className="dn-menu-item"
+                aria-label={`Use ${current.o.label} for new chats`}
+                onSelect={() => onSetDefault(model, current.o.label)}
+              >
+                Use for new chats
+              </RMenu.Item>
+            )}
+            <RMenu.Item className="dn-menu-item" onSelect={onSetUp}>
+              Manage models…
             </RMenu.Item>
-          )}
-          <RMenu.Item className="dn-menu-item" onSelect={onSetUp}>
-            Manage models…
-          </RMenu.Item>
+          </div>
         </RMenu.Content>
       </RMenu.Portal>
     </RMenu.Root>

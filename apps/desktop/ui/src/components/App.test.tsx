@@ -1556,8 +1556,8 @@ describe("App", () => {
     }
 
     /** Types into the picker's search: the models come up in one flat list. */
-    function searchPicker(menu: HTMLElement, text: string) {
-      fireEvent.change(within(menu).getByRole("combobox", { name: "Search models" }), { target: { value: text } });
+    function searchPicker(_menu: HTMLElement, text: string) {
+      fireEvent.change(screen.getByRole("combobox", { name: "Search models" }), { target: { value: text } });
     }
 
     it("picks a new chat's model before its first message and keeps the Chat slot", async () => {
