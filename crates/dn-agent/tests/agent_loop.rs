@@ -2,7 +2,7 @@
 
 use dn_agent::{
     AgentEvent, BoxFuture, CancelToken, LoopConfig, StopReason, ToolContext, ToolExecutor,
-    ToolOutput, run_loop,
+    ToolFailure, ToolOutput, run_loop,
 };
 use dn_core::CoreError;
 use dn_core::chat::{
@@ -574,17 +574,28 @@ async fn a_call_cut_off_by_the_output_limit_never_runs_and_the_model_goes_on() {
         vec![text("Done."), done(FinishReason::Stop, 5, 2)],
     ]);
     let tools = NotesTools::default();
+    let mut finished = Vec::new();
     let out = run_loop(
         &model,
         &tools,
         &cfg(),
         history(),
         &CancelToken::new(),
-        &mut |_| {},
+        &mut |e| {
+            if let AgentEvent::ToolCallFinished {
+                call_id, output, ..
+            } = e
+            {
+                finished.push((call_id.clone(), output.failure));
+            }
+        },
     )
     .await
     .unwrap();
     assert_eq!(out.result.stop, StopReason::Completed);
+    // The person's row for the cut-off call says so; the other call ran.
+    assert_eq!(finished[0], ("c1".to_string(), Some(ToolFailure::CutOff)));
+    assert_eq!(finished[1].1, None);
     // Only the second, whole call ran.
     assert_eq!(tools.calls.lock().unwrap().len(), 1);
     // The cut-off call stays in history with emptied arguments, paired with a result that

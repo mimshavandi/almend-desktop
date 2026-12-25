@@ -12,7 +12,7 @@
 //!   the model streams, and between tool calls: a tool that has started is never cut off.
 
 use crate::gen_ai;
-use crate::{CancelToken, ToolContext, ToolExecutor, ToolOutput};
+use crate::{CancelToken, ToolContext, ToolExecutor, ToolFailure, ToolOutput};
 use dn_core::chat::{
     ChatMessage, ChatModel, ChatRequest, ContentPart, EventStream, FinishReason, Reasoning, Role,
     StreamEvent, ToolCall, Usage,
@@ -678,7 +678,23 @@ async fn run(
             search_suggestions,
         });
         if cut_off {
-            not_run(&mut messages, &calls, LENGTH_CALL);
+            // The model reads LENGTH_CALL; the person's row says it was cut off (CutOff).
+            for call in &calls {
+                let output = ToolOutput {
+                    failure: Some(ToolFailure::CutOff),
+                    ..ToolOutput::error(LENGTH_CALL)
+                };
+                on_event(AgentEvent::ToolCallStarted {
+                    step,
+                    call: call.clone(),
+                });
+                on_event(AgentEvent::ToolCallFinished {
+                    step,
+                    call_id: call.id.clone(),
+                    output: output.clone(),
+                });
+                messages.push(tool_message(call, &output));
+            }
             continue;
         }
         if calls.is_empty() {
