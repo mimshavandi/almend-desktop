@@ -1742,6 +1742,27 @@ describe("App", () => {
     expect((screen.getByTestId("reasoning") as HTMLDetailsElement).open).toBe(true);
   });
 
+  it("reasoning is shown even when animation frames don't run, as in a hidden window (#1544)", async () => {
+    // A hidden or minimised window never calls frame callbacks: the reasoning must not wait for one.
+    const frame = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 1);
+    try {
+      const { api, emit } = fakeApi();
+      render(<App api={api} />);
+      const box = await screen.findByLabelText("Message");
+      fireEvent.change(box, { target: { value: "think" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      await screen.findByTestId("run-progress");
+      act(() => emit({ type: "reasoning_delta", message_id: "id-3", text: "First. " }));
+      act(() => emit({ type: "reasoning_delta", message_id: "id-3", text: "Second." }));
+      expect(screen.queryByTestId("reasoning")).toBeNull();
+      expect(frame).toHaveBeenCalled();
+      fireEvent.click(await screen.findByText("Reasoning", {}, { timeout: 2000 }));
+      expect((await screen.findByTestId("reasoning-text")).textContent).toBe("First. Second.");
+    } finally {
+      frame.mockRestore();
+    }
+  });
+
   it("a retry shows its answer's progress at once, and a second press meanwhile does nothing", async () => {
     const { api, emit, msgs } = fakeApi();
     let started = 0;

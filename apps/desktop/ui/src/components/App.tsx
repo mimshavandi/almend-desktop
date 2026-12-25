@@ -88,6 +88,9 @@ type View =
 /** Errors that mean the chat's model can't answer now; they offer "Choose another model". */
 const MODEL_GONE = ["model_unavailable", "model_source_required"];
 
+/** Reasoning held back for a frame is shown after this long at the latest. */
+const REASONING_WAIT_MS = 100;
+
 export function App({
   api = realApi,
   startNotice = null,
@@ -717,22 +720,25 @@ function Shell({
   }, []);
   announceRef.current = say;
 
-  // Reasoning can arrive in very many small pieces; they are joined and shown once a frame, and
-  // always before whatever arrives next, so nothing is reordered (#1544).
+  // Reasoning can arrive in very many small pieces; they are joined and shown once a frame (or
+  // within REASONING_WAIT_MS, whichever comes first: frames don't run while the window is hidden),
+  // and always before whatever arrives next, so nothing is reordered (#1544).
   const heldReasoning = useRef<{ event: Extract<ChatEvent, { type: "reasoning_delta" }>; at: number } | null>(null);
   const reasoningFrame = useRef<number | null>(null);
+  const reasoningTimer = useRef<number | null>(null);
+  const cancelReasoningWait = useCallback(() => {
+    if (reasoningFrame.current !== null) window.cancelAnimationFrame(reasoningFrame.current);
+    if (reasoningTimer.current !== null) window.clearTimeout(reasoningTimer.current);
+    reasoningFrame.current = null;
+    reasoningTimer.current = null;
+  }, []);
   const flushReasoning = useCallback(() => {
-    if (reasoningFrame.current !== null) {
-      window.cancelAnimationFrame(reasoningFrame.current);
-      reasoningFrame.current = null;
-    }
+    cancelReasoningWait();
     const held = heldReasoning.current;
     heldReasoning.current = null;
     if (held !== null) dispatch({ kind: "event", event: held.event, at: held.at });
-  }, []);
-  useEffect(() => () => {
-    if (reasoningFrame.current !== null) window.cancelAnimationFrame(reasoningFrame.current);
-  }, []);
+  }, [cancelReasoningWait]);
+  useEffect(() => cancelReasoningWait, [cancelReasoningWait]);
 
   const onEvent = useCallback(
     (event: ChatEvent) => {
@@ -744,10 +750,10 @@ function Shell({
           event: now === null ? event : { ...now.event, text: now.event.text + event.text },
           at: Date.now(),
         };
-        reasoningFrame.current ??= window.requestAnimationFrame(() => {
-          reasoningFrame.current = null;
-          flushReasoning();
-        });
+        if (reasoningFrame.current === null) {
+          reasoningFrame.current = window.requestAnimationFrame(flushReasoning);
+          reasoningTimer.current = window.setTimeout(flushReasoning, REASONING_WAIT_MS);
+        }
         return;
       }
       flushReasoning();
