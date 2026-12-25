@@ -2,6 +2,8 @@
 //! (#369): the egress proxy of sandboxed servers (`dn-sandbox`) and the page fetcher
 //! (`dn-web`) both use [`check_public`]. Nothing here touches the network.
 
+#![forbid(unsafe_code)]
+
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// Why `ip` is refused, or `Ok` for a public unicast address.
