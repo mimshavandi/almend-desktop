@@ -1,13 +1,16 @@
 // The chat's actions (design: ChatMenu): one list of entries, opened from
 // the sidebar row's "…" and from the chat title in the top bar, so both always offer the same.
 
-import { FileDown, FolderInput, FolderPlus, Pencil, Trash2 } from "lucide-react";
+import { FileDown, FolderInput, FolderPlus, Pencil, Pin, PinOff, Trash2 } from "lucide-react";
 import type { Id, ProjectSummary } from "../ipc/types";
 import type { MenuEntry } from "./DropdownMenu";
 import { ICON } from "./primitives";
 
 /** The longest chat name the store keeps. */
 export const TITLE_MAX = 200;
+
+/** Why an incognito chat has no Pin: it is gone when it closes. */
+export const INCOGNITO_NO_PIN = "Incognito chats can't be pinned";
 
 /** Why a name can't be saved, or `null` when it can. */
 export function titleError(title: string): string | null {
@@ -35,6 +38,8 @@ export interface ChatMenuOptions {
   /** Saves the chat as a folder (Markdown and its artifacts). */
   onExport: () => void | Promise<void>;
   onDelete: () => void;
+  /** Pin or unpin the chat; absent: no entry. */
+  pin?: { pinned: boolean; onToggle: () => void | Promise<void>; unavailable?: string | undefined } | undefined;
   /** Where focus goes after Delete (the trigger may be gone). */
   afterDelete?: (() => HTMLElement | null) | undefined;
   /** Rename and Delete need a saved chat: the reason they are off for a new one. */
@@ -43,7 +48,7 @@ export interface ChatMenuOptions {
   incognito?: boolean | undefined;
 }
 
-/** Rename, Move to project ▸ (No project, the projects, New project…), Export chat…, Delete. */
+/** Pin or Unpin, Rename, Move to project ▸ (No project, the projects, New project…), Export chat…, Delete. */
 export function chatMenuEntries(o: ChatMenuOptions): MenuEntry[] {
   const exportEntry: MenuEntry = {
     kind: "item",
@@ -53,7 +58,21 @@ export function chatMenuEntries(o: ChatMenuOptions): MenuEntry[] {
     failure: "Couldn't export the chat",
     run: o.onExport,
   };
+  const pin: MenuEntry[] =
+    o.pin === undefined
+      ? []
+      : [
+          {
+            kind: "item",
+            label: o.pin.pinned ? "Unpin" : "Pin",
+            icon: o.pin.pinned ? <PinOff {...ICON} aria-hidden="true" /> : <Pin {...ICON} aria-hidden="true" />,
+            disabled: o.unsaved ?? o.pin.unavailable,
+            failure: o.pin.pinned ? "Couldn't unpin the chat" : "Couldn't pin the chat",
+            run: o.pin.onToggle,
+          },
+        ];
   return [
+    ...pin,
     {
       kind: "item",
       label: "Rename",
