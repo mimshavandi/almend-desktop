@@ -51,6 +51,9 @@ impl OpenAiCompatBackend {
             http: reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(10))
                 .timeout(Duration::from_secs(120))
+                // The key goes in `Authorization`: a redirect to another origin (or from
+                // https to http on the same host) fails instead of being followed.
+                .redirect(dn_providers::same_origin_redirects())
                 .build()
                 .unwrap_or_default(),
         }
@@ -296,6 +299,73 @@ mod tests {
         assert_eq!(v, vec![vec![0.6, 0.8], vec![0.0, 1.0]]);
         assert!(parse_embeddings(body, 3).is_err());
         assert!(parse_embeddings(r#"{"data":[{"index":5,"embedding":[1]}]}"#, 1).is_err());
+    }
+
+    /// A server that answers every request with `reply(path)`, counting the connections it got.
+    async fn counting_server(
+        reply: impl Fn(&str) -> String + Send + 'static,
+    ) -> (String, std::sync::Arc<AtomicU64>) {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let hits = std::sync::Arc::new(AtomicU64::new(0));
+        let n = hits.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut s, _) = l.accept().await.unwrap();
+                let mut buf = vec![0u8; 16384];
+                let k = s.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..k]).to_string();
+                let path = req.split_whitespace().nth(1).unwrap_or("").to_string();
+                if path.ends_with("/embeddings") {
+                    n.fetch_add(1, Ordering::Relaxed);
+                }
+                let _ = s.write_all(reply(&path).as_bytes()).await;
+            }
+        });
+        (format!("{addr}"), hits)
+    }
+
+    #[tokio::test]
+    async fn embeddings_redirects_stay_on_the_same_origin() {
+        // `localhost` and `127.0.0.1` are different origins: the key must not follow.
+        let (other, other_hits) = counting_server(|_| {
+            "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}".into()
+        })
+        .await;
+        let other_url = format!(
+            "http://localhost:{}/v1/embeddings",
+            other.rsplit(':').next().unwrap()
+        );
+        let (first, first_hits) = counting_server(move |path| {
+            if path.ends_with("/embeddings") {
+                format!(
+                    "HTTP/1.1 307 Temporary Redirect\r\nlocation: {other_url}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                )
+            } else {
+                "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".into()
+            }
+        })
+        .await;
+        let b = OpenAiCompatBackend::new();
+        let h = b
+            .load(
+                &ModelSpec::endpoint(
+                    format!("http://{first}/v1"),
+                    "m",
+                    Some("sk-test-not-real".into()),
+                ),
+                &LoadOptions::default(),
+            )
+            .await
+            .unwrap();
+        let err = b.embed(&h, &["x".to_string()]).await.unwrap_err();
+        assert!(matches!(err, InferenceError::Http(_)), "{err:?}");
+        assert_eq!(first_hits.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            other_hits.load(Ordering::Relaxed),
+            0,
+            "the key must not reach another origin"
+        );
     }
 
     #[tokio::test]
