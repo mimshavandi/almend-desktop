@@ -193,6 +193,7 @@ jobs:
           set -euo pipefail
           node scripts/release/sign-windows.mjs target/vulkan-loader/vulkan-1.dll
           node scripts/release/sign-windows.mjs apps/desktop/binaries/almend-whisper-x86_64-pc-windows-msvc.exe
+          node scripts/release/sign-windows.mjs apps/desktop/binaries/almend-docs-x86_64-pc-windows-msvc.exe
       - name: tauri build (release, unsigned)
         if: steps.sign.outputs.mode != 'signed'
         working-directory: apps/desktop
@@ -370,8 +371,9 @@ jobs:
           $log += "nsis: vulkan-1.dll next to the exe (sha256 $got); no GPU on this runner, so the app must start in CPU mode"
           if ($signed) {
             # Everything Windows runs from the install that we ship: the app, the speech
-            # helper, the loader. (dn-sandbox-launch isn't shipped on Windows yet.)
-            foreach ($f in @($exe, (Join-Path (Split-Path $exe) 'almend-whisper.exe'), $dll)) {
+            # helper, the document reader, the loader. (dn-sandbox-launch isn't shipped on
+            # Windows yet.)
+            foreach ($f in @($exe, (Join-Path (Split-Path $exe) 'almend-whisper.exe'), (Join-Path (Split-Path $exe) 'almend-docs.exe'), $dll)) {
               if (-not (Test-Path $f)) { throw "$f is not in the install" }
               Verify-Signed $f
             }

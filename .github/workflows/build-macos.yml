@@ -158,7 +158,7 @@ jobs:
           (umask 077 && printf '%s\n' "$APPLE_API_KEY_P8" > "$key")
           chmod 600 "$key"
       # Tauri imports the certificate into a temporary keychain, signs the external binaries
-      # (dn-sandbox-launch, almend-whisper) and the app with the hardened runtime and
+      # (dn-sandbox-launch, almend-whisper, almend-docs) and the app with the hardened runtime and
       # Entitlements.plist, notarizes and staples the app, and signs the dmg.
       - name: tauri build (release, Developer ID, notarized)
         if: steps.sign.outputs.mode == 'signed'
@@ -216,13 +216,13 @@ jobs:
           bin: ${{ steps.c.outputs.bin }}
           commit: ${{ inputs.commit }}
           updater: ${{ inputs.updater }}
-      - name: The sandbox launcher and the speech helper are in the app and signed with it
+      - name: The sandbox launcher, the speech helper and the document reader are in the app and signed with it
         env:
           SIGNED: ${{ steps.sign.outputs.mode == 'signed' }}
         run: |
           set -euo pipefail
           app="${{ steps.c.outputs.app }}"
-          for b in dn-sandbox-launch almend-whisper; do
+          for b in dn-sandbox-launch almend-whisper almend-docs; do
             l="$app/Contents/MacOS/$b"
             test -x "$l" || { echo "::error::no $b in the app"; exit 1; }
             codesign --verify --strict "$l"
