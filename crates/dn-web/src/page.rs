@@ -9,7 +9,7 @@
 //! (scripts, styles, navigation, footers) skipped, then split at its headings.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// A page whose text is at most this many characters comes back whole.
@@ -23,7 +23,7 @@ const MAP_HEADINGS: usize = 60;
 /// How long a fetched page is kept.
 pub const CACHE_TTL: Duration = Duration::from_secs(60 * 60);
 /// The most pages kept.
-const CACHE_PAGES: usize = 32;
+const CACHE_PAGES: usize = 16;
 
 /// A piece of the page under one heading (the first one may have none).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,7 +79,8 @@ impl Page {
             heading: String::new(),
             text: String::new(),
         };
-        let mut fenced = false;
+        // The fence that is open: its character and length.
+        let mut fence: Option<(char, usize)> = None;
         let finish = |s: Section, into: &mut Vec<Section>| {
             let text = s.text.trim().to_owned();
             if !text.is_empty() || !s.heading.is_empty() {
@@ -88,9 +89,23 @@ impl Page {
         };
         for line in text.lines() {
             let t = line.trim_start();
-            if t.starts_with("```") || t.starts_with("~~~") {
-                fenced = !fenced;
+            if let Some(c) = t.chars().next().filter(|c| matches!(c, '`' | '~')) {
+                let run = t.chars().take_while(|x| *x == c).count();
+                if run >= 3 {
+                    match fence {
+                        // A backtick fence's info string has no backtick (```x``` is code
+                        // in a line, not a fence).
+                        None if c == '`' && t[run..].contains('`') => {}
+                        None => fence = Some((c, run)),
+                        // Closes only on the same character, as long, with nothing after it.
+                        Some((fc, n)) if fc == c && run >= n && t[run..].trim().is_empty() => {
+                            fence = None;
+                        }
+                        Some(_) => {}
+                    }
+                }
             }
+            let fenced = fence.is_some();
             let hashes = t.chars().take_while(|c| *c == '#').count();
             if !fenced && (1..=6).contains(&hashes) && t[hashes..].starts_with(' ') {
                 let done = std::mem::replace(
@@ -210,15 +225,23 @@ impl Page {
     /// One section, found by its number or by words in its heading.
     pub fn section(&self, which: &str) -> Result<String, String> {
         let which = which.trim();
-        let found = match which.trim_end_matches('.').parse::<usize>() {
-            Ok(n) => n.checked_sub(1).and_then(|i| self.sections.get(i)),
-            Err(_) => {
-                let w = which.to_lowercase();
-                self.sections
-                    .iter()
-                    .find(|s| s.heading.to_lowercase().contains(&w))
-            }
-        };
+        if which.is_empty() {
+            return Err("`section` is empty. Call again without it to see the list.".into());
+        }
+        // A number is a position; when there is no such section it may be words of a heading
+        // ("2024", "10 things").
+        let by_number = which
+            .trim_end_matches('.')
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|i| self.sections.get(i));
+        let w = which.to_lowercase();
+        let found = by_number.or_else(|| {
+            self.sections
+                .iter()
+                .find(|s| s.heading.to_lowercase().contains(&w))
+        });
         let Some(sec) = found else {
             return Err(format!(
                 "No section matches `{which}`. Call again without `section` to see the list."
@@ -258,7 +281,7 @@ fn title_of(html: &str) -> String {
         .find("</title")
         .map_or(head.len(), |i| start + i);
     let raw: String = head[start..end].chars().take(2_000).collect();
-    let text = htmd::convert(&format!("<p>{}</p>", raw.replace('<', "&lt;"))).unwrap_or_default();
+    let text = htmd::convert(format!("<p>{}</p>", raw.replace('<', "&lt;"))).unwrap_or_default();
     // htmd escapes markdown characters (`\&`); a title is plain text.
     let mut plain = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -277,26 +300,33 @@ fn title_of(html: &str) -> String {
         .collect()
 }
 
+/// The cache key of an address: without its `#fragment`, which the site never sees.
+fn key(url: &str) -> &str {
+    url.split('#').next().unwrap_or(url)
+}
+
 /// Pages fetched in the last hour, so a second look at a section doesn't ask the site again.
 #[derive(Default)]
 pub struct PageCache {
-    pages: Mutex<HashMap<String, (Instant, Page)>>,
+    pages: Mutex<HashMap<String, (Instant, Arc<Page>)>>,
 }
 
 impl PageCache {
-    pub fn get(&self, url: &str) -> Option<Page> {
+    pub fn get(&self, url: &str) -> Option<Arc<Page>> {
         self.get_at(url, Instant::now())
     }
 
-    pub fn put(&self, url: &str, page: Page) {
-        self.put_at(url, page, Instant::now());
+    /// Keeps `page` and returns it as it is kept.
+    pub fn put(&self, url: &str, page: Page) -> Arc<Page> {
+        self.put_at(url, page, Instant::now())
     }
 
-    fn get_at(&self, url: &str, now: Instant) -> Option<Page> {
+    fn get_at(&self, url: &str, now: Instant) -> Option<Arc<Page>> {
+        let url = key(url);
         let mut pages = self.pages.lock().unwrap_or_else(|p| p.into_inner());
         match pages.get(url) {
             Some((at, page)) if now.saturating_duration_since(*at) < CACHE_TTL => {
-                Some(page.clone())
+                Some(Arc::clone(page))
             }
             Some(_) => {
                 pages.remove(url);
@@ -306,7 +336,8 @@ impl PageCache {
         }
     }
 
-    fn put_at(&self, url: &str, page: Page, now: Instant) {
+    fn put_at(&self, url: &str, page: Page, now: Instant) -> Arc<Page> {
+        let url = key(url);
         let mut pages = self.pages.lock().unwrap_or_else(|p| p.into_inner());
         pages.retain(|_, (at, _)| now.saturating_duration_since(*at) < CACHE_TTL);
         if pages.len() >= CACHE_PAGES
@@ -317,7 +348,9 @@ impl PageCache {
         {
             pages.remove(&oldest);
         }
-        pages.insert(url.to_owned(), (now, page));
+        let page = Arc::new(page);
+        pages.insert(url.to_owned(), (now, Arc::clone(&page)));
+        page
     }
 }
 
@@ -375,6 +408,23 @@ mod tests {
         );
         assert!(p.section("99").is_err());
         assert!(p.section("0").is_err());
+    }
+
+    #[test]
+    fn a_number_that_is_no_section_is_words_and_an_empty_one_is_refused() {
+        let p = Page::from_text("# 10 Things\none\n# 2024 plans\ntwo");
+        assert!(p.section("10").unwrap().contains("one"));
+        assert!(p.section("2024").unwrap().contains("two"));
+        assert!(p.section("2").unwrap().contains("two"), "a position first");
+        assert!(p.section(" . ").is_err());
+        assert!(p.section("").is_err());
+    }
+
+    #[test]
+    fn a_fence_closes_only_on_its_own_marker_and_a_one_line_fence_opens_nothing() {
+        let p = Page::from_text("# A\n```x``` text\n# B\n~~~\n```\n# inside\n~~~\n# C");
+        let names: Vec<_> = p.sections.iter().map(|s| s.heading.as_str()).collect();
+        assert_eq!(names, ["A", "B", "C"], "{names:?}");
     }
 
     #[test]
@@ -458,10 +508,10 @@ mod tests {
         let c = PageCache::default();
         let t0 = Instant::now();
         let p = Page::from_text("hello");
-        c.put_at("https://a.example/", p.clone(), t0);
+        c.put_at("https://a.example/#top", p.clone(), t0);
         assert_eq!(
             c.get_at("https://a.example/", t0 + Duration::from_secs(3_599)),
-            Some(p)
+            Some(Arc::new(p))
         );
         assert_eq!(c.get_at("https://a.example/", t0 + CACHE_TTL), None);
         assert_eq!(

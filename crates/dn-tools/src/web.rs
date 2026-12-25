@@ -133,7 +133,7 @@ impl InProcessTool for WebFetch {
                     let fetched = self.source.fetch(url).await.map_err(|e| failed(&e))?;
                     // A big page takes a while to convert: not on the async threads.
                     let html = fetched.content_type.contains("html");
-                    let mut page = tokio::task::spawn_blocking(move || {
+                    let page = tokio::task::spawn_blocking(move || {
                         if html {
                             Page::from_html(&fetched.text)
                         } else {
@@ -146,9 +146,7 @@ impl InProcessTool for WebFetch {
                         ToolError::new(FETCH_ID, ToolErrorKind::Connection, e.to_string())
                             .with_model_message("Couldn't read the page.")
                     })?;
-                    page.title.truncate(page.title.floor_char_boundary(200));
-                    self.cache.put(url, page.clone());
-                    page
+                    self.cache.put(url, page)
                 }
             };
             let address = page.address.clone();
