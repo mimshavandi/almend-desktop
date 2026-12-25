@@ -400,9 +400,10 @@ kbd { font-family: var(--dn-font-sans); font-size: var(--dn-text-xs); color: var
   animation: dn-blink 1s steps(2) infinite;
 }
 @keyframes dn-blink { 50% { opacity: 0; } }
-.msg-footer { display: flex; align-items: center; gap: var(--dn-space-1); opacity: 0; transition: opacity var(--dn-motion-fast) var(--dn-motion-ease); }
+.msg-footer { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-1); opacity: 0; transition: opacity var(--dn-motion-fast) var(--dn-motion-ease); }
 .msg-assistant:hover .msg-footer, .msg-footer:focus-within, .msg-assistant:last-child .msg-footer { opacity: 1; }
-.msg-footer .dn-badge { margin-left: var(--dn-space-1); }
+/* A long model name wraps inside a narrow chat column instead of widening it. */
+.msg-footer .dn-badge { margin-left: var(--dn-space-1); max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 
 .md > :first-child { margin-top: 0; }
 .md > :last-child, .md > .md-table:last-child { margin-bottom: 0; }
