@@ -89,6 +89,7 @@ pub async fn run(model: &dyn ChatModel, model_ref: &ModelRef) -> Result<QualityR
     let mut items = vec![];
     for it in &set.items {
         let mut s = model.chat(ChatRequest {
+            thinking: None,
             model: model_ref.clone(),
             messages: vec![ChatMessage::text(Role::User, &it.prompt)],
             tools: vec![],
