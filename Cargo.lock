@@ -1785,6 +1785,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "dn-netguard"
+version = "0.1.0"
+
+[[package]]
 name = "dn-node"
 version = "0.1.0"
 dependencies = [
@@ -1902,6 +1906,7 @@ dependencies = [
 name = "dn-sandbox"
 version = "0.1.0"
 dependencies = [
+ "dn-netguard",
  "landlock",
  "rustix",
  "seccompiler",
@@ -2032,7 +2037,7 @@ dependencies = [
 name = "dn-web"
 version = "0.1.0"
 dependencies = [
- "dn-sandbox",
+ "dn-netguard",
  "htmd",
  "reqwest",
  "thiserror 2.0.21",

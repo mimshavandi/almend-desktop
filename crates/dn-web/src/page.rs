@@ -106,8 +106,15 @@ impl Page {
                 }
             }
             let fenced = fence.is_some();
+            // Four spaces of indent make code, not a heading.
+            let indent = line.len() - t.len();
             let hashes = t.chars().take_while(|c| *c == '#').count();
-            if !fenced && (1..=6).contains(&hashes) && t[hashes..].starts_with(' ') {
+            if !fenced
+                && indent <= 3
+                && !line.starts_with('\t')
+                && (1..=6).contains(&hashes)
+                && t[hashes..].starts_with(' ')
+            {
                 let done = std::mem::replace(
                     &mut cur,
                     Section {
@@ -222,8 +229,9 @@ impl Page {
         s
     }
 
-    /// One section, found by its number or by words in its heading.
-    pub fn section(&self, which: &str) -> Result<String, String> {
+    /// One section, found by its number or by words in its heading. A section over
+    /// [`SECTION_CHARS`] comes in parts of that size; `part` counts from 1.
+    pub fn section(&self, which: &str, part: usize) -> Result<String, String> {
         let which = which.trim();
         if which.is_empty() {
             return Err("`section` is empty. Call again without it to see the list.".into());
@@ -247,8 +255,19 @@ impl Page {
                 "No section matches `{which}`. Call again without `section` to see the list."
             ));
         };
-        let text: String = sec.text.chars().take(SECTION_CHARS).collect();
-        let cut = sec.text.chars().count() > SECTION_CHARS;
+        let total = sec.text.chars().count();
+        let parts = total.div_ceil(SECTION_CHARS).max(1);
+        if part == 0 || part > parts {
+            return Err(format!(
+                "The section has {parts} part(s); `part` must be from 1 to {parts}."
+            ));
+        }
+        let text: String = sec
+            .text
+            .chars()
+            .skip((part - 1) * SECTION_CHARS)
+            .take(SECTION_CHARS)
+            .collect();
         Ok(format!(
             "{}{}{}",
             if sec.heading.is_empty() {
@@ -257,10 +276,17 @@ impl Page {
                 format!("## {}\n\n", sec.heading)
             },
             text,
-            if cut {
-                "\n\n[The section is longer; this is its first part.]"
+            if parts > 1 {
+                if part < parts {
+                    format!(
+                        "\n\n[Part {part} of {parts}. Call again with `part`: {} for the next.]",
+                        part + 1
+                    )
+                } else {
+                    format!("\n\n[Part {part} of {parts}, the last.]")
+                }
             } else {
-                ""
+                String::new()
             }
         ))
     }
@@ -300,9 +326,14 @@ fn title_of(html: &str) -> String {
         .collect()
 }
 
-/// The cache key of an address: without its `#fragment`, which the site never sees.
+/// The cache key of an address: without its `#fragment` (the site never sees it) and a
+/// trailing slash.
 fn key(url: &str) -> &str {
-    url.split('#').next().unwrap_or(url)
+    url.split('#')
+        .next()
+        .unwrap_or(url)
+        .trim()
+        .trim_end_matches('/')
 }
 
 /// Pages fetched in the last hour, so a second look at a section doesn't ask the site again.
@@ -399,25 +430,28 @@ mod tests {
             "{map}"
         );
         assert!(map.chars().count() < 2_500, "{}", map.chars().count());
-        assert_eq!(p.section("3").unwrap(), "## Usage\n\nRun it.");
-        assert_eq!(p.section("setup").unwrap(), "## Setup\n\nInstall it.");
+        assert_eq!(p.section("3", 1).unwrap(), "## Usage\n\nRun it.");
+        assert_eq!(p.section("setup", 1).unwrap(), "## Setup\n\nInstall it.");
         assert!(
-            p.section("nothing here")
+            p.section("nothing here", 1)
                 .unwrap_err()
                 .contains("No section")
         );
-        assert!(p.section("99").is_err());
-        assert!(p.section("0").is_err());
+        assert!(p.section("99", 1).is_err());
+        assert!(p.section("0", 1).is_err());
     }
 
     #[test]
     fn a_number_that_is_no_section_is_words_and_an_empty_one_is_refused() {
         let p = Page::from_text("# 10 Things\none\n# 2024 plans\ntwo");
-        assert!(p.section("10").unwrap().contains("one"));
-        assert!(p.section("2024").unwrap().contains("two"));
-        assert!(p.section("2").unwrap().contains("two"), "a position first");
-        assert!(p.section(" . ").is_err());
-        assert!(p.section("").is_err());
+        assert!(p.section("10", 1).unwrap().contains("one"));
+        assert!(p.section("2024", 1).unwrap().contains("two"));
+        assert!(
+            p.section("2", 1).unwrap().contains("two"),
+            "a position first"
+        );
+        assert!(p.section(" . ", 1).is_err());
+        assert!(p.section("", 1).is_err());
     }
 
     #[test]
@@ -430,9 +464,35 @@ mod tests {
     #[test]
     fn a_section_over_the_limit_says_so() {
         let html = format!("<h1>Big</h1><p>{}</p>", "x".repeat(SECTION_CHARS + 50));
-        let s = Page::from_html(&html).section("1").unwrap();
-        assert!(s.ends_with("this is its first part.]"));
+        let s = Page::from_html(&html).section("1", 1).unwrap();
+        assert!(s.contains("[Part 1 of 2."), "{s}");
         assert!(s.chars().count() < SECTION_CHARS + 100);
+        let p = Page::from_html(&html);
+        let second = p.section("1", 2).unwrap();
+        assert!(second.ends_with("[Part 2 of 2, the last.]"), "{second}");
+        assert!(p.section("1", 3).is_err() && p.section("1", 0).is_err());
+        // A page with no heading is one section, and all of it can be read.
+        let flat = Page::from_text(&"y".repeat(SECTION_CHARS * 2 + 5));
+        assert_eq!(
+            flat.section("1", 3)
+                .unwrap()
+                .chars()
+                .take(5)
+                .collect::<String>(),
+            "yyyyy"
+        );
+    }
+
+    #[test]
+    fn four_spaces_of_indent_is_code_not_a_heading_and_the_cache_key_ignores_slash_and_fragment() {
+        let p = Page::from_text("# A\n    # not\n   # yes\n\t# not either");
+        let names: Vec<_> = p.sections.iter().map(|s| s.heading.as_str()).collect();
+        assert_eq!(names, ["A", "yes"], "{names:?}");
+        let c = PageCache::default();
+        c.put("https://a.example/x/", Page::from_text("hi"));
+        assert!(c.get("https://a.example/x#top").is_some());
+        assert!(c.get("https://a.example/x/#top").is_some());
+        assert!(c.get("https://a.example/y").is_none());
     }
 
     #[test]

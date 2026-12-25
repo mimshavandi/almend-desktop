@@ -5,7 +5,7 @@
 //! (169.254.169.254) on a Node in the cloud, another device on the LAN. So every address a
 //! host resolves to is checked, and only public unicast addresses are kept:
 //!
-//! The ranges are listed on `dn_sandbox::egress::check_public`, which the egress proxy
+//! The ranges are listed on `dn_netguard::check_public`, which the egress proxy
 //! shares, so there is one list.
 //!
 //! [`GuardResolver`] does this at DNS time and hands the HTTP client only the addresses
@@ -27,9 +27,9 @@ impl std::fmt::Display for Blocked {
 }
 
 /// Checks one address: `Ok` only for a public unicast address (the rules live in
-/// `dn_sandbox::egress::check_public`, shared with the egress proxy).
+/// `dn_netguard::check_public`, shared with the egress proxy).
 pub fn check(ip: IpAddr) -> Result<(), Blocked> {
-    dn_sandbox::egress::check_public(ip).map_err(Blocked)
+    dn_netguard::check_public(ip).map_err(Blocked)
 }
 /// The host could only be reached on addresses [`check`] refuses.
 #[derive(Debug, thiserror::Error)]
