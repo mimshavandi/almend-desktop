@@ -169,6 +169,16 @@ pub fn has_data_files(conn: &Connection, conversation_id: Id) -> bool {
         .unwrap_or(false)
 }
 
+/// The names of the chat's documents still on record (removed ones too, until they expire).
+/// Each is a read the chat made; the ledger keeps it after that (ADR-0033 §3.5).
+pub fn document_names(conn: &Connection, conversation_id: Id) -> dn_store::Result<Vec<String>> {
+    Ok(select(conn, conversation_id, "1 = 1", None)?
+        .into_iter()
+        .filter(|f| dn_docs::kind_of(&f.name).is_some())
+        .map(|f| f.name)
+        .collect())
+}
+
 /// The extracted text of a document's copy.
 fn text_path(root: &Path, f: &ChatFile) -> PathBuf {
     file_path(root, f).with_file_name(format!("{}.txt", f.id))
