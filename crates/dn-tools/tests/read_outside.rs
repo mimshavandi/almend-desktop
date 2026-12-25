@@ -425,3 +425,18 @@ async fn only_a_read_tier_tool_is_read_only_for_the_loop() {
     }
     assert!(!ex.is_read_only("no_such_tool"));
 }
+
+#[test]
+fn a_tool_lowered_by_the_person_below_its_declared_tier_is_never_read_only() {
+    let Setup { ex, .. } = setup();
+    ex.set_overrides(HashMap::from([(
+        POST.to_owned(),
+        CapabilityOverride {
+            risk: Some(RiskTier::Read),
+            approval: Some(ApprovalPolicy::Auto),
+            ..Default::default()
+        },
+    )]));
+    assert!(!dn_agent::ToolExecutor::is_read_only(&*ex, POST));
+    assert!(dn_agent::ToolExecutor::is_read_only(&*ex, READ));
+}

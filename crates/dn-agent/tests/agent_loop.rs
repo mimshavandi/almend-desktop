@@ -1768,7 +1768,9 @@ async fn read_only_calls_next_to_each_other_run_at_the_same_time_and_answer_in_o
     .await
     .expect("the two reads ran together");
     assert_eq!(out.result.stop, StopReason::Completed);
-    assert_eq!(finished, ["c0", "c1"]);
+    let mut done = finished.clone();
+    done.sort();
+    assert_eq!(done, ["c0", "c1"]);
     let ids: Vec<_> = out
         .messages
         .iter()
@@ -1783,7 +1785,8 @@ async fn read_only_calls_next_to_each_other_run_at_the_same_time_and_answer_in_o
 #[tokio::test]
 async fn results_keep_the_order_of_the_calls_whichever_read_finishes_first() {
     let (out, tools, finished) = run_calls(&["slow_read", "fast_read"]).await;
-    assert_eq!(finished, ["c0", "c1"]);
+    // A card closes as its call ends: the fast one first. The history keeps the call order.
+    assert_eq!(finished, ["c1", "c0"]);
     let results: Vec<String> = out
         .messages
         .iter()
@@ -1881,4 +1884,173 @@ async fn cancelling_while_reads_run_together_closes_every_started_call() {
         2
     );
     assert!(finished.contains(&"c1".to_string()), "{finished:?}");
+}
+
+// ---- how many reads run together, and what a failure in a group does
+
+/// Reads that count how many are in flight (in all, and per server: the part of the name
+/// before the first `_` when it starts with `s`). `boom*` fails to run, `fail*` returns an
+/// error result, `hang` waits a long time.
+#[derive(Default)]
+struct Probe {
+    now: std::sync::atomic::AtomicUsize,
+    most: std::sync::atomic::AtomicUsize,
+    per_server: Mutex<std::collections::HashMap<String, (usize, usize)>>,
+}
+
+impl Probe {
+    fn server(name: &str) -> Option<String> {
+        name.starts_with('s')
+            .then(|| name.split('_').next().unwrap_or_default().to_owned())
+    }
+}
+
+impl ToolExecutor for Probe {
+    fn tools(&self) -> Vec<ToolSpec> {
+        Vec::new()
+    }
+
+    fn is_read_only(&self, _name: &str) -> bool {
+        true
+    }
+
+    fn server_of(&self, name: &str) -> Option<String> {
+        Probe::server(name)
+    }
+
+    fn execute<'a>(
+        &'a self,
+        call: &'a ToolCall,
+        _ctx: &'a ToolContext,
+    ) -> BoxFuture<'a, Result<ToolOutput, CoreError>> {
+        use std::sync::atomic::Ordering::SeqCst;
+        Box::pin(async move {
+            let n = self.now.fetch_add(1, SeqCst) + 1;
+            self.most.fetch_max(n, SeqCst);
+            if let Some(server) = Probe::server(&call.name) {
+                let mut m = self.per_server.lock().unwrap();
+                let e = m.entry(server).or_default();
+                e.0 += 1;
+                e.1 = e.1.max(e.0);
+            }
+            let result = if call.name.starts_with("boom") {
+                Err(CoreError::Capability {
+                    capability_id: "probe".into(),
+                    user_message: "broke".into(),
+                    developer_message: "broke".into(),
+                    retryable: false,
+                    reconnect_required: false,
+                })
+            } else if call.name.starts_with("hang") {
+                tokio::time::sleep(std::time::Duration::from_secs(1_000)).await;
+                Ok(ToolOutput::text("late"))
+            } else {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                if call.name.starts_with("fail") {
+                    Ok(ToolOutput::error("it failed"))
+                } else {
+                    Ok(ToolOutput::text("ok"))
+                }
+            };
+            self.now.fetch_sub(1, SeqCst);
+            if let Some(server) = Probe::server(&call.name) {
+                self.per_server.lock().unwrap().entry(server).or_default().0 -= 1;
+            }
+            result
+        })
+    }
+}
+
+async fn run_probe(
+    names: &[&str],
+    config: LoopConfig,
+) -> (
+    Result<dn_agent::RunOutcome, CoreError>,
+    Arc<Probe>,
+    Vec<String>,
+) {
+    let mut first: Vec<StreamEvent> = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| call(&format!("c{i}"), n, json!({ "i": i })))
+        .collect();
+    first.push(done(FinishReason::ToolCalls, 5, 5));
+    let model = ScriptedModel::new(vec![
+        first,
+        vec![text("Done."), done(FinishReason::Stop, 5, 1)],
+    ]);
+    let tools = Arc::new(Probe::default());
+    let mut finished = Vec::new();
+    let out = run_loop(
+        &model,
+        &*tools,
+        &config,
+        history(),
+        &CancelToken::new(),
+        &mut |e| {
+            if let AgentEvent::ToolCallFinished { call_id, .. } = e {
+                finished.push(call_id.clone());
+            }
+        },
+    )
+    .await;
+    (out, tools, finished)
+}
+
+#[tokio::test]
+async fn no_more_than_six_reads_run_at_once() {
+    let names: Vec<String> = (0..10).map(|i| format!("r{i}")).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (out, tools, finished) = run_probe(&refs, cfg()).await;
+    assert_eq!(out.unwrap().result.stop, StopReason::Completed);
+    assert_eq!(tools.most.load(std::sync::atomic::Ordering::SeqCst), 6);
+    assert_eq!(finished.len(), 10);
+}
+
+#[tokio::test]
+async fn one_call_at_a_time_goes_to_each_server() {
+    let (out, tools, _) = run_probe(&["s1_a", "s1_b", "s2_a", "s1_c", "s2_b"], cfg()).await;
+    assert_eq!(out.unwrap().result.stop, StopReason::Completed);
+    for (server, (_, most)) in tools.per_server.lock().unwrap().iter() {
+        assert_eq!(*most, 1, "{server} had two calls at once");
+    }
+    assert!(tools.most.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+}
+
+#[tokio::test]
+async fn a_read_that_cannot_run_closes_its_siblings_cards_and_pairs_every_call() {
+    let (out, _, finished) = run_probe(&["boom", "r1", "r2"], cfg()).await;
+    assert!(out.is_err());
+    // r1 and r2 ran to the end and showed their results; boom's card is closed too.
+    let mut f = finished.clone();
+    f.sort();
+    assert_eq!(f, ["c0", "c1", "c2"]);
+}
+
+#[tokio::test]
+async fn failures_in_a_group_count_toward_the_error_streak_in_call_order() {
+    let (out, _, finished) = run_probe(&["fail1", "fail2", "fail3", "r4"], cfg()).await;
+    let out = out.unwrap();
+    assert_eq!(out.result.stop, StopReason::ToolErrors);
+    assert_eq!(finished.len(), 4, "every call's card closed: {finished:?}");
+    let ids: Vec<_> = out
+        .messages
+        .iter()
+        .filter(|m| m.role == Role::Tool)
+        .map(|m| m.tool_call_id.clone().unwrap())
+        .collect();
+    assert_eq!(ids, ["c0", "c1", "c2", "c3"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_time_limit_cuts_off_a_read_in_a_group_and_keeps_history_whole() {
+    let mut c = cfg();
+    c.time_limit = Some(std::time::Duration::from_secs(60));
+    let started = tokio::time::Instant::now();
+    let (out, _, finished) = run_probe(&["r0", "hang"], c).await;
+    let out = out.unwrap();
+    assert_eq!(out.result.stop, StopReason::TimeLimit);
+    assert!(started.elapsed() < std::time::Duration::from_secs(120));
+    assert!(consistent(&out.messages));
+    assert_eq!(finished.len(), 2);
 }

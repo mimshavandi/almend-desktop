@@ -93,6 +93,10 @@ impl ToolExecutor for Narrowed {
         self.inner.is_read_only(name)
     }
 
+    fn server_of(&self, name: &str) -> Option<String> {
+        self.inner.server_of(name)
+    }
+
     fn tools(&self) -> Vec<ToolSpec> {
         let v: Vec<ToolSpec> = self
             .inner

@@ -780,9 +780,23 @@ async fn run(
             }
             // A call that only reads runs at the same time as the read-only calls right after
             // it. Anything else runs alone, in order: a write waits for the calls before it.
+            // At most MAX_PARALLEL_READS together, and one call to each server at a time (a
+            // stdio server often answers one request at a time, and a queued call's timeout
+            // would start early).
             let mut k = i + 1;
             if tools.is_read_only(&calls[i].name) {
-                while k < runnable && tools.is_read_only(&calls[k].name) {
+                let mut servers: Vec<String> =
+                    tools.server_of(&calls[i].name).into_iter().collect();
+                while k < runnable
+                    && k - i < MAX_PARALLEL_READS
+                    && tools.is_read_only(&calls[k].name)
+                {
+                    if let Some(server) = tools.server_of(&calls[k].name) {
+                        if servers.contains(&server) {
+                            break;
+                        }
+                        servers.push(server);
+                    }
                     k += 1;
                 }
             }
@@ -792,7 +806,7 @@ async fn run(
                     call: call.clone(),
                 });
             }
-            let runs: Vec<BoxFuture<'_, Result<ToolOutput, CoreError>>> = calls[i..k]
+            let runs: Vec<BoxFuture<'_, Ran>> = calls[i..k]
                 .iter()
                 .map(|call| {
                     let tool_span = tracing::info_span!(
@@ -806,11 +820,17 @@ async fn run(
                         "error.type" = tracing::field::Empty,
                     );
                     let (tools, ctx, cancel) = (&tools, &ctx, &cancel);
-                    let run: BoxFuture<'_, Result<ToolOutput, CoreError>> = Box::pin(
+                    // A read can be cut off by the time limit; a write never is (its outcome
+                    // would be unknown).
+                    let bounded = tools.is_read_only(&call.name);
+                    let run: BoxFuture<'_, Ran> = Box::pin(
                         async move {
                             let result = tokio::select! {
                                 biased;
                                 _ = cancel.cancelled() => Err(CoreError::Cancelled),
+                                _ = until(if bounded { deadline } else { None }) => {
+                                    return Ran::TimedOut;
+                                }
                                 r = tools.execute(call, ctx) => r,
                             };
                             match &result {
@@ -828,17 +848,56 @@ async fn run(
                                     );
                                 }
                             }
-                            result
+                            Ran::Done(result)
                         }
                         .instrument(tool_span),
                     );
                     run
                 })
                 .collect();
-            let results = join_in_order(runs).await;
-            for (offset, result) in results.into_iter().enumerate() {
+            // A result is shown as its call finishes, not after the slowest of the group.
+            let mut shown = vec![false; k - i];
+            let results = join_each(runs, |offset, ran| {
+                if let Ran::Done(Ok(o)) = ran {
+                    shown[offset] = true;
+                    on_event(AgentEvent::ToolCallFinished {
+                        step,
+                        call_id: calls[i + offset].id.clone(),
+                        output: o.clone(),
+                    });
+                }
+            })
+            .await;
+            let mut timed_out = false;
+            for (offset, ran) in results.into_iter().enumerate() {
                 let idx = i + offset;
                 let call = &calls[idx];
+                // Closes the cards of the group's calls from `idx` that got no result.
+                let close_cards = |why: &str, on_event: &mut dyn FnMut(AgentEvent)| {
+                    for (o, c) in calls[idx..k].iter().enumerate() {
+                        if !shown[idx - i + o] {
+                            on_event(AgentEvent::ToolCallFinished {
+                                step,
+                                call_id: c.id.clone(),
+                                output: ToolOutput::error(why),
+                            });
+                        }
+                    }
+                };
+                let result = match ran {
+                    Ran::TimedOut => {
+                        timed_out = true;
+                        let why = "Not run: the time limit was reached.";
+                        messages.push(tool_message(call, &ToolOutput::error(why)));
+                        on_event(AgentEvent::ToolCallFinished {
+                            step,
+                            call_id: call.id.clone(),
+                            output: ToolOutput::error(why),
+                        });
+                        continue;
+                    }
+                    Ran::Done(r) => r,
+                };
                 let output = match result {
                     Ok(o) => o,
                     Err(CoreError::Cancelled) => {
@@ -849,14 +908,7 @@ async fn run(
                                 &ToolOutput::error("Cancelled by the user."),
                             ));
                         }
-                        // The calls after it in this group had started too: close their cards.
-                        for c in &calls[idx + 1..k] {
-                            on_event(AgentEvent::ToolCallFinished {
-                                step,
-                                call_id: c.id.clone(),
-                                output: ToolOutput::error("Cancelled by the user."),
-                            });
-                        }
+                        close_cards("Cancelled by the user.", &mut *on_event);
                         return Ok(outcome(
                             messages,
                             meter,
@@ -865,17 +917,26 @@ async fn run(
                             &last,
                         ));
                     }
-                    Err(e) => return Err(e),
+                    Err(e) => {
+                        // The calls after it started too: every one gets a result and its
+                        // card is closed, so history and the screen stay whole.
+                        for c in &calls[idx..] {
+                            messages.push(tool_message(
+                                c,
+                                &ToolOutput::error("Not run: a tool call before it failed to run."),
+                            ));
+                        }
+                        close_cards(
+                            "Not run: a tool call before it failed to run.",
+                            &mut *on_event,
+                        );
+                        return Err(e);
+                    }
                 };
                 let msg = tool_message(call, &output);
                 spent += result_tokens(&msg);
                 messages.push(msg);
                 let failed = output.is_error;
-                on_event(AgentEvent::ToolCallFinished {
-                    step,
-                    call_id: call.id.clone(),
-                    output,
-                });
                 if failed {
                     if error_streak == 0 {
                         streak_own = true;
@@ -888,6 +949,16 @@ async fn run(
                 if error_streak >= cfg.max_tool_error_streak && streak_hit.is_none() {
                     streak_hit = Some((call.name.clone(), error_streak, streak_own));
                 }
+            }
+            if timed_out {
+                not_run(
+                    &mut messages,
+                    &calls[k..],
+                    "Not run: the time limit was reached.",
+                );
+                let mut o = outcome(messages, meter, StopReason::TimeLimit, final_text, &last);
+                o.stop_note = Some(time_note());
+                return Ok(o);
             }
             if let Some((name, streak, own)) = streak_hit {
                 not_run(&mut messages, &calls[k..], "Not run: the request stopped.");
@@ -924,16 +995,31 @@ async fn run(
     ))
 }
 
-/// Runs `futures` together and returns their outputs in the order they were given.
-async fn join_in_order<'a, T>(futures: Vec<BoxFuture<'a, T>>) -> Vec<T> {
+/// The most read-only calls of one step that run at the same time.
+const MAX_PARALLEL_READS: usize = 6;
+
+/// How a call of a group ended.
+enum Ran {
+    Done(Result<ToolOutput, CoreError>),
+    /// A read the time limit cut off.
+    TimedOut,
+}
+
+/// Runs `futures` together, calls `each` with an output when its future finishes, and returns
+/// the outputs in the order the futures were given.
+async fn join_each<'a, T>(
+    futures: Vec<BoxFuture<'a, T>>,
+    mut each: impl FnMut(usize, &T),
+) -> Vec<T> {
     let mut pending: Vec<Option<BoxFuture<'a, T>>> = futures.into_iter().map(Some).collect();
     let mut done: Vec<Option<T>> = pending.iter().map(|_| None).collect();
     std::future::poll_fn(|cx| {
         let mut waiting = false;
-        for (slot, out) in pending.iter_mut().zip(done.iter_mut()) {
+        for (i, (slot, out)) in pending.iter_mut().zip(done.iter_mut()).enumerate() {
             if let Some(f) = slot {
                 match f.as_mut().poll(cx) {
                     std::task::Poll::Ready(v) => {
+                        each(i, &v);
                         *out = Some(v);
                         *slot = None;
                     }

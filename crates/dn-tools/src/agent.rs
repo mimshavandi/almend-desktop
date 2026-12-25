@@ -28,17 +28,27 @@ static RUN_RESULTS: LazyLock<Mutex<HashMap<Id, HashMap<String, results::Stored>>
     LazyLock::new(Default::default);
 
 impl ToolExecutor for Executor {
-    /// A connected tool at the `Read` tier that runs without asking: it can run beside
-    /// other reads. A tool the person set to ask is left out, so its cards come one at a
-    /// time, in order. (A call can still ask when its arguments could carry data out;
-    /// each asks on its own.)
+    /// A tool whose tier, and for an add-on the tier it declared, is `Read`, and that runs
+    /// without asking: it can run beside other reads. A tool the person set to ask is left
+    /// out, so its cards come one at a time, in order.
+    ///
+    /// Only the tool's own settings are looked at. A call can still ask because of what the
+    /// chat has read (ADR-0033 §3.5); such a call asks on its own, in its place in the group.
     fn is_read_only(&self, name: &str) -> bool {
         self.resolve(name).is_some_and(|c| {
             !c.disabled
-                && c.spec.risk == dn_core::capability::RiskTier::Read
+                && self.limit_tier(&c) == dn_core::capability::RiskTier::Read
                 && !c.spec.approval_required
                 && c.approval == dn_core::capability::ApprovalPolicy::Auto
         })
+    }
+
+    /// A connected server's id, so the loop sends it one call at a time; add-on tools run in
+    /// this process and have no such limit.
+    fn server_of(&self, name: &str) -> Option<String> {
+        self.resolve(name)
+            .map(|c| c.server_id)
+            .filter(|s| !crate::in_process::is_plugin_server(s))
     }
 
     fn tools(&self) -> Vec<ToolSpec> {

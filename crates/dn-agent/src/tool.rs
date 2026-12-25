@@ -178,6 +178,13 @@ pub trait ToolExecutor: Send + Sync {
     fn is_read_only(&self, _name: &str) -> bool {
         false
     }
+
+    /// The connected server a call to `name` goes to, if it is one that may handle only one
+    /// request at a time: the loop sends one call at a time to each. `None` for a tool with
+    /// no such limit.
+    fn server_of(&self, _name: &str) -> Option<String> {
+        None
+    }
 }
 
 /// No tools: the loop degenerates to a single streamed model reply.

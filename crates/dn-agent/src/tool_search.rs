@@ -114,6 +114,10 @@ impl<E: ToolExecutor> ToolExecutor for SearchingTools<E> {
         name != SEARCH_TOOL && self.inner.is_read_only(name)
     }
 
+    fn server_of(&self, name: &str) -> Option<String> {
+        self.inner.server_of(name)
+    }
+
     fn tools(&self) -> Vec<ToolSpec> {
         let all = self.inner.tools();
         if !self.searching(&all) {

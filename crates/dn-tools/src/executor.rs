@@ -929,7 +929,7 @@ impl Executor {
     /// tier, and for an add-on tool also the tier it declared, whichever is higher. Its
     /// handler's `Host` follows the declared tier, so a user who lowers the tool's tier
     /// doesn't let a lower-tier handler reach that access through it.
-    fn limit_tier(&self, cap: &McpCapability) -> RiskTier {
+    pub(crate) fn limit_tier(&self, cap: &McpCapability) -> RiskTier {
         let declared = cap
             .server_id
             .strip_prefix("plugin:")
