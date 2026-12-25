@@ -85,6 +85,7 @@ Only changes people using the app or the `dn` command-line tool can notice are l
 - **Model for each task:** your first model for a task is saved as its choice, and later downloads or keys never change it. Almend no longer uses a model you didn't choose: with several models and none chosen, the task says "Choose a model for Chat." with a button to the menu. Each model row under **On this device**, **Model servers** and **Providers** has **Set as default**, which says "Now used for Chat" and then shows **Default for Chat** ([#219](https://github.com/mimshavandi/almend-desktop/pull/219)).
 - **Recommended chat model:** the chat model we suggest for your computer's memory now has a **Recommended** chip too: Llama 3.2 3B Instruct with 8 GB, Qwen3 8B with 16 GB or more, none below 8 GB. Only one chat model is ever marked ([#223](https://github.com/mimshavandi/almend-desktop/pull/223)).
 - **Artifact tabs:** each tab has a **×** (also a middle click, or ⌘W / Ctrl+W on the tab) that closes it; closing the last one closes the pane. Opening an artifact again from its card or the **N more** menu adds it as a tab, or shows it if it is open, instead of replacing the others, and each chat keeps its own tabs in the order you opened them ([#1466](https://github.com/mimshavandi/almend-desktop/pull/1466)).
+- **Artifact tabs on a Mac:** ⌘W closes the artifact tab you are in, as a browser does, and closes the window when the focus is anywhere else ([#1476](https://github.com/mimshavandi/almend-desktop/pull/1476)).
 
 ### Fixed
 

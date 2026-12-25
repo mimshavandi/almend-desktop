@@ -685,6 +685,26 @@ pub async fn stop_everything_watch(
     Ok(())
 }
 
+/// The page's subscription to the menu's **Close Window** (macOS, ⌘W): each message asks what
+/// ⌘W does now. A new subscription replaces the old one.
+#[tauri::command]
+pub async fn close_window_watch(
+    requests: State<'_, crate::menu::CloseRequests>,
+    on_request: tauri::ipc::Channel<()>,
+) -> IpcResult<()> {
+    requests.set(on_request);
+    Ok(())
+}
+
+/// Closes the window the page is in: what ⌘W does when no artifact tab has the focus.
+#[tauri::command]
+pub async fn close_window(window: tauri::WebviewWindow) -> IpcResult<()> {
+    window.close().map_err(|e| {
+        tracing::warn!("closing the window failed: {e}");
+        IpcError::new("window", "Couldn't close the window.")
+    })
+}
+
 /// What Stop everything would stop now, for its button.
 #[tauri::command]
 pub async fn stop_everything_running(

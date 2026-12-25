@@ -717,6 +717,8 @@ function fakeApi() {
     }),
     stopEverythingRunning: async () => ({ answers: 0, jobs: 0, model_calls: 0 }),
     stopEverythingWatch: async () => null,
+    closeWindowWatch: async () => null,
+    closeWindow: async () => null,
     getSettings: async () => settings,
     getTour: async () => tourState,
     setTour: async (t) => {
@@ -974,6 +976,56 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: "Show artifacts" }));
     expect(tabTitles()).toEqual([]);
     expect(screen.getByTestId("artifact-more").textContent).toContain("Open an artifact");
+  });
+
+  it("⌘W from the Mac menu closes the artifact tab that has the focus, and otherwise the window", async () => {
+    const { api, emit, artifacts } = fakeApi();
+    let menu: () => void = () => {};
+    api.closeWindowWatch = async (f) => {
+      menu = f;
+      return null;
+    };
+    const closeWindow = vi.fn(async () => null);
+    api.closeWindow = closeWindow;
+    render(<App api={api} />);
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "Make an HTML artifact" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByRole("button", { name: "Stop answer" })).toBeTruthy();
+    for (const [id, title] of [["art-1", "Snake Game"], ["art-2", "Airport Dashboard"]] as const) {
+      artifacts.push({
+        id,
+        conversation_id: "id-1",
+        artifact_type: { kind: "html" },
+        title,
+        versions: [{ n: 1, content: `<h1>${title}</h1>`, author: "model", parent_n: null, message_id: "id-3", created_at: "2026-11-24T10:00:00Z", model: "local:dev-fake" }],
+      });
+      act(() => {
+        emit({ type: "artifact_changed", message_id: "id-3", conversation_id: "id-1", artifact_id: id, title, version: 1 });
+      });
+      await waitFor(() => expect(screen.getByRole("button", { name: `Close ${title}` })).toBeTruthy());
+    }
+    const titles = () => screen.queryAllByTestId("artifact-tab").map((t) => t.textContent);
+    expect(titles()).toEqual(["Snake Game", "Airport Dashboard"]);
+
+    // Focus in the message box: ⌘W closes the window and leaves the tabs.
+    box.focus();
+    await act(async () => menu());
+    expect(closeWindow).toHaveBeenCalledTimes(1);
+    expect(titles()).toEqual(["Snake Game", "Airport Dashboard"]);
+
+    // Focus on a tab (or anything in the pane): it closes the shown tab, not the window.
+    screen.getAllByTestId("artifact-tab")[0]!.focus();
+    await act(async () => menu());
+    expect(titles()).toEqual(["Snake Game"]);
+    expect(closeWindow).toHaveBeenCalledTimes(1);
+
+    // The last tab closes the pane; the next ⌘W, with the pane gone, closes the window.
+    screen.getAllByTestId("artifact-tab")[0]!.focus();
+    await act(async () => menu());
+    expect(screen.queryByTestId("artifact-pane")).toBeNull();
+    await act(async () => menu());
+    expect(closeWindow).toHaveBeenCalledTimes(2);
   });
 
   it("starts with the artifact pane closed when the window is too narrow to show it beside the chat", async () => {
