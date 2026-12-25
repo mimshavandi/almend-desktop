@@ -4,14 +4,14 @@
 
 ## You may
 
-- **Refer to Almend by name**: say that your product works with Almend, write about Almend, review it, teach it, or link to it, as long as nobody could think the publisher made or endorses what you offer.
-- **Pass on official releases unchanged** under the Almend name and logo, for example as a mirror or on a company's internal software list.
+- **Refer to Almend by name**: say that your product works with Almend, write about Almend, review it, teach it, or link to it, as long as nobody could think the publisher made or endorses what you offer. Use the name in plain text; the logo needs permission, except on unchanged official releases.
+- **Pass on official releases unchanged** under the Almend name and logo, for example as a mirror or on a company's internal software list. Official releases are the files the publisher publishes; a copy you build yourself from the source isn't one, even unchanged.
 - **Change and build the code for your own use**, within the licences. The limits below are about copies you offer to others.
 
 ## You may not
 
 - **Offer a changed or rebuilt copy under the Almend name or logo.** If you publish or distribute a copy you changed or built from source, give it another name and logo, and remove ours from it. You may say it is "based on Almend".
-- **Sell a rebranded copy of Almend**, or offer one for a fee or as part of a paid product.
+- **Sell a rebranded copy of Almend.**
 - **Use a name, logo or domain that could be confused with Almend's**, or suggest that the publisher made, endorses or supports your product when it doesn't.
 
 ## Packaging Almend for a distribution

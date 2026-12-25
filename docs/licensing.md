@@ -5,7 +5,7 @@ Almend's code is all public. It is under two licences, split by folder:
 | Folder | Licence | In short |
 |---|---|---|
 | Everything outside `commercial/` | [PolyForm Shield 1.0.0](../LICENSE) | Read, build, change and use it, for anything except a product that competes with Almend. |
-| `commercial/` | [Elastic License 2.0](../commercial/LICENSE) | The paid features. Read and change them, and use them with a valid licence key. Don't offer them as a hosted service, and don't remove or get around the key. |
+| `commercial/` | [Elastic License 2.0](../commercial/LICENSE) | The paid features. Read, use, change and pass them on. Don't offer a substantial set of their features to others as a hosted service, and don't get around the licence key or remove what it protects. |
 
 This page explains the licences in plain words. It doesn't replace them: if this page and a licence differ, the licence applies. It isn't legal advice.
 
@@ -21,7 +21,7 @@ Versions published up to and including v0.1.0-preview.8cd482c were released unde
 2. You may not move, change, disable or get around the licence key, or remove or hide anything the key protects.
 3. You may not remove licensing, copyright or other notices.
 
-**The licence key** is a signed licence file, checked on your device without contacting anyone. Paid features in a release build are switched off until a valid licence turns them on. When a licence ends, those features pause; your data is never deleted or locked, and you can still view, export and delete it.
+**The licence key** is a signed licence file, checked on your device without contacting anyone. Paid features are switched off until a valid licence turns them on. When a licence ends, those features pause; your data is never deleted or locked, and you can still view, export and delete it.
 
 **The name and logo** are covered by neither licence. See [TRADEMARKS.md](../TRADEMARKS.md).
 
@@ -29,15 +29,15 @@ Versions published up to and including v0.1.0-preview.8cd482c were released unde
 
 ### Using Almend at work
 
-You may use Almend at work, in a company of any size, for your own work and your team's. The free features need no licence. The paid features need a valid licence key, the same as at home.
+You may use Almend at work, in a company of any size, for your own work and your team's. The free features need no licence. The paid features stay switched off until a valid licence key turns them on, the same as at home, and you may not get around that.
 
 ### Building on the free code
 
-You may take code from outside `commercial/`, change it, and use it in your own project, including a paid one, as long as your project doesn't compete with Almend. Keep the licence and its notices with the code you pass on. Code from `commercial/` can't be reused this way: it stays under the Elastic License 2.0, including its key and hosted-service limits.
+You may take code from outside `commercial/`, change it, and use it in your own project, including a paid one, as long as your project doesn't compete with Almend. Keep the licence and its notices with the code you pass on. Code from `commercial/` may be reused only under the Elastic License 2.0, including its key and hosted-service limits, not under PolyForm Shield.
 
 ### Running the Relay inside your company
 
-The Relay server is free code. A company may run it on its own servers for its own staff without a licence, because that isn't a competing product. Offering a Relay to other organisations as a service that competes with Almend's hosted Relay isn't allowed under PolyForm Shield. Team and organisation features built around the Relay are in `commercial/` and need a licence key.
+The Relay server is free code. A company may run it on its own servers for its own staff without a licence, because that isn't a competing product. Using it to provide a product that competes with Almend, such as offering a hosted Relay to other organisations, isn't allowed under PolyForm Shield. Team and organisation features built around the Relay are in `commercial/`, under the Elastic License 2.0, and stay switched off until a licence key turns them on.
 
 ### Offering Almend as a hosted service
 
@@ -45,13 +45,13 @@ You may not offer the paid features as a hosted or managed service to others (El
 
 ### Removing a licence check
 
-You may not remove, disable or get around the licence key in `commercial/`, or change other code so that a paid feature runs without a valid licence. If you don't want the paid code at all, build without it (below): that is allowed, and leaves only free code.
+You may not move, change, disable or get around the licence key functionality in `commercial/`, or remove or hide anything it protects. If you don't want the paid code at all, build without it (below): that is allowed, and leaves only free code.
 
 ### Packaging Almend for a distribution
 
 You may package Almend for a Linux distribution, a package manager or your organisation's internal software catalogue, within the licences:
 
-- Ship both licence files and keep every notice.
+- Ship both licence files and keep every notice. If you changed code in `commercial/`, say so in a prominent notice in your package, as the Elastic License 2.0 requires.
 - A package you build from source needs another name and logo unless the publisher has agreed otherwise; see [TRADEMARKS.md](../TRADEMARKS.md).
 - You may include the paid code (switched off until a licence key turns it on), or leave it out.
 
@@ -59,7 +59,7 @@ You may package Almend for a Linux distribution, a package manager or your organ
 
 Release builds include the code in `commercial/`, switched off until a licence turns it on. The desktop app and `dn` have a Cargo feature, `commercial`, that is on by default. Building with `--no-default-features` and without `commercial` gives a build that contains no code from `commercial/` at all, only PolyForm Shield code. Settings › Add-ons and the paid features don't appear in such a build. Both builds are tested.
 
-The `commercial` feature is added together with the first code in `commercial/`; until then every build contains only free code.
+The `commercial/` folder holds no code yet, so for now every build contains only free code.
 
 ## Contributing
 
