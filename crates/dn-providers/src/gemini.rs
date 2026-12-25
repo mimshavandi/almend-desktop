@@ -2,7 +2,7 @@
 
 use crate::adapter::{Inner, ModelInfo, ProviderAdapter, ProviderKind, text_of};
 use crate::http::{self, Call, OptionalParam, bad_response, stream_error};
-use crate::policy::is_reasoning_model;
+use crate::policy::{Effort, is_reasoning_model};
 use crate::util::{BoxFuture, Emit, event_stream};
 use crate::{emit, new_call_id, send_done};
 use dn_core::CoreError;
@@ -100,12 +100,10 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
         gc.insert("responseJsonSchema".into(), schema.clone());
     }
     if is_reasoning_model(model) {
-        let cfg = if inner.cfg.reasoning.thinking(req) {
-            json!({"includeThoughts": true, "thinkingBudget": -1})
-        } else {
-            json!({"thinkingBudget": 0})
-        };
-        gc.insert("thinkingConfig".into(), cfg);
+        gc.insert(
+            "thinkingConfig".into(),
+            thinking_config(model, inner.cfg.reasoning.effort(req)),
+        );
     }
     let mut b = json!({"contents": contents});
     let o = b.as_object_mut().expect("object");
@@ -343,5 +341,77 @@ impl ProviderAdapter for Gemini {
                 })
                 .collect())
         })
+    }
+}
+
+/// `generationConfig.thinkingConfig` for a Gemini thinking model. Gemini 3 and later take
+/// `thinkingLevel` and can't stop thinking (`low` is in every model's list); 2.5 takes
+/// `thinkingBudget`, where 2.5 Pro can't go below 128 tokens.
+fn thinking_config(model: &str, effort: Effort) -> Value {
+    let m = model.to_ascii_lowercase();
+    let m = m.rsplit('/').next().unwrap_or(&m);
+    let rest = m.strip_prefix("gemini-").unwrap_or(m);
+    let major: u32 = rest
+        .split(['-', '.'])
+        .next()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    if major >= 3 {
+        return match effort {
+            Effort::Medium => json!({"includeThoughts": true}),
+            Effort::Low => json!({"includeThoughts": true, "thinkingLevel": "low"}),
+            // Flash models (but 3.8) go down to `minimal`; `low` is in every list.
+            Effort::Off if rest.contains("flash") && !rest.starts_with("3.8") => {
+                json!({"thinkingLevel": "minimal"})
+            }
+            Effort::Off => json!({"thinkingLevel": "low"}),
+        };
+    }
+    match effort {
+        Effort::Off if rest.starts_with("2.5-pro") => json!({"thinkingBudget": 128}),
+        Effort::Off => json!({"thinkingBudget": 0}),
+        Effort::Low | Effort::Medium => json!({"includeThoughts": true, "thinkingBudget": -1}),
+    }
+}
+
+#[cfg(test)]
+mod thinking_tests {
+    use super::{Effort, thinking_config};
+    use serde_json::json;
+
+    #[test]
+    fn each_gemini_generation_gets_a_config_it_accepts() {
+        assert_eq!(
+            thinking_config("gemini-3-flash-preview", Effort::Off),
+            json!({"thinkingLevel": "minimal"})
+        );
+        assert_eq!(
+            thinking_config("gemini-3.8-flash", Effort::Off),
+            json!({"thinkingLevel": "low"})
+        );
+        assert_eq!(
+            thinking_config("gemini-2.5-flash", Effort::Off),
+            json!({"thinkingBudget": 0})
+        );
+        assert_eq!(
+            thinking_config("gemini-2.5-pro", Effort::Off),
+            json!({"thinkingBudget": 128})
+        );
+        assert_eq!(
+            thinking_config("models/gemini-2.5-pro", Effort::Medium),
+            json!({"includeThoughts": true, "thinkingBudget": -1})
+        );
+        assert_eq!(
+            thinking_config("gemini-3-pro-preview", Effort::Off),
+            json!({"thinkingLevel": "low"})
+        );
+        assert_eq!(
+            thinking_config("gemini-3.1-flash-lite", Effort::Low),
+            json!({"includeThoughts": true, "thinkingLevel": "low"})
+        );
+        assert_eq!(
+            thinking_config("gemini-3-flash-preview", Effort::Medium),
+            json!({"includeThoughts": true})
+        );
     }
 }

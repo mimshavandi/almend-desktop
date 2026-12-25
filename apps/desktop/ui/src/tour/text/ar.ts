@@ -1,3 +1,4 @@
+import { PLAN_NAME } from "../../plan";
 import { en } from "./en";
 import type { TourText } from "./types";
 
@@ -75,7 +76,7 @@ export const ar: TourText = {
     node: {
       label: "Node الخاص بك",
       title: "Node الخاص بك",
-      text: "الـ Node هو Almend يعمل على جهاز تملكه. يُبقي دردشاتك متزامنة بين أجهزتك وينفّذ مهام أثناء إغلاق التطبيق. هو جزء من «للفرق»، مع تجربة مدتها ١٤ يومًا. يعمل Almend بالكامل من دونه.",
+      text: `الـ Node هو Almend يعمل على جهاز تملكه. يُبقي دردشاتك متزامنة بين أجهزتك وينفّذ مهام أثناء إغلاق التطبيق. هو جزء من ${PLAN_NAME}، مع تجربة مدتها ١٤ يومًا. يعمل Almend بالكامل من دونه.`,
       where: "إظهار إعدادات الأجهزة",
     },
   },
@@ -106,7 +107,6 @@ export const ar: TourText = {
     later: (reason) => `لاحقًا: ${reason}`,
     downloading: "جارٍ التنزيل",
     downloadingPercent: (percent) => `جارٍ التنزيل · ${percent}٪`,
-    forTeams: "للفرق",
     reasons: { needsModel: "يحتاج إلى نموذج", needsArtifact: "يحتاج إلى أرتيفاكت", whenToolAsks: "عندما تطلب أداة ذلك" },
   },
   coach: {
