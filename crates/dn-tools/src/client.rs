@@ -58,6 +58,25 @@ pub struct McpCallOutput {
 }
 
 impl McpCallOutput {
+    /// Everything a server wrote as text, to match against later: the text blocks and the text
+    /// of embedded resources.
+    pub fn read_text(&self) -> String {
+        self.content
+            .as_array()
+            .map(|blocks| {
+                blocks
+                    .iter()
+                    .filter_map(|b| {
+                        b.get("text")
+                            .or_else(|| b.get("resource").and_then(|r| r.get("text")))
+                            .and_then(|t| t.as_str())
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default()
+    }
+
     /// Concatenated text blocks; handy for errors and for models that only take text.
     pub fn text(&self) -> String {
         self.content

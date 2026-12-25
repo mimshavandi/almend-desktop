@@ -30,7 +30,7 @@ import { AlmendMark } from "./AlmendLogo";
 import { ArtifactCard } from "./ArtifactPane";
 import { FileChips, NotAttached } from "./ChatAttachments";
 import { DropdownMenu, type MenuEntry, type MenuOption } from "./DropdownMenu";
-import { RunProgress } from "./RunProgress";
+import { RunProgress, StreamNote } from "./RunProgress";
 import { Dictation } from "./Dictation";
 import type { Api } from "../ipc/commands";
 import { Sources } from "./Sources";
@@ -953,7 +953,7 @@ export function Message({
       data-testid="message-assistant"
       data-status={m.status}
     >
-      {text === "" && streaming && calls.length === 0 ? (
+      {text === "" && streaming && calls.length === 0 && activity?.writing == null ? (
         <RunProgress
           summarising={summarising}
           activity={activity}
@@ -968,6 +968,12 @@ export function Message({
           </div>
         )
       )}
+      {/* The answer has started (or a call is under way) and nothing shows what is happening. */}
+      {streaming &&
+        (text !== "" || calls.length > 0 || activity?.writing != null) &&
+        !calls.some((c) => c.status === "running") && (
+          <StreamNote activity={activity ?? null} summarising={summarising} onStop={onStop} />
+        )}
       {blocks.map((c) => (
         <InlineBlock
           key={c.call_id}
