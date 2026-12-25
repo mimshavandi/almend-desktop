@@ -25,15 +25,9 @@ pub fn thinking_levels(kind: ProviderKind, model_id: &str) -> Vec<ThinkingLevel>
                 can_turn_off: false,
             } => vec![Low, Medium, High, Max],
         },
-        ProviderKind::OpenAi if is_reasoning_model(&m) => {
-            let mut v = match crate::policy::openai_lowest_effort(&m, false) {
-                "none" => vec![Off],
-                "minimal" => vec![Minimal],
-                _ => vec![],
-            };
-            v.extend([Low, Medium, High]);
-            v
-        }
+        // `none` and `minimal` aren't confirmed per model by OpenAI's current pages, so
+        // they aren't offered (see `policy::OPENAI_LOWEST_EFFORT`).
+        ProviderKind::OpenAi if is_reasoning_model(&m) => vec![Low, Medium, High],
         ProviderKind::Gemini if is_reasoning_model(&m) => {
             let rest = m.strip_prefix("gemini-").unwrap_or(&m);
             if gemini_major(rest) >= 3 {
@@ -95,15 +89,6 @@ pub(crate) fn chosen(
             vec![],
         ));
     }
-    if kind == ProviderKind::OpenAi && level == Minimal && req.native_web_search.is_some() {
-        return Err(unavailable(
-            format!(
-                "{model_id} can't search the web at the \"minimal\" thinking level. Choose a higher level, or turn off its own search."
-            ),
-            format!("{provider_id}: minimal effort with web search"),
-            vec![],
-        ));
-    }
     Ok(Some(level))
 }
 
@@ -138,8 +123,8 @@ mod tests {
         assert_eq!(a("claude-opus-5-5"), vec![Low, Medium, High, Max]);
         assert!(a("claude-3-5-haiku").is_empty());
         let o = |id| thinking_levels(ProviderKind::OpenAi, id);
-        assert_eq!(o("gpt-5.1"), vec![Off, Low, Medium, High]);
-        assert_eq!(o("gpt-5-mini"), vec![Minimal, Low, Medium, High]);
+        assert_eq!(o("gpt-5.1"), vec![Low, Medium, High]);
+        assert_eq!(o("gpt-5-mini"), vec![Low, Medium, High]);
         assert_eq!(o("o3"), vec![Low, Medium, High]);
         assert!(o("gpt-4.1").is_empty());
         let g = |id| thinking_levels(ProviderKind::Gemini, id);

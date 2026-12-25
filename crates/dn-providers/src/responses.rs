@@ -7,12 +7,11 @@
 use crate::adapter::ProviderKind;
 use crate::adapter::{Inner, text_of};
 use crate::http::{self, Call, OptionalParam, bad_response, stream_error};
-use crate::policy::{is_reasoning_model, openai_lowest_effort};
+use crate::policy::{OPENAI_LOWEST_EFFORT, is_reasoning_model};
 use crate::thinking::{self, level_name};
 use crate::util::Emit;
 use crate::{emit, finish_tool_args, new_call_id, send_done};
 use dn_core::CoreError;
-use dn_core::chat::ThinkingLevel;
 use dn_core::chat::{ChatMessage, ChatRequest, FinishReason, Role, StreamEvent, ToolCall, Usage};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -70,16 +69,13 @@ pub(crate) fn body(model: &str, inner: &Inner, req: &ChatRequest) -> Value {
         let on = inner.cfg.reasoning.thinking(req);
         let effort = if let Some(l) = req.thinking {
             // Checked against the model's list in `run`.
-            match l {
-                ThinkingLevel::Off => "none",
-                l => level_name(l),
-            }
+            level_name(l)
         } else if on && inner.cfg.reasoning.low(req) {
             "low"
         } else if on {
             "medium"
         } else {
-            openai_lowest_effort(model, req.native_web_search.is_some())
+            OPENAI_LOWEST_EFFORT
         };
         o.insert("reasoning".into(), json!({ "effort": effort }));
     }

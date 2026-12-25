@@ -20,13 +20,9 @@ pub(crate) struct Anthropic(pub Arc<Inner>);
 const API_VERSION: &str = "2023-06-01";
 const DEFAULT_MAX_TOKENS: u32 = 8192;
 
-const OPTIONAL: &[OptionalParam] = &[
-    OptionalParam::new("temperature"),
-    OptionalParam {
-        aliases: &["budget_tokens"],
-        ..OptionalParam::new("thinking")
-    },
-];
+/// `thinking` is never dropped and retried: an Off request could then think, and a refused
+/// setting must fail clearly.
+const OPTIONAL: &[OptionalParam] = &[OptionalParam::new("temperature")];
 
 fn headers(inner: &Inner, accept: &str) -> Vec<(&'static str, String)> {
     let mut h = vec![
@@ -118,10 +114,15 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
     let mode = claude_thinking(model);
     let effort = inner.cfg.reasoning.effort(req);
     // A per-chat level (checked in `run`) is used as it is; without one the caller
-    // policy decides.
+    // policy decides. A model that always thinks keeps its effort on continuations too,
+    // rather than dropping to the lowest mid-turn (which would also break the cache).
     let chosen = req.thinking;
     let wants = chosen.map_or(effort.on(), |l| l != ThinkingLevel::Off);
-    let thinking = mode != ClaudeThinking::None && wants && !continuing_tools;
+    let always_thinks = mode
+        == ClaudeThinking::Adaptive {
+            can_turn_off: false,
+        };
+    let thinking = mode != ClaudeThinking::None && wants && (!continuing_tools || always_thinks);
     let budget = match chosen {
         Some(ThinkingLevel::Low) => 1024,
         Some(ThinkingLevel::High) => inner.cfg.thinking_budget_tokens.saturating_mul(4),
@@ -180,8 +181,9 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
             json!({"type": "json_schema", "schema": schema}),
         );
     }
-    // Sampling settings are only accepted without thinking.
-    let mut temperature = !thinking;
+    // Sampling settings are only accepted without thinking, and Claude 4.7 and later take
+    // no temperature but the default at all.
+    let mut temperature = !thinking && !fixed_temperature(model);
     match mode {
         ClaudeThinking::None => {}
         ClaudeThinking::Budget => {
@@ -236,37 +238,58 @@ pub(crate) enum ClaudeThinking {
     Adaptive { can_turn_off: bool },
 }
 
-pub(crate) fn claude_thinking(model_id: &str) -> ClaudeThinking {
+/// A Claude model id's family and version: `claude-opus-4-7` gives `("opus", 4, 7)`, and
+/// Claude 3.7 Sonnet `("sonnet", 3, 7)`. Takes Vertex (`claude-opus-4-7@20260101`) and
+/// Bedrock (`us.anthropic.claude-opus-4-7-v1:0`) ids too. `None`: not a Claude id.
+fn claude_version(model_id: &str) -> Option<(String, u32, u32)> {
     let m = model_id.to_ascii_lowercase();
     let m = m.rsplit('/').next().unwrap_or(&m);
-    let Some(rest) = m.strip_prefix("claude-") else {
-        return ClaudeThinking::None;
-    };
-    if rest.contains("3-7") {
-        return ClaudeThinking::Budget;
-    }
+    let m = m.split(['@', ':']).next().unwrap_or(m);
+    let rest = &m[m.find("claude-")? + "claude-".len()..];
     let parts: Vec<&str> = rest.split('-').collect();
-    let family = parts.iter().find(|p| p.parse::<u32>().is_err()).copied();
+    let family = parts
+        .iter()
+        .find(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphabetic()))
+        .map_or(String::new(), |f| f.to_string());
     // Version numbers; a date suffix (`20251001`) is not one.
     let nums: Vec<u32> = parts
         .iter()
         .filter(|p| p.len() <= 2)
         .filter_map(|p| p.parse().ok())
         .collect();
-    let (major, minor) = (
+    Some((
+        family,
         nums.first().copied().unwrap_or(0),
         nums.get(1).copied().unwrap_or(0),
-    );
-    match (family, major, minor) {
+    ))
+}
+
+/// Claude 4.7 and later (and Fable, Mythos) accept no temperature but the default.
+fn fixed_temperature(model_id: &str) -> bool {
+    match claude_version(model_id) {
+        Some((f, ..)) if f == "fable" || f == "mythos" => true,
+        Some((_, major, minor)) => major >= 5 || (major == 4 && minor >= 7),
+        None => false,
+    }
+}
+
+pub(crate) fn claude_thinking(model_id: &str) -> ClaudeThinking {
+    let Some((family, major, minor)) = claude_version(model_id) else {
+        return ClaudeThinking::None;
+    };
+    if (major, minor) == (3, 7) {
+        return ClaudeThinking::Budget;
+    }
+    match (family.as_str(), major, minor) {
         // Always adaptive, and thinking can't be turned off.
-        (Some("fable" | "mythos"), ..) => ClaudeThinking::Adaptive {
+        ("fable" | "mythos", ..) => ClaudeThinking::Adaptive {
             can_turn_off: false,
         },
         (_, 0..=3, _) => ClaudeThinking::None,
         (_, 4, 0..=5) => ClaudeThinking::Budget,
         (_, 4, _) => ClaudeThinking::Adaptive { can_turn_off: true },
         // Opus 5, Sonnet 5 and Haiku 5.5 accept `disabled`; later 5.x and newer don't.
-        (_, 5, 0) | (Some("haiku"), 5, _) => ClaudeThinking::Adaptive { can_turn_off: true },
+        (_, 5, 0) | ("haiku", 5, _) => ClaudeThinking::Adaptive { can_turn_off: true },
         _ => ClaudeThinking::Adaptive {
             can_turn_off: false,
         },
@@ -568,6 +591,18 @@ mod thinking_tests {
             ),
             (
                 "anthropic/claude-opus-6",
+                Adaptive {
+                    can_turn_off: false,
+                },
+            ),
+            ("claude-opus-4-7@20260101", Adaptive { can_turn_off: true }),
+            (
+                "us.anthropic.claude-opus-4-7-v1:0",
+                Adaptive { can_turn_off: true },
+            ),
+            ("anthropic.claude-sonnet-4-5-20250929-v1:0", Budget),
+            (
+                "Claude-Opus-5-5",
                 Adaptive {
                     can_turn_off: false,
                 },

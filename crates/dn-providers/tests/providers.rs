@@ -376,8 +376,8 @@ async fn openai_reasoning_model_policy() {
     let reqs = srv.requests();
     assert_eq!(reqs[0].body["reasoning"], json!({"effort": "medium"}));
     assert!(reqs[0].body.get("temperature").is_none());
-    assert_eq!(reqs[1].body["reasoning"], json!({"effort": "minimal"}));
-    assert_eq!(reqs[2].body["reasoning"], json!({"effort": "minimal"}));
+    assert_eq!(reqs[1].body["reasoning"], json!({"effort": "low"}));
+    assert_eq!(reqs[2].body["reasoning"], json!({"effort": "low"}));
     assert_eq!(
         reqs[2].body["text"]["format"],
         json!({"type": "json_schema", "name": "response", "schema": {"type": "object"}})
@@ -601,7 +601,7 @@ async fn anthropic_newer_models_get_adaptive_thinking() {
             Reasoning::Off,
             json!({"type": "disabled"}),
             None,
-            true,
+            false,
         ),
         (
             "claude-sonnet-4-6",
@@ -615,7 +615,7 @@ async fn anthropic_newer_models_get_adaptive_thinking() {
             Reasoning::Off,
             json!({"type": "disabled"}),
             None,
-            true,
+            false,
         ),
         // Always thinks: the lowest effort, and no sampling settings.
         (
@@ -653,6 +653,88 @@ async fn anthropic_newer_models_get_adaptive_thinking() {
         );
         assert_eq!(b["max_tokens"], 256, "{model}");
     }
+}
+
+/// Claude 4.6 takes a temperature when it doesn't think; 4.7 and later take none.
+#[tokio::test]
+async fn anthropic_temperature_only_where_the_model_takes_it() {
+    for (model, sent) in [
+        ("claude-sonnet-4-6", true),
+        ("claude-opus-4-7", false),
+        ("us.anthropic.claude-sonnet-5-v1:0", false),
+    ] {
+        let srv = serve(vec![Reply::sse("anthropic/text.sse")]).await;
+        let p = build(cfg("anthropic", ProviderKind::Anthropic, &srv.base)).unwrap();
+        let mut req = request(&format!("byok:anthropic:{model}"), "chat.title");
+        req.reasoning = Reasoning::Off;
+        collect(&*p, req).await.unwrap();
+        let b = &srv.requests()[0].body;
+        assert_eq!(b.get("temperature").is_some(), sent, "{model}");
+        assert_eq!(b["thinking"], json!({"type": "disabled"}), "{model}");
+    }
+}
+
+/// On a tool-result continuation, a model that can turn thinking off runs without it (its
+/// earlier thinking can't be sent back yet); one that always thinks keeps the request's
+/// effort instead of dropping to the lowest mid-turn.
+#[tokio::test]
+async fn anthropic_continuation_keeps_the_effort_of_a_model_that_always_thinks() {
+    for (model, thinking, effort) in [
+        ("claude-opus-4-7", json!({"type": "disabled"}), None),
+        (
+            "claude-opus-5-5",
+            json!({"type": "adaptive", "display": "summarized"}),
+            None,
+        ),
+    ] {
+        let srv = serve(vec![Reply::sse("anthropic/text.sse")]).await;
+        let p = build(cfg("anthropic", ProviderKind::Anthropic, &srv.base)).unwrap();
+        let mut req = request(&format!("byok:anthropic:{model}"), "chat.reply");
+        req.reasoning = Reasoning::On;
+        let req = with_tool_history(req, "call_1");
+        collect(&*p, req).await.unwrap();
+        let b = &srv.requests()[0].body;
+        assert_eq!(b["thinking"], thinking, "{model}");
+        assert_eq!(b["output_config"]["effort"].as_str(), effort, "{model}");
+    }
+}
+
+/// A refused thinking setting on an adaptive model fails clearly: never dropped and sent
+/// again, where an Off request could then think.
+#[tokio::test]
+async fn anthropic_refused_adaptive_thinking_is_not_retried_without_it() {
+    let srv = serve(vec![Reply::inline(
+        400,
+        "application/json",
+        r#"{"type":"error","error":{"type":"invalid_request_error","message":"thinking.type: disabled is not supported for this model"}}"#,
+    )])
+    .await;
+    let p = build(cfg("anthropic", ProviderKind::Anthropic, &srv.base)).unwrap();
+    let mut req = request("byok:anthropic:claude-opus-4-7", "chat.title");
+    req.reasoning = Reasoning::Off;
+    assert!(collect(&*p, req).await.is_err());
+    assert_eq!(srv.requests().len(), 1, "not retried");
+}
+
+/// The same on a model that takes a thinking budget: a 400 naming it is a real error.
+#[tokio::test]
+async fn anthropic_refused_thinking_budget_is_not_retried_without_it() {
+    let srv = serve(vec![Reply::inline(
+        400,
+        "application/json",
+        r#"{"type":"error","error":{"type":"invalid_request_error","message":"thinking.budget_tokens: must be less than max_tokens"}}"#,
+    )])
+    .await;
+    let p = build(cfg("anthropic", ProviderKind::Anthropic, &srv.base)).unwrap();
+    assert!(
+        collect(
+            &*p,
+            request("byok:anthropic:claude-sonnet-4-5", "chat.reply")
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(srv.requests().len(), 1, "not retried");
 }
 
 /// Structured output keeps its format next to the effort of a model that always thinks.
@@ -1715,13 +1797,13 @@ async fn openai_refused_reasoning_effort_fails_clearly_without_a_retry() {
     let srv = serve(vec![Reply::inline(
         400,
         "application/json",
-        r#"{"error":{"message":"Unsupported value: 'reasoning.effort' does not support 'minimal' with this model.","type":"invalid_request_error","param":"reasoning.effort","code":"unsupported_value"}}"#,
+        r#"{"error":{"message":"Unsupported value: 'reasoning.effort' does not support 'low' with this model.","type":"invalid_request_error","param":"reasoning.effort","code":"unsupported_value"}}"#,
     )])
     .await;
     let p = build(cfg("openai", ProviderKind::OpenAi, &srv.base)).unwrap();
     match collect(&*p, request("byok:openai:gpt-5-mini", "chat.title")).await {
         Err(CoreError::ModelUnavailable { user_message, .. }) => assert!(
-            user_message.contains("gpt-5-mini") && user_message.contains("`minimal`"),
+            user_message.contains("gpt-5-mini") && user_message.contains("`low`"),
             "{user_message}"
         ),
         other => panic!("{other:?}"),
@@ -1864,9 +1946,9 @@ async fn a_chosen_thinking_level_is_sent_as_it_is() {
             ProviderKind::OpenAi,
             "openai/text.sse",
             "gpt-5.1",
-            Off,
+            Low,
             "/reasoning/effort",
-            json!("none"),
+            json!("low"),
         ),
         (
             ProviderKind::OpenAi,

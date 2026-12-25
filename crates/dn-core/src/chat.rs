@@ -386,6 +386,16 @@ mod tests {
         assert!(serde_json::to_value(&r).unwrap().get("thinking").is_none());
         let l: super::ThinkingLevel = serde_json::from_value(serde_json::json!("max")).unwrap();
         assert_eq!(l, super::ThinkingLevel::Max);
+        // An unknown level is refused, never read as some other level.
+        assert!(
+            serde_json::from_value::<super::ThinkingLevel>(serde_json::json!("xhigh")).is_err()
+        );
+        assert!(
+            serde_json::from_value::<super::ChatRequest>(serde_json::json!({
+                "model": "local:m", "messages": [], "caller": "chat.reply", "thinking": "turbo"
+            }))
+            .is_err()
+        );
     }
 
     #[test]
