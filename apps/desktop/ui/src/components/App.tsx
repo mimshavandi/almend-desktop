@@ -961,7 +961,7 @@ function Shell({
           dispatch({ kind: "versions", conversationId: id, messages });
           // The new answer is one more version: say which one is shown, as a switch does.
           const root = messages[messages.map((x) => x.role).lastIndexOf("user") + 1];
-          if (root?.versions != null && root.versions.count > 1) {
+          if (openIdRef.current === id && root?.versions != null && root.versions.count > 1) {
             const name = root.model != null ? describeModel(root.model, catalog)?.text : undefined;
             say(`Answer ${root.versions.index} of ${root.versions.count}${name !== undefined ? `, ${name}` : ""}`);
           }
