@@ -338,7 +338,6 @@ async fn narrowing_is_inherited_by_an_add_ons_handler_and_enforced_by_the_execut
         allowed_tools: Vec::new(),
         incognito: false,
         origins: Default::default(),
-        tainted: false,
     };
     let out = narrowed
         .execute(

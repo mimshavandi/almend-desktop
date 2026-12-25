@@ -394,7 +394,7 @@ export interface AnswerSkill {
 
 /** `dn_tools::ReadSource`: what kind of outside content a chat read, by our own name for it. */
 export interface ReadSource {
-  kind: "tool_server" | "addon" | "web_search";
+  kind: "tool_server" | "addon" | "web_search" | "document";
   /** The name the person gave the server, the add-on's id, or "web search". */
   name: string;
 }
@@ -1348,6 +1348,8 @@ export interface KnowledgeStatus {
 export interface MessageSources {
   mode: SearchMode;
   citations: Citation[];
+  /** Passages of the attached documents the model's context had no room for (not listed). */
+  documents_left_out?: number;
 }
 
 export interface ArtifactSummary {

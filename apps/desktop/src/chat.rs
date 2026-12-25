@@ -1081,12 +1081,6 @@ fn start(
         .db()
         .ok()
         .is_some_and(|db| crate::chat_files::has_data_files(&db, conversation_id));
-    // Attached documents are third-party text: risky tool calls need a fresh approval.
-    // A database that can't be read counts as tainted (ADR-0033 §3.5).
-    let tainted = state
-        .db()
-        .ok()
-        .is_none_or(|db| crate::chat_files::has_documents(&db, conversation_id));
     // Once the model has called an artifact tool, the later steps of the run think at the
     // lowest level: reasoning shares the output limit with the file it is writing. The first
     // step can't be told apart from a plain question before the model answers.
@@ -1165,7 +1159,6 @@ fn start(
             state: Arc::clone(&state),
             conversation_id,
         }),
-        tainted,
         activity: state.executor.clone(),
     });
     // The chat's skill only narrows: approvals are decided behind this, by the executor.
@@ -3820,6 +3813,66 @@ mod tests {
         }
     }
 
+    /// On an 8K model a long document's passage has no room: the answer's Sources don't list
+    /// it, and say a passage of the documents was left out (#1583).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn at_8k_a_document_passage_that_did_not_fit_is_not_listed_and_is_counted() {
+        let dir = std::env::temp_dir().join(format!("dn-chat-8k-{}", Id::new()));
+        let rec = Arc::new(Recorder::default());
+        let mut models = crate::models::ModelRegistry::default();
+        models.register_without_tools(
+            "local:small".parse().unwrap(),
+            Arc::new(NoSize(rec.clone())),
+        );
+        let st = {
+            let mut s = AppState::in_memory().unwrap();
+            s.models = models;
+            s.chat_files = Some(dir.join("chat-files"));
+            Arc::new(s)
+        };
+        let mut settings = crate::settings::Settings::default();
+        settings.slots.insert("chat".into(), "local:small".into());
+        settings.context_sizes.insert("local:small".into(), 8_192);
+        st.save_settings(&settings).unwrap();
+        let conv = st.create_conversation().unwrap();
+        // About 11,000 characters: more than the 4,096 tokens left for the prompt on its own.
+        let text =
+            "The supplier agreement sets the price per unit and the delivery terms. ".repeat(155);
+        let src = dir.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("terms.pdf"),
+            crate::chat_files::tests::pdf(Some(&text)),
+        )
+        .unwrap();
+        let added = crate::chat_files::add(&st, conv.id, &[src.join("terms.pdf")]).unwrap();
+        assert_eq!(added.added.len(), 1, "{:?}", added.skipped);
+        let (started, evs) = turn(&st, conv.id, "What is the price per unit?").await;
+        assert!(
+            matches!(evs.last(), Some(ChatEvent::Done { .. })),
+            "{evs:?}"
+        );
+        wait_idle(&st, conv.id).await;
+        let sent = rec.requests.lock().unwrap();
+        assert!(
+            sent.iter()
+                .all(|r| !format!("{:?}", r.messages).contains("supplier agreement")),
+            "the passage didn't reach the model"
+        );
+        let db = st.db().unwrap();
+        let shown = crate::knowledge::shown_sources(&db, started.assistant_message.id)
+            .unwrap()
+            .expect("the answer's sources are recorded");
+        assert!(
+            shown.sources.citations.is_empty(),
+            "{:?}",
+            shown.sources.citations
+        );
+        assert_eq!(shown.documents_left_out, 1);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn an_unknown_context_size_asks_the_person_and_their_size_is_used() {
         let rec = Arc::new(Recorder::default());
@@ -4059,62 +4112,6 @@ mod tests {
         assert!(tsx.contains(&line), "{line}");
     }
 
-    /// Notes whether the call it was given came from a tainted chat.
-    struct SeesTaint(Arc<std::sync::Mutex<Vec<bool>>>);
-    impl dn_agent::ToolExecutor for SeesTaint {
-        fn tools(&self) -> Vec<dn_core::chat::ToolSpec> {
-            Vec::new()
-        }
-        fn execute<'a>(
-            &'a self,
-            _call: &'a dn_core::chat::ToolCall,
-            ctx: &'a dn_agent::ToolContext,
-        ) -> dn_agent::BoxFuture<'a, Result<dn_agent::ToolOutput, CoreError>> {
-            self.0.lock().unwrap().push(ctx.tainted);
-            Box::pin(async { Ok(dn_agent::ToolOutput::text("ok")) })
-        }
-    }
-
-    /// ADR-0033 §3.5: a chat with attached documents reaches the executor as tainted, and one
-    /// without does not.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_chat_with_a_document_makes_its_tool_calls_tainted() {
-        use dn_agent::ToolExecutor;
-        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let run = |tainted| RunTools {
-            base: Arc::new(SeesTaint(Arc::clone(&seen))),
-            gate: None,
-            artifacts: None,
-            contrast: false,
-            blocks: false,
-            data: None,
-            chats: None,
-            tainted,
-            activity: None,
-        };
-        let ctx = dn_agent::ToolContext {
-            agent_id: "assistant.default".into(),
-            caller: "chat.reply".into(),
-            conversation_id: None,
-            run_id: Id::new(),
-            step: 0,
-            cancel: Default::default(),
-            allowed_tools: vec![],
-            incognito: false,
-            origins: Default::default(),
-            tainted: false,
-        };
-        let call = dn_core::chat::ToolCall {
-            id: "c1".into(),
-            name: "anything".into(),
-            arguments: serde_json::json!({}),
-        };
-        for tainted in [false, true] {
-            run(tainted).execute(&call, &ctx).await.unwrap();
-        }
-        assert_eq!(*seen.lock().unwrap(), vec![false, true]);
-    }
-
     #[test]
     fn only_the_tools_the_run_adds_are_the_apps_own() {
         use dn_agent::ToolExecutor;
@@ -4126,7 +4123,6 @@ mod tests {
             blocks: false,
             data: None,
             chats: None,
-            tainted: false,
             activity: None,
         };
         let on = run(true);
@@ -4152,7 +4148,6 @@ mod tests {
             blocks: false,
             data: None,
             chats: None,
-            tainted: false,
             activity: None,
         };
         let ctx = dn_agent::ToolContext {
@@ -4165,7 +4160,6 @@ mod tests {
             allowed_tools: vec![],
             incognito: false,
             origins: Default::default(),
-            tainted: false,
         };
         let call = |args: serde_json::Value| dn_core::chat::ToolCall {
             id: "c1".into(),
@@ -4226,7 +4220,6 @@ mod tests {
             blocks: false,
             data: None,
             chats: None,
-            tainted: false,
             activity: Some(Arc::clone(&exec)),
         };
         let conversation = Id::new();
@@ -4239,7 +4232,6 @@ mod tests {
             cancel: Default::default(),
             allowed_tools: vec![],
             incognito: false,
-            tainted: false,
             origins: Default::default(),
         };
         let call = |name: &str| dn_core::chat::ToolCall {
@@ -5151,6 +5143,51 @@ mod tests {
                 .into_iter(),
             ))
         }
+    }
+
+    /// A turn starts with what the chat read, from the ledger: a document attached before a
+    /// restart still makes the chat's risky calls ask (ADR-0033 §3.5).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_turn_starts_with_the_document_the_chat_read_before_a_restart() {
+        let dir = std::env::temp_dir().join(format!("dn-chat-docread-{}", Id::new()));
+        let rec = Arc::new(Recorder::default());
+        let mut models = crate::models::ModelRegistry::default();
+        models.register("local:scripted".parse().unwrap(), rec.clone());
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        s.chat_files = Some(dir.join("chat-files"));
+        let (gate, _rx) = dn_tools::ApprovalGate::new(1);
+        let ledger = dn_store::open_in_memory(&crate::state::migration_sets()).unwrap();
+        let exec = Arc::new(dn_tools::Executor::new(
+            Arc::new(gate),
+            Arc::new(Mutex::new(ledger)),
+        ));
+        s.executor = Some(Arc::clone(&exec));
+        let st = Arc::new(s);
+        let mut settings = crate::settings::Settings::default();
+        settings
+            .slots
+            .insert("chat".into(), "local:scripted".into());
+        st.save_settings(&settings).unwrap();
+        let conv = st.create_conversation().unwrap();
+        let src = dir.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("brief.pdf"),
+            crate::chat_files::tests::pdf(Some("A sentence with more than twenty letters")),
+        )
+        .unwrap();
+        crate::chat_files::add(&st, conv.id, &[src.join("brief.pdf")]).unwrap();
+        let scope = format!("conv:{}", conv.id);
+        // A restart: the record in memory is gone, the ledger's stays.
+        exec.gate().forget_all_reads();
+        assert!(exec.gate().reads(&scope).is_empty());
+        turn(&st, conv.id, "Summarise it").await;
+        wait_idle(&st, conv.id).await;
+        let reads = exec.gate().reads(&scope);
+        assert_eq!(reads.len(), 1, "{reads:?}");
+        assert_eq!(reads[0].kind, dn_tools::ReadKind::Document);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A search that cites nothing still means the chat read from outside (ADR-0033 §3.5):

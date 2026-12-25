@@ -85,7 +85,6 @@ async fn run(ex: &Arc<dn_tools::Executor>, args: serde_json::Value) -> Result<St
         cancel: CancelToken::new(),
         allowed_tools: Vec::new(),
         incognito: false,
-        tainted: false,
         origins: Default::default(),
     };
     let exec: Arc<dyn ToolExecutor> = ex.clone();

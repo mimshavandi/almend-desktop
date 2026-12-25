@@ -348,7 +348,6 @@ mod tests {
             allowed_tools: vec![],
             incognito: false,
             origins: Default::default(),
-            tainted: false,
         }
     }
 

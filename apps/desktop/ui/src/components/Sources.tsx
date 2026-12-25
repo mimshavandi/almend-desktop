@@ -100,9 +100,19 @@ export function Sources({ messageId }: { messageId: Id }) {
       );
     case "ready": {
       const { citations } = state.sources;
+      const leftOut = state.sources.documents_left_out ?? 0;
       return (
         <section className="sources" aria-label="Sources from the files" data-testid="sources">
-          {citations.length === 0 ? (
+          {leftOut > 0 && (
+            <div data-testid="sources-left-out">
+              <InlineMessage tone="warning">
+                {leftOut === 1
+                  ? "A passage of your documents didn't fit in what this model can read at once, so the answer didn't see it."
+                  : `${leftOut} passages of your documents didn't fit in what this model can read at once, so the answer didn't see them.`}
+              </InlineMessage>
+            </div>
+          )}
+          {citations.length === 0 && leftOut > 0 ? null : citations.length === 0 ? (
             <p className="sources-empty" data-testid="sources-empty">
               No passages in the files matched this question.
             </p>
@@ -110,10 +120,16 @@ export function Sources({ messageId }: { messageId: Id }) {
             <ol className="sources-list">
               {citations.map((c) => (
                 <li key={c.label} data-testid="source">
-                  <span className="sources-label">[{c.label}]</span> <span className="sources-file">{c.display_path}</span>{" "}
-                  <span className="sources-lines">
-                    {c.start_line === c.end_line ? `line ${c.start_line}` : `lines ${c.start_line}–${c.end_line}`}
-                  </span>
+                  <span className="sources-label">[{c.label}]</span> <span className="sources-file">{c.display_path}</span>
+                  {/* A document's lines are lines of its extracted text, not of the page: not shown. */}
+                  {c.document !== true && (
+                    <>
+                      {" "}
+                      <span className="sources-lines">
+                        {c.start_line === c.end_line ? `line ${c.start_line}` : `lines ${c.start_line}–${c.end_line}`}
+                      </span>
+                    </>
+                  )}
                 </li>
               ))}
             </ol>

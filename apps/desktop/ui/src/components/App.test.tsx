@@ -2360,7 +2360,10 @@ describe("App", () => {
           description: "",
           risk: "external_write",
           policy: "ask_once_per_conversation",
-          read: [{ kind: "tool_server", name: "Work mail" }],
+          read: [
+            { kind: "tool_server", name: "Work mail" },
+            { kind: "document", name: "contract.pdf" },
+          ],
           paused: "chat_grant",
           arguments: { text: "hi" },
           requester: { kind: "model" },
@@ -2376,6 +2379,7 @@ describe("App", () => {
     expect(card.getAttribute("aria-describedby")).toBe(why.id);
     // The sources by name; nothing of what they said.
     expect(screen.getByTestId("approval-read").textContent).toContain("Tool server · Work mail");
+    expect(screen.getByTestId("approval-read").textContent).toContain("Attached document · contract.pdf");
     expect(why.textContent).toContain("“Allow 8 hours” for this tool is paused");
   });
 

@@ -569,7 +569,6 @@ mod tests {
                 conversation_id: Some(conv),
             }),
             chats: None,
-            tainted: false,
             activity: None,
         };
         let ctx = |conv: Id, run: Id, incognito: bool| ToolContext {
@@ -582,7 +581,6 @@ mod tests {
             allowed_tools: vec![],
             incognito,
             origins: Default::default(),
-            tainted: false,
         };
         let more = |r: &str, offset: usize| dn_core::chat::ToolCall {
             id: "c2".into(),

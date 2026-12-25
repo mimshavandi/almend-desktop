@@ -26,7 +26,6 @@ fn ctx() -> ToolContext {
         allowed_tools: Vec::new(),
         incognito: false,
         origins: Default::default(),
-        tainted: false,
     }
 }
 

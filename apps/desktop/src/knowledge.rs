@@ -657,11 +657,19 @@ pub fn context_for(
     let items = hits
         .iter()
         .zip(&citations)
-        .map(|(h, c)| dn_runtime::Item {
-            source: dn_core::untrusted::SourceRef::new(c.label.clone())
-                .attr("file", h.display_path.clone())
-                .attr("lines", format!("{}-{}", h.start_line, h.end_line)),
-            text: h.text.clone(),
+        .map(|(h, c)| {
+            let source = dn_core::untrusted::SourceRef::new(c.label.clone())
+                .attr("file", h.display_path.clone());
+            // A document's lines are lines of its extracted text, which the person can't find
+            // in the file: only a project file's are given.
+            dn_runtime::Item {
+                source: if c.document {
+                    source
+                } else {
+                    source.attr("lines", format!("{}-{}", h.start_line, h.end_line))
+                },
+                text: h.text.clone(),
+            }
         })
         .collect();
     // What the project's files were searched with; the documents' passages are marked in the
@@ -854,15 +862,52 @@ pub async fn knowledge_offer(state: AppStateRef<'_>, accept: bool) -> IpcResult<
     .await
 }
 
-/// What the answer `message_id` was given (for the sources under it), or `None` when it
-/// wasn't a project chat.
+/// The sources shown under an answer: what reached the model, and how many of the
+/// documents' passages the model's context had no room for.
+#[derive(serde::Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct ShownSources {
+    #[serde(flatten)]
+    pub sources: Sources,
+    pub documents_left_out: usize,
+}
+
+/// What the answer `message_id` was given, or `None` when it was given no excerpts. Excerpts
+/// the context assembler left out to fit the model (recorded with the answer's run) are not
+/// listed; the documents' ones among them are counted, so the person is told.
+pub fn shown_sources(conn: &Connection, message_id: Id) -> IpcResult<Option<ShownSources>> {
+    let Some(mut sources) = dn_knowledge::sources_for(conn, &message_id.to_string())
+        .map_err(|e| IpcError::new("knowledge", e.to_string()))?
+    else {
+        return Ok(None);
+    };
+    let left_out: Vec<String> = crate::runs::for_message(conn, message_id)?
+        .map(|r| {
+            r.dropped
+                .into_iter()
+                .filter(|d| d.slot == dn_core::run::Slot::Retrieved)
+                .map(|d| d.source)
+                .collect()
+        })
+        .unwrap_or_default();
+    let documents_left_out = sources
+        .citations
+        .iter()
+        .filter(|c| c.document && left_out.contains(&c.label))
+        .count();
+    sources.citations.retain(|c| !left_out.contains(&c.label));
+    Ok(Some(ShownSources {
+        sources,
+        documents_left_out,
+    }))
+}
+
+/// [`shown_sources`] for the sources under an answer.
 #[tauri::command]
-pub async fn message_sources(state: AppStateRef<'_>, message_id: Id) -> IpcResult<Option<Sources>> {
-    crate::commands::blocking(&state, move |s| {
-        dn_knowledge::sources_for(&*s.db()?, &message_id.to_string())
-            .map_err(|e| IpcError::new("knowledge", e.to_string()))
-    })
-    .await
+pub async fn message_sources(
+    state: AppStateRef<'_>,
+    message_id: Id,
+) -> IpcResult<Option<ShownSources>> {
+    crate::commands::blocking(&state, move |s| shown_sources(&*s.db()?, message_id)).await
 }
 
 #[cfg(test)]

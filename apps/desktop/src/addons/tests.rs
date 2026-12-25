@@ -748,7 +748,6 @@ fn an_add_on_tools_result_carries_what_its_run_read() {
             allowed_tools: Vec::new(),
             incognito: false,
             origins: Default::default(),
-            tainted: false,
         };
         let call = dn_core::chat::ToolCall {
             id: "c1".into(),
@@ -793,7 +792,6 @@ fn chat_ctx() -> dn_agent::ToolContext {
         allowed_tools: Vec::new(),
         incognito: false,
         origins: Default::default(),
-        tainted: false,
     }
 }
 
@@ -833,28 +831,6 @@ fn a_nested_tool_call_keeps_the_runs_origins() {
             None,
             "nothing saved"
         );
-    });
-}
-
-/// ADR-0033 §3.5: an add-on called from a chat that holds attached documents calls its own
-/// tools tainted, so they ask for approval like the chat's own.
-#[test]
-fn a_nested_tool_call_from_a_tainted_chat_is_tainted() {
-    with_state(async |st| {
-        let a = TestAddon::new("brief", vec![], Does::Nothing);
-        let brief = a.m.clone();
-        Addons::install(&st, vec![Arc::new(a)]);
-        let caller = dn_plugin_api::Caller::for_tool(
-            &brief,
-            "plugin.brief.look",
-            RiskTier::Read,
-            Id::new(),
-            vec![],
-        );
-        let backend = backend::AppBackend::new(&st);
-        assert!(!backend.nested_context(&caller, None).tainted);
-        backend.set_tainted(true);
-        assert!(backend.nested_context(&caller, None).tainted);
     });
 }
 
