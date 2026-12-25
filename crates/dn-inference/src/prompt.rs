@@ -381,6 +381,7 @@ mod tests {
 
     fn req(messages: Vec<ChatMessage>, tools: Vec<ToolSpec>) -> ChatRequest {
         ChatRequest {
+            thinking: None,
             model: "local:x".parse().unwrap(),
             messages,
             tools,
