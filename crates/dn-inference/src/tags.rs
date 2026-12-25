@@ -7,6 +7,17 @@
 //! template that opened the block without telling us) is dropped rather than shown.
 
 use dn_core::chat::{StreamEvent, ToolCall};
+use std::time::{Duration, Instant};
+
+/// While a call is written, a progress event goes out when it has grown by this many bytes since
+/// the last one (the same steps as the harmony parser's)...
+const PROGRESS_STEP_BYTES: usize = 256;
+/// ...and no more often than this.
+const PROGRESS_GAP: Duration = Duration::from_millis(250);
+/// Longest function name sent in a progress event.
+const PROGRESS_NAME_MAX: usize = 64;
+/// How much of the call is looked at to find its name.
+const PROGRESS_NAME_WINDOW: usize = 256;
 
 pub const THINK_OPEN: &str = "<think>";
 pub const THINK_CLOSE: &str = "</think>";
@@ -62,6 +73,12 @@ pub struct TagParser {
     /// a code fence, and the current line so far.
     in_fence: bool,
     line: String,
+    /// The call being written: its name, once it is known to be safe to send (`Some(None)`:
+    /// not safe, so no progress is sent for it), and when and at what size the last progress
+    /// event went out.
+    progress_name: Option<Option<String>>,
+    last_progress: Option<(Instant, usize)>,
+    progress_gap: Duration,
 }
 
 impl Default for TagParser {
@@ -88,7 +105,16 @@ impl TagParser {
             refused: None,
             in_fence: false,
             line: String::new(),
+            progress_name: None,
+            last_progress: None,
+            progress_gap: PROGRESS_GAP,
         }
+    }
+
+    #[cfg(test)]
+    fn with_progress_gap(mut self, gap: Duration) -> Self {
+        self.progress_gap = gap;
+        self
     }
 
     /// Start inside a think block (the prompt already ends with `<think>`).
@@ -212,7 +238,10 @@ impl TagParser {
                 out.push(StreamEvent::TextDelta { text: s.into() });
             }
             State::Think => out.push(StreamEvent::ReasoningDelta { text: s.into() }),
-            State::Tool => self.tool_buf.push_str(s),
+            State::Tool => {
+                self.tool_buf.push_str(s);
+                self.progress(out);
+            }
             State::Probe => {}
             State::Echo => self.echo_buf.push_str(s),
         }
@@ -229,6 +258,8 @@ impl TagParser {
             }
             TOOL_OPEN => {
                 self.tool_buf.clear();
+                self.progress_name = None;
+                self.last_progress = None;
                 State::Tool
             }
             TOOL_CLOSE => {
@@ -261,6 +292,40 @@ impl TagParser {
     /// line.
     fn written_as_example(&self) -> bool {
         self.in_fence || self.line.matches('`').count() % 2 == 1 || !self.line.trim().is_empty()
+    }
+
+    /// While a call is being written, says so: its name and how many bytes it has so far, never
+    /// its text. A long call (a whole artifact as JSON) is held until it closes, and without this
+    /// the chat looks hung. Sent each time the call has grown by [`PROGRESS_STEP_BYTES`] and the
+    /// gap since the last one has passed, so a short call sends nothing. Only a call that starts
+    /// `{"name": "…"` is reported, and only with a plain function name.
+    fn progress(&mut self, out: &mut Vec<StreamEvent>) {
+        if !self.tools {
+            return;
+        }
+        if self.progress_name.is_none() {
+            match leading_name(&self.tool_buf) {
+                NameRead::Wait => return,
+                NameRead::Name(n) => self.progress_name = Some(Some(n)),
+                NameRead::No => self.progress_name = Some(None),
+            }
+        }
+        let Some(Some(name)) = &self.progress_name else {
+            return;
+        };
+        let bytes = self.tool_buf.len();
+        if let Some((at, sent)) = self.last_progress {
+            if bytes < sent + PROGRESS_STEP_BYTES || at.elapsed() < self.progress_gap {
+                return;
+            }
+        } else if bytes < PROGRESS_STEP_BYTES {
+            return;
+        }
+        self.last_progress = Some((Instant::now(), bytes));
+        out.push(StreamEvent::ToolCallProgress {
+            name: name.clone(),
+            bytes: u32::try_from(bytes).unwrap_or(u32::MAX),
+        });
     }
 
     /// `closed`: the closing tag was seen (not the end of the answer). With tools off, a mention
@@ -297,6 +362,53 @@ const NO_TOOLS: &str = "The model tried to call a tool, but no tools were offere
                         answer, so nothing ran.";
 const CUT_OFF: &str = "The answer ended in the middle of a tool call, so nothing ran.";
 const UNREADABLE: &str = "The model wrote a tool call that could not be read, so nothing ran.";
+
+enum NameRead {
+    /// Not enough of the call has arrived to say.
+    Wait,
+    Name(String),
+    /// The call doesn't start with a plain name: nothing is sent for it.
+    No,
+}
+
+/// The function name of a call that starts `{"name": "…"`, when it is 1 to
+/// [`PROGRESS_NAME_MAX`] ASCII letters, digits and `_ . -`. A call that writes its arguments
+/// first, or a name with anything else in it, gets none: what is sent is a label, never a piece
+/// of the arguments.
+fn leading_name(buf: &str) -> NameRead {
+    // Whitespace-only, or a long run of it before the `{`: not a call that names itself.
+    if buf.len() - buf.trim_start().len() > PROGRESS_NAME_WINDOW {
+        return NameRead::No;
+    }
+    let mut rest = buf.trim_start();
+    for want in ["{", "\"name\"", ":", "\""] {
+        rest = rest.trim_start();
+        if rest.is_empty() || want.starts_with(rest) && rest.len() < want.len() {
+            return NameRead::Wait;
+        }
+        match rest.strip_prefix(want) {
+            Some(r) => rest = r,
+            None => return NameRead::No,
+        }
+    }
+    let Some(end) = rest.find('"') else {
+        return if rest.len() > PROGRESS_NAME_MAX || buf.len() > PROGRESS_NAME_WINDOW {
+            NameRead::No
+        } else {
+            NameRead::Wait
+        };
+    };
+    let name = &rest[..end];
+    if name.is_empty()
+        || name.len() > PROGRESS_NAME_MAX
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+    {
+        return NameRead::No;
+    }
+    NameRead::Name(name.to_string())
+}
 
 /// Text that is an attempt at a call: JSON with a `name` key.
 fn looks_like_call(raw: &str) -> bool {
@@ -374,6 +486,171 @@ mod tests {
             }
         }
         merged
+    }
+
+    /// Progress events (name, bytes) from pushing `chunks` through a parser with no time gap.
+    fn progress_of(chunks: &[String]) -> (Vec<(String, u32)>, Vec<StreamEvent>) {
+        let mut p = TagParser::new().with_progress_gap(Duration::ZERO);
+        let mut all = vec![];
+        for c in chunks {
+            all.extend(p.push(c));
+        }
+        all.extend(p.finish());
+        let prog = all
+            .iter()
+            .filter_map(|e| match e {
+                StreamEvent::ToolCallProgress { name, bytes } => Some((name.clone(), *bytes)),
+                _ => None,
+            })
+            .collect();
+        (prog, all)
+    }
+
+    fn call_chunks(name: &str, body_len: usize, step: usize) -> Vec<String> {
+        let text = format!(
+            "<tool_call>{{\"name\":\"{name}\",\"arguments\":{{\"source\":\"{}\"}}}}</tool_call>",
+            "a".repeat(body_len)
+        );
+        text.as_bytes()
+            .chunks(step)
+            .map(|c| String::from_utf8(c.to_vec()).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_long_call_sends_progress_with_its_name_and_size_never_its_text() {
+        let (prog, all) = progress_of(&call_chunks("artifact_create", 3000, 100));
+        assert!(prog.len() >= 8, "{prog:?}");
+        assert!(prog.iter().all(|(n, _)| n == "artifact_create"));
+        assert!(prog.windows(2).all(|w| w[1].1 >= w[0].1 + 256), "{prog:?}");
+        assert!(prog.last().unwrap().1 <= 3100);
+        // The call itself still arrives whole, after the progress.
+        assert!(matches!(all.last(), Some(StreamEvent::ToolCall { .. })));
+        let progress_text: String = all
+            .iter()
+            .filter(|e| matches!(e, StreamEvent::ToolCallProgress { .. }))
+            .map(|e| format!("{e:?}"))
+            .collect();
+        assert!(!progress_text.contains("aaaa"), "{progress_text}");
+    }
+
+    #[test]
+    fn a_short_call_sends_no_progress() {
+        let (prog, all) = progress_of(&call_chunks("web_search", 50, 7));
+        assert!(prog.is_empty());
+        assert!(matches!(all.last(), Some(StreamEvent::ToolCall { .. })));
+    }
+
+    #[test]
+    fn progress_is_throttled_by_time_as_well_as_size() {
+        let mut p = TagParser::new().with_progress_gap(Duration::from_secs(3600));
+        let n: usize = call_chunks("artifact_create", 5000, 100)
+            .iter()
+            .flat_map(|c| p.push(c))
+            .filter(|e| matches!(e, StreamEvent::ToolCallProgress { .. }))
+            .count();
+        assert_eq!(n, 1, "one at the first step, none until the gap passes");
+    }
+
+    #[test]
+    fn a_call_split_inside_its_name_still_names_it() {
+        let text = "<tool_call>{\"na".to_string();
+        let mut chunks = vec![text, "me\": \"art".into(), "ifact_create\",".into()];
+        chunks.push(format!(
+            "\"arguments\":{{\"s\":\"{}\"}}}}</tool_call>",
+            "b".repeat(600)
+        ));
+        let (prog, _) = progress_of(&chunks);
+        assert!(!prog.is_empty());
+        assert!(prog.iter().all(|(n, _)| n == "artifact_create"), "{prog:?}");
+    }
+
+    #[test]
+    fn a_bad_overlong_or_late_name_gets_no_progress() {
+        let long = "n".repeat(PROGRESS_NAME_MAX + 1);
+        for name in [long.as_str(), "has space", "semi;colon", "a\\u0041", ""] {
+            let (prog, _) = progress_of(&call_chunks(name, 2000, 50));
+            assert!(prog.is_empty(), "{name:?}: {prog:?}");
+        }
+        // Arguments first: the name would have to come out of the arguments.
+        let late = format!(
+            "<tool_call>{{\"arguments\":{{\"name\":\"secret\",\"s\":\"{}\"}},\"name\":\"x\"}}</tool_call>",
+            "c".repeat(2000)
+        );
+        let chunks: Vec<String> = late
+            .as_bytes()
+            .chunks(64)
+            .map(|c| String::from_utf8(c.to_vec()).unwrap())
+            .collect();
+        let (prog, all) = progress_of(&chunks);
+        assert!(prog.is_empty(), "{prog:?}");
+        assert!(matches!(all.last(), Some(StreamEvent::ToolCall { .. })));
+        // A name of exactly the longest length is fine.
+        let ok = "n".repeat(PROGRESS_NAME_MAX);
+        assert!(!progress_of(&call_chunks(&ok, 2000, 50)).0.is_empty());
+    }
+
+    #[test]
+    fn no_progress_outside_a_tool_call() {
+        let text = format!(
+            "hello {} <think>{}</think>",
+            "x".repeat(2000),
+            "y".repeat(2000)
+        );
+        let chunks: Vec<String> = text
+            .as_bytes()
+            .chunks(64)
+            .map(|c| String::from_utf8(c.to_vec()).unwrap())
+            .collect();
+        assert!(progress_of(&chunks).0.is_empty());
+        // Tools off: a call is refused, so nothing says one is under way.
+        let mut p = TagParser::new()
+            .with_tools(false)
+            .with_progress_gap(Duration::ZERO);
+        let n = call_chunks("artifact_create", 3000, 100)
+            .iter()
+            .flat_map(|c| p.push(c))
+            .filter(|e| matches!(e, StreamEvent::ToolCallProgress { .. }))
+            .count();
+        assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn spacing_unterminated_names_and_multibyte_text_are_handled() {
+        let chunk = |t: &str, n: usize| -> Vec<String> {
+            let cs: Vec<char> = t.chars().collect();
+            cs.chunks(n).map(|c| c.iter().collect()).collect()
+        };
+        let body = "é".repeat(700);
+        let spaced = format!(
+            "<tool_call>\n {{ \"name\" :\n \"web_search\" , \"arguments\": {{\"q\": \"{body}\"}} }}</tool_call>"
+        );
+        let (prog, _) = progress_of(&chunk(&spaced, 37));
+        assert!(
+            !prog.is_empty() && prog.iter().all(|(n, _)| n == "web_search"),
+            "{prog:?}"
+        );
+        // A name that never closes, or has an escaped quote, is never sent.
+        let open = format!("<tool_call>{{\"name\":\"{}", "z".repeat(600));
+        assert!(progress_of(&chunk(&open, 50)).0.is_empty());
+        let esc = format!(
+            "<tool_call>{{\"name\":\"a\\\"b\",\"arguments\":{{\"q\":\"{}\"}}}}</tool_call>",
+            "q".repeat(900)
+        );
+        assert!(progress_of(&chunk(&esc, 50)).0.is_empty());
+        // Endless whitespace before the call.
+        let blank = format!("<tool_call>{}", " ".repeat(900));
+        assert!(progress_of(&chunk(&blank, 50)).0.is_empty());
+    }
+
+    #[test]
+    fn progress_restarts_for_the_next_call() {
+        let mut chunks = call_chunks("first_tool", 800, 100);
+        chunks.extend(call_chunks("second_tool", 800, 100));
+        let (prog, _) = progress_of(&chunks);
+        let first = prog.iter().position(|(n, _)| n == "second_tool").unwrap();
+        assert!(prog[..first].iter().all(|(n, _)| n == "first_tool"));
+        assert!(prog[first].1 < 600, "sizes restart: {prog:?}");
     }
 
     #[test]
