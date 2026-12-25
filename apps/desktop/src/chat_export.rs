@@ -2,12 +2,19 @@
 //!
 //! The folder holds `chat.md` (the title, then each message with who wrote it and, for an answer,
 //! the model and the web pages it cited) and an `artifacts/` folder with the chat's artifacts, the
-//! latest version of each, written the way Artifacts › Export writes them. Only the messages shown
-//! are exported: the version of an answer the person sees, not the earlier ones.
+//! latest version of each, written the way Artifacts › Export writes them. Only what the chat shows
+//! is exported: the version of an answer the person sees, not the earlier ones, and the artifacts'
+//! versions that the shown answers made (one made only in an answer that is not shown is left out).
 //!
 //! Titles, model names and cited addresses are written as plain text (no markup of their own).
-//! The text of a message is written as it is, as the chat shows it: it is the chat's own record,
-//! so its Markdown, including any heading a message contains, is kept.
+//! The text of a message is the chat's own record and is kept as it is, with three exceptions so
+//! that opening `chat.md` in a viewer never loads or runs anything and a message can't pass for
+//! another turn: an image becomes a link (nothing is fetched), raw HTML is escaped (it shows as
+//! text), and a heading of level 1 or 2 is escaped (only Almend's own `##` lines mark a turn).
+//! Code blocks and code spans are left alone. A message's origins (ADR-0022 §5) are written under
+//! its heading; a redacted message is exported as the marker that replaced it.
+//!
+//! A chat in incognito mode is not exported: a copy on disk would outlast it.
 //!
 //! The host shows the folder dialog and writes the files itself, so the page never holds a path.
 //! Every name goes through the rules of the artifact export (`save_name`, a new folder that never
@@ -19,11 +26,14 @@ use crate::commands::AppStateRef;
 use crate::error::{IpcError, IpcResult};
 use dn_artifacts::ArtifactStore;
 use dn_core::Id;
-use dn_core::artifact::ArtifactType;
+use dn_core::artifact::{Artifact, ArtifactType};
 use dn_core::chat::{ContentPart, Role};
+use dn_core::origin::Origins;
+use dn_store::Connection;
 use dn_store::chat::{self as store, Conversation, MessageStatus, StoredMessage};
 use serde::Serialize;
 use std::collections::HashSet;
+use std::path::Path;
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
 
@@ -33,13 +43,29 @@ pub struct ArtifactOut {
     pub plan: Plan,
 }
 
+/// An artifact that was left out, and why (written in `chat.md`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Skipped {
+    pub title: String,
+    pub reason: String,
+}
+
+impl Skipped {
+    fn unreadable(title: &str) -> Self {
+        Skipped {
+            title: title.to_string(),
+            reason: "A file in it couldn't be read.".into(),
+        }
+    }
+}
+
 /// What to write: the folder's name and its files (relative `/` paths).
 #[derive(Debug, PartialEq, Eq)]
 pub struct Rendered {
     pub folder: String,
     pub files: Vec<(String, Vec<u8>)>,
-    /// Titles of the artifacts that were left out.
-    pub skipped: Vec<String>,
+    /// The artifacts that were left out.
+    pub skipped: Vec<Skipped>,
 }
 
 #[derive(Debug, Serialize)]
@@ -82,12 +108,15 @@ fn one_line(s: &str) -> String {
         .join(" ")
 }
 
-/// Text from outside (a title, a page's address) as plain words: every punctuation mark is
-/// escaped, so it can't start a link, an image, a tag or any other markup.
+/// Text from outside (a title, a reason) as plain words: what could start a link, an image, a tag,
+/// emphasis, a table cell or a heading is escaped; everything else reads as it is.
 fn plain(s: &str) -> String {
     let mut out = String::new();
     for c in one_line(s).chars() {
-        if c.is_ascii_punctuation() {
+        if matches!(
+            c,
+            '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '&' | '!' | '~' | '|' | '#'
+        ) {
             out.push('\\');
         }
         out.push(c);
@@ -105,7 +134,7 @@ fn cited_link(title: &str, url: &str) -> String {
             .chars()
             .any(|c| c.is_whitespace() || hidden(c) || matches!(c, '<' | '>' | '\\'));
     match (ok, one_line(title).is_empty()) {
-        (true, true) => format!("[{}](<{url}>)", plain(url)),
+        (true, true) => format!("[{}](<{url}>)", code(url)),
         (true, false) => format!("[{}](<{url}>)", plain(title)),
         (false, true) => code(url),
         (false, false) => format!("{} ({})", plain(title), code(url)),
@@ -122,39 +151,198 @@ fn code(s: &str) -> String {
     }
 }
 
-/// Message text with its code fence closed: a stopped answer often ends inside one, and an open
-/// fence would turn everything after it into code. Fences are read as CommonMark does: up to three
-/// spaces of indent, three or more of one character, a closer of the same character, at least as
-/// long and with nothing after it.
-fn closed_fences(text: &str) -> String {
-    let mut out = text.trim_end().to_string();
-    let mut open: Option<(char, usize)> = None;
-    for line in out.lines() {
+/// Code fences as CommonMark reads them: up to three spaces of indent, three or more of one
+/// character, a closer of the same character, at least as long and with nothing after it.
+#[derive(Default)]
+struct Fences {
+    open: Option<(char, usize)>,
+}
+
+impl Fences {
+    /// Takes the next line; true when it is a fence line or inside a fenced block.
+    fn feed(&mut self, line: &str) -> bool {
         let indent = line.chars().take_while(|c| *c == ' ').count();
-        if indent > 3 {
-            continue;
-        }
-        let rest = &line[indent..];
-        let Some(c) = rest.chars().next().filter(|c| matches!(c, '`' | '~')) else {
-            continue;
+        let fence = if indent > 3 {
+            None
+        } else {
+            let rest = &line[indent..];
+            rest.chars()
+                .next()
+                .filter(|c| matches!(c, '`' | '~'))
+                .and_then(|c| {
+                    let run = rest.chars().take_while(|x| *x == c).count();
+                    (run >= 3).then(|| (c, run, &rest[run..]))
+                })
         };
-        let run = rest.chars().take_while(|x| *x == c).count();
-        if run < 3 {
-            continue;
-        }
-        let info = &rest[run..];
-        match open {
-            Some((oc, ol)) if oc == c && run >= ol && info.trim().is_empty() => open = None,
-            Some(_) => {}
-            None if c == '`' && info.contains('`') => {}
-            None => open = Some((c, run)),
+        match (self.open, fence) {
+            (Some((oc, ol)), Some((c, run, info)))
+                if oc == c && run >= ol && info.trim().is_empty() =>
+            {
+                self.open = None;
+                true
+            }
+            (Some(_), _) => true,
+            (None, Some(('`', _, info))) if info.contains('`') => false,
+            (None, Some((c, run, _))) => {
+                self.open = Some((c, run));
+                true
+            }
+            (None, None) => false,
         }
     }
-    if let Some((c, len)) = open {
+}
+
+/// Message text with its code fence closed: a stopped answer often ends inside one, and an open
+/// fence would turn everything after it into code.
+fn closed_fences(text: &str) -> String {
+    let mut out = text.trim_end().to_string();
+    let mut fences = Fences::default();
+    for line in out.lines() {
+        fences.feed(line);
+    }
+    if let Some((c, len)) = fences.open {
         out.push('\n');
         out.extend(std::iter::repeat_n(c, len));
     }
     out
+}
+
+/// The end of the code span that opens with a run of `run` backticks ending at `from`: the next
+/// run of exactly that many.
+fn span_end(chars: &[char], from: usize, run: usize) -> Option<usize> {
+    let mut j = from;
+    while j < chars.len() {
+        if chars[j] == '`' {
+            let k = chars[j..].iter().take_while(|c| **c == '`').count();
+            if k == run {
+                return Some(j + k);
+            }
+            j += k;
+        } else {
+            j += 1;
+        }
+    }
+    None
+}
+
+/// One line of message text with what a viewer would act on made inert: `![` loses its `!` (an
+/// image becomes a link; an empty description reads "image"), and a `<` that could start a tag, a
+/// comment or an autolink is escaped. Code spans are left alone, but only while every backtick run
+/// so far pairs up on its line, so a viewer can't pair them differently (`distrust` turns this
+/// off). Returns the line and whether a run was left unmatched (the rest of the paragraph is then
+/// distrusted).
+fn inert_inline(line: &str, distrust: bool) -> (String, bool) {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::new();
+    let mut unmatched = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let next = chars.get(i + 1).copied();
+        match c {
+            '\\' => {
+                out.push(c);
+                out.extend(next);
+                i += if next.is_some() { 2 } else { 1 };
+            }
+            '`' => {
+                let run = chars[i..].iter().take_while(|x| **x == '`').count();
+                match (!distrust)
+                    .then(|| span_end(&chars, i + run, run))
+                    .flatten()
+                {
+                    Some(end) => {
+                        out.extend(&chars[i..end]);
+                        i = end;
+                    }
+                    None => {
+                        unmatched |= !distrust;
+                        out.extend(&chars[i..i + run]);
+                        i += run;
+                    }
+                }
+            }
+            '<' if next
+                .is_some_and(|n| n.is_ascii_alphabetic() || matches!(n, '/' | '!' | '?')) =>
+            {
+                out.push_str("\\<");
+                i += 1;
+            }
+            '!' if next == Some('[') => {
+                if chars.get(i + 2) == Some(&']') {
+                    out.push_str("[image");
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            _ => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    (out, unmatched)
+}
+
+/// Whether the line is made of `=` or `-` only (up to three spaces in): it turns the text line
+/// above it into a heading.
+fn underline(line: &str) -> bool {
+    let t = line.trim_end();
+    let indent = t.chars().take_while(|c| *c == ' ').count();
+    let rest = &t[indent..];
+    indent <= 3
+        && !rest.is_empty()
+        && (rest.chars().all(|c| c == '=') || rest.chars().all(|c| c == '-'))
+}
+
+/// Message text as it is written to `chat.md` (see the module doc): images become links, raw HTML
+/// is escaped, a heading of level 1 or 2 can't pass for the heading of a turn, and an open code
+/// fence is closed.
+fn body(text: &str) -> String {
+    let mut fences = Fences::default();
+    let mut out: Vec<String> = vec![];
+    let mut after_text = false;
+    let mut distrust = false;
+    for line in text.lines() {
+        if fences.feed(line) {
+            out.push(line.to_string());
+            (after_text, distrust) = (false, false);
+            continue;
+        }
+        if line.trim().is_empty() {
+            out.push(String::new());
+            (after_text, distrust) = (false, false);
+            continue;
+        }
+        let indent = line.chars().take_while(|c| *c == ' ').count();
+        let hashes = line[indent..].chars().take_while(|c| *c == '#').count();
+        let heading = indent <= 3
+            && (1..=2).contains(&hashes)
+            && line[indent + hashes..]
+                .chars()
+                .next()
+                .is_none_or(char::is_whitespace);
+        let mut line = line.to_string();
+        if heading || (after_text && underline(&line)) {
+            line.insert(indent, '\\');
+        }
+        // A `|` may make the line a table row, which a viewer splits before it reads code spans.
+        let (line, unmatched) = inert_inline(&line, distrust || line.contains('|'));
+        distrust |= unmatched;
+        after_text = true;
+        out.push(line);
+    }
+    closed_fences(&out.join("\n"))
+}
+
+/// What a message's origins say, written under its heading (ADR-0022 §5: a person's own export
+/// may include tagged content, marked with where it came from).
+fn origin_note(what: &str, o: &Origins) -> Option<String> {
+    (!o.is_empty()).then(|| {
+        let ids: Vec<String> = o.iter().map(|(id, _)| code(id.as_str())).collect();
+        format!("_{what} content from {}._\n", ids.join(", "))
+    })
 }
 
 fn who(m: &StoredMessage) -> Option<String> {
@@ -173,10 +361,13 @@ pub fn markdown(
     conv: &Conversation,
     messages: &[StoredMessage],
     artifacts: &[(String, String)],
-    skipped: &[String],
+    skipped: &[Skipped],
 ) -> String {
     let title = plain(&conv.title);
     let mut out = format!("# {}\n", if title.is_empty() { "Chat" } else { &title });
+    if let Some(note) = origin_note("The title includes", &conv.title_origins) {
+        out.push_str(&format!("\n{note}"));
+    }
     for m in messages {
         let Some(who) = who(m) else { continue };
         let text = m.text();
@@ -189,8 +380,11 @@ pub fn markdown(
             continue;
         }
         out.push_str(&format!("\n## {who}\n\n"));
+        if let Some(note) = origin_note("Includes", &m.origins) {
+            out.push_str(&format!("{note}\n"));
+        }
         if !text.trim().is_empty() {
-            out.push_str(&closed_fences(&text));
+            out.push_str(&body(&text));
             out.push('\n');
         }
         if images > 0 {
@@ -226,12 +420,12 @@ pub fn markdown(
     }
     if !skipped.is_empty() {
         out.push_str("\n## Artifacts not exported\n\n");
-        out.push_str("A file in each of these can't be saved or read:\n\n");
-        for title in skipped {
+        for Skipped { title, reason } in skipped {
             let title = plain(title);
             out.push_str(&format!(
-                "- {}\n",
-                if title.is_empty() { "Untitled" } else { &title }
+                "- {}: {}\n",
+                if title.is_empty() { "Untitled" } else { &title },
+                plain(reason)
             ));
         }
     }
@@ -259,9 +453,10 @@ fn free_name(taken: &mut HashSet<String>, name: &str, is_file: bool) -> String {
     }
 }
 
-/// The files can be written together: the check `write_folder` makes, so the two can't differ.
-fn savable(files: &[(String, Vec<u8>)]) -> bool {
-    check_names(files).is_ok()
+/// Why the files can't be written together, by the check `write_folder` makes, so the two can't
+/// differ; `None` when they can.
+fn why_not(files: &[(String, Vec<u8>)]) -> Option<String> {
+    check_names(files).err().map(|e| e.message)
 }
 
 /// The folder's name and files for a chat. An artifact one of whose file names can't be saved is
@@ -271,7 +466,7 @@ pub fn render(
     conv: &Conversation,
     messages: &[StoredMessage],
     artifacts: Vec<ArtifactOut>,
-    unreadable: Vec<String>,
+    unreadable: Vec<Skipped>,
 ) -> IpcResult<Rendered> {
     let mut files: Vec<(String, Vec<u8>)> = vec![];
     let mut listed: Vec<(String, String)> = vec![];
@@ -279,14 +474,26 @@ pub fn render(
     let mut taken = HashSet::new();
     for a in artifacts {
         match a.plan {
-            Plan::File { name, .. } if !savable(&[(name.clone(), vec![])]) => skipped.push(a.title),
             Plan::File { name, bytes } => {
+                if let Some(reason) = why_not(&[(name.clone(), vec![])]) {
+                    skipped.push(Skipped {
+                        title: a.title,
+                        reason,
+                    });
+                    continue;
+                }
                 let name = free_name(&mut taken, &name, true);
                 listed.push((a.title, format!("artifacts/{name}")));
                 files.push((format!("artifacts/{name}"), bytes));
             }
-            Plan::Folder { files: inner, .. } if !savable(&inner) => skipped.push(a.title),
             Plan::Folder { name, files: inner } => {
+                if let Some(reason) = why_not(&inner) {
+                    skipped.push(Skipped {
+                        title: a.title,
+                        reason,
+                    });
+                    continue;
+                }
                 let name = free_name(&mut taken, &name, false);
                 listed.push((a.title, format!("artifacts/{name}")));
                 for (path, bytes) in inner {
@@ -318,6 +525,101 @@ pub fn render(
     })
 }
 
+/// The newest version of `a` that a shown answer made, or that no answer made (a person's edit);
+/// `None` for an artifact made only in answers that are not shown.
+fn shown_version(a: &Artifact, hidden: &HashSet<Id>) -> Option<u32> {
+    a.versions
+        .iter()
+        .rev()
+        .find(|v| v.message_id.is_none_or(|m| !hidden.contains(&m)))
+        .map(|v| v.n)
+}
+
+/// The most characters a path may have: Windows' limit, and a safe size elsewhere. A margin is
+/// kept for what the write adds (`.txt`, a ` 2` on a second export).
+const PATH_LIMIT: usize = if cfg!(windows) { 259 - 12 } else { 1023 - 12 };
+
+/// Refuses an export whose longest path would pass `limit`, saying so, before anything is written.
+fn check_length(parent: &Path, r: &Rendered, limit: usize) -> IpcResult<()> {
+    let longest = r
+        .files
+        .iter()
+        .map(|(p, _)| p.chars().count())
+        .max()
+        .unwrap_or(0);
+    let total =
+        parent.to_string_lossy().chars().count() + 1 + r.folder.chars().count() + 1 + longest;
+    if total > limit {
+        return Err(IpcError::new(
+            "path_too_long",
+            format!(
+                "The longest path would be {total} characters and this computer allows {limit}. Pick a place closer to the top of the drive, or give the chat a shorter title."
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Everything to write for a chat, or why it can't be exported.
+pub fn prepare(db: &Connection, conversation_id: Id) -> IpcResult<Rendered> {
+    let conv = store::get_conversation(db, conversation_id)?;
+    if conv.incognito {
+        return Err(IpcError::new(
+            "invalid_input",
+            "An incognito chat can't be exported: a copy on disk would outlast it.",
+        ));
+    }
+    let messages = store::list_messages(db, conversation_id)?;
+    if messages
+        .iter()
+        .any(|m| m.status == MessageStatus::Streaming)
+    {
+        return Err(IpcError::new(
+            "busy",
+            "An answer is still being written. Export the chat when it has finished.",
+        ));
+    }
+    if !messages.iter().any(|m| who(m).is_some()) {
+        return Err(IpcError::new(
+            "empty",
+            "This chat has no messages to export yet.",
+        ));
+    }
+    // The answers that are in the chat but not shown (other versions of a turn): what they made
+    // is not exported.
+    let shown: HashSet<Id> = messages.iter().map(|m| m.id).collect();
+    let hidden: HashSet<Id> = store::list_all_messages(db, conversation_id)?
+        .into_iter()
+        .map(|m| m.id)
+        .filter(|id| !shown.contains(id))
+        .collect();
+    let arts = ArtifactStore::new(db);
+    let mut out = vec![];
+    let mut unreadable = vec![];
+    for summary in arts
+        .list(conversation_id)
+        .map_err(crate::artifacts::store_error)?
+    {
+        // One artifact that can't be read is left out and said so, not the whole export lost.
+        let Ok(a) = arts.get(summary.id) else {
+            unreadable.push(Skipped::unreadable(&summary.title));
+            continue;
+        };
+        let Some(n) = shown_version(&a, &hidden) else {
+            continue;
+        };
+        match plan(&a, Some(n)) {
+            Ok(p) => out.push(ArtifactOut {
+                title: a.title.clone(),
+                plan: p,
+            }),
+            // A damaged file of one artifact: it is left out and said so.
+            Err(_) => unreadable.push(Skipped::unreadable(&a.title)),
+        }
+    }
+    render(&conv, &messages, out, unreadable)
+}
+
 /// Saves the chat into a new folder inside a place the person picks.
 #[tauri::command]
 pub async fn export_chat(
@@ -327,45 +629,7 @@ pub async fn export_chat(
 ) -> IpcResult<ChatExportResult> {
     let rendered = crate::commands::blocking(&state, move |s| {
         let db = s.db()?;
-        let conv = store::get_conversation(&db, conversation_id)?;
-        let messages = store::list_messages(&db, conversation_id)?;
-        if messages
-            .iter()
-            .any(|m| m.status == MessageStatus::Streaming)
-        {
-            return Err(IpcError::new(
-                "busy",
-                "An answer is still being written. Export the chat when it has finished.",
-            ));
-        }
-        if !messages.iter().any(|m| who(m).is_some()) {
-            return Err(IpcError::new(
-                "empty",
-                "This chat has no messages to export yet.",
-            ));
-        }
-        let arts = ArtifactStore::new(&db);
-        let mut out = vec![];
-        let mut unreadable = vec![];
-        for summary in arts
-            .list(conversation_id)
-            .map_err(crate::artifacts::store_error)?
-        {
-            // One artifact that can't be read is left out and said so, not the whole export lost.
-            let Ok(a) = arts.get(summary.id) else {
-                unreadable.push(summary.title);
-                continue;
-            };
-            match plan(&a, None) {
-                Ok(p) => out.push(ArtifactOut {
-                    title: a.title.clone(),
-                    plan: p,
-                }),
-                // A damaged file of one artifact: it is left out and said so.
-                Err(_) => unreadable.push(a.title.clone()),
-            }
-        }
-        render(&conv, &messages, out, unreadable)
+        prepare(&db, conversation_id)
     })
     .await?;
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -384,6 +648,7 @@ pub async fn export_chat(
             skipped: 0,
         });
     };
+    check_length(&parent, &rendered, PATH_LIMIT)?;
     let place = parent.file_name().map(|n| n.to_string_lossy().into_owned());
     let skipped = rendered.skipped.len();
     let made_safe = tauri::async_runtime::spawn_blocking(move || {
@@ -465,7 +730,9 @@ mod tests {
         assert!(md.starts_with("# Trip plans\n"), "{md}");
         assert!(md.contains("\n## You\n\nWhere?\n"));
         assert!(md.contains("\n## Almend · `byok:anthropic:claude-sonnet-5-5`\n\nLisbon."));
-        assert!(md.contains("## Not a heading of ours"));
+        // Only Almend's own `##` lines mark a turn: a heading in a message is escaped.
+        assert!(md.contains("\n\\## Not a heading of ours"), "{md}");
+        assert_eq!(md.matches("\n## ").count(), 2, "{md}");
     }
 
     #[test]
@@ -553,11 +820,14 @@ mod tests {
             let l = live(line);
             assert!(!l.contains("](javascript"), "{line}");
             assert!(!l.contains("<img") && !l.contains("<javascript"), "{line}");
-            assert!(!l.contains("javascript:"), "{line}");
         }
         // The chat's title is a plain heading too.
         let heading = live(md.lines().next().unwrap());
-        assert!(!heading.contains(['[', '(', '*']), "{md}");
+        assert!(!heading.contains("](") && !heading.contains('*'), "{md}");
+        assert!(
+            md.starts_with("# \\# \\[t\\](javascript:1) \\*x\\*\n"),
+            "{md}"
+        );
         assert!(md.contains("- Slash (`https://a.example/back\\`)"), "{md}");
         assert!(md.contains("- [AB](<https://a.example/ok>)"), "{md}");
         assert!(!md.contains('\u{202e}'));
@@ -613,7 +883,7 @@ mod tests {
         );
         // A title of only invisible characters is no title: the address stands in.
         assert!(
-            md.contains("- [https\\:\\/\\/a\\.example\\/](<https://a.example/>)"),
+            md.contains("- [`https://a.example/`](<https://a.example/>)"),
             "{md}"
         );
     }
@@ -642,7 +912,9 @@ mod tests {
                 vec![],
             )
             .unwrap();
-            assert_eq!(r.skipped, ["App"]);
+            assert_eq!(r.skipped.len(), 1);
+            assert_eq!(r.skipped[0].title, "App");
+            assert!(!r.skipped[0].reason.is_empty());
             // What is left is what `write_folder` accepts.
             let dir = std::env::temp_dir().join(format!("almend-chat-export-{}", Id::new()));
             std::fs::create_dir_all(&dir).unwrap();
@@ -674,15 +946,21 @@ mod tests {
             &conv("T"),
             &[msg(Role::User, "hi")],
             vec![ok, odd],
-            vec!["Damaged".into()],
+            vec![Skipped::unreadable("Damaged")],
         )
         .unwrap();
-        assert_eq!(r.skipped, ["Damaged", "App"]);
+        let titles: Vec<&str> = r.skipped.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(titles, ["Damaged", "App"]);
         let names: Vec<&str> = r.files.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, ["chat.md", "artifacts/fine.md"]);
         let md = String::from_utf8(r.files[0].1.clone()).unwrap();
         assert!(md.contains("## Artifacts not exported"));
-        assert!(md.contains("- Damaged\n") && md.contains("- App\n"), "{md}");
+        // Each says why, in words a person can act on.
+        assert!(
+            md.contains("- Damaged: A file in it couldn't be read.\n"),
+            "{md}"
+        );
+        assert!(md.contains("- App: "), "{md}");
     }
 
     #[test]
@@ -781,5 +1059,287 @@ mod tests {
         );
         assert!(dir.join("Notes 2/chat.md").is_file());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_image_becomes_a_link_and_raw_html_is_only_text() {
+        let text = "![pixel](https://t.example/p.gif) and ![](https://t.example/q) and ![ref][r]\n\
+                    <img src=x onerror=alert(1)> <script>x</script> <iframe src=y></iframe> <!-- c -->\n\
+                    <https://a.example> 1 < 2 and `<b>kept</b>` and `![kept](x)`\n\
+                    ```html\n<img src=z>\n![fenced](f)\n```\n\
+                    | `a` | `<img>|` |";
+        let md = markdown(&conv("T"), &[msg(Role::Assistant, text)], &[], &[]);
+        assert!(
+            md.contains(
+                "[pixel](https://t.example/p.gif) and [image](https://t.example/q) and [ref][r]\n"
+            ),
+            "{md}"
+        );
+        assert!(
+            !md.replace("![fenced](f)", "")
+                .replace("`![kept](x)`", "")
+                .contains("!["),
+            "{md}"
+        );
+        assert!(md.contains("\\<img src=x onerror=alert(1)> \\<script>x\\</script> \\<iframe src=y>\\</iframe> \\<!-- c -->\n"), "{md}");
+        assert!(md.contains("\\<https://a.example> 1 < 2"), "{md}");
+        // Code is left as written, in a span and in a fence.
+        assert!(md.contains("`<b>kept</b>`"), "{md}");
+        assert!(
+            md.contains("```html\n<img src=z>\n![fenced](f)\n```"),
+            "{md}"
+        );
+        // A table row is split before its code spans are read, so nothing in it is trusted.
+        assert!(md.contains("| `a` | `\\<img>|` |"), "{md}");
+    }
+
+    #[test]
+    fn backticks_a_viewer_could_pair_differently_do_not_protect_html() {
+        // The first backtick pairs with one on the next line in a viewer, not with its own line's.
+        let md = markdown(
+            &conv("T"),
+            &[msg(Role::Assistant, "`\nx` <img src=a> `")],
+            &[],
+            &[],
+        );
+        assert!(md.contains("x` \\<img src=a> `"), "{md}");
+        // Backslash-escaped ones aren't spans at all.
+        assert_eq!(body("\\`<img>\\`"), "\\`\\<img>\\`");
+        // A new paragraph starts afresh.
+        assert_eq!(body("`\n\n`<b>` <i>"), "`\n\n`<b>` \\<i>");
+    }
+
+    #[test]
+    fn a_message_cannot_pass_for_another_turn() {
+        let md = markdown(
+            &conv("T"),
+            &[msg(
+                Role::Assistant,
+                "ok\n## You\n\nfake\n  # Almend\nAlmend · x\n---\nTitle\n===\n\n---\n### kept\n#hashtag\n```\n## in code\n```",
+            )],
+            &[],
+            &[],
+        );
+        // The turn's own heading, and the one inside the code block.
+        assert_eq!(md.matches("\n## ").count(), 2, "{md}");
+        assert!(md.contains("\n\\## You\n"), "{md}");
+        assert!(md.contains("\n  \\# Almend\n"), "{md}");
+        // A line that would underline the one above it into a heading is text; a rule after a
+        // blank line is left alone.
+        assert!(
+            md.contains("Almend · x\n\\---\nTitle\n\\===\n\n---\n"),
+            "{md}"
+        );
+        // Other headings, a hashtag and code stay as they are.
+        assert!(
+            md.contains("\n### kept\n#hashtag\n```\n## in code\n```"),
+            "{md}"
+        );
+    }
+
+    #[test]
+    fn titles_only_escape_what_matters() {
+        assert_eq!(
+            plain("Trip to Lisbon (2027): plans, v1.2 - done"),
+            "Trip to Lisbon (2027): plans, v1.2 - done"
+        );
+        assert_eq!(
+            plain("a_b *c* [d] <e> #f | g `h` ~i~ !j & k\\"),
+            "a\\_b \\*c\\* \\[d\\] \\<e\\> \\#f \\| g \\`h\\` \\~i\\~ \\!j \\& k\\\\"
+        );
+    }
+
+    #[test]
+    fn origins_are_written_under_the_heading_and_a_redacted_message_is_its_marker() {
+        use dn_core::origin::{OriginId, Stamp};
+        let mut m = msg(Role::Assistant, "From the mail.");
+        m.origins = Origins::one(
+            OriginId::mcp("gmail").unwrap(),
+            Stamp {
+                generation: 1,
+                first_at_ms: 1,
+            },
+        );
+        let mut gone = msg(Role::Assistant, dn_core::origin::MARKER_REVOKED);
+        gone.redacted = true;
+        let md = markdown(&conv("T"), &[m, gone], &[], &[]);
+        assert!(
+            md.contains("\n\n_Includes content from `mcp:gmail`._\n\nFrom the mail.\n"),
+            "{md}"
+        );
+        assert!(md.contains(dn_core::origin::MARKER_REVOKED), "{md}");
+        assert_eq!(md.matches("Includes content").count(), 1);
+    }
+
+    #[test]
+    fn a_path_too_long_is_refused_before_anything_is_written() {
+        let r = render(&conv("Notes"), &[msg(Role::User, "hi")], vec![], vec![]).unwrap();
+        // `/tmp/x` + `/` + `Notes` + `/` + `chat.md`
+        let parent = Path::new("/tmp/x");
+        assert!(check_length(parent, &r, 20).is_ok());
+        let e = check_length(parent, &r, 19).unwrap_err();
+        assert_eq!(e.code, "path_too_long");
+        assert!(
+            e.message.contains("20 characters") && e.message.contains("19"),
+            "{}",
+            e.message
+        );
+    }
+
+    fn state_with_chat(setup: impl FnOnce(&Connection, Id)) -> (crate::state::AppState, Id) {
+        let st = crate::state::AppState::in_memory().unwrap();
+        let id = {
+            let db = st.db().unwrap();
+            let id = store::create_conversation(&db, "Chat").unwrap().id;
+            setup(&db, id);
+            id
+        };
+        (st, id)
+    }
+
+    fn answer(db: &Connection, conv: Id, text: &str) -> Id {
+        let m = store::NewMessage {
+            role: Role::Assistant,
+            model: Some("m".into()),
+            ..store::NewMessage::user_text(text)
+        };
+        store::add_message(db, conv, m).unwrap().id
+    }
+
+    fn make(db: &Connection, conv: Id, title: &str, content: &str, by: Option<Id>) -> Id {
+        use dn_artifacts::OpContext;
+        use dn_core::artifact::ArtifactOp;
+        ArtifactStore::new(db)
+            .apply(
+                conv,
+                &ArtifactOp::Create {
+                    design: None,
+                    capabilities: vec![],
+                    files: vec![],
+                    artifact_type: ArtifactType::Markdown,
+                    title: title.into(),
+                    content: content.into(),
+                },
+                &OpContext::model(by),
+            )
+            .unwrap()
+            .artifact_id
+    }
+
+    fn contents(r: &Rendered) -> Vec<(String, String)> {
+        r.files
+            .iter()
+            .map(|(n, b)| (n.clone(), String::from_utf8_lossy(b).into_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn export_refuses_a_chat_still_being_written_an_empty_one_and_an_incognito_one() {
+        let (st, streaming) = state_with_chat(|db, c| {
+            store::add_message(db, c, store::NewMessage::user_text("hi")).unwrap();
+            store::add_message(db, c, store::NewMessage::assistant_placeholder(None)).unwrap();
+        });
+        let db = st.db().unwrap();
+        assert_eq!(prepare(&db, streaming).unwrap_err().code, "busy");
+        let empty = store::create_conversation(&db, "Empty").unwrap().id;
+        assert_eq!(prepare(&db, empty).unwrap_err().code, "empty");
+        // A chat with only tool rows has nothing to say either.
+        let tools = store::create_conversation(&db, "Tools").unwrap().id;
+        store::add_message(&db, tools, store::NewMessage::tool_result("c", "out")).unwrap();
+        assert_eq!(prepare(&db, tools).unwrap_err().code, "empty");
+        let secret = store::create_conversation_with(&db, "Secret", None, true)
+            .unwrap()
+            .id;
+        store::add_message(&db, secret, store::NewMessage::user_text("hi")).unwrap();
+        assert_eq!(prepare(&db, secret).unwrap_err().code, "invalid_input");
+        assert_eq!(prepare(&db, Id::new()).unwrap_err().code, "not_found");
+    }
+
+    #[test]
+    fn export_writes_the_chat_and_only_the_artifacts_of_the_answers_shown() {
+        let (st, conv) = state_with_chat(|db, c| {
+            store::turn_versions_on(db).unwrap();
+            let q = store::add_message(db, c, store::NewMessage::user_text("make a plan")).unwrap();
+            let a = answer(db, c, "Here is the first plan.");
+            let first = make(db, c, "First", "from the first answer", Some(a));
+            // A person's own edit has no answer: it counts as shown.
+            make(db, c, "Mine", "by hand", None);
+            store::edit_message(
+                db,
+                c,
+                q.id,
+                store::NewMessage::user_text("make a better plan"),
+            )
+            .unwrap();
+            let b = answer(db, c, "Here is the better plan.");
+            make(db, c, "Second", "from the second answer", Some(b));
+            // A later version of the first artifact, by the answer that is no longer shown.
+            ArtifactStore::new(db)
+                .apply(
+                    c,
+                    &dn_core::artifact::ArtifactOp::Rewrite {
+                        id: first,
+                        path: None,
+                        content: "newer, from the hidden answer".into(),
+                        capabilities: None,
+                        design: None,
+                    },
+                    &dn_artifacts::OpContext::model(Some(a)),
+                )
+                .unwrap();
+            let gone = make(db, c, "Removed", "deleted by the person", Some(b));
+            ArtifactStore::new(db).remove(c, gone).unwrap();
+        });
+        let r = prepare(&st.db().unwrap(), conv).unwrap();
+        let files = contents(&r);
+        let chat = &files[0].1;
+        assert!(
+            chat.contains("make a better plan") && chat.contains("better plan."),
+            "{chat}"
+        );
+        assert!(!chat.contains("first plan"), "{chat}");
+        let by_name = |n: &str| files.iter().find(|(f, _)| f == n).map(|(_, c)| c.as_str());
+        // The artifact first made in a hidden answer has no shown version at all.
+        assert_eq!(by_name("artifacts/First.md"), None, "{files:?}");
+        assert_eq!(
+            by_name("artifacts/Second.md"),
+            Some("from the second answer")
+        );
+        assert_eq!(by_name("artifacts/Mine.md"), Some("by hand"));
+        // A removed artifact is not exported.
+        assert_eq!(by_name("artifacts/Removed.md"), None);
+        assert!(r.skipped.is_empty());
+    }
+
+    #[test]
+    fn a_hidden_later_version_does_not_replace_the_one_a_shown_answer_made() {
+        let (st, conv) = state_with_chat(|db, c| {
+            store::turn_versions_on(db).unwrap();
+            let q = store::add_message(db, c, store::NewMessage::user_text("q")).unwrap();
+            let shown = answer(db, c, "shown");
+            let art = make(db, c, "Doc", "v1 by the shown answer", Some(shown));
+            // The same turn is asked again; its new answer rewrites the artifact, then the
+            // person goes back to the first version.
+            store::edit_message(db, c, q.id, store::NewMessage::user_text("q again")).unwrap();
+            let other = answer(db, c, "other");
+            ArtifactStore::new(db)
+                .apply(
+                    c,
+                    &dn_core::artifact::ArtifactOp::Rewrite {
+                        id: art,
+                        path: None,
+                        content: "v2 by the other answer".into(),
+                        capabilities: None,
+                        design: None,
+                    },
+                    &dn_artifacts::OpContext::model(Some(other)),
+                )
+                .unwrap();
+            store::choose_version(db, c, q.id).unwrap();
+        });
+        let r = prepare(&st.db().unwrap(), conv).unwrap();
+        let files = contents(&r);
+        let doc = files.iter().find(|(n, _)| n == "artifacts/Doc.md").unwrap();
+        assert_eq!(doc.1, "v1 by the shown answer");
     }
 }

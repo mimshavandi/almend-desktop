@@ -375,6 +375,7 @@ function ChatRow({
           onNewProject: onNewProject === undefined ? undefined : () => onNewProject(c),
           onExport: () => onExport(c),
           onDelete: () => onDelete(c),
+          incognito: c.incognito,
           // The row goes; focus moves to New chat rather than being lost.
           afterDelete: () => document.querySelector<HTMLElement>('[data-testid="new-chat"]'),
         })}

@@ -1858,6 +1858,16 @@ describe("App", () => {
     expect(await screen.findByText(/Saved “New chat” in Desktop\. 2 artifacts weren't exported.*chat\.md lists them/)).toBeTruthy();
   });
 
+  it("an incognito chat's menu has no Export chat…, so no copy on disk outlasts it", async () => {
+    const { api } = fakeApi();
+    await api.createConversation();
+    const [c] = await api.listConversations();
+    c!.incognito = true;
+    render(<App api={api} />);
+    await chatMenu("New chat");
+    expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).not.toContain("Export chat…");
+  });
+
   it("deletes a chat at once and restores it with undo", async () => {
     const { api } = fakeApi();
     await api.createConversation();

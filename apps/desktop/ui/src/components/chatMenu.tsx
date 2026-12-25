@@ -39,10 +39,20 @@ export interface ChatMenuOptions {
   afterDelete?: (() => HTMLElement | null) | undefined;
   /** Rename and Delete need a saved chat: the reason they are off for a new one. */
   unsaved?: string | undefined;
+  /** An incognito chat can't be exported: a copy on disk would outlast it. No Export entry. */
+  incognito?: boolean | undefined;
 }
 
 /** Rename, Move to project ▸ (No project, the projects, New project…), Export chat…, Delete. */
 export function chatMenuEntries(o: ChatMenuOptions): MenuEntry[] {
+  const exportEntry: MenuEntry = {
+    kind: "item",
+    label: "Export chat…",
+    icon: <FileDown {...ICON} aria-hidden="true" />,
+    disabled: o.unsaved,
+    failure: "Couldn't export the chat",
+    run: o.onExport,
+  };
   return [
     {
       kind: "item",
@@ -75,14 +85,7 @@ export function chatMenuEntries(o: ChatMenuOptions): MenuEntry[] {
               run: o.onNewProject,
             },
     },
-    {
-      kind: "item",
-      label: "Export chat…",
-      icon: <FileDown {...ICON} aria-hidden="true" />,
-      disabled: o.unsaved,
-      failure: "Couldn't export the chat",
-      run: o.onExport,
-    },
+    ...(o.incognito === true ? [] : [exportEntry]),
     { kind: "separator" },
     {
       kind: "item",

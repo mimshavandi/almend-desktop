@@ -1484,6 +1484,7 @@ function Shell({
               project={chatProject}
               projects={projects}
               saved={activeConversation !== undefined}
+              incognito={activeConversation?.incognito}
               onOpenProject={(id) => setView({ kind: "project", id })}
               onRename={(t) => (activeConversation === undefined ? Promise.resolve() : renameChat(activeConversation, t))}
               onMove={(pid) => moveChat(pid)}
