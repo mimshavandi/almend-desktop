@@ -952,6 +952,8 @@ function Shell({
       const turn = await api.regenerate(id, onEvent, model);
       dispatch({ kind: "turn_started", conversationId: id, turn, at: Date.now() });
       noteAnswerSkill(turn);
+      // With versions off a model chosen for the retry becomes the chat's: the picker follows.
+      if (model !== undefined) void refreshConversations();
       // With versions on the new answer is one more version: its "n of m" comes from the store.
       refreshVersions();
       void api.listMessages(id).then(
@@ -969,7 +971,7 @@ function Shell({
     } finally {
       retrying.current = false;
     }
-  }, [api, chat.conversationId, chat.awaiting, chat.streamingId, onEvent, noteAnswerSkill, refreshVersions]);
+  }, [api, chat.conversationId, chat.awaiting, chat.streamingId, onEvent, noteAnswerSkill, refreshVersions, refreshConversations]);
 
   /** Edits a sent message and answers it; null once started, or why it couldn't be saved. */
   const editMessage = useCallback(

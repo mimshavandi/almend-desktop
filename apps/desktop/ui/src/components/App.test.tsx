@@ -1915,7 +1915,7 @@ describe("App", () => {
       act(() => {
         window.dispatchEvent(new Event("focus"));
       });
-      await waitFor(async () => expect(within(await openRetryMenu()).getByText(/Replaces the answer/)).toBeTruthy());
+      await waitFor(async () => expect(within(await openRetryMenu()).getByText(/Replaces the answer. This chat switches to the model you choose/)).toBeTruthy());
     });
   });
 

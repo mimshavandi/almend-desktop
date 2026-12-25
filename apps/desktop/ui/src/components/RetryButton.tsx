@@ -2,7 +2,8 @@
 // answers again with the chat's model; the arrow's menu lists the models the chat can use (the
 // same list and grouping as the model picker) and answers once with the one chosen: the chat keeps
 // its own model. With message versions on, the answer before stays behind the arrows; with them
-// off, either one replaces it, and the menu says so.
+// off, the answer is replaced and has nowhere to keep its model, so the chat switches to it, and
+// the menu says so.
 
 import * as RMenu from "@radix-ui/react-dropdown-menu";
 import { ChevronDown, RotateCcw } from "lucide-react";
@@ -45,7 +46,7 @@ export function RetryButton({
                 <span className="dn-help">
                   {keepsOld
                     ? "The answer before stays as an earlier version. The chat keeps its own model."
-                    : "Replaces the answer. The chat keeps its own model."}
+                    : "Replaces the answer. This chat switches to the model you choose."}
                 </span>
               </RMenu.Label>
               {usable.map((g) => (

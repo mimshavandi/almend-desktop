@@ -630,21 +630,26 @@ pub fn regenerate(
         // An answer that failed or was stopped before it wrote anything is not worth keeping as
         // a version: a provider that keeps failing would fill the limit with empty ones.
         // Only a lone empty row: a run that made tool calls, or has rows below it, did work.
-        let nothing_to_keep = first.is_some_and(|m| {
-            matches!(m.status, MessageStatus::Error | MessageStatus::Cancelled)
-                && m.text().is_empty()
-                && m.tool_calls.is_empty()
-                && msgs.len() == last_user + 2
-        });
+        // Not for a retry with another model: that answer is a version of its own, so its model
+        // is kept apart from the chat's.
+        let nothing_to_keep = only_for_this_turn.is_none()
+            && first.is_some_and(|m| {
+                matches!(m.status, MessageStatus::Error | MessageStatus::Cancelled)
+                    && m.text().is_empty()
+                    && m.tool_calls.is_empty()
+                    && msgs.len() == last_user + 2
+            });
         let replace = !versions || nothing_to_keep;
         // With versions off the old answer is dropped, as it always was.
         if let (Some(after), true) = (after, replace) {
             store::truncate_from(&db, conversation_id, after)?;
         }
         // Before the placeholder: a failure here must not leave a streaming row behind. Without a
-        // model chosen for this retry only, this is the chat's own model (or the slot's, for a chat
-        // with none), so a retry refused later has changed nothing that matters.
-        if only_for_this_turn.is_none() {
+        // model chosen for this retry, this is the chat's own model (or the slot's, for a chat
+        // with none), so a retry refused later has changed nothing that matters. A model chosen
+        // for this retry is kept apart from the chat's only as a version of its own: with versions
+        // off the answer replaces the old one and has nowhere to keep it, so the chat takes it.
+        if only_for_this_turn.is_none() || !versions {
             store::set_conversation_model(&db, conversation_id, &model.to_string())?;
         }
         let placeholder = NewMessage::assistant_placeholder(Some(model.to_string()));
@@ -2729,6 +2734,78 @@ mod tests {
         assert_eq!(
             shown[1].versions.as_ref().and_then(|v| v.previous),
             Some(first.assistant_message.id)
+        );
+    }
+
+    /// A state with two models, the chat's slot on "local:one".
+    fn two_model_state() -> Arc<AppState> {
+        let rec = Arc::new(Recorder::default());
+        let mut models = crate::models::ModelRegistry::default();
+        models.register("local:one".parse().unwrap(), rec.clone());
+        models.register("local:two".parse().unwrap(), rec);
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        s.agent = crate::agent::Agent::load(crate::agent::skills_dir(None).as_deref());
+        let st = Arc::new(s);
+        let mut settings = crate::settings::Settings::default();
+        settings.slots.insert("chat".into(), "local:one".into());
+        st.save_settings(&settings).unwrap();
+        st
+    }
+
+    /// With versions off a retry with another model replaces the answer, which has nowhere to
+    /// keep its model apart from the chat's: the chat takes it, so nothing says otherwise.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn retry_with_another_model_switches_the_chat_when_versions_are_off() {
+        let st = two_model_state();
+        force_versions(&st, false);
+        let conv = st.create_conversation().unwrap();
+        let (_e, s1) = sink();
+        send(&st, conv.id, "again".into(), s1).unwrap();
+        wait_idle(&st, conv.id).await;
+        let (_e, s2) = sink();
+        regenerate(&st, conv.id, Some("local:two"), s2).unwrap();
+        wait_idle(&st, conv.id).await;
+        let db = st.db().unwrap();
+        assert_eq!(
+            store::get_conversation(&db, conv.id)
+                .unwrap()
+                .model
+                .as_deref(),
+            Some("local:two")
+        );
+        assert_eq!(
+            store::list_messages(&db, conv.id).unwrap()[1]
+                .model
+                .as_deref(),
+            Some("local:two")
+        );
+    }
+
+    /// With a model chosen for the retry, a failed empty answer is kept as a version too: its
+    /// replacement would have no version beside it to keep the chat's model apart.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn retry_with_another_model_keeps_a_failed_empty_answer_as_a_version() {
+        let st = two_model_state();
+        force_versions(&st, true);
+        let conv = st.create_conversation().unwrap();
+        let (_e, s1) = sink();
+        let first = send(&st, conv.id, "again".into(), s1).unwrap();
+        wait_idle(&st, conv.id).await;
+        st.db()
+            .unwrap()
+            .execute(
+                "UPDATE store_messages SET status = 'error', content = '[]' WHERE id = ?1",
+                [first.assistant_message.id.to_string()],
+            )
+            .unwrap();
+        let (_e, s2) = sink();
+        regenerate(&st, conv.id, Some("local:two"), s2).unwrap();
+        wait_idle(&st, conv.id).await;
+        let shown = store::list_messages(&st.db().unwrap(), conv.id).unwrap();
+        assert_eq!(
+            shown[1].versions.as_ref().map(|v| (v.index, v.count)),
+            Some((2, 2))
         );
     }
 
