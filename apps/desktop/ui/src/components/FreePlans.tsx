@@ -1,5 +1,5 @@
 // Settings › Models › Providers: start from a provider's free plan (#854, Design System
-// "FreePlanProviders"). A preset fills in the address; the person pastes their own key, which
+// "FreePlanProviders"), in the Add provider dialog ("ProvidersList"). A preset fills in the address; the person pastes their own key, which
 // goes to the system keychain. Each preset says what the provider does with prompts, from its
 // own terms, before the key is pasted. Nothing switches provider or rotates keys.
 
@@ -134,14 +134,21 @@ export function RegionFieldset({
   );
 }
 
-export function FreePlansCard({
+/**
+ * The free-plan chooser, shown in the Add provider dialog: each preset with what the provider
+ * does with what you send, its terms and when that was checked; choosing one asks for the key.
+ */
+export function FreePlansChooser({
   api,
   catalog,
   onCatalog,
+  onBusy,
 }: {
   api: Api;
   catalog: ModelCatalog;
   onCatalog: (c: ModelCatalog) => void;
+  /** While a key is being saved (the dialog then stays open). */
+  onBusy?: (busy: boolean) => void;
 }) {
   const [presets, setPresets] = useState<FreePlanPreset[] | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
@@ -150,22 +157,14 @@ export function FreePlansCard({
   useEffect(() => {
     api.freePlanPresets().then(setPresets, (e: unknown) => setFailed(errorMessage(e)));
   }, [api]);
-  if (failed !== null)
-    return (
-      <section className="card" aria-labelledby={heading}>
-        <h2 id={heading}>Start from a free plan</h2>
-        <InlineMessage tone="error">Couldn't load the free plans. {failed}</InlineMessage>
-      </section>
-    );
+  if (failed !== null) return <InlineMessage tone="error">Couldn't load the free plans. {failed}</InlineMessage>;
   if (presets === null) return null;
   const preset = presets.find((p) => p.id === chosen) ?? null;
   return (
-    <section className="card" aria-labelledby={heading}>
-      <h2 id={heading}>Start from a free plan</h2>
-      <p className="dn-help">
-        Providers with a free plan. You paste your own key; it's saved in your system keychain. Each says what the
-        provider does with what you send, from its own terms.
-      </p>
+    <>
+      <h3 id={heading} className="row-title">
+        Start from a free plan
+      </h3>
       <div className="free-plans" role="radiogroup" aria-labelledby={heading}>
         {presets.map((p) => (
           <PresetRow
@@ -185,12 +184,20 @@ export function FreePlansCard({
           preset={preset}
           catalog={catalog}
           onCatalog={onCatalog}
+          onBusy={onBusy}
           onDone={() => setChosen(null)}
         />
       )}
-    </section>
+    </>
   );
 }
+
+/** Each free-plan preset aimed at a provider key, by provider id: its data use and terms. */
+export function presetFor(presets: FreePlanPreset[] | null, providerId: string): FreePlanPreset | null {
+  return presets?.find((p) => p.target.kind === "provider" && p.target.provider_id === providerId) ?? null;
+}
+
+export { checkedOn };
 
 function PresetRow({
   api,
@@ -250,12 +257,14 @@ function PresetSetup({
   preset: p,
   catalog,
   onCatalog,
+  onBusy,
   onDone,
 }: {
   api: Api;
   preset: FreePlanPreset;
   catalog: ModelCatalog;
   onCatalog: (c: ModelCatalog) => void;
+  onBusy?: ((busy: boolean) => void) | undefined;
   onDone: () => void;
 }) {
   const toast = useToast();
@@ -282,6 +291,7 @@ function PresetSetup({
       return;
     }
     setBusy(true);
+    onBusy?.(true);
     setError(null);
     try {
       let models: number;
@@ -302,6 +312,7 @@ function PresetSetup({
       setError(errorMessage(e));
     } finally {
       setBusy(false);
+      onBusy?.(false);
     }
   };
 

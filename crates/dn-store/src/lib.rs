@@ -409,35 +409,33 @@ mod tests {
         let path = dir.0.join("db.sqlite3");
         let mut main = open(&path, &[MigrationSet::new("tool_ledger", LEDGER)]).unwrap();
         let extra = open_connection(&path).unwrap();
-        let writer = std::thread::spawn(move || {
-            for i in 0..300 {
-                extra
-                    .execute(
-                        "INSERT INTO tool_ledger_entries (id) VALUES (?1)",
-                        [format!("x{i}")],
-                    )
-                    .unwrap();
-            }
-        });
-        for i in 0..300 {
-            // Read, then write: a deferred transaction fails here, at once, when the other
-            // connection committed in between.
-            let tx = main.transaction().unwrap();
-            let _: i64 = tx
-                .query_row("SELECT COUNT(*) FROM tool_ledger_entries", [], |r| r.get(0))
-                .unwrap();
-            tx.execute(
-                "INSERT INTO tool_ledger_entries (id) VALUES (?1)",
-                [format!("m{i}")],
-            )
+        // No waiting: whether another write is let in is the whole question, and a hammer of
+        // many writes from two threads races the busy timeout on a slow disk (#1451).
+        extra.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let tx = main.transaction().unwrap();
+        let _: i64 = tx
+            .query_row("SELECT COUNT(*) FROM tool_ledger_entries", [], |r| r.get(0))
             .unwrap();
-            tx.commit().unwrap();
-        }
-        writer.join().unwrap();
+        // The transaction took the write lock when it began, before its first read. Were it
+        // deferred, this write would get in between the read and the write below, and that
+        // write would fail at once with SQLITE_BUSY_SNAPSHOT, which no timeout turns into a wait.
+        let err = extra
+            .execute("INSERT INTO tool_ledger_entries VALUES ('other')", [])
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::DatabaseBusy
+        ));
+        tx.execute("INSERT INTO tool_ledger_entries VALUES ('mine')", [])
+            .unwrap();
+        tx.commit().unwrap();
+        extra
+            .execute("INSERT INTO tool_ledger_entries VALUES ('other')", [])
+            .unwrap();
         let n: i64 = main
             .query_row("SELECT COUNT(*) FROM tool_ledger_entries", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(n, 600);
+        assert_eq!(n, 2);
     }
 
     #[test]
