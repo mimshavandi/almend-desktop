@@ -374,6 +374,27 @@ describe("artifacts", () => {
     expect(tabs.length).toBeLessThanOrEqual(4);
   });
 
+  // Each tab has a close button; closing the last tab closes the pane, and Open on the card adds
+  // the artifact as a tab again.
+  it("a tab closes with its ×, and Open on the card brings it back as a tab", async () => {
+    await (await byTestId("new-chat")).click();
+    await send("Make an HTML artifact");
+    await finalAnswer(1, DONE);
+    await setPane(true);
+    const close = await $('button[aria-label="Close Fake artifact"]');
+    await close.waitForExist({ timeout: 30_000, timeoutMsg: "the artifact tab has no × button" });
+    await close.click();
+    await browser.waitUntil(async () => !(await $('[data-testid="artifact-pane"]').isExisting()), {
+      timeout: 10_000,
+      timeoutMsg: "closing the last tab didn't close the pane",
+    });
+    await (await $('button[aria-label="Open Fake artifact"]')).click();
+    await (await byTestId("artifact-pane")).waitForExist({ timeout: 10_000, timeoutMsg: "Open didn't show the pane" });
+    const tabs = await $$('[data-testid="artifact-tab"]');
+    expect(tabs.length).toBe(1);
+    expect(await textOf(tabs[0])).toContain("Fake artifact");
+  });
+
   // A refused call shows Failed, never Done.
   it("a refused artifact call shows as failed", async () => {
     await (await byTestId("new-chat")).click();
