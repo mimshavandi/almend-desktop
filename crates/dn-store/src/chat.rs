@@ -593,6 +593,18 @@ pub fn purge_incognito(conn: &Connection) -> Result<Vec<Id>> {
     Ok(ids)
 }
 
+/// The ids of every incognito chat, including one that was deleted and is waiting for its
+/// purge: for the sweep at quit.
+pub fn incognito_chat_ids(conn: &Connection) -> Result<Vec<Id>> {
+    let mut stmt = conn.prepare("SELECT id FROM store_conversations WHERE incognito = 1")?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    let mut ids = Vec::new();
+    for row in rows {
+        ids.push(parse_id(&row?)?);
+    }
+    Ok(ids)
+}
+
 /// Deletes one incognito chat for good, with its messages and summaries, as [`purge_incognito`]
 /// does for all of them, and leaves no tombstone. Returns false, and deletes nothing, when
 /// `id` is not an incognito chat: no other chat is ever deleted this way.
@@ -2329,6 +2341,12 @@ mod tests {
         assert_eq!(list_messages(&c, normal.id).unwrap().len(), 1);
         // The incognito one goes with its messages, even after a soft delete; the rest stay.
         delete_conversation(&c, incognito.id).unwrap();
+        // The quit sweep lists it still, and never the normal chat.
+        let mut ids = incognito_chat_ids(&c).unwrap();
+        ids.sort();
+        let mut want = vec![incognito.id, other_incognito.id];
+        want.sort();
+        assert_eq!(ids, want);
         assert!(purge_incognito_chat(&c, incognito.id).unwrap());
         let left: i64 = c
             .query_row(

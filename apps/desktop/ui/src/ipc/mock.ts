@@ -1487,9 +1487,8 @@ export function createMockApi(): Api {
     },
     discardIncognitoChat: async (cid) => {
       const c = convs.find((x) => x.id === cid);
-      if (c === undefined || !c.incognito) {
-        throw { code: "invalid_input", message: "Only an incognito chat is deleted this way." };
-      }
+      if (c === undefined) throw { code: "not_found", message: `conversation ${cid}` };
+      if (!c.incognito) throw { code: "invalid_input", message: "Only an incognito chat is deleted this way." };
       convs.splice(convs.indexOf(c), 1);
       msgs.delete(cid);
       return null;

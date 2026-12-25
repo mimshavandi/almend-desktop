@@ -10,7 +10,7 @@ use dn_core::Id;
 use dn_store::{Connection, MigrationSet, chat as store};
 use dn_tools::{ApprovalDecision, ApprovalPrompt, ApprovalRequest};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -214,6 +214,11 @@ pub struct AppState {
     approval_sink: Mutex<Option<ToolSink>>,
     mcp_status: Mutex<std::collections::BTreeMap<String, McpServerStatus>>,
     running: Mutex<HashMap<Id, Running>>,
+    /// Every reserved run by token, until it ends: unlike `running`, Stop does not remove it, so
+    /// deleting an incognito chat can wait for a stopped run that is still storing its text.
+    alive: Mutex<HashMap<u64, Id>>,
+    /// Chats being deleted for good: no answer can start in them.
+    discarding: Mutex<HashSet<Id>>,
     /// Model calls that belong to no chat (an artifact's), so Stop everything can end them.
     side_calls: Mutex<HashMap<u64, CancelToken>>,
     /// Set while Stop everything runs, so a second one is refused (#1252).
@@ -420,6 +425,8 @@ impl AppState {
             approval_sink: Mutex::new(None),
             mcp_status: Mutex::new(Default::default()),
             running: Mutex::new(HashMap::new()),
+            alive: Mutex::new(HashMap::new()),
+            discarding: Mutex::new(HashSet::new()),
             side_calls: Mutex::new(HashMap::new()),
             stopping: std::sync::atomic::AtomicBool::new(false),
             refusing: std::sync::atomic::AtomicBool::new(false),
@@ -851,8 +858,14 @@ impl AppState {
                 "An answer is already streaming in this chat.",
             ));
         }
+        // Checked under the same lock `discard_incognito` cancels under, after it has marked the
+        // chat: an answer is either seen by the deletion or refused here.
+        if lock(&self.discarding).contains(&conversation_id) {
+            return Err(IpcError::new("busy", "This chat is being deleted."));
+        }
         let token = self.next_token.fetch_add(1, Ordering::Relaxed);
         let cancel = CancelToken::new();
+        lock(&self.alive).insert(token, conversation_id);
         running.insert(
             conversation_id,
             Running {
@@ -871,13 +884,16 @@ impl AppState {
 
     /// Frees the slot if it still belongs to `token`.
     pub fn release(&self, conversation_id: Id, token: u64) {
-        let mut running = lock(&self.running);
-        if running
-            .get(&conversation_id)
-            .is_some_and(|r| r.token == token)
         {
-            running.remove(&conversation_id);
+            let mut running = lock(&self.running);
+            if running
+                .get(&conversation_id)
+                .is_some_and(|r| r.token == token)
+            {
+                running.remove(&conversation_id);
+            }
         }
+        lock(&self.alive).remove(&token);
     }
 
     /// Stops the running answer. The slot is freed at once so a new message can be sent;
@@ -1367,6 +1383,16 @@ impl AppState {
                 "Only an incognito chat is deleted this way.",
             ));
         }
+        // No answer can start in the chat from here on (`reserve` refuses it), and the ones
+        // running, stopped by Stop earlier or not, are waited for until they have stored their
+        // last write, so nothing is written after the rows are gone.
+        lock(&self.discarding).insert(conversation_id);
+        let result = self.discard_marked(conversation_id).await;
+        lock(&self.discarding).remove(&conversation_id);
+        result
+    }
+
+    async fn discard_marked(self: &Arc<Self>, conversation_id: Id) -> IpcResult<()> {
         if !self
             .stop_chat_and_wait(conversation_id, Duration::from_secs(10))
             .await
@@ -1399,18 +1425,22 @@ impl AppState {
     /// waiting for answers (the process is ending). A chat that can't be removed completely
     /// stays, and the next start deletes it again. Blocking.
     pub fn discard_incognito_at_exit(&self) {
-        let ids: Vec<Id> = match self.db() {
-            Ok(db) => match store::list_conversations(&db) {
-                Ok(all) => all
-                    .into_iter()
-                    .filter(|c| c.incognito)
-                    .map(|c| c.id)
-                    .collect(),
+        // Quitting must not hang on the database (sync or a maintenance job may hold it): after
+        // two seconds the chats stay and the next start deletes them.
+        let ids: Vec<Id> = match self.db_within(Duration::from_secs(2)) {
+            Ok(Some(db)) => match store::incognito_chat_ids(&db) {
+                Ok(ids) => ids,
                 Err(e) => {
                     tracing::warn!("could not list the incognito chats at quit: {e}");
                     return;
                 }
             },
+            Ok(None) => {
+                tracing::warn!(
+                    "the database stayed busy at quit; incognito chats are deleted at the next start"
+                );
+                return;
+            }
             Err(_) => return,
         };
         for id in ids {
@@ -1428,14 +1458,21 @@ impl AppState {
         }
     }
 
+    /// Whether a run reserved for the chat has not ended: its slot is taken, or it was stopped
+    /// (which frees the slot at once) and is still storing what it wrote.
+    fn has_live_run(&self, conversation_id: Id) -> bool {
+        lock(&self.running).contains_key(&conversation_id)
+            || lock(&self.alive).values().any(|c| *c == conversation_id)
+    }
+
     /// Cancels the chat's running answer, if any, and waits (up to `timeout`) until it has
-    /// ended and released its slot. Returns false when it hadn't ended by then.
+    /// ended. Returns false when it hadn't ended by then.
     async fn stop_chat_and_wait(&self, conversation_id: Id, timeout: Duration) -> bool {
         if let Some(r) = lock(&self.running).get(&conversation_id) {
             r.cancel.cancel();
         }
         let deadline = Instant::now() + timeout;
-        while lock(&self.running).contains_key(&conversation_id) {
+        while self.has_live_run(conversation_id) {
             if Instant::now() >= deadline {
                 return false;
             }
@@ -2324,6 +2361,35 @@ mod tests {
                     .is_empty(),
                 "and its chat-search entry"
             );
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_stopped_run_still_storing_holds_the_deletion_and_no_answer_starts_meanwhile() {
+        let dir = std::env::temp_dir().join(format!("dn-app-discard-run-{}", Id::new()));
+        let path = dir.join("db.sqlite3");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = AppState::open_for_tests(&path).unwrap();
+            let chat = st.create_conversation_with(None, true).unwrap();
+            let (token, _cancel) = st.reserve(chat.id).unwrap().into_parts();
+            // The Stop button frees the slot at once; the run is still storing its text.
+            assert!(st.stop(chat.id));
+            assert!(!st.is_generating(chat.id));
+            let (st2, id) = (Arc::clone(&st), chat.id);
+            let deleting = tokio::spawn(async move { st2.discard_incognito(id).await });
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(
+                !deleting.is_finished(),
+                "the deletion must wait for the run"
+            );
+            assert_eq!(st.reserve(chat.id).err().unwrap().code, "busy");
+            assert!(store::get_conversation(&st.db().unwrap(), chat.id).is_ok());
+            // The run ends: now the chat goes.
+            st.release(chat.id, token);
+            deleting.await.unwrap().unwrap();
+            assert!(store::get_conversation(&st.db().unwrap(), chat.id).is_err());
         });
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -193,6 +193,9 @@ function Shell({
   // another chat is opened (a ref: `open` reads it, nothing draws from it).
   const [incognitoNote, setIncognitoNote] = useState(false);
   const incognitoOpenRef = useRef<Id | null>(null);
+  /** Incognito chats that were left and not yet deleted (a failure keeps one here to try again). */
+  const incognitoLeftRef = useRef<Set<Id>>(new Set());
+  const incognitoBusyRef = useRef<Set<Id>>(new Set());
   // Unsaved project edits survive a look at a chat and back.
   const [projectDrafts, setProjectDrafts] = useState<Record<Id, ProjectDraft>>({});
   const [view, setView] = useState<View>({ kind: "chat" });
@@ -473,13 +476,23 @@ function Shell({
     }
   }, [api]);
 
-  /** Deletes an incognito chat for good (no Undo); a failure is said, and the chat is removed at the next start. */
+  /**
+   * Deletes an incognito chat for good (no Undo). A chat that is already gone counts as deleted. A
+   * failure is said and the chat stays in the "left" set: it is tried again when another chat is
+   * opened, and the next start deletes it at the latest.
+   */
   const discardIncognito = useCallback(
     async (id: Id) => {
+      if (incognitoBusyRef.current.has(id)) return;
+      incognitoBusyRef.current.add(id);
       try {
         await api.discardIncognitoChat(id);
+        incognitoLeftRef.current.delete(id);
       } catch (e) {
-        toast({ tone: "error", title: `Couldn't delete the incognito chat. ${errorMessage(e)}` });
+        if (isIpcError(e) && e.code === "not_found") incognitoLeftRef.current.delete(id);
+        else toast({ tone: "error", title: `Couldn't delete the incognito chat. ${errorMessage(e)}` });
+      } finally {
+        incognitoBusyRef.current.delete(id);
       }
       void refreshConversations();
     },
@@ -604,12 +617,17 @@ function Shell({
     // have opened Settings or a project while the list was loading).
     async (id: Id | null, { keepView = false }: { keepView?: boolean } = {}) => {
       if (!keepView) setView({ kind: "chat" });
-      // Leaving an incognito chat deletes it for good; opening it again does not.
-      const leaving = incognitoOpenRef.current;
-      if (leaving !== null && leaving !== id) {
+      // Leaving an incognito chat deletes it for good, once the other chat is showing (a chat that
+      // fails to load stays, and so does the one on screen); opening it again does not.
+      const leaving = incognitoOpenRef.current !== id ? incognitoOpenRef.current : null;
+      if (leaving !== null) {
         incognitoOpenRef.current = null;
-        void discardIncognito(leaving);
+        incognitoLeftRef.current.add(leaving);
       }
+      if (id !== null) incognitoLeftRef.current.delete(id);
+      const discardLeft = () => {
+        for (const left of [...incognitoLeftRef.current]) if (left !== id) void discardIncognito(left);
+      };
       setNewChatProject(null);
       setPendingModel(null);
       setError(null);
@@ -642,6 +660,7 @@ function Shell({
       if (id === null) {
         setSentBlocks([]);
         dispatch({ kind: "open", conversationId: null, messages: [] });
+        discardLeft();
       } else {
         setLoadingMessages(true);
         try {
@@ -652,8 +671,14 @@ function Shell({
           ]);
           setSentBlocks(sends);
           dispatch({ kind: "open", conversationId: id, messages, summary, at: Date.now() });
+          discardLeft();
         } catch (e) {
           setError(errorMessage(e));
+          // The chat that was open is still on screen: it is not deleted.
+          if (leaving !== null) {
+            incognitoLeftRef.current.delete(leaving);
+            incognitoOpenRef.current ??= leaving;
+          }
         } finally {
           setLoadingMessages(false);
         }
@@ -833,9 +858,12 @@ function Shell({
 
   // The chat that is open and incognito is the one to delete when another is opened. Read from
   // the list too, so a chat opened from the sidebar is known.
+  // Keyed on the id and the flag, not the object: a refreshed list must not arm a chat that was
+  // just left while the next one is still loading.
+  const activeIncognitoId = activeConversation?.incognito === true ? activeConversation.id : null;
   useEffect(() => {
-    if (activeConversation?.incognito === true) incognitoOpenRef.current = activeConversation.id;
-  }, [activeConversation]);
+    if (activeIncognitoId !== null) incognitoOpenRef.current = activeIncognitoId;
+  }, [activeIncognitoId]);
 
   /** Makes an incognito chat now (it is deleted when left, so no empty ones pile up) and opens it. */
   const startIncognito = useCallback(async () => {
@@ -1097,6 +1125,7 @@ function Shell({
         // An incognito chat goes for good: there is nothing to restore.
         if (c.incognito) {
           if (incognitoOpenRef.current === c.id) incognitoOpenRef.current = null;
+          incognitoLeftRef.current.delete(c.id);
           await api.discardIncognitoChat(c.id);
         } else await api.deleteConversation(c.id);
       } catch (e) {

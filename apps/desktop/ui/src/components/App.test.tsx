@@ -649,8 +649,9 @@ function fakeApi() {
       return null;
     },
     discardIncognitoChat: async (cid) => {
-      const i = convs.findIndex((c) => c.id === cid && c.incognito);
-      if (i < 0) throw { code: "invalid_input", message: "Only an incognito chat is deleted this way." };
+      const i = convs.findIndex((c) => c.id === cid);
+      if (i < 0) throw { code: "not_found", message: `conversation ${cid}` };
+      if (!convs[i]!.incognito) throw { code: "invalid_input", message: "Only an incognito chat is deleted this way." };
       convs.splice(i, 1);
       discarded.push(cid);
       return null;
@@ -1888,6 +1889,65 @@ describe("App", () => {
       await screen.findByTestId("incognito-banner");
       fireEvent.click(screen.getByTestId("new-chat"));
       expect(await screen.findByText(/Couldn't delete the incognito chat\. .*files couldn't be removed/)).toBeTruthy();
+    });
+
+    it("tries a failed deletion again when another chat is opened, and a chat already gone is no error", async () => {
+      const { api, convs, discarded } = fakeApi();
+      await api.updateSettings({ ...(await api.getSettings()), incognito_intro_seen: true });
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByTestId("new-incognito-chat"));
+      await screen.findByTestId("incognito-banner");
+      const secret = convs[0]!.id;
+      const real = api.discardIncognitoChat;
+      let fail = true;
+      api.discardIncognitoChat = async (id) => {
+        if (fail) throw { code: "failed", message: "Couldn't delete the chat completely: its files." };
+        return real(id);
+      };
+      fireEvent.click(screen.getByTestId("new-chat"));
+      expect(await screen.findByText(/Couldn't delete the incognito chat/)).toBeTruthy();
+      expect(discarded).toEqual([]);
+      // Any chat opened afterwards tries again.
+      fail = false;
+      fireEvent.click(screen.getByTestId("new-chat"));
+      await waitFor(() => expect(discarded).toEqual([secret]));
+
+      // One that is gone already (deleted elsewhere) is not an error.
+      fireEvent.click(screen.getByTestId("new-incognito-chat"));
+      await screen.findByTestId("incognito-banner");
+      let asked = 0;
+      api.discardIncognitoChat = async (id) => {
+        asked++;
+        throw { code: "not_found", message: `conversation ${id}` };
+      };
+      fireEvent.click(screen.getByTestId("new-chat"));
+      await waitFor(() => expect(asked).toBe(1));
+      await new Promise((r) => setTimeout(r, 30));
+      // The reason of the not_found error would be in a toast; there is none.
+      expect(screen.queryByText(/conversation /)).toBeNull();
+      // And it is not asked about again.
+      fireEvent.click(screen.getByTestId("new-chat"));
+      await new Promise((r) => setTimeout(r, 30));
+      expect(asked).toBe(1);
+    });
+
+    it("is not deleted when the chat that replaces it fails to load", async () => {
+      const { api, discarded } = fakeApi();
+      await api.updateSettings({ ...(await api.getSettings()), incognito_intro_seen: true });
+      await api.createConversation();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByTestId("new-incognito-chat"));
+      await screen.findByTestId("incognito-banner");
+      let loads = 0;
+      api.listMessages = async () => {
+        loads++;
+        throw new Error("boom");
+      };
+      fireEvent.click(screen.getAllByTestId("conversation-item").find((b) => !b.textContent?.includes("Incognito"))!);
+      await waitFor(() => expect(loads).toBe(1));
+      await new Promise((r) => setTimeout(r, 30));
+      expect(discarded).toEqual([]);
+      expect(screen.getByTestId("incognito-banner")).toBeTruthy();
     });
 
     it("has no Move to project in its menu", async () => {
