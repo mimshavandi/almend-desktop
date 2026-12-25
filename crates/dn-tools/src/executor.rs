@@ -253,6 +253,8 @@ pub struct Executor {
     /// Reads that are kept in memory (the chat stays marked) but whose save to the ledger
     /// failed; saved again on the next read and at the start of the next turn.
     unsaved_reads: Mutex<Vec<(String, ReadSource)>>,
+    /// What each chat read, as hashes of runs of words (#514).
+    read_text: crate::outbound::ReadText,
     /// How long one call of an add-on's in-process tool may run before it is stopped.
     in_process_timeout: Mutex<std::time::Duration>,
     capabilities: RwLock<HashMap<String, McpCapability>>,
@@ -632,6 +634,7 @@ impl Executor {
         Self {
             clients: RwLock::default(),
             unsaved_reads: Mutex::default(),
+            read_text: Default::default(),
             in_process_timeout: Mutex::new(IN_PROCESS_TIMEOUT),
             capabilities: RwLock::default(),
             llm_names: RwLock::default(),
@@ -1886,9 +1889,15 @@ impl Executor {
         Ok(())
     }
 
+    /// Forgets the text a chat read (kept only as hashes, in memory).
+    pub fn forget_read_text(&self, scope: &str) {
+        self.read_text.forget(scope);
+    }
+
     /// Forgets what every chat read ("Delete all local data").
     pub fn forget_all_reads(&self) -> Result<(), CoreError> {
         self.gate.forget_all_reads();
+        self.read_text.forget_all();
         self.unsaved_reads
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -1896,11 +1905,18 @@ impl Executor {
         Ok(self.with_ledger("reads", |c| ledger::forget_reads(c, None))?)
     }
 
-    /// What the chat read from outside before this call, when that makes a call of `risk`
-    /// ask again: a chat's own call above `LowWrite` (ADR-0033 §3.5). An add-on's call has
-    /// its own scope and its own rules (ADR-0013).
-    fn read_before(&self, ctx: &CallContext, risk: RiskTier) -> Vec<ReadSource> {
-        if ctx.origin == CallOrigin::Chat && risk > RiskTier::LowWrite {
+    /// What the chat read from outside before this call, when that makes the call ask again:
+    /// a chat's own call above `LowWrite` (ADR-0033 §3.5), or a read call whose arguments
+    /// could carry that content or a secret out (#514). An add-on's call has its own scope
+    /// and its own rules (ADR-0013).
+    fn read_before(&self, ctx: &CallContext, risk: RiskTier, call: &ToolCall) -> Vec<ReadSource> {
+        if ctx.origin == CallOrigin::Chat
+            && (risk > RiskTier::LowWrite
+                || (risk == RiskTier::Read
+                    && (crate::outbound::may_carry_data_out(&call.arguments)
+                        || self.read_text.is_saturated(&ctx.scope())
+                        || self.read_text.repeats_in(&ctx.scope(), &call.arguments))))
+        {
             self.gate.reads(&ctx.scope())
         } else {
             Vec::new()
@@ -1915,11 +1931,10 @@ impl Executor {
         cap: &McpCapability,
         call: &ToolCall,
         policy: ApprovalPolicy,
-        approval_required: bool,
+        read: Vec<ReadSource>,
         cancel: std::pin::Pin<&mut (impl std::future::Future<Output = ()> + Send)>,
     ) -> Result<GateOutcome, ToolError> {
         let id = &cap.spec.id;
-        let read = self.read_before(ctx, cap.spec.risk);
         let asked_after_read = !read.is_empty();
         let approval = self.gate.check(ApprovalPrompt {
             request_id: Id::new(),
@@ -1931,7 +1946,7 @@ impl Executor {
             policy,
             arguments: call.arguments.clone(),
             requester: ctx.requester(),
-            approval_required,
+            approval_required: cap.spec.approval_required,
             paused: if read.is_empty() {
                 None
             } else if policy == ApprovalPolicy::Auto {
@@ -2010,11 +2025,14 @@ impl Executor {
         let target = self.target(&cap)?;
 
         let required = cap.spec.approval_required;
+        // What the chat read that makes this call ask again, worked out once: what it read
+        // while a card was open doesn't change why this call was asked.
+        let read_before = self.read_before(ctx, cap.spec.risk, call);
         let approved_already = if required {
             ctx.approval.is_some()
         } else {
             job_auto
-                || (self.read_before(ctx, cap.spec.risk).is_empty()
+                || (read_before.is_empty()
                     && self
                         .gate
                         .is_satisfied(&scope, &id, cap.approval, cap.spec.risk))
@@ -2169,11 +2187,9 @@ impl Executor {
                 Some(t.clone())
             }
             (_, required) => {
-                // Read before the card opens: what the chat read while it was open doesn't
-                // change why this call was asked.
-                let asked_after_read = !self.read_before(ctx, cap.spec.risk).is_empty();
+                let asked_after_read = !read_before.is_empty();
                 let outcome = self
-                    .ask(ctx, &cap, call, policy, required, cancel.as_mut())
+                    .ask(ctx, &cap, call, policy, read_before, cancel.as_mut())
                     .await?;
                 trace.approval = Some(match (policy, outcome) {
                     (_, GateOutcome::Approved) if asked_after_read => activity::Approval::AfterRead,
@@ -2436,11 +2452,25 @@ impl Executor {
         if ctx.origin == CallOrigin::Chat
             && result.as_ref().map_or_else(
                 |e| e.kind == ToolErrorKind::ToolFailed,
-                |o| !o.text().is_empty() || o.structured_content.is_some(),
+                |o| !o.read_text().is_empty() || o.structured_content.is_some(),
             )
         {
             let source = self.read_source_of(&cap);
             self.note_read(&scope, source);
+            match &result {
+                Ok(o) => {
+                    self.read_text.remember(&scope, &o.read_text());
+                    if let Some(v) = &o.structured_content {
+                        self.read_text.remember_value(&scope, v);
+                    }
+                }
+                // A server's error text reaches the model too.
+                Err(e) => {
+                    if let Some(m) = &e.model_message {
+                        self.read_text.remember(&scope, m);
+                    }
+                }
+            }
         }
         result.map(|output| ToolOutcome {
             capability_id: id,
@@ -2478,6 +2508,7 @@ impl Executor {
         self.activity.forget_conversation(conversation_id);
         let scope = format!("conv:{conversation_id}");
         self.gate.forget_reads(&scope);
+        self.read_text.forget(&scope);
         self.unsaved_reads
             .lock()
             .unwrap_or_else(|p| p.into_inner())

@@ -65,6 +65,13 @@ const marked = new Marked({
       const label = name === "" ? "" : `<span class="code-lang">${escapeHtml(name)}</span>`;
       return `<pre class="code">${label}<code class="hljs${known ? ` language-${name}` : ""}">${body}</code></pre>`;
     },
+    // A remote image never loads by itself: it would send the page's address, and whatever
+    // the model put in the URL, to a server the moment the answer is shown. It reads as a
+    // link, which only opens when the person clicks it.
+    image({ href, text }: Tokens.Image): string {
+      const label = escapeHtml(text === "" ? "image" : text);
+      return `<a href="${escapeHtml(href)}">${label} (image)</a>`;
+    },
     // Raw HTML from the model is shown as text, never parsed.
     html({ text }: Tokens.HTML | Tokens.Tag): string {
       return escapeHtml(text);

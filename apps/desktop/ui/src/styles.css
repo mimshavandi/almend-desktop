@@ -381,7 +381,9 @@ kbd { font-family: var(--dn-font-sans); font-size: var(--dn-text-xs); color: var
 .thinking { color: var(--dn-color-text-subtle); font-size: var(--dn-text-sm); }
 .run-progress { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-1) var(--dn-space-3); }
 .run-spinner { flex: none; }
-.run-title { color: var(--dn-color-text); font-weight: var(--dn-weight-medium); }
+.run-title { color: var(--dn-color-text); font-weight: var(--dn-weight-medium); overflow-wrap: anywhere; }
+/* The slot for the line under an answer that is being written: its height stays, so the line coming and going moves nothing. */
+.run-note { display: block; min-height: var(--dn-hit-target); }
 .run-quiet { color: var(--dn-color-text); font-weight: var(--dn-weight-medium); }
 /* SummaryMarker (ADR-0020 §3): a full-width divider where the model reads a summary. */
 .summary-marker { display: grid; gap: var(--dn-space-2); }
