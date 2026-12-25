@@ -569,8 +569,8 @@ pub const VIEW_MAX_LINES: usize = 200;
 pub const VIEW_MAX_CHARS: usize = 12_000;
 
 /// An artifact of at most this many lines may be rewritten whole; a larger one is changed with
-/// `artifact_update` (ADR-0004 Amendment). Measured with `dn eval artifacts` (the
-/// `fix-*` cases): a local model rewrites 150 lines in about the time it takes to read them.
+/// `artifact_update` (ADR-0004 Amendment). A start value, not yet tuned by measurement; the
+/// `fix-*` cases of `dn eval artifacts` are what should move it.
 pub const REWRITE_SMALL_LINES: usize = 150;
 
 /// Failed `artifact_update` calls on one artifact in a run after which a rewrite is allowed.
