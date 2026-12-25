@@ -3,7 +3,7 @@
 
 use crate::adapter::{Inner, ModelInfo, ProviderAdapter, ProviderKind, ServerFamily, text_of};
 use crate::http::{self, Call, OptionalParam, bad_response, stream_error};
-use crate::policy::is_reasoning_model;
+use crate::policy::{is_reasoning_model, openai_lowest_effort};
 use crate::util::{BoxFuture, Emit, event_stream};
 use crate::{emit, finish_tool_args, new_call_id, send_done};
 use dn_core::CoreError;
@@ -109,7 +109,7 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
     if reasoning {
         let on = inner.cfg.reasoning.thinking(req);
         let effort = if !on {
-            "none"
+            openai_lowest_effort(model, false)
         } else if inner.cfg.reasoning.low(req) {
             "low"
         } else {

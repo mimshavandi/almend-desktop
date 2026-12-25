@@ -103,6 +103,26 @@ fn matches_caller(list: &[String], caller: &str) -> bool {
     })
 }
 
+/// The lowest `reasoning_effort` an OpenAI reasoning model accepts, for a request that
+/// shouldn't think. Only models documented to take `none` get it (gpt-5.1, gpt-5.2,
+/// gpt-6-luna, gpt-6.1-terra); the first gpt-5 models take `minimal` (not with web search);
+/// every other one (o-series, gpt-5.4, most gpt-6) can't stop thinking and gets `low`.
+pub fn openai_lowest_effort(model_id: &str, web_search: bool) -> &'static str {
+    let m = model_id.to_ascii_lowercase();
+    let m = m.rsplit('/').next().unwrap_or(&m);
+    let is = |p: &str| m == p || m.strip_prefix(p).is_some_and(|r| r.starts_with('-'));
+    if ["gpt-5.1", "gpt-5.2", "gpt-6-luna", "gpt-6.1-terra"]
+        .iter()
+        .any(|p| is(p))
+    {
+        "none"
+    } else if ["gpt-5", "gpt-5-mini", "gpt-5-nano"].iter().any(|p| is(p)) && !web_search {
+        "minimal"
+    } else {
+        "low"
+    }
+}
+
 /// Best-effort guess from the model id; `probe_capabilities` refines it per provider.
 pub fn is_reasoning_model(model_id: &str) -> bool {
     let m = model_id.to_ascii_lowercase();
@@ -138,6 +158,22 @@ pub fn is_reasoning_model(model_id: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn openai_lowest_effort_only_sends_documented_values() {
+        use super::openai_lowest_effort as l;
+        assert_eq!(l("gpt-5.1", false), "none");
+        assert_eq!(l("gpt-5.2-2025-12-11", false), "none");
+        assert_eq!(l("openai/gpt-6-luna", false), "none");
+        assert_eq!(l("gpt-5", false), "minimal");
+        assert_eq!(l("gpt-5-mini-2025-08-07", false), "minimal");
+        assert_eq!(l("gpt-5", true), "low");
+        assert_eq!(l("gpt-5.4", false), "low");
+        assert_eq!(l("gpt-5.1-codex", false), "none");
+        assert_eq!(l("gpt-6-astra", false), "low");
+        assert_eq!(l("o3", false), "low");
+        assert_eq!(l("o4-mini", false), "low");
+    }
+
     use super::*;
     use dn_core::model::ModelRef;
 
