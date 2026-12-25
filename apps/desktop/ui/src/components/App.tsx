@@ -50,6 +50,7 @@ import { AddonView } from "./AddonView";
 import { resetAt, type RateLimit } from "./RateLimited";
 import { ChatView, type ArtifactCardInfo } from "./ChatView";
 import { ChatModelPicker } from "./ChatModelPicker";
+import { INCOGNITO_NO_PIN } from "./chatMenu";
 import { ChatTitle } from "./ChatTitle";
 import { usePresets } from "./FreePlans";
 import { ProjectHome, type SettingsTarget } from "./ProjectHome";
@@ -921,6 +922,11 @@ function Shell({
     [api, toast],
   );
 
+  const togglePinChat = useCallback(
+    (c: Conversation) => togglePin("chat", c.id, !pins.chats.includes(c.id), `“${c.title}”`),
+    [togglePin, pins.chats],
+  );
+
   const chooseSkill = useCallback(
     async (name: string | null) => {
       const id = chat.conversationId;
@@ -1468,6 +1474,11 @@ function Shell({
               onDelete={() => {
                 if (activeConversation !== undefined) void remove(activeConversation);
               }}
+              pinned={chat.conversationId !== null && pins.chats.includes(chat.conversationId)}
+              onTogglePin={() => {
+                if (activeConversation !== undefined) void togglePinChat(activeConversation);
+              }}
+              pinUnavailable={activeConversation?.incognito === true ? INCOGNITO_NO_PIN : undefined}
             />
           ) : (
             <div className="titlebar-title" data-tauri-drag-region>
@@ -1519,6 +1530,8 @@ function Shell({
           projects={projects}
           projectsState={projectsState}
           pinnedProjects={pins.projects}
+          pinnedChats={pins.chats}
+          onTogglePinChat={togglePinChat}
           activeProject={view.kind === "project" ? view.id : null}
           projectsOpen={view.kind === "projects"}
           onOpenProjects={() => setView({ kind: "projects" })}
