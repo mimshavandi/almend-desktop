@@ -35,6 +35,11 @@
       "name": "robust-predicates",
       "accepted": ["Unlicense"],
       "reason": "Permissive public-domain dedication; comes in via mermaid in the artifact sandbox."
+    },
+    {
+      "name": "tslib",
+      "accepted": ["0BSD"],
+      "reason": "Zero-clause BSD, a permissive licence with no conditions; comes in via the Radix primitives of the artifact kit in the artifact sandbox."
     }
   ],
   "packages": [

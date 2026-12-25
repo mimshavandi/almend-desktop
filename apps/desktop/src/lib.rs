@@ -9,7 +9,9 @@ pub mod addons;
 pub mod agent;
 pub mod artifact_bridge;
 pub mod artifact_child;
+pub mod artifact_export;
 pub mod artifact_files;
+pub mod artifact_library;
 pub mod artifact_model;
 pub mod artifact_net;
 pub mod artifacts;
@@ -38,6 +40,7 @@ pub mod local;
 pub mod mcp;
 pub mod memory;
 pub mod memory_map;
+pub mod memory_suggest;
 pub mod menu;
 pub mod model_check;
 pub mod models;
@@ -784,6 +787,11 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::list_artifacts,
             commands::get_artifact,
             commands::rollback_artifact,
+            commands::list_all_artifacts,
+            commands::rename_artifact,
+            commands::delete_artifact,
+            commands::restore_artifact,
+            artifact_export::export_artifact,
             commands::artifact_permissions,
             commands::artifact_set_grant,
             commands::artifact_resolve_paused,

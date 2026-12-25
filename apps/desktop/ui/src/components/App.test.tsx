@@ -1335,7 +1335,7 @@ describe("App", () => {
     await waitFor(() => expect(reports).toEqual([["answer", "id-3"]]));
     expect(await screen.findByText("Opened the report form in your browser")).toBeTruthy();
 
-    await openSettings("General");
+    await openSettings("About");
     fireEvent.click(await screen.findByRole("button", { name: "Report a problem" }));
     await waitFor(() => expect(reports).toEqual([["answer", "id-3"], ["problem", null]]));
     // Only kinds and message ids went to the backend: no chat text.
@@ -1406,6 +1406,17 @@ describe("App", () => {
     expect(back.value).toBe("half-written question");
   });
 
+  it("Help and legal is on the About page, not General", async () => {
+    const { api } = fakeApi();
+    render(<App api={api} />);
+    await openSettings("General");
+    expect(screen.queryByRole("heading", { level: 2, name: "Help and legal" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Report a problem" })).toBeNull();
+    settingsSection("About");
+    expect(await screen.findByRole("heading", { level: 2, name: "Help and legal" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Report a problem" })).toBeTruthy();
+  });
+
   it("About opens the privacy policy and accessibility statement through the link confirm", async () => {
     const { api, links } = fakeApi();
     let fail = false;
@@ -1415,7 +1426,7 @@ describe("App", () => {
       return false; // the user cancelled the native confirm
     };
     render(<App api={api} />);
-    await openSettings("General");
+    await openSettings("About");
     fireEvent.click(await screen.findByRole("button", { name: "Privacy policy" }));
     fireEvent.click(await screen.findByRole("button", { name: "Accessibility" }));
     await waitFor(() => expect(links).toEqual(["https://almend.ai/privacy", "https://almend.ai/accessibility"]));
@@ -1943,6 +1954,8 @@ describe("App", () => {
     expect(screen.queryByRole("button", { name: "Use for new chats (Tiny Model)" })).toBeNull();
     // A provider's models, once its key is saved, have it too.
     fireEvent.click(screen.getByRole("tab", { name: "Providers" }));
+    // Its models open in a dialog from the row's Models icon.
+    fireEvent.click(await screen.findByRole("button", { name: "Models of OpenAI" }));
     fireEvent.click(await screen.findByRole("button", { name: "Use for new chats (gpt-5)" }));
     await waitFor(async () => expect((await api.getSettings()).slots["chat"]).toBe("byok:openai:gpt-5"));
   });
@@ -1961,6 +1974,7 @@ describe("App", () => {
     render(<App api={api} />);
     await openSettings("Models");
     fireEvent.click(await screen.findByRole("tab", { name: "Providers" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Models of OpenAI" }));
     const trigger = await screen.findByRole("button", { name: "Default for… (gpt-5)" });
     expect(trigger.textContent).toBe("Default for…");
     trigger.focus();
@@ -2001,6 +2015,7 @@ describe("App", () => {
     render(<App api={api} />);
     await openSettings("Models");
     fireEvent.click(await screen.findByRole("tab", { name: "Providers" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Models of Anthropic" }));
     const rows = await screen.findAllByTestId("provider-model");
     expect(rows).toHaveLength(3);
     // The warning is said once, above the list, not under each model.
@@ -2038,13 +2053,17 @@ describe("App", () => {
     expect(screen.getByRole("tab", { name: "On this device" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.getByText("Downloaded models are stored in /tmp/models")).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: "Providers" }));
-    const key = (await screen.findByLabelText("OpenAI")) as HTMLInputElement;
-    expect(key.type).toBe("password");
     // The data-flow sentence once for all providers, not under every key.
     expect(screen.getAllByText(/sent to that provider under your account/)).toHaveLength(1);
+    // The key is set in a dialog from the row's key icon.
+    fireEvent.click(await screen.findByRole("button", { name: "Set key for OpenAI" }));
+    const key = (await screen.findByLabelText("OpenAI")) as HTMLInputElement;
+    expect(key.type).toBe("password");
     fireEvent.click(screen.getByRole("button", { name: "Save key" }));
     expect(await screen.findByText("Paste the key first.")).toBeTruthy();
     expect(key.getAttribute("aria-invalid")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     // Privacy is on About, not General (the owner asked for About to be its own tab).
     settingsSection("General");
@@ -2893,10 +2912,11 @@ describe("Projects", () => {
     expect(await screen.findByText("No files yet")).toBeTruthy();
     expect(screen.getByText("None yet")).toBeTruthy();
     expect(screen.getByText("Not set")).toBeTruthy();
-    // The new project is open, so the sidebar keeps it in view, marked not pinned.
-    const item = screen.getByTestId("project-item");
-    expect(item.textContent).toContain("Thesis");
-    expect(item.textContent).toContain("not pinned");
+    // It isn't pinned, so it is not under Pinned projects (#1477); the page you are on is
+    // still in the navigation: Projects is the current entry.
+    expect(screen.queryByTestId("project-item")).toBeNull();
+    expect(screen.getByText(/Nothing pinned/)).toBeTruthy();
+    expect(screen.getByTestId("open-projects").getAttribute("aria-current")).toBe("page");
   });
 
   it("shows an error with Retry when projects can't load", async () => {
@@ -3146,6 +3166,32 @@ describe("Pinned projects and chats (#1141)", () => {
     fireEvent.click(within(page).getByRole("button", { name: "Pin Work" }));
     expect(await within(sidebar).findByText(/Nothing pinned/)).toBeTruthy();
     expect(within(sidebar).queryAllByTestId("project-item")).toHaveLength(0);
+  });
+
+  it("never lists a project that isn't pinned, even while its page is open (#1477)", async () => {
+    const { api, projects, project } = fakeApi();
+    projects.push(proj("p1", "Work"), proj("p2", "Thesis"));
+    project.pins.projects.push("p1");
+    render(<App api={api} />);
+    const sidebar = await screen.findByRole("navigation", { name: "Chats" });
+    await waitFor(() => expect(within(sidebar).getAllByTestId("project-item").map((i) => i.textContent)).toEqual(["Work"]));
+    const projectsNav = within(sidebar).getByTestId("open-projects");
+    expect(projectsNav.getAttribute("aria-current")).toBeNull();
+
+    // An unpinned project's page: still one pinned row, and Projects is the current entry.
+    fireEvent.click(projectsNav);
+    const page = await screen.findByTestId("projects-page");
+    fireEvent.click(within(page).getByRole("button", { name: "Thesis" }));
+    await screen.findByRole("heading", { level: 1, name: "Thesis" });
+    expect(within(sidebar).getAllByTestId("project-item").map((i) => i.textContent)).toEqual(["Work"]);
+    expect(within(sidebar).queryByText("not pinned")).toBeNull();
+    expect(projectsNav.getAttribute("aria-current")).toBe("page");
+
+    // A pinned project's page: its own row is current, Projects is not.
+    fireEvent.click(within(sidebar).getByTestId("project-item"));
+    await screen.findByRole("heading", { level: 1, name: "Work" });
+    expect(within(sidebar).getByTestId("project-item").getAttribute("aria-current")).toBe("page");
+    expect(projectsNav.getAttribute("aria-current")).toBeNull();
   });
 
   it("pins from the project's home, and the Projects page lists pinned ones first whatever the sort", async () => {
@@ -3820,7 +3866,7 @@ describe("No silent fallbacks (#141)", () => {
     await waitFor(() => expect(screen.queryByTestId("tour-start")).toBeNull());
     expect(screen.queryByTestId("tour-card")).toBeNull();
     expect((await api.getTour()).status).toBe("new");
-    fireEvent.click(screen.getByRole("button", { name: /Settings/ }));
+    await openSettings("About");
     fireEvent.click(await screen.findByTestId("tour-replay"));
     expect(await screen.findByTestId("tour-card")).toBeTruthy();
     expect((await api.getTour()).status).toBe("started");
@@ -3842,7 +3888,7 @@ describe("No silent fallbacks (#141)", () => {
     // The rest of the app keeps its own direction.
     expect(document.documentElement.getAttribute("dir")).toBeNull();
     expect(screen.getByRole("navigation", { name: "Chats" }).closest("[dir='rtl']")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /^Settings/ }));
+    await openSettings("About");
     const replay = await screen.findByTestId("tour-replay");
     expect(replay.textContent).toBe(t.settings.replay);
     expect(replay.getAttribute("dir")).toBe(dirOf(lang));
@@ -4137,9 +4183,13 @@ describe("System keychain state in Settings (#200)", () => {
       await openSettings("Models");
       fireEvent.click(screen.getByRole("tab", { name: "Providers" }));
       expect(await screen.findByText(message)).toBeTruthy();
-      expect(screen.getByText(/Can't tell whether a key is saved/)).toBeTruthy();
-      expect(screen.queryByText("No key yet.")).toBeNull();
-      expect(screen.queryByRole("button", { name: "Remove key" })).toBeNull();
+      expect(screen.getAllByText("Can't tell").length).toBeGreaterThan(0);
+      expect(screen.queryByText("No key")).toBeNull();
+      expect(screen.queryByRole("button", { name: /Remove key/ })).toBeNull();
+      // The key dialog says why too.
+      fireEvent.click(screen.getByRole("button", { name: "Set key for OpenAI" }));
+      expect(await screen.findByText(/Can't tell whether a key is saved/)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
       // The same message on the Model servers tab, with Retry.
       fireEvent.click(screen.getByRole("tab", { name: "Model servers" }));
       expect(await screen.findByText(message)).toBeTruthy();
@@ -4160,9 +4210,9 @@ describe("System keychain state in Settings (#200)", () => {
     await openSettings("Models");
     fireEvent.click(screen.getByRole("tab", { name: "Providers" }));
     expect(await screen.findByText("Checking your system keychain for saved keys…")).toBeTruthy();
-    expect(screen.getByLabelText("OpenAI")).toBeTruthy();
+    expect(screen.getAllByTestId("provider").length).toBeGreaterThan(0);
     await act(async () => answer());
-    expect(await screen.findByText("No key yet.")).toBeTruthy();
+    expect((await screen.findAllByText("No key")).length).toBeGreaterThan(0);
     expect(screen.queryByText(/Checking your system keychain/)).toBeNull();
   });
 

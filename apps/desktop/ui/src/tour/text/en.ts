@@ -9,7 +9,7 @@ export const en: TourText = {
     useForChat: "Use for new chats",
     setAsDefault: "Set as default",
     chat: "New chats",
-    settingsPath: "Settings › General › Help and legal",
+    settingsPath: "Settings › About › Help and legal",
     skillSummarize: "Summarize",
     skillWriteEmail: "Write email",
   },

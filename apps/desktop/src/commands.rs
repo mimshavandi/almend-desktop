@@ -1210,6 +1210,60 @@ pub async fn rollback_artifact(
     .await
 }
 
+/// The Artifacts library page: every artifact of every chat, one filtered and sorted page at a
+/// time. The rows carry no contents and no markup.
+#[tauri::command]
+pub async fn list_all_artifacts(
+    state: AppStateRef<'_>,
+    query: Option<crate::artifact_library::LibraryQuery>,
+) -> IpcResult<crate::artifact_library::LibraryPage> {
+    blocking(&state, move |s| {
+        let db = s.db()?;
+        crate::artifact_library::page(&db, &query.unwrap_or_default())
+    })
+    .await
+}
+
+/// The person's own name for an artifact.
+#[tauri::command]
+pub async fn rename_artifact(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+    title: String,
+) -> IpcResult<dn_artifacts::ArtifactSummary> {
+    blocking(&state, move |s| {
+        crate::artifacts::rename(s, conversation_id, artifact_id, &title)
+    })
+    .await
+}
+
+/// Deletes an artifact with Undo: hidden at once, gone for good at the next start.
+#[tauri::command]
+pub async fn delete_artifact(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+) -> IpcResult<()> {
+    blocking(&state, move |s| {
+        crate::artifacts::delete(s, conversation_id, artifact_id)
+    })
+    .await
+}
+
+/// Undo for [`delete_artifact`].
+#[tauri::command]
+pub async fn restore_artifact(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+) -> IpcResult<()> {
+    blocking(&state, move |s| {
+        crate::artifacts::restore(s, conversation_id, artifact_id)
+    })
+    .await
+}
+
 /// An artifact's permissions, for the pane (ADR-0024 §4).
 #[tauri::command]
 pub async fn artifact_permissions(
