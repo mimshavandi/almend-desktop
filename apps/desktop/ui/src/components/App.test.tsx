@@ -1855,7 +1855,7 @@ describe("App", () => {
     api.exportChat = async () => ({ status: "saved", place: "Desktop", made_safe: false, skipped: 2 });
     render(<App api={api} />);
     await chatMenuItem("New chat", "Export chat…");
-    expect(await screen.findByText(/Saved “New chat” in Desktop\. 2 artifacts weren't saved.*chat\.md lists them/)).toBeTruthy();
+    expect(await screen.findByText(/Saved “New chat” in Desktop\. 2 artifacts weren't exported.*chat\.md lists them/)).toBeTruthy();
   });
 
   it("deletes a chat at once and restores it with undo", async () => {

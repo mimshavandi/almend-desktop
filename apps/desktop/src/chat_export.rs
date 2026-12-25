@@ -5,11 +5,15 @@
 //! latest version of each, written the way Artifacts › Export writes them. Only the messages shown
 //! are exported: the version of an answer the person sees, not the earlier ones.
 //!
+//! Titles, model names and cited addresses are written as plain text (no markup of their own).
+//! The text of a message is written as it is, as the chat shows it: it is the chat's own record,
+//! so its Markdown, including any heading a message contains, is kept.
+//!
 //! The host shows the folder dialog and writes the files itself, so the page never holds a path.
 //! Every name goes through the rules of the artifact export (`save_name`, a new folder that never
 //! overwrites, nothing written outside it, no half folder left after a failure).
 
-use crate::artifact_export::{Plan, plan, write_folder};
+use crate::artifact_export::{Plan, check_names, plan, write_folder};
 use crate::artifact_files::save_name;
 use crate::commands::AppStateRef;
 use crate::error::{IpcError, IpcResult};
@@ -50,11 +54,22 @@ pub struct ChatExportResult {
     pub skipped: usize,
 }
 
-/// Characters that can make text read differently from how it is written: controls and the
-/// ones that change the direction of text.
+/// Characters that can make text read differently from how it is written: controls, characters
+/// that change the direction of text, zero-width ones and the "tag" characters that hide text.
 fn hidden(c: char) -> bool {
     (c.is_control() && !c.is_whitespace())
-        || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        || matches!(
+            c,
+            '\u{00ad}'
+                | '\u{061c}'
+                | '\u{180e}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{feff}'
+                | '\u{e0000}'..='\u{e007f}'
+        )
 }
 
 /// A title on one line, for a heading or a link text.
@@ -89,7 +104,7 @@ fn cited_link(title: &str, url: &str) -> String {
         && !url
             .chars()
             .any(|c| c.is_whitespace() || hidden(c) || matches!(c, '<' | '>' | '\\'));
-    match (ok, title.trim().is_empty()) {
+    match (ok, one_line(title).is_empty()) {
         (true, true) => format!("[{}](<{url}>)", plain(url)),
         (true, false) => format!("[{}](<{url}>)", plain(title)),
         (false, true) => code(url),
@@ -107,19 +122,37 @@ fn code(s: &str) -> String {
     }
 }
 
-/// Message text with its code fences closed: a stopped answer often ends inside one, and an open
-/// fence would turn everything after it into code.
+/// Message text with its code fence closed: a stopped answer often ends inside one, and an open
+/// fence would turn everything after it into code. Fences are read as CommonMark does: up to three
+/// spaces of indent, three or more of one character, a closer of the same character, at least as
+/// long and with nothing after it.
 fn closed_fences(text: &str) -> String {
     let mut out = text.trim_end().to_string();
-    for fence in ["```", "~~~"] {
-        let n = out
-            .lines()
-            .filter(|l| l.trim_start().starts_with(fence))
-            .count();
-        if n % 2 == 1 {
-            out.push('\n');
-            out.push_str(fence);
+    let mut open: Option<(char, usize)> = None;
+    for line in out.lines() {
+        let indent = line.chars().take_while(|c| *c == ' ').count();
+        if indent > 3 {
+            continue;
         }
+        let rest = &line[indent..];
+        let Some(c) = rest.chars().next().filter(|c| matches!(c, '`' | '~')) else {
+            continue;
+        };
+        let run = rest.chars().take_while(|x| *x == c).count();
+        if run < 3 {
+            continue;
+        }
+        let info = &rest[run..];
+        match open {
+            Some((oc, ol)) if oc == c && run >= ol && info.trim().is_empty() => open = None,
+            Some(_) => {}
+            None if c == '`' && info.contains('`') => {}
+            None => open = Some((c, run)),
+        }
+    }
+    if let Some((c, len)) = open {
+        out.push('\n');
+        out.extend(std::iter::repeat_n(c, len));
     }
     out
 }
@@ -128,7 +161,7 @@ fn who(m: &StoredMessage) -> Option<String> {
     match m.role {
         Role::User => Some("You".to_string()),
         Role::Assistant => Some(match m.model.as_deref() {
-            Some(model) if !model.is_empty() => format!("Almend · {}", one_line(model)),
+            Some(model) if !model.is_empty() => format!("Almend · {}", code(model)),
             _ => "Almend".to_string(),
         }),
         Role::System | Role::Tool => None,
@@ -193,9 +226,13 @@ pub fn markdown(
     }
     if !skipped.is_empty() {
         out.push_str("\n## Artifacts not exported\n\n");
-        out.push_str("A file name in each of these can't be saved as it is:\n\n");
+        out.push_str("A file in each of these can't be saved or read:\n\n");
         for title in skipped {
-            out.push_str(&format!("- {}\n", plain(title)));
+            let title = plain(title);
+            out.push_str(&format!(
+                "- {}\n",
+                if title.is_empty() { "Untitled" } else { &title }
+            ));
         }
     }
     out
@@ -222,12 +259,9 @@ fn free_name(taken: &mut HashSet<String>, name: &str, is_file: bool) -> String {
     }
 }
 
-/// Every part of every path can be saved as a name (the rule `write_folder` applies).
+/// The files can be written together: the check `write_folder` makes, so the two can't differ.
 fn savable(files: &[(String, Vec<u8>)]) -> bool {
-    files.iter().all(|(path, _)| {
-        path.split('/')
-            .all(|part| !matches!(part, "" | "." | "..") && save_name(part).is_ok())
-    })
+    check_names(files).is_ok()
 }
 
 /// The folder's name and files for a chat. An artifact one of whose file names can't be saved is
@@ -245,6 +279,7 @@ pub fn render(
     let mut taken = HashSet::new();
     for a in artifacts {
         match a.plan {
+            Plan::File { name, .. } if !savable(&[(name.clone(), vec![])]) => skipped.push(a.title),
             Plan::File { name, bytes } => {
                 let name = free_name(&mut taken, &name, true);
                 listed.push((a.title, format!("artifacts/{name}")));
@@ -316,9 +351,11 @@ pub async fn export_chat(
             .list(conversation_id)
             .map_err(crate::artifacts::store_error)?
         {
-            let a = arts
-                .get(summary.id)
-                .map_err(crate::artifacts::store_error)?;
+            // One artifact that can't be read is left out and said so, not the whole export lost.
+            let Ok(a) = arts.get(summary.id) else {
+                unreadable.push(summary.title);
+                continue;
+            };
             match plan(&a, None) {
                 Ok(p) => out.push(ArtifactOut {
                     title: a.title.clone(),
@@ -427,7 +464,7 @@ mod tests {
         );
         assert!(md.starts_with("# Trip plans\n"), "{md}");
         assert!(md.contains("\n## You\n\nWhere?\n"));
-        assert!(md.contains("\n## Almend · byok:anthropic:claude-sonnet-5-5\n\nLisbon."));
+        assert!(md.contains("\n## Almend · `byok:anthropic:claude-sonnet-5-5`\n\nLisbon."));
         assert!(md.contains("## Not a heading of ours"));
     }
 
@@ -533,13 +570,85 @@ mod tests {
         let md = markdown(&conv("T"), &[stopped, msg(Role::User, "next")], &[], &[]);
         assert!(md.contains("fn main() {\n```\n"), "{md}");
         assert!(md.contains("_This answer was stopped._"));
-        let both = closed_fences("~~~\n```\ntext");
-        assert!(
-            both.ends_with("```\n~~~") || both.ends_with("~~~\n```"),
-            "{both}"
-        );
+        // The other fence character inside one is only text.
+        assert_eq!(closed_fences("~~~\n```\ntext"), "~~~\n```\ntext\n~~~");
         // A closed one is left alone.
         assert_eq!(closed_fences("```\ncode\n```"), "```\ncode\n```");
+    }
+
+    #[test]
+    fn fences_are_closed_as_markdown_reads_them() {
+        // Inside a longer outer fence the inner ``` doesn't close it, so the outer one is closed.
+        assert_eq!(
+            closed_fences("````md\n```rust\nx"),
+            "````md\n```rust\nx\n````"
+        );
+        // A bare shorter line doesn't close a longer fence either.
+        assert_eq!(closed_fences("````\n```"), "````\n```\n````");
+        // Balanced nested fences add nothing.
+        assert_eq!(
+            closed_fences("```md\n```rust\nx\n```"),
+            "```md\n```rust\nx\n```"
+        );
+        // Not fences: a backtick in the info, four spaces of indent, only two characters.
+        assert_eq!(
+            closed_fences("```x``` text\n    ```\n``"),
+            "```x``` text\n    ```\n``"
+        );
+        assert_eq!(closed_fences("~~~\ncode"), "~~~\ncode\n~~~");
+    }
+
+    #[test]
+    fn invisible_characters_and_the_model_id_add_nothing() {
+        let mut m = msg(Role::Assistant, "x");
+        m.model = Some("x [click](javascript:1) <img src=x>".into());
+        m.web_citations = vec![cite(
+            "https://a.example/",
+            Some("\u{200b}\u{feff}\u{e0041}"),
+        )];
+        let md = markdown(&conv("T"), &[m], &[], &[]);
+        assert!(
+            md.contains("## Almend · `x [click](javascript:1) <img src=x>`\n"),
+            "{md}"
+        );
+        // A title of only invisible characters is no title: the address stands in.
+        assert!(
+            md.contains("- [https\\:\\/\\/a\\.example\\/](<https://a.example/>)"),
+            "{md}"
+        );
+    }
+
+    #[test]
+    fn files_that_would_share_a_name_leave_the_artifact_out() {
+        let app = |files: Vec<(&str, &str)>| ArtifactOut {
+            title: "App".into(),
+            plan: Plan::Folder {
+                name: "App".into(),
+                files: files
+                    .into_iter()
+                    .map(|(n, b)| (n.to_string(), b.as_bytes().to_vec()))
+                    .collect(),
+            },
+        };
+        for pair in [
+            vec![("run.sh", "a"), ("run.sh.txt", "b")],
+            vec![("README.md", "a"), ("readme.md", "b")],
+            vec![("docs", "a"), ("docs/x.md", "b")],
+        ] {
+            let r = render(
+                &conv("T"),
+                &[msg(Role::User, "hi")],
+                vec![app(pair)],
+                vec![],
+            )
+            .unwrap();
+            assert_eq!(r.skipped, ["App"]);
+            // What is left is what `write_folder` accepts.
+            let dir = std::env::temp_dir().join(format!("almend-chat-export-{}", Id::new()));
+            std::fs::create_dir_all(&dir).unwrap();
+            write_folder(&dir, &r.folder, &r.files).unwrap();
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     #[test]

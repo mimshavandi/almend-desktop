@@ -1038,7 +1038,7 @@ function Shell({
       if (r.skipped > 0) {
         toast({
           tone: "warning",
-          title: `${where}${safe}. ${r.skipped === 1 ? "1 artifact wasn't" : `${r.skipped} artifacts weren't`} saved because a file name can't be: chat.md lists ${r.skipped === 1 ? "it" : "them"}.`,
+          title: `${where}${safe}. ${r.skipped === 1 ? "1 artifact wasn't" : `${r.skipped} artifacts weren't`} exported: a file in them can't be saved or read. chat.md lists ${r.skipped === 1 ? "it" : "them"}.`,
           duration: 12_000,
         });
         return;
