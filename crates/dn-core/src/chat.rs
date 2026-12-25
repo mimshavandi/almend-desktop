@@ -147,6 +147,21 @@ pub enum Reasoning {
     Off,
 }
 
+/// How hard a model thinks, as the person picks it per chat (ADR-0003: one request type
+/// for every backend). Each backend lists the levels it really sends for a model; a level
+/// outside that list is refused, never changed quietly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum ThinkingLevel {
+    Off,
+    Minimal,
+    Low,
+    Medium,
+    High,
+    Max,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ChatRequest {
@@ -181,6 +196,10 @@ pub struct ChatRequest {
     /// The provider's own web search, when the person chose it (#369). `None`: off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_web_search: Option<NativeWebSearch>,
+    /// The thinking level the person chose for this chat. `Some` is used as it is, over
+    /// `reasoning` and any caller policy. `None`: `reasoning` decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<ThinkingLevel>,
 }
 
 /// An adapter on a [`ChatRequest`] (#589).
@@ -357,6 +376,18 @@ pub trait ChatModel: Send + Sync {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn thinking_level_is_optional_and_lowercase() {
+        let r: super::ChatRequest = serde_json::from_value(serde_json::json!({
+            "model": "local:m", "messages": [], "caller": "chat.reply"
+        }))
+        .unwrap();
+        assert_eq!(r.thinking, None);
+        assert!(serde_json::to_value(&r).unwrap().get("thinking").is_none());
+        let l: super::ThinkingLevel = serde_json::from_value(serde_json::json!("max")).unwrap();
+        assert_eq!(l, super::ThinkingLevel::Max);
+    }
+
     #[test]
     fn flat_schema_drops_the_alternatives_and_keeps_the_rest() {
         let s = serde_json::json!({"type":"object","properties":{"a":{"type":"string"}},

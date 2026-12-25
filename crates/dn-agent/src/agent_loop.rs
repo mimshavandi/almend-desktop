@@ -450,6 +450,7 @@ async fn run(
         // Read at each step: a tool found by `search_tools` is offered from the next one.
         let specs = tools.tools();
         let base = ChatRequest {
+            thinking: None,
             model: cfg.model.clone(),
             messages: Vec::new(),
             tools: specs,

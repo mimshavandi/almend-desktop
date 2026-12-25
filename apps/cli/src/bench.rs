@@ -197,6 +197,7 @@ async fn chat_once(
 ) -> Result<ChatRun, String> {
     let t0 = Instant::now();
     let mut s = model.chat(ChatRequest {
+        thinking: None,
         model: model_ref.clone(),
         messages: vec![ChatMessage::text(Role::User, chat_prompt(n_prompt, run))],
         tools: vec![],

@@ -261,6 +261,7 @@ mod tests {
         .await
         .unwrap();
         let mut s = m.chat(ChatRequest {
+            thinking: None,
             model: "remote:cli:qwen3:8b".parse().unwrap(),
             messages: vec![ChatMessage::text(Role::User, "hello")],
             tools: vec![],
