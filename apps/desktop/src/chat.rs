@@ -3890,6 +3890,17 @@ mod tests {
     }
 
     #[test]
+    fn the_ui_and_the_loop_list_the_same_stop_note_codes() {
+        let ts = include_str!("../ui/src/stopNote.ts");
+        let line = ts
+            .lines()
+            .find(|l| l.starts_with("export const STOP_CODES"))
+            .expect("the UI lists its stop note codes on one line");
+        let listed: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
+        assert_eq!(listed, dn_agent::stop_note::CODES, "{line}");
+    }
+
+    #[test]
     fn only_the_tools_the_run_adds_are_the_apps_own() {
         use dn_agent::ToolExecutor;
         let run = |contrast| RunTools {

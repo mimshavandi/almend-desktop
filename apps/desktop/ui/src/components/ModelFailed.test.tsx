@@ -122,11 +122,24 @@ describe("a stop note in the person's language (#1163)", () => {
     const ar = screen.getByText(/١٠ دقائق/);
     expect(ar.getAttribute("dir")).toBe("rtl");
     expect(ar.getAttribute("lang")).toBe("ar");
+    // The whole message mirrors: icon on the right, buttons on the left.
+    expect(ar.closest(".dn-inline")?.getAttribute("dir")).toBe("rtl");
     cleanup();
     showIn("fa", "stop:token_limit?limit=200000|x", "length");
     const fa = screen.getByText(/۲۰۰٬۰۰۰/);
     expect(fa.getAttribute("dir")).toBe("rtl");
     expect(screen.getByRole("button", { name: "Change limit" })).toBeTruthy();
+  });
+
+  it("offers nothing for a note's text on the wrong kind of message", () => {
+    // A model-failed note on an answer that completed, and a limit note on a failed one: just text.
+    showIn("de", "stop:model_failed?tries=3|Pick another model.", "length");
+    expect(screen.getByText("stop:model_failed?tries=3|Pick another model.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Choose model" })).toBeNull();
+    cleanup();
+    showIn("de", "stop:token_limit?limit=5|This answer stopped at its limit.");
+    expect(screen.getByText("stop:token_limit?limit=5|This answer stopped at its limit.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Change limit" })).toBeNull();
   });
 
   it("leaves an error that isn't a stop note as it was, in any language", () => {

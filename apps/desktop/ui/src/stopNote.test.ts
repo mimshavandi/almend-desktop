@@ -1,45 +1,48 @@
 import { describe, expect, it } from "vitest";
-import { parseStop } from "./stopNote";
+import { parseStop, STOP_CODES } from "./stopNote";
+
+/** Reads a note on the kind of message it belongs on. */
+const read = (error: string) => parseStop(error, /^stop:(token_limit|length)\b/.test(error) ? "complete" : "error");
 
 const ENGLISH = "This answer stopped at its limit of 200,000 tokens.";
 
 describe("reading a stored stop note (#1163)", () => {
   it("takes the code, the values and the English sentence", () => {
-    expect(parseStop(`stop:token_limit?limit=200000|${ENGLISH}`)).toEqual({
+    expect(read(`stop:token_limit?limit=200000|${ENGLISH}`)).toEqual({
       note: { code: "token_limit", limit: 200000 },
       text: ENGLISH,
     });
-    expect(parseStop("stop:length|The model hit its output limit.")).toEqual({
+    expect(read("stop:length|The model hit its output limit.")).toEqual({
       note: { code: "length" },
       text: "The model hit its output limit.",
     });
-    expect(parseStop("stop:tool_errors?tries=3&tool=read_file|x").note).toEqual({
+    expect(read("stop:tool_errors?tries=3&tool=read_file|x").note).toEqual({
       code: "tool_errors",
       tries: 3,
       tool: "read_file",
     });
-    expect(parseStop("stop:time_limit?minutes=10|x").note).toEqual({ code: "time_limit", minutes: 10 });
-    expect(parseStop("stop:model_failed?tries=3|x").note).toEqual({ code: "model_failed", tries: 3 });
-    expect(parseStop("stop:repeated_call?tool=a&times=3|x").note).toEqual({ code: "repeated_call", tool: "a", times: 3 });
-    expect(parseStop("stop:repeated_create?tool=a&times=4|x").note).toEqual({ code: "repeated_create", tool: "a", times: 4 });
+    expect(read("stop:time_limit?minutes=10|x").note).toEqual({ code: "time_limit", minutes: 10 });
+    expect(read("stop:model_failed?tries=3|x").note).toEqual({ code: "model_failed", tries: 3 });
+    expect(read("stop:repeated_call?tool=a&times=3|x").note).toEqual({ code: "repeated_call", tool: "a", times: 3 });
+    expect(read("stop:repeated_create?tool=a&times=4|x").note).toEqual({ code: "repeated_create", tool: "a", times: 4 });
   });
 
   it("shows a row with no code as it was written: an error from a provider, an older note", () => {
     for (const plain of [ENGLISH, "The model ran out of room.", "", "Stopped: the connection dropped | please retry?"]) {
-      expect(parseStop(plain)).toEqual({ note: null, text: plain });
+      expect(read(plain)).toEqual({ note: null, text: plain });
     }
   });
 
   it("keeps a `|` or a `?` of the English sentence whole", () => {
     const english = "Stopped: “a|b?c” failed 3 times | try again? Yes|no.";
-    expect(parseStop(`stop:repeated_call?tool=a%7Cb%3Fc&times=3|${english}`)).toEqual({
+    expect(read(`stop:repeated_call?tool=a%7Cb%3Fc&times=3|${english}`)).toEqual({
       note: { code: "repeated_call", tool: "a|b?c", times: 3 },
       text: english,
     });
   });
 
   it("decodes a name that holds the format's own characters", () => {
-    const note = parseStop("stop:repeated_call?tool=a%3Fb%26c%3Dd%7Ce%25f%20%C3%A9&times=3|x").note;
+    const note = read("stop:repeated_call?tool=a%3Fb%26c%3Dd%7Ce%25f%20%C3%A9&times=3|x").note;
     expect(note).toEqual({ code: "repeated_call", tool: "a?b&c=d|e%f é", times: 3 });
   });
 
@@ -56,18 +59,59 @@ describe("reading a stored stop note (#1163)", () => {
       "stop:tool_errors?tries=3|No tool.",
       "stop:?|No code.",
     ]) {
-      const parsed = parseStop(bad);
+      const parsed = read(bad);
       expect(parsed.note, bad).toBeNull();
       expect(parsed.text, bad).toBe(bad.slice(bad.indexOf("|") + 1));
     }
   });
 
   it("shows the whole value when a stored note has lost its sentence", () => {
-    expect(parseStop("stop:token_limit?limit=5")).toEqual({ note: null, text: "stop:token_limit?limit=5" });
+    expect(read("stop:token_limit?limit=5")).toEqual({ note: null, text: "stop:token_limit?limit=5" });
   });
 
   it("skips a pair with no name or no `=`, and uses the last value of a name given twice", () => {
-    expect(parseStop("stop:token_limit?&=2&junk&limit=7|x").note).toEqual({ code: "token_limit", limit: 7 });
-    expect(parseStop("stop:token_limit?limit=1&limit=2|x").note).toEqual({ code: "token_limit", limit: 2 });
+    expect(read("stop:token_limit?&=2&junk&limit=7|x").note).toEqual({ code: "token_limit", limit: 7 });
+    expect(read("stop:token_limit?limit=1&limit=2|x").note).toEqual({ code: "token_limit", limit: 2 });
+  });
+
+  it("reads a note only on the kind of message it belongs on", () => {
+    const failed = "stop:model_failed?tries=3|Pick another model.";
+    expect(parseStop(failed, "error").note).toEqual({ code: "model_failed", tries: 3 });
+    // The same text on an answer that completed is just text: nothing is offered for it.
+    expect(parseStop(failed, "complete")).toEqual({ note: null, text: failed });
+    expect(parseStop(failed, "cancelled")).toEqual({ note: null, text: failed });
+    expect(parseStop(failed, "streaming")).toEqual({ note: null, text: failed });
+    const limit = "stop:token_limit?limit=5|This answer stopped.";
+    expect(parseStop(limit, "complete").note).toEqual({ code: "token_limit", limit: 5 });
+    expect(parseStop(limit, "error")).toEqual({ note: null, text: limit });
+    for (const code of ["time_limit", "repeated_call", "repeated_create", "tool_errors"]) {
+      expect(parseStop(`stop:${code}?minutes=1&tool=t&times=3&tries=3|x`, "complete").note, code).toBeNull();
+    }
+  });
+
+  it("holds a name to the same rules as the engine: one line, no direction controls, cut short", () => {
+    const note = (tool: string) => read(`stop:repeated_call?tool=${encodeURIComponent(tool)}&times=3|x`).note;
+    expect(note("a\nb\u0007c\u202Ed\u2069e\u200Ff")).toEqual({ code: "repeated_call", tool: "abcdef", times: 3 });
+    const long = note("😀".repeat(100)) as { tool: string };
+    expect([...long.tool]).toHaveLength(64);
+    // Nothing is left of a name made only of such characters: the note is unreadable, English shows.
+    expect(note("\u202E\u2069")).toBeNull();
+  });
+
+  it("lists a code for every note the parser can read", () => {
+    expect([...STOP_CODES]).toEqual([
+      "time_limit",
+      "token_limit",
+      "length",
+      "repeated_call",
+      "repeated_create",
+      "model_failed",
+      "tool_errors",
+    ]);
+    const values = "?minutes=1&limit=1&tool=t&times=3&tries=3";
+    for (const code of STOP_CODES) {
+      const status = code === "token_limit" || code === "length" ? "complete" : "error";
+      expect(parseStop(`stop:${code}${values}|x`, status).note?.code, code).toBe(code);
+    }
   });
 });

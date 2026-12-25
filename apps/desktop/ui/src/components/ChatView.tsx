@@ -901,7 +901,8 @@ export function Message({
   const toast = useToast();
   const lang = useLang();
   // A stop note (#1163) is written in the person's language from its code; any other error shows as stored.
-  const stop = stopView(m.error ?? "", lang);
+  const stop = stopView(m.error ?? "", lang, m.status);
+  const stopDir = stop.note === null ? undefined : stop.dir;
   const stopText = m.error == null ? undefined : (
     // A block, so a right-to-left sentence is its own paragraph and wraps from the right.
     <div {...(stop.note === null ? {} : { lang: stop.lang, dir: stop.dir })}>{stop.text}</div>
@@ -1017,6 +1018,7 @@ export function Message({
       {m.status === "complete" && m.finish_reason === "length" && isLast && (
         <InlineMessage
           tone="info"
+          dir={stopDir}
           action={
             stop.note?.code === "token_limit" && onChangeLimit !== undefined ? (
               <Button size="sm" onClick={onChangeLimit}>
@@ -1073,6 +1075,7 @@ export function Message({
         stop.note?.code === "model_failed" && (
           <InlineMessage
             tone="info"
+            dir={stopDir}
             action={
               <>
                 {onChooseModel !== undefined && (
@@ -1097,6 +1100,7 @@ export function Message({
         stop.note?.code !== "model_failed" && (
         <InlineMessage
           tone="error"
+          dir={stopDir}
           action={
             retry || newChat !== undefined ? (
               <>

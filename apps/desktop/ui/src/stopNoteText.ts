@@ -135,8 +135,8 @@ export interface StopView {
   dir: "ltr" | "rtl";
 }
 
-export function stopView(error: string, lang: Lang): StopView {
-  const { note, text } = parseStop(error);
+export function stopView(error: string, lang: Lang, status: string): StopView {
+  const { note, text } = parseStop(error, status);
   const sentence = note === null ? null : stopSentence(note, lang);
   // The stored sentence and a plain error are English, whatever language the app reads.
   return sentence === null

@@ -6,6 +6,20 @@
 // sentence in the person's language from the code and the values (`stopNoteText.ts`); English
 // shows the stored sentence, so dn-agent stays the one place that writes it.
 
+/** Every code a note can have, as `dn_agent::stop_note::CODES` lists them (a test of the app keeps the two equal). */
+export const STOP_CODES = ["time_limit", "token_limit", "length", "repeated_call", "repeated_create", "model_failed", "tool_errors"] as const;
+
+/** Which messages a note can be on: a stop that keeps the answer is complete, one that ends it is an error. */
+const ON_STATUS: Record<(typeof STOP_CODES)[number], "complete" | "error"> = {
+  time_limit: "error",
+  token_limit: "complete",
+  length: "complete",
+  repeated_call: "error",
+  repeated_create: "error",
+  model_failed: "error",
+  tool_errors: "error",
+};
+
 export type StopNote =
   | { code: "time_limit"; minutes: number }
   | { code: "token_limit"; limit: number }
@@ -30,11 +44,20 @@ function whole(v: string | undefined): number | null {
   return v !== undefined && /^\d{1,15}$/.test(v) ? Number(v) : null;
 }
 
-/** A name that was percent-encoded: any text, not empty. A bad escape makes the note malformed. */
+/** Control characters, and the ones that change the direction text reads in. */
+const UNSEEN = /[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
+/** The longest name a note shows (characters), as `dn_agent::StopNote` cuts it. */
+const NAME_CHARS = 64;
+
+/**
+ * A name that was percent-encoded, as it is shown: one line, no direction controls, cut short, not
+ * empty. A bad escape makes the note malformed. The engine does the same before it stores a name;
+ * a row from elsewhere is held to it again here.
+ */
 function name(v: string | undefined): string | null {
   if (v === undefined) return null;
   try {
-    const s = decodeURIComponent(v);
+    const s = [...decodeURIComponent(v).replace(UNSEEN, "")].slice(0, NAME_CHARS).join("");
     return s === "" ? null : s;
   } catch {
     return null;
@@ -73,8 +96,11 @@ function noteOf(code: string, p: Map<string, string>): StopNote | null {
   }
 }
 
-/** Reads a message's `error`. Never throws: whatever it is, there is text to show. */
-export function parseStop(error: string): ParsedStop {
+/**
+ * Reads a message's `error`. Never throws: whatever it is, there is text to show. A note is only
+ * read on the kind of message it can be on (`status`); the same text on another is shown as written.
+ */
+export function parseStop(error: string, status: "complete" | "error" | string): ParsedStop {
   if (!error.startsWith(PREFIX)) return { note: null, text: error };
   // The sentence is everything after the first `|`: values are percent-encoded, so none holds one.
   const bar = error.indexOf("|");
@@ -90,5 +116,6 @@ export function parseStop(error: string): ParsedStop {
       if (eq > 0) params.set(pair.slice(0, eq), pair.slice(eq + 1));
     }
   }
-  return { note: noteOf(code, params), text };
+  const note = noteOf(code, params);
+  return note !== null && ON_STATUS[note.code] === status ? { note, text } : { note: null, text: note === null ? text : error };
 }

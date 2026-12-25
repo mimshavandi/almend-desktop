@@ -48,26 +48,26 @@ describe("the stop notes in the app's languages (#1163)", () => {
   });
 
   it("shows the stored English for English, an unreadable note and plain text", () => {
-    expect(stopView("stop:token_limit?limit=200000|This answer stopped.", "en")).toMatchObject({
+    expect(stopView("stop:token_limit?limit=200000|This answer stopped.", "en", "complete")).toMatchObject({
       text: "This answer stopped.",
       lang: "en",
       dir: "ltr",
     });
     // A language reading German still gets a sentence the app can't write as English, in English.
-    expect(stopView("stop:made_up?x=1|Something new.", "de")).toMatchObject({ note: null, text: "Something new.", lang: "en", dir: "ltr" });
-    expect(stopView("Connection lost.", "fa")).toMatchObject({ note: null, text: "Connection lost.", dir: "ltr" });
+    expect(stopView("stop:made_up?x=1|Something new.", "de", "error")).toMatchObject({ note: null, text: "Something new.", lang: "en", dir: "ltr" });
+    expect(stopView("Connection lost.", "fa", "error")).toMatchObject({ note: null, text: "Connection lost.", dir: "ltr" });
   });
 
   it("reads right to left for Arabic and Persian and left to right for the others", () => {
     for (const lang of LANGS.filter((l) => l !== "en")) {
-      const v = stopView("stop:length|The model hit its output limit.", lang);
+      const v = stopView("stop:length|The model hit its output limit.", lang, "complete");
       expect(v.lang).toBe(lang);
       expect(v.dir).toBe(dirOf(lang));
       expect(v.text).not.toBe("The model hit its output limit.");
     }
-    expect(stopView("stop:length|x", "ar").dir).toBe("rtl");
-    expect(stopView("stop:length|x", "fa").dir).toBe("rtl");
-    expect(stopView("stop:length|x", "fr").dir).toBe("ltr");
+    expect(stopView("stop:length|x", "ar", "complete").dir).toBe("rtl");
+    expect(stopView("stop:length|x", "fa", "complete").dir).toBe("rtl");
+    expect(stopView("stop:length|x", "fr", "complete").dir).toBe("ltr");
   });
 
   it("uses a non-breaking space before French colons", () => {

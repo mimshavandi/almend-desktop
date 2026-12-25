@@ -121,13 +121,16 @@ export function InlineMessage({
   tone,
   children,
   action,
+  dir,
 }: {
   tone: "info" | "warning" | "error" | "success";
   children: ReactNode;
   action?: ReactNode;
+  /** The direction of the whole message, icon and buttons included, when its text reads right to left. */
+  dir?: "ltr" | "rtl" | undefined;
 }) {
   return (
-    <div className={`dn-inline dn-inline-${tone}`} role={tone === "error" ? "alert" : "status"}>
+    <div className={`dn-inline dn-inline-${tone}`} role={tone === "error" ? "alert" : "status"} dir={dir}>
       {inlineIcons[tone]}
       <div className="dn-inline-body">{children}</div>
       {action}
