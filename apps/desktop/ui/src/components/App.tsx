@@ -717,8 +717,40 @@ function Shell({
   }, []);
   announceRef.current = say;
 
+  // Reasoning can arrive in very many small pieces; they are joined and shown once a frame, and
+  // always before whatever arrives next, so nothing is reordered (#1544).
+  const heldReasoning = useRef<{ event: Extract<ChatEvent, { type: "reasoning_delta" }>; at: number } | null>(null);
+  const reasoningFrame = useRef<number | null>(null);
+  const flushReasoning = useCallback(() => {
+    if (reasoningFrame.current !== null) {
+      window.cancelAnimationFrame(reasoningFrame.current);
+      reasoningFrame.current = null;
+    }
+    const held = heldReasoning.current;
+    heldReasoning.current = null;
+    if (held !== null) dispatch({ kind: "event", event: held.event, at: held.at });
+  }, []);
+  useEffect(() => () => {
+    if (reasoningFrame.current !== null) window.cancelAnimationFrame(reasoningFrame.current);
+  }, []);
+
   const onEvent = useCallback(
     (event: ChatEvent) => {
+      if (event.type === "reasoning_delta") {
+        const held = heldReasoning.current;
+        if (held !== null && held.event.message_id !== event.message_id) flushReasoning();
+        const now = heldReasoning.current;
+        heldReasoning.current = {
+          event: now === null ? event : { ...now.event, text: now.event.text + event.text },
+          at: Date.now(),
+        };
+        reasoningFrame.current ??= window.requestAnimationFrame(() => {
+          reasoningFrame.current = null;
+          flushReasoning();
+        });
+        return;
+      }
+      flushReasoning();
       if (event.type === "artifact_changed") {
         liveVersions.note(event.artifact_id, event.version);
         if (event.conversation_id === openIdRef.current) {
@@ -774,7 +806,7 @@ function Shell({
         }
       }
     },
-    [api, refreshConversations, refreshUnknowns, refreshArtifacts, toast],
+    [api, refreshConversations, refreshUnknowns, refreshArtifacts, toast, flushReasoning],
   );
 
   const decide = useCallback(

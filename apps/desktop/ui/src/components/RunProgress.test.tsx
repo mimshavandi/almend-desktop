@@ -156,6 +156,15 @@ describe("StreamNote (#1541)", () => {
     expect(live()).toBe("Editing the artifact…");
   });
 
+  it("says a call waits for the person's approval, at once, and keeps Stop", () => {
+    render(<StreamNote activity={a} approval onStop={() => {}} />);
+    expect(screen.getByTestId("stream-note").getAttribute("data-stage")).toBe("approval");
+    expect(note()).toContain("Waiting for your approval…");
+    expect(note()).toContain("Allow or deny it below.");
+    expect(live()).toBe("Waiting for your approval…");
+    expect(screen.getByRole("button", { name: "Stop this answer" })).toBeTruthy();
+  });
+
   it("says a tool the app doesn't know by its own name", () => {
     render(<StreamNote activity={{ ...a, writing: { name: "mcp__files__write_file", bytes: 100 }, thinking: false, startKnown: true }} />);
     expect(note()).toContain("Writing a call to write_file…");

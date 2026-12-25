@@ -106,11 +106,14 @@ export function formatSize(bytes: number): string {
 export function StreamNote({
   activity,
   summarising = false,
+  approval = false,
   onStop,
 }: {
   activity: RunActivity | null;
   /** The earlier messages are being summarised (between steps of this answer). */
   summarising?: boolean;
+  /** A call of this answer waits for the person to allow or deny it. */
+  approval?: boolean;
   onStop?: (() => void) | undefined;
 }) {
   const now = useNow();
@@ -120,14 +123,16 @@ export function StreamNote({
   const writing = activity.writing;
   const thinking = activity.thinking;
   const quiet = idle >= MID_QUIET_SECONDS * 1000;
-  const due = summarising || writing !== null || thinking || quiet;
+  const due = summarising || approval || writing !== null || thinking || quiet;
   const title = summarising
     ? "Summarising earlier messages…"
-    : writing !== null
-      ? `${toolDoing(writing.name)}…`
-      : thinking
-        ? "Thinking…"
-        : "Waiting for the model…";
+    : approval
+      ? "Waiting for your approval…"
+      : writing !== null
+        ? `${toolDoing(writing.name)}…`
+        : thinking
+          ? "Thinking…"
+          : "Waiting for the model…";
   // The slot and its live region stay while the answer streams, so the line coming and going
   // moves nothing and a screen reader hears the text change in a region that was already there.
   return (
@@ -136,14 +141,16 @@ export function StreamNote({
         {due ? title : ""}
       </span>
       {due && (
-        <span className="thinking run-progress" data-testid="stream-note" data-stage={summarising ? "summarising" : writing !== null ? "writing" : thinking ? "thinking" : "quiet"}>
+        <span className="thinking run-progress" data-testid="stream-note" data-stage={summarising ? "summarising" : approval ? "approval" : writing !== null ? "writing" : thinking ? "thinking" : "quiet"}>
           <LoaderCircle {...ICON} className="dn-spin run-spinner" aria-hidden="true" />
           <span className="run-title" aria-hidden="true">
             {title}
           </span>
           {!summarising && (
             <span className="dn-help">
-              {writing !== null
+              {approval
+                ? "Allow or deny it below."
+                : writing !== null
                 ? `${formatSize(writing.bytes)} so far${quiet ? ` · nothing new for ${formatWait(idle)}` : ""}`
                 : thinking
                   ? `${activity.reasoning.toLocaleString()} characters so far${quiet ? ` · nothing new for ${formatWait(idle)}` : ""}`

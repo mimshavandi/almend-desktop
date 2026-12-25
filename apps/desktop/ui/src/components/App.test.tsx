@@ -1722,7 +1722,9 @@ describe("App", () => {
     expect(notes.open).toBe(false);
     expect(screen.getByText("The model's notes, not checked")).toBeTruthy();
     fireEvent.click(screen.getByText("Reasoning"));
-    expect(screen.getByTestId("reasoning-text").textContent).toBe("The user wants a lookup. Now the second thought.");
+    await waitFor(() =>
+      expect(screen.getByTestId("reasoning-text").textContent).toBe("The user wants a lookup. \n\nNow the second thought."),
+    );
     // One tool call, then the answer ends: what it did is a closed line under it.
     act(() => emit({ type: "tool_call_started", message_id: "id-3", call_id: "c1", name: "search_chats", arguments: {} }));
     act(() => emit({ type: "tool_call_finished", message_id: "id-3", call_id: "c1", is_error: false, summary: "Found 2 chats", failure: null }));

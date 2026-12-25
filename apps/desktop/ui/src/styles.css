@@ -391,6 +391,7 @@ kbd { font-family: var(--dn-font-sans); font-size: var(--dn-text-xs); color: var
 .answer-detail > summary::-webkit-details-marker { display: none; }
 .answer-detail > summary:focus-visible { outline: 2px solid var(--dn-color-focus); outline-offset: 2px; border-radius: var(--dn-radius-sm); }
 .answer-detail-title { color: var(--dn-color-text); font-weight: var(--dn-weight-medium); }
+.answer-detail:dir(rtl) > summary .answer-chevron { transform: scaleX(-1); }
 .answer-detail[open] > summary .answer-chevron { transform: rotate(90deg); }
 .answer-notes:focus-visible { outline: 2px solid var(--dn-color-focus); outline-offset: 2px; }
 .answer-notes { margin: 0 0 var(--dn-space-2); padding: var(--dn-space-2) var(--dn-space-3); max-height: calc(var(--dn-space-16) * 5); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--dn-color-text-muted); border-inline-start: 2px solid var(--dn-color-border); }

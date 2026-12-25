@@ -209,7 +209,14 @@ function didSteps(cards: Array<MessageCard<LiveToolCall>>): DidStep[] {
   for (const c of cards) {
     if (c.kind === "artifact") out.push({ kind: "artifact", title: c.artifact.title, version: c.artifact.version });
     else if (c.call.status !== "running")
-      out.push({ kind: "tool", name: c.call.name, failed: c.call.status === "error", tries: c.tries.length, result: c.call.summary });
+      out.push({
+        kind: "tool",
+        name: c.call.name,
+        failure: c.call.failure,
+        failed: c.call.status === "error",
+        tries: c.tries.length,
+        result: c.call.summary,
+      });
   }
   return out;
 }
@@ -527,6 +534,7 @@ export function ChatView(p: Props) {
                   onOpenArtifact={p.onOpenArtifact}
                   onOpenToolSettings={p.onOpenToolSettings}
                   onChangeLimit={p.onChangeLimit}
+                  awaitingApproval={m.id === p.state.streamingId && p.approvals.length > 0}
                   summarising={p.state.summarising === m.id}
                   activity={m.id === p.state.streamingId ? p.state.activity : null}
                   notes={p.state.notes[m.id]}
@@ -873,6 +881,7 @@ export function Message({
   chatArtifactIds,
   onOpenToolSettings,
   onChangeLimit,
+  awaitingApproval = false,
   skill,
   rateLimited,
   onChooseModel,
@@ -924,6 +933,8 @@ export function Message({
   /** Opens Settings → Tools, where a connected server can be reconnected. */
   onOpenToolSettings?: (() => void) | undefined;
   onChangeLimit?: (() => void) | undefined;
+  /** A call of this answer waits for the person to allow or deny it. */
+  awaitingApproval?: boolean;
 }) {
   const toast = useToast();
   const raw = messageText(m);
@@ -991,8 +1002,8 @@ export function Message({
       {/* The answer has started (or a call is under way) and nothing shows what is happening. */}
       {streaming &&
         (text !== "" || calls.length > 0 || activity?.writing != null) &&
-        !calls.some((c) => c.status === "running") && (
-          <StreamNote activity={activity ?? null} summarising={summarising} onStop={onStop} />
+        (awaitingApproval || !calls.some((c) => c.status === "running")) && (
+          <StreamNote activity={activity ?? null} summarising={summarising} approval={awaitingApproval} onStop={onStop} />
         )}
       {notes !== undefined && notes.text !== "" && <Reasoning notes={notes} />}
       {blocks.map((c) => (

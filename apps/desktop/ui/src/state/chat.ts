@@ -49,6 +49,8 @@ export interface Notes {
   cut: boolean;
 }
 export const MAX_NOTES = 100_000;
+/** Notes may grow this far past `MAX_NOTES` before the start is cut off again. */
+export const NOTES_SLACK = 20_000;
 
 export interface ChatState {
   conversationId: Id | null;
@@ -140,16 +142,27 @@ function applyRecord(
 ): Pick<ChatState, "notes" | "took"> {
   if (ev.type === "reasoning_delta") {
     // Notes first seen in a chat reopened mid-answer lack their start, and say so.
-    const have = state.notes[ev.message_id] ?? { text: "", cut: activity !== null && activity.id === ev.message_id && !activity.startKnown };
-    const joined = have.text + ev.text;
-    const notes: Notes =
-      joined.length > MAX_NOTES ? { text: joined.slice(joined.length - MAX_NOTES), cut: true } : { text: joined, cut: have.cut };
+    const mine = activity !== null && activity.id === ev.message_id;
+    const have = state.notes[ev.message_id] ?? { text: "", cut: mine && !activity.startKnown };
+    // Reasoning of the next model step starts a new paragraph (anything but reasoning came between).
+    const apart = have.text !== "" && mine && !activity.thinking ? "\n\n" : "";
+    const joined = have.text + apart + ev.text;
+    // Trimmed in steps, so a long run isn't copying 100,000 characters for every piece.
+    const notes: Notes = joined.length > MAX_NOTES + NOTES_SLACK ? { text: tail(joined, MAX_NOTES), cut: true } : { text: joined, cut: have.cut };
     return { notes: { ...state.notes, [ev.message_id]: notes }, took: state.took };
   }
   if (isTerminal(ev) && activity !== null && activity.id === ev.message_id && activity.startKnown) {
     return { notes: state.notes, took: { ...state.took, [ev.message_id]: Math.max(0, at - activity.since) } };
   }
   return { notes: state.notes, took: state.took };
+}
+
+/** The last `n` code units of `s`, never starting between the halves of a surrogate pair. */
+function tail(s: string, n: number): string {
+  let from = s.length - n;
+  const c = s.charCodeAt(from);
+  if (c >= 0xdc00 && c <= 0xdfff) from += 1;
+  return s.slice(from);
 }
 
 function applyEvent(m: StoredMessage, ev: ChatEvent): StoredMessage {
@@ -296,9 +309,12 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         activity = activity === null ? null : applyActivity(activity, ev, action.at);
       }
       const { [assistant.id]: _drop, ...pending } = state.pending;
+      const messages = [...base, assistant];
+      // What a regenerated or edited-away answer wrote is gone with it.
+      const kept = keepRecord(record, messages);
       return {
         ...state,
-        messages: [...base, assistant],
+        messages,
         streamingId: buffered.some(isTerminal) ? null : assistant.id,
         awaiting: false,
         pending,
@@ -306,8 +322,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         summary: sum.summary,
         summarising: sum.summarising,
         activity,
-        notes: record.notes,
-        took: record.took,
+        notes: kept.notes,
+        took: kept.took,
       };
     }
     case "event": {
