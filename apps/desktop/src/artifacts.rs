@@ -790,6 +790,20 @@ impl ToolExecutor for RunTools {
         self.own_specs().iter().any(|s| s.name == name)
     }
 
+    /// Only the connected tools: the app's own tools (artifacts, data, chat search) keep
+    /// their order.
+    fn is_read_only(&self, name: &str) -> bool {
+        !self.is_own_tool(name) && self.base.is_read_only(name)
+    }
+
+    fn may_ask(&self, call: &ToolCall, ctx: &ToolContext) -> bool {
+        self.base.may_ask(call, ctx)
+    }
+
+    fn server_of(&self, name: &str) -> Option<String> {
+        self.base.server_of(name)
+    }
+
     fn tools(&self) -> Vec<ToolSpec> {
         let mut v = self.base.tools();
         if let Some(a) = &self.artifacts {

@@ -16,11 +16,11 @@
 //! - [`change`]: space changes, which name the chain head they were made under (§5.1).
 //! - [`verdict`]: how every member device judges every change against the chain (§7, §8).
 //! - [`request`]: requests to the steward, its checks, answers and refusals (§3).
-//!
-//! Removal (§6) builds on this.
+//! - [`removal`]: removing a member or device, and leaving (§6).
 
 pub mod chain;
 pub mod change;
+pub mod removal;
 pub mod request;
 pub mod verdict;
 
