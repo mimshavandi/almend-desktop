@@ -1,7 +1,7 @@
 // Retry on the last answer, with a small arrow beside it: "Retry with another model". Retry
 // answers again with the chat's model; the arrow's menu lists the models the chat can use (the
-// same list and grouping as the model picker) and answers with the one chosen, which the chat
-// then keeps. With message versions on, the answer before stays behind the arrows; with them
+// same list and grouping as the model picker) and answers once with the one chosen: the chat keeps
+// its own model. With message versions on, the answer before stays behind the arrows; with them
 // off, either one replaces it, and the menu says so.
 
 import * as RMenu from "@radix-ui/react-dropdown-menu";
@@ -44,8 +44,8 @@ export function RetryButton({
                 <span className="model-picker-name">Retry with</span>
                 <span className="dn-help">
                   {keepsOld
-                    ? "The answer before stays as an earlier version. This chat switches to the model you choose."
-                    : "Replaces the answer. This chat switches to the model you choose."}
+                    ? "The answer before stays as an earlier version. The chat keeps its own model."
+                    : "Replaces the answer. The chat keeps its own model."}
                 </span>
               </RMenu.Label>
               {usable.map((g) => (

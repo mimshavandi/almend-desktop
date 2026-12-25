@@ -1851,41 +1851,62 @@ describe("App", () => {
       expect(screen.queryByText(/ of \d/)).toBeNull();
     });
 
-    it("Retry with another model switches the chat to it, then answers again", async () => {
+    it("Retry with another model answers once with it, and the chat keeps its model", async () => {
       const { api, modelCalls } = await answered();
-      const order: string[] = [];
-      const set = api.setChatModel;
-      api.setChatModel = async (...args) => {
-        order.push(`set ${args[1]}`);
-        return set(...args);
-      };
-      api.regenerate = async () => {
-        order.push("regenerate");
+      const asked: (string | undefined)[] = [];
+      api.regenerate = async (_cid, _on, model) => {
+        asked.push(model);
         throw { code: "busy", message: "An answer is already streaming in this chat." };
       };
       const menu = await openRetryMenu();
-
       // Versions on: the old answer is kept, and the menu says so.
       expect(within(menu).getByText(/stays as an earlier version/)).toBeTruthy();
+      expect(within(menu).getByText(/The chat keeps its own model/)).toBeTruthy();
       expect(within(menu).getByText(/This answer's model/)).toBeTruthy();
       fireEvent.click(within(menu).getByRole("menuitem", { name: /gpt-5/ }));
-      await waitFor(() => expect(order).toEqual(["set byok:openai:gpt-5", "regenerate"]));
-      expect(modelCalls.at(-1)?.[1]).toBe("byok:openai:gpt-5");
+      await waitFor(() => expect(asked).toEqual(["byok:openai:gpt-5"]));
+      expect(modelCalls.filter(([, ref]) => ref === "byok:openai:gpt-5")).toEqual([]);
     });
 
-    it("a switch that is refused says why and doesn't retry", async () => {
+    it("a cloud model that needs consent asks, and the retry runs once it is given", async () => {
       const { api } = await answered();
-      let retried = 0;
-      api.regenerate = async () => {
-        retried += 1;
-        throw { code: "busy", message: "x" };
+      const asked: (string | undefined)[] = [];
+      api.regenerate = async (_cid, _on, model) => {
+        asked.push(model);
+        if (asked.length === 1) {
+          throw { code: "consent_needed", message: "This chat has content from Gmail.", consent: { server_id: "gmail", name: "Gmail" } };
+        }
+        throw { code: "busy", message: "An answer is already streaming in this chat." };
       };
-      api.setChatModel = async () => {
+      api.setCloudConsent = async (_id, allowed) => ({ allowed, asked: true });
+      fireEvent.click(within(await openRetryMenu()).getByRole("menuitem", { name: /gpt-5/ }));
+      expect(await screen.findByText("Can Gmail's content go to your cloud chat model?")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Allow cloud models" }));
+      await waitFor(() => expect(asked).toEqual(["byok:openai:gpt-5", "byok:openai:gpt-5"]));
+    });
+
+    it("a refused retry says why", async () => {
+      const { api } = await answered();
+      api.regenerate = async () => {
         throw { code: "missing_key", message: "Add your OpenAI key first.", recovery: [] };
       };
       fireEvent.click(within(await openRetryMenu()).getByRole("menuitem", { name: /gpt-5/ }));
       expect(await screen.findByText("Add your OpenAI key first.")).toBeTruthy();
-      expect(retried).toBe(0);
+    });
+
+    it("keeps the arrows when the shown answer has no text", async () => {
+      const { api, msgs, emit, answer } = await answered();
+      const empty: StoredMessage = { ...answer, id: "a2", status: "error", content: [], error: "The model failed.", versions: { index: 2, count: 2, previous: answer.id, next: null } };
+      api.regenerate = async (cid) => {
+        const list = msgs.get(cid) ?? [];
+        list.splice(1, 1, { ...empty });
+        return { user_message: null, assistant_message: { ...empty, status: "streaming" }, title: null, skill: null, grants_reset: false };
+      };
+      fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+      await screen.findByTestId("run-progress");
+      act(() => emit({ type: "error", message_id: "a2", message: "The model failed.", recovery: [] }));
+      expect(await screen.findByText("2 of 2")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Previous answer" })).toBeTruthy();
     });
 
     it("with versions off the menu says it replaces the answer", async () => {

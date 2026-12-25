@@ -1173,20 +1173,24 @@ export function Message({
           {m.error ?? "The answer failed."}
         </InlineMessage>
       )}
-      {!streaming && text !== "" && (
+      {!streaming && (text !== "" || answerVersions !== undefined) && (
         <footer className="msg-footer">
-          <IconButton
-            size="sm"
-            label="Copy answer"
-            onClick={() =>
-              void navigator.clipboard
-                ?.writeText(text)
-                .then(() => toast({ tone: "success", title: "Answer copied" }))
-            }
-          >
-            <Copy {...ICON} aria-hidden="true" />
-          </IconButton>
-          {answerVersions !== undefined && <AnswerVersions {...answerVersions} />}
+          {answerVersions !== undefined && (
+            <AnswerVersions {...answerVersions} modelName={describeModel(m.model, catalog)?.text} />
+          )}
+          {text !== "" && (
+            <IconButton
+              size="sm"
+              label="Copy answer"
+              onClick={() =>
+                void navigator.clipboard
+                  ?.writeText(text)
+                  .then(() => toast({ tone: "success", title: "Answer copied" }))
+              }
+            >
+              <Copy {...ICON} aria-hidden="true" />
+            </IconButton>
+          )}
           {retry && m.status === "complete" && (
             retryWith !== undefined ? (
               <RetryButton
@@ -1315,15 +1319,31 @@ function SummaryMarker({ text }: { text: string }) {
 /** An answer written with another model than the answer before it: the chat was switched there (#878). */
 function switchedBefore(shown: StoredMessage[], i: number): boolean {
   const m = shown[i];
-  if (m === undefined || m.role !== "assistant" || m.model == null) return false;
-  const prev = shown.slice(0, i).reverse().find((x) => x.role === "assistant");
-  return prev?.model != null && prev.model !== m.model;
+  if (m === undefined || m.role !== "assistant" || m.model == null || retriedWith(shown, i)) return false;
+  const prev = shown
+    .slice(0, i)
+    .map((x, k) => ({ x, k }))
+    .reverse()
+    .find(({ x, k }) => x.role === "assistant" && !retriedWith(shown, k));
+  return prev?.x.model != null && prev.x.model !== m.model;
+}
+
+/**
+ * An answer that has other versions (a Retry kept the one before it) may have been written with
+ * another model for that answer only: it says nothing about which model the chat has.
+ */
+function retriedWith(shown: StoredMessage[], i: number): boolean {
+  let first = i;
+  while (first > 0 && shown[first - 1]?.role !== "user") first -= 1;
+  return (shown[first]?.versions?.count ?? 1) > 1;
 }
 
 /** The chat's model differs from its last answer's: switched since, nothing answered yet. */
 function switchedSince(messages: StoredMessage[], model: string | null): boolean {
-  const last = [...messages].reverse().find((x) => x.role === "assistant");
-  return model !== null && last?.model != null && last.model !== model;
+  const shown = messages.filter((x) => x.role !== "tool" && x.role !== "system");
+  const at = shown.map((x) => x.role).lastIndexOf("assistant");
+  const last = shown[at];
+  return model !== null && last?.model != null && last.model !== model && !retriedWith(shown, at);
 }
 
 function SwitchLine({ model, catalog }: { model: string | null; catalog: ModelCatalog | null }) {

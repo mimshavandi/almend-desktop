@@ -601,10 +601,14 @@ pub async fn send_block_action(
 pub async fn regenerate(
     state: AppStateRef<'_>,
     conversation_id: Id,
+    model: Option<String>,
     on_event: Channel<ChatEvent>,
 ) -> IpcResult<TurnStarted> {
     let sink = channel_sink(on_event);
-    blocking(&state, move |s| chat::regenerate(s, conversation_id, sink)).await
+    blocking(&state, move |s| {
+        chat::regenerate(s, conversation_id, model.as_deref(), sink)
+    })
+    .await
 }
 
 /// Edits a sent message and answers it again (ADR-0007 Amendment A).

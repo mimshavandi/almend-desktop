@@ -227,10 +227,20 @@ enum TurnBackend {
 /// A chat answers with its own model (#878); a chat with none yet uses the Chat slot's. An
 /// empty slot gets the first suitable model once ([`crate::commands::fill_empty_slots`]);
 /// otherwise the turn asks for a choice. Never falls back past the chosen model.
-fn model_for_turn(state: &AppState, conversation_id: Id) -> IpcResult<(ModelRef, TurnBackend)> {
+///
+/// `only_for_this_turn` answers with that model, once: the chat keeps its own (Retry with another
+/// model). It gets the same checks as the chat's model.
+fn model_for_turn(
+    state: &AppState,
+    conversation_id: Id,
+    only_for_this_turn: Option<ModelRef>,
+) -> IpcResult<(ModelRef, TurnBackend)> {
     // No chat without the assistant's instructions (#141): refuse before anything is written.
     state.agent.ready()?;
-    let own = chat_model(state, conversation_id)?;
+    let own = match only_for_this_turn {
+        Some(m) => Some(m),
+        None => chat_model(state, conversation_id)?,
+    };
     let settings = state.settings()?;
     // Only the key the chosen model needs, from the per-launch record: none for a local or
     // remote model, its provider's for a cloud one. While the Chat slot is empty, every key
@@ -463,7 +473,7 @@ fn send_turn(
     // Reserve first: loading a local model can take seconds, and a second send meanwhile
     // must get "busy", not load the weights again.
     let reservation = state.reserve(conversation_id)?;
-    let (model, backend) = model_for_turn(state, conversation_id)?;
+    let (model, backend) = model_for_turn(state, conversation_id, None)?;
     let mode = ArtifactMode::for_model(state, &model);
     // The project search's embedding model runs here, before the database is taken (#1083).
     let search = crate::knowledge::prepare_search(state, conversation_id, Some(&text))?;
@@ -581,19 +591,28 @@ fn check_consent(
     }
 }
 
-/// Answers the last user message again. With message versions on, the new answer is a new
+/// Answers the last user message again, with the chat's model or, when `model` is given, with
+/// that one for this answer only. With message versions on, the new answer is a new
 /// version and the old one stays behind the arrows (ADR-0007 Amendment A); with them off it
 /// replaces the answer after the last user message. Refused while an answer is streaming, so
 /// the live answer is never truncated.
 pub fn regenerate(
     state: &Arc<AppState>,
     conversation_id: Id,
+    model: Option<&str>,
     sink: impl EventSink,
 ) -> IpcResult<TurnStarted> {
+    // Checked before anything is reserved or written.
+    let only_for_this_turn = model
+        .map(|m| {
+            m.parse::<ModelRef>()
+                .map_err(|_| IpcError::invalid(format!("Unknown model: {m}")))
+        })
+        .transpose()?;
     // Reserve first: loading a local model can take seconds, and a second send meanwhile
     // must get "busy", not load the weights again.
     let reservation = state.reserve(conversation_id)?;
-    let (model, backend) = model_for_turn(state, conversation_id)?;
+    let (model, backend) = model_for_turn(state, conversation_id, only_for_this_turn.clone())?;
     let mode = ArtifactMode::for_model(state, &model);
     let search = crate::knowledge::prepare_search(state, conversation_id, None)?;
     let (assistant, history, skill, read, grants_reset) = {
@@ -605,22 +624,34 @@ pub fn regenerate(
             .ok_or_else(|| IpcError::invalid("Nothing to regenerate."))?;
         let skill = turn_skill(state, &db, conversation_id)?;
         let read = check_consent(&db, conversation_id, &model)?;
-        let grants_reset = reset_grants_on_model_change(state, conversation_id, &model);
-        let after = msgs.get(last_user + 1).map(|m| m.id);
+        let first = msgs.get(last_user + 1);
+        let after = first.map(|m| m.id);
         let versions = store::versions_on(&db)?;
+        // An answer that failed or was stopped before it wrote anything is not worth keeping as
+        // a version: a provider that keeps failing would fill the limit with empty ones.
+        let nothing_to_keep = first.is_some_and(|m| {
+            matches!(m.status, MessageStatus::Error | MessageStatus::Cancelled)
+                && m.text().is_empty()
+        });
+        let replace = !versions || nothing_to_keep;
         // With versions off the old answer is dropped, as it always was.
-        if let (Some(after), false) = (after, versions) {
+        if let (Some(after), true) = (after, replace) {
             store::truncate_from(&db, conversation_id, after)?;
         }
-        store::set_conversation_model(&db, conversation_id, &model.to_string())?;
         let placeholder = NewMessage::assistant_placeholder(Some(model.to_string()));
         let assistant = match after {
             // With versions on the old answer stays behind the arrows; the new one is shown.
-            Some(after) if versions => {
+            Some(after) if !replace => {
                 store::edit_message(&db, conversation_id, after, placeholder)?
             }
             _ => store::add_message(&db, conversation_id, placeholder)?,
         };
+        // After the answer is written, so a refused retry (the version limit) changes nothing
+        // else. A model chosen for this retry only is the answer's, not the chat's.
+        if only_for_this_turn.is_none() {
+            store::set_conversation_model(&db, conversation_id, &model.to_string())?;
+        }
+        let grants_reset = reset_grants_on_model_change(state, conversation_id, &model);
         if let Some(s) = &skill {
             crate::skills::record_answer_skill(&db, conversation_id, assistant.id, s)?;
         }
@@ -2050,7 +2081,7 @@ mod tests {
         assert_eq!(e.code, "agent_unavailable");
         let (_, events) = sink();
         assert_eq!(
-            regenerate(&st, conv.id, events).unwrap_err().code,
+            regenerate(&st, conv.id, None, events).unwrap_err().code,
             "agent_unavailable"
         );
         assert!(
@@ -2434,7 +2465,7 @@ mod tests {
         let first = send(&st, conv.id, "again".into(), s1).unwrap();
         wait_idle(&st, conv.id).await;
         let (_e, s2) = sink();
-        let second = regenerate(&st, conv.id, s2).unwrap();
+        let second = regenerate(&st, conv.id, None, s2).unwrap();
         wait_idle(&st, conv.id).await;
         let db = st.db().unwrap();
         let msgs = store::list_messages(&db, conv.id).unwrap();
@@ -2531,7 +2562,7 @@ mod tests {
         ));
         // The slot is free: a retry starts (and is stopped in turn) instead of "busy".
         let (_e, s2) = sink();
-        assert!(regenerate(&st, conv.id, s2).is_ok());
+        assert!(regenerate(&st, conv.id, None, s2).is_ok());
         stop(&st, conv.id);
         wait_idle(&st, conv.id).await;
     }
@@ -2556,7 +2587,7 @@ mod tests {
             Some(ChatEvent::Error { .. })
         ));
         let (_e, s2) = sink();
-        let retried = regenerate(&st, conv.id, s2).unwrap();
+        let retried = regenerate(&st, conv.id, None, s2).unwrap();
         assert_ne!(retried.assistant_message.id, first.assistant_message.id);
         assert_eq!(retried.assistant_message.status, MessageStatus::Streaming);
         wait_idle(&st, conv.id).await;
@@ -2620,7 +2651,7 @@ mod tests {
         let first = send(&st, conv.id, "again".into(), s1).unwrap();
         wait_idle(&st, conv.id).await;
         let (_e, s2) = sink();
-        let second = regenerate(&st, conv.id, s2).unwrap();
+        let second = regenerate(&st, conv.id, None, s2).unwrap();
         assert_eq!(second.edit, None);
         wait_idle(&st, conv.id).await;
         {
@@ -2656,6 +2687,114 @@ mod tests {
         assert_eq!(shown[1].id, first.assistant_message.id);
     }
 
+    /// A failed answer that wrote nothing is replaced by Retry, not kept as a version, so a
+    /// provider that keeps failing can't fill the limit; the good answer before it stays.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn retry_replaces_an_answer_that_failed_without_writing_anything() {
+        let st = state(0);
+        force_versions(&st, true);
+        let conv = st.create_conversation().unwrap();
+        let (_e, s1) = sink();
+        let first = send(&st, conv.id, "again".into(), s1).unwrap();
+        wait_idle(&st, conv.id).await;
+        let (_e, s2) = sink();
+        let second = regenerate(&st, conv.id, None, s2).unwrap();
+        wait_idle(&st, conv.id).await;
+        // The second answer failed before writing anything.
+        st.db()
+            .unwrap()
+            .execute(
+                "UPDATE store_messages SET status = 'error', content = '[]' WHERE id = ?1",
+                [second.assistant_message.id.to_string()],
+            )
+            .unwrap();
+        let (_e, s) = sink();
+        regenerate(&st, conv.id, None, s).unwrap();
+        wait_idle(&st, conv.id).await;
+        let db = st.db().unwrap();
+        let shown = store::list_messages(&db, conv.id).unwrap();
+        assert_eq!(shown[1].status, MessageStatus::Complete);
+        assert_ne!(shown[1].id, second.assistant_message.id);
+        assert_eq!(
+            shown[1].versions.as_ref().map(|v| (v.index, v.count)),
+            Some((2, 2)),
+            "the failed one is gone, the first answer is kept"
+        );
+        assert_eq!(
+            shown[1].versions.as_ref().and_then(|v| v.previous),
+            Some(first.assistant_message.id)
+        );
+    }
+
+    /// Retry with another model answers with it once: the answer is labelled with it and the
+    /// chat keeps its own model. A model that can't answer, or an unknown one, changes nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn retry_with_another_model_is_for_that_answer_only() {
+        let rec = Arc::new(Recorder::default());
+        let mut models = crate::models::ModelRegistry::default();
+        models.register("local:one".parse().unwrap(), rec.clone());
+        models.register("local:two".parse().unwrap(), rec.clone());
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        s.agent = crate::agent::Agent::load(crate::agent::skills_dir(None).as_deref());
+        let st = Arc::new(s);
+        let mut settings = crate::settings::Settings::default();
+        settings.slots.insert("chat".into(), "local:one".into());
+        st.save_settings(&settings).unwrap();
+        force_versions(&st, true);
+        let conv = st.create_conversation().unwrap();
+        store::set_conversation_model(&st.db().unwrap(), conv.id, "local:one").unwrap();
+        turn(&st, conv.id, "hi").await;
+        let (_e, s2) = sink();
+        let retried = regenerate(&st, conv.id, Some("local:two"), s2).unwrap();
+        wait_idle(&st, conv.id).await;
+        assert_eq!(
+            retried.assistant_message.model.as_deref(),
+            Some("local:two")
+        );
+        {
+            let db = st.db().unwrap();
+            let shown = store::list_messages(&db, conv.id).unwrap();
+            assert_eq!(shown[1].model.as_deref(), Some("local:two"));
+            // The chat keeps its model, and the first version keeps its own label.
+            assert_eq!(
+                store::get_conversation(&db, conv.id)
+                    .unwrap()
+                    .model
+                    .as_deref(),
+                Some("local:one")
+            );
+            let first = shown[1].versions.as_ref().and_then(|v| v.previous).unwrap();
+            assert_eq!(
+                store::get_message(&db, first).unwrap().model.as_deref(),
+                Some("local:one")
+            );
+        }
+        // The next message goes to the chat's model again.
+        turn(&st, conv.id, "and?").await;
+        assert_eq!(
+            store::list_messages(&st.db().unwrap(), conv.id)
+                .unwrap()
+                .last()
+                .unwrap()
+                .model
+                .as_deref(),
+            Some("local:one")
+        );
+        // An unknown model is refused before anything is written.
+        let before = store::list_all_messages(&st.db().unwrap(), conv.id)
+            .unwrap()
+            .len();
+        let (_e, s3) = sink();
+        assert!(regenerate(&st, conv.id, Some("nonsense"), s3).is_err());
+        assert_eq!(
+            store::list_all_messages(&st.db().unwrap(), conv.id)
+                .unwrap()
+                .len(),
+            before
+        );
+    }
+
     /// Retry past the most versions a message keeps is refused clearly, nothing is dropped.
     #[tokio::test(flavor = "multi_thread")]
     async fn retry_past_the_most_versions_is_refused_and_keeps_the_answer() {
@@ -2667,12 +2806,12 @@ mod tests {
         wait_idle(&st, conv.id).await;
         for _ in 1..dn_store::chat::MAX_VERSIONS {
             let (_e, s) = sink();
-            regenerate(&st, conv.id, s).unwrap();
+            regenerate(&st, conv.id, None, s).unwrap();
             wait_idle(&st, conv.id).await;
         }
         let before = store::list_messages(&st.db().unwrap(), conv.id).unwrap();
         let (_e, s) = sink();
-        assert!(regenerate(&st, conv.id, s).is_err());
+        assert!(regenerate(&st, conv.id, None, s).is_err());
         let after = store::list_messages(&st.db().unwrap(), conv.id).unwrap();
         assert_eq!(before.len(), after.len());
         assert_eq!(before[1].id, after[1].id);
@@ -2689,7 +2828,7 @@ mod tests {
         send(&st, conv.id, "again".into(), s1).unwrap();
         wait_idle(&st, conv.id).await;
         let (_e, s2) = sink();
-        regenerate(&st, conv.id, s2).unwrap();
+        regenerate(&st, conv.id, None, s2).unwrap();
         wait_idle(&st, conv.id).await;
         let db = st.db().unwrap();
         assert_eq!(store::list_all_messages(&db, conv.id).unwrap().len(), 2);
@@ -2799,7 +2938,7 @@ mod tests {
         let (_e, s1) = sink();
         let first = send(&st, conv.id, "q".into(), s1).unwrap();
         let (_e, s2) = sink();
-        assert_eq!(regenerate(&st, conv.id, s2).unwrap_err().code, "busy");
+        assert_eq!(regenerate(&st, conv.id, None, s2).unwrap_err().code, "busy");
         let msgs = store::list_messages(&st.db().unwrap(), conv.id).unwrap();
         assert_eq!(msgs[1].id, first.assistant_message.id, "live answer kept");
         stop(&st, conv.id);
@@ -3800,7 +3939,7 @@ mod tests {
         let again = Arc::clone(&st);
         let (_events, sink) = sink();
         std::thread::spawn(move || {
-            let _ = done.send(regenerate(&again, conv.id, sink).map(drop));
+            let _ = done.send(regenerate(&again, conv.id, None, sink).map(drop));
         });
         result
             .recv_timeout(Duration::from_secs(10))
@@ -4213,7 +4352,7 @@ mod tests {
         // Regenerating with the skill back on records the new answer.
         crate::skills::set_chat_skill(&st.db().unwrap(), conv, Some("notes")).unwrap();
         let (events, s) = sink();
-        let again = regenerate(&st, conv, s).unwrap();
+        let again = regenerate(&st, conv, None, s).unwrap();
         wait_idle(&st, conv).await;
         drop(events);
         assert_eq!(again.skill.as_deref(), Some("Notes"));

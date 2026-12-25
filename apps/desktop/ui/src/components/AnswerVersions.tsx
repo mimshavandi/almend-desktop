@@ -10,6 +10,7 @@ import { ARROWS_BUSY, Action } from "./UserMessage";
 export function AnswerVersions({
   versions,
   busy,
+  modelName,
   focus,
   onFocused,
   onChoose,
@@ -17,6 +18,8 @@ export function AnswerVersions({
   versions: MessageVersions;
   /** An answer is being written in this chat: the arrows wait. */
   busy: boolean;
+  /** The model of the version shown: it is part of the group's name. */
+  modelName?: string | undefined;
   /** Moves focus to this arrow once shown (after a switch); `onFocused` says it's done. */
   focus?: "previous" | "next" | undefined;
   onFocused?: () => void;
@@ -33,7 +36,7 @@ export function AnswerVersions({
   }, [focus, onFocused]);
   const v = versions;
   return (
-    <span className="msg-versions" role="group" aria-label="Answer versions">
+    <span className="msg-versions" role="group" aria-label={modelName === undefined ? "Answer versions" : `Answer versions. This one is from ${modelName}`}>
       <Action
         ref={previousRef}
         label="Previous answer"

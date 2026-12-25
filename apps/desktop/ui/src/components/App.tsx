@@ -236,7 +236,9 @@ function Shell({
   // A switch waiting for the consent dialog, with the chat it is for.
   const [pendingSwitch, setPendingSwitch] = useState<{ ref: string; id: Id | null } | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const pickModelRef = useRef<(ref: string, id: Id | null) => Promise<boolean>>(async () => false);
+  const pickModelRef = useRef<(ref: string, id: Id | null) => Promise<void>>(async () => undefined);
+  // "Retry with another model" waiting for the consent dialog: the model, and the chat it is for.
+  const [pendingRetry, setPendingRetry] = useState<{ model: string; id: Id } | null>(null);
   // The chat's own model can't answer (gone, or no key): the error offers the picker (#878).
   const [modelGone, setModelGone] = useState(false);
   const failed = (e: unknown) => {
@@ -937,7 +939,8 @@ function Shell({
     [api, chat.conversationId, skill],
   );
 
-  const regenerate = useCallback(async () => {
+  /** Answers again; with `model`, with that one for this answer only (the chat keeps its own). */
+  const regenerate = useCallback(async (model?: string) => {
     const id = chat.conversationId;
     // One retry at a time: a second press while the first is starting does nothing. The ref
     // is set at once, so two presses inside one render (a double click) can't both pass.
@@ -946,7 +949,7 @@ function Shell({
     setError(null);
     dispatch({ kind: "sending" });
     try {
-      const turn = await api.regenerate(id, onEvent);
+      const turn = await api.regenerate(id, onEvent, model);
       dispatch({ kind: "turn_started", conversationId: id, turn, at: Date.now() });
       noteAnswerSkill(turn);
       // With versions on the new answer is one more version: its "n of m" comes from the store.
@@ -958,6 +961,11 @@ function Shell({
     } catch (e) {
       dispatch({ kind: "turn_failed" });
       await showRunningOrFail(id, e);
+      // A cloud model this chat's content has no consent for: once it is given, the retry runs.
+      if (model !== undefined && isIpcError(e) && e.consent?.server_id != null) {
+        setPendingRetry({ model, id });
+        setConsentOpen(true);
+      }
     } finally {
       retrying.current = false;
     }
@@ -1336,8 +1344,7 @@ function Shell({
   // for it or the Chat slot's.
   const chatModelRef =
     chat.conversationId === null ? (pendingModel ?? model) : (activeConversation?.model ?? model);
-  // Resolves to whether the chat has the model now: a refused switch says why and is false.
-  const pickModel = async (ref: string, id: Id | null = chat.conversationId): Promise<boolean> => {
+  const pickModel = async (ref: string, id: Id | null = chat.conversationId) => {
     const name = describeModel(ref, catalog)?.text ?? ref;
     try {
       if (id === null) {
@@ -1350,20 +1357,13 @@ function Shell({
       setError(null);
       setConsent(null);
       setAnnounce(`Switched this chat to ${name}.`);
-      return true;
     } catch (e) {
       failed(e);
       if (isIpcError(e) && e.consent?.server_id != null) {
         setPendingSwitch({ ref, id });
         setConsentOpen(true);
       }
-      return false;
     }
-  };
-  // "Retry with another model": the chat takes the model, then answers again with it.
-  const regenerateWith = async (ref: string) => {
-    if (chat.conversationId === null || chat.awaiting || chat.streamingId !== null) return;
-    if (await pickModel(ref)) await regenerate();
   };
   // "Use for new chats" in the chat's model picker: the New chats slot gets this model.
   const setNewChatsModel = async (ref: string, name: string) => {
@@ -1651,7 +1651,18 @@ function Shell({
             onOpenChange={setConsentOpen}
             onAnswered={(allowed) => {
               const switching = pendingSwitch;
+              const retrying = pendingRetry;
               setPendingSwitch(null);
+              setPendingRetry(null);
+              if (allowed && retrying !== null) {
+                // Only in the chat it was asked for: another one may be open by now.
+                if (retrying.id === chat.conversationId) {
+                  setConsent(null);
+                  setError(null);
+                  void regenerate(retrying.model);
+                }
+                return;
+              }
               if (allowed && switching !== null) {
                 void pickModelRef.current(switching.ref, switching.id);
                 return;
@@ -1688,7 +1699,7 @@ function Shell({
             onStop={() => void stop()}
             onRegenerate={() => void regenerate()}
             retryGroups={catalog === null ? undefined : pickerGroups(catalog, presets)}
-            onRetryWith={(ref) => void regenerateWith(ref)}
+            onRetryWith={(ref) => void regenerate(ref)}
             versions={chatVersions}
             onEditMessage={editMessage}
             onChooseVersion={chooseVersion}
