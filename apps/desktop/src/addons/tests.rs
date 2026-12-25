@@ -2328,6 +2328,19 @@ fn delete_all_names_an_add_on_database_it_could_not_delete_and_keeps_its_key() {
     });
 }
 
+/// A sweep that reaches an add-on database after "Delete all" began opens nothing, whatever
+/// it read before: the deleted flag and the open share one lock.
+#[test]
+fn a_sweep_after_delete_all_began_does_not_open_a_database() {
+    with_state(async |st| {
+        two_rows(&st, "brief").await;
+        super::db::close_all(&st);
+        super::db::mark_deleted(&st);
+        // It has tagged rows (the same call lists one before the flag is set).
+        assert!(super::db::present(&st).unwrap().is_empty());
+    });
+}
+
 /// After "Delete all", nothing opens an add-on database again until the app restarts.
 #[test]
 fn after_delete_all_no_add_on_db_is_made_again() {
