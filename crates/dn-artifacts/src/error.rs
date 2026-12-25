@@ -73,6 +73,10 @@ pub enum ArtifactError {
     #[error("title is {actual} characters; use a short title (at most {max})")]
     TitleTooLong { max: usize, actual: usize },
 
+    /// A title that is empty once trimmed.
+    #[error("a title can't be empty")]
+    EmptyTitle,
+
     /// A Document breaks a rule (ADR-0024 Amendment A), phrased for the model: finding paths
     /// and fixed rule texts, never the document's own text.
     #[error("{0}")]
@@ -84,6 +88,10 @@ pub enum ArtifactError {
          leave `capabilities` out"
     )]
     CapabilitiesNeedCode,
+
+    /// A `design` (a DESIGN.md) breaks a rule (ADR-0040), phrased for the model.
+    #[error("design: {0}")]
+    InvalidDesign(String),
 
     /// A multi-file artifact's files break a rule (ADR-0024 §2), phrased for the model.
     #[error("{0}")]

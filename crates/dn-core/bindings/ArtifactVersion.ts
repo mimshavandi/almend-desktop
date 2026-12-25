@@ -23,7 +23,12 @@ files?: Array<ArtifactFile>,
  * What this version asks to do beyond rendering (ADR-0024 §4), sorted and unique; empty
  * for one that asks for nothing.
  */
-capabilities?: Array<ArtifactCapability>, author: Author, 
+capabilities?: Array<ArtifactCapability>, 
+/**
+ * The `DESIGN.md` this version was built from (ADR-0040), for `html` and `react`; `None`
+ * for a version with no design, which looks as it did before designs existed.
+ */
+design?: string | null, author: Author, 
 /**
  * Version this one was derived from (`None` for v1; a rollback points at the restored version).
  */

@@ -606,6 +606,7 @@ struct Item {
 /// The prompt's tokens as the run sends it (same template and settings as [`turn`]).
 fn count(model: &dyn ChatModel, model_ref: &ModelRef, h: &[ChatMessage]) -> Option<u32> {
     let req = ChatRequest {
+        thinking: None,
         model: model_ref.clone(),
         messages: h.to_vec(),
         tools: Vec::new(),

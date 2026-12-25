@@ -1120,6 +1120,7 @@ fn start(
             state: Arc::clone(&state),
             conversation_id,
         }),
+        activity: state.executor.clone(),
     });
     // The chat's skill only narrows: approvals are decided behind this, by the executor.
     let tools = match &skill {
@@ -1158,6 +1159,8 @@ fn start(
             TurnBackend::Ready(b) => Ok(b),
             TurnBackend::Load => load_backend(&state, &model, message_id, &cancel, &*sink).await,
         };
+        // What the memory pass reads the finished turn with: the same guarded model.
+        let mut memory_backend: Option<Arc<dyn ChatModel>> = None;
         let (result, mut calls, run_result) = match loaded {
             Ok(backend) => {
                 let (locality, read, also) = consent;
@@ -1168,6 +1171,7 @@ fn start(
                     read,
                     also,
                 });
+                memory_backend = Some(Arc::clone(&backend));
                 let sized: Arc<dyn ChatModel> = Arc::new(dn_runtime::WithUserSize {
                     inner: Arc::clone(&backend),
                     size: user_size,
@@ -1245,7 +1249,24 @@ fn start(
         state.prune_closed_approvals();
         state.release(conversation_id, token);
         match write {
-            Ok(Ok(ev)) => sink.send(ev),
+            Ok(Ok(ev)) => {
+                // Only an answer that finished: not one the person stopped or that failed.
+                let finished = matches!(
+                    &ev,
+                    ChatEvent::Done { finish_reason, .. }
+                        if !matches!(finish_reason, FinishReason::Cancelled | FinishReason::Error)
+                );
+                sink.send(ev);
+                // After the answer is out and stored: it never waits for this.
+                if let (true, Some(backend)) = (finished, memory_backend) {
+                    crate::memory_suggest::after_answer(
+                        &state,
+                        conversation_id,
+                        model.clone(),
+                        backend,
+                    );
+                }
+            }
             Ok(Err(e)) => {
                 tracing::warn!("could not store the answer {message_id}: {e}");
                 sink.send(ChatEvent::Error {
@@ -2089,6 +2110,20 @@ mod tests {
         panic!("generation did not finish");
     }
 
+    /// Waits until `found` holds for an event seen so far. The Done (or Error) event is sent
+    /// after the answer is stored and the chat released, so a test that waited for the chat
+    /// to be idle must wait for the event too; it is not there yet by then.
+    async fn wait_for_event(
+        events: &Arc<Mutex<Vec<ChatEvent>>>,
+        found: impl Fn(&ChatEvent) -> bool,
+    ) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !events.lock().unwrap().iter().any(&found) {
+            assert!(std::time::Instant::now() < deadline, "the event never came");
+            tokio::task::yield_now().await;
+        }
+    }
+
     fn count(state: &AppState, conv: Id) -> usize {
         store::list_messages(&state.db().unwrap(), conv)
             .unwrap()
@@ -2373,18 +2408,7 @@ mod tests {
                 .expect("a run record");
             assert_eq!(run.stop, StopReason::Cancelled);
         }
-        // The Done event is sent after the row is stored and the busy flag is released, so
-        // wait for it rather than assume it's there (flaky on CI otherwise).
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while !events
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|e| matches!(e, ChatEvent::Done { .. }))
-        {
-            assert!(std::time::Instant::now() < deadline, "no Done event");
-            tokio::time::sleep(Duration::from_millis(2)).await;
-        }
+        wait_for_event(&events, |e| matches!(e, ChatEvent::Done { .. })).await;
         assert!(matches!(
             events.lock().unwrap().last(),
             Some(ChatEvent::Done {
@@ -2473,11 +2497,12 @@ mod tests {
         let conv = st.create_conversation().unwrap();
         let (events, s1) = sink();
         let turn = send(&st, conv.id, "hello".into(), s1).unwrap();
-        // Let the task begin loading, then stop.
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        // The task has begun loading when the chat is told so; then stop.
+        wait_for_event(&events, |e| matches!(e, ChatEvent::ModelLoading { .. })).await;
         assert!(stop(&st, conv.id));
         let began = std::time::Instant::now();
         wait_idle(&st, conv.id).await;
+        wait_for_event(&events, |e| matches!(e, ChatEvent::Done { .. })).await;
         assert!(
             began.elapsed() < Duration::from_millis(1_000),
             "{:?}",
@@ -2517,6 +2542,7 @@ mod tests {
             let msgs = store::list_messages(&db, conv.id).unwrap();
             assert_eq!(msgs[1].status, MessageStatus::Error);
         }
+        wait_for_event(&events, |e| matches!(e, ChatEvent::Error { .. })).await;
         assert!(matches!(
             events.lock().unwrap().last(),
             Some(ChatEvent::Error { .. })
@@ -3884,6 +3910,7 @@ mod tests {
             blocks: false,
             data: None,
             chats: None,
+            activity: None,
         };
         let on = run(true);
         let connected: Vec<String> = Calc(false).tools().into_iter().map(|t| t.name).collect();
@@ -3908,6 +3935,7 @@ mod tests {
             blocks: false,
             data: None,
             chats: None,
+            activity: None,
         };
         let ctx = dn_agent::ToolContext {
             agent_id: "assistant.default".into(),
@@ -3948,6 +3976,84 @@ mod tests {
             .await
             .unwrap();
         assert!(bad.is_error);
+    }
+
+    /// The app's own tools are listed in Activity like a tool server's (a call of a tool the
+    /// run doesn't offer is not).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_built_in_tool_call_is_listed_in_activity() {
+        let dir = std::env::temp_dir().join(format!("almend-builtin-activity-{}", Id::new()));
+        let path = dir.join("db.sqlite3");
+        let reader = dn_store::open(
+            &path,
+            &[dn_store::MigrationSet::new(
+                "tool_ledger",
+                dn_tools::migrations(),
+            )],
+        )
+        .unwrap();
+        let (gate, _rx) = dn_tools::ApprovalGate::new(4);
+        let exec = Arc::new(dn_tools::Executor::new(
+            Arc::new(gate),
+            Arc::new(Mutex::new(dn_store::open_connection(&path).unwrap())),
+        ));
+        exec.set_activity_connection(dn_store::open_connection(&path).unwrap())
+            .unwrap();
+        let tools = RunTools {
+            base: Arc::new(Calc(false)),
+            gate: None,
+            artifacts: None,
+            contrast: true,
+            blocks: false,
+            data: None,
+            chats: None,
+            activity: Some(Arc::clone(&exec)),
+        };
+        let conversation = Id::new();
+        let ctx = dn_agent::ToolContext {
+            agent_id: "assistant.default".into(),
+            caller: "chat.reply".into(),
+            conversation_id: Some(conversation),
+            run_id: Id::new(),
+            step: 0,
+            cancel: Default::default(),
+            allowed_tools: vec![],
+            incognito: false,
+            origins: Default::default(),
+        };
+        let call = |name: &str| dn_core::chat::ToolCall {
+            id: "c1".into(),
+            name: name.into(),
+            arguments: serde_json::json!({"foreground": "#000000", "background": "#ffffff"}),
+        };
+        tools.execute(&call("contrast_check"), &ctx).await.unwrap();
+        tools.execute(&call("show_block"), &ctx).await.unwrap();
+        let incognito = dn_agent::ToolContext {
+            incognito: true,
+            ..ctx.clone()
+        };
+        tools
+            .execute(&call("contrast_check"), &incognito)
+            .await
+            .unwrap();
+        assert!(exec.flush_activity(std::time::Duration::from_secs(10)));
+        let rows: Vec<(String, String, String)> = reader
+            .prepare("SELECT capability_id, server_id, who_id FROM tool_activity")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            [(
+                "contrast_check".to_owned(),
+                "built-in".to_owned(),
+                conversation.to_string()
+            )],
+            "show_block isn't offered in this run, and an incognito chat lists nothing"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -4332,6 +4438,7 @@ mod tests {
                 tokenizer_sha256: None,
                 load: None,
                 upstream: None,
+                sampling: None,
             }],
         };
         let local = crate::local::LocalModels::new(
