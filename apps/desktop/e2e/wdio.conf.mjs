@@ -24,7 +24,7 @@ const tauriDriver =
 
 // One data dir for the whole run, so the relaunched app sees the same history. The app
 // inherits this environment through tauri-driver and the native driver.
-const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "demios-e2e-"));
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "almend-e2e-"));
 process.env.ALMEND_DATA_DIR = dataDir;
 // Models too (#448): the default is the person's real models folder, which a spec that
 // deletes models or all local data would empty.
@@ -74,10 +74,50 @@ async function sizeWindow() {
   console.log(`window held at ${JSON.stringify(seen[seen.length - 1])} inner`);
 }
 
+/**
+ * The first start on a new data dir opens the recovery key's dialog by itself (ADR-0038): it
+ * covers the whole window until the person chooses Not now (or saves the key). The specs are
+ * about everything else, so this does what a person who isn't saving a key does. If anything
+ * else still covers the sidebar's New chat button, it is logged, so a run says what it was.
+ */
+async function settleStart() {
+  const { browser } = await import("@wdio/globals");
+  await browser.waitUntil(
+    async () =>
+      browser.execute(
+        () =>
+          document.querySelector('[data-testid="new-chat"]') !== null ||
+          document.querySelector('[data-testid="recovery-key-dialog"]') !== null,
+      ),
+    { timeout: 60_000, timeoutMsg: "the app showed neither its sidebar nor the recovery key dialog" },
+  );
+  const dismissed = await browser.execute(() => {
+    const dialog = document.querySelector('[data-testid="recovery-key-dialog"]');
+    const notNow = dialog && [...dialog.querySelectorAll("button")].find((b) => b.textContent.trim() === "Not now");
+    notNow?.click();
+    return notNow !== undefined && notNow !== null;
+  });
+  if (dismissed) {
+    await browser.waitUntil(
+      async () => browser.execute(() => document.querySelector('[data-testid="recovery-key-dialog"]') === null),
+      { timeout: 10_000, timeoutMsg: "the recovery key dialog stayed open after Not now" },
+    );
+    console.log("recovery key dialog: chose Not now");
+  }
+  const covered = await browser.execute(() => {
+    const b = document.querySelector('[data-testid="new-chat"]');
+    if (!b) return null;
+    const r = b.getBoundingClientRect();
+    const e = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+    return e && !b.contains(e) ? e.outerHTML.slice(0, 400) : null;
+  });
+  if (covered !== null) console.log(`New chat is covered by: ${covered}`);
+}
+
 export const config = {
   runner: "local",
   // Explicit order: the chat scenario counts conversations from an empty data dir.
-  specs: ["./specs/chat.e2e.mjs", "./specs/window.e2e.mjs", "./specs/artifacts.e2e.mjs", "./specs/artifact-child.e2e.mjs", "./specs/remote-server.e2e.mjs", "./specs/skills.e2e.mjs"],
+  specs: ["./specs/chat.e2e.mjs", "./specs/working.e2e.mjs", "./specs/window.e2e.mjs", "./specs/artifacts.e2e.mjs", "./specs/artifact-child.e2e.mjs", "./specs/remote-server.e2e.mjs", "./specs/skills.e2e.mjs"],
   maxInstances: 1,
   hostname: "127.0.0.1",
   port: 4444,
@@ -98,7 +138,7 @@ export const config = {
   onPrepare() {
     if (!fs.existsSync(application)) {
       throw new Error(
-        `App not built at ${application}. Build it with: npm --prefix apps/desktop run build && cargo build -p demios-desktop --features dev-fake-model,custom-protocol`,
+        `App not built at ${application}. Build it with: npm --prefix apps/desktop run build && cargo build -p almend-desktop --features dev-fake-model,custom-protocol`,
       );
     }
     console.log(`e2e data dir: ${dataDir}`);
@@ -106,7 +146,10 @@ export const config = {
 
   // tauri-driver stays up for the whole worker, so reloadSession() relaunches the app
   // against the same data dir.
-  async beforeSession() {
+  async beforeSession(_config, _caps, specs) {
+    // Only the spec about the chat's working state wants the fake to "load" before each answer,
+    // as a local model's weights do; the others run without that wait.
+    process.env.ALMEND_FAKE_LOAD_MS = specs.some((f) => f.includes("working.e2e")) ? "1200" : "0";
     const args = [];
     if (win && process.env.MSEDGEDRIVER) args.push("--native-driver", process.env.MSEDGEDRIVER);
     driver = spawn(tauriDriver, args, { stdio: [null, process.stdout, process.stderr] });
@@ -119,10 +162,12 @@ export const config = {
   // the size every session starts with, and again after reloadSession() relaunches the app.
   async before() {
     await sizeWindow();
+    await settleStart();
   },
 
   async onReload() {
     await sizeWindow();
+    await settleStart();
   },
 
   afterSession() {

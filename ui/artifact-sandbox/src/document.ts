@@ -2,6 +2,8 @@
 // executes artifact content; it only places it into this document, escaped where it is data.
 
 import importMap from "runtime:importmap";
+import { ARTIFACT_BASE } from "../../design-tokens/artifact-base";
+import { ARTIFACT_STYLE, type ArtifactTheme } from "../../design-tokens/artifact-tokens";
 import paperTokens from "runtime:tokens";
 import type { ArtifactFile, ArtifactType } from "./types";
 import { drawDoc } from "./doc-html";
@@ -25,6 +27,23 @@ export interface DocumentOptions {
   libSources?: string;
   /** A multi-file React version's files (ADR-0024 §2), delivered with the document. */
   files?: ArtifactFile[];
+  /** The app's theme when it builds the document (ADR-0010 Amendment A): following the system, or forced. */
+  theme?: ArtifactTheme;
+  /**
+   * The CSS the host compiled from the artifact's DESIGN.md (ADR-0040), built by the host from
+   * validated values: html and react only, as `<style id="dn-design">` after the starter tokens.
+   * Refused when it is too long or holds a `<`.
+   */
+  designCss?: string;
+}
+
+/** The most CSS the frame takes from the host for a design. The host's own cap is lower. */
+export const DESIGN_CSS_MAX = 16384;
+
+function designStyle(css: string | undefined): string {
+  if (css === undefined) return "";
+  if (css.length > DESIGN_CSS_MAX || css.includes("<")) throw new Error("the design's CSS was refused");
+  return `<style id="dn-design">${css}</style>`;
 }
 
 /** Inline runtime scripts, loaded lazily per artifact type (see runtimes.ts). */
@@ -155,6 +174,14 @@ export function buildDocument(type: ArtifactType, content: string, rt: Runtimes,
     '<meta name="referrer" content="no-referrer">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     `<style>${ERROR_CSS}</style>`,
+    // The starter tokens (ADR-0010 Amendment A): html and react only, variables and nothing else.
+    type.kind === "html" || type.kind === "react"
+      ? `<style id="dn-starter">${ARTIFACT_STYLE[opts.theme ?? "system"]}</style>` +
+        // The artifact's design (ADR-0040): the starter variables set again from its DESIGN.md.
+        designStyle(opts.designCss) +
+        // The base layer (ADR-0024 Amendment D): after the tokens it reads, before any page CSS.
+        `<style id="dn-base">${ARTIFACT_BASE}</style>`
+      : "",
     inlineScript(rt.bridge, ` data-nonce="${escapeHtml(opts.nonce)}"`),
   ].join("");
 

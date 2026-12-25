@@ -80,7 +80,7 @@ impl ChatMessage {
 /// OpenAI's search models, Gemini's grounding.
 ///
 /// **Untrusted.** `title` and `cited_text` come from web pages, and the provider already
-/// put the search results into the model's context without passing Demios' untrusted-text
+/// put the search results into the model's context without passing the earlier codebase's untrusted-text
 /// format. When either is shown, or given to a model again, it goes through
 /// [`crate::untrusted::block`]; `url` is shown as text and opened only through the app's
 /// link confirmation.
@@ -132,7 +132,7 @@ pub fn flat_schema(schema: &serde_json::Value) -> serde_json::Value {
     out
 }
 
-/// Whether the model should think before answering (port of Demios's caller-tagged policy).
+/// Whether the model should think before answering (port of the earlier codebase's caller-tagged policy).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
@@ -141,6 +141,9 @@ pub enum Reasoning {
     #[default]
     Auto,
     On,
+    /// Think, but briefly: the work is mostly writing a long artifact, and reasoning shares
+    /// the output limit with it. A backend with effort levels asks for its lowest.
+    Low,
     Off,
 }
 
@@ -229,6 +232,10 @@ pub struct Usage {
     /// Of `draft_tokens`, those the model accepted.
     #[serde(default)]
     pub draft_accepted_tokens: u32,
+    /// Of `output_tokens`, those the model spent reasoning (a local model's thinking or
+    /// analysis channel). 0 when there was none, or when the backend doesn't report it.
+    #[serde(default)]
+    pub reasoning_tokens: u32,
 }
 
 impl Usage {
@@ -240,6 +247,7 @@ impl Usage {
         self.cache_write_tokens += o.cache_write_tokens;
         self.draft_tokens += o.draft_tokens;
         self.draft_accepted_tokens += o.draft_accepted_tokens;
+        self.reasoning_tokens += o.reasoning_tokens;
     }
 }
 
@@ -269,6 +277,10 @@ pub enum StreamEvent {
     WebCitations {
         citations: Vec<WebCitation>,
     },
+    /// The provider's own search ran for this answer, whether or not it cited anything (an
+    /// adapter sends it as soon as it sees the search happen). The chat has then read
+    /// content from outside (ADR-0033 §3.5).
+    WebSearchRan,
     /// Google's Search Suggestions for a grounded Gemini answer (#707): see
     /// [`ChatMessage::search_suggestions`].
     SearchSuggestions {
@@ -294,7 +306,7 @@ pub enum LimitSource {
     Loaded,
     /// The provider or server reported it for this model.
     Provider,
-    /// Demios' table of published sizes.
+    /// the earlier codebase's table of published sizes.
     Published,
     /// The person set it for this model.
     User,

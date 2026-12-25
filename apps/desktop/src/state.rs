@@ -214,6 +214,13 @@ pub struct AppState {
     approval_sink: Mutex<Option<ToolSink>>,
     mcp_status: Mutex<std::collections::BTreeMap<String, McpServerStatus>>,
     running: Mutex<HashMap<Id, Running>>,
+    /// Model calls that belong to no chat (an artifact's), so Stop everything can end them.
+    side_calls: Mutex<HashMap<u64, CancelToken>>,
+    /// Set while Stop everything runs, so a second one is refused (#1252).
+    pub(crate) stopping: std::sync::atomic::AtomicBool,
+    /// Set while Stop everything stops what runs here: no answer starts and no model call of no
+    /// chat keeps running meanwhile (#1252), so nothing slips in between the look and the stop.
+    pub(crate) refusing: std::sync::atomic::AtomicBool,
     /// Per chat, the model its "allow for this chat" answers were given under (#878). Kept
     /// here, not read from the chat, whose model can also change by sync.
     pub grants_model: Mutex<HashMap<Id, String>>,
@@ -242,7 +249,7 @@ pub struct AppState {
     sandbox: std::sync::OnceLock<crate::sandbox::Setup>,
     /// Running Hugging Face downloads (add-model screen).
     pub hub_pulls: Arc<crate::hub::HubPulls>,
-    /// Settings › Node: a join waiting for the person to confirm on the Node.
+    /// Settings › Devices: a join waiting for the person to confirm on the Node.
     pub node: crate::node::NodeState,
     /// `almend://models/add` links waiting for or shown on the confirmation screen.
     pub add_links: crate::deeplink::AddLinks,
@@ -262,6 +269,17 @@ pub struct AppState {
     /// dn-jobs' own connection to the app database (its scheduler and held calls). `None`
     /// in tests that don't use jobs.
     pub jobs_db: Option<Arc<Mutex<Connection>>>,
+    /// The connection of the memory pass that reads a finished answer for things to
+    /// remember: its own, so a model call never holds the main one. `None` in most tests.
+    pub memory_db: Option<Arc<Mutex<Connection>>>,
+    /// How the main database was opened (ADR-0038); set by `open`. A state made around an
+    /// in-memory connection says what is true of a database that was never encrypted.
+    pub(crate) protection: crate::data_key::Protection,
+    /// This start encrypted a database that was plain (for the message once it is open).
+    pub(crate) encrypted_now: bool,
+    /// A recovery key that was made for the person to save and isn't stored until they say
+    /// they did (`recovery_key_confirm`); never written anywhere.
+    pub(crate) recovery_pending: Mutex<Option<(u64, crate::recovery_key::RecoveryKey)>>,
 }
 
 /// [`AppState::keychain_entries`]: what was found, and why the list may be incomplete.
@@ -296,6 +314,18 @@ impl Drop for Reservation {
         if self.armed {
             self.state.release(self.conversation_id, self.token);
         }
+    }
+}
+
+/// A model call that belongs to no chat, listed while it runs ([`AppState::track_side_call`]).
+pub struct SideCall {
+    state: Arc<AppState>,
+    id: u64,
+}
+
+impl Drop for SideCall {
+    fn drop(&mut self) {
+        lock(&self.state.side_calls).remove(&self.id);
     }
 }
 
@@ -335,6 +365,10 @@ fn forget_chat_data(
         tracing::warn!("could not delete the core profile copy of a deleted chat: {e}");
         failed.push("its copy of your memory");
     }
+    if let Err(e) = dn_sync::versions::forget_chat_forks(conn, &[id.to_string()]) {
+        tracing::warn!("could not forget the version forks of a deleted chat: {e}");
+        failed.push("its version marks");
+    }
     if let Err(e) = dn_tools::results::remove_conversation(conn, &id.to_string()) {
         tracing::warn!("could not delete the kept tool results of a deleted chat: {e}");
         failed.push("its tool results");
@@ -361,6 +395,7 @@ fn forget_chat_data(
             failed.push("its tool history");
         }
         exec.gate().clear_conversation(&format!("conv:{id}"));
+        exec.gate().forget_reads(&format!("conv:{id}"));
     }
     failed
 }
@@ -376,6 +411,8 @@ impl AppState {
             models,
             keys,
             key_checks: Default::default(),
+            encrypted_now: false,
+            recovery_pending: Mutex::new(None),
             agent: Agent::empty(),
             skills: Default::default(),
             tools: Arc::new(NoTools),
@@ -385,6 +422,9 @@ impl AppState {
             approval_sink: Mutex::new(None),
             mcp_status: Mutex::new(Default::default()),
             running: Mutex::new(HashMap::new()),
+            side_calls: Mutex::new(HashMap::new()),
+            stopping: std::sync::atomic::AtomicBool::new(false),
+            refusing: std::sync::atomic::AtomicBool::new(false),
             grants_model: Mutex::new(HashMap::new()),
             live: Mutex::new(HashMap::new()),
             removed_keys: Mutex::new(HashMap::new()),
@@ -408,6 +448,10 @@ impl AppState {
             chat_files: None,
             addons: Default::default(),
             jobs_db: None,
+            memory_db: None,
+            protection: crate::data_key::Protection::Plain(
+                crate::data_key::PlainWhy::NotYetEncrypted,
+            ),
         }
     }
 
@@ -418,33 +462,56 @@ impl AppState {
     pub fn open(
         path: &std::path::Path,
         skills: Option<&std::path::Path>,
-    ) -> dn_store::Result<Arc<Self>> {
-        Self::open_with(path, skills, None)
+    ) -> Result<Arc<Self>, crate::data_key::OpenError> {
+        Self::open_with(path, skills, None, &|| {})
     }
 
     /// [`Self::open`] with the launch approver for local MCP servers, set before the saved
     /// servers start connecting.
+    ///
+    /// `on_encrypting` is called once if the database was plain and its encryption begins (it
+    /// takes a few seconds), so the window can say what the wait is for.
     pub fn open_with(
         path: &std::path::Path,
         skills: Option<&std::path::Path>,
         launch_approver: Option<Arc<dyn crate::mcp::LaunchApprover>>,
-    ) -> dn_store::Result<Arc<Self>> {
-        Self::open_with_keys(path, skills, launch_approver, Keys::os_keychain())
+        on_encrypting: &dyn Fn(),
+    ) -> Result<Arc<Self>, crate::data_key::OpenError> {
+        Self::open_with_keys(
+            path,
+            skills,
+            launch_approver,
+            Keys::os_keychain(),
+            on_encrypting,
+        )
     }
 
     /// [`Self::open`] with the in-memory secret store, for tests that need the on-disk state
     /// (executor, jobs database) but must never reach the OS keychain (CI runners have none).
     #[cfg(test)]
-    pub fn open_for_tests(path: &std::path::Path) -> dn_store::Result<Arc<Self>> {
-        Self::open_with_keys(path, None, None, Keys::memory())
+    pub fn open_for_tests(path: &std::path::Path) -> Result<Arc<Self>, crate::data_key::OpenError> {
+        Self::open_with_keys(path, None, None, Keys::memory(), &|| {})
+    }
+
+    /// Opens the database again as a restart does: with the same password store, which holds
+    /// the key to an encrypted database. (`open_for_tests` makes a new store each time, like a
+    /// computer that lost its keys.)
+    #[cfg(test)]
+    pub fn reopen_for_tests(
+        path: &std::path::Path,
+        keys: Keys,
+    ) -> Result<Arc<Self>, crate::data_key::OpenError> {
+        Self::open_with_keys(path, None, None, keys, &|| {})
     }
 
     /// [`Self::open_for_tests`] with the repository's skills folder, so the default
     /// assistant's manifest (its allowed tools) is the real one.
     #[cfg(test)]
-    pub fn open_for_tests_with_agent(path: &std::path::Path) -> dn_store::Result<Arc<Self>> {
+    pub fn open_for_tests_with_agent(
+        path: &std::path::Path,
+    ) -> Result<Arc<Self>, crate::data_key::OpenError> {
         let skills = crate::agent::skills_dir(None);
-        Self::open_with_keys(path, skills.as_deref(), None, Keys::memory())
+        Self::open_with_keys(path, skills.as_deref(), None, Keys::memory(), &|| {})
     }
 
     fn open_with_keys(
@@ -452,8 +519,20 @@ impl AppState {
         skills: Option<&std::path::Path>,
         launch_approver: Option<Arc<dyn crate::mcp::LaunchApprover>>,
         keys: Keys,
-    ) -> dn_store::Result<Arc<Self>> {
-        let conn = dn_store::open(path, &migration_sets())?;
+        on_encrypting: &dyn Fn(),
+    ) -> Result<Arc<Self>, crate::data_key::OpenError> {
+        let crate::data_key::Opened {
+            conn,
+            key,
+            protection,
+            migrated,
+        } = crate::data_key::open_main_with(
+            path,
+            keys.store.as_ref(),
+            &migration_sets(),
+            on_encrypting,
+        )?;
+        tracing::info!("the database is opened: {protection:?}");
         let n = store::recover_interrupted(&conn)?;
         if n > 0 {
             tracing::info!("marked {n} interrupted answer(s) as cancelled");
@@ -472,7 +551,7 @@ impl AppState {
         // Every purged chat, including ones purged by older builds that kept ledger rows.
         let tombstones = store::list_tombstones(&conn)?;
 
-        let ledger = dn_store::open_connection(path)?;
+        let ledger = crate::data_key::open_more(path, key.as_ref())?;
         match dn_tools::ledger::mark_interrupted(&ledger) {
             Ok(0) => {}
             Ok(n) => tracing::info!("{n} tool call(s) were interrupted; their outcome is unknown"),
@@ -485,7 +564,7 @@ impl AppState {
         ));
         // Activity rows are written on a connection of their own, off the call path.
         // Without it, rows are counted as not recorded and the list says so.
-        match dn_store::open_connection(path) {
+        match crate::data_key::open_more(path, key.as_ref()) {
             Ok(c) => {
                 if let Err(e) = executor.set_activity_connection(c) {
                     tracing::warn!("activity won't be recorded: {}", e.developer_message);
@@ -548,7 +627,16 @@ impl AppState {
         state.project_files = project_files;
         state.chat_files = chat_files;
         state.data_dir = path.parent().map(std::path::Path::to_path_buf);
-        state.jobs_db = Some(Arc::new(Mutex::new(dn_store::open_connection(path)?)));
+        state.jobs_db = Some(Arc::new(Mutex::new(crate::data_key::open_more(
+            path,
+            key.as_ref(),
+        )?)));
+        state.memory_db = Some(Arc::new(Mutex::new(crate::data_key::open_more(
+            path,
+            key.as_ref(),
+        )?)));
+        state.protection = protection;
+        state.encrypted_now = migrated;
         if let Some(a) = launch_approver {
             let _ = state.launch_approver.set(a);
         }
@@ -566,6 +654,13 @@ impl AppState {
         self.sandbox.get_or_init(|| {
             crate::sandbox::open(self.sandbox_launcher.as_deref(), self.data_dir.as_deref())
         })
+    }
+
+    /// The main database's file, if this state was opened from one.
+    pub(crate) fn main_db_path(&self) -> Option<std::path::PathBuf> {
+        self.data_dir
+            .as_ref()
+            .map(|d| d.join(dn_store::paths::DB_FILE))
     }
 
     /// What a sandboxed server may never be given to read (home, the data folder, the disk).
@@ -639,6 +734,37 @@ impl AppState {
         &self.db
     }
 
+    /// After a first start that brought the earlier app's data over: copies the keys that are
+    /// named in that data (tool servers and their sign-ins, remote servers). See
+    /// [`crate::old_install`].
+    pub(crate) fn bring_over_later_keys(
+        &self,
+        dir: &std::path::Path,
+    ) -> Result<(), crate::old_install::MoveError> {
+        use dn_secrets::SecretId;
+        let fail = |e: &str| crate::old_install::MoveError(e.to_owned());
+        let settings = self.settings().map_err(|e| fail(&e.message))?;
+        let mut ids: Vec<SecretId> = settings
+            .remote_servers
+            .iter()
+            .map(|r| SecretId::provider(r.key_id()))
+            .collect();
+        let mut mcp = mcp_secret_ids(&settings.mcp_servers);
+        mcp.extend(
+            settings::known_mcp_secret_ids(&*self.db().map_err(|e| fail(&e.message))?)
+                .map_err(|e| fail(&e.to_string()))?,
+        );
+        mcp.sort();
+        mcp.dedup();
+        ids.extend(mcp.into_iter().map(SecretId::mcp));
+        crate::old_install::bring_over_later_keys(
+            dir,
+            &dn_secrets::KeyringStore::new(crate::old_install::OLD_APP_ID),
+            self.keys.store.as_ref(),
+            &ids,
+        )
+    }
+
     /// The folder the app keeps its data in, or `None` for an in-memory state.
     pub(crate) fn data_dir(&self) -> Option<&std::path::Path> {
         self.data_dir.as_deref()
@@ -710,6 +836,14 @@ impl AppState {
     /// Reserves the conversation's single generation slot *before* anything is written.
     pub fn reserve(self: &Arc<Self>, conversation_id: Id) -> IpcResult<Reservation> {
         let mut running = lock(&self.running);
+        // Checked under the lock Stop everything takes its list under: an answer is either in
+        // that list or refused here, never missed.
+        if self.refusing.load(Ordering::SeqCst) {
+            return Err(IpcError::new(
+                "stopping",
+                "Almend is stopping everything. Try again in a moment.",
+            ));
+        }
         if running.contains_key(&conversation_id) {
             return Err(IpcError::new(
                 "busy",
@@ -774,6 +908,73 @@ impl AppState {
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    /// How many answers are streaming now, in every chat.
+    pub fn answers_running(&self) -> usize {
+        lock(&self.running).len()
+    }
+
+    /// Stop everything, step one (#1252): cancels every running answer, waits up to `timeout`
+    /// for each to store what it wrote and end, and frees the slot of any that hasn't, as
+    /// Stop does. Returns how many were running and how many had not ended by then (they may
+    /// still store their text).
+    pub async fn stop_answers(&self, timeout: Duration) -> (usize, usize) {
+        // The runs, not the chats: a chat that gets a new answer meanwhile is not waited for
+        // and its new answer is not stopped.
+        let runs: Vec<(Id, u64)> = {
+            let running = lock(&self.running);
+            for r in running.values() {
+                r.cancel.cancel();
+            }
+            running.iter().map(|(id, r)| (*id, r.token)).collect()
+        };
+        let deadline = Instant::now() + timeout;
+        loop {
+            let left: Vec<(Id, u64)> = {
+                let running = lock(&self.running);
+                runs.iter()
+                    .copied()
+                    .filter(|(id, token)| running.get(id).is_some_and(|r| r.token == *token))
+                    .collect()
+            };
+            if left.is_empty() || Instant::now() >= deadline {
+                for (id, token) in &left {
+                    self.release(*id, *token);
+                }
+                return (runs.len(), left.len());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Lists a model call that belongs to no chat until the guard is dropped, so Stop
+    /// everything can cancel it.
+    pub fn track_side_call(self: &Arc<Self>, cancel: &CancelToken) -> SideCall {
+        let id = self.next_token.fetch_add(1, Ordering::Relaxed);
+        lock(&self.side_calls).insert(id, cancel.clone());
+        // One that starts while Stop everything stops the rest is stopped with them.
+        if self.refusing.load(Ordering::SeqCst) {
+            cancel.cancel();
+        }
+        SideCall {
+            state: Arc::clone(self),
+            id,
+        }
+    }
+
+    pub fn side_calls_running(&self) -> usize {
+        lock(&self.side_calls).len()
+    }
+
+    /// Stop everything, step three (#1252): cancels the model calls that belong to no chat.
+    /// Returns how many were running.
+    pub fn stop_side_calls(&self) -> usize {
+        let calls = lock(&self.side_calls);
+        for c in calls.values() {
+            c.cancel();
+        }
+        calls.len()
     }
 
     /// Adds an MCP server unless "Delete all local data" ran since `epoch` (before or while
@@ -862,6 +1063,9 @@ impl AppState {
                 tracing::warn!("{stuck} tool server(s) did not stop in time");
             }
             exec.gate().clear_all();
+            if let Err(e) = exec.forget_all_reads() {
+                tracing::warn!("could not clear what chats read from outside: {e}");
+            }
         }
         lock(&self.mcp_status).clear();
         if let Some(local) = self.models.local.clone()
@@ -878,7 +1082,32 @@ impl AppState {
                 failed.push("chats, settings and keys");
             }
         }
+        // An encrypted database goes with its key: older copies and their keys now; the key
+        // to this one and the file itself in the last step, by restarting the app (the
+        // command does that, once nothing here has failed).
+        if let Some(db) = self.encrypted_db_path() {
+            let st = Arc::clone(self);
+            match tokio::task::spawn_blocking(move || {
+                crate::data_key::delete_older(&db, st.keys.store.as_ref())
+            })
+            .await
+            {
+                Ok(more) => failed.extend(more),
+                Err(e) => {
+                    tracing::warn!("delete task failed: {e}");
+                    failed.push("older copies of your data");
+                }
+            }
+        }
         failed
+    }
+
+    /// The main database's file when it is encrypted: what "Delete all local data" removes
+    /// together with its key, by restarting the app.
+    pub fn encrypted_db_path(&self) -> Option<std::path::PathBuf> {
+        matches!(self.protection, crate::data_key::Protection::Encrypted)
+            .then(|| self.main_db_path())
+            .flatten()
     }
 
     /// What "Delete all local data" would remove from the keychain, in the user's words
@@ -1006,7 +1235,7 @@ impl AppState {
                 failed.push("sync data");
             }
         }
-        // This computer's device keys (Settings › Node): a new identity after Delete all.
+        // This computer's device keys (Settings › Devices): a new identity after Delete all.
         if let Err(e) = self.keys.store.delete(&dn_sync::identity::secret_id()) {
             tracing::warn!("could not delete this computer's device keys: {e}");
             keys_ok = false;
@@ -1027,6 +1256,10 @@ impl AppState {
         // Database.
         if let Some(exec) = &self.executor {
             exec.gate().clear_all();
+            if let Err(e) = exec.forget_all_reads() {
+                tracing::warn!("could not clear what chats read from outside: {e}");
+                failed.push("what chats read from outside");
+            }
             if let Err(e) = exec.forget_all() {
                 tracing::warn!("could not clear the tool ledger: {e}");
                 failed.push("tool history");
@@ -1734,6 +1967,8 @@ mod tests {
             arguments: serde_json::json!({ "path": "notes/todo.md" }),
             requester: Default::default(),
             approval_required: false,
+            read: Vec::new(),
+            paused: None,
         }
     }
 
@@ -2397,6 +2632,7 @@ mod tests {
             arguments: serde_json::json!({"text": "hello"}),
             origins: Default::default(),
             via_device: None,
+            ledger_key: None,
         };
         dn_tools::activity::record(c, &e, at_ms, None).unwrap();
     }
@@ -2506,6 +2742,7 @@ mod tests {
             arguments: serde_json::json!({"text": "hello"}),
             origins: Default::default(),
             via_device: None,
+            ledger_key: None,
         }
     }
 
@@ -2538,6 +2775,10 @@ mod tests {
             let (tx_busy, busy) = std::sync::mpsc::channel();
             *WRITER_BUSY.lock().unwrap() = Some(tx_busy);
             exec.set_activity_busy_handler_for_test(tell_busy);
+            // The row's retry budget (5 s from when it is queued) is not what this test
+            // measures: a loaded runner can starve the writer thread past it, and the row is
+            // then counted unrecorded, as it should be (#1410).
+            exec.set_activity_budget_for_test(std::time::Duration::from_secs(600));
             for i in 0..CALLS {
                 let mut c = st.db().unwrap();
                 let tx = c.transaction().unwrap();
@@ -2558,8 +2799,15 @@ mod tests {
             *WRITER_BUSY.lock().unwrap() = None;
             let written = exec.with_activity_connection(activity_count);
             // The lock was let go within each row's budget: all written, none counted.
+            // Written or counted, never lost; then, with the long budget, all written.
+            let unrecorded = exec.activity_unrecorded() as i64;
+            assert_eq!(
+                written + unrecorded,
+                CALLS as i64,
+                "written {written}, unrecorded {unrecorded}"
+            );
             assert_eq!(written, CALLS as i64);
-            assert_eq!(exec.activity_unrecorded(), 0);
+            assert_eq!(unrecorded, 0);
             let probes: i64 = st
                 .db()
                 .unwrap()

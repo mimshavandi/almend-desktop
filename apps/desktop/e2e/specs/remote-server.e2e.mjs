@@ -26,7 +26,7 @@ function sse(res, chunks, finish) {
 }
 
 /** A mock Ollama: `/v1/models`, `/api/version`, `/api/show`, `/api/ps` (the model is loaded,
- * so Demios knows its context size, ADR-0020 §2.1), streaming chat with a tool call. */
+ * so Almend knows its context size, ADR-0020 §2.1), streaming chat with a tool call. */
 function mockServer() {
   const chats = [];
   const server = http.createServer((req, res) => {
@@ -117,7 +117,7 @@ describe("OpenAI-compatible server", () => {
       throw new Error(`Settings › Models has no Model servers tab. On screen: ${await onScreen()}`);
     }
     await tab.click();
-    // The form opens from "Add model server" (an empty state while there are no servers).
+    // The form opens in a dialog from "Add model server" (an empty state while there are no servers).
     const open = await byTestId("add-model-server");
     await open.waitForExist({ timeout: 30_000, timeoutMsg: "the Model servers tab has no Add model server button" });
     await open.scrollIntoView();
@@ -132,16 +132,37 @@ describe("OpenAI-compatible server", () => {
     await url.scrollIntoView();
     await url.setValue(mock.base);
     await (await byTestId("server-name")).setValue("Mock");
+    expect(await byTestId("add-server-dialog")).toBeExisting();
     await (await byTestId("add-server")).click();
-    const row = await $('[data-testid="remote-model"][data-model="mock-chat"]');
+    const listed = await byTestId("remote-server");
     try {
-      await row.waitForExist({ timeout: 30_000 });
+      await listed.waitForExist({ timeout: 30_000 });
     } catch {
-      // Say why (for example the error under the Address field).
-      throw new Error(`the server's model was not listed. On screen: ${await onScreen()}`);
+      // Say why (for example the error under the Address field, in the dialog).
+      const dialog = await byTestId("add-server-dialog");
+      const why = (await dialog.isExisting()) ? await textOf(dialog) : await onScreen();
+      throw new Error(`the server was not added. On screen: ${why}`);
     }
+    // Adding closes the dialog.
+    await (await byTestId("add-server-dialog")).waitForExist({ reverse: true, timeout: 10_000 });
+    // The models open in a dialog from the row's Models icon.
+    await (await $('button[aria-label="Models of Mock"]')).click();
+    const row = await $('[data-testid="server-models-dialog"] [data-testid="remote-model"][data-model="mock-chat"]');
+    await row.waitForExist({ timeout: 10_000, timeoutMsg: "the server's models dialog doesn't list mock-chat" });
     // The server said "tools" in /api/show: no switch, a "Tool calls" badge.
     expect(await textOf(row)).toContain("Tool calls");
+    await (await $('[data-testid="server-models-dialog"] button[aria-label="Close"]')).click();
+    await (await byTestId("server-models-dialog")).waitForExist({ reverse: true, timeout: 10_000 });
+
+    // Providers: Add provider opens the free-plan chooser in a dialog, each plan with its terms.
+    await (await $("#models-tab-providers")).click();
+    await (await byTestId("add-provider")).click();
+    const plans = await $('[data-testid="add-provider-dialog"] [role="radiogroup"]');
+    await plans.waitForExist({ timeout: 10_000, timeoutMsg: "Add provider doesn't show the free plans" });
+    expect(await textOf(await byTestId("add-provider-dialog"))).toContain("Their terms");
+    await (await $('[data-testid="add-provider-dialog"] button[aria-label="Close"]')).click();
+    await (await byTestId("add-provider-dialog")).waitForExist({ reverse: true, timeout: 10_000 });
+    await (await $("#models-tab-servers")).click();
     // The status check lists the models again: the badge says Connected.
     const server = await byTestId("remote-server");
     await browser.waitUntil(async () => (await textOf(server)).includes("Connected"), {

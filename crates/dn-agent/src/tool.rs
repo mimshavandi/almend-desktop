@@ -47,6 +47,53 @@ pub struct ToolContext {
     pub tainted: bool,
 }
 
+/// Why a tool call failed, for the person's view of it (the model sees only the text). Stored
+/// with the failed result as [`ToolFailure::stored`]; an unknown or absent code reads as
+/// [`ToolFailure::Failed`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolFailure {
+    /// The person said no to the approval.
+    Declined,
+    /// Nothing ran: the tool is off, held, its permission changed, the sandbox isn't set up,
+    /// the same call is already running, or its server is changing its tools.
+    Refused,
+    /// The server couldn't be reached or didn't answer in time.
+    Unreachable,
+    /// It ran and failed (or its outcome isn't known).
+    Failed,
+}
+
+impl ToolFailure {
+    /// Prefix of the stored code, so it can't be taken for an error note in free text.
+    pub const PREFIX: &'static str = "tool_failure:";
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Declined => "declined",
+            Self::Refused => "refused",
+            Self::Unreachable => "unreachable",
+            Self::Failed => "failed",
+        }
+    }
+
+    /// The value kept with a failed result, e.g. `tool_failure:declined`.
+    pub fn stored(self) -> String {
+        format!("{}{}", Self::PREFIX, self.code())
+    }
+
+    /// Reads a stored value back. Anything that isn't one of the codes, an older row with no
+    /// code included, is [`ToolFailure::Failed`].
+    pub fn from_stored(value: Option<&str>) -> Self {
+        match value.and_then(|v| v.strip_prefix(Self::PREFIX)) {
+            Some("declined") => Self::Declined,
+            Some("refused") => Self::Refused,
+            Some("unreachable") => Self::Unreachable,
+            _ => Self::Failed,
+        }
+    }
+}
+
 /// Result of a tool call, fed back to the model as a `Role::Tool` message.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolOutput {
@@ -54,9 +101,14 @@ pub struct ToolOutput {
     /// The tool ran (or was refused) and failed in a way the model should see and may
     /// recover from (bad arguments, not found, user denied approval, ...).
     pub is_error: bool,
+    /// Why it failed, when `is_error`; `None` when it worked.
+    pub failure: Option<ToolFailure>,
     /// Where its content came from (ADR-0022): a connected service with a data rule, or
     /// stored content read back (past chats). The run inherits them.
     pub origins: dn_core::origin::Origins,
+    /// The call asked first because the chat had read outside content, and wasn't allowed:
+    /// the chat row says so (ADR-0033 §3.5).
+    pub after_read: bool,
 }
 
 impl ToolOutput {
@@ -64,7 +116,9 @@ impl ToolOutput {
         Self {
             content: vec![ContentPart::Text { text: text.into() }],
             is_error: false,
+            failure: None,
             origins: dn_core::origin::Origins::new(),
+            after_read: false,
         }
     }
 
@@ -74,11 +128,19 @@ impl ToolOutput {
         self
     }
 
+    /// A failure of a call that ran (the host's own tools use this).
     pub fn error(text: impl Into<String>) -> Self {
+        Self::failure(text, ToolFailure::Failed)
+    }
+
+    /// A failure with its reason, e.g. [`ToolFailure::Declined`].
+    pub fn failure(text: impl Into<String>, why: ToolFailure) -> Self {
         Self {
             content: vec![ContentPart::Text { text: text.into() }],
             is_error: true,
+            failure: Some(why),
             origins: dn_core::origin::Origins::new(),
+            after_read: false,
         }
     }
 }
@@ -135,6 +197,31 @@ impl ToolExecutor for NoTools {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failure_is_stored_as_a_prefixed_code_and_anything_else_reads_as_failed() {
+        for f in [
+            ToolFailure::Declined,
+            ToolFailure::Refused,
+            ToolFailure::Unreachable,
+            ToolFailure::Failed,
+        ] {
+            assert!(f.stored().starts_with("tool_failure:"));
+            assert_eq!(ToolFailure::from_stored(Some(&f.stored())), f);
+        }
+        assert_eq!(ToolFailure::from_stored(None), ToolFailure::Failed);
+        // Free text, or a bare code without the prefix, is never taken for a reason.
+        assert_eq!(
+            ToolFailure::from_stored(Some("declined")),
+            ToolFailure::Failed
+        );
+        assert_eq!(
+            ToolFailure::from_stored(Some("tool_failure:later")),
+            ToolFailure::Failed
+        );
+        assert_eq!(ToolOutput::error("x").failure, Some(ToolFailure::Failed));
+        assert_eq!(ToolOutput::text("x").failure, None);
+    }
 
     #[tokio::test]
     async fn is_object_safe_and_unknown_tools_are_model_visible_errors() {

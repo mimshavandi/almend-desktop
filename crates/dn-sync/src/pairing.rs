@@ -100,6 +100,33 @@ pub fn valid_relay_url(url: &str) -> bool {
     authority_ok && path_ok
 }
 
+/// A pairing link as text, as it travels between a Node and the app that asked for it. It is a
+/// live one-time secret: `Debug` hides it (so a logged message or error can't carry it), and
+/// it is the plain string on the wire.
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct LinkText(String);
+
+impl LinkText {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self(text.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn into_string(self) -> String {
+        self.0
+    }
+}
+
+impl fmt::Debug for LinkText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("LinkText(***)")
+    }
+}
+
 /// What a pairing code or link holds. `Debug` hides the secret.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PairingLink {
@@ -634,7 +661,7 @@ mod tests {
     fn relay_offer(address: Option<&str>) -> PairingOffer {
         let node = DeviceKeys::generate().unwrap();
         let route = RelayRoute {
-            url: "https://relay.example.net/demios".into(),
+            url: "https://relay.example.net/almend".into(),
             mailbox: MailboxId([3; 32]),
         };
         PairingOffer::with_route(address, Some(route), node.public(), NOW).unwrap()
@@ -645,7 +672,7 @@ mod tests {
         for address in [None, Some("node.example.net:7443")] {
             let offer = relay_offer(address);
             let url = offer.link().to_url();
-            assert!(url.starts_with("almend://pair?v=2&r=https://relay.example.net/demios&m="));
+            assert!(url.starts_with("almend://pair?v=2&r=https://relay.example.net/almend&m="));
             let link = PairingLink::parse(&url, NOW).unwrap();
             assert_eq!(&link, offer.link());
             assert_eq!(link.address.as_deref(), address);
@@ -658,7 +685,7 @@ mod tests {
         let mailbox = MailboxId([3; 32]).to_b64();
         for bad in [
             good.replace(&format!("&m={mailbox}"), ""),
-            good.replace("&r=https://relay.example.net/demios", ""),
+            good.replace("&r=https://relay.example.net/almend", ""),
             good.replace(&mailbox, "AAAA"),
         ] {
             assert!(
@@ -680,7 +707,7 @@ mod tests {
         }
         for url in [
             "https://relay.example.net",
-            "https://relay.example.net:8443/demios/v1",
+            "https://relay.example.net:8443/almend/v1",
             "https://[fd00::1]",
             "https://[fd00::1]:8443",
         ] {

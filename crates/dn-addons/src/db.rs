@@ -82,29 +82,9 @@ CREATE TABLE IF NOT EXISTS host_row_origins (
 ) WITHOUT ROWID;
 ";
 
-/// The key of one add-on's database: 32 random bytes.
-pub struct DbKey(Zeroizing<[u8; 32]>);
-
-impl DbKey {
-    fn hex(&self) -> Zeroizing<String> {
-        let mut s = Zeroizing::new(String::with_capacity(64));
-        for b in self.0.iter() {
-            s.push_str(&format!("{b:02x}"));
-        }
-        s
-    }
-
-    fn from_hex(s: &str) -> Option<DbKey> {
-        if s.len() != 64 || !s.bytes().all(|c| c.is_ascii_hexdigit()) {
-            return None;
-        }
-        let mut k = Zeroizing::new([0u8; 32]);
-        for (i, b) in k.iter_mut().enumerate() {
-            *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()?;
-        }
-        Some(DbKey(k))
-    }
-}
+/// The key of one add-on's database: 32 random bytes (the type is dn-store's, which opens
+/// Almend's own database with it too).
+pub use dn_store::DbKey;
 
 /// Where `plugin`'s database key is kept: `device/addon-db.<id>`.
 pub fn key_id(plugin: &PluginId) -> SecretId {
@@ -137,7 +117,7 @@ pub fn load_or_create_key(
             aws_lc_rs::rand::fill(&mut k[..]).map_err(|_| {
                 PluginError::failed("couldn't make a key for the add-on's database")
             })?;
-            let key = DbKey(k);
+            let key = DbKey::from_bytes(k);
             store
                 .set(&id, &Secret::new(key.hex().as_str()))
                 .map_err(store_err)?;
@@ -1002,7 +982,11 @@ impl AddonDb {
         // transaction, so it's set before), and back on after.
         self.host(|c| c.execute_batch("PRAGMA foreign_keys = OFF"))?;
         let out = self.host(|c| {
-            let tx = c.unchecked_transaction()?;
+            // It reads, then writes: it takes the write lock when it begins, so it waits for
+            // another connection's write instead of failing at once (SQLITE_BUSY) when that
+            // one committed in between.
+            let tx =
+                rusqlite::Transaction::new_unchecked(c, rusqlite::TransactionBehavior::Immediate)?;
             let rows: Vec<(String, i64, String)> = {
                 let mut st = tx.prepare("SELECT tbl, rid, origins FROM host_row_origins")?;
                 st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?

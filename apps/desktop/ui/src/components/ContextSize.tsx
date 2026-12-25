@@ -1,5 +1,5 @@
 // How much a provider's or server's model reads at once (ADR-0020 §2.1). Design:
-// ContextSize (Design System, approved 2026-11-27). Almend never guesses the size: when
+// ContextSize (Design System). Almend never guesses the size: when
 // nobody knows it, the person sets it here.
 
 import { TriangleAlert } from "lucide-react";

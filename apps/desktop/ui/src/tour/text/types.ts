@@ -75,7 +75,7 @@ export interface TourText {
     downloading: string;
     downloadingPercent: (percent: string) => string;
     /** The Node item's badge. */
-    pro: string;
+    forTeams: string;
     /** Why an item is Later. */
     reasons: { needsModel: string; needsArtifact: string; whenToolAsks: string };
   };
@@ -96,6 +96,6 @@ export interface TourText {
     hidden: string;
     undo: string;
   };
-  /** In Settings › General › Help and legal. */
+  /** In Settings › About › Help and legal. */
   settings: { take: string; replay: string; about: string };
 }

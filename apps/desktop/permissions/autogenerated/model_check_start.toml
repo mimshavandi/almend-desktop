@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-model-check-start"
+description = "Enables the model_check_start command without any pre-configured scope."
+commands.allow = ["model_check_start"]
+
+[[permission]]
+identifier = "deny-model-check-start"
+description = "Denies the model_check_start command without any pre-configured scope."
+commands.deny = ["model_check_start"]

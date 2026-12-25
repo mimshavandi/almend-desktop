@@ -1,12 +1,10 @@
-import { FileSpreadsheet, FileText, Paperclip, TriangleAlert, X } from "lucide-react";
-import { forwardRef } from "react";
+import { FileSpreadsheet, FileText, TriangleAlert, X } from "lucide-react";
 import type { ChatFile } from "../ipc/types";
 import { ICON, IconButton, InlineMessage, Skeleton } from "./primitives";
 
 /**
- * Data files and documents (PDF, Word) attached to a chat (#370; design: ChatAttachments,
- * approved 2026-11-28). The files belong to the chat, not to one message: sending doesn't
- * clear them.
+ * Data files and documents (PDF, Word) attached to a chat (#370; design: ChatAttachments).
+ * The files belong to the chat, not to one message: sending doesn't clear them.
  */
 
 /** A PDF or Word file: its text is searched for each question, where a table is computed from. */
@@ -49,25 +47,6 @@ export function providerHelp(provider: string, files: ChatFile[]): string {
   }
   return parts.join(" ");
 }
-
-/** The paperclip in the composer bar. */
-export const AttachButton = forwardRef<
-  HTMLButtonElement,
-  { disabled: boolean; busy: boolean; onAttach: () => void }
->(function AttachButton({ disabled, busy, onAttach }, ref) {
-  return (
-    <IconButton
-      ref={ref}
-      label="Attach files"
-      data-testid="attach-button"
-      disabled={disabled || busy}
-      aria-busy={busy || undefined}
-      onClick={onAttach}
-    >
-      <Paperclip {...ICON} aria-hidden="true" />
-    </IconButton>
-  );
-});
 
 /** "Files in this chat": the chips, with the copy (and provider) help under the label. */
 export function FileChips({

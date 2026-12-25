@@ -1,7 +1,8 @@
-import { Folder, FolderInput, FolderOpen, MessageSquarePlus, MoreHorizontal, Pencil, Settings, Trash2 } from "lucide-react";
+import { Folder, FolderOpen, MessageSquarePlus, MoreHorizontal, Settings } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { errorMessage, type AddonViewSummary, type Conversation, type Id, type ProjectSummary } from "../ipc/types";
 import { mod } from "../platform";
+import { chatMenuEntries, TITLE_MAX, titleError } from "./chatMenu";
 import { DropdownMenu } from "./DropdownMenu";
 import { Button, EmptyState, ICON, InlineMessage, Skeleton } from "./primitives";
 import { GettingStarted } from "../tour/GettingStarted";
@@ -36,17 +37,22 @@ interface Props {
   onMove: (c: Conversation, projectId: Id | null) => Promise<void>;
   /** Renames a chat; rejects with the reason if it couldn't be saved. */
   onRename: (c: Conversation, title: string) => Promise<void>;
+  /** Opens a new project; the chat moves into it once it is created. */
+  onNewProject?: ((c: Conversation) => void) | undefined;
   onRetry: () => void;
   /** Opens Settings on the page used last. */
   onSettings: () => void;
 }
 
 export function Sidebar(p: Props) {
-  // The pinned projects, by name. The open project stays in the list while it is open, marked
-  // "not pinned", so the page you are on is never missing from the navigation.
+  // The pinned projects, by name: only those, so the list matches its heading.
   const shownProjects = p.projects
-    .filter((x) => p.pinnedProjects.includes(x.id) || x.id === p.activeProject)
+    .filter((x) => p.pinnedProjects.includes(x.id))
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+  // A project page that has no row in the list (not pinned, or still being made) keeps the
+  // page you are on in the navigation by marking Projects as the current entry.
+  const projectsCurrent =
+    p.projectsOpen || (p.activeProject !== null && (p.activeProject === "new" || !p.pinnedProjects.includes(p.activeProject)));
   return (
     <nav className="sidebar" aria-label="Chats">
       <button
@@ -63,8 +69,8 @@ export function Sidebar(p: Props) {
 
       <button
         type="button"
-        className={p.projectsOpen ? "nav active" : "nav"}
-        aria-current={p.projectsOpen ? "page" : undefined}
+        className={projectsCurrent ? "nav active" : "nav"}
+        aria-current={projectsCurrent ? "page" : undefined}
         onClick={p.onOpenProjects}
         data-testid="open-projects"
         data-tour="projects"
@@ -116,7 +122,6 @@ export function Sidebar(p: Props) {
                       >
                         <Folder {...ICON} aria-hidden="true" />
                         <span className="project-open-name">{x.name}</span>
-                        {!p.pinnedProjects.includes(x.id) && <span className="conv-tag">not pinned</span>}
                       </button>
                     </li>
                   );
@@ -175,6 +180,7 @@ export function Sidebar(p: Props) {
                 onDelete={p.onDelete}
                 onMove={p.onMove}
                 onRename={p.onRename}
+                onNewProject={p.onNewProject}
               />
             ))}
           </ul>
@@ -229,9 +235,7 @@ export function Sidebar(p: Props) {
   );
 }
 
-const TITLE_MAX = 200;
-
-/** A chat in the sidebar, with its menu: move to project, rename (inline), delete (#166). */
+/** A chat in the sidebar, with its menu (ChatMenu): rename (inline), move to project, delete (#166). */
 function ChatRow({
   c,
   active,
@@ -241,6 +245,7 @@ function ChatRow({
   onDelete,
   onMove,
   onRename,
+  onNewProject,
 }: {
   c: Conversation;
   active: boolean;
@@ -251,6 +256,7 @@ function ChatRow({
   onDelete: (c: Conversation) => void;
   onMove: (c: Conversation, projectId: Id | null) => Promise<void>;
   onRename: (c: Conversation, title: string) => Promise<void>;
+  onNewProject?: ((c: Conversation) => void) | undefined;
 }) {
   const [renaming, setRenaming] = useState(false);
   const [draft, setDraft] = useState(c.title);
@@ -274,8 +280,9 @@ function ChatRow({
   const save = async () => {
     const t = draft.trim();
     if (t === c.title) return stop();
-    if (t === "" || t.length > TITLE_MAX) {
-      setError(`A chat name is 1–${TITLE_MAX} characters.`);
+    const invalid = titleError(t);
+    if (invalid !== null) {
+      setError(invalid);
       return;
     }
     setSaving(true);
@@ -352,44 +359,20 @@ function ChatRow({
         triggerClassName="conv-menu"
         testId="conversation-menu"
         trigger={<MoreHorizontal {...ICON} aria-hidden="true" />}
-        entries={[
-          ...(projects.length > 0
-            ? [
-                {
-                  kind: "choice" as const,
-                  label: "Move to project",
-                  icon: <FolderInput {...ICON} aria-hidden="true" />,
-                  groupLabel: "Project",
-                  value: c.project_id ?? "",
-                  options: [{ value: "", label: "No project" }, ...projects.map((x) => ({ value: x.id, label: x.name }))],
-                  failure: "Couldn't move the chat",
-                  onChoose: (v: string) => onMove(c, v === "" ? null : v),
-                },
-              ]
-            : []),
-          {
-            kind: "item",
-            label: "Rename",
-            icon: <Pencil {...ICON} aria-hidden="true" />,
-            failure: "Couldn't rename the chat",
-            run: () => {
-              setDraft(c.title);
-              setRenaming(true);
-            },
-            focusAfter: () => inputRef.current,
+        entries={chatMenuEntries({
+          projects,
+          projectId: c.project_id,
+          onRename: () => {
+            setDraft(c.title);
+            setRenaming(true);
           },
-          { kind: "separator" },
-          {
-            kind: "item",
-            label: "Delete",
-            icon: <Trash2 {...ICON} aria-hidden="true" />,
-            danger: true,
-            failure: "Couldn't delete the chat",
-            run: () => onDelete(c),
-            // The row goes; focus moves to New chat rather than being lost.
-            focusAfter: () => document.querySelector<HTMLElement>('[data-testid="new-chat"]'),
-          },
-        ]}
+          renameField: () => inputRef.current,
+          onMove: (pid) => onMove(c, pid),
+          onNewProject: onNewProject === undefined ? undefined : () => onNewProject(c),
+          onDelete: () => onDelete(c),
+          // The row goes; focus moves to New chat rather than being lost.
+          afterDelete: () => document.querySelector<HTMLElement>('[data-testid="new-chat"]'),
+        })}
       />
     </li>
   );

@@ -108,6 +108,62 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
+name = "almend-desktop"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "dn-addons",
+ "dn-agent",
+ "dn-artifacts",
+ "dn-blocks",
+ "dn-connect",
+ "dn-core",
+ "dn-data",
+ "dn-docs",
+ "dn-inference",
+ "dn-jobs",
+ "dn-knowledge",
+ "dn-memory",
+ "dn-modelcheck",
+ "dn-models",
+ "dn-node",
+ "dn-oml",
+ "dn-plugin-api",
+ "dn-providers",
+ "dn-relay",
+ "dn-runtime",
+ "dn-sandbox",
+ "dn-secrets",
+ "dn-skillscan",
+ "dn-store",
+ "dn-sync",
+ "dn-tools",
+ "dn-whisper",
+ "futures-core",
+ "qrcode",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "sysinfo",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-deep-link",
+ "tauri-plugin-dialog",
+ "tauri-plugin-opener",
+ "tauri-plugin-single-instance",
+ "tauri-plugin-updater",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "almend-whisper-helper"
 version = "0.1.0"
 dependencies = [
@@ -1364,57 +1420,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7eed2c4702fa172d1ce21078faa7c5203e69f5394d48cc436d25928394a867a2"
 
 [[package]]
-name = "demios-desktop"
-version = "0.1.0"
-dependencies = [
- "aws-lc-rs",
- "base64 0.22.1",
- "dn-addons",
- "dn-agent",
- "dn-artifacts",
- "dn-connect",
- "dn-core",
- "dn-data",
- "dn-docs",
- "dn-inference",
- "dn-jobs",
- "dn-knowledge",
- "dn-memory",
- "dn-models",
- "dn-node",
- "dn-oml",
- "dn-plugin-api",
- "dn-providers",
- "dn-relay",
- "dn-runtime",
- "dn-sandbox",
- "dn-secrets",
- "dn-skillscan",
- "dn-store",
- "dn-sync",
- "dn-tools",
- "dn-whisper",
- "futures-core",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.11.1",
- "sysinfo",
- "tauri",
- "tauri-build",
- "tauri-plugin-deep-link",
- "tauri-plugin-dialog",
- "tauri-plugin-opener",
- "tauri-plugin-single-instance",
- "tauri-plugin-updater",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "url",
-]
-
-[[package]]
 name = "deranged"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1550,11 +1555,13 @@ dependencies = [
  "clap",
  "dn-agent",
  "dn-artifacts",
+ "dn-blocks",
  "dn-core",
  "dn-data",
  "dn-inference",
  "dn-knowledge",
  "dn-memory",
+ "dn-modelcheck",
  "dn-models",
  "dn-node",
  "dn-plugin-api",
@@ -1619,9 +1626,20 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "serde_yaml_ng",
  "sha2 0.11.1",
  "thiserror 2.0.21",
+ "url",
  "uuid",
+]
+
+[[package]]
+name = "dn-blocks"
+version = "0.1.0"
+dependencies = [
+ "jsonschema",
+ "serde_json",
+ "unicode-general-category",
 ]
 
 [[package]]
@@ -1754,6 +1772,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -1767,6 +1786,17 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "uniffi",
+]
+
+[[package]]
+name = "dn-modelcheck"
+version = "0.1.0"
+dependencies = [
+ "dn-agent",
+ "dn-core",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -1805,9 +1835,12 @@ dependencies = [
  "dn-sync",
  "dn-tools",
  "futures-core",
+ "reqwest",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
  "tokio",
+ "url",
 ]
 
 [[package]]
@@ -1909,6 +1942,7 @@ dependencies = [
  "sysinfo",
  "thiserror 2.0.21",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1972,6 +2006,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -2004,12 +2039,14 @@ dependencies = [
  "dn-agent",
  "dn-core",
  "dn-jobs",
+ "dn-models",
  "dn-plugin-api",
  "dn-sandbox",
  "dn-secrets",
  "dn-store",
  "dn-tools",
  "fancy-regex",
+ "jsonschema",
  "process-wrap",
  "reqwest",
  "rmcp",
@@ -2018,6 +2055,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
  "zeroize",
 ]
 
@@ -4952,6 +4990,12 @@ name = "pxfm"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9d5207175643fe365c695fd1305b42d6092df342c55a9e9468fed7f65b6ad54f"
+
+[[package]]
+name = "qrcode"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ace1a365f55004297f2cf24acfd96d02966246ca423385273b58a7dc873ee14d"
 
 [[package]]
 name = "quick-error"

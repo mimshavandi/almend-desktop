@@ -1,5 +1,5 @@
 //! Event envelope for local events and, later, team sync (ADR-0008).
-//! Ported from the Demios EventBus envelope v1.
+//! Ported from the earlier codebase's EventBus envelope v1.
 
 use crate::Id;
 use serde::{Deserialize, Serialize};

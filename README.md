@@ -2,6 +2,8 @@
 
 A source-available desktop app for chatting with AI models you choose: one running on your own computer, or a provider you reach with your own API key. No account needed.
 
+Website: [almend.ai](https://almend.ai/)
+
 ## Why Almend Desktop
 
 - **Local first.** Chats and settings stay in a database on your computer. Models from the catalogue run on your machine, and nothing leaves it.
@@ -20,12 +22,13 @@ A source-available desktop app for chatting with AI models you choose: one runni
 - Run models on your computer: download from a built-in catalogue of 13 open models: 11 for chat and 2 embedding models. Each row shows whether the model fits your machine ("Won't fit" when it doesn't), its licence, and download progress. Downloads can be paused, resume after an interruption, and are checked against their SHA-256.
 - Add GGUF models from Hugging Face: search, see each version's size, whether it fits and its licence before downloading, and add a Hugging Face token for gated models. GGUF models already in your Hugging Face cache are used where they are, never changed or deleted. An `almend://models/add` link opens the same check in the app; nothing downloads until you choose to.
 - Use your own key for Anthropic, OpenAI or Google Gemini.
+- Use models from a server you run, such as Ollama, LM Studio, llama.cpp's `llama-server` or vLLM, or any OpenAI-compatible server, in **Settings → Models → Model servers**.
 - Light and dark appearance that follows your system, and keyboard shortcuts for the main actions.
-- See where your data goes in **Settings → General**, and remove everything with **Delete all local data**: chats, settings, downloaded models and the keys Almend saved, after a confirmation that lists what will go.
+- See where your data goes in **Settings → About**, and remove everything with **Settings → General → Delete all local data**: chats, settings, downloaded models and the keys Almend saved, after a confirmation that lists what will go.
 - A notice on first run, and a line under the message box, say that answers come from the model you chose and can be wrong.
 - Report a problem, or a single answer, through a prefilled form on GitHub. Nothing from your chats is sent.
-- Read the licence of every package shipped with the app, searchable, in **Settings → General → Help and legal → Open-source licences**.
-- Open the privacy policy and the accessibility statement from **Settings → General → Help and legal**.
+- Read the licence of every package shipped with the app, searchable, in **Settings → About → Help and legal → Open-source licences**.
+- Open the privacy policy and the accessibility statement from **Settings → About → Help and legal**.
 - An answer from a provider that stops responding ends with an error you can retry, instead of waiting forever.
 - Add tool servers (MCP) in **Settings → Tools**: a program on this computer, which starts only after you allow its exact command, or a remote HTTPS server, with sign-in in your browser. Tools that change something show their exact arguments and wait for you to allow or deny them. See each server's tools and their risk, choose per tool whether it asks, and review new or changed tools before they run without asking.
 - The `dn` command-line tool: run a model, check whether it fits, browse and download models from Hugging Face, and open `almend://` add-model links.
@@ -34,15 +37,20 @@ A source-available desktop app for chatting with AI models you choose: one runni
 
 Not available yet:
 
-- Connecting the app to an OpenAI-compatible server (such as Ollama). The `dn` CLI can already do this.
 - Signed installers, on GitHub Releases and almend.ai: `.dmg` for macOS, `.exe` for Windows, and AppImage, `.deb` and `.rpm` for Linux.
-- Updates in the app for those installers. **Settings → General → About → Check for updates** is built, and starts working with the first signed release.
+- Updates in the app for those installers. **Settings → About → Check for updates** is built, and starts working with the first signed release.
 
 Versions in app stores (Mac App Store, Microsoft Store, Flathub) are not planned for the first releases.
 
 ## Screenshots
 
-Screenshots coming with the first release.
+![A chat in Almend with an answer about Rust's Option type that includes a highlighted code block. The sidebar lists earlier chats.](docs/images/chat.png)
+
+![A weekend packing list, an HTML artifact the model made, open in the side pane next to the chat. Some boxes are ticked. The pane marks it as AI-generated and names the model.](docs/images/artifact.png)
+
+![A tool approval prompt. The model wants to write a file, and the prompt shows the tool, a warning that it can delete or overwrite, and the exact arguments it will receive, with the choices Allow once and Deny.](docs/images/tool-approval.png)
+
+Screenshots: gpt-oss 20B running on this computer.
 
 ## Install
 
@@ -57,9 +65,9 @@ A **preview build** of Almend Desktop 0.1.0 is available for macOS, Windows and 
 | Debian, Ubuntu (amd64) | `…-linux-amd64.deb` |
 | Fedora, openSUSE (x86_64) | `…-linux-x86_64.rpm` |
 
-**The preview builds aren't signed**, so your system warns you the first time you open the app. The current preview, 0.1.0-preview, is still called Demios Desktop: that is the name on its download files and in your system's warning. The next preview is called Almend Desktop.
+**The preview builds aren't signed**, so your system warns you the first time you open the app. The current preview, 0.1.0-preview, was built under the app's earlier name: that is the name on its download files and in your system's warning. The next preview is called Almend Desktop.
 
-- **macOS:** open the `.dmg` and drag **Demios Desktop** to Applications. Open it once and close the warning, then go to **System Settings → Privacy & Security** and select **Open Anyway**.
+- **macOS:** open the `.dmg` and drag the app to Applications. Open it once and close the warning, then go to **System Settings → Privacy & Security** and select **Open Anyway**.
 - **Windows:** run the `-setup.exe`; it installs for you only, without an administrator. If SmartScreen says "Windows protected your PC", select **More info → Run anyway**.
 - **Linux:**
   - AppImage: `chmod +x Demios-Desktop-*.AppImage`, then run it. If it says FUSE is missing, install `libfuse2` (`libfuse2t64` on Ubuntu 24.04).

@@ -3,11 +3,11 @@
 // a badge, "Allow 8 hours" is hidden for destructive/sensitive tools, ⌘↵ allows,
 // Esc denies, and nothing ever auto-allows (an unanswered request is denied by the backend).
 
-import { Check, ChevronRight, CircleAlert, Lock, LoaderCircle, ShieldAlert, Wrench } from "lucide-react";
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import type { ApprovalDecision, ApprovalPrompt, RiskTier, UnknownOutcome } from "../ipc/types";
+import { Check, ChevronRight, CircleAlert, Eye, Lock, LoaderCircle, Plug, RotateCcw, ShieldAlert, Wrench } from "lucide-react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import type { ApprovalDecision, ApprovalPrompt, RiskTier, ToolFailure, UnknownOutcome } from "../ipc/types";
 import { isMac, mod } from "../platform";
-import { Badge, Button, ICON } from "./primitives";
+import { Badge, Button, ICON, InlineMessage } from "./primitives";
 
 const SMALL = { size: 12, strokeWidth: 1.5 } as const;
 
@@ -17,7 +17,7 @@ export function toolLabel(name: string): { server: string | null; tool: string }
   return m ? { server: m[1] ?? null, tool: m[2] ?? name } : { server: null, tool: name };
 }
 
-/** The plain labels of the app's own tools (design ToolCallCard, approved 2026-12-17). */
+/** The plain labels of the app's own tools (design ToolCallCard). */
 const OWN_TOOL_LABELS: Record<string, string> = {
   artifact_create: "Create artifact",
   artifact_rewrite: "Rewrite artifact",
@@ -66,18 +66,58 @@ function Args({ value }: { value: unknown }) {
 
 export type ToolCallStatus = "running" | "done" | "error";
 
+/** An earlier try of the same call that failed (design ToolCallAttempts). */
+export interface ToolAttempt {
+  args: unknown;
+  result: string;
+}
+
+/** The first line of a tool's message, for one row; a plain sentence when there is none. */
+export function firstLine(result: string): string {
+  const line = result.split("\n").find((l) => l.trim() !== "")?.trim() ?? "";
+  return line === "" ? "No message from the tool." : line;
+}
+
 export function ToolCallCard({
   name,
   args,
   status,
   result,
+  tries = [],
+  failure,
+  afterRead,
+  onRetry,
+  onReconnect,
 }: {
   name: string;
   args: unknown;
   status: ToolCallStatus;
   result: string;
+  /** Earlier failed tries of this call, oldest first; the card is their last try. */
+  tries?: ToolAttempt[];
+  /** Why it failed, when `status` is "error". */
+  failure?: ToolFailure | undefined;
+  /** It asked first because the chat had read outside content, and wasn't allowed. */
+  afterRead?: boolean | undefined;
+  /** Answers again (the answer's own Retry), offered on a failed call when the answer can be retried. */
+  onRetry?: (() => void) | undefined;
+  /** Opens where a connected server is reconnected, offered when its server couldn't be reached. */
+  onReconnect?: (() => void) | undefined;
 }) {
-  const [open, setOpen] = useState(false);
+  const retried = tries.length > 0;
+  const count = tries.length + 1;
+  // A call that failed on every try opens by itself to show why; a single failure doesn't.
+  const [open, setOpen] = useState(retried && status === "error");
+  // Only the final outcome of a retried call is announced, and only when it changes here.
+  const [said, setSaid] = useState<{ text: string; failed: boolean } | null>(null);
+  const was = useRef(status);
+  useEffect(() => {
+    if (was.current === "running" && status !== "running" && retried) {
+      setSaid({ text: `${toolHead(name).label}, ${status === "done" ? "done" : "failed"} after ${count} tries`, failed: status === "error" });
+      if (status === "error") setOpen(true);
+    }
+    was.current = status;
+  }, [status, retried, name, count]);
   const [started] = useState(() => Date.now());
   const [now, setNow] = useState(started);
   useEffect(() => {
@@ -86,7 +126,14 @@ export function ToolCallCard({
     return () => window.clearInterval(t);
   }, [status]);
   const { server, label, raw } = toolHead(name);
+  const attemptsId = useId();
   const secs = Math.max(0, Math.round((now - started) / 1000));
+  // Declined and refused calls didn't run: they say so instead of "Failed", and offer no Retry.
+  const didntRun = status === "error" && (failure === "declined" || failure === "refused");
+  const failedWord = failure === "declined" ? "Not approved" : failure === "refused" ? "Didn't run" : "Failed";
+  const reconnect = status === "error" && failure === "unreachable" && server !== null ? onReconnect : undefined;
+  const retryHere = didntRun ? undefined : onRetry;
+  const outcome = status === "running" ? "running" : status === "done" ? "done" : failedWord.toLowerCase();
   return (
     <div className={`tool-card tool-${status}`} data-testid="tool-call-card">
       <button
@@ -94,6 +141,13 @@ export function ToolCallCard({
         className="tool-head"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
+        {...(retried
+          ? {
+              "aria-label": `${server !== null ? `${server} · ` : ""}${label}, ${outcome}${
+                status === "running" ? `, try ${count}` : ` after ${count} tries`
+              }`,
+            }
+          : {})}
       >
         <ChevronRight {...ICON} className="tool-chevron" aria-hidden="true" />
         <Wrench {...ICON} aria-hidden="true" />
@@ -104,21 +158,94 @@ export function ToolCallCard({
         {status === "running" && (
           <span className="tool-status">
             <LoaderCircle {...SMALL} className="dn-spin" aria-hidden="true" /> Running {secs} s
+            {retried && ` · try ${count}`}
           </span>
         )}
         {status === "done" && (
           <span className="tool-status">
             <Check {...SMALL} aria-hidden="true" /> Done
+            {retried && <span className="tool-tries">after {count} tries</span>}
           </span>
         )}
         {status === "error" && (
           <span className="tool-status tool-status-error">
-            <CircleAlert {...SMALL} aria-hidden="true" /> Failed
+            <CircleAlert {...SMALL} aria-hidden="true" /> {failedWord}
+            {retried && ` after ${count} tries`}
           </span>
         )}
       </button>
+      {/* Always in the page, so screen readers already watch them; only the text changes. */}
+      <span className="dn-visually-hidden" role="status" data-testid="tool-outcome">
+        {said !== null && !said.failed ? said.text : ""}
+      </span>
+      <span className="dn-visually-hidden" role="alert" data-testid="tool-outcome-failed">
+        {said !== null && said.failed ? said.text : ""}
+      </span>
+      {afterRead === true && status !== "running" && (
+        <p className="dn-help tool-after-read" data-testid="tool-after-read">
+          <Eye {...SMALL} aria-hidden="true" /> Asked first because this chat had read content from outside.
+        </p>
+      )}
       {open && (
         <div className="tool-body">
+          {status === "error" && (retried || retryHere !== undefined || reconnect !== undefined) && (
+            <InlineMessage
+              tone="error"
+              {...(reconnect !== undefined || retryHere !== undefined
+                ? {
+                    action: (
+                      <>
+                        {reconnect !== undefined && (
+                          <Button size="sm" icon={<Plug {...ICON} aria-hidden="true" />} onClick={reconnect}>
+                            Reconnect
+                          </Button>
+                        )}
+                        {retryHere !== undefined && (
+                          <Button size="sm" icon={<RotateCcw {...ICON} aria-hidden="true" />} onClick={retryHere}>
+                            Retry
+                          </Button>
+                        )}
+                      </>
+                    ),
+                  }
+                : {})}
+            >
+              {firstLine(result)}
+            </InlineMessage>
+          )}
+          {retried && (
+            <>
+              <div className="tool-label" id={`${attemptsId}-h`}>
+                Attempts
+              </div>
+              <ol className="tool-attempts" aria-labelledby={`${attemptsId}-h`}>
+                {[...tries, { args, result }].map((t, i) => {
+                  const last = i === tries.length;
+                  const state = last ? (status === "running" ? "Running" : status === "done" ? "Done" : "Failed") : "Failed";
+                  return (
+                    <li key={i} className="tool-attempt">
+                      <details>
+                        <summary>
+                          <span className="tool-attempt-n">Try {i + 1}</span>
+                          <span className="tool-attempt-msg">
+                            {last && status !== "error" ? (status === "done" ? "Ran" : "Running") : firstLine(t.result)}
+                          </span>
+                          <span className={`tool-attempt-state${state === "Failed" ? " tool-status-error" : ""}`}>{state}</span>
+                        </summary>
+                        <Args value={t.args} />
+                        {state === "Failed" && (
+                          <>
+                            <div className="tool-label">Error</div>
+                            <pre className="tool-args">{t.result === "" ? "No message from the tool." : t.result}</pre>
+                          </>
+                        )}
+                      </details>
+                    </li>
+                  );
+                })}
+              </ol>
+            </>
+          )}
           {raw !== null && (
             <>
               <div className="tool-label">Tool</div>
@@ -155,8 +282,13 @@ export function ApprovalCard({
   const mountedAt = useRef(Date.now());
   // A tool that sends, answers or pays always asks: no "Always allow", whatever its policy.
   const mustAsk = prompt.approval_required === true;
+  // The chat read from outside: this call asks again, and a standing choice is paused
+  // (ADR-0033 §3.5). A tool that always asks keeps its own line.
+  const read = prompt.read ?? [];
+  const afterRead = read.length > 0;
   const canRemember =
     !mustAsk &&
+    !afterRead &&
     prompt.policy === "ask_once_per_conversation" &&
     prompt.risk !== "destructive" &&
     prompt.risk !== "sensitive";
@@ -208,7 +340,7 @@ export function ApprovalCard({
       className="approval-card"
       role="group"
       aria-labelledby={titleId}
-      {...(mustAsk ? { "aria-describedby": whyId } : {})}
+      {...(mustAsk || afterRead ? { "aria-describedby": whyId } : {})}
       tabIndex={-1}
       onKeyDown={onKeyDown}
       data-testid="approval-card"
@@ -225,7 +357,28 @@ export function ApprovalCard({
       {mustAsk && (
         <p id={whyId} className="dn-help approval-why" data-testid="approval-why">
           <Lock {...SMALL} aria-hidden="true" /> This tool always asks, and each use is recorded.
+          {afterRead && " This chat has also read content from outside."}
         </p>
+      )}
+      {!mustAsk && afterRead && (
+        <p id={whyId} className="dn-help approval-why" data-testid="approval-why">
+          <Eye {...SMALL} aria-hidden="true" /> This chat has read content from outside, so it asks first.
+          {prompt.paused === "chat_grant" && " Your “Allow 8 hours” for this tool is paused for this call."}
+          {prompt.paused === "run_without_asking" && " Your “Run without asking” for this tool is paused for this call."}
+        </p>
+      )}
+      {afterRead && (
+        <details className="approval-read" data-testid="approval-read">
+          <summary className="dn-help">What it read</summary>
+          <ul className="dn-help">
+            {read.map((r) => (
+              <li key={`${r.kind}/${r.name}`}>
+                {r.kind === "web_search" ? "Web search" : r.kind === "addon" ? "Add-on" : "Tool server"}
+                {r.kind === "web_search" ? "" : ` · ${r.name}`}
+              </li>
+            ))}
+          </ul>
+        </details>
       )}
       <div className="approval-actions">
         <Button

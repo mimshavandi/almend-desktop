@@ -100,15 +100,15 @@ jobs:
           DN_TEST_MOE_GGUF=$HOME/dn-test-models/stories15M_MOE-Q8_0.gguf \
             cargo test -p dn-inference --test moe_offload -- --ignored --test-threads=1
       # The shell without the dev fake model (what release builds ship) and with it.
-      - run: cargo test -p demios-desktop --no-default-features
-      - run: cargo test -p demios-desktop --features dev-fake-model
+      - run: cargo test -p almend-desktop --no-default-features
+      - run: cargo test -p almend-desktop --features dev-fake-model
       # Direct-download builds turn on the signed updater (T-STORE-08).
-      - run: cargo clippy -p demios-desktop --all-targets --features updater -- -D warnings
-      - run: cargo test -p demios-desktop --features updater
+      - run: cargo clippy -p almend-desktop --all-targets --features updater -- -D warnings
+      - run: cargo test -p almend-desktop --features updater
       # The Flatpak build (packaging/flatpak): remote MCP servers only.
-      - run: cargo test -p demios-desktop --features flatpak
+      - run: cargo test -p almend-desktop --features flatpak
       # Connect (ADR-0018): debug builds that trust the test key read the signed catalogue.
-      - run: cargo test -p demios-desktop --features connect-test-key
+      - run: cargo test -p almend-desktop --features connect-test-key
   # ADR-0009, ADR-0019 §2, ADR-0021, #471: `unsafe` only where it's pinned (dn-mobile's
   # generated code, the sandbox launcher's two calls, dn-models' Windows file identity);
   # every other crate keeps the workspace's forbid(unsafe_code). Checked on the syntax tree
@@ -154,7 +154,7 @@ jobs:
       - run: apps/ios/build-xcframework.sh debug
       # The SwiftUI app over the core, for the Simulator, unsigned.
       - run: >-
-          xcodebuild -project apps/ios/Demios.xcodeproj -scheme Demios
+          xcodebuild -project apps/ios/Almend.xcodeproj -scheme Almend
           -destination 'generic/platform=iOS Simulator' -derivedDataPath apps/ios/build/dd
           CODE_SIGNING_ALLOWED=NO build
   design-tokens:
@@ -243,7 +243,7 @@ jobs:
           npm ci
           npm run build
       - name: Build the app (debug, dev fake model, embedded UI)
-        run: cargo build -p demios-desktop --features dev-fake-model,custom-protocol
+        run: cargo build -p almend-desktop --features dev-fake-model,custom-protocol
       - name: Install e2e deps
         working-directory: apps/desktop/e2e
         run: npm ci
@@ -257,9 +257,9 @@ jobs:
         run: |
           dbus-run-session -- bash -euo pipefail -c '
             printf "e2e-throwaway" | gnome-keyring-daemon --daemonize --unlock --components=secrets > /dev/null
-            printf "ok" | timeout 15 secret-tool store --label="e2e keyring check" demios-e2e check
-            test "$(timeout 15 secret-tool lookup demios-e2e check)" = ok
-            timeout 15 secret-tool clear demios-e2e check
+            printf "ok" | timeout 15 secret-tool store --label="e2e keyring check" almend-e2e check
+            test "$(timeout 15 secret-tool lookup almend-e2e check)" = ok
+            timeout 15 secret-tool clear almend-e2e check
             xvfb-run -a npm test
           '
 
@@ -346,7 +346,7 @@ jobs:
           })
           $env:TAURI_CONFIG = @{ app = @{ windows = $windows } } | ConvertTo-Json -Depth 10 -Compress
           Write-Host "TAURI_CONFIG=$env:TAURI_CONFIG"
-          cargo build -p demios-desktop --features dev-fake-model,custom-protocol
+          cargo build -p almend-desktop --features dev-fake-model,custom-protocol
       - name: Install e2e deps
         working-directory: apps/desktop/e2e
         run: npm ci
