@@ -35,6 +35,8 @@ const mount = () =>
     <ArtifactPane
       api={{} as Api}
       artifacts={[detail as never]}
+      openTabs={[detail.id]}
+      onCloseTab={() => {}}
       detail={detail as never}
       frameUrl="http://localhost:4175/frame/"
       onOpen={() => {}}

@@ -43,6 +43,8 @@ const detail = (n: number, content: string, id = "a1", chat = "chat1"): Artifact
 const props = {
   api: {} as Api,
   artifacts: [{ id: "a1", title: "T", artifact_type: { kind: "mermaid" } }] as never,
+  openTabs: ["a1"],
+  onCloseTab: () => {},
   frameUrl: "http://localhost:4175/frame/",
   onOpen: () => {},
   onRestore: () => {},
