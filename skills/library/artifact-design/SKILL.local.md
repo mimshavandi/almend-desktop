@@ -15,3 +15,11 @@ Rules for every `react` or `html` artifact:
 - Body text 16 px or more. It reflows at 320 px wide.
 - Show stored and model text as text (`{value}`). Never `dangerouslySetInnerHTML` or `innerHTML`. If stored JSON is missing or wrong, start empty.
 - No network. Say so on the page if a feature needs it.
+
+Before you finish, check:
+- Text contrast at least 4.5:1; use the tokens, never raw hex.
+- Every icon-only button has an `aria-label`; the focus ring stays visible.
+- Body text 16 px with line height about 1.5; no sideways scrolling at 320 px.
+- Animation stops under `prefers-reduced-motion`.
+- A chart has labels or patterns and a legend, not colour alone.
+- Anything that loads has a loading, an empty and an error state.

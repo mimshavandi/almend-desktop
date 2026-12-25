@@ -1045,6 +1045,29 @@ mod tests {
         );
     }
 
+    #[test]
+    fn both_design_guides_end_with_the_pre_delivery_checklist() {
+        let dir = crate::agent::skills_dir(None).expect("repo skills/");
+        let lib = crate::skills::Library::load(Some(&dir), None);
+        for short in [false, true] {
+            let g = lib.guide("artifact-design", short).unwrap();
+            let tail = g.rsplit("Before you finish").next().unwrap();
+            for want in [
+                "4.5:1",
+                "raw hex",
+                "aria-label",
+                "focus ring",
+                "line height",
+                "320 px",
+                "prefers-reduced-motion",
+                "not colour alone",
+                "loading, an empty and an error",
+            ] {
+                assert!(tail.contains(want), "short={short}: missing {want}");
+            }
+        }
+    }
+
     fn req(uri: &str) -> Request<Vec<u8>> {
         Request::builder().uri(uri).body(vec![]).unwrap()
     }
