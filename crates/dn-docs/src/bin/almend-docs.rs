@@ -57,6 +57,8 @@ fn private_stdout() -> std::io::Result<Box<dyn std::io::Write>> {
     Ok(Box::new(std::fs::File::from(private)))
 }
 
+/// On Windows, fd 1 stays as it is: the reply still follows the request's token, so nothing
+/// printed before it is taken for the reply.
 #[cfg(not(unix))]
 fn private_stdout() -> std::io::Result<Box<dyn std::io::Write>> {
     Ok(Box::new(std::io::stdout()))

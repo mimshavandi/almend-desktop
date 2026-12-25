@@ -8,7 +8,10 @@
 //! - **Framing**: the app writes a JSON header frame ([`Request`]: the file's name and length)
 //!   and then the file's bytes on the helper's input; the helper answers with one JSON frame
 //!   ([`Reply`]) and ends. Every frame is a 4-byte little-endian length and that many bytes,
-//!   with the length capped before anything is allocated, on both sides.
+//!   with the length capped before anything is allocated, on both sides. The reply frame
+//!   comes right after a random token that the request carried: the app ignores whatever the
+//!   helper's output holds before it, so text a dependency prints while it reads a hostile
+//!   file can never pass for the reply (on Unix the helper also points fd 1 at `/dev/null`).
 //! - **Limits**: the app polls the helper and kills it at a wall-clock limit and at a
 //!   resident-memory limit ([`Limits`]); on Linux the helper also caps its own address space.
 //! - **No files, no network**: the helper opens nothing (the bytes arrive on its input) and has
@@ -40,6 +43,51 @@ const MAX_REPLY: usize = 16 * 1024 * 1024;
 struct Request {
     name: String,
     len: u32,
+    /// [`TOKEN_HEX`] lowercase hex digits, written just before the reply.
+    token: String,
+}
+
+/// The token's length in hex digits (128 bits).
+const TOKEN_HEX: usize = 32;
+
+/// A token nobody can guess: the hasher's keys come from the system's random source, and the
+/// helper's input (where it travels) is never part of what a document can print.
+fn new_token() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let half = || {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
+        );
+        h.finish()
+    };
+    format!("{:016x}{:016x}", half(), half())
+}
+
+/// Skips `r` up to and including `token`, at most `cap` bytes before it.
+fn skip_to(r: &mut impl Read, token: &[u8], cap: usize) -> io::Result<()> {
+    let mut window: Vec<u8> = Vec::with_capacity(token.len());
+    let mut skipped = 0usize;
+    let mut byte = [0u8; 1];
+    loop {
+        r.read_exact(&mut byte)?;
+        if window.len() == token.len() {
+            window.remove(0);
+            skipped += 1;
+            if skipped > cap {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "no reply in the reader's output",
+                ));
+            }
+        }
+        window.push(byte[0]);
+        if window == token {
+            return Ok(());
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -87,6 +135,14 @@ pub fn serve(input: &mut impl Read, output: &mut impl Write) -> io::Result<()> {
     let header = read_frame(input, MAX_HEADER)?;
     let request: Request = serde_json::from_slice(&header)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    if request.token.len() != TOKEN_HEX
+        || !request
+            .token
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "bad token"));
+    }
     let reply = if request.len as usize > MAX_FILE_BYTES {
         Reply::Failed {
             error: DocError::TooLarge,
@@ -108,6 +164,7 @@ pub fn serve(input: &mut impl Read, output: &mut impl Write) -> io::Result<()> {
         }
     };
     let json = serde_json::to_vec(&reply).map_err(io::Error::other)?;
+    output.write_all(request.token.as_bytes())?;
     write_frame(output, &json)?;
     output.flush()
 }
@@ -286,9 +343,11 @@ impl Client {
         let mut child = Running(cmd.spawn().map_err(|_| DocError::NoReader)?);
         let mut stdin = child.0.stdin.take().ok_or(DocError::NoReader)?;
         let mut stdout = child.0.stdout.take().ok_or(DocError::NoReader)?;
+        let token = new_token();
         let request = serde_json::to_vec(&Request {
             name: name.to_owned(),
             len: u32::try_from(bytes.len()).map_err(|_| DocError::TooLarge)?,
+            token: token.clone(),
         })
         .map_err(|_| DocError::NoReader)?;
         let (tx, rx) = std::sync::mpsc::channel();
@@ -302,7 +361,9 @@ impl Client {
             let _ = write_frame(&mut stdin, &request).and_then(|()| stdin.write_all(&input));
         });
         std::thread::spawn(move || {
-            let _ = tx.send(read_frame(&mut stdout, MAX_REPLY));
+            let reply = skip_to(&mut stdout, token.as_bytes(), MAX_REPLY)
+                .and_then(|()| read_frame(&mut stdout, MAX_REPLY));
+            let _ = tx.send(reply);
         });
         let answer = self.wait_for(&mut child.0, &rx, start);
         // Whatever the helper is still doing ends now.

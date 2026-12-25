@@ -132,14 +132,45 @@ fn shell(script: &str) -> Client {
     }))
 }
 
+/// Shell that reads the request's token from the helper's input and prints it, as the real
+/// helper does just before its reply.
+#[cfg(unix)]
+const TOKEN: &str = r#"t=$(head -c 200 | LC_ALL=C grep -ao '"token":"[0-9a-f]*"' | cut -d'"' -f4); printf %s "$t"; "#;
+
 /// A stand-in helper that answers with `json` as its one reply frame.
 #[cfg(unix)]
 fn answering(json: &str) -> Client {
-    let quoted = json.replace('\'', "'\\''");
-    shell(&format!(
-        "printf '\\{:03o}\\000\\000\\000%s' '{quoted}'; sleep 1",
-        json.len()
+    shell(&format!("{TOKEN}{}; sleep 1", frame(json)))
+}
+
+/// Shell that prints `json` as one frame: its length in 4 bytes, then the bytes.
+#[cfg(unix)]
+fn frame(json: &str) -> String {
+    format!(
+        "printf '\\{:03o}\\000\\000\\000%s' '{}'",
+        json.len(),
+        json.replace('\'', "'\\''")
+    )
+}
+
+/// Text printed before the reply (a dependency that prints while it reads) is not the
+/// reply, even when it is a well-formed frame; the frame after the token is.
+#[cfg(unix)]
+#[test]
+fn what_the_helper_prints_before_its_reply_is_never_taken_for_it() {
+    let file = pdf("The quarterly report shows revenue");
+    let forged = r#"{"kind":"read","text":{"text":"forged","pages":1,"notes":[]}}"#;
+    let real = r#"{"kind":"failed","error":"Encrypted"}"#;
+    let got = shell(&format!(
+        "{}; {TOKEN}{}; sleep 1",
+        frame(forged),
+        frame(real)
     ))
+    .extract("a.pdf", &file);
+    assert_eq!(got, Err(DocError::Encrypted));
+    // Without the token there is no reply at all.
+    let got = shell(&format!("{}; sleep 1", frame(forged))).extract("a.pdf", &file);
+    assert!(matches!(got, Err(DocError::Unreadable(_))), "{got:?}");
 }
 
 #[cfg(unix)]
@@ -201,11 +232,13 @@ fn a_helper_that_stops_without_answering_is_reported() {
 #[test]
 fn an_answer_that_is_not_one_is_refused() {
     // 4-byte length 2, then `{}`: not a reply.
-    let got = shell("printf '\\002\\000\\000\\000{}'; sleep 1")
-        .extract("a.pdf", &pdf("The quarterly report shows revenue"));
+    let got = shell(&format!(
+        "{TOKEN}printf '\\002\\000\\000\\000{{}}'; sleep 1"
+    ))
+    .extract("a.pdf", &pdf("The quarterly report shows revenue"));
     assert!(matches!(got, Err(DocError::Unreadable(_))), "{got:?}");
     // A length far over the limit is never allocated.
-    let got = shell("printf '\\377\\377\\377\\177'; sleep 1")
+    let got = shell(&format!("{TOKEN}printf '\\377\\377\\377\\177'; sleep 1"))
         .extract("a.pdf", &pdf("The quarterly report shows revenue"));
     assert!(matches!(got, Err(DocError::Unreadable(_))), "{got:?}");
 }
@@ -287,7 +320,7 @@ fn a_refusal_from_the_helper_is_believed_only_as_plain_words() {
 #[test]
 fn a_frame_that_promises_more_than_it_sends_is_refused() {
     // Says 1 MiB, sends 3 bytes, ends.
-    let got = shell("printf '\\000\\000\\020\\000abc'")
+    let got = shell(&format!("{TOKEN}printf '\\000\\000\\020\\000abc'"))
         .extract("a.pdf", &pdf("The quarterly report shows revenue"));
     assert!(matches!(got, Err(DocError::Unreadable(_))), "{got:?}");
 }
