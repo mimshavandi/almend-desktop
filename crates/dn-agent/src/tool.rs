@@ -172,6 +172,29 @@ pub trait ToolExecutor: Send + Sync {
     }
 }
 
+/// A shared executor is an executor: a wrapper can hold one the run's other parts also hold.
+impl<T: ToolExecutor + ?Sized> ToolExecutor for std::sync::Arc<T> {
+    fn tools(&self) -> Vec<ToolSpec> {
+        (**self).tools()
+    }
+
+    fn execute<'a>(
+        &'a self,
+        call: &'a ToolCall,
+        ctx: &'a ToolContext,
+    ) -> BoxFuture<'a, Result<ToolOutput, CoreError>> {
+        (**self).execute(call, ctx)
+    }
+
+    fn run_finished(&self, run_id: dn_core::Id) {
+        (**self).run_finished(run_id);
+    }
+
+    fn is_own_tool(&self, name: &str) -> bool {
+        (**self).is_own_tool(name)
+    }
+}
+
 /// No tools: the loop degenerates to a single streamed model reply.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NoTools;

@@ -4,7 +4,7 @@
 //! [`SearchingTools`] wraps the run's executor, so every call still goes through it: the
 //! approval gate, risk levels and narrowing are exactly as for any tool. It only changes
 //! which tool schemas are sent:
-//! - up to `cap` tools in all: every tool, and no `search_tools`;
+//! - up to `cap` tools in all, or none of them searchable: every tool, and no `search_tools`;
 //! - more: the always-on tools, the ones found so far this run (at most `cap`, the latest
 //!   kept), and `search_tools`. A found tool is offered from the next step on.
 //!
@@ -66,9 +66,13 @@ impl<E: ToolExecutor> SearchingTools<E> {
         }
     }
 
-    /// Whether this run searches: it has more tools than the cap.
+    /// Whether this run searches: it has more tools than the cap, and some of them are
+    /// searchable (a run of only always-on tools has nothing for `search_tools` to find).
     fn searching(&self, all: &[ToolSpec]) -> bool {
         all.len() > self.cap
+            && all
+                .iter()
+                .any(|s| !(self.always_on)(s) && s.name != SEARCH_TOOL)
     }
 
     fn found(&self) -> std::sync::MutexGuard<'_, VecDeque<String>> {
@@ -391,6 +395,32 @@ mod tests {
             .await
             .unwrap();
         assert!(out.is_error);
+    }
+
+    #[tokio::test]
+    async fn over_the_cap_with_nothing_searchable_nothing_changes_and_there_is_no_search() {
+        // Only always-on tools: more than the cap, but nothing for `search_tools` to find.
+        let own: Vec<ToolSpec> = catalogue()
+            .into_iter()
+            .filter(|s| !s.name.starts_with("mcp__"))
+            .collect();
+        let t = SearchingTools::new(Fixed(own.clone()), builtin(), 0);
+        assert_eq!(names(&t.tools()), names(&own));
+        assert!(!names(&t.tools()).contains(&SEARCH_TOOL));
+    }
+
+    #[tokio::test]
+    async fn a_shared_executor_wrapped_in_search_still_runs_its_calls() {
+        let shared: std::sync::Arc<dyn ToolExecutor> = std::sync::Arc::new(Fixed(catalogue()));
+        let t = SearchingTools::new(shared, builtin(), 2);
+        let out = t
+            .execute(&call("mcp__mail__send", serde_json::json!({})), &ctx())
+            .await
+            .unwrap();
+        assert_eq!(
+            format!("{:?}", out.content),
+            format!("{:?}", ToolOutput::text("ran mcp__mail__send").content)
+        );
     }
 
     #[tokio::test]
