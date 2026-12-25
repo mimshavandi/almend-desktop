@@ -1041,6 +1041,20 @@ impl<'c> ArtifactStore<'c> {
         self.purge(Some(conversation_id))
     }
 
+    /// The conversations that have artifacts, deleted artifacts included: for the start-up sweep
+    /// of what a conversation that no longer exists left behind.
+    pub fn conversation_ids(&self) -> Result<Vec<Id>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT DISTINCT conversation_id FROM artifact_artifacts")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(parse_id(&row?)?);
+        }
+        Ok(out)
+    }
+
     /// Permanently deletes every artifact and version ("Delete all local data"). Returns how
     /// many artifacts went.
     pub fn delete_all(&self) -> Result<usize> {

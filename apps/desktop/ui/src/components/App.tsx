@@ -196,6 +196,8 @@ function Shell({
   /** Incognito chats that were left and not yet deleted (a failure keeps one here to try again). */
   const incognitoLeftRef = useRef<Set<Id>>(new Set());
   const incognitoBusyRef = useRef<Set<Id>>(new Set());
+  /** Chats whose failed deletion was already said: a retry that fails again stays quiet. */
+  const incognitoToldRef = useRef<Set<Id>>(new Set());
   // Unsaved project edits survive a look at a chat and back.
   const [projectDrafts, setProjectDrafts] = useState<Record<Id, ProjectDraft>>({});
   const [view, setView] = useState<View>({ kind: "chat" });
@@ -478,8 +480,8 @@ function Shell({
 
   /**
    * Deletes an incognito chat for good (no Undo). A chat that is already gone counts as deleted. A
-   * failure is said and the chat stays in the "left" set: it is tried again when another chat is
-   * opened, and the next start deletes it at the latest.
+   * failure is said once and the chat stays in the "left" set: it is tried again when another chat
+   * is opened (quietly, unless it works), and the next start deletes it at the latest.
    */
   const discardIncognito = useCallback(
     async (id: Id) => {
@@ -488,9 +490,15 @@ function Shell({
       try {
         await api.discardIncognitoChat(id);
         incognitoLeftRef.current.delete(id);
+        incognitoToldRef.current.delete(id);
       } catch (e) {
-        if (isIpcError(e) && e.code === "not_found") incognitoLeftRef.current.delete(id);
-        else toast({ tone: "error", title: `Couldn't delete the incognito chat. ${errorMessage(e)}` });
+        if (isIpcError(e) && e.code === "not_found") {
+          incognitoLeftRef.current.delete(id);
+          incognitoToldRef.current.delete(id);
+        } else if (!incognitoToldRef.current.has(id)) {
+          incognitoToldRef.current.add(id);
+          toast({ tone: "error", title: `Couldn't delete the incognito chat. ${errorMessage(e)}` });
+        }
       } finally {
         incognitoBusyRef.current.delete(id);
       }
@@ -875,8 +883,11 @@ function Shell({
       return;
     }
     await refreshConversations();
-    void open(id);
     incognitoOpenRef.current = id;
+    await open(id);
+    // After the note, the dialog hands focus back to the button that opened it: the person came
+    // to type, so it goes to the new chat's field.
+    window.requestAnimationFrame(() => composerRef.current?.focus());
   }, [api, open, refreshConversations, toast]);
 
   /** The sidebar button: the one-time note first, then the chat. */
@@ -1753,12 +1764,12 @@ function Shell({
           />
         )}
         {view.kind === "chat" && activeConversation?.incognito === true && (
-          <div className="approval-elsewhere" data-testid="incognito-banner">
+          <section className="incognito-banner" aria-label="Incognito chat" data-testid="incognito-banner">
             <InlineMessage tone="info">
               Incognito chat. Nothing in it is remembered, searched or synced. It is deleted for good when you open
               another chat or close Almend.
             </InlineMessage>
-          </div>
+          </section>
         )}
         <ConfirmDialog
           open={incognitoNote}

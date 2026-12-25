@@ -464,6 +464,30 @@ pub fn restore(state: &AppState, conversation_id: Id, file_id: Id) -> IpcResult<
     Ok(f)
 }
 
+/// Every chat that has files: by a row, or by a folder of copies (one a failed deletion left
+/// without its rows). For the start-up sweep of what a chat that no longer exists left behind.
+pub fn conversation_ids(conn: &Connection, root: Option<&Path>) -> dn_store::Result<Vec<Id>> {
+    let mut stmt = conn.prepare("SELECT DISTINCT conversation_id FROM app_chat_files")?;
+    let mut out: Vec<Id> = stmt
+        .query_map([], |r| parse_id(r.get(0)?))?
+        .collect::<rusqlite::Result<_>>()?;
+    if let Some(root) = root
+        && let Ok(dirs) = std::fs::read_dir(root)
+    {
+        for entry in dirs.flatten() {
+            if let Some(id) = entry
+                .file_name()
+                .to_str()
+                .and_then(|n| parse_id(n.to_string()).ok())
+                && !out.contains(&id)
+            {
+                out.push(id);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Forgets a purged chat's files: rows and the folder of copies. Idempotent.
 pub fn forget_chat(
     conn: &Connection,

@@ -468,6 +468,31 @@ pub fn get_conversation(conn: &Connection, id: Id) -> Result<Conversation> {
     }
 }
 
+/// Whether the chat is an incognito one, found even when it was deleted and is waiting for its
+/// purge (unlike [`get_conversation`]). `NotFound` when there is no such row at all.
+pub fn is_incognito_chat(conn: &Connection, id: Id) -> Result<bool> {
+    conn.query_row(
+        "SELECT incognito FROM store_conversations WHERE id = ?1",
+        [id.to_string()],
+        |r| r.get::<_, i64>(0),
+    )
+    .optional()?
+    .map(|v| v == 1)
+    .ok_or_else(|| StoreError::NotFound(format!("conversation {id}")))
+}
+
+/// Whether a conversation row exists, deleted or not.
+pub fn conversation_exists(conn: &Connection, id: Id) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM store_conversations WHERE id = ?1",
+            [id.to_string()],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
 /// The person's own title: it is theirs, so removal never resets it (ADR-0022).
 pub fn rename_conversation(conn: &Connection, id: Id, title: &str) -> Result<()> {
     touch(conn, id, "title = ?2, title_origins = NULL", title)
@@ -634,6 +659,8 @@ pub fn purge_incognito_chat(conn: &Connection, id: Id) -> Result<bool> {
         [&id],
     )?;
     tx.commit()?;
+    // As every other purge: the deleted text doesn't linger in old WAL frames.
+    crate::checkpoint(conn);
     Ok(true)
 }
 

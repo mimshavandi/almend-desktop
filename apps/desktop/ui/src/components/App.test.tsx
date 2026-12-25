@@ -1842,6 +1842,10 @@ describe("App", () => {
       await waitFor(() => expect((start as HTMLButtonElement).disabled).toBe(false));
       fireEvent.click(start);
       expect(await screen.findByTestId("incognito-banner")).toBeTruthy();
+      // The banner is a named region with its text announced as a status, and the field is ready.
+      const region = screen.getByRole("region", { name: "Incognito chat" });
+      expect(within(region).getByRole("status").textContent).toMatch(/deleted for good/);
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("Message")));
       expect(convs.map((c) => c.incognito)).toEqual([true]);
       expect((await api.getSettings()).incognito_intro_seen).toBe(true);
       // The row says so to everyone, including a screen reader.
@@ -1907,7 +1911,14 @@ describe("App", () => {
       fireEvent.click(screen.getByTestId("new-chat"));
       expect(await screen.findByText(/Couldn't delete the incognito chat/)).toBeTruthy();
       expect(discarded).toEqual([]);
-      // Any chat opened afterwards tries again.
+      // Any chat opened afterwards tries again, and a retry that fails again stays quiet.
+      fireEvent.click(screen.getByTestId("new-chat"));
+      await waitFor(() => expect(screen.getAllByText(/Couldn't delete the incognito chat/).length).toBeGreaterThan(0));
+      await new Promise((r) => setTimeout(r, 50));
+      const told = screen.getAllByText(/Couldn't delete the incognito chat/).length;
+      fireEvent.click(screen.getByTestId("new-chat"));
+      await new Promise((r) => setTimeout(r, 50));
+      expect(screen.getAllByText(/Couldn't delete the incognito chat/).length).toBe(told);
       fail = false;
       fireEvent.click(screen.getByTestId("new-chat"));
       await waitFor(() => expect(discarded).toEqual([secret]));
