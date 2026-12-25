@@ -1824,3 +1824,61 @@ async fn a_single_read_and_a_write_before_reads_run_in_order() {
     let log = tools.log.lock().unwrap().clone();
     assert_eq!(&log[..2], ["start write_c", "end write_c"]);
 }
+
+#[tokio::test]
+async fn cancelling_while_reads_run_together_closes_every_started_call() {
+    // The reads wait for a partner that never comes (one read, one slow wait): cancel first.
+    let model = ScriptedModel::new(vec![vec![
+        call("c0", "read_a", json!({})),
+        call("c1", "read_b", json!({})),
+        done(FinishReason::ToolCalls, 5, 5),
+    ]]);
+    // A barrier of 3 can't be reached by the two reads.
+    struct Stuck(ParallelTools);
+    impl ToolExecutor for Stuck {
+        fn tools(&self) -> Vec<ToolSpec> {
+            self.0.tools()
+        }
+        fn is_read_only(&self, _: &str) -> bool {
+            true
+        }
+        fn execute<'a>(
+            &'a self,
+            _call: &'a ToolCall,
+            _ctx: &'a ToolContext,
+        ) -> BoxFuture<'a, Result<ToolOutput, CoreError>> {
+            Box::pin(std::future::pending())
+        }
+    }
+    let tools = Stuck(ParallelTools::new());
+    let cancel = CancelToken::new();
+    let c2 = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        c2.cancel();
+    });
+    let mut started = Vec::new();
+    let mut finished = Vec::new();
+    let out = run_loop(
+        &model,
+        &tools,
+        &cfg(),
+        history(),
+        &cancel,
+        &mut |e| match e {
+            AgentEvent::ToolCallStarted { call, .. } => started.push(call.id.clone()),
+            AgentEvent::ToolCallFinished { call_id, .. } => finished.push(call_id.clone()),
+            _ => {}
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.result.stop, StopReason::Cancelled);
+    assert_eq!(started, ["c0", "c1"]);
+    // Every call has its result, and the later started card is closed.
+    assert_eq!(
+        out.messages.iter().filter(|m| m.role == Role::Tool).count(),
+        2
+    );
+    assert!(finished.contains(&"c1".to_string()), "{finished:?}");
+}

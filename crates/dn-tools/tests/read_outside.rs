@@ -409,5 +409,19 @@ async fn only_a_read_tier_tool_is_read_only_for_the_loop() {
     assert!(ex.is_read_only(READ));
     assert!(!ex.is_read_only(POST));
     assert!(!ex.is_read_only(NOTE));
+    // A read tool the person set to ask, or to ask once a chat, comes up alone and in order.
+    for policy in [
+        ApprovalPolicy::AlwaysAsk,
+        ApprovalPolicy::AskOncePerConversation,
+    ] {
+        ex.set_overrides(HashMap::from([(
+            READ.to_owned(),
+            CapabilityOverride {
+                approval: Some(policy),
+                ..Default::default()
+            },
+        )]));
+        assert!(!ex.is_read_only(READ), "{policy:?}");
+    }
     assert!(!ex.is_read_only("no_such_tool"));
 }

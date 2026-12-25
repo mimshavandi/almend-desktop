@@ -849,6 +849,14 @@ async fn run(
                                 &ToolOutput::error("Cancelled by the user."),
                             ));
                         }
+                        // The calls after it in this group had started too: close their cards.
+                        for c in &calls[idx + 1..k] {
+                            on_event(AgentEvent::ToolCallFinished {
+                                step,
+                                call_id: c.id.clone(),
+                                output: ToolOutput::error("Cancelled by the user."),
+                            });
+                        }
                         return Ok(outcome(
                             messages,
                             meter,
