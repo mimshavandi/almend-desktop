@@ -292,20 +292,22 @@ impl Client {
         })
         .map_err(|_| DocError::NoReader)?;
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::scope(|scope| {
-            // The helper may stop before reading everything (a kill, a crash): the writer's
-            // failure is then not the answer, the missing reply is.
-            scope.spawn(move || {
-                let _ = write_frame(&mut stdin, &request).and_then(|()| stdin.write_all(bytes));
-            });
-            scope.spawn(move || {
-                let _ = tx.send(read_frame(&mut stdout, MAX_REPLY));
-            });
-            let answer = self.wait_for(&mut child.0, &rx, start);
-            // Whatever the helper is still doing ends now, so neither thread waits for it.
-            let _ = child.0.kill();
-            answer
-        })
+        // The pipes are fed and drained on threads of their own that the read never waits
+        // for: a process the helper started could keep them open after the helper is gone,
+        // and the time limit must still end the read. Such a thread ends when the pipe does.
+        // The helper may stop before reading everything (a kill, a crash): the writer's
+        // failure is then not the answer, the missing reply is.
+        let input = bytes.to_vec();
+        std::thread::spawn(move || {
+            let _ = write_frame(&mut stdin, &request).and_then(|()| stdin.write_all(&input));
+        });
+        std::thread::spawn(move || {
+            let _ = tx.send(read_frame(&mut stdout, MAX_REPLY));
+        });
+        let answer = self.wait_for(&mut child.0, &rx, start);
+        // Whatever the helper is still doing ends now.
+        let _ = child.0.kill();
+        answer
     }
 
     /// Polls the helper until it answers or passes a limit (then kills it).
@@ -327,7 +329,11 @@ impl Client {
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             }
             if child.try_wait().ok().flatten().is_some() {
-                // It has ended: its answer, or the end of its output, is next.
+                // It has ended: its answer, or the end of its output, is next, unless something
+                // it started holds the output open. The time limit still applies.
+                if start.elapsed() > self.limits.wall {
+                    return Err(DocError::TooSlow);
+                }
                 continue;
             }
             sys.refresh_processes_specifics(

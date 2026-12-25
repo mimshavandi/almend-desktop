@@ -153,6 +153,23 @@ fn a_helper_that_runs_too_long_is_killed() {
     assert!(start.elapsed() < Duration::from_secs(10));
 }
 
+/// A helper that ends but leaves a child holding its stdin and stdout open: the read still
+/// ends at the time limit, and the app doesn't wait for that child.
+#[cfg(unix)]
+#[test]
+fn a_helper_that_leaves_a_child_holding_its_pipes_still_ends_at_the_time_limit() {
+    let c = shell("sleep 30 & exit 0").limited_to(Limits {
+        wall: Duration::from_millis(400),
+        ..Limits::default()
+    });
+    let start = std::time::Instant::now();
+    assert_eq!(
+        c.extract("a.pdf", &pdf("The quarterly report shows revenue")),
+        Err(DocError::TooSlow)
+    );
+    assert!(start.elapsed() < Duration::from_secs(10));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_helper_that_uses_too_much_memory_is_killed() {
