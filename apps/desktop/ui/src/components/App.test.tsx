@@ -267,7 +267,7 @@ function fakeApi() {
     keychain: { state: "ok" },
     settings,
     chat_model: null,
-    chat_model_tools: true,
+    models_without_tools: [],
     compute: null,
   });
   let tourState: TourState = { status: "new", done: [], hidden: false, collapsed: false };
@@ -1032,6 +1032,21 @@ describe("App", () => {
       expect(screen.getByTestId("artifact-pane")).toBeTruthy();
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  it("says a model can't make artifacts only for the chat's own model", async () => {
+    for (const [without, shown] of [
+      [["local:dev-fake"], true],
+      [["byok:anthropic:other"], false],
+    ] as const) {
+      const { api } = fakeApi();
+      const base = await api.listModels();
+      api.listModels = async () => ({ ...base, chat_model: "local:dev-fake", models_without_tools: [...without] });
+      const { unmount } = render(<App api={api} />);
+      expect(await screen.findByText("What can I help with?")).toBeTruthy();
+      await waitFor(() => expect(screen.queryByTestId("artifacts-notice") !== null).toBe(shown));
+      unmount();
     }
   });
 
