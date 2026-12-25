@@ -37,6 +37,13 @@ describe("Reasoning (#1544)", () => {
     expect(screen.getByText("The start of the notes is left out.")).toBeTruthy();
   });
 
+  it("can be reached with the keyboard when it scrolls", () => {
+    render(<Reasoning notes={{ text: "a", cut: false }} />);
+    const text = screen.getByTestId("reasoning-text");
+    expect(text.tabIndex).toBe(0);
+    expect(screen.getByRole("region", { name: "Reasoning" })).toBe(text);
+  });
+
   it("is not a live region: its text is not announced as it grows", () => {
     const { container } = render(<Reasoning notes={{ text: "a", cut: false }} />);
     expect(container.querySelector("[aria-live], [role=status], [role=alert]")).toBeNull();

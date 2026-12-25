@@ -21,8 +21,9 @@ export function Reasoning({ notes }: { notes: Notes }) {
         <span className="answer-detail-title">Reasoning</span>
         <span className="dn-help">The model's notes, not checked</span>
       </summary>
-      <div className="answer-notes" dir="auto" data-testid="reasoning-text">
-        {notes.cut && <p className="dn-help">The start of the notes is left out.</p>}
+      {notes.cut && <p className="dn-help">The start of the notes is left out.</p>}
+      {/* A scrolling block: focusable, so the keyboard can reach text below the fold. */}
+      <div className="answer-notes" dir="auto" tabIndex={0} role="region" aria-label="Reasoning" data-testid="reasoning-text">
         {notes.text}
       </div>
     </details>

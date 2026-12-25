@@ -35,6 +35,8 @@ export interface RunActivity {
   writing: { name: string; bytes: number } | null;
   /** The last thing that arrived was reasoning: the model is thinking, not writing the answer. */
   thinking: boolean;
+  /** `since` is when the answer began; false for a chat opened mid-answer, where it is when it was opened. */
+  startKnown: boolean;
 }
 
 /**
@@ -137,13 +139,14 @@ function applyRecord(
   at: number,
 ): Pick<ChatState, "notes" | "took"> {
   if (ev.type === "reasoning_delta") {
-    const have = state.notes[ev.message_id] ?? { text: "", cut: false };
+    // Notes first seen in a chat reopened mid-answer lack their start, and say so.
+    const have = state.notes[ev.message_id] ?? { text: "", cut: activity !== null && activity.id === ev.message_id && !activity.startKnown };
     const joined = have.text + ev.text;
     const notes: Notes =
       joined.length > MAX_NOTES ? { text: joined.slice(joined.length - MAX_NOTES), cut: true } : { text: joined, cut: have.cut };
     return { notes: { ...state.notes, [ev.message_id]: notes }, took: state.took };
   }
-  if (isTerminal(ev) && activity !== null && activity.id === ev.message_id) {
+  if (isTerminal(ev) && activity !== null && activity.id === ev.message_id && activity.startKnown) {
     return { notes: state.notes, took: { ...state.took, [ev.message_id]: Math.max(0, at - activity.since) } };
   }
   return { notes: state.notes, took: state.took };
@@ -258,7 +261,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         // A chat reopened mid-answer counts from now: what came before isn't known.
         activity:
           streaming !== undefined && action.at !== undefined
-            ? { id: streaming.id, since: action.at, lastAt: action.at, reasoning: 0, loading: null, writing: null, thinking: false }
+            ? { id: streaming.id, since: action.at, lastAt: action.at, reasoning: 0, loading: null, writing: null, thinking: false, startKnown: false }
             : null,
       };
     }
@@ -283,7 +286,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       const buffered = state.pending[assistant.id] ?? [];
       let tools = state.tools;
       let sum: Pick<ChatState, "summary" | "summarising"> = state;
-      let activity: RunActivity | null = { id: assistant.id, since: action.at, lastAt: action.at, reasoning: 0, loading: null, writing: null, thinking: false };
+      let activity: RunActivity | null = { id: assistant.id, since: action.at, lastAt: action.at, reasoning: 0, loading: null, writing: null, thinking: false, startKnown: true };
       let record: Pick<ChatState, "notes" | "took"> = state;
       for (const ev of buffered) {
         assistant = applyEvent(assistant, ev);
