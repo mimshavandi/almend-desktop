@@ -1169,7 +1169,7 @@ fn start(
         .is_ok_and(|s| crate::origins::locality(&s, &model) != dn_core::origin::Locality::Cloud)
     {
         Arc::new(dn_agent::SearchingTools::new(
-            tools,
+            SharedTools(tools),
             Box::new(|s| !s.name.starts_with("mcp__")),
             LOCAL_TOOL_CAP,
         ))
@@ -1343,6 +1343,31 @@ fn native_web_search(state: &AppState, model: &ModelRef) -> Option<dn_core::chat
     on.then_some(dn_core::chat::NativeWebSearch {
         max_uses: NATIVE_SEARCH_MAX_USES,
     })
+}
+
+/// A run's tools held by a wrapper that takes its executor by value.
+struct SharedTools(Arc<dyn ToolExecutor>);
+
+impl ToolExecutor for SharedTools {
+    fn tools(&self) -> Vec<dn_core::chat::ToolSpec> {
+        self.0.tools()
+    }
+
+    fn execute<'a>(
+        &'a self,
+        call: &'a dn_core::chat::ToolCall,
+        ctx: &'a dn_agent::ToolContext,
+    ) -> dn_agent::BoxFuture<'a, Result<dn_agent::ToolOutput, CoreError>> {
+        self.0.execute(call, ctx)
+    }
+
+    fn run_finished(&self, run_id: Id) {
+        self.0.run_finished(run_id);
+    }
+
+    fn is_own_tool(&self, name: &str) -> bool {
+        self.0.is_own_tool(name)
+    }
 }
 
 /// The most connected-server tools a local model is offered at once (found by searching).

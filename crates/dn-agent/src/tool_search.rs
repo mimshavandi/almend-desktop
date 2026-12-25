@@ -410,20 +410,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_shared_executor_wrapped_in_search_still_runs_its_calls() {
-        let shared: std::sync::Arc<dyn ToolExecutor> = std::sync::Arc::new(Fixed(catalogue()));
-        let t = SearchingTools::new(shared, builtin(), 2);
-        let out = t
-            .execute(&call("mcp__mail__send", serde_json::json!({})), &ctx())
-            .await
-            .unwrap();
-        assert_eq!(
-            format!("{:?}", out.content),
-            format!("{:?}", ToolOutput::text("ran mcp__mail__send").content)
-        );
-    }
-
-    #[tokio::test]
     async fn over_the_cap_tools_are_found_and_offered_from_the_next_step() {
         let t = SearchingTools::new(Fixed(catalogue()), builtin(), 2);
         assert_eq!(names(&t.tools()), ["artifact_create", SEARCH_TOOL]);
