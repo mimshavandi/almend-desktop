@@ -553,8 +553,9 @@ pub struct ModelCatalog {
     /// The model chat uses now: the Chat slot's model when it resolves (#219: never an
     /// automatic pick); `None` otherwise.
     pub chat_model: Option<String>,
-    /// Whether `chat_model` makes tool calls (without them the model can't make artifacts).
-    pub chat_model_tools: bool,
+    /// The `model_ref`s in `models` that make no tool calls (or aren't known to): without
+    /// them a model can't make artifacts. The artifact pane checks the open chat's own model.
+    pub models_without_tools: Vec<String>,
     /// Where local models run on this computer (T-INF-24): shown above the local models, so
     /// running on the processor is a stated mode. `None` when local models are off.
     pub compute: Option<LocalCompute>,
@@ -682,6 +683,15 @@ pub fn catalog(
         .as_ref()
         .map(|l| l.rows())
         .unwrap_or_default();
+    let models_without_tools = models
+        .iter()
+        .filter(|m| {
+            m.model_ref
+                .parse()
+                .map_or(true, |r: ModelRef| !registry.supports_tools(&r))
+        })
+        .map(|m| m.model_ref.clone())
+        .collect();
     ModelCatalog {
         slots: SLOTS.iter().filter(|s| s.shown).cloned().collect(),
         models,
@@ -692,7 +702,7 @@ pub fn catalog(
         keychain: keys.status.clone(),
         settings: settings.clone(),
         chat_model: None,
-        chat_model_tools: false,
+        models_without_tools,
         compute: registry
             .local
             .as_ref()
@@ -842,6 +852,32 @@ mod tests {
         assert!(!reg.supports_tools(&"remote:gone:m".parse().unwrap()));
         assert!(reg.supports_tools(&"remote:lan:tools".parse().unwrap()));
         assert!(reg.supports_tools(&"byok:openai:gpt-5".parse().unwrap()));
+    }
+
+    #[test]
+    fn the_catalog_names_the_models_that_make_no_tool_calls() {
+        let keys = Keys::memory();
+        keys.set("anthropic", &Secret::new("x")).unwrap();
+        let reg = ModelRegistry::default();
+        let settings = Settings {
+            remote_servers: vec![remote(
+                "lan",
+                "http://192.168.1.2:11434/v1",
+                vec![
+                    rm("tools", Some(true), None),
+                    rm("plain", Some(false), None),
+                ],
+            )],
+            ..Default::default()
+        };
+        reg.set_remote_servers(&settings.remote_servers);
+        let c = catalog(&reg, "test", &check(&keys, &settings), &settings);
+        assert!(
+            c.models
+                .iter()
+                .any(|m| m.model_ref.starts_with("byok:anthropic:"))
+        );
+        assert_eq!(c.models_without_tools, vec!["remote:lan:plain".to_string()]);
     }
 
     #[test]
