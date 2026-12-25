@@ -21,9 +21,14 @@ use std::time::Instant;
 
 /// Most the page content (and forms, which draw like pages) may unpack to, in all: real text
 /// pages are a few kilobytes. The extractor's memory for it was measured: about 4 bytes for
-/// each byte of prose, and up to about 100 for a page of one-letter text operators, so this
-/// is below what the helper's memory limit (1 GiB) lets through even for those.
+/// each byte of prose, and up to about 100 for a page of one-letter text operators. On Linux
+/// the helper's address space is capped, so 8 MiB (about 760 MB at worst) stays below the
+/// 1 GiB memory limit. Elsewhere only the app's 50 ms poll enforces that limit (#1199), so
+/// the cap is 4 MiB (about 380 MB at worst), leaving room for growth between two polls.
+#[cfg(target_os = "linux")]
 const MAX_CONTENT_BYTES: u64 = 8 * 1024 * 1024;
+#[cfg(not(target_os = "linux"))]
+const MAX_CONTENT_BYTES: u64 = 4 * 1024 * 1024;
 /// Most any other stream data that isn't a picture (fonts, character maps) may unpack to.
 const MAX_OTHER_BYTES: u64 = 8 * 1024 * 1024;
 /// ... and any one stream, or all of them together: 16 MiB.
