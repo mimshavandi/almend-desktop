@@ -1260,6 +1260,12 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .model-picker-label { min-width: 0; overflow-wrap: anywhere; }
 .model-picker-off { color: var(--dn-color-text-muted); }
 .model-picker-source { display: block; }
+/* Every row keeps the check's column, so all names start at the same edge (ModelPickerByMaker). */
+.model-picker-check { flex: none; display: inline-flex; width: 16px; height: 16px; }
+.model-picker-search { display: flex; align-items: center; gap: var(--dn-space-2); margin: 0 0 var(--dn-space-1); padding: var(--dn-space-1) var(--dn-space-2); border: 1px solid var(--dn-color-border); border-radius: var(--dn-radius-md); color: var(--dn-color-text-muted); }
+.model-picker-search:focus-within { border-color: var(--dn-color-focus, var(--dn-color-border-strong)); }
+.model-picker-search input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--dn-color-text); font: inherit; font-size: var(--dn-text-sm); }
+.model-picker-empty { margin: 0; padding: var(--dn-space-3) var(--dn-space-2); font-size: var(--dn-text-sm); color: var(--dn-color-text-muted); }
 .model-switch { text-align: center; font-size: var(--dn-text-sm); color: var(--dn-color-text-muted); margin: var(--dn-space-2) 0; }
 
 /* Inline blocks (ADR-0034). */

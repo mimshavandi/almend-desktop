@@ -37,7 +37,8 @@ describe("models found on this computer (#1049)", () => {
     expect(groups.map((g) => g.name)).toEqual(["On this device", "Found on this computer"]);
     expect(groups[0]!.options.map((o) => o.ref)).toEqual(["local:qwen3-8b"]);
     const found = groups[1]!.options;
-    expect(found.map((o) => o.label)).toEqual(["Qwen3-30B-A3B · Q4_K_M", "Qwen_Qwen3-30B-A3B · Q4_K_M"]);
+    // bartowski's "Qwen_" prefix is dropped; whose upload it is stays on the second line.
+    expect(found.map((o) => o.label)).toEqual(["Qwen3-30B-A3B · Q4_K_M", "Qwen3-30B-A3B · Q4_K_M"]);
     expect(found.map((o) => o.source)).toEqual(["From Qwen on Hugging Face", "From bartowski on Hugging Face"]);
     expect(groups[0]!.options.every((o) => o.source === null)).toBe(true);
     // Only the files that aren't in Almend's list carry the label (#1248).

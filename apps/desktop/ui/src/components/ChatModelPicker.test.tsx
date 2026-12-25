@@ -8,6 +8,10 @@ import { TooltipProvider } from "./primitives";
 
 afterEach(cleanup);
 
+/** Types into the picker's search; the matches come up as one flat list. */
+const searchFor = (menu: HTMLElement, text: string) =>
+  fireEvent.change(within(menu).getByRole("combobox", { name: "Search models" }), { target: { value: text } });
+
 const LONG = "NVIDIA-Nemotron-3-Nano-Omni-30B-A3B-Reasoning-GGUF";
 
 function catalog(): ModelCatalog {
@@ -47,6 +51,7 @@ describe("ChatModelPicker long names (#1049)", () => {
       </TooltipProvider>,
     );
     const menu = await screen.findByRole("menu");
+    searchFor(menu, "NVIDIA");
     const item = within(menu).getByRole("menuitemradio", { name: new RegExp(LONG) });
     expect(item.querySelector(".model-picker-label")?.textContent).toContain(LONG);
     fireEvent.keyDown(menu, { key: "Escape" });
@@ -96,6 +101,7 @@ describe("ChatModelPicker: Use for new chats", () => {
     picker("local:short", "local:short");
     const menu = await screen.findByRole("menu");
     expect(within(menu).queryByRole("menuitem", { name: /for new chats/ })).toBeNull();
+    searchFor(menu, "Phi");
     const item = within(menu).getByRole("menuitemradio", { name: /Phi-4-mini/ });
     expect(item.textContent).toContain("Default for new chats");
   });
@@ -126,6 +132,7 @@ describe("ChatModelPicker: models not in Almend's list (#1248)", () => {
       </TooltipProvider>,
     );
     const menu = await screen.findByRole("menu");
+    searchFor(menu, "-");
     const long = within(menu).getByRole("menuitemradio", { name: new RegExp(LONG) });
     expect(long.textContent).toContain("Not on list");
     expect(long.textContent).toContain("(not on almend's list)");
