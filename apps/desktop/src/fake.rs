@@ -511,6 +511,9 @@ impl ChatModel for FakeChatModel {
             drop_after: asked
                 .contains("drop the stream")
                 .then_some(DROP_AFTER_CHUNKS),
+            quiet: asked
+                .contains("go quiet")
+                .then_some((QUIET_AFTER_CHUNKS, QUIET_FOR)),
             sent: 0,
             done_reason: FinishReason::Stop,
             done: false,
@@ -522,12 +525,18 @@ impl ChatModel for FakeChatModel {
 const FIRST_TOKEN_WAIT: Duration = Duration::from_millis(3_000);
 /// "drop the stream": the connection dies after this many chunks.
 const DROP_AFTER_CHUNKS: usize = 8;
+/// "go quiet": after this many chunks nothing arrives for [`QUIET_FOR`], as while a model
+/// writes a long tool call that the stream doesn't show (#1541).
+const QUIET_AFTER_CHUNKS: usize = 6;
+const QUIET_FOR: Duration = Duration::from_millis(8_000);
 
 struct FakeStream {
     /// Silence before the first chunk, once.
     first_wait: Option<Duration>,
     /// The stream fails after this many chunks.
     drop_after: Option<usize>,
+    /// Once, after this many chunks, nothing arrives for this long.
+    quiet: Option<(usize, Duration)>,
     sent: usize,
     chunks: VecDeque<String>,
     tool_call: Option<ToolCall>,
@@ -555,6 +564,18 @@ impl futures_core::Stream for FakeStream {
             }
             self.sleep = None;
             self.first_wait = None;
+        }
+        if let Some((after, wait)) = self.quiet
+            && self.sent >= after
+        {
+            let sleep = self
+                .sleep
+                .get_or_insert_with(|| Box::pin(tokio::time::sleep(wait)));
+            if sleep.as_mut().poll(cx).is_pending() {
+                return Poll::Pending;
+            }
+            self.sleep = None;
+            self.quiet = None;
         }
         if self.drop_after.is_some_and(|n| self.sent >= n) {
             self.done = true;
@@ -775,5 +796,43 @@ mod tests {
         assert!(text.contains("> hello\n> world"), "{text}");
         assert!(text.contains("```rust"));
         assert_eq!(text, FakeChatModel::reply_for(&request("hello\nworld")));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn go_quiet_stops_the_stream_once_and_then_finishes() {
+        let model = FakeChatModel {
+            delay: Duration::from_millis(1),
+        };
+        let mut s = model.chat(request("please go quiet"));
+        let mut text = String::new();
+        let mut longest_gap = Duration::ZERO;
+        let mut chunks_before_gap = 0;
+        let mut chunks = 0;
+        let mut last = tokio::time::Instant::now();
+        let mut done = false;
+        while let Some(ev) = std::future::poll_fn(|cx| s.as_mut().poll_next(cx)).await {
+            let now = tokio::time::Instant::now();
+            if now - last > longest_gap {
+                longest_gap = now - last;
+                chunks_before_gap = chunks;
+            }
+            last = now;
+            match ev.unwrap() {
+                StreamEvent::TextDelta { text: t } => {
+                    chunks += 1;
+                    text.push_str(&t);
+                }
+                StreamEvent::Done { .. } => done = true,
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert!(done);
+        assert!(longest_gap >= QUIET_FOR, "{longest_gap:?}");
+        // Some words came first: the silence is in the middle of the answer.
+        assert!(
+            chunks_before_gap >= QUIET_AFTER_CHUNKS,
+            "{chunks_before_gap}"
+        );
+        assert_eq!(text, FakeChatModel::reply_for(&request("please go quiet")));
     }
 }
