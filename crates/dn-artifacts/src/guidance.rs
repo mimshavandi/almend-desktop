@@ -40,7 +40,7 @@ const DOC_WORDS: &[&str] = &[
     "essay",
     "proposal",
     "cover letter",
-    "minutes",
+    "meeting minutes",
 ];
 const HTML_WORDS: &[&str] = &[
     "html",
@@ -71,8 +71,8 @@ const STYLE_WORDS: &[&str] = &[
     "layout",
     "bold",
     "prettier",
-    "look ",
-    "looks ",
+    "look",
+    "looks",
 ];
 const FIX_WORDS: &[&str] = &[
     "fix",
@@ -84,6 +84,8 @@ const FIX_WORDS: &[&str] = &[
     "not working",
     "won't",
     "wont",
+    "fixed",
+    "fixes",
     "error",
     "crash",
     "wrong",
@@ -95,20 +97,20 @@ const FIX_WORDS: &[&str] = &[
 ];
 const CHANGE_WORDS: &[&str] = &[
     "change",
-    "update",
-    "add ",
+    "update the",
+    "update it",
+    "add",
     "remove",
     "delete",
     "rename",
     "replace",
     "edit",
-    "move ",
-    "instead",
-    "also ",
+    "move",
     "make it",
     "make the",
-    "can you make",
 ];
+/// Changes to what the artifact does or says, not only how it looks.
+const CONTENT_CHANGE_WORDS: &[&str] = &["add", "remove", "delete", "rename", "replace", "move"];
 const BUILD_WORDS: &[&str] = &[
     "make",
     "build",
@@ -138,17 +140,50 @@ const BUILD_WORDS: &[&str] = &[
     "table",
 ];
 
+/// The text as lower-case words between single spaces, so a word is found as a word ("app"
+/// is not in "apple") and a smart apostrophe reads as a plain one.
+fn normalised(text: &str) -> String {
+    let mut out = String::from(" ");
+    let mut gap = true;
+    for c in text.chars().flat_map(char::to_lowercase) {
+        let c = if matches!(c, '\u{2019}' | '\u{2018}') {
+            '\''
+        } else {
+            c
+        };
+        if c.is_alphanumeric() || c == '\'' || c == '-' {
+            out.push(c);
+            gap = false;
+        } else if !gap {
+            out.push(' ');
+            gap = true;
+        }
+    }
+    if !gap {
+        out.push(' ');
+    }
+    out
+}
+
+/// Whether `text` (from [`normalised`]) has one of `words` as a word or phrase, in the
+/// singular or with a plural `s`.
 fn has(text: &str, words: &[&str]) -> bool {
-    words.iter().any(|w| text.contains(w))
+    words
+        .iter()
+        .any(|w| text.contains(&format!(" {w} ")) || text.contains(&format!(" {w}s ")))
 }
 
 /// What `request` (the person's latest message) asks for. `has_artifact`: the chat already
 /// has an artifact, so a fix, a change or a look change is about that one.
 pub fn classify(request: &str, has_artifact: bool) -> RequestKind {
-    // A trailing space lets "look " and "add " match at the end of a message too.
-    let text = format!("{} ", request.to_lowercase());
+    let text = normalised(request);
     if has_artifact {
         if has(&text, FIX_WORDS) {
+            return RequestKind::FixBug;
+        }
+        // Adding, removing or renaming something is a change to the artifact even when a
+        // look word is in the same request.
+        if has(&text, CONTENT_CHANGE_WORDS) {
             return RequestKind::FixBug;
         }
         if has(&text, STYLE_WORDS) {
@@ -239,6 +274,41 @@ mod tests {
         for (text, has_artifact, want) in cases {
             assert_eq!(classify(text, has_artifact), want, "{text}");
         }
+    }
+
+    #[test]
+    fn words_are_matched_as_words_and_smart_quotes_read_as_plain_ones() {
+        // Letters inside other words don't count.
+        for text in [
+            "Give me information about Portugal.",
+            "Is this approach OK?",
+            "Please listen to this.",
+            "My reporter friend wrote a newsletter about memory.",
+        ] {
+            assert_eq!(classify(text, false), Other, "{text}");
+        }
+        assert_eq!(classify("Set a timer for 10 minutes.", false), BuildReact);
+        assert_eq!(
+            classify("Take the meeting minutes as a memo.", false),
+            BuildDoc
+        );
+        for text in [
+            "Any update on the lifestyle credit prefix?",
+            "I also like this book, thanks.",
+        ] {
+            assert_eq!(classify(text, true), Other, "{text}");
+        }
+        // A smart apostrophe, and a plural.
+        assert_eq!(
+            classify("The delete button doesn\u{2019}t work.", true),
+            FixBug
+        );
+        assert_eq!(classify("Make two apps for my team.", false), BuildReact);
+        // A request that adds something and also names a look is a change.
+        assert_eq!(
+            classify("Make the button bigger and add a delete column.", true),
+            FixBug
+        );
     }
 
     #[test]

@@ -1149,9 +1149,11 @@ fn start(
     };
     // A model that runs on this computer sees the app's own tools and `search_tools`; the
     // tools of connected servers are found by searching, a few at a time (ADR-0020 §5).
-    let tools: Arc<dyn ToolExecutor> = if state
-        .settings()
-        .is_ok_and(|s| crate::origins::locality(&s, &model) != dn_core::origin::Locality::Cloud)
+    // A chat skill already narrows the tools to the few it names: nothing is hidden then.
+    let tools: Arc<dyn ToolExecutor> = if skill.is_none()
+        && state
+            .settings()
+            .is_ok_and(|s| crate::origins::locality(&s, &model) != dn_core::origin::Locality::Cloud)
     {
         Arc::new(
             dn_agent::SearchingTools::new(
@@ -1159,7 +1161,7 @@ fn start(
                 Box::new(|s| !s.name.starts_with("mcp__")),
                 LOCAL_TOOL_CAP,
             )
-            .with_request(&request_text(&history.history)),
+            .with_request(&recent_requests(&history.history)),
         )
     } else {
         tools
@@ -1333,23 +1335,39 @@ fn native_web_search(state: &AppState, model: &ModelRef) -> Option<dn_core::chat
     })
 }
 
+/// The text parts of a message, one per line.
+fn message_text(m: &ChatMessage) -> String {
+    m.content
+        .iter()
+        .filter_map(|p| match p {
+            dn_core::chat::ContentPart::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// What the person last asked: the text of the newest user message.
 fn request_text(history: &[ChatMessage]) -> String {
     history
         .iter()
         .rev()
         .find(|m| m.role == Role::User)
-        .map(|m| {
-            m.content
-                .iter()
-                .filter_map(|p| match p {
-                    dn_core::chat::ContentPart::Text { text } => Some(text.as_str()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
+        .map(message_text)
         .unwrap_or_default()
+}
+
+/// What the person asked in their last three messages, newest first: a short follow-up
+/// ("ok, send it") still carries the words of the tool it is about.
+fn recent_requests(history: &[ChatMessage]) -> String {
+    history
+        .iter()
+        .rev()
+        .filter(|m| m.role == Role::User)
+        .take(3)
+        .map(message_text)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// A run's tools held by a wrapper that takes its executor by value.
@@ -4030,6 +4048,21 @@ mod tests {
             "{local:?}"
         );
         assert!(local.contains(&"search_tools".to_string()), "{local:?}");
+    }
+
+    #[test]
+    fn the_tools_are_picked_from_the_last_three_requests_newest_first() {
+        let say = |role, t: &str| ChatMessage::text(role, t);
+        let history = vec![
+            say(Role::User, "one"),
+            say(Role::Assistant, "reply"),
+            say(Role::User, "two"),
+            say(Role::User, "three"),
+            say(Role::User, "four"),
+        ];
+        assert_eq!(recent_requests(&history), "four\nthree\ntwo");
+        assert_eq!(request_text(&history), "four");
+        assert_eq!(request_text(&[]), "");
     }
 
     #[tokio::test(flavor = "multi_thread")]

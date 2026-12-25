@@ -4,7 +4,7 @@
 //! [`SearchingTools`] wraps the run's executor, so every call still goes through it: the
 //! approval gate, risk levels and narrowing are exactly as for any tool. It only changes
 //! which tool schemas are sent:
-//! - up to `cap` tools in all, or none of them searchable: every tool, and no `search_tools`;
+//! - up to `cap` searchable tools: every tool, and no `search_tools`;
 //! - more: the always-on tools, the ones found so far this run (at most `cap`, the latest
 //!   kept), and `search_tools`. A found tool is offered from the next step on.
 //!
@@ -85,13 +85,13 @@ impl<E: ToolExecutor> SearchingTools<E> {
         self
     }
 
-    /// Whether this run searches: it has more tools than the cap, and some of them are
-    /// searchable (a run of only always-on tools has nothing for `search_tools` to find).
+    /// Whether this run searches: more of its tools are searchable than the cap. Up to the
+    /// cap, every tool is offered, as the model can then see all of them.
     fn searching(&self, all: &[ToolSpec]) -> bool {
-        all.len() > self.cap
-            && all
-                .iter()
-                .any(|s| !(self.always_on)(s) && s.name != SEARCH_TOOL)
+        all.iter()
+            .filter(|s| !(self.always_on)(s) && s.name != SEARCH_TOOL)
+            .count()
+            > self.cap
     }
 
     fn found(&self) -> std::sync::MutexGuard<'_, VecDeque<String>> {
@@ -446,6 +446,18 @@ mod tests {
         let t =
             SearchingTools::new(Fixed(catalogue()), builtin(), 50).with_request("send an email");
         assert_eq!(names(&t.tools()), names(&catalogue()));
+    }
+
+    #[tokio::test]
+    async fn only_the_searchable_tools_count_against_the_cap() {
+        // One always-on tool and six searchable ones: a cap of six hides nothing, a cap of
+        // five hides the searchable ones behind search.
+        let all = catalogue();
+        let searchable = all.iter().filter(|s| s.name.starts_with("mcp__")).count();
+        let t = SearchingTools::new(Fixed(all.clone()), builtin(), searchable);
+        assert_eq!(names(&t.tools()), names(&all));
+        let t = SearchingTools::new(Fixed(all), builtin(), searchable - 1);
+        assert!(names(&t.tools()).contains(&SEARCH_TOOL));
     }
 
     #[tokio::test]
