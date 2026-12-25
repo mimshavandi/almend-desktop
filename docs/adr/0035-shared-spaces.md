@@ -120,7 +120,7 @@ Invitations use ADR-0016 §4.4's **open, one-message invitation mailbox**.
 5. **The inviting device checks who replied:**
    - **With company sign-in:** the proof must pass §10.3, and its (`iss`, `sub`) must equal the invited identity.
    - **Without it:** both devices show a check phrase (a hash of the one-time key and the joiner's keys, like ADR-0014 §2's), and the owner confirms it with the invitee by call or in person. **If the owner skips this, whoever got the link first could join.** The screen says so, and skipping is a separate, deliberate action.
-6. **The steward adds the member.** The inviting device sends a request (§3). The steward writes `AddMember` and `AddDevice`, then delivers a **welcome** to the new device's mailbox: the chain, the latest checkpoint, and every member device's sync mailbox with a grant. The joiner believes the welcome only under the steward identity from the link, or through a `Handover` chain from it.
+6. **The steward adds the member.** The inviting device sends a request (§3). The steward writes `AddMember` and `AddDevice` together and stores them in one transaction, so a crash leaves both or neither, and nothing is left to repair: with neither, the inviting device resends. It then delivers a **welcome** to the new device's mailbox: the chain, the latest checkpoint, and every member device's sync mailbox with a grant. The joiner believes the welcome only under the steward identity from the link, or through a `Handover` chain from it.
 
 **A member's other devices** join through a request from an existing device of that member. It carries the new device's space identity, which the two devices exchanged inside the person's own device group.
 

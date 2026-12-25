@@ -24,6 +24,21 @@ const ui = (api: Api) =>
   );
 
 describe("Memory page", () => {
+  it("lists each memory on one line, with the details only when asked for", async () => {
+    ui(createMockApi());
+    const row = (await screen.findAllByTestId("memory-row"))[0]!;
+    const line = row.querySelector(".memory-text")!;
+    expect(line.classList.contains("memory-oneline")).toBe(true);
+    const detailsLine = (r: Element) => r.querySelectorAll(".dn-help").length;
+    const before = detailsLine(row);
+    const toggle = within(row).getByRole("button", { name: /Show details/ });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle);
+    expect(line.classList.contains("memory-oneline")).toBe(false);
+    expect(detailsLine(row)).toBe(before + 1);
+    expect(within(row).getByRole("button", { name: /Hide details/ }).getAttribute("aria-expanded")).toBe("true");
+  });
+
   it("has a switch for paid models, off to start with, that follows the page's other switches", async () => {
     const api = createMockApi();
     const set = vi.spyOn(api, "setMemorySettings");

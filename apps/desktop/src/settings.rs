@@ -159,6 +159,10 @@ pub struct Settings {
     /// The one-time "Check for updates when Almend starts?" question was answered (either
     /// way), so it isn't asked again.
     pub launch_check_offered: bool,
+    /// The address of the SearXNG instance the web search tool uses (http or https, the
+    /// person's own). Empty or missing: no search tool. Read when Almend starts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub web_search_url: Option<String>,
     /// MCP servers the tool runtime connects to at startup (secret *ids* only).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<dn_tools::McpServerConfig>,
@@ -568,6 +572,24 @@ mod tests {
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), s);
         let old: Settings = serde_json::from_str(r#"{"slots":{"chat":"local:a"}}"#).unwrap();
         assert!(old.slots_filled.is_empty());
+    }
+
+    #[test]
+    fn the_search_address_round_trips_and_is_left_out_when_unset() {
+        let mut s = Settings::default();
+        assert!(
+            !serde_json::to_string(&s)
+                .unwrap()
+                .contains("web_search_url")
+        );
+        s.web_search_url = Some("http://localhost:8080".into());
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(
+            back.web_search_url.as_deref(),
+            Some("http://localhost:8080")
+        );
+        let old: Settings = serde_json::from_str(r#"{"slots":{}}"#).unwrap();
+        assert_eq!(old.web_search_url, None);
     }
 
     fn db() -> Connection {
