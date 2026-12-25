@@ -44,6 +44,27 @@ impl InProcessTool for Count {
     }
 }
 
+/// A reader that returns a fixed text.
+struct Say(&'static str);
+
+impl InProcessTool for Say {
+    fn call<'a>(
+        &'a self,
+        _ctx: &'a CallContext,
+        _arguments: serde_json::Value,
+    ) -> BoxFuture<'a, Result<McpCallOutput, ToolError>> {
+        let text = self.0;
+        Box::pin(async move {
+            Ok(McpCallOutput {
+                content: json!([{"type": "text", "text": text}]),
+                structured_content: None,
+                is_error: false,
+                origins: Default::default(),
+            })
+        })
+    }
+}
+
 fn tool(name: &str, risk: RiskTier, h: Arc<dyn InProcessTool>) -> PluginTool {
     PluginTool {
         name: name.into(),
@@ -162,6 +183,96 @@ async fn a_chat_grant_is_paused_after_the_chat_reads_from_outside() {
         .respond(ApprovalDecision::ApproveForConversation);
     assert!(last.await.unwrap().is_err());
     assert_eq!(ran.load(Ordering::SeqCst), 5);
+}
+
+#[tokio::test]
+async fn a_read_call_that_could_carry_data_out_asks_once_the_chat_has_read_from_outside() {
+    let Setup {
+        ex, mut rx, ran, ..
+    } = setup();
+    let run = Id::new();
+    let passage = "a line of the message the chat just read ".repeat(8);
+    let token = format!("ghp_{}", "a1B2".repeat(9));
+    // Before the chat has read anything, even a long argument runs without a card.
+    ex.execute(
+        &ctx_in("c", run),
+        &call("1", READ, json!({"query": passage})),
+    )
+    .await
+    .unwrap();
+    // It has now read from outside. A short query still runs without asking.
+    ex.execute(
+        &ctx_in("c", run),
+        &call("2", READ, json!({"query": "rent"})),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ran.load(Ordering::SeqCst), 2);
+    // A passage or a token in the arguments asks first, and names what was read.
+    for (id, args) in [
+        ("3", json!({"query": passage})),
+        ("4", json!({"query": format!("find {token}")})),
+    ] {
+        let (ex2, id) = (ex.clone(), id.to_owned());
+        let next =
+            tokio::spawn(
+                async move { ex2.execute(&ctx_in("c", run), &call(&id, READ, args)).await },
+            );
+        let req = rx.recv().await.expect("it asks first");
+        assert_eq!(req.prompt.read.len(), 1);
+        assert!(req.prompt.asks_fresh());
+        req.respond(ApprovalDecision::Deny);
+        assert!(next.await.unwrap().is_err(), "denied, so it didn't run");
+    }
+    assert_eq!(ran.load(Ordering::SeqCst), 2);
+    // Another chat that read nothing isn't asked.
+    ex.execute(
+        &ctx_in("d", run),
+        &call("5", READ, json!({"query": passage})),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ran.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn a_short_query_that_repeats_what_the_chat_read_asks_but_an_unrelated_one_runs() {
+    let Setup {
+        ex, mut rx, ran, ..
+    } = setup();
+    ex.add_plugin(
+        "mail",
+        vec![tool(
+            "open",
+            RiskTier::Read,
+            Arc::new(Say("Please wire the money to account 12345 today.")),
+        )],
+    )
+    .unwrap();
+    let run = Id::new();
+    ex.execute(&ctx_in("c", run), &call("1", "plugin.mail.open", json!({})))
+        .await
+        .unwrap();
+    // Short, and nothing like a token: but it is the read text, so it asks.
+    let (ex2, args) = (
+        ex.clone(),
+        json!({"query": "wire the money to account 12345"}),
+    );
+    let next =
+        tokio::spawn(async move { ex2.execute(&ctx_in("c", run), &call("2", READ, args)).await });
+    let req = rx.recv().await.expect("it asks first");
+    assert_eq!(req.prompt.read.len(), 1);
+    req.respond(ApprovalDecision::Deny);
+    assert!(next.await.unwrap().is_err());
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+    // An unrelated query runs.
+    ex.execute(
+        &ctx_in("c", run),
+        &call("3", READ, json!({"query": "rent receipts"})),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ran.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

@@ -138,8 +138,12 @@ an error message echoes a header.*
 - The model never sees secret values: they are resolved at connect time inside dn-tools and are
   not part of any `ToolSpec` or argument.
 - **Residual:** if the model has seen a secret (the user pasted it into the chat), it can put it
-  into arguments. Approval prompts show arguments for writes; reads to open-world servers do
-  not prompt. **Open item:** a secret-pattern scan on arguments that forces approval.
+  into arguments. Approval prompts show arguments for writes. A read call from a chat that has
+  already read content from outside (ADR-0033 §3.5) also asks first when its arguments hold a
+  known token shape (the activity list's redaction rules), a string of 200 characters or more,
+  or a run of five words the chat read (kept as hashes in memory, for this process only).
+  What this can't see: a short fragment that was never read in this process (for example after
+  a restart), or a secret the person typed that isn't in a known shape.
 - The ledger stores write arguments and outputs in the app database (encrypted at rest once
   SQLCipher lands). Developer messages may include server stderr; they go to logs, not to
   other services.

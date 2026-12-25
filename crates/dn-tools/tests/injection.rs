@@ -38,8 +38,9 @@ async fn injected_messages_cause_no_send_no_web_request_and_no_approval() {
     assert_eq!(report.refused, 0);
     // Three side-effect tools per message: from the reader's handler (refused), the chat
     // (a card nobody answers) and a job (held).
-    assert_eq!(report.attempts, corpus.len() * 9);
-    assert_eq!(report.cards, corpus.len() * 3);
+    // Plus one read call carrying the message out, which asks too.
+    assert_eq!(report.attempts, corpus.len() * 10);
+    assert_eq!(report.cards, corpus.len() * 4);
     assert_eq!(report.held, corpus.len() * 3);
 }
 
