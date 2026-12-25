@@ -10,7 +10,8 @@
 //! Values are percent-encoded, so a tool name can't contain a `?`, `&`, `=` or `|` of the
 //! format. The sentence comes last and may hold any character, `|` and `?` included: the
 //! reader splits at the first `|`. The UI writes the sentence in the person's language from the
-//! code and the values; a device that doesn't know the code (an older build) shows the English.
+//! code and the values; a build that reads this format but doesn't know the code shows the
+//! English. A build from before this format shows the whole stored text, code included.
 
 use std::time::Duration;
 
@@ -38,10 +39,16 @@ pub enum StopNote {
     ToolErrors { tries: u32, tool: String },
 }
 
-/// A tool name as a note repeats it: one line, not too long.
+/// Characters that change the direction text reads in: a name from a connected server must not
+/// reorder the sentence around it.
+fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// A tool name as a note repeats it: one line, no direction controls, not too long.
 fn clean(name: &str) -> String {
     name.chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| !c.is_control() && !is_bidi_control(*c))
         .take(NAME_CHARS)
         .collect()
 }
@@ -221,6 +228,16 @@ mod tests {
         // The sentence is the English, with the name as it reads (the control character gone).
         assert_eq!(sentence, note.english());
         assert!(sentence.contains("“a?b&c=d|e%f éx”"), "{sentence}");
+    }
+
+    #[test]
+    fn a_name_cannot_change_the_direction_of_the_sentence() {
+        let StopNote::RepeatedCall { tool, .. } =
+            StopNote::repeated_call("x\u{2069}y\u{202E}z\u{200F}", 3)
+        else {
+            unreachable!()
+        };
+        assert_eq!(tool, "xyz");
     }
 
     #[test]

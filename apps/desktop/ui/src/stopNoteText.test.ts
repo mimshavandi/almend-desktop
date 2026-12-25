@@ -37,7 +37,7 @@ describe("the stop notes in the app's languages (#1163)", () => {
     expect(stopSentence({ code: "time_limit", minutes: 10 }, "fa")).toContain("۱۰ دقیقه");
     expect(stopSentence({ code: "time_limit", minutes: 1 }, "de")).toContain("1 Minute");
     expect(stopSentence({ code: "time_limit", minutes: 1 }, "ar")).toContain("دقيقة واحدة");
-    expect(stopSentence({ code: "time_limit", minutes: 2 }, "ar")).toContain("دقيقتين");
+    expect(stopSentence({ code: "time_limit", minutes: 2 }, "ar")).toContain("دقيقتان");
     expect(stopSentence({ code: "time_limit", minutes: 11 }, "ar")).toContain("١١ دقيقة");
   });
 

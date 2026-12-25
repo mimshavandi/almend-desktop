@@ -28,8 +28,8 @@ const de: Words = {
   time_limit: (m) => `Angehalten: Diese Anfrage hat ihr Zeitlimit von ${m} erreicht. Was bis dahin erledigt war, bleibt erhalten.`,
   token_limit: (l) => `Diese Antwort wurde bei ihrem Limit von ${l} Tokens angehalten.`,
   length: "Das Modell hat sein Ausgabelimit erreicht, bevor es die Antwort beenden konnte.",
-  repeated_call: (t, n) => `Angehalten: Das Modell hat ${n}-mal in dieser Anfrage ${t} mit derselben Eingabe aufgerufen und scheint festzustecken. Fragen Sie es anders.`,
-  repeated_create: (t, n) => `Angehalten: Das Modell hat in dieser Anfrage ${n}-mal mit ${t} etwas Neues erstellt, jedes Mal mit demselben Titel oder denselben Einstellungen und nur anderem Text, und scheint festzustecken. Was bisher entstanden ist, bleibt erhalten. Fragen Sie es anders.`,
+  repeated_call: (t, n) => `Angehalten: Das Modell hat ${n}-mal in dieser Anfrage ${t} mit derselben Eingabe aufgerufen und scheint festzustecken. Formulieren Sie Ihre Anfrage anders.`,
+  repeated_create: (t, n) => `Angehalten: Das Modell hat in dieser Anfrage ${n}-mal mit ${t} etwas Neues erstellt, jedes Mal mit demselben Titel oder denselben Einstellungen und nur anderem Text, und scheint festzustecken. Was bisher entstanden ist, bleibt erhalten. Formulieren Sie Ihre Anfrage anders.`,
   model_failed: (n) => `Dieses Modell konnte nach ${n} Versuchen hintereinander nicht fertig werden. Ein größeres Modell kann es vielleicht besser: Wählen Sie ein anderes Modell und versuchen Sie es erneut.`,
   tool_errors: (n, t) => `Angehalten: ${n} Werkzeugaufrufe hintereinander sind fehlgeschlagen, zuletzt ${t}. Prüfen Sie das Werkzeug und versuchen Sie es dann erneut.`,
 };
@@ -72,9 +72,9 @@ const it: Words = {
 
 const ar: Words = {
   quote: (s) => `«${s}»`,
-  minutes: (n, s) => (n === 1 ? "دقيقة واحدة" : n === 2 ? "دقيقتين" : n >= 3 && n <= 10 ? `${s} دقائق` : `${s} دقيقة`),
+  minutes: (n, s) => (n === 1 ? "دقيقة واحدة" : n === 2 ? "دقيقتان" : n >= 3 && n <= 10 ? `${s} دقائق` : `${s} دقيقة`),
   time_limit: (m) => `تم الإيقاف: بلغ هذا الطلب حدّه الزمني وهو ${m}. ما أُنجز حتى ذلك الحين محفوظ.`,
-  token_limit: (l) => `توقفت هذه الإجابة عند حدّها وهو ${l} رمزًا.`,
+  token_limit: (l) => `توقفت هذه الإجابة عند حدّها وهو ${l} رمز.`,
   length: "بلغ النموذج حدّ المخرجات قبل أن يُنهي إجابته.",
   repeated_call: (t, n) => `تم الإيقاف: طلب النموذج ${t} بالمدخل نفسه ${n} مرات في هذا الطلب، ويبدو أنه عالق. جرّب أن تطلب بطريقة أخرى.`,
   repeated_create: (t, n) => `تم الإيقاف: أنشأ النموذج شيئًا جديدًا باستخدام ${t} ${n} مرات في هذا الطلب، وفي كل مرة بالعنوان نفسه أو الإعدادات نفسها مع تغيّر النص فقط، ويبدو أنه عالق. ما أنشأه حتى الآن محفوظ. جرّب أن تطلب بطريقة أخرى.`,
