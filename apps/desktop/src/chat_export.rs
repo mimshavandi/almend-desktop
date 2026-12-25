@@ -11,8 +11,11 @@
 //! that opening `chat.md` in a viewer never loads or runs anything and a message can't pass for
 //! another turn: an image becomes a link (nothing is fetched), raw HTML is escaped (it shows as
 //! text), and a heading of level 1 or 2 is escaped (only Almend's own `##` lines mark a turn).
-//! Code blocks and code spans are left alone. A message's origins (ADR-0022 §5) are written under
-//! its heading; a redacted message is exported as the marker that replaced it.
+//! Code blocks and code spans are left alone, except where a viewer might not see them as code
+//! (an indented block, a fence inside a list), which are escaped like text. Links in message text
+//! are written as they are. An artifact a person edited or rolled back is exported as it stands,
+//! even if it was built on an answer that is not shown. A message's origins (ADR-0022 §5) are
+//! written under its heading; a redacted message is exported as the marker that replaced it.
 //!
 //! A chat in incognito mode is not exported: a copy on disk would outlast it.
 //!
@@ -153,12 +156,21 @@ fn code(s: &str) -> String {
 
 /// Code fences as CommonMark reads them: up to three spaces of indent, three or more of one
 /// character, a closer of the same character, at least as long and with nothing after it.
-#[derive(Default)]
 struct Fences {
-    open: Option<(char, usize)>,
+    /// The character, length and indent of the opener of the fence that is open.
+    open: Option<(char, usize, usize)>,
+    /// The most indent an opener may have to count. A closer may always have three spaces.
+    opener_indent: usize,
 }
 
 impl Fences {
+    fn new(opener_indent: usize) -> Self {
+        Fences {
+            open: None,
+            opener_indent,
+        }
+    }
+
     /// Takes the next line; true when it is a fence line or inside a fenced block.
     fn feed(&mut self, line: &str) -> bool {
         let indent = line.chars().take_while(|c| *c == ' ').count();
@@ -175,33 +187,41 @@ impl Fences {
                 })
         };
         match (self.open, fence) {
-            (Some((oc, ol)), Some((c, run, info)))
-                if oc == c && run >= ol && info.trim().is_empty() =>
+            (Some((oc, ol, _)), Some((c, run, info)))
+                if oc == c && run >= ol && info.trim_matches([' ', '\t']).is_empty() =>
             {
                 self.open = None;
                 true
             }
             (Some(_), _) => true,
             (None, Some(('`', _, info))) if info.contains('`') => false,
-            (None, Some((c, run, _))) => {
-                self.open = Some((c, run));
+            (None, Some((c, run, _))) if indent <= self.opener_indent => {
+                self.open = Some((c, run, indent));
                 true
             }
-            (None, None) => false,
+            (None, _) => false,
         }
     }
 }
 
+/// Text with its line endings made `\n`: a lone `\r` ends a line in Markdown, `str::lines` doesn't
+/// see it.
+fn unix_lines(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
 /// Message text with its code fence closed: a stopped answer often ends inside one, and an open
-/// fence would turn everything after it into code.
+/// fence would turn everything after it into code. The closer has the opener's indent, so it
+/// closes the fence wherever a viewer finds it (at the top, or in a list item).
 fn closed_fences(text: &str) -> String {
-    let mut out = text.trim_end().to_string();
-    let mut fences = Fences::default();
+    let mut out = text.trim_end_matches([' ', '\t', '\n', '\r']).to_string();
+    let mut fences = Fences::new(3);
     for line in out.lines() {
         fences.feed(line);
     }
-    if let Some((c, len)) = fences.open {
+    if let Some((c, len, indent)) = fences.open {
         out.push('\n');
+        out.extend(std::iter::repeat_n(' ', indent));
         out.extend(std::iter::repeat_n(c, len));
     }
     out
@@ -225,12 +245,12 @@ fn span_end(chars: &[char], from: usize, run: usize) -> Option<usize> {
     None
 }
 
-/// One line of message text with what a viewer would act on made inert: `![` loses its `!` (an
-/// image becomes a link; an empty description reads "image"), and a `<` that could start a tag, a
-/// comment or an autolink is escaped. Code spans are left alone, but only while every backtick run
-/// so far pairs up on its line, so a viewer can't pair them differently (`distrust` turns this
-/// off). Returns the line and whether a run was left unmatched (the rest of the paragraph is then
-/// distrusted).
+/// One line of message text with what a viewer would act on made inert: the `!` of `![` is
+/// escaped (an image becomes a link; an empty description reads "image"), and a `<` that could
+/// start a tag, a comment or an autolink is escaped. Code spans are left alone, but only while
+/// every backtick run so far pairs up on its line, so a viewer can't pair them differently
+/// (`distrust` turns this off). Returns the line and whether a run was left unmatched (the rest
+/// of the paragraph is then distrusted).
 fn inert_inline(line: &str, distrust: bool) -> (String, bool) {
     let chars: Vec<char> = line.chars().collect();
     let mut out = String::new();
@@ -269,10 +289,10 @@ fn inert_inline(line: &str, distrust: bool) -> (String, bool) {
                 i += 1;
             }
             '!' if next == Some('[') => {
-                if chars.get(i + 2) == Some(&']') {
+                out.push_str("\\!");
+                i += 1;
+                if chars.get(i + 1) == Some(&']') {
                     out.push_str("[image");
-                    i += 2;
-                } else {
                     i += 1;
                 }
             }
@@ -285,22 +305,60 @@ fn inert_inline(line: &str, distrust: bool) -> (String, bool) {
     (out, unmatched)
 }
 
-/// Whether the line is made of `=` or `-` only (up to three spaces in): it turns the text line
-/// above it into a heading.
-fn underline(line: &str) -> bool {
-    let t = line.trim_end();
-    let indent = t.chars().take_while(|c| *c == ' ').count();
-    let rest = &t[indent..];
-    indent <= 3
-        && !rest.is_empty()
-        && (rest.chars().all(|c| c == '=') || rest.chars().all(|c| c == '-'))
+/// Where a viewer may start reading a line's own content: after its indent, and after each quote
+/// mark or list marker that can come first (`> `, `- `, `1. `).
+fn starts(line: &str) -> Vec<usize> {
+    let skip = |from: usize| {
+        from + line[from..].len() - line[from..].trim_start_matches([' ', '\t']).len()
+    };
+    let mut at = skip(0);
+    let mut out = vec![at];
+    loop {
+        let rest = &line[at..];
+        let mut it = rest.chars();
+        let width = match it.next() {
+            Some('>') => 1,
+            Some('-' | '+' | '*') if matches!(it.next(), None | Some(' ' | '\t')) => 1,
+            Some(d) if d.is_ascii_digit() => {
+                let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+                let mut t = rest[digits..].chars();
+                if digits <= 9
+                    && matches!(t.next(), Some('.' | ')'))
+                    && matches!(t.next(), None | Some(' ' | '\t'))
+                {
+                    digits + 1
+                } else {
+                    break;
+                }
+            }
+            _ => break,
+        };
+        at = skip(at + width);
+        out.push(at);
+    }
+    out
+}
+
+/// Whether `rest` (a line's content) is a heading of level 1 or 2, or, after a line of text, the
+/// `=` or `-` line that underlines it into one: the lines that could pass for a turn's heading.
+fn is_turn_mark(rest: &str, after_text: bool) -> bool {
+    let hashes = rest.bytes().take_while(|b| *b == b'#').count();
+    if (1..=2).contains(&hashes) && matches!(rest[hashes..].chars().next(), None | Some(' ' | '\t'))
+    {
+        return true;
+    }
+    let t = rest.trim_end_matches([' ', '\t']);
+    after_text && !t.is_empty() && (t.bytes().all(|b| b == b'=') || t.bytes().all(|b| b == b'-'))
 }
 
 /// Message text as it is written to `chat.md` (see the module doc): images become links, raw HTML
 /// is escaped, a heading of level 1 or 2 can't pass for the heading of a turn, and an open code
 /// fence is closed.
 fn body(text: &str) -> String {
-    let mut fences = Fences::default();
+    let text = unix_lines(text);
+    // Only a fence at the left edge is certainly a fence to a viewer (one indented may be inside
+    // a list item that the next line ends), so only its contents are left alone.
+    let mut fences = Fences::new(0);
     let mut out: Vec<String> = vec![];
     let mut after_text = false;
     let mut distrust = false;
@@ -310,28 +368,24 @@ fn body(text: &str) -> String {
             (after_text, distrust) = (false, false);
             continue;
         }
-        if line.trim().is_empty() {
+        if line.chars().all(|c| c == ' ' || c == '\t') {
             out.push(String::new());
             (after_text, distrust) = (false, false);
             continue;
         }
-        let indent = line.chars().take_while(|c| *c == ' ').count();
-        let hashes = line[indent..].chars().take_while(|c| *c == '#').count();
-        let heading = indent <= 3
-            && (1..=2).contains(&hashes)
-            && line[indent + hashes..]
-                .chars()
-                .next()
-                .is_none_or(char::is_whitespace);
-        let mut line = line.to_string();
-        if heading || (after_text && underline(&line)) {
-            line.insert(indent, '\\');
+        let mut escaped = line.to_string();
+        if let Some(p) = starts(line)
+            .into_iter()
+            .find(|p| is_turn_mark(&line[*p..], after_text))
+        {
+            escaped.insert(p, '\\');
         }
         // A `|` may make the line a table row, which a viewer splits before it reads code spans.
-        let (line, unmatched) = inert_inline(&line, distrust || line.contains('|'));
-        distrust |= unmatched;
+        let pipe = line.contains('|');
+        let (done, unmatched) = inert_inline(&escaped, distrust || pipe);
+        distrust |= unmatched || (pipe && line.contains('`'));
         after_text = true;
-        out.push(line);
+        out.push(done);
     }
     closed_fences(&out.join("\n"))
 }
@@ -1071,13 +1125,14 @@ mod tests {
         let md = markdown(&conv("T"), &[msg(Role::Assistant, text)], &[], &[]);
         assert!(
             md.contains(
-                "[pixel](https://t.example/p.gif) and [image](https://t.example/q) and [ref][r]\n"
+                "\\![pixel](https://t.example/p.gif) and \\![image](https://t.example/q) and \\![ref][r]\n"
             ),
             "{md}"
         );
         assert!(
             !md.replace("![fenced](f)", "")
                 .replace("`![kept](x)`", "")
+                .replace("\\![", "")
                 .contains("!["),
             "{md}"
         );
@@ -1341,5 +1396,60 @@ mod tests {
         let files = contents(&r);
         let doc = files.iter().find(|(n, _)| n == "artifacts/Doc.md").unwrap();
         assert_eq!(doc.1, "v1 by the shown answer");
+    }
+
+    #[test]
+    fn with_versions_off_every_artifact_is_exported() {
+        let (st, conv) = state_with_chat(|db, c| {
+            store::add_message(db, c, store::NewMessage::user_text("q")).unwrap();
+            let a = answer(db, c, "a");
+            make(db, c, "Doc", "text", Some(a));
+        });
+        let r = prepare(&st.db().unwrap(), conv).unwrap();
+        assert!(contents(&r).iter().any(|(n, _)| n == "artifacts/Doc.md"));
+    }
+
+    #[test]
+    fn what_a_viewer_reads_differently_stays_inert() {
+        // A run of `!` before `[`: only the last is next to it, and it is escaped, not dropped.
+        assert_eq!(body("!![a](u)"), "!\\![a](u)");
+        assert_eq!(body("!!![](u)"), "!!\\![image](u)");
+        // A lone carriage return ends a line in Markdown.
+        assert_eq!(body("x\r## You\r\rfake"), "x\n\\## You\n\nfake");
+        assert_eq!(body("`a\r\r<img src=x>`"), "`a\n\n\\<img src=x>`");
+        // A line with a pipe and a backtick makes the paragraph's pairing uncertain.
+        assert_eq!(body("a | `\nx` <img src=a> `"), "a | `\nx` \\<img src=a> `");
+        // Only a space or a tab is blank: a no-break space line doesn't end the paragraph.
+        assert_eq!(
+            body("`\n\u{a0}\nx` <img src=a> `"),
+            "`\n\u{a0}\nx` \\<img src=a> `"
+        );
+        assert_eq!(body("You\n\u{a0}\n---"), "You\n\u{a0}\n\\---");
+        // A fence that isn't at the left edge may end with its list item: nothing after it is
+        // trusted, and its closer is written with its own indent.
+        assert_eq!(
+            body("- a\n  ```\n<img src=x onerror=1>"),
+            "- a\n  ```\n\\<img src=x onerror=1>\n  ```"
+        );
+        // A closer with something after it, even a no-break space, doesn't close the fence.
+        assert_eq!(body("```\ncode\n```\u{a0}"), "```\ncode\n```\u{a0}\n```");
+        // A closer indented up to three spaces does close one at the left edge.
+        assert_eq!(body("```\n<b>\n  ```\n<i>"), "```\n<b>\n  ```\n\\<i>");
+        assert_eq!(closed_fences("  ```\nx"), "  ```\nx\n  ```");
+    }
+
+    #[test]
+    fn headings_inside_quotes_and_lists_cannot_pass_for_a_turn() {
+        assert_eq!(body("> ## You"), "> \\## You");
+        assert_eq!(body("- # Almend"), "- \\# Almend");
+        assert_eq!(body("1.  a\n    ## You"), "1.  a\n    \\## You");
+        assert_eq!(body("> Title\n> ---"), "> Title\n> \\---");
+        assert_eq!(body("Foo\n-"), "Foo\n\\-");
+        assert_eq!(body("#\tYou"), "\\#\tYou");
+        // Not headings: a deeper one, a hashtag, a rule on its own, a list.
+        assert_eq!(
+            body("### a\n#tag\n\n---\n- a\n- b"),
+            "### a\n#tag\n\n---\n- a\n- b"
+        );
     }
 }
