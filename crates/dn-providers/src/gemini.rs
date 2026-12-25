@@ -9,18 +9,14 @@ use crate::{emit, new_call_id, send_done};
 use dn_core::CoreError;
 use dn_core::chat::ThinkingLevel;
 use dn_core::chat::{
-    ChatModel, ChatRequest, EventStream, FinishReason, Role, StreamEvent, ToolCall, Usage,
+    ChatMessage, ChatModel, ChatRequest, EventStream, FinishReason, ProviderState, Role,
+    StreamEvent, ToolCall, Usage,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
 
 pub(crate) struct Gemini(pub Arc<Inner>);
-
-/// Separator between our call number and Gemini's thought signature inside a tool-call id.
-/// Gemini thinking models require the signature back with the function call; dn-core has
-/// no per-provider field for it, so it rides in the opaque id.
-const SIG_SEP: char = '~';
 
 const OPTIONAL: &[OptionalParam] = &[
     OptionalParam {
@@ -38,11 +34,50 @@ fn headers(inner: &Inner, accept: &str) -> Vec<(&'static str, String)> {
     h
 }
 
-fn split_id(id: &str) -> (&str, Option<&str>) {
-    match id.split_once(SIG_SEP) {
-        Some((a, sig)) => (a, Some(sig)),
-        None => (id, None),
+/// The thought signatures this provider and model left on an assistant turn, one per tool
+/// call in order (null where a call had none), from [`ChatMessage::provider_state`] (in
+/// memory only). Gemini thinking models need them back with the function calls. `None`:
+/// no state from this provider and model (never made, or lost in a restart).
+fn signatures_of(inner: &Inner, model: &str, m: &ChatMessage) -> Option<Vec<Value>> {
+    let st = m.provider_state.as_ref()?;
+    if st.provider_id != inner.id() || st.model_id != model {
+        return None;
     }
+    Some(st.data.as_array().cloned().unwrap_or_default())
+}
+
+/// Gemini 3 needs the turn's signatures back on a tool-result continuation, and they are
+/// kept in memory only: after a restart they are gone. Fail before sending, rather than
+/// send a request Gemini refuses.
+fn lost_signatures(
+    inner: &Inner,
+    provider_id: &str,
+    model: &str,
+    req: &ChatRequest,
+) -> Result<(), CoreError> {
+    let m = model.to_ascii_lowercase();
+    let m = m.rsplit('/').next().unwrap_or(&m);
+    let gemini3 = thinking::gemini_major(m.strip_prefix("gemini-").unwrap_or(m)) >= 3;
+    let continuing_tools = req.messages.last().is_some_and(|m| m.role == Role::Tool);
+    let carried = req
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == Role::Assistant)
+        .is_some_and(|m| !m.tool_calls.is_empty() && signatures_of(inner, model, m).is_some());
+    if gemini3 && continuing_tools && !carried {
+        return Err(http::unavailable(
+            format!(
+                "{model} can't go on with this answer: its thinking was lost when Almend \
+                 restarted. Retry to answer again."
+            ),
+            format!("{provider_id}: {model} tool continuation without its thought signatures"),
+            vec![dn_core::RecoveryAction::Retry {
+                after_seconds: None,
+            }],
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
@@ -68,10 +103,11 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
                 if !text.is_empty() {
                     parts.push(json!({"text": text}));
                 }
-                for c in &m.tool_calls {
+                let sigs = signatures_of(inner, model, m).unwrap_or_default();
+                for (i, c) in m.tool_calls.iter().enumerate() {
                     names.insert(c.id.as_str(), c.name.as_str());
                     let mut p = json!({"functionCall": {"name": c.name, "args": c.arguments}});
-                    if let (_, Some(sig)) = split_id(&c.id) {
+                    if let Some(sig) = sigs.get(i).and_then(Value::as_str) {
                         p["thoughtSignature"] = json!(sig);
                     }
                     parts.push(p);
@@ -168,6 +204,7 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
     let result: Result<(), CoreError> = async {
         let model = inner.model_id(&req)?;
         thinking::chosen(ProviderKind::Gemini, &id, &model, &req)?;
+        lost_signatures(&inner, &id, &model, &req)?;
         let sent = body(&inner, &model, &req);
         let level = thinking::gemini_sent(&model, &sent);
         let resp = http::send(Call {
@@ -197,6 +234,8 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
         let mut usage = Usage::default();
         let mut finish = FinishReason::Stop;
         let mut n_calls = 0u32;
+        // One per call, in order (null where a call has none).
+        let mut signatures: Vec<Value> = Vec::new();
         let mut finished = false;
         // Gemini sends the answer's grounding with its later chunks; the last one is whole.
         let mut grounding = Value::Null;
@@ -225,14 +264,12 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
             }
             for part in cand["content"]["parts"].as_array().into_iter().flatten() {
                 if let Some(fc) = part.get("functionCall") {
-                    let mut call_id = fc["id"]
+                    let call_id = fc["id"]
                         .as_str()
                         .filter(|s| !s.is_empty())
                         .map(String::from)
                         .unwrap_or_else(|| new_call_id("gm"));
-                    if let Some(sig) = part["thoughtSignature"].as_str() {
-                        call_id = format!("{call_id}{SIG_SEP}{sig}");
-                    }
+                    signatures.push(part["thoughtSignature"].clone());
                     n_calls += 1;
                     let call = ToolCall {
                         id: call_id,
@@ -282,6 +319,15 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
             .filter(|h| !h.is_empty())
         {
             emit(&tx, StreamEvent::SearchSuggestions { html: html.into() }).await?;
+        }
+        // The turn's continuation needs its signatures back (in memory only).
+        if n_calls > 0 {
+            let state = ProviderState {
+                provider_id: id.clone(),
+                model_id: model.clone(),
+                data: Value::Array(signatures),
+            };
+            emit(&tx, StreamEvent::ProviderState { state }).await?;
         }
         usage.thinking = level;
         send_done(&tx, finish, usage).await;

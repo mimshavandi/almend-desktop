@@ -1137,7 +1137,7 @@ async fn gemini_streams_text_and_thoughts() {
 }
 
 #[tokio::test]
-async fn gemini_tool_call_keeps_thought_signature_through_the_id() {
+async fn gemini_tool_call_keeps_thought_signature_in_memory() {
     let srv = serve(vec![
         Reply::sse("gemini/tool_call.sse"),
         Reply::sse("gemini/text.sse"),
@@ -1152,8 +1152,14 @@ async fn gemini_tool_call_keeps_thought_signature_through_the_id() {
     assert_eq!(c[0].name, "get_weather");
     assert_eq!(c[0].arguments, json!({"city": "Berlin"}));
     assert_eq!(done(&evs).0, FinishReason::ToolCalls);
+    // The signature comes back as in-memory state on the turn; the id is Gemini's own.
+    assert!(!c[0].id.contains('~'), "{}", c[0].id);
+    let state = provider_state_of(&evs).expect("state");
+    assert_eq!(state.data, json!(["c2lnLVJFREFDVEVE"]));
     // Feed the call and its result back.
-    let req2 = with_tool_history(req, &c[0].id);
+    let mut req2 = with_tool_history(req, &c[0].id);
+    let turn = req2.messages.len() - 2;
+    req2.messages[turn].provider_state = Some(state);
     collect(&*p, req2).await.unwrap();
     let reqs = srv.requests();
     assert_eq!(
@@ -1178,6 +1184,40 @@ async fn gemini_tool_call_keeps_thought_signature_through_the_id() {
         contents[2]["parts"][0]["functionResponse"],
         json!({"name": "get_weather", "response": {"content": "18°C, cloudy"}})
     );
+}
+
+/// Gemini 3 can't continue a tool turn without its signatures (lost in a restart): it fails
+/// before sending, with Retry. Gemini 2.5 goes on without them.
+#[tokio::test]
+async fn gemini3_tool_continuation_without_its_signatures_fails_clearly() {
+    let srv = serve(vec![Reply::sse("gemini/text.sse")]).await;
+    let p = build(cfg("gemini", ProviderKind::Gemini, &srv.base)).unwrap();
+    let req = with_tool_history(
+        request("byok:gemini:gemini-3-pro-preview", "chat.reply"),
+        "call_1",
+    );
+    let err = collect(&*p, req).await.unwrap_err();
+    let CoreError::ModelUnavailable {
+        user_message,
+        recovery,
+        ..
+    } = err
+    else {
+        panic!("{err:?}");
+    };
+    assert!(user_message.contains("restarted"), "{user_message}");
+    assert!(
+        recovery
+            .iter()
+            .any(|r| matches!(r, RecoveryAction::Retry { .. }))
+    );
+    assert!(srv.requests().is_empty(), "nothing sent");
+    let req = with_tool_history(
+        request("byok:gemini:gemini-2.5-flash", "chat.reply"),
+        "call_1",
+    );
+    collect(&*p, req).await.unwrap();
+    assert!(srv.requests()[0].body["contents"][1]["parts"][0]["thoughtSignature"].is_null());
 }
 
 #[tokio::test]
