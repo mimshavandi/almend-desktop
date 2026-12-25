@@ -50,6 +50,7 @@ import { AddonView } from "./AddonView";
 import { resetAt, type RateLimit } from "./RateLimited";
 import { ChatView, type ArtifactCardInfo } from "./ChatView";
 import { ChatModelPicker } from "./ChatModelPicker";
+import { INCOGNITO_NO_PIN } from "./chatMenu";
 import { ChatTitle } from "./ChatTitle";
 import { usePresets } from "./FreePlans";
 import { ProjectHome, type SettingsTarget } from "./ProjectHome";
@@ -762,7 +763,7 @@ function Shell({
             .listMessages(id)
             .then((messages) => {
               if (openIdRef.current === id && messages.some((m) => m.id === event.message_id)) {
-                dispatch({ kind: "open", conversationId: id, messages, at: Date.now() });
+                dispatch({ kind: "saved", conversationId: id, forId: event.message_id, messages });
               }
             })
             .catch((e: unknown) => {
@@ -919,6 +920,11 @@ function Shell({
       }
     },
     [api, toast],
+  );
+
+  const togglePinChat = useCallback(
+    (c: Conversation) => togglePin("chat", c.id, !pins.chats.includes(c.id), `“${c.title}”`),
+    [togglePin, pins.chats],
   );
 
   const chooseSkill = useCallback(
@@ -1262,6 +1268,25 @@ function Shell({
     [chat.conversationId, openTabs, openArtifact],
   );
 
+  // ⌘W on a Mac comes from the menu (menu.rs), because the menu takes the key before the page:
+  // it closes the artifact tab that has the focus, as a browser does, and otherwise the window.
+  const closeRequest = () => {
+    const inPane = document.activeElement?.closest("aside.artifacts") != null;
+    if (showArtifacts && inPane && openArtifact !== null) {
+      closeArtifactTab(openArtifact);
+    } else {
+      api.closeWindow().catch((e: unknown) => toast({ tone: "error", title: errorMessage(e) }));
+    }
+  };
+  const closeRequestRef = useRef(closeRequest);
+  closeRequestRef.current = closeRequest;
+  useEffect(() => {
+    api.closeWindowWatch(() => closeRequestRef.current()).catch((e: unknown) => {
+      // Without it the menu closes the window itself, so an artifact tab isn't closed by ⌘W.
+      console.error("couldn't watch the Close Window menu item", e);
+    });
+  }, [api]);
+
   const restoreArtifact = useCallback(
     async (aid: Id, n: number) => {
       const id = openIdRef.current;
@@ -1468,6 +1493,11 @@ function Shell({
               onDelete={() => {
                 if (activeConversation !== undefined) void remove(activeConversation);
               }}
+              pinned={chat.conversationId !== null && pins.chats.includes(chat.conversationId)}
+              onTogglePin={() => {
+                if (activeConversation !== undefined) void togglePinChat(activeConversation);
+              }}
+              pinUnavailable={activeConversation?.incognito === true ? INCOGNITO_NO_PIN : undefined}
             />
           ) : (
             <div className="titlebar-title" data-tauri-drag-region>
@@ -1519,6 +1549,8 @@ function Shell({
           projects={projects}
           projectsState={projectsState}
           pinnedProjects={pins.projects}
+          pinnedChats={pins.chats}
+          onTogglePinChat={togglePinChat}
           activeProject={view.kind === "project" ? view.id : null}
           projectsOpen={view.kind === "projects"}
           onOpenProjects={() => setView({ kind: "projects" })}

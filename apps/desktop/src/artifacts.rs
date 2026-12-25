@@ -720,6 +720,25 @@ fn guide_output(
     }
 }
 
+/// The guide a model that runs on this computer gets in its turn, chosen by the rules in
+/// `dn_artifacts::guidance` from the person's request: such a model skips `artifact_guide`,
+/// so the short guide it needs is read for it. `None` when the request needs none, or the
+/// guide isn't in the library (the model can still ask `artifact_guide` for what there is).
+pub fn preloaded_guide(
+    skills: &crate::skills::Library,
+    request: &str,
+    chat_has_artifact: bool,
+) -> Option<String> {
+    use dn_artifacts::guidance;
+    let name = guidance::guide_for(guidance::classify(request, chat_has_artifact))?;
+    let text = if name == dn_artifacts::protocol::GUIDE_DOC {
+        dn_artifacts::protocol::DOC_GUIDE.to_owned()
+    } else {
+        skills.guide(name, true).ok()?
+    };
+    Some(guidance::preload_text(name, &text))
+}
+
 impl ArtifactTools {
     fn specs(&self) -> Vec<ToolSpec> {
         let guides = self.state.skills.guides();
@@ -1003,6 +1022,27 @@ mod tests {
         ] {
             assert!(guide_output(&lib, &args, false).is_error, "{args}");
         }
+    }
+
+    #[test]
+    fn a_local_models_turn_gets_the_short_guide_its_request_needs() {
+        let dir = crate::agent::skills_dir(None).expect("repo skills/");
+        let lib = crate::skills::Library::load(Some(&dir), None);
+        let design = preloaded_guide(&lib, "Make me a pomodoro timer.", false).unwrap();
+        assert!(design.starts_with("The `artifact-design` guide, already read for you"));
+        // The short text, not the full one.
+        let short = lib.guide("artifact-design", true).unwrap();
+        let full = lib.guide("artifact-design", false).unwrap();
+        assert!(short.len() < full.len() && design.contains(short.trim()));
+        // The case Qwen3 8B never read the guide for.
+        let doc = preloaded_guide(&lib, "Write a one-page formal report on sales.", false).unwrap();
+        assert!(doc.contains("almend.doc/1"), "{doc}");
+        assert_eq!(preloaded_guide(&lib, "What is 2 + 2?", false), None);
+        // No such guide in the library: nothing is made up.
+        assert_eq!(
+            preloaded_guide(&crate::skills::Library::default(), "Make a timer.", false),
+            None
+        );
     }
 
     fn req(uri: &str) -> Request<Vec<u8>> {

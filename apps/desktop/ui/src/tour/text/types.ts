@@ -74,8 +74,6 @@ export interface TourText {
     /** "Downloading", then "Downloading · 42%" with the percent as the language writes it. */
     downloading: string;
     downloadingPercent: (percent: string) => string;
-    /** The Node item's badge. */
-    forTeams: string;
     /** Why an item is Later. */
     reasons: { needsModel: string; needsArtifact: string; whenToolAsks: string };
   };
