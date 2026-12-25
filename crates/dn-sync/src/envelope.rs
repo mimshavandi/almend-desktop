@@ -196,6 +196,19 @@ pub(crate) fn open_blob(
     key: &GroupKey,
     signer: &PublicIdentity,
 ) -> Result<Vec<u8>> {
+    let (signature, body) = open_blob_unchecked(label, sealed, key)?;
+    signer.verify(&body, &signature)?;
+    Ok(body)
+}
+
+/// Opens a blob sealed with [`seal_blob`] and the same `label`, and returns its signature and
+/// body **without checking the signature**: for a body that names its own signer, which the
+/// caller looks up and checks before it trusts anything in it.
+pub(crate) fn open_blob_unchecked(
+    label: &[u8],
+    sealed: &[u8],
+    key: &GroupKey,
+) -> Result<([u8; SIG_LEN], Vec<u8>)> {
     let head = header(sealed)?;
     if head.epoch != key.epoch {
         return Err(SyncError::Protocol("sealed with another epoch's key"));
@@ -215,8 +228,9 @@ pub(crate) fn open_blob(
         return Err(SyncError::Protocol("too short"));
     }
     let (signature, body) = plain.split_at(SIG_LEN);
-    signer.verify(body, signature)?;
-    Ok(body.to_vec())
+    let mut sig = [0u8; SIG_LEN];
+    sig.copy_from_slice(signature);
+    Ok((sig, body.to_vec()))
 }
 
 /// An opened envelope.
