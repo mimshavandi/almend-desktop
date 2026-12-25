@@ -575,6 +575,18 @@ async fn anthropic_streams_text_and_thinking() {
     assert!(r.body.get("temperature").is_none());
 }
 
+/// Without a limit from the caller, a Claude model may write up to its own maximum: a
+/// whole artifact in one tool call isn't cut at 8K.
+#[tokio::test]
+async fn anthropic_uses_the_models_output_limit_when_none_is_set() {
+    let srv = serve(vec![Reply::sse("anthropic/text.sse")]).await;
+    let p = build(cfg("anthropic", ProviderKind::Anthropic, &srv.base)).unwrap();
+    let mut req = request("byok:anthropic:claude-sonnet-5-5", "chat.reply");
+    req.max_tokens = None;
+    collect(&*p, req).await.unwrap();
+    assert_eq!(srv.requests()[0].body["max_tokens"], 128_000);
+}
+
 /// Prompt caching: cached and written tokens are part of `input_tokens` and reported on
 /// their own (ADR-0020 §8).
 #[tokio::test]
