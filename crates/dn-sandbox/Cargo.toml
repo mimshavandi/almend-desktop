@@ -9,6 +9,7 @@ rust-version.workspace = true
 description = "Runs skill scripts in a fresh OS sandbox per run (ADR-0021 §2-§3); added with the owner's approval, 2026-11-28 (#435)."
 
 [dependencies]
+dn-netguard = { path = "../dn-netguard", version = "0.1.0" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
