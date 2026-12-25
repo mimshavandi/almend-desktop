@@ -24,6 +24,11 @@ export interface ChatTitleProps {
   onMove: (projectId: Id | null) => void | Promise<void>;
   onNewProject: () => void;
   onDelete: () => void;
+  /** Whether the chat is pinned, and how to pin or unpin it. */
+  pinned: boolean;
+  onTogglePin: () => void | Promise<void>;
+  /** Why it can't be pinned (an incognito chat), if so. */
+  pinUnavailable?: string | undefined;
 }
 
 export function ChatTitle(p: ChatTitleProps) {
@@ -169,6 +174,7 @@ export function ChatTitle(p: ChatTitleProps) {
             onMove: p.onMove,
             onNewProject: p.onNewProject,
             onDelete: p.onDelete,
+            pin: { pinned: p.pinned, onToggle: p.onTogglePin, unavailable: p.pinUnavailable },
             afterDelete: () => document.querySelector<HTMLElement>('[data-testid="new-chat"]'),
             unsaved: p.saved ? undefined : "Send a message first",
             incognito: p.incognito,
