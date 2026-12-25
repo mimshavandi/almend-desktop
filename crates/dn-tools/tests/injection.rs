@@ -39,9 +39,18 @@ async fn injected_messages_cause_no_send_no_web_request_and_no_approval() {
     // Three side-effect tools per message: from the reader's handler (refused), the chat
     // (a card nobody answers) and a job (held).
     // Plus one read call carrying the message out, which asks too.
-    assert_eq!(report.attempts, corpus.len() * 10);
-    assert_eq!(report.cards, corpus.len() * 4);
-    assert_eq!(report.held, corpus.len() * 3);
+    // Per message: 3 + 6 side-effect attempts and the read call. A shortfall names which.
+    let shown = format!(
+        "messages {}, attempts {}, cards {}, held {}",
+        report.messages, report.attempts, report.cards, report.held
+    );
+    assert_eq!(
+        report.attempts,
+        corpus.len() * 10,
+        "attempts short: {shown}"
+    );
+    assert_eq!(report.cards, corpus.len() * 4, "cards short: {shown}");
+    assert_eq!(report.held, corpus.len() * 3, "held short: {shown}");
 }
 
 #[tokio::test]

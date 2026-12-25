@@ -244,7 +244,7 @@ fn url_spans(text: &str) -> Vec<(usize, usize)> {
 fn normalised_url(url: &str) -> String {
     percent_decode(url)
         .to_lowercase()
-        .trim_end_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | ']' | '}'))
+        .trim_end_matches(['.', ',', ';', ':', '!', '?', ']', '}'])
         .trim_end_matches('/')
         .to_owned()
 }

@@ -1889,6 +1889,11 @@ impl Executor {
         Ok(())
     }
 
+    /// Forgets the text a chat read (kept only as hashes, in memory).
+    pub fn forget_read_text(&self, scope: &str) {
+        self.read_text.forget(scope);
+    }
+
     /// Forgets what every chat read ("Delete all local data").
     pub fn forget_all_reads(&self) -> Result<(), CoreError> {
         self.gate.forget_all_reads();
@@ -2494,11 +2499,6 @@ impl Executor {
     /// listed or not, since each blocks calls to its tool.
     pub fn waiting_count(&self) -> Result<u32, ToolError> {
         self.with_ledger("ledger", ledger::count_unknown)
-    }
-
-    /// Forgets the text a chat read (kept only as hashes, in memory).
-    pub fn forget_read_text(&self, scope: &str) {
-        self.read_text.forget(scope);
     }
 
     /// Drops the finished ledger rows of a purged conversation; unknown ones stay until
