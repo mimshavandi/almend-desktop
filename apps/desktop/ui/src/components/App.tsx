@@ -1268,6 +1268,25 @@ function Shell({
     [chat.conversationId, openTabs, openArtifact],
   );
 
+  // ⌘W on a Mac comes from the menu (menu.rs), because the menu takes the key before the page:
+  // it closes the artifact tab that has the focus, as a browser does, and otherwise the window.
+  const closeRequest = () => {
+    const inPane = document.activeElement?.closest("aside.artifacts") != null;
+    if (showArtifacts && inPane && openArtifact !== null) {
+      closeArtifactTab(openArtifact);
+    } else {
+      api.closeWindow().catch((e: unknown) => toast({ tone: "error", title: errorMessage(e) }));
+    }
+  };
+  const closeRequestRef = useRef(closeRequest);
+  closeRequestRef.current = closeRequest;
+  useEffect(() => {
+    api.closeWindowWatch(() => closeRequestRef.current()).catch((e: unknown) => {
+      // Without it the menu closes the window itself, so an artifact tab isn't closed by ⌘W.
+      console.error("couldn't watch the Close Window menu item", e);
+    });
+  }, [api]);
+
   const restoreArtifact = useCallback(
     async (aid: Id, n: number) => {
       const id = openIdRef.current;

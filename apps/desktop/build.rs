@@ -135,6 +135,8 @@ const COMMANDS: &[&str] = &[
     "stop_everything",
     "stop_everything_running",
     "stop_everything_watch",
+    "close_window_watch",
+    "close_window",
     "get_settings",
     "update_settings",
     "model_context",
