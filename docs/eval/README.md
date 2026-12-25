@@ -481,6 +481,8 @@ Each check is yes or no, read from the page's source:
 | `no_raw_html` | no `dangerouslySetInnerHTML` or `innerHTML` |
 | `no_form_submit` | no `onSubmit` (the sandbox blocks form submission) |
 
+`--route-guide` (a model that runs on this computer only) puts the guide the request needs in the turn, chosen by the same rules the app uses (`dn_artifacts::guidance`), after the brief. The report then counts that guide as read, so `read_design_guide` and `read_kind_guide` measure whether the guide reached the model, not whether the model asked for it.
+
 A case passes when every check is yes. This suite does **not** render the page: whether a tick
 survives a reload, keyboard use, the empty state and the layout need the sandbox's renderer and
 are a later step. The report keeps the page's source (`page`) for it, the guides the model read

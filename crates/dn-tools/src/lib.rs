@@ -32,6 +32,7 @@ pub mod injection;
 pub mod ledger;
 pub mod narrow;
 pub mod oauth;
+mod outbound;
 pub mod redact;
 pub mod results;
 mod schema_check;
