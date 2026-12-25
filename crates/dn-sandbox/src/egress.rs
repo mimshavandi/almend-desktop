@@ -125,9 +125,9 @@ pub fn is_public(ip: IpAddr) -> bool {
 ///   loopback 127/8, link-local 169.254/16 (cloud metadata), IETF assignments 192.0.0/24,
 ///   the documentation and benchmarking ranges, the 6to4 relay 192.88.99/24, multicast
 ///   224/4 and reserved 240/4 (with broadcast).
-/// - **IPv6:** unspecified and loopback; IPv4-mapped, IPv4-translated, IPv4-compatible,
-///   NAT64 64:ff9b::/96 and 6to4 2002::/16 addresses are checked as the IPv4 address inside;
-///   local-use NAT64 64:ff9b:1::/48, discard 100::/64, special-purpose 2001::/23 (Teredo and
+/// - **IPv6:** unspecified and loopback; IPv4-mapped, IPv4-translated and IPv4-compatible
+///   addresses are checked as the IPv4 address inside; NAT64 64:ff9b::/32 and 6to4 2002::/16
+///   are refused outright; discard 100::/64, special-purpose 2001::/23 (Teredo and
 ///   others), documentation 2001:db8::/32, unique-local fc00::/7, link-local fe80::/10,
 ///   site-local fec0::/10 and multicast ff00::/8.
 pub fn check_public(ip: IpAddr) -> Result<(), &'static str> {
@@ -205,15 +205,15 @@ fn check_v6(ip: Ipv6Addr) -> Result<(), &'static str> {
     {
         return check_v4(low_v4(ip));
     }
-    if v6_in(ip, net("64:ff9b::"), 96) {
-        return check_v4(low_v4(ip));
+    // NAT64 and 6to4 hide an IPv4 address behind a translator or relay the app can't vouch
+    // for, so they are refused outright, as the proxy always did.
+    if v6_in(ip, net("64:ff9b::"), 32) {
+        return Err("a NAT64 address");
     }
     if v6_in(ip, net("2002::"), 16) {
-        let embedded = ((u128::from(ip) >> 80) & 0xffff_ffff) as u32;
-        return check_v4(Ipv4Addr::from(embedded));
+        return Err("a 6to4 address");
     }
     const RANGES: &[(&str, u32, &str)] = &[
-        ("64:ff9b:1::", 48, "a local NAT64 address"),
         ("100::", 64, "a discard address"),
         (
             "2001::",
@@ -568,13 +568,22 @@ mod tests {
     }
 
     #[test]
+    fn nat64_and_6to4_are_refused_even_for_a_public_ipv4_inside() {
+        for s in [
+            "64:ff9b::808:808",
+            "2002:0808:0808::1",
+            "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+        ] {
+            assert!(check_public(s.parse().unwrap()).is_err(), "{s} was allowed");
+        }
+    }
+
+    #[test]
     fn public_ipv6_is_allowed() {
         for s in [
             "2606:4700:4700::1111",
             "2a00:1450:4001:80b::200e",
             "::ffff:8.8.8.8",
-            "64:ff9b::808:808",
-            "2002:0808:0808::1",
         ] {
             assert_eq!(check_public(s.parse().unwrap()), Ok(()), "{s} was refused");
         }
