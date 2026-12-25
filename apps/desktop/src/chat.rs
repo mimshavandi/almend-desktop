@@ -1147,25 +1147,6 @@ fn start(
         Some(s) => crate::skills::narrow(tools, s, tool_resolver(&state)),
         None => tools,
     };
-    // A model that runs on this computer sees the app's own tools and `search_tools`; the
-    // tools of connected servers are found by searching, a few at a time (ADR-0020 §5).
-    // A chat skill already narrows the tools to the few it names: nothing is hidden then.
-    let tools: Arc<dyn ToolExecutor> = if skill.is_none()
-        && state
-            .settings()
-            .is_ok_and(|s| crate::origins::locality(&s, &model) != dn_core::origin::Locality::Cloud)
-    {
-        Arc::new(
-            dn_agent::SearchingTools::new(
-                SharedTools(tools),
-                Box::new(|s| !s.name.starts_with("mcp__")),
-                LOCAL_TOOL_CAP,
-            )
-            .with_request(&recent_requests(&history.history)),
-        )
-    } else {
-        tools
-    };
     // A size the person set answers for a model nobody else knows (design ContextSize).
     let user_size = state
         .settings()
@@ -1356,47 +1337,6 @@ fn request_text(history: &[ChatMessage]) -> String {
         .map(message_text)
         .unwrap_or_default()
 }
-
-/// What the person asked in their last three messages, newest first: a short follow-up
-/// ("ok, send it") still carries the words of the tool it is about.
-fn recent_requests(history: &[ChatMessage]) -> String {
-    history
-        .iter()
-        .rev()
-        .filter(|m| m.role == Role::User)
-        .take(3)
-        .map(message_text)
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// A run's tools held by a wrapper that takes its executor by value.
-struct SharedTools(Arc<dyn ToolExecutor>);
-
-impl ToolExecutor for SharedTools {
-    fn tools(&self) -> Vec<dn_core::chat::ToolSpec> {
-        self.0.tools()
-    }
-
-    fn execute<'a>(
-        &'a self,
-        call: &'a dn_core::chat::ToolCall,
-        ctx: &'a dn_agent::ToolContext,
-    ) -> dn_agent::BoxFuture<'a, Result<dn_agent::ToolOutput, CoreError>> {
-        self.0.execute(call, ctx)
-    }
-
-    fn run_finished(&self, run_id: Id) {
-        self.0.run_finished(run_id);
-    }
-
-    fn is_own_tool(&self, name: &str) -> bool {
-        self.0.is_own_tool(name)
-    }
-}
-
-/// The most connected-server tools a local model is offered at once (found by searching).
-pub const LOCAL_TOOL_CAP: usize = 5;
 
 /// How long one chat request may run before it stops, saying so (#513).
 pub const CHAT_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
@@ -3962,114 +3902,6 @@ mod tests {
             !input_text(&reqs[0]).contains("already read for you"),
             "a cloud model reads the guide itself"
         );
-    }
-
-    /// `calc` and eight tools of a connected server.
-    struct Connected;
-
-    impl dn_agent::ToolExecutor for Connected {
-        fn tools(&self) -> Vec<dn_core::chat::ToolSpec> {
-            let mut v = Calc(false).tools();
-            let words = [
-                "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel",
-            ];
-            v.extend(
-                words
-                    .iter()
-                    .enumerate()
-                    .map(|(n, w)| dn_core::chat::ToolSpec {
-                        name: format!("mcp__files__tool_{n}"),
-                        description: format!("Reads the {w} records"),
-                        input_schema: serde_json::json!({ "type": "object" }),
-                    }),
-            );
-            v
-        }
-        fn execute<'a>(
-            &'a self,
-            _call: &'a dn_core::chat::ToolCall,
-            _ctx: &'a dn_agent::ToolContext,
-        ) -> dn_agent::BoxFuture<'a, Result<dn_agent::ToolOutput, CoreError>> {
-            Box::pin(async { Ok(dn_agent::ToolOutput::text("done")) })
-        }
-    }
-
-    async fn tools_offered(
-        model: &str,
-        tools: Arc<dyn dn_agent::ToolExecutor>,
-        ask: &str,
-    ) -> Vec<String> {
-        let rec = Arc::new(Recorder::default());
-        let mut models = crate::models::ModelRegistry::default();
-        models.register(model.parse().unwrap(), rec.clone());
-        let mut s = AppState::in_memory().unwrap();
-        s.models = models;
-        s.agent = crate::agent::Agent::load(crate::agent::skills_dir(None).as_deref());
-        s.tools = tools;
-        let st = Arc::new(s);
-        let mut settings = crate::settings::Settings::default();
-        settings.slots.insert("chat".into(), model.into());
-        st.save_settings(&settings).unwrap();
-        let conv = st.create_conversation().unwrap();
-        turn(&st, conv.id, ask).await;
-        let reqs = rec.requests.lock().unwrap();
-        reqs[0].tools.iter().map(|t| t.name.clone()).collect()
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_local_model_finds_a_connected_servers_tools_by_search_and_a_cloud_model_sees_them_all()
-     {
-        let local = tools_offered("local:scripted", Arc::new(Connected), "hi").await;
-        assert!(local.contains(&"calc".to_string()), "{local:?}");
-        assert!(local.contains(&"artifact_create".to_string()), "{local:?}");
-        assert!(local.contains(&"search_tools".to_string()), "{local:?}");
-        assert!(
-            !local.iter().any(|n| n.starts_with("mcp__")),
-            "none of the server's tools until one is found: {local:?}"
-        );
-        let cloud = tools_offered("byok:openai:gpt-5-mini", Arc::new(Connected), "hi").await;
-        assert_eq!(cloud.iter().filter(|n| n.starts_with("mcp__")).count(), 8);
-        assert!(!cloud.contains(&"search_tools".to_string()), "{cloud:?}");
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_local_model_is_offered_the_connected_tool_its_request_names() {
-        let local = tools_offered(
-            "local:scripted",
-            Arc::new(Connected),
-            "Read the charlie records",
-        )
-        .await;
-        let connected: Vec<&String> = local.iter().filter(|n| n.starts_with("mcp__")).collect();
-        // The best matches, at most the cap of them, with the named one among them.
-        assert!(connected.len() <= LOCAL_TOOL_CAP, "{local:?}");
-        assert!(
-            connected.iter().any(|n| *n == "mcp__files__tool_2"),
-            "{local:?}"
-        );
-        assert!(local.contains(&"search_tools".to_string()), "{local:?}");
-    }
-
-    #[test]
-    fn the_tools_are_picked_from_the_last_three_requests_newest_first() {
-        let say = |role, t: &str| ChatMessage::text(role, t);
-        let history = vec![
-            say(Role::User, "one"),
-            say(Role::Assistant, "reply"),
-            say(Role::User, "two"),
-            say(Role::User, "three"),
-            say(Role::User, "four"),
-        ];
-        assert_eq!(recent_requests(&history), "four\nthree\ntwo");
-        assert_eq!(request_text(&history), "four");
-        assert_eq!(request_text(&[]), "");
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_local_model_with_no_connected_tools_gets_no_search_tool() {
-        let local = tools_offered("local:scripted", Arc::new(Calc(false)), "hi").await;
-        assert!(!local.contains(&"search_tools".to_string()), "{local:?}");
-        assert!(local.contains(&"artifact_create".to_string()), "{local:?}");
     }
 
     #[tokio::test(flavor = "multi_thread")]
