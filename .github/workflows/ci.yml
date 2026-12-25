@@ -78,8 +78,10 @@ jobs:
           echo "CARGO_TARGET_DIR=$target" >> "$GITHUB_ENV"
           nohup caffeinate -i -t 7200 >/dev/null 2>&1 &
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      # Pinned to a commit: this job can run on the self-hosted Mac, so the action's code is fixed.
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-25
         with:
+          toolchain: stable
           components: rustfmt, clippy
       # The self-hosted Mac keeps its own build folder, so it skips the shared cache.
       - uses: Swatinem/rust-cache@v2
