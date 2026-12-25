@@ -629,14 +629,23 @@ pub fn regenerate(
         let versions = store::versions_on(&db)?;
         // An answer that failed or was stopped before it wrote anything is not worth keeping as
         // a version: a provider that keeps failing would fill the limit with empty ones.
+        // Only a lone empty row: a run that made tool calls, or has rows below it, did work.
         let nothing_to_keep = first.is_some_and(|m| {
             matches!(m.status, MessageStatus::Error | MessageStatus::Cancelled)
                 && m.text().is_empty()
+                && m.tool_calls.is_empty()
+                && msgs.len() == last_user + 2
         });
         let replace = !versions || nothing_to_keep;
         // With versions off the old answer is dropped, as it always was.
         if let (Some(after), true) = (after, replace) {
             store::truncate_from(&db, conversation_id, after)?;
+        }
+        // Before the placeholder: a failure here must not leave a streaming row behind. Without a
+        // model chosen for this retry only, this is the chat's own model (or the slot's, for a chat
+        // with none), so a retry refused later has changed nothing that matters.
+        if only_for_this_turn.is_none() {
+            store::set_conversation_model(&db, conversation_id, &model.to_string())?;
         }
         let placeholder = NewMessage::assistant_placeholder(Some(model.to_string()));
         let assistant = match after {
@@ -646,11 +655,8 @@ pub fn regenerate(
             }
             _ => store::add_message(&db, conversation_id, placeholder)?,
         };
-        // After the answer is written, so a refused retry (the version limit) changes nothing
-        // else. A model chosen for this retry only is the answer's, not the chat's.
-        if only_for_this_turn.is_none() {
-            store::set_conversation_model(&db, conversation_id, &model.to_string())?;
-        }
+        // After the answer is written, so a refused retry (the version limit) leaves the grants as
+        // they were.
         let grants_reset = reset_grants_on_model_change(state, conversation_id, &model);
         if let Some(s) = &skill {
             crate::skills::record_answer_skill(&db, conversation_id, assistant.id, s)?;
@@ -2723,6 +2729,38 @@ mod tests {
         assert_eq!(
             shown[1].versions.as_ref().and_then(|v| v.previous),
             Some(first.assistant_message.id)
+        );
+    }
+
+    /// A failed answer that made tool calls did work: Retry keeps it as a version.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn retry_keeps_a_failed_answer_that_made_tool_calls() {
+        let st = state(0);
+        force_versions(&st, true);
+        let conv = st.create_conversation().unwrap();
+        let (_e, s1) = sink();
+        let first = send(&st, conv.id, "again".into(), s1).unwrap();
+        wait_idle(&st, conv.id).await;
+        st.db()
+            .unwrap()
+            .execute(
+                "UPDATE store_messages SET status = 'error', content = '[]', tool_calls = '[{\"id\":\"c1\",\"name\":\"x\",\"arguments\":{}}]' WHERE id = ?1",
+                [first.assistant_message.id.to_string()],
+            )
+            .unwrap();
+        let (_e, s2) = sink();
+        regenerate(&st, conv.id, None, s2).unwrap();
+        wait_idle(&st, conv.id).await;
+        let shown = store::list_messages(&st.db().unwrap(), conv.id).unwrap();
+        assert_eq!(
+            shown[1].versions.as_ref().map(|v| (v.index, v.count)),
+            Some((2, 2))
+        );
+        assert_eq!(
+            store::list_all_messages(&st.db().unwrap(), conv.id)
+                .unwrap()
+                .len(),
+            3
         );
     }
 
