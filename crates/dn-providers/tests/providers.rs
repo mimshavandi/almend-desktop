@@ -1812,3 +1812,125 @@ async fn gemini_without_native_search_sends_no_search_tool() {
         .unwrap();
     assert!(srv.requests()[0].body.get("tools").is_none());
 }
+
+// ---------- Per-chat thinking level ----------
+
+/// A chosen level is sent as the vendor spells it, and beats the caller policy.
+#[tokio::test]
+async fn a_chosen_thinking_level_is_sent_as_it_is() {
+    use dn_core::chat::ThinkingLevel::*;
+    let cases = [
+        (
+            ProviderKind::Anthropic,
+            "anthropic/text.sse",
+            "claude-opus-4-7",
+            Max,
+            "/thinking",
+            json!({"type": "adaptive", "display": "summarized"}),
+        ),
+        (
+            ProviderKind::Anthropic,
+            "anthropic/text.sse",
+            "claude-opus-4-7",
+            Max,
+            "/output_config/effort",
+            json!("max"),
+        ),
+        (
+            ProviderKind::Anthropic,
+            "anthropic/text.sse",
+            "claude-opus-4-7",
+            Off,
+            "/thinking",
+            json!({"type": "disabled"}),
+        ),
+        (
+            ProviderKind::Anthropic,
+            "anthropic/text.sse",
+            "claude-sonnet-4-5",
+            Low,
+            "/thinking/budget_tokens",
+            json!(1024),
+        ),
+        (
+            ProviderKind::Anthropic,
+            "anthropic/text.sse",
+            "claude-sonnet-4-5",
+            High,
+            "/thinking/budget_tokens",
+            json!(8192),
+        ),
+        (
+            ProviderKind::OpenAi,
+            "openai/text.sse",
+            "gpt-5.1",
+            Off,
+            "/reasoning/effort",
+            json!("none"),
+        ),
+        (
+            ProviderKind::OpenAi,
+            "openai/text.sse",
+            "o3",
+            High,
+            "/reasoning/effort",
+            json!("high"),
+        ),
+        (
+            ProviderKind::Gemini,
+            "gemini/text.sse",
+            "gemini-3-flash-preview",
+            Minimal,
+            "/generationConfig/thinkingConfig/thinkingLevel",
+            json!("minimal"),
+        ),
+        (
+            ProviderKind::Gemini,
+            "gemini/text.sse",
+            "gemini-2.5-flash",
+            High,
+            "/generationConfig/thinkingConfig/thinkingBudget",
+            json!(24576),
+        ),
+    ];
+    for (kind, fixture, model, level, path, want) in cases {
+        let srv = serve(vec![Reply::sse(fixture)]).await;
+        let id = match kind {
+            ProviderKind::Anthropic => "anthropic",
+            ProviderKind::OpenAi => "openai",
+            _ => "gemini",
+        };
+        let p = build(cfg(id, kind, &srv.base)).unwrap();
+        // A caller that would not think on its own.
+        let mut req = request(&format!("byok:{id}:{model}"), "chat.title");
+        req.thinking = Some(level);
+        let _ = collect(&*p, req).await;
+        let b = &srv.requests()[0].body;
+        assert_eq!(b.pointer(path), Some(&want), "{model} {level:?}");
+    }
+}
+
+/// A level the model doesn't take is refused before anything is sent.
+#[tokio::test]
+async fn a_thinking_level_the_model_does_not_take_is_refused() {
+    use dn_core::chat::ThinkingLevel::*;
+    for (kind, id, model, level) in [
+        (ProviderKind::Anthropic, "anthropic", "claude-opus-5-5", Off),
+        (ProviderKind::OpenAi, "openai", "o3", Off),
+        (
+            ProviderKind::Gemini,
+            "gemini",
+            "gemini-3-pro-preview",
+            Medium,
+        ),
+        (ProviderKind::OpenAiCompatible, "local", "qwen3", Medium),
+    ] {
+        let srv = serve(vec![]).await;
+        let p = build(cfg(id, kind, &srv.base)).unwrap();
+        let mut req = request(&format!("byok:{id}:{model}"), "chat.reply");
+        req.thinking = Some(level);
+        let err = collect(&*p, req).await.unwrap_err();
+        assert!(matches!(err, CoreError::ModelUnavailable { .. }), "{model}");
+        assert!(srv.requests().is_empty(), "{model}: nothing sent");
+    }
+}

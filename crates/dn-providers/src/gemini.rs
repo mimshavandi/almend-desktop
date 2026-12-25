@@ -3,9 +3,11 @@
 use crate::adapter::{Inner, ModelInfo, ProviderAdapter, ProviderKind, text_of};
 use crate::http::{self, Call, OptionalParam, bad_response, stream_error};
 use crate::policy::{Effort, is_reasoning_model};
+use crate::thinking::{self, gemini_major, level_name};
 use crate::util::{BoxFuture, Emit, event_stream};
 use crate::{emit, new_call_id, send_done};
 use dn_core::CoreError;
+use dn_core::chat::ThinkingLevel;
 use dn_core::chat::{
     ChatModel, ChatRequest, EventStream, FinishReason, Role, StreamEvent, ToolCall, Usage,
 };
@@ -102,7 +104,7 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
     if is_reasoning_model(model) {
         gc.insert(
             "thinkingConfig".into(),
-            thinking_config(model, inner.cfg.reasoning.effort(req)),
+            thinking_config(model, inner.cfg.reasoning.effort(req), req.thinking),
         );
     }
     let mut b = json!({"contents": contents});
@@ -165,6 +167,7 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
     let id = inner.id().to_string();
     let result: Result<(), CoreError> = async {
         let model = inner.model_id(&req)?;
+        thinking::chosen(ProviderKind::Gemini, &id, &model, &req)?;
         let resp = http::send(Call {
             client: &inner.client,
             provider_id: &id,
@@ -337,6 +340,7 @@ impl ProviderAdapter for Gemini {
                         tool_calls: None,
                         embedding: None,
                         runs_remotely: None,
+                        thinking_levels: thinking::thinking_levels(ProviderKind::Gemini, name),
                     })
                 })
                 .collect())
@@ -347,15 +351,27 @@ impl ProviderAdapter for Gemini {
 /// `generationConfig.thinkingConfig` for a Gemini thinking model. Gemini 3 and later take
 /// `thinkingLevel` and can't stop thinking (`low` is in every model's list); 2.5 takes
 /// `thinkingBudget`, where 2.5 Pro can't go below 128 tokens.
-fn thinking_config(model: &str, effort: Effort) -> Value {
+/// A per-chat level (`chosen`, already checked against the model's list) is used as it is.
+fn thinking_config(model: &str, effort: Effort, chosen: Option<ThinkingLevel>) -> Value {
     let m = model.to_ascii_lowercase();
     let m = m.rsplit('/').next().unwrap_or(&m);
     let rest = m.strip_prefix("gemini-").unwrap_or(m);
-    let major: u32 = rest
-        .split(['-', '.'])
-        .next()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
+    let major = gemini_major(rest);
+    if let Some(l) = chosen {
+        return if major >= 3 {
+            json!({"includeThoughts": true, "thinkingLevel": level_name(l)})
+        } else {
+            match l {
+                ThinkingLevel::Off => json!({"thinkingBudget": 0}),
+                ThinkingLevel::Low => json!({"includeThoughts": true, "thinkingBudget": 1024}),
+                ThinkingLevel::High if rest.starts_with("2.5-pro") => {
+                    json!({"includeThoughts": true, "thinkingBudget": 32768})
+                }
+                ThinkingLevel::High => json!({"includeThoughts": true, "thinkingBudget": 24576}),
+                _ => json!({"includeThoughts": true, "thinkingBudget": -1}),
+            }
+        };
+    }
     if major >= 3 {
         return match effort {
             Effort::Medium => json!({"includeThoughts": true}),
@@ -378,27 +394,27 @@ mod thinking_tests {
     #[test]
     fn each_gemini_generation_gets_a_config_it_accepts() {
         assert_eq!(
-            thinking_config("gemini-2.5-flash", Effort::Off),
+            thinking_config("gemini-2.5-flash", Effort::Off, None),
             json!({"thinkingBudget": 0})
         );
         assert_eq!(
-            thinking_config("gemini-2.5-pro", Effort::Off),
+            thinking_config("gemini-2.5-pro", Effort::Off, None),
             json!({"thinkingBudget": 128})
         );
         assert_eq!(
-            thinking_config("models/gemini-2.5-pro", Effort::Medium),
+            thinking_config("models/gemini-2.5-pro", Effort::Medium, None),
             json!({"includeThoughts": true, "thinkingBudget": -1})
         );
         assert_eq!(
-            thinking_config("gemini-3-pro-preview", Effort::Off),
+            thinking_config("gemini-3-pro-preview", Effort::Off, None),
             json!({"thinkingLevel": "low"})
         );
         assert_eq!(
-            thinking_config("gemini-3.1-flash-lite", Effort::Low),
+            thinking_config("gemini-3.1-flash-lite", Effort::Low, None),
             json!({"includeThoughts": true, "thinkingLevel": "low"})
         );
         assert_eq!(
-            thinking_config("gemini-3-flash-preview", Effort::Medium),
+            thinking_config("gemini-3-flash-preview", Effort::Medium, None),
             json!({"includeThoughts": true})
         );
     }

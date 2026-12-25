@@ -3,9 +3,11 @@
 use crate::adapter::{Inner, ModelInfo, ProviderAdapter, ProviderKind, text_of};
 use crate::http::{self, Call, OptionalParam, bad_response, stream_error};
 use crate::policy::Effort;
+use crate::thinking::{self, level_name};
 use crate::util::{BoxFuture, Emit, event_stream};
 use crate::{emit, finish_tool_args, send_done, web_search};
 use dn_core::CoreError;
+use dn_core::chat::ThinkingLevel;
 use dn_core::chat::{
     ChatModel, ChatRequest, EventStream, FinishReason, Role, StreamEvent, ToolCall, Usage,
 };
@@ -115,8 +117,21 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
     let continuing_tools = req.messages.last().is_some_and(|m| m.role == Role::Tool);
     let mode = claude_thinking(model);
     let effort = inner.cfg.reasoning.effort(req);
-    let thinking = mode != ClaudeThinking::None && effort.on() && !continuing_tools;
-    let budget = inner.cfg.thinking_budget_tokens.max(1024);
+    // A per-chat level (checked in `run`) is used as it is; without one the caller
+    // policy decides.
+    let chosen = req.thinking;
+    let wants = chosen.map_or(effort.on(), |l| l != ThinkingLevel::Off);
+    let thinking = mode != ClaudeThinking::None && wants && !continuing_tools;
+    let budget = match chosen {
+        Some(ThinkingLevel::Low) => 1024,
+        Some(ThinkingLevel::High) => inner.cfg.thinking_budget_tokens * 4,
+        _ => inner.cfg.thinking_budget_tokens,
+    }
+    .max(1024);
+    let effort_name = match chosen {
+        Some(l) => Some(level_name(l)),
+        None => (effort == Effort::Low).then_some("low"),
+    };
     let mut max_tokens = req.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS);
     if thinking && mode == ClaudeThinking::Budget && max_tokens <= budget {
         max_tokens = budget + req.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS);
@@ -184,8 +199,8 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
                     "thinking".into(),
                     json!({"type": "adaptive", "display": "summarized"}),
                 );
-                if effort == Effort::Low {
-                    output_config.insert("effort".into(), json!("low"));
+                if let Some(e) = effort_name {
+                    output_config.insert("effort".into(), json!(e));
                 }
             } else if can_turn_off {
                 o.insert("thinking".into(), json!({"type": "disabled"}));
@@ -275,6 +290,7 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
     let id = inner.id().to_string();
     let result: Result<(), CoreError> = async {
         let model = inner.model_id(&req)?;
+        thinking::chosen(ProviderKind::Anthropic, &id, &model, &req)?;
         let resp = http::send(Call {
             client: &inner.client,
             provider_id: &id,
@@ -504,6 +520,10 @@ impl ProviderAdapter for Anthropic {
                         tool_calls: None,
                         embedding: None,
                         runs_remotely: None,
+                        thinking_levels: thinking::thinking_levels(
+                            ProviderKind::Anthropic,
+                            m["id"].as_str()?,
+                        ),
                     })
                 })
                 .collect())

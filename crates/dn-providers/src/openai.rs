@@ -163,6 +163,7 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
             return Err(crate::web_search::unsupported(&id));
         }
         let model = inner.model_id(&req)?;
+        crate::thinking::chosen(inner.cfg.kind, &id, &model, &req)?;
         let resp = http::send(Call {
             client: &inner.client,
             provider_id: &id,
@@ -327,6 +328,7 @@ impl ProviderAdapter for OpenAi {
                     tool_calls: None,
                     embedding: None,
                     runs_remotely: None,
+                    thinking_levels: crate::thinking::thinking_levels(self.0.cfg.kind, m),
                 })
                 .collect();
             if self.0.cfg.kind == ProviderKind::OpenAiCompatible {

@@ -4,12 +4,15 @@
 //! Nothing is kept on OpenAI's side (`store: false`): every request carries the whole
 //! conversation, as with Chat Completions.
 
+use crate::adapter::ProviderKind;
 use crate::adapter::{Inner, text_of};
 use crate::http::{self, Call, OptionalParam, bad_response, stream_error};
 use crate::policy::{is_reasoning_model, openai_lowest_effort};
+use crate::thinking::{self, level_name};
 use crate::util::Emit;
 use crate::{emit, finish_tool_args, new_call_id, send_done};
 use dn_core::CoreError;
+use dn_core::chat::ThinkingLevel;
 use dn_core::chat::{ChatMessage, ChatRequest, FinishReason, Role, StreamEvent, ToolCall, Usage};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -65,7 +68,13 @@ pub(crate) fn body(model: &str, inner: &Inner, req: &ChatRequest) -> Value {
     }
     if reasoning {
         let on = inner.cfg.reasoning.thinking(req);
-        let effort = if on && inner.cfg.reasoning.low(req) {
+        let effort = if let Some(l) = req.thinking {
+            // Checked against the model's list in `run`.
+            match l {
+                ThinkingLevel::Off => "none",
+                l => level_name(l),
+            }
+        } else if on && inner.cfg.reasoning.low(req) {
             "low"
         } else if on {
             "medium"
@@ -122,6 +131,7 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
     let id = inner.id().to_string();
     let result = async {
         let model = inner.model_id(&req)?;
+        thinking::chosen(ProviderKind::OpenAi, &id, &model, &req)?;
         let mut headers = vec![("accept", "text/event-stream".to_string())];
         if let Some(k) = inner.key() {
             headers.push(("authorization", format!("Bearer {k}")));
