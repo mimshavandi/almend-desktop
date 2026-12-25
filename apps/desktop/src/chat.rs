@@ -774,10 +774,14 @@ fn turn_parts(
     // What the chat read from outside before this app started (ADR-0033 §3.5). If the record
     // can't be read, the turn doesn't start: its calls must not run on standing choices.
     if let Some(exec) = &state.executor {
-        exec.load_reads(&format!("conv:{conversation_id}"))
-            .map_err(|e| {
-                IpcError::new("tools", format!("Couldn't read what this chat read: {e}"))
-            })?;
+        let scope = format!("conv:{conversation_id}");
+        exec.load_reads(&scope).map_err(|e| {
+            IpcError::new("tools", format!("Couldn't read what this chat read: {e}"))
+        })?;
+        // Its documents are reads too, whether or not their record was saved.
+        for name in crate::chat_files::document_names(db, conversation_id)? {
+            exec.note_document_read(&scope, &name);
+        }
     }
     let question = messages
         .iter()
@@ -5145,8 +5149,8 @@ mod tests {
         }
     }
 
-    /// A turn starts with what the chat read, from the ledger: a document attached before a
-    /// restart still makes the chat's risky calls ask (ADR-0033 §3.5).
+    /// A turn starts with what the chat read: its attached documents count even when their
+    /// record is gone, so the chat's risky calls ask (ADR-0033 §3.5).
     #[tokio::test(flavor = "multi_thread")]
     async fn a_turn_starts_with_the_document_the_chat_read_before_a_restart() {
         let dir = std::env::temp_dir().join(format!("dn-chat-docread-{}", Id::new()));
@@ -5179,8 +5183,9 @@ mod tests {
         .unwrap();
         crate::chat_files::add(&st, conv.id, &[src.join("brief.pdf")]).unwrap();
         let scope = format!("conv:{}", conv.id);
-        // A restart: the record in memory is gone, the ledger's stays.
-        exec.gate().forget_all_reads();
+        // A restart that lost the record too (its save failed): the attached document still
+        // counts.
+        exec.forget_all_reads().unwrap();
         assert!(exec.gate().reads(&scope).is_empty());
         turn(&st, conv.id, "Summarise it").await;
         wait_idle(&st, conv.id).await;
