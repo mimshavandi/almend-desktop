@@ -66,6 +66,25 @@ impl<E: ToolExecutor> SearchingTools<E> {
         }
     }
 
+    /// Offers, from the first step, the searchable tools that best match `request` (at most
+    /// the cap), as if the model had searched for them: a small model rarely calls
+    /// `search_tools` first (Qwen3 8B found the right tool in 4 of 33 cases that needed one).
+    /// `search_tools` stays offered for what the request didn't name.
+    pub fn with_request(self, request: &str) -> Self {
+        let all = self.inner.tools();
+        if self.searching(&all) {
+            let candidates: Vec<&ToolSpec> = all
+                .iter()
+                .filter(|s| !(self.always_on)(s) && s.name != SEARCH_TOOL)
+                .collect();
+            let mut found = self.found();
+            for s in rank(&candidates, request, self.cap.min(RESULTS)) {
+                found.push_back(s.name.clone());
+            }
+        }
+        self
+    }
+
     /// Whether this run searches: it has more tools than the cap.
     fn searching(&self, all: &[ToolSpec]) -> bool {
         all.len() > self.cap
@@ -392,6 +411,26 @@ mod tests {
             .await
             .unwrap();
         assert!(out.is_error);
+    }
+
+    #[tokio::test]
+    async fn a_request_offers_its_best_matching_tools_from_the_first_step() {
+        let t = SearchingTools::new(Fixed(catalogue()), builtin(), 2)
+            .with_request("send an email to Ana");
+        let offered = t.tools();
+        assert!(
+            names(&offered).contains(&"mcp__mail__send"),
+            "{:?}",
+            names(&offered)
+        );
+        assert!(names(&offered).contains(&SEARCH_TOOL));
+        // A request that names nothing the tools do adds nothing; search is still there.
+        let t = SearchingTools::new(Fixed(catalogue()), builtin(), 2).with_request("hello there");
+        assert_eq!(names(&t.tools()), ["artifact_create", SEARCH_TOOL]);
+        // Under the cap nothing is searched, so nothing is hidden or preselected.
+        let t =
+            SearchingTools::new(Fixed(catalogue()), builtin(), 50).with_request("send an email");
+        assert_eq!(names(&t.tools()), names(&catalogue()));
     }
 
     #[tokio::test]

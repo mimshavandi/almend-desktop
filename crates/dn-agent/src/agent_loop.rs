@@ -3,7 +3,8 @@
 //!
 //! Stuck caps (#513), each a stop that says why in plain words ([`RunOutcome::stop_note`]):
 //! - the same tool call (same tool, same arguments) asked for [`LoopConfig::max_identical_calls`]
-//!   times in one run: that call doesn't run, and the run stops;
+//!   times in one run: that call doesn't run, and the run stops. The call before it doesn't run
+//!   either, but the model gets a result that steers it to something else instead;
 //! - a tool that creates (its name has "create") asked for [`LoopConfig::max_near_identical_calls`]
 //!   times with the same short arguments and only the text it writes differing: that call doesn't
 //!   run, and the run stops. Edits, rewrites and writes to one place are never counted;
@@ -12,7 +13,7 @@
 //!   the model streams, and between tool calls: a tool that has started is never cut off.
 
 use crate::gen_ai;
-use crate::{CancelToken, ToolContext, ToolExecutor, ToolOutput};
+use crate::{CancelToken, ToolContext, ToolExecutor, ToolFailure, ToolOutput};
 use dn_core::chat::{
     ChatMessage, ChatModel, ChatRequest, ContentPart, EventStream, FinishReason, Reasoning, Role,
     StreamEvent, ToolCall, Usage,
@@ -39,7 +40,8 @@ pub struct LoopConfig {
     /// the level never changes.
     pub low_after_tools: Vec<String>,
     pub conversation_id: Option<dn_core::Id>,
-    /// Stop when the same tool call is asked for this many times in one run (#513).
+    /// Stop when the same tool call is asked for this many times in one run (#513). The call
+    /// before the last one is not run and answered with a steer, so the model gets one chance.
     pub max_identical_calls: u32,
     /// Stop when a tool that creates (its name has "create") is called this many times in one
     /// run with the same arguments apart from the text it writes: a model making "Meal Plan"
@@ -209,17 +211,17 @@ pub struct RunOutcome {
     pub stop_note: Option<String>,
 }
 
-/// Why a step ended on the length limit, in plain words, and what the person can do. A
-/// call the model was still writing never runs (earlier steps may have changed things).
-pub fn length_note(dropped_call: bool) -> String {
-    let what = if dropped_call {
-        "The model ran out of room while it was still writing a tool call (an artifact, for \
-         example), so that call didn't run."
-    } else {
-        "The model ran out of room before it finished its answer."
-    };
-    format!("{what} Ask for a smaller piece (one section or one change at a time) and try again.")
+/// Why a run ended on the length limit, in plain words, for the person.
+pub fn length_note() -> String {
+    "The model hit its output limit before it finished its answer.".into()
 }
+
+/// What the model is told for each tool call it was still writing when it hit its output
+/// limit. The call never runs (its arguments are cut off, and earlier steps may have changed
+/// things), and the model is asked to continue in smaller calls.
+const LENGTH_CALL: &str = "Not run: your reply hit its output limit while this call was being \
+    written, so the call was cut off. Split the work into smaller calls (one section or one \
+    change per call) and continue.";
 
 /// Feeds a progress event into a [`RunMeter`]: a surface that needs a result for a run
 /// that ended in `Err` (where [`run_loop`] returns no outcome) meters its own events and
@@ -450,6 +452,7 @@ async fn run(
         // Read at each step: a tool found by `search_tools` is offered from the next one.
         let specs = tools.tools();
         let base = ChatRequest {
+            thinking: None,
             model: cfg.model.clone(),
             messages: Vec::new(),
             tools: specs,
@@ -637,12 +640,15 @@ async fn run(
                 }],
             });
         }
-        let mut dropped_call = false;
-        if finish == FinishReason::Length {
-            // Out of tokens: tool calls may be half-formed, so they never run (and are not
-            // kept, so history has no calls without results).
-            dropped_call = !calls.is_empty();
-            calls.clear();
+        // Out of tokens in the middle of a tool call: the call is half-formed, so it never
+        // runs. It stays in history with its arguments emptied (the cut-off ones may not even
+        // be valid JSON) and gets a result that tells the model, so the model can go on in
+        // smaller calls; the step limit bounds how often it can do this.
+        let cut_off = finish == FinishReason::Length && !calls.is_empty();
+        if cut_off {
+            for c in &mut calls {
+                c.arguments = serde_json::json!({});
+            }
         }
         // Model-provided ids aren't unique (local models send "" or reuse `call_0`), and
         // tool ledgers key on (run_id, call.id): make them unique within the run. The
@@ -674,6 +680,26 @@ async fn run(
             web_citations,
             search_suggestions,
         });
+        if cut_off {
+            // The model reads LENGTH_CALL; the person's row says it was cut off (CutOff).
+            for call in &calls {
+                let output = ToolOutput {
+                    failure: Some(ToolFailure::CutOff),
+                    ..ToolOutput::error(LENGTH_CALL)
+                };
+                on_event(AgentEvent::ToolCallStarted {
+                    step,
+                    call: call.clone(),
+                });
+                on_event(AgentEvent::ToolCallFinished {
+                    step,
+                    call_id: call.id.clone(),
+                    output: output.clone(),
+                });
+                messages.push(tool_message(call, &output));
+            }
+            continue;
+        }
         if calls.is_empty() {
             let stop = if finish == FinishReason::Length {
                 StopReason::Length
@@ -682,7 +708,7 @@ async fn run(
             };
             let mut o = outcome(messages, meter, stop, final_text, &last);
             if stop == StopReason::Length {
-                o.stop_note = Some(length_note(dropped_call));
+                o.stop_note = Some(length_note());
             }
             return Ok(o);
         }
@@ -731,6 +757,16 @@ async fn run(
                 .entry((call.name.clone(), canonical(&call.arguments)))
                 .or_insert(0);
             *seen += 1;
+            // The call before the stopping one: it doesn't run, and the model is told why and
+            // what to do instead. Only if it repeats again does the run stop.
+            if *seen >= 2 && *seen + 1 == cfg.max_identical_calls {
+                let can_view = tools.tools().iter().any(|t| t.name == "artifact_view");
+                messages.push(tool_message(
+                    call,
+                    &ToolOutput::text(repeat_steer(&call.name, can_view)),
+                ));
+                continue;
+            }
             if *seen >= cfg.max_identical_calls {
                 let n = *seen;
                 not_run(
@@ -900,6 +936,21 @@ async fn until(deadline: Option<tokio::time::Instant>) {
 fn not_run(messages: &mut Vec<ChatMessage>, calls: &[ToolCall], why: &str) {
     for c in calls {
         messages.push(tool_message(c, &ToolOutput::error(why)));
+    }
+}
+
+/// What a repeated call gets back instead of running (the result of the first one is
+/// unchanged): steers the model to something different. An artifact tool points at reading
+/// the artifact and making a smaller change, when `artifact_view` is one of the run's tools.
+fn repeat_steer(tool: &str, can_view: bool) -> String {
+    if tool.starts_with("artifact_") && can_view {
+        "Not run: an identical call was already made and its result is unchanged. Read the \
+         artifact with artifact_view and make a smaller change."
+            .into()
+    } else {
+        "Not run: an identical call was already made. Don't repeat it: use its result, or try a \
+         different call."
+            .into()
     }
 }
 
