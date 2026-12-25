@@ -235,8 +235,13 @@ pub fn add_with(
     on_progress: &dyn Fn(Progress),
 ) -> IpcResult<AddedFiles> {
     let root = root(state)?;
-    // Fails with "not found" if the chat is gone.
-    dn_store::chat::get_conversation(&*state.db()?, conversation_id)?;
+    // Fails with "not found" if the chat is gone. Nothing of an incognito chat is stored (#346).
+    if dn_store::chat::get_conversation(&*state.db()?, conversation_id)?.incognito {
+        return Err(IpcError::new(
+            "incognito",
+            "Files can't be attached in an incognito chat.",
+        ));
+    }
     let mut out = AddedFiles {
         cancelled: false,
         added: vec![],
@@ -733,6 +738,20 @@ mod tests {
         .unwrap();
         let ids = conversation_ids(&db, Some(&root)).unwrap();
         assert_eq!(ids, vec![by_folder]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn nothing_is_attached_to_an_incognito_chat() {
+        let (st, dir) = state();
+        let conv = st.create_conversation_with(None, true).unwrap();
+        let csv = src(&dir, "sales.csv", b"a,b\n1,2\n");
+        let e = add(&st, conv.id, &[csv]).unwrap_err();
+        assert_eq!(e.code, "incognito");
+        assert_eq!(e.message, "Files can't be attached in an incognito chat.");
+        assert!(list(&st.db().unwrap(), conv.id).unwrap().is_empty());
+        let copies = chat_dir(st.chat_files_root().unwrap(), conv.id);
+        assert!(!copies.exists(), "no copy is written");
         let _ = std::fs::remove_dir_all(dir);
     }
 

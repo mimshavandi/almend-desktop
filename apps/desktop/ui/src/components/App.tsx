@@ -2085,7 +2085,7 @@ function Shell({
           mark={(type, v) => markArtifact(type, v.content, v.model, v.created_at)}
           onClose={toggleArtifacts}
           onStale={(aid) => void refreshArtifacts(openIdRef.current, aid)}
-          notice={catalog?.chat_model_tools === false ? NO_ARTIFACT_TOOLS : null}
+          notice={chatModelRef !== null && catalog?.models_without_tools.includes(chatModelRef) ? NO_ARTIFACT_TOOLS : null}
         />
       )}
       {consents[0] !== undefined && (

@@ -675,7 +675,7 @@ export function createMockApi(): Api {
     keychain: { state: "ok" },
     settings,
     chat_model: settings.slots["chat"] ?? null,
-    chat_model_tools: true,
+    models_without_tools: [],
     compute: {
       mode: "shared_gpu",
       name: "Apple M3",
