@@ -3981,9 +3981,11 @@ mod tests {
             gate: None,
             artifacts: None,
             contrast: false,
+            blocks: false,
             data: None,
             chats: None,
             tainted,
+            activity: None,
         };
         let ctx = dn_agent::ToolContext {
             agent_id: "assistant.default".into(),
@@ -4119,6 +4121,7 @@ mod tests {
             blocks: false,
             data: None,
             chats: None,
+            tainted: false,
             activity: Some(Arc::clone(&exec)),
         };
         let conversation = Id::new();
@@ -4131,6 +4134,7 @@ mod tests {
             cancel: Default::default(),
             allowed_tools: vec![],
             incognito: false,
+            tainted: false,
             origins: Default::default(),
         };
         let call = |name: &str| dn_core::chat::ToolCall {

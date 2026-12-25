@@ -335,6 +335,7 @@ mod tests {
             cancel: CancelToken::new(),
             allowed_tools: Vec::new(),
             incognito: false,
+            tainted: false,
             origins: Default::default(),
         };
         let call = |name: &str| ToolCall {
