@@ -213,6 +213,11 @@ pub struct Settings {
     /// answer starts, so a change applies to the next answer only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer_token_limit: Option<u32>,
+    /// Settings › Models: the thinking level a new chat starts with (#1548). `None`: Auto, the
+    /// reasoning policy decides. The chat screen copies it into the chat when the chat is made,
+    /// and only if the chat's model has that level; later changes touch no chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_thinking: Option<dn_core::chat::ThinkingLevel>,
 }
 
 /// The default of [`Settings::answer_token_limit`].

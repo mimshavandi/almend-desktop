@@ -16,6 +16,7 @@ import type {
   ChatFile,
   ProjectFile,
   Settings,
+  ThinkingLevel,
   TourState,
   StoredMessage,
   ChatSummary,
@@ -207,6 +208,7 @@ function fakeApi() {
   const downloads: string[] = [];
   const pauses: string[] = [];
   const chatSkills = new Map<string, string | null>();
+  const chatThinking = new Map<string, ThinkingLevel | null>();
   const modelCalls: [string, string][] = [];
   const answerSkills: { message_id: string; name: string; label: string }[] = [];
   const localRows: LocalModelRow[] = [
@@ -654,6 +656,11 @@ function fakeApi() {
       { name: "explain-code", label: "Explain code", description: "Explains code.", allowed_tools: [], tools: [], source: "builtin" },
     ],
     getChatSkill: async (cid) => chatSkills.get(cid) ?? null,
+    getChatThinking: async (cid) => chatThinking.get(cid) ?? null,
+    setChatThinking: async (cid, level) => {
+      chatThinking.set(cid, level);
+      return null;
+    },
     listAnswerSkills: async (cid) => answerSkills.filter((a) => msgs.get(cid)?.some((x) => x.id === a.message_id)),
     skillsOverview: async () => ({ skills: [], problems: [], folder: "/tmp/skills" }),
     reloadSkills: async () => ({ skills: [], problems: [], folder: "/tmp/skills" }),
@@ -856,6 +863,7 @@ function fakeApi() {
     reports,
     links,
     chatSkills,
+    chatThinking,
     answerSkills,
   };
 }
@@ -1462,6 +1470,145 @@ describe("App", () => {
     expect(await screen.findByText("Allowed tools were reset because the model changed")).toBeTruthy();
   });
 
+  describe("the thinking level of a chat (#1548)", () => {
+    /** The fixture's catalog: the dev model has levels, another local model has none. */
+    function withLevels(api: Api) {
+      const list = api.listModels;
+      api.listModels = async () => {
+        const c = await list();
+        return {
+          ...c,
+          models: [
+            ...c.models.map((m) => (m.model_ref === "local:dev-fake" ? { ...m, thinking_levels: ["off", "low", "high"] as ThinkingLevel[] } : m)),
+            { model_ref: "local:other", label: "Other", source: "dev" as const, capabilities: ["chat" as const], available: true, note: null },
+            { model_ref: "local:deep", label: "Deep", source: "dev" as const, capabilities: ["chat" as const], available: true, note: null, thinking_levels: ["medium", "high"] as ThinkingLevel[] },
+          ],
+        };
+      };
+    }
+    async function withDefault(api: Api, level: ThinkingLevel) {
+      await api.updateSettings({ slots: { chat: "local:dev-fake" }, slots_filled: ["chat"], telemetry_enabled: false, default_thinking: level });
+    }
+    async function openThinking() {
+      const trigger = await screen.findByRole("button", { name: /^Thinking level, / });
+      trigger.focus();
+      fireEvent.keyDown(trigger, { key: "Enter" });
+      return screen.findByRole("menu");
+    }
+
+    it("has no control for a model without levels", async () => {
+      const { api } = fakeApi();
+      render(<App api={api} />);
+      await screen.findByRole("button", { name: /^Model for this chat:/ });
+      expect(screen.queryByRole("button", { name: /^Thinking level, / })).toBeNull();
+    });
+
+    it("lists Auto and only the model's levels, and saves the pick for the open chat", async () => {
+      const { api, chatThinking } = fakeApi();
+      withLevels(api);
+      const conv = await api.createConversation(null);
+      await api.setChatModel(conv.id, "local:dev-fake");
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: conv.title }));
+      const menu = await openThinking();
+      expect(within(menu).getAllByRole("menuitemradio").map((i) => i.textContent?.split(/(?=[A-Z][a-z]+ )/)[0])).toEqual(["Auto", "Off", "Low", "High"]);
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /^Low/ }));
+      await waitFor(() => expect(chatThinking.get(conv.id)).toBe("low"));
+      expect(await screen.findByRole("button", { name: "Thinking level, Low" })).toBeTruthy();
+    });
+
+    it("shows the level a chat was saved with", async () => {
+      const { api, chatThinking } = fakeApi();
+      withLevels(api);
+      const conv = await api.createConversation(null);
+      await api.setChatModel(conv.id, "local:dev-fake");
+      chatThinking.set(conv.id, "high");
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: conv.title }));
+      expect(await screen.findByRole("button", { name: "Thinking level, High" })).toBeTruthy();
+    });
+
+    it("drops a level the next model doesn't have, and says so", async () => {
+      const { api, chatThinking } = fakeApi();
+      withLevels(api);
+      const conv = await api.createConversation(null);
+      await api.setChatModel(conv.id, "local:dev-fake");
+      chatThinking.set(conv.id, "low");
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: conv.title }));
+      await screen.findByRole("button", { name: "Thinking level, Low" });
+      const picker = await screen.findByRole("button", { name: /^Model for this chat:/ });
+      picker.focus();
+      fireEvent.keyDown(picker, { key: "Enter" });
+      fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitemradio", { name: /Deep/ }));
+      expect(await screen.findByText(/Low thinking isn't available for .*Deep.*Using Auto\./)).toBeTruthy();
+      expect(chatThinking.get(conv.id)).toBeNull();
+      expect(await screen.findByRole("button", { name: "Thinking level, Auto" })).toBeTruthy();
+    });
+
+    it("keeps a level the next model also has", async () => {
+      const { api, chatThinking } = fakeApi();
+      withLevels(api);
+      const conv = await api.createConversation(null);
+      await api.setChatModel(conv.id, "local:dev-fake");
+      chatThinking.set(conv.id, "high");
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: conv.title }));
+      await screen.findByRole("button", { name: "Thinking level, High" });
+      const picker = await screen.findByRole("button", { name: /^Model for this chat:/ });
+      picker.focus();
+      fireEvent.keyDown(picker, { key: "Enter" });
+      fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitemradio", { name: /Deep/ }));
+      expect(await screen.findByRole("button", { name: "Thinking level, High" })).toBeTruthy();
+      expect(chatThinking.get(conv.id)).toBe("high");
+    });
+
+    it("a new chat starts from the default, and its own pick is saved when it is made", async () => {
+      const { api, chatThinking } = fakeApi();
+      withLevels(api);
+      await withDefault(api, "low");
+      render(<App api={api} />);
+      expect(await screen.findByRole("button", { name: "Thinking level, Low" })).toBeTruthy();
+      const menu = await openThinking();
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /^High/ }));
+      const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+      fireEvent.change(box, { target: { value: "hi" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      await waitFor(() => expect(chatThinking.get("id-1")).toBe("high"));
+    });
+
+    it("a new chat with the default and no pick of its own gets the default", async () => {
+      const { api, chatThinking } = fakeApi();
+      withLevels(api);
+      await withDefault(api, "off");
+      render(<App api={api} />);
+      await screen.findByRole("button", { name: "Thinking level, Off" });
+      const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+      fireEvent.change(box, { target: { value: "hi" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      await waitFor(() => expect(chatThinking.get("id-1")).toBe("off"));
+    });
+
+    it("a default the model doesn't have is not used and not shown", async () => {
+      const { api, chatThinking } = fakeApi();
+      withLevels(api);
+      await withDefault(api, "medium");
+      const sent: string[] = [];
+      const send = api.sendMessage;
+      api.sendMessage = async (id, ...rest) => {
+        sent.push(id);
+        return send(id, ...rest);
+      };
+      render(<App api={api} />);
+      await screen.findByRole("button", { name: "Thinking level, Auto" });
+      const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+      fireEvent.change(box, { target: { value: "hi" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      await waitFor(() => expect(sent).toEqual(["id-1"]));
+      expect(chatThinking.size).toBe(0);
+    });
+  });
+
   describe("a model per chat (#878)", () => {
     /** The fixture's catalog with another local model and a provider model without a key. */
     function withModels(api: Api, keyed = false) {
@@ -1862,6 +2009,41 @@ describe("App", () => {
     const chosen = screen.getByRole("combobox", { name: "Project search" });
     expect(chosen.getAttribute("title")).toBe("Nomic Embed Text v2 MoE · Q5_K_M");
     expect(chosen.querySelector(".dn-select-value")?.textContent).toBe("Nomic Embed Text v2 MoE · Q5_K_M");
+  });
+
+  it("Settings › Models sets the thinking level for new chats from the levels of the New chats model (#1548)", async () => {
+    const { api } = fakeApi();
+    const list = api.listModels;
+    api.listModels = async () => {
+      const c = await list();
+      return {
+        ...c,
+        models: c.models.map((m) => ({ ...m, thinking_levels: ["off", "low", "high"] as ThinkingLevel[] })),
+      };
+    };
+    render(<App api={api} />);
+    await openSettings("Models");
+    const row = await screen.findByRole("combobox", { name: "Thinking level for new chats" });
+    expect(row.textContent).toContain("Auto");
+    row.focus();
+    fireEvent.keyDown(row, { key: "ArrowDown" });
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["Auto", "Off", "Low", "High"]);
+    fireEvent.click(screen.getByRole("option", { name: "Low" }));
+    await waitFor(async () => expect((await api.getSettings()).default_thinking).toBe("low"));
+    // Back to Auto removes the setting.
+    const again = screen.getByRole("combobox", { name: "Thinking level for new chats" });
+    again.focus();
+    fireEvent.keyDown(again, { key: "ArrowDown" });
+    fireEvent.click(screen.getByRole("option", { name: "Auto" }));
+    await waitFor(async () => expect((await api.getSettings()).default_thinking).toBeUndefined());
+  });
+
+  it("Settings › Models has no thinking row when the New chats model has no levels (#1548)", async () => {
+    const { api } = fakeApi();
+    render(<App api={api} />);
+    await openSettings("Models");
+    await screen.findByText("Model for each task");
+    expect(screen.queryByRole("combobox", { name: "Thinking level for new chats" })).toBeNull();
   });
 
   it("the Background slot says jobs wait while empty, then names a chosen model that is gone", async () => {

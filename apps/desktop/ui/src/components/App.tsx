@@ -31,12 +31,14 @@ import {
   type AddonConsentRequest,
   type Settings,
   type StartNotice,
+  type ThinkingLevel,
   type UnknownOutcome,
   type UpdateCheck,
 } from "../ipc/types";
 import { markArtifact } from "../artifactMarks";
 import { addTab, closeTab, tabsAfterLoad } from "../artifactTabs";
 import { autoRepairs, liveVersions } from "../autoRepair";
+import { LEVEL_WORDS, effectiveLevel, levelsFor, startingLevel } from "../thinking";
 import { onHubDownloadFinished } from "../hubDownloads";
 import { chatModel, chatModelReady, describeModel, modelName, providerName } from "../models";
 import { artifactFrameUrl, isMac, mod } from "../platform";
@@ -50,6 +52,7 @@ import { AddonView } from "./AddonView";
 import { resetAt, type RateLimit } from "./RateLimited";
 import { ChatView, type ArtifactCardInfo } from "./ChatView";
 import { ChatModelPicker } from "./ChatModelPicker";
+import { ThinkingPicker } from "./ThinkingPicker";
 import { ChatTitle } from "./ChatTitle";
 import { usePresets } from "./FreePlans";
 import { ProjectHome, type SettingsTarget } from "./ProjectHome";
@@ -179,6 +182,9 @@ function Shell({
   // choice here until its first message creates the conversation.
   const [skills, setSkills] = useState<SkillInfo[]>([]);
   const [skill, setSkill] = useState<string | null>(null);
+  // The thinking level chosen for the open chat (#1548); null = none chosen (Auto, or the default
+  // for a chat that isn't made yet).
+  const [thinking, setThinking] = useState<ThinkingLevel | null>(null);
   // Which answers of the open chat were written with a skill (message id → label).
   const [answerSkills, setAnswerSkills] = useState<Record<Id, string>>({});
   const [listState, setListState] = useState<ListState>({ kind: "loading" });
@@ -594,8 +600,17 @@ function Shell({
       setOpenArtifact(null);
       void refreshArtifacts(id);
       setSkill(null);
+      setThinking(null);
       setAnswerSkills({});
       if (id !== null) {
+        void api
+          .getChatThinking(id)
+          .then((l) => {
+            if (openIdRef.current === id) setThinking(l);
+          })
+          .catch((e: unknown) => {
+            if (openIdRef.current === id) setError(`Couldn't read this chat's thinking level. ${errorMessage(e)}`);
+          });
         void api
           .getChatSkill(id)
           .then((s) => {
@@ -828,6 +843,8 @@ function Shell({
           const c = await api.createConversation(newChatProject, pendingModel);
           id = c.id;
           if (skill !== null) await api.setChatSkill(id, skill);
+          const level = startingLevel(thinking, catalog, pendingModel ?? chatModel(catalog, devFake));
+          if (level !== null) await api.setChatThinking(id, level);
           dispatch({ kind: "open", conversationId: id, messages: [] });
           dispatch({ kind: "sending" });
         }
@@ -843,7 +860,19 @@ function Shell({
         return false;
       }
     },
-    [api, chat.conversationId, newChatProject, onEvent, refreshConversations, skill, noteAnswerSkill, pendingModel],
+    [
+      api,
+      chat.conversationId,
+      newChatProject,
+      onEvent,
+      refreshConversations,
+      skill,
+      noteAnswerSkill,
+      pendingModel,
+      thinking,
+      catalog,
+      devFake,
+    ],
   );
 
   /** A click on an inline block: the engine sends the message built from the stored block. */
@@ -1341,6 +1370,12 @@ function Shell({
       }
       setError(null);
       setConsent(null);
+      // A level the new model doesn't have is dropped, and said so (#1548): never a silent change.
+      if (thinking !== null && !levelsFor(catalog, ref).includes(thinking)) {
+        setThinking(null);
+        if (id !== null) await api.setChatThinking(id, null);
+        toast({ tone: "info", title: `${LEVEL_WORDS[thinking]} thinking isn't available for ${name}. Using Auto.` });
+      }
       setAnnounce(`Switched this chat to ${name}.`);
     } catch (e) {
       failed(e);
@@ -1348,6 +1383,27 @@ function Shell({
         setPendingSwitch({ ref, id });
         setConsentOpen(true);
       }
+    }
+  };
+  // The chat's thinking level (#1548): saved with the chat, used from the next answer on. A chat that
+  // isn't made yet keeps it until it is.
+  const modelLevels = levelsFor(catalog, chatModelRef);
+  const shownLevel = effectiveLevel(
+    thinking,
+    chat.conversationId === null ? (catalog?.settings.default_thinking ?? null) : null,
+    modelLevels,
+  );
+  const chooseThinking = async (level: ThinkingLevel | null) => {
+    const id = chat.conversationId;
+    const before = thinking;
+    setThinking(level);
+    setAnnounce(`Thinking level: ${level === null ? "Auto" : LEVEL_WORDS[level]}. It applies from the next answer.`);
+    if (id === null) return;
+    try {
+      await api.setChatThinking(id, level);
+    } catch (e) {
+      if (openIdRef.current === id) setThinking(before);
+      setError(`Couldn't save the thinking level. ${errorMessage(e)}`);
     }
   };
   // "Use for new chats" in the chat's model picker: the New chats slot gets this model.
@@ -1379,12 +1435,14 @@ function Shell({
   const adoptAttachedChat = useCallback(
     async (id: Id) => {
       if (skill !== null) await api.setChatSkill(id, skill);
+      const level = startingLevel(thinking, catalog, pendingModel ?? chatModel(catalog, devFake));
+      if (level !== null) await api.setChatThinking(id, level);
       // Set when add_chat_files created the chat (#944).
       setPendingModel(null);
       dispatch({ kind: "open", conversationId: id, messages: [] });
       void refreshConversations();
     },
-    [api, skill, pendingModel, refreshConversations],
+    [api, skill, thinking, catalog, devFake, pendingModel, refreshConversations],
   );
   const attachments = useChatFiles({
     api,
@@ -1494,6 +1552,14 @@ function Shell({
                 onPick={(ref) => void pickModel(ref)}
                 onSetDefault={(ref, label) => void setNewChatsModel(ref, label)}
                 onSetUp={() => goSettings({ section: "models", tab: "providers" })}
+              />
+            )}
+            {view.kind === "chat" && (
+              <ThinkingPicker
+                levels={modelLevels}
+                value={shownLevel}
+                streaming={chat.streamingId !== null || chat.awaiting}
+                onPick={(l) => void chooseThinking(l)}
               />
             )}
             {devFake && model === "local:dev-fake" && <Badge tone="warning">Dev build</Badge>}

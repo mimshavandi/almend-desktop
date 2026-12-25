@@ -480,7 +480,12 @@ export interface Settings {
   gemini_region?: Region;
   /** The most tokens one answer may add to the chat: what it writes plus what its tools return (#1252); missing = 200,000. */
   answer_token_limit?: number;
+  /** The thinking level a new chat starts with (#1548); missing = Auto. */
+  default_thinking?: ThinkingLevel;
 }
+
+/** How much a model thinks before it answers; the words are dn-core's `ThinkingLevel`. */
+export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "max";
 
 /** The default of `Settings.answer_token_limit`. */
 export const DEFAULT_ANSWER_TOKEN_LIMIT = 200_000;
@@ -566,6 +571,11 @@ export interface ModelOption {
   capabilities: Capability[];
   available: boolean;
   note: string | null;
+  /**
+   * The levels this model accepts, in the order they are shown; empty or missing = the model has
+   * no thinking control. Read as optional until the engine lists them (#1548).
+   */
+  thinking_levels?: ThinkingLevel[];
 }
 
 /** Whether a key is saved. `unknown`: the keychain didn't answer; `ModelCatalog.keychain` says why. */

@@ -467,6 +467,8 @@ fn send_turn(
     let mode = ArtifactMode::for_model(state, &model);
     // The project search's embedding model runs here, before the database is taken (#1083).
     let search = crate::knowledge::prepare_search(state, conversation_id, Some(&text))?;
+    // Before any write, like the skill: a level that can't be read stops the turn with a message.
+    let thinking = turn_thinking(state, conversation_id)?;
     let (user, assistant, title, history, skill, read, grants_reset, outcome) = {
         let db = state.db()?;
         let conv = store::get_conversation(&db, conversation_id)?;
@@ -552,6 +554,7 @@ fn send_turn(
         history,
         read,
         skill,
+        thinking,
         sink,
     );
     Ok(TurnStarted {
@@ -594,6 +597,7 @@ pub fn regenerate(
     let (model, backend) = model_for_turn(state, conversation_id)?;
     let mode = ArtifactMode::for_model(state, &model);
     let search = crate::knowledge::prepare_search(state, conversation_id, None)?;
+    let thinking = turn_thinking(state, conversation_id)?;
     let (assistant, history, skill, read, grants_reset) = {
         let db = state.db()?;
         let msgs = store::list_messages(&db, conversation_id)?;
@@ -637,6 +641,7 @@ pub fn regenerate(
         history,
         read,
         skill,
+        thinking,
         sink,
     );
     Ok(TurnStarted {
@@ -673,6 +678,18 @@ fn turn_skill(
             ),
         )
     })
+}
+
+/// The thinking level for the next answer: the chat's own choice, else `None` (Auto: the
+/// reasoning policy decides).
+fn turn_thinking(
+    state: &AppState,
+    conversation_id: Id,
+) -> IpcResult<Option<dn_core::chat::ThinkingLevel>> {
+    Ok(crate::chat_thinking::chat_thinking(
+        &*state.db()?,
+        conversation_id,
+    )?)
 }
 
 /// Model-facing tool name → capability id: artifact tools by name, MCP tools through the
@@ -1023,6 +1040,7 @@ fn start(
     // What the chat's stored content came from (checked for consent by the caller).
     base_origins: dn_core::origin::Origins,
     skill: Option<Arc<Skill>>,
+    thinking: Option<dn_core::chat::ThinkingLevel>,
     sink: impl EventSink,
 ) {
     let conversation_id = reservation.conversation_id;
@@ -1032,6 +1050,8 @@ fn start(
     let profile_labels = history.profile_labels.clone();
     let mut cfg = LoopConfig::from_manifest(&state.agent.manifest, model.clone());
     cfg.conversation_id = Some(conversation_id);
+    // The level the person chose, used as it is over the reasoning policy (#1548).
+    cfg.thinking = thinking;
     // A chat request stops after this long, saying so (#513).
     cfg.time_limit = Some(CHAT_TIME_LIMIT);
     // The most tokens this answer may use (#1252), as the setting is now. Settings that
@@ -3864,6 +3884,38 @@ mod tests {
         assert!(system_text(&reqs[0]).contains("Answer in bullet points."));
         // The listed tool ran.
         assert_eq!(crate::artifacts::list(&st, conv).unwrap().len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_chats_thinking_level_reaches_the_request() {
+        use dn_core::chat::ThinkingLevel;
+        let rec = Arc::new(Recorder::default());
+        let (st, conv) = skill_state(rec.clone(), true, &["artifact.*"]);
+        // Nothing chosen: Auto, the reasoning policy decides.
+        turn(&st, conv, "one").await;
+        // The chat's own choice is sent as it is, Off included.
+        for level in [ThinkingLevel::High, ThinkingLevel::Off] {
+            crate::chat_thinking::set_chat_thinking(&st.db().unwrap(), conv, Some(level)).unwrap();
+            turn(&st, conv, "again").await;
+        }
+        crate::chat_thinking::set_chat_thinking(&st.db().unwrap(), conv, None).unwrap();
+        turn(&st, conv, "last").await;
+        let seen: Vec<_> = rec
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.thinking)
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                None,
+                Some(ThinkingLevel::High),
+                Some(ThinkingLevel::Off),
+                None
+            ]
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
