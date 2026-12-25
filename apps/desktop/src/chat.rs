@@ -1487,7 +1487,7 @@ fn finish_of(stop: StopReason) -> (FinishReason, MessageStatus, &'static str) {
         StopReason::ToolErrors => (FinishReason::Error, MessageStatus::Error, "tool_errors"),
         StopReason::TimeLimit => (FinishReason::Error, MessageStatus::Error, "time_limit"),
         // The answer keeps what it wrote and is complete: reaching the limit is not a failure
-        // (#1252). Its note, stored with it, starts with `TOKEN_LIMIT_PREFIX`.
+        // (#1252). Its note is stored with it as `stop:token_limit?…`.
         StopReason::TokenLimit => (FinishReason::Length, MessageStatus::Complete, "token_limit"),
     }
 }
@@ -1569,7 +1569,7 @@ fn persist(
     let mut outcome = outcome;
     let cited = strip_profile_citations(&mut outcome.messages, &calls.profile_labels);
     let (finish_reason, status, stop) = finish_of(outcome.result.stop);
-    let note = outcome.stop_note.clone();
+    let note = outcome.stop_note.as_ref().map(dn_agent::StopNote::stored);
     // The run's end goes on its last assistant row (a run can end with tool results).
     let last_assistant = outcome
         .messages
@@ -2168,7 +2168,7 @@ mod tests {
         assert!(answer.text().len() < 7_000, "the quote was cut short");
         assert_eq!(
             answer.error.as_deref(),
-            Some("This answer stopped at its limit of 1,024 tokens.")
+            Some("stop:token_limit?limit=1024|This answer stopped at its limit of 1,024 tokens.")
         );
         let run = crate::runs::for_message(&db, answer.id).unwrap().unwrap();
         assert_eq!(run.stop, StopReason::TokenLimit);
@@ -3887,16 +3887,6 @@ mod tests {
         for req in rec.requests.lock().unwrap().iter() {
             assert!(req.tools.iter().all(|t| t.name != "contrast_check"));
         }
-    }
-
-    #[test]
-    fn the_ui_and_the_loop_agree_on_how_the_model_failed_note_starts() {
-        let tsx = include_str!("../ui/src/components/ChatView.tsx");
-        let line = format!(
-            "export const MODEL_FAILED_PREFIX = {:?};",
-            dn_agent::MODEL_FAILED_PREFIX
-        );
-        assert!(tsx.contains(&line), "{line}");
     }
 
     #[test]

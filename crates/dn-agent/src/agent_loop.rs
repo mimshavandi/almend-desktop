@@ -12,6 +12,7 @@
 //!   the model streams, and between tool calls: a tool that has started is never cut off.
 
 use crate::gen_ai;
+use crate::stop_note::{StopNote, minutes};
 use crate::{CancelToken, ToolContext, ToolExecutor, ToolFailure, ToolOutput};
 use dn_core::chat::{
     ChatMessage, ChatModel, ChatRequest, ContentPart, EventStream, FinishReason, Reasoning, Role,
@@ -72,29 +73,6 @@ const LONG_TEXT_CHARS: usize = 200;
 const CONTENT_KEYS: [&str; 7] = [
     "content", "text", "body", "doc", "files", "new_str", "old_str",
 ];
-/// How the stop note starts when the model's own calls to the app's tools kept failing. The UI
-/// shows its Choose model and Try again buttons for a note that starts with it (design
-/// ToolCallCard).
-pub const MODEL_FAILED_PREFIX: &str = "This model couldn't finish after ";
-
-/// How the stop note of a run that used up its tokens starts. The UI shows **Change limit**
-/// for a message whose note starts with it (design StopEverything).
-pub const TOKEN_LIMIT_PREFIX: &str = "This answer stopped at its limit of ";
-
-/// The note for [`StopReason::TokenLimit`]: "This answer stopped at its limit of 200,000
-/// tokens."
-pub fn token_limit_note(limit: u64) -> String {
-    let digits = limit.to_string();
-    let mut grouped = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            grouped.push(',');
-        }
-        grouped.push(c);
-    }
-    format!("{TOKEN_LIMIT_PREFIX}{grouped} tokens.")
-}
-
 /// What a streamed piece of text is counted as while its step has not reported its usage
 /// yet: one token for every four bytes.
 const BYTES_PER_TOKEN: u64 = 4;
@@ -204,14 +182,9 @@ pub struct RunOutcome {
     pub result: RunResult,
     /// Text of the last assistant turn.
     pub final_text: String,
-    /// For a stuck stop ([`StopReason::RepeatedCall`], [`StopReason::ToolErrors`],
-    /// [`StopReason::TimeLimit`]): why, in plain words, for the person.
-    pub stop_note: Option<String>,
-}
-
-/// Why a run ended on the length limit, in plain words, for the person.
-pub fn length_note() -> String {
-    "The model hit its output limit before it finished its answer.".into()
+    /// For a stop the person should be told about (a stuck cap, a limit, an output that was
+    /// cut off): why, in plain words (see [`StopNote`]).
+    pub stop_note: Option<StopNote>,
 }
 
 /// What the model is told for each tool call it was still writing when it hit its output
@@ -402,11 +375,8 @@ async fn run(
     // Stuck caps (#513).
     let deadline = cfg.time_limit.map(|d| tokio::time::Instant::now() + d);
     let time_up = || deadline.is_some_and(|d| tokio::time::Instant::now() >= d);
-    let time_note = || {
-        format!(
-            "Stopped: this request reached its time limit of {}. What was done so far is kept.",
-            minutes(cfg.time_limit.unwrap_or_default())
-        )
+    let time_note = || StopNote::TimeLimit {
+        minutes: minutes(cfg.time_limit.unwrap_or_default()),
     };
     let mut call_counts: std::collections::HashMap<(String, String), u32> =
         std::collections::HashMap::new();
@@ -442,7 +412,7 @@ async fn run(
             && spent >= limit
         {
             let mut o = outcome(messages, meter, StopReason::TokenLimit, final_text, &last);
-            o.stop_note = Some(token_limit_note(limit));
+            o.stop_note = Some(StopNote::TokenLimit { limit });
             return Ok(o);
         }
         meter.step();
@@ -610,7 +580,9 @@ async fn run(
                 messages.push(ChatMessage::text(Role::Assistant, text.clone()));
             }
             let mut o = outcome(messages, meter, StopReason::TokenLimit, text, &last);
-            o.stop_note = Some(token_limit_note(token_limit.unwrap_or_default()));
+            o.stop_note = Some(StopNote::TokenLimit {
+                limit: token_limit.unwrap_or_default(),
+            });
             return Ok(o);
         }
         if cancelled || timed_out {
@@ -706,7 +678,7 @@ async fn run(
             };
             let mut o = outcome(messages, meter, stop, final_text, &last);
             if stop == StopReason::Length {
-                o.stop_note = Some(length_note());
+                o.stop_note = Some(StopNote::Length);
             }
             return Ok(o);
         }
@@ -720,7 +692,7 @@ async fn run(
                 "Not run: the answer reached its token limit.",
             );
             let mut o = outcome(messages, meter, StopReason::TokenLimit, final_text, &last);
-            o.stop_note = Some(token_limit_note(limit));
+            o.stop_note = Some(StopNote::TokenLimit { limit });
             return Ok(o);
         }
         low_now |= calls.iter().any(|c| {
@@ -762,11 +734,7 @@ async fn run(
                     "Not run: the same call was already made in this request.",
                 );
                 let mut o = outcome(messages, meter, StopReason::RepeatedCall, final_text, &last);
-                o.stop_note = Some(format!(
-                    "Stopped: the model asked for {} with the same input {n} times in this \
-                     request, so it seems stuck. Try asking in another way.",
-                    shown_name(&call.name)
-                ));
+                o.stop_note = Some(StopNote::repeated_call(&call.name, n));
                 return Ok(o);
             }
             // The same call but for its long text: only when there is something left to name it.
@@ -786,13 +754,7 @@ async fn run(
                     );
                     let mut o =
                         outcome(messages, meter, StopReason::RepeatedCall, final_text, &last);
-                    o.stop_note = Some(format!(
-                        "Stopped: the model made something new with {} {n} times in this \
-                         request, each time with the same title or settings and only the text \
-                         changing, so it seems stuck. What it made so far is kept. Try asking \
-                         in another way.",
-                        shown_name(&call.name)
-                    ));
+                    o.stop_note = Some(StopNote::repeated_create(&call.name, n));
                     return Ok(o);
                 }
             }
@@ -880,16 +842,11 @@ async fn run(
                 );
                 let mut o = outcome(messages, meter, StopReason::ToolErrors, final_text, &last);
                 o.stop_note = Some(if streak_own {
-                    format!(
-                        "{MODEL_FAILED_PREFIX}{error_streak} tries in a row. A larger model may \
-                         do better: choose another model and try again."
-                    )
+                    StopNote::ModelFailed {
+                        tries: error_streak,
+                    }
                 } else {
-                    format!(
-                        "Stopped: {error_streak} tool calls in a row failed, the last one {}. \
-                         Check the tool, then try again.",
-                        shown_name(&call.name)
-                    )
+                    StopNote::tool_errors(error_streak, &call.name)
                 });
                 return Ok(o);
             }
@@ -983,22 +940,6 @@ fn near_key(v: &serde_json::Value) -> Option<String> {
         }
     }
     (cut && has_short_text(&stripped)).then(|| canonical(&stripped))
-}
-
-/// A tool name as the stop note shows it: the model chose it, so it's cut to a short line.
-fn shown_name(name: &str) -> String {
-    let one_line: String = name.chars().filter(|c| !c.is_control()).take(64).collect();
-    format!("“{one_line}”")
-}
-
-/// A duration in whole minutes, at least one: "10 minutes", "1 minute".
-fn minutes(d: std::time::Duration) -> String {
-    let m = (d.as_secs() / 60).max(1);
-    if m == 1 {
-        "1 minute".into()
-    } else {
-        format!("{m} minutes")
-    }
 }
 
 fn tool_message(call: &ToolCall, out: &ToolOutput) -> ChatMessage {

@@ -24,7 +24,9 @@ import { parseFixMessage, type FixMessage } from "../fixMessage";
 import { StartCard } from "../tour/StartCard";
 import { useTour } from "../tour/TourProvider";
 import { chatModelsAvailable, describeModel } from "../models";
+import { useLang } from "../i18n";
 import { mod } from "../platform";
+import { stopView } from "../stopNoteText";
 import { canRegenerate, type ChatState, type LiveToolCall, type RunActivity } from "../state/chat";
 import { AlmendMark } from "./AlmendLogo";
 import { ArtifactCard } from "./ArtifactPane";
@@ -46,9 +48,6 @@ import { useToast } from "./toast";
 import { UserMessage, type MessageFocus } from "./UserMessage";
 
 type UserActions = Omit<Parameters<typeof UserMessage>[0], "m" | "text">;
-
-/** How the note of an answer that stopped at its limit starts (`dn_agent::TOKEN_LIMIT_PREFIX`). */
-const TOKEN_LIMIT_PREFIX = "This answer stopped at its limit of ";
 
 interface Props {
   state: ChatState;
@@ -167,12 +166,6 @@ export interface ArtifactCardInfo {
   type: ArtifactType;
   version: number;
 }
-
-/**
- * How the stored error starts when the model's own calls to the app's tools kept failing. Same
- * text as `MODEL_FAILED_PREFIX` in dn-agent (a Rust test reads this file to keep them equal).
- */
-export const MODEL_FAILED_PREFIX = "This model couldn't finish after ";
 
 /**
  * What a message shows for its tool calls, in the order the calls happened: a call that made or
@@ -906,6 +899,13 @@ export function Message({
   onChangeLimit?: (() => void) | undefined;
 }) {
   const toast = useToast();
+  const lang = useLang();
+  // A stop note (#1163) is written in the person's language from its code; any other error shows as stored.
+  const stop = stopView(m.error ?? "", lang);
+  const stopText = m.error == null ? undefined : (
+    // A block, so a right-to-left sentence is its own paragraph and wraps from the right.
+    <div {...(stop.note === null ? {} : { lang: stop.lang, dir: stop.dir })}>{stop.text}</div>
+  );
   const raw = messageText(m);
   // Stored calls (after the run) or live ones (while streaming).
   const calls =
@@ -1018,14 +1018,14 @@ export function Message({
         <InlineMessage
           tone="info"
           action={
-            m.error?.startsWith(TOKEN_LIMIT_PREFIX) === true && onChangeLimit !== undefined ? (
+            stop.note?.code === "token_limit" && onChangeLimit !== undefined ? (
               <Button size="sm" onClick={onChangeLimit}>
                 Change limit
               </Button>
             ) : undefined
           }
         >
-          {m.error ?? "The answer hit the length limit."}
+          {stopText ?? "The answer hit the length limit."}
         </InlineMessage>
       )}
       {m.status === "complete" && m.finish_reason === "tool_calls" && isLast && (
@@ -1070,7 +1070,7 @@ export function Message({
       {m.status === "error" &&
         needsSize === undefined &&
         rateLimited === undefined &&
-        (m.error ?? "").startsWith(MODEL_FAILED_PREFIX) && (
+        stop.note?.code === "model_failed" && (
           <InlineMessage
             tone="info"
             action={
@@ -1088,13 +1088,13 @@ export function Message({
               </>
             }
           >
-            {m.error}
+            {stopText}
           </InlineMessage>
         )}
       {m.status === "error" &&
         needsSize === undefined &&
         rateLimited === undefined &&
-        !(m.error ?? "").startsWith(MODEL_FAILED_PREFIX) && (
+        stop.note?.code !== "model_failed" && (
         <InlineMessage
           tone="error"
           action={
@@ -1114,7 +1114,7 @@ export function Message({
             ) : undefined
           }
         >
-          {m.error ?? "The answer failed."}
+          {stopText ?? "The answer failed."}
         </InlineMessage>
       )}
       {!streaming && text !== "" && (

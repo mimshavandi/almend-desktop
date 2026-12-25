@@ -2534,7 +2534,7 @@ describe("App", () => {
         content: [{ type: "text", text: "Looking." }],
         tool_calls: [{ id: "call_1", name: "mcp__files__read_file", arguments: { path: "x.md" } }],
         finish_reason: "length",
-        error: "This answer stopped at its limit of 200,000 tokens.",
+        error: "stop:token_limit?limit=200000|This answer stopped at its limit of 200,000 tokens.",
       },
       { ...base, id: "t", role: "tool", tool_call_id: "call_1", content: [{ type: "text", text: "Not run." }], tool_calls: [], finish_reason: null },
     ]);
