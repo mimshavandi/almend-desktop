@@ -735,9 +735,10 @@ async fn run(
             // The call before the stopping one: it doesn't run, and the model is told why and
             // what to do instead. Only if it repeats again does the run stop.
             if *seen >= 2 && *seen + 1 == cfg.max_identical_calls {
+                let can_view = tools.tools().iter().any(|t| t.name == "artifact_view");
                 messages.push(tool_message(
                     call,
-                    &ToolOutput::text(repeat_steer(&call.name)),
+                    &ToolOutput::text(repeat_steer(&call.name, can_view)),
                 ));
                 continue;
             }
@@ -915,9 +916,9 @@ fn not_run(messages: &mut Vec<ChatMessage>, calls: &[ToolCall], why: &str) {
 
 /// What a repeated call gets back instead of running (the result of the first one is
 /// unchanged): steers the model to something different. An artifact tool points at reading
-/// the artifact and making a smaller change.
-fn repeat_steer(tool: &str) -> String {
-    if tool.starts_with("artifact_") {
+/// the artifact and making a smaller change, when `artifact_view` is one of the run's tools.
+fn repeat_steer(tool: &str, can_view: bool) -> String {
+    if tool.starts_with("artifact_") && can_view {
         "Not run: an identical call was already made and its result is unchanged. Read the \
          artifact with artifact_view and make a smaller change."
             .into()

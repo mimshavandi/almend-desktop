@@ -93,12 +93,15 @@ struct NotesTools {
     run_ids: Mutex<Vec<dn_core::Id>>,
     /// Block `read` until cancelled (simulates waiting for approval).
     block_read: bool,
+    /// Also offer `artifact_view`.
+    offer_view: bool,
 }
 
 impl ToolExecutor for NotesTools {
     fn tools(&self) -> Vec<ToolSpec> {
         ["search", "read"]
             .into_iter()
+            .chain(self.offer_view.then_some("artifact_view"))
             .map(|n| ToolSpec {
                 name: n.into(),
                 description: format!("{n} notes"),
@@ -889,40 +892,45 @@ async fn a_model_that_changes_course_after_the_steer_finishes_normally() {
 
 #[tokio::test]
 async fn an_artifact_tool_is_steered_to_read_the_artifact_and_change_less() {
-    let step = || {
-        vec![
-            call(
-                "c",
-                "artifact_update",
-                json!({"id": "a1", "find": "x", "replace": "y"}),
-            ),
-            done(FinishReason::ToolCalls, 5, 5),
-        ]
-    };
-    let model = ScriptedModel::new(vec![step(), step(), step()]);
-    let tools = NotesTools::default();
-    let out = run_loop(
-        &model,
-        &tools,
-        &cfg(),
-        history(),
-        &CancelToken::new(),
-        &mut |_| {},
-    )
-    .await
-    .unwrap();
-    assert_eq!(out.result.stop, StopReason::RepeatedCall);
-    let steer = out
-        .messages
-        .iter()
-        .filter(|m| m.role == Role::Tool)
-        .map(last_text)
-        .nth(1)
+    for offer_view in [true, false] {
+        let step = || {
+            vec![
+                call(
+                    "c",
+                    "artifact_update",
+                    json!({"id": "a1", "find": "x", "replace": "y"}),
+                ),
+                done(FinishReason::ToolCalls, 5, 5),
+            ]
+        };
+        let model = ScriptedModel::new(vec![step(), step(), step()]);
+        let tools = NotesTools {
+            offer_view,
+            ..Default::default()
+        };
+        let out = run_loop(
+            &model,
+            &tools,
+            &cfg(),
+            history(),
+            &CancelToken::new(),
+            &mut |_| {},
+        )
+        .await
         .unwrap();
-    assert!(
-        steer.contains("artifact_view") && steer.contains("smaller change"),
-        "{steer}"
-    );
+        assert_eq!(out.result.stop, StopReason::RepeatedCall);
+        let steer = out
+            .messages
+            .iter()
+            .filter(|m| m.role == Role::Tool)
+            .map(last_text)
+            .nth(1)
+            .unwrap();
+        // The view tool is named only when the run has it.
+        assert_eq!(steer.contains("artifact_view"), offer_view, "{steer}");
+        assert_eq!(steer.contains("smaller change"), offer_view, "{steer}");
+        assert!(steer.contains("identical call was already made"), "{steer}");
+    }
 }
 
 #[tokio::test]
