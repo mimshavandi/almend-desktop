@@ -966,3 +966,16 @@ fn a_crlf_checkout_of_the_pinned_file_still_passes() {
         Vec::<String>::new()
     );
 }
+
+#[test]
+fn dn_netguard_stays_dependency_free_and_takes_the_workspace_lints() {
+    let ok = "[package]\nname = \"dn-netguard\"\nedition.workspace = true\nversion.workspace = true\nlicense.workspace = true\npublish.workspace = true\nrepository.workspace = true\nrust-version.workspace = true\ndescription = \"x\"\n\n[lints]\nworkspace = true\n";
+    let p = crate::manifest_problems("crates/dn-netguard", ok);
+    assert!(p.is_empty(), "{p:?}");
+    let with_dep = format!("{ok}\n[dependencies]\nserde = {{ workspace = true }}\n");
+    let p = crate::manifest_problems("crates/dn-netguard", &with_dep);
+    assert!(p.iter().any(|m| m.contains("dependency-free")), "{p:?}");
+    let no_lints = ok.replace("[lints]\nworkspace = true\n", "");
+    let p = crate::manifest_problems("crates/dn-netguard", &no_lints);
+    assert!(p.iter().any(|m| m.contains("[lints] workspace")), "{p:?}");
+}

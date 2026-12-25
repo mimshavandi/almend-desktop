@@ -1186,7 +1186,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .tour-item-label { font-size: var(--dn-text-sm); line-height: var(--dn-leading-sm); }
 .tour-done .tour-item-label { color: var(--dn-color-text-muted); }
 .tour-item.is-active .tour-item-label { font-weight: var(--dn-weight-semibold); }
-.tour-teams { font-size: var(--dn-text-xs); color: var(--dn-color-accent-text); }
+.tour-plan { font-size: var(--dn-text-xs); color: var(--dn-color-accent-text); }
 
 /* driver.js draws the coachmark; it wears the app's tokens and keeps its own placement. */
 .driver-popover.tour-coachmark {

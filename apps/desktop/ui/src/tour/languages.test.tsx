@@ -12,6 +12,7 @@ import { GettingStarted } from "./GettingStarted";
 import { ITEMS, type Facts, type ItemId } from "./model";
 import { StartCard } from "./StartCard";
 import { tourText } from "./text";
+import { PLAN_NAME } from "../plan";
 import { TourProvider } from "./TourProvider";
 
 const none: Facts = {
@@ -123,7 +124,7 @@ describe.each(LANGS)("the tour in %s", (lang) => {
     expect(within(card).getByRole("button", { name: t.card.hide })).toBeTruthy();
     for (const id of ITEMS) {
       const row = screen.getByTestId(`tour-item-${id}`);
-      expect(text(row.querySelector(".tour-item-label")).trim()).toBe(id === "node" ? `${t.steps.node.label} ${t.card.forTeams}` : t.steps[id].label);
+      expect(text(row.querySelector(".tour-item-label")).trim()).toBe(id === "node" ? `${t.steps.node.label} ${PLAN_NAME}` : t.steps[id].label);
     }
     const note = (id: ItemId) => text(screen.getByTestId(`tour-item-${id}`).querySelector(".dn-help"));
     expect(note("get-model")).toBe(t.card.next);
