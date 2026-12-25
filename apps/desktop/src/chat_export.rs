@@ -369,10 +369,9 @@ fn body(text: &str) -> String {
         let indent = line.chars().take_while(|c| *c == ' ').count();
         if (1..=3).contains(&indent) {
             let rest = &line[indent..];
-            if let Some(c) = rest.chars().next().filter(|c| matches!(c, '`' | '~')) {
-                if rest.chars().take_while(|x| *x == c).count() >= 3 {
-                    escaped.insert(indent, '\\');
-                }
+            let marker = rest.chars().next().filter(|c| matches!(c, '`' | '~'));
+            if marker.is_some_and(|c| rest.chars().take_while(|x| *x == c).count() >= 3) {
+                escaped.insert(indent, '\\');
             }
         }
         if let Some(p) = starts(line)
