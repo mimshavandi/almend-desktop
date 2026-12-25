@@ -46,13 +46,46 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-latest, ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    # The macOS leg can run on a self-hosted Mac (labels self-hosted, macOS, ARM64, almend-mac),
+    # only while the repository variable MAC_RUNNER is "on", and only for pull requests from this
+    # repository that its owner opened. Pushes to main, forks and everyone else's pull requests
+    # stay on GitHub's machines; so does every other job.
+    runs-on: >-
+      ${{ (matrix.os == 'macos-latest' && vars.MAC_RUNNER == 'on'
+      && github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.login == github.repository_owner)
+      && fromJSON('["self-hosted","macOS","ARM64","almend-mac"]') || matrix.os }}
     steps:
+      # On the self-hosted Mac: stop if the disk is low, keep one build folder per runner outside
+      # the checkout (actions/checkout would delete it), empty it weekly, and keep the Mac awake
+      # for this job only (the runner ends caffeinate with the job).
+      - name: Self-hosted Mac housekeeping
+        if: runner.environment == 'self-hosted'
+        run: |
+          free=$(df -g "$HOME" | awk 'NR==2{print $4}')
+          if [ "$free" -lt 100 ]; then
+            echo "::error::Only ${free} GB free on the self-hosted Mac; stopping before the build."
+            exit 1
+          fi
+          target="$HOME/cargo-target/$RUNNER_NAME"
+          stamp="$target/.weekly-clean"
+          if [ -d "$target" ] && [ -z "$(find "$stamp" -mtime -7 2>/dev/null)" ]; then
+            rm -rf "${target:?}"
+          fi
+          mkdir -p "$target"
+          [ -f "$stamp" ] || touch "$stamp"
+          echo "CARGO_TARGET_DIR=$target" >> "$GITHUB_ENV"
+          nohup caffeinate -i -t 7200 >/dev/null 2>&1 &
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      # Pinned to a commit: this job can run on the self-hosted Mac, so the action's code is fixed.
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-25
         with:
+          toolchain: stable
           components: rustfmt, clippy
+      # The self-hosted Mac keeps its own build folder, so it skips the shared cache.
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment != 'self-hosted'
         with:
           prefix-key: v1-ggml-baseline
           save-if: ${{ github.ref == 'refs/heads/main' }}
