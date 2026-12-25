@@ -75,7 +75,7 @@ function noNode(): NodeOverview {
  */
 /**
  * The licence a mock Node reports: "trial" in the link gives a trial with 9 days left,
- * "trialend" one with 2 days left, "ended" a licence that ended (#377); otherwise a for-teams licence.
+ * "trialend" one with 2 days left, "ended" a licence that ended (#377); otherwise an Almend Mesh licence.
  */
 function mockLicence(link: string): NodeLicence {
   const secs = Math.floor(Date.now() / 1000);
@@ -675,7 +675,7 @@ export function createMockApi(): Api {
     keychain: { state: "ok" },
     settings,
     chat_model: settings.slots["chat"] ?? null,
-    chat_model_tools: true,
+    models_without_tools: [],
     compute: {
       mode: "shared_gpu",
       name: "Apple M3",
@@ -1623,6 +1623,8 @@ export function createMockApi(): Api {
       };
     },
     stopEverythingWatch: async () => null,
+    closeWindowWatch: async () => null,
+    closeWindow: async () => null,
     getSettings: async () => settings,
     getTour: async () => tour,
     setTour: async (t) => {
@@ -1746,6 +1748,14 @@ export function createMockApi(): Api {
     setRemoteServerForwards: async (serverId, forwards) => {
       await new Promise((r) => setTimeout(r, 300));
       remotes = remotes.map((r) => (r.id === serverId ? { ...r, forwards } : r));
+      return catalog();
+    },
+    updateRemoteServer: async (serverId, name, apiKey, removeKey) => {
+      await new Promise((r) => setTimeout(r, 300));
+      const key = apiKey !== null ? "saved" : removeKey ? "none" : undefined;
+      remotes = remotes.map((r) =>
+        r.id === serverId ? { ...r, name: name.trim() || r.name, ...(key !== undefined ? { key } : {}) } : r,
+      );
       return catalog();
     },
     addRemoteServer: async (name, baseUrl, apiKey, forwards) => {

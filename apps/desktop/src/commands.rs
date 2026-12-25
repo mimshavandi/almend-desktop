@@ -680,6 +680,26 @@ pub async fn stop_everything_watch(
     Ok(())
 }
 
+/// The page's subscription to the menu's **Close Window** (macOS, ⌘W): each message asks what
+/// ⌘W does now. A new subscription replaces the old one.
+#[tauri::command]
+pub async fn close_window_watch(
+    requests: State<'_, crate::menu::CloseRequests>,
+    on_request: tauri::ipc::Channel<()>,
+) -> IpcResult<()> {
+    requests.set(on_request);
+    Ok(())
+}
+
+/// Closes the window the page is in: what ⌘W does when no artifact tab has the focus.
+#[tauri::command]
+pub async fn close_window(window: tauri::WebviewWindow) -> IpcResult<()> {
+    window.close().map_err(|e| {
+        tracing::warn!("closing the window failed: {e}");
+        IpcError::new("window", "Couldn't close the window.")
+    })
+}
+
 /// What Stop everything would stop now, for its button.
 #[tauri::command]
 pub async fn stop_everything_running(
@@ -743,11 +763,11 @@ pub(crate) fn fill_empty_slots(
 fn catalog_with(s: &AppState, settings: &Settings, check: &KeyCheck) -> IpcResult<ModelCatalog> {
     let settings = fill_empty_slots(s, settings.clone(), check)?;
     let mut c = models::catalog(&s.models, s.keys.description, check, &settings);
-    let resolved = s.agent.resolve_model(&settings, &s.models, check).ok();
-    c.chat_model_tools = resolved
-        .as_ref()
-        .is_some_and(|m| s.models.supports_tools(m));
-    c.chat_model = resolved.map(|m| m.to_string());
+    c.chat_model = s
+        .agent
+        .resolve_model(&settings, &s.models, check)
+        .ok()
+        .map(|m| m.to_string());
     Ok(c)
 }
 
@@ -2400,7 +2420,7 @@ pub async fn node_role(state: AppStateRef<'_>) -> IpcResult<crate::node_role::Ro
     crate::node_role::status(state.inner()).await
 }
 
-/// Makes this computer the Node, if the licence file's text is a For teams or trial licence in
+/// Makes this computer the Node, if the licence file's text is an Almend Mesh or trial licence in
 /// force. Nothing is created otherwise.
 #[tauri::command]
 pub async fn node_role_activate(

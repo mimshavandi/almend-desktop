@@ -554,6 +554,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
         .manage(std::sync::Arc::new(artifact_bridge::Renders::default()))
         .manage(window_state::Tracker::default())
         .manage(menu::StopRequests::default())
+        .manage(menu::CloseRequests::default())
         .on_window_event(window_state::on_event)
         .manage(start::Start::default())
         .setup(move |app| {
@@ -732,6 +733,8 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::stop_everything,
             commands::stop_everything_running,
             commands::stop_everything_watch,
+            commands::close_window_watch,
+            commands::close_window,
             commands::get_settings,
             commands::update_settings,
             commands::model_context,
@@ -771,6 +774,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             remote::set_remote_model_tools,
             remote::server_address,
             remote::set_remote_server_forwards,
+            remote::update_remote_server,
             commands::delete_provider_key,
             commands::restore_provider_key,
             commands::watch_tools,

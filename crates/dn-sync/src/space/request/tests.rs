@@ -621,8 +621,8 @@ fn a_refusal_is_believed_only_from_the_steward_of_this_space() {
     let why = verdict(chain, &r).unwrap_err();
     let refusal = refuse(&w.steward, &chain.space(), &r.hash(), &why).unwrap();
     let read = read_refusal(chain, &refusal.bytes, &refusal.signature).unwrap();
-    assert_eq!(read.reason, "not_allowed");
-    assert_eq!(read.request, r.hash());
+    assert_eq!(read.reason(), "not_allowed");
+    assert_eq!(read.request(), r.hash());
 
     let by_owner = refuse(&w.owner2.1, &chain.space(), &r.hash(), &why).unwrap();
     assert!(read_refusal(chain, &by_owner.bytes, &by_owner.signature).is_err());
