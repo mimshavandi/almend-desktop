@@ -805,20 +805,33 @@ mod tests {
         let mut s = model.chat(request("please go quiet"));
         let mut text = String::new();
         let mut longest_gap = Duration::ZERO;
+        let mut chunks_before_gap = 0;
+        let mut chunks = 0;
         let mut last = tokio::time::Instant::now();
         let mut done = false;
         while let Some(ev) = std::future::poll_fn(|cx| s.as_mut().poll_next(cx)).await {
             let now = tokio::time::Instant::now();
-            longest_gap = longest_gap.max(now - last);
+            if now - last > longest_gap {
+                longest_gap = now - last;
+                chunks_before_gap = chunks;
+            }
             last = now;
             match ev.unwrap() {
-                StreamEvent::TextDelta { text: t } => text.push_str(&t),
+                StreamEvent::TextDelta { text: t } => {
+                    chunks += 1;
+                    text.push_str(&t);
+                }
                 StreamEvent::Done { .. } => done = true,
                 other => panic!("unexpected {other:?}"),
             }
         }
         assert!(done);
         assert!(longest_gap >= QUIET_FOR, "{longest_gap:?}");
+        // Some words came first: the silence is in the middle of the answer.
+        assert!(
+            chunks_before_gap >= QUIET_AFTER_CHUNKS,
+            "{chunks_before_gap}"
+        );
         assert_eq!(text, FakeChatModel::reply_for(&request("please go quiet")));
     }
 }

@@ -116,55 +116,73 @@ describe("RunProgress while a model loads", () => {
 
 describe("StreamNote (#1541)", () => {
   const a = { id: "a1", since: T0, lastAt: T0, reasoning: 0, loading: null, writing: null };
+  const note = () => screen.getByTestId("stream-note").textContent;
+  const live = () => screen.getByRole("status").textContent;
 
   it("says nothing while words keep arriving, then that nothing new has for a few seconds", () => {
     render(<StreamNote activity={a} />);
     tick(2000);
     expect(screen.queryByTestId("stream-note")).toBeNull();
+    expect(live()).toBe("");
     tick(1000);
     expect(screen.getByTestId("stream-note").getAttribute("data-stage")).toBe("quiet");
-    expect(screen.getByText("Waiting for the model…")).toBeTruthy();
-    expect(screen.getByText("Nothing new for 3 seconds")).toBeTruthy();
+    expect(note()).toContain("Waiting for the model…");
+    expect(note()).toContain("Nothing new for 3 seconds");
     tick(70_000);
-    expect(screen.getByText("Nothing new for 1 min 13 s")).toBeTruthy();
+    expect(note()).toContain("Nothing new for 1 min 13 s");
   });
 
-  it("goes away when something arrives", () => {
-    const { rerender } = render(<StreamNote activity={a} />);
+  it("keeps one live region that only changes its text, and keeps its height", () => {
+    const { container, rerender } = render(<StreamNote activity={a} />);
+    const region = screen.getByRole("status");
+    const slot = container.querySelector(".run-note");
     tick(5000);
-    expect(screen.getByTestId("stream-note")).toBeTruthy();
+    expect(screen.getByRole("status")).toBe(region);
+    expect(live()).toBe("Waiting for the model…");
+    // Something arrives: the line goes, the region and the slot stay, the text empties.
     rerender(<StreamNote activity={{ ...a, lastAt: T0 + 5000 }} />);
     expect(screen.queryByTestId("stream-note")).toBeNull();
+    expect(screen.getByRole("status")).toBe(region);
+    expect(container.querySelector(".run-note")).toBe(slot);
+    expect(live()).toBe("");
   });
 
   it("names a tool call that is being written, with its size, at once", () => {
     render(<StreamNote activity={{ ...a, writing: { name: "artifact_update", bytes: 4300 } }} />);
     expect(screen.getByTestId("stream-note").getAttribute("data-stage")).toBe("writing");
-    expect(screen.getByText("Writing a call to artifact_update…")).toBeTruthy();
-    expect(screen.getByText("4.2 KB so far")).toBeTruthy();
+    expect(note()).toContain("Writing a call to artifact_update…");
+    expect(note()).toContain("4.2 KB so far");
+    expect(live()).toBe("Writing a call to artifact_update…");
   });
 
   it("a call being written that then goes silent says so, with the size", () => {
     render(<StreamNote activity={{ ...a, writing: { name: "artifact_update", bytes: 5120 } }} />);
-    expect(screen.getByText("5.0 KB so far")).toBeTruthy();
+    expect(note()).toContain("5.0 KB so far");
+    expect(note()).not.toContain("nothing new");
     tick(20_000);
-    expect(screen.getByText("5.0 KB so far · nothing new for 20 seconds")).toBeTruthy();
+    expect(note()).toContain("5.0 KB so far · nothing new for 20 seconds");
   });
 
   it("says Summarising while the earlier messages are summarised between steps", () => {
     render(<StreamNote activity={a} summarising />);
     expect(screen.getByTestId("stream-note").getAttribute("data-stage")).toBe("summarising");
-    expect(screen.getByText("Summarising earlier messages…")).toBeTruthy();
-    expect(screen.queryByText(/Waiting for the model/)).toBeNull();
+    expect(note()).toContain("Summarising earlier messages…");
+    expect(note()).not.toContain("Waiting for the model");
   });
 
-  it("offers Stop, and announces only the title, not the running count", () => {
+  it("offers Stop once: it then says Stopping… and can't be pressed again", () => {
     const stop = vi.fn();
     render(<StreamNote activity={a} onStop={stop} />);
     tick(4000);
-    screen.getByRole("button", { name: "Stop this answer" }).click();
+    const button = screen.getByRole("button", { name: "Stop this answer" }) as HTMLButtonElement;
+    act(() => button.click());
+    act(() => button.click());
     expect(stop).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("status").textContent).toBe("Waiting for the model…");
+    const after = screen.getByRole("button", { name: "Stopping this answer" }) as HTMLButtonElement;
+    expect(after.disabled).toBe(true);
+    expect(after.textContent).toBe("Stopping…");
+    // The running seconds are not in the live region.
+    expect(live()).toBe("Waiting for the model…");
   });
 
   it("is nothing without an activity", () => {

@@ -208,6 +208,63 @@ describe("chatReducer", () => {
       expect(s.activity?.writing).toBeNull();
     });
 
+    it("a call that is dropped before it starts leaves no stale note (#1541)", () => {
+      const progress = (at: number): [ChatEvent, number] => [
+        { type: "tool_call_progress", message_id: "a1", name: "artifact_update", bytes: 512 },
+        at,
+      ];
+      for (const end of [
+        { type: "tool_call_finished", message_id: "a1", call_id: "c1", is_error: true, summary: "" },
+        { type: "model_loaded", message_id: "a1" },
+        { type: "summarising", message_id: "a1" },
+        { type: "summarised", message_id: "a1", summary: "s", first_verbatim: "m1" },
+      ] as unknown as ChatEvent[]) {
+        let s = started(1000);
+        const [ev, at] = progress(2000);
+        s = chatReducer(s, { kind: "event", event: ev, at });
+        expect(s.activity?.writing).not.toBeNull();
+        s = chatReducer(s, { kind: "event", event: end, at: 3000 });
+        expect(s.activity?.writing, end.type).toBeNull();
+      }
+    });
+
+    it("shows only a call name the engine's own rule allows, and ends with the answer however it ends", () => {
+      let s = started(1000);
+      s = chatReducer(s, {
+        kind: "event",
+        event: { type: "tool_call_progress", message_id: "a1", name: "x".repeat(65), bytes: 9 },
+        at: 2000,
+      });
+      expect(s.activity?.writing).toBeNull();
+      s = chatReducer(s, {
+        kind: "event",
+        event: { type: "tool_call_progress", message_id: "a1", name: "<b>no</b>", bytes: 9 },
+        at: 2500,
+      });
+      expect(s.activity?.writing).toBeNull();
+      for (const end of [
+        { type: "done", message_id: "a1", finish_reason: "stop", usage: {} },
+        { type: "done", message_id: "a1", finish_reason: "cancelled", usage: {} },
+        { type: "error", message_id: "a1", message: "x" },
+      ] as unknown as ChatEvent[]) {
+        let t = started(1000);
+        t = chatReducer(t, { kind: "event", event: { type: "tool_call_progress", message_id: "a1", name: "ok_name", bytes: 9 }, at: 2000 });
+        expect(t.activity?.writing).toEqual({ name: "ok_name", bytes: 9 });
+        t = chatReducer(t, { kind: "event", event: end, at: 3000 });
+        expect(t.activity, end.type).toBeNull();
+      }
+    });
+
+    it("a chat reopened while an answer streams counts from then, so the line comes back (#1541)", () => {
+      const streaming = { id: "a9", status: "streaming" } as unknown as StoredMessage;
+      const s = chatReducer(initialChat, { kind: "open", conversationId: "c1", messages: [streaming], at: 5000 });
+      expect(s.streamingId).toBe("a9");
+      expect(s.activity).toEqual({ id: "a9", since: 5000, lastAt: 5000, reasoning: 0, loading: null, writing: null });
+      // Nothing is streaming, or no time was given: no activity.
+      const idle = chatReducer(initialChat, { kind: "open", conversationId: "c1", messages: [{ id: "a1", status: "complete" } as unknown as StoredMessage], at: 5000 });
+      expect(idle.activity).toBeNull();
+    });
+
     it("words arriving again end a call that was being written (#1541)", () => {
       let s = started(1000);
       s = chatReducer(s, { kind: "event", event: { type: "tool_call_progress", message_id: "a1", name: "x", bytes: 300 }, at: 2000 });

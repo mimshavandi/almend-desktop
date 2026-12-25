@@ -113,32 +113,53 @@ export function StreamNote({
   onStop?: (() => void) | undefined;
 }) {
   const now = useNow();
+  const [stopping, setStopping] = useState(false);
   if (activity === null) return null;
   const idle = now - activity.lastAt;
   const writing = activity.writing;
   const quiet = idle >= MID_QUIET_SECONDS * 1000;
-  if (!summarising && writing === null && !quiet) return null;
+  const due = summarising || writing !== null || quiet;
+  const title = summarising
+    ? "Summarising earlier messages…"
+    : writing !== null
+      ? `Writing a call to ${writing.name}…`
+      : "Waiting for the model…";
+  // The slot and its live region stay while the answer streams, so the line coming and going
+  // moves nothing and a screen reader hears the text change in a region that was already there.
   return (
-    <span className="thinking run-progress" data-testid="stream-note" data-stage={summarising ? "summarising" : writing !== null ? "writing" : "quiet"}>
-      <LoaderCircle {...ICON} className="dn-spin run-spinner" aria-hidden="true" />
-      <span className="run-title" role="status">
-        {summarising
-          ? "Summarising earlier messages…"
-          : writing !== null
-            ? `Writing a call to ${writing.name}…`
-            : "Waiting for the model…"}
+    <span className="run-note">
+      <span className="dn-visually-hidden" role="status">
+        {due ? title : ""}
       </span>
-      {!summarising && (
-        <span className="dn-help">
-          {writing !== null
-            ? `${formatSize(writing.bytes)} so far${quiet ? ` · nothing new for ${formatWait(idle)}` : ""}`
-            : `Nothing new for ${formatWait(idle)}`}
+      {due && (
+        <span className="thinking run-progress" data-testid="stream-note" data-stage={summarising ? "summarising" : writing !== null ? "writing" : "quiet"}>
+          <LoaderCircle {...ICON} className="dn-spin run-spinner" aria-hidden="true" />
+          <span className="run-title" aria-hidden="true">
+            {title}
+          </span>
+          {!summarising && (
+            <span className="dn-help">
+              {writing !== null
+                ? `${formatSize(writing.bytes)} so far${quiet ? ` · nothing new for ${formatWait(idle)}` : ""}`
+                : `Nothing new for ${formatWait(idle)}`}
+            </span>
+          )}
+          {onStop !== undefined && (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={stopping}
+              onClick={() => {
+                setStopping(true);
+                onStop();
+              }}
+              aria-label={stopping ? "Stopping this answer" : "Stop this answer"}
+              data-testid="run-stop"
+            >
+              {stopping ? "Stopping…" : "Stop"}
+            </Button>
+          )}
         </span>
-      )}
-      {onStop !== undefined && (
-        <Button size="sm" variant="secondary" onClick={onStop} aria-label="Stop this answer" data-testid="run-stop">
-          Stop
-        </Button>
       )}
     </span>
   );
