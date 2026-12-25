@@ -2,7 +2,7 @@
 
 use crate::adapter::{Inner, ModelInfo, ProviderAdapter, ProviderKind, text_of};
 use crate::http::{self, Call, OptionalParam, bad_response, stream_error};
-use crate::policy::is_reasoning_model;
+use crate::policy::Effort;
 use crate::util::{BoxFuture, Emit, event_stream};
 use crate::{emit, finish_tool_args, send_done, web_search};
 use dn_core::CoreError;
@@ -113,11 +113,12 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
     // Thinking blocks carry signatures that dn-core messages can't hold yet, so a
     // tool-result continuation runs without thinking (Anthropic accepts that).
     let continuing_tools = req.messages.last().is_some_and(|m| m.role == Role::Tool);
-    let thinking =
-        is_reasoning_model(model) && inner.cfg.reasoning.thinking(req) && !continuing_tools;
+    let mode = claude_thinking(model);
+    let effort = inner.cfg.reasoning.effort(req);
+    let thinking = mode != ClaudeThinking::None && effort.on() && !continuing_tools;
     let budget = inner.cfg.thinking_budget_tokens.max(1024);
     let mut max_tokens = req.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS);
-    if thinking && max_tokens <= budget {
+    if thinking && mode == ClaudeThinking::Budget && max_tokens <= budget {
         max_tokens = budget + req.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS);
     }
     let mut b = json!({
@@ -156,23 +157,105 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
     if !tools.is_empty() {
         o.insert("tools".into(), json!(tools));
     }
+    let mut output_config = serde_json::Map::new();
     // Native structured output; a model that rejects it fails the call (no prompt-only copy).
     if let Some(schema) = &req.response_schema {
-        o.insert(
-            "output_config".into(),
-            json!({"format": {"type": "json_schema", "schema": schema}}),
+        output_config.insert(
+            "format".into(),
+            json!({"type": "json_schema", "schema": schema}),
         );
     }
-    if thinking {
-        o.insert(
-            "thinking".into(),
-            json!({"type": "enabled", "budget_tokens": budget}),
-        );
-    } else if let Some(t) = req.temperature {
-        // Thinking requires the default temperature.
+    // Sampling settings are only accepted without thinking.
+    let mut temperature = !thinking;
+    match mode {
+        ClaudeThinking::None => {}
+        ClaudeThinking::Budget => {
+            if thinking {
+                o.insert(
+                    "thinking".into(),
+                    json!({"type": "enabled", "budget_tokens": budget}),
+                );
+            }
+        }
+        ClaudeThinking::Adaptive { can_turn_off } => {
+            if thinking {
+                // Newer models leave the thinking text empty unless a summary is asked for.
+                o.insert(
+                    "thinking".into(),
+                    json!({"type": "adaptive", "display": "summarized"}),
+                );
+                if effort == Effort::Low {
+                    output_config.insert("effort".into(), json!("low"));
+                }
+            } else if can_turn_off {
+                o.insert("thinking".into(), json!({"type": "disabled"}));
+            } else {
+                // This model always thinks: the least it can do is think briefly. It
+                // takes no sampling settings.
+                o.insert("thinking".into(), json!({"type": "adaptive"}));
+                output_config.insert("effort".into(), json!("low"));
+                temperature = false;
+            }
+        }
+    }
+    if !output_config.is_empty() {
+        o.insert("output_config".into(), Value::Object(output_config));
+    }
+    if temperature && let Some(t) = req.temperature {
         o.insert("temperature".into(), crate::f32_json(t));
     }
     b
+}
+
+/// How a Claude model takes thinking, from its id (Anthropic's thinking configuration
+/// table: 4.7 and later reject `budget_tokens`, 4.6 deprecates it, 4.5 and earlier have
+/// no adaptive thinking).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClaudeThinking {
+    /// Not a thinking model.
+    None,
+    /// `{"type": "enabled", "budget_tokens": n}`: Claude 3.7 to 4.5.
+    Budget,
+    /// `{"type": "adaptive"}` with `output_config.effort`. Some models can't turn
+    /// thinking off (`{"type": "disabled"}` is refused).
+    Adaptive { can_turn_off: bool },
+}
+
+pub(crate) fn claude_thinking(model_id: &str) -> ClaudeThinking {
+    let m = model_id.to_ascii_lowercase();
+    let m = m.rsplit('/').next().unwrap_or(&m);
+    let Some(rest) = m.strip_prefix("claude-") else {
+        return ClaudeThinking::None;
+    };
+    if rest.contains("3-7") {
+        return ClaudeThinking::Budget;
+    }
+    let parts: Vec<&str> = rest.split('-').collect();
+    let family = parts.iter().find(|p| p.parse::<u32>().is_err()).copied();
+    // Version numbers; a date suffix (`20251001`) is not one.
+    let nums: Vec<u32> = parts
+        .iter()
+        .filter(|p| p.len() <= 2)
+        .filter_map(|p| p.parse().ok())
+        .collect();
+    let (major, minor) = (
+        nums.first().copied().unwrap_or(0),
+        nums.get(1).copied().unwrap_or(0),
+    );
+    match (family, major, minor) {
+        // Always adaptive, and thinking can't be turned off.
+        (Some("fable" | "mythos"), ..) => ClaudeThinking::Adaptive {
+            can_turn_off: false,
+        },
+        (_, 0..=3, _) => ClaudeThinking::None,
+        (_, 4, 0..=5) => ClaudeThinking::Budget,
+        (_, 4, _) => ClaudeThinking::Adaptive { can_turn_off: true },
+        // Opus 5, Sonnet 5 and Haiku 5.5 accept `disabled`; later 5.x and newer don't.
+        (_, 5, 0) | (Some("haiku"), 5, _) => ClaudeThinking::Adaptive { can_turn_off: true },
+        _ => ClaudeThinking::Adaptive {
+            can_turn_off: false,
+        },
+    }
 }
 
 enum Block {
@@ -425,5 +508,53 @@ impl ProviderAdapter for Anthropic {
                 })
                 .collect())
         })
+    }
+}
+
+#[cfg(test)]
+mod thinking_tests {
+    use super::{ClaudeThinking::*, claude_thinking};
+
+    #[test]
+    fn claude_models_by_thinking_mode() {
+        for (id, want) in [
+            ("claude-3-5-sonnet-20241022", None),
+            ("claude-3-7-sonnet-20250219", Budget),
+            ("claude-sonnet-4-5", Budget),
+            ("claude-haiku-4-5-20251001", Budget),
+            ("claude-opus-4-5-20251101", Budget),
+            ("claude-opus-4-6", Adaptive { can_turn_off: true }),
+            ("claude-opus-4-8", Adaptive { can_turn_off: true }),
+            ("claude-opus-5", Adaptive { can_turn_off: true }),
+            ("claude-sonnet-5", Adaptive { can_turn_off: true }),
+            ("claude-haiku-5-5", Adaptive { can_turn_off: true }),
+            (
+                "claude-opus-5-5",
+                Adaptive {
+                    can_turn_off: false,
+                },
+            ),
+            (
+                "claude-sonnet-5-6",
+                Adaptive {
+                    can_turn_off: false,
+                },
+            ),
+            (
+                "claude-fable-5-2",
+                Adaptive {
+                    can_turn_off: false,
+                },
+            ),
+            (
+                "anthropic/claude-opus-6",
+                Adaptive {
+                    can_turn_off: false,
+                },
+            ),
+            ("gpt-5", None),
+        ] {
+            assert_eq!(claude_thinking(id), want, "{id}");
+        }
     }
 }

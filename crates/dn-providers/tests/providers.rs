@@ -576,6 +576,98 @@ async fn anthropic_streams_text_and_thinking() {
     assert!(r.body.get("temperature").is_none());
 }
 
+/// Claude 4.7 and later reject `budget_tokens`: they get adaptive thinking, with a summary
+/// so the thinking text isn't empty, and `effort` for the lowest level.
+#[tokio::test]
+async fn anthropic_newer_models_get_adaptive_thinking() {
+    let cases = [
+        // (model, reasoning, thinking, effort, temperature sent)
+        (
+            "claude-opus-4-7",
+            Reasoning::On,
+            json!({"type": "adaptive", "display": "summarized"}),
+            None,
+            false,
+        ),
+        (
+            "claude-opus-4-7",
+            Reasoning::Low,
+            json!({"type": "adaptive", "display": "summarized"}),
+            Some("low"),
+            false,
+        ),
+        (
+            "claude-opus-4-7",
+            Reasoning::Off,
+            json!({"type": "disabled"}),
+            None,
+            true,
+        ),
+        (
+            "claude-sonnet-4-6",
+            Reasoning::On,
+            json!({"type": "adaptive", "display": "summarized"}),
+            None,
+            false,
+        ),
+        (
+            "claude-haiku-5-5",
+            Reasoning::Off,
+            json!({"type": "disabled"}),
+            None,
+            true,
+        ),
+        // Always thinks: the lowest effort, and no sampling settings.
+        (
+            "claude-opus-5-5",
+            Reasoning::Off,
+            json!({"type": "adaptive"}),
+            Some("low"),
+            false,
+        ),
+        (
+            "claude-fable-5-2",
+            Reasoning::Off,
+            json!({"type": "adaptive"}),
+            Some("low"),
+            false,
+        ),
+    ];
+    for (model, reasoning, thinking, effort, temperature) in cases {
+        let srv = serve(vec![Reply::sse("anthropic/text.sse")]).await;
+        let p = build(cfg("anthropic", ProviderKind::Anthropic, &srv.base)).unwrap();
+        let mut req = request(&format!("byok:anthropic:{model}"), "chat.reply");
+        req.reasoning = reasoning;
+        collect(&*p, req).await.unwrap();
+        let b = &srv.requests()[0].body;
+        assert_eq!(b["thinking"], thinking, "{model} {reasoning:?}");
+        assert_eq!(
+            b["output_config"]["effort"].as_str(),
+            effort,
+            "{model} {reasoning:?}"
+        );
+        assert_eq!(
+            b.get("temperature").is_some(),
+            temperature,
+            "{model} {reasoning:?}"
+        );
+        assert_eq!(b["max_tokens"], 256, "{model}");
+    }
+}
+
+/// Structured output keeps its format next to the effort of a model that always thinks.
+#[tokio::test]
+async fn anthropic_structured_output_on_an_always_thinking_model() {
+    let srv = serve(vec![Reply::sse("anthropic/text.sse")]).await;
+    let p = build(cfg("anthropic", ProviderKind::Anthropic, &srv.base)).unwrap();
+    let mut req = request("byok:anthropic:claude-opus-5-5", "chat.title");
+    req.response_schema = Some(json!({"type": "object"}));
+    collect(&*p, req).await.unwrap();
+    let b = &srv.requests()[0].body;
+    assert_eq!(b["output_config"]["format"]["type"], "json_schema");
+    assert_eq!(b["output_config"]["effort"], "low");
+}
+
 /// Prompt caching: cached and written tokens are part of `input_tokens` and reported on
 /// their own (ADR-0020 §8).
 #[tokio::test]
