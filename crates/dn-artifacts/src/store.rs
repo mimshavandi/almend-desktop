@@ -1163,6 +1163,43 @@ impl<'c> ArtifactStore<'c> {
         latest_version(self.conn, id)
     }
 
+    /// The artifact of this chat that a create of `title` is most likely a change to: one of the
+    /// same type, a single page (no files), whose name is the same after case, punctuation and a
+    /// trailing "v2", "(updated)" or "fixed" are left out, or one name begins with the other
+    /// ("Snake Game" and "Snake Game with Records"). Two equal candidates, or two that only
+    /// share a beginning, are not a match: the model gets a new artifact then.
+    pub fn same_artifact(
+        &self,
+        conversation_id: Id,
+        artifact_type: &ArtifactType,
+        title: &str,
+    ) -> Result<Option<Id>> {
+        let new = name_words(title);
+        if new.is_empty() {
+            return Ok(None);
+        }
+        let mut exact = Vec::new();
+        let mut shared = Vec::new();
+        for a in self.list(conversation_id)? {
+            if a.artifact_type != *artifact_type
+                || !latest_version(self.conn, a.id)?.files.is_empty()
+            {
+                continue;
+            }
+            let old = name_words(&a.title);
+            if old == new {
+                exact.push(a.id);
+            } else if !old.is_empty() && (old.starts_with(&new) || new.starts_with(&old)) {
+                shared.push(a.id);
+            }
+        }
+        Ok(match (exact.as_slice(), shared.as_slice()) {
+            ([one], _) => Some(*one),
+            ([], [one]) => Some(*one),
+            _ => None,
+        })
+    }
+
     /// Artifacts of a conversation, oldest first.
     pub fn list(&self, conversation_id: Id) -> Result<Vec<ArtifactSummary>> {
         let mut stmt = self.conn.prepare(
@@ -1588,6 +1625,48 @@ fn latest_n(conn: &Connection, id: Id) -> Result<u32> {
         |r| r.get::<_, Option<u32>>(0),
     )?
     .ok_or(ArtifactError::NotFound { id })
+}
+
+/// The words of an artifact's name for comparing two names: lower case, no punctuation, and
+/// without a trailing "v2", "version 2", "updated", "fixed", "new", "revised" or "final".
+fn name_words(title: &str) -> Vec<String> {
+    let lower = title.to_lowercase();
+    let mut words: Vec<String> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_owned)
+        .collect();
+    loop {
+        let drop = match words.as_slice() {
+            [.., w]
+                if matches!(
+                    w.as_str(),
+                    "updated" | "fixed" | "new" | "revised" | "final"
+                ) =>
+            {
+                1
+            }
+            [.., v, n]
+                if matches!(v.as_str(), "v" | "ver" | "version")
+                    && n.chars().all(|c| c.is_ascii_digit()) =>
+            {
+                2
+            }
+            [.., w]
+                if w.len() > 1
+                    && w.starts_with('v')
+                    && w[1..].chars().all(|c| c.is_ascii_digit()) =>
+            {
+                1
+            }
+            _ => 0,
+        };
+        if drop == 0 || drop >= words.len() {
+            break;
+        }
+        words.truncate(words.len() - drop);
+    }
+    words
 }
 
 fn latest_version(conn: &Connection, id: Id) -> Result<ArtifactVersion> {

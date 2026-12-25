@@ -179,6 +179,45 @@ fn cut(v: &mut Value, pointer: &str) -> usize {
     size.saturating_sub(pointer.chars().count())
 }
 
+/// The artifacts a chat already has, with ids, for the model's system text, so a follow-up
+/// change reaches for `artifact_view` and `artifact_update` and not for a second
+/// `artifact_create`. None when there is none. Titles are text a model or a person wrote: one
+/// line, neutralised.
+pub fn artifacts_note(list: &[crate::ArtifactSummary]) -> Option<String> {
+    if list.is_empty() {
+        return None;
+    }
+    let rows: Vec<String> = list
+        .iter()
+        .map(|a| {
+            let flat: String = a
+                .title
+                .chars()
+                .map(|c| {
+                    if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+                        ' '
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+            format!(
+                "- \"{}\" ({}), id {}, latest version {}",
+                dn_core::untrusted::neutralise(&flat.replace('"', "'")),
+                crate::type_name(&a.artifact_type),
+                a.id,
+                a.latest_n
+            )
+        })
+        .collect();
+    Some(format!(
+        "Artifacts in this chat:\n{}\nIf the person asks for a change to one of these, call \
+         artifact_view with its id, then artifact_update; do not create it again. Call \
+         artifact_create only for a separate, new artifact.",
+        rows.join("\n")
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -121,8 +121,9 @@ const ARTIFACT_CREATE_DESCRIPTION: &str = "Create an artifact: a self-contained 
     where; the answer is `{ saved: true }` or `{ saved: false }` when they cancel). \
     The person decides whether to allow each capability, and each call can fail (`error.code` \
     `not_allowed`, `budget`, `unavailable`, `cancelled`), so the artifact must still work without it. \
-    To change an artifact that exists, do not create it again: call artifact_view, then \
-    artifact_update. Returns the artifact id.";
+    Use this only for a new, separate artifact. When the person asks for a change to one that \
+    exists (a fix, a new feature, a second version), never create it again, not even under a \
+    new name: call artifact_view with its id, then artifact_update. Returns the artifact id.";
 
 /// The `capabilities` the tools accept (ADR-0024 §4); later rollout steps add more.
 pub const CAPABILITY_NAMES: [&str; 5] = ["storage", "model", "files.open", "files.save", "network"];
@@ -782,6 +783,35 @@ pub fn execute_tool_call_in_run(
 ) -> Result<Applied> {
     let op = op_from_tool_call(call)?;
     check_write_size(&op)?;
+    // A create of a page that this chat already has (same type, same name bar "v2" or
+    // "(updated)") is a new version of it: a follow-up change must not pile up copies.
+    if let ArtifactOp::Create {
+        artifact_type,
+        title,
+        content,
+        files,
+        capabilities,
+        design,
+    } = &op
+        && files.is_empty()
+        && let Some(id) = store.same_artifact(conversation_id, artifact_type, title)?
+    {
+        let rewrite = ArtifactOp::Rewrite {
+            id,
+            path: None,
+            content: content.clone(),
+            capabilities: (!capabilities.is_empty()).then(|| capabilities.clone()),
+            design: design.clone(),
+        };
+        let mut applied = store.apply(conversation_id, &rewrite, ctx)?;
+        applied.notes.push(format!(
+            "This chat already has the artifact \"{}\" ({id}), so this was saved as its \
+             version {}, not as a new artifact. To change it again, call artifact_view \
+             with that id, then artifact_update.",
+            applied.title, applied.version.n
+        ));
+        return Ok(applied);
+    }
     if let ArtifactOp::Rewrite {
         id,
         path,
@@ -1933,6 +1963,60 @@ mod view_and_gate_tests {
             name: name.into(),
             arguments: args,
         }
+    }
+
+    fn make(store: &ArtifactStore<'_>, conv: Id, ty: &str, title: &str, run: bool) -> Applied {
+        let c = call(
+            TOOL_CREATE,
+            json!({"type": ty, "title": title, "content": "<p>x</p>"}),
+        );
+        let ctx = OpContext::model(None);
+        if run {
+            execute_tool_call_in_run(store, conv, &c, &ctx, 0).unwrap()
+        } else {
+            execute_tool_call(store, conv, &c, &ctx).unwrap()
+        }
+    }
+
+    #[test]
+    fn a_create_of_the_same_page_in_a_run_is_a_new_version() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let first = make(&store, conv, "html", "Snake Game", false);
+        for (title, n) in [
+            ("Snake game v2", 2),
+            ("Snake Game (updated)", 3),
+            ("Snake Game with Difficulty & Records", 4),
+        ] {
+            let again = make(&store, conv, "html", title, true);
+            assert_eq!(again.artifact_id, first.artifact_id, "{title}");
+            assert_eq!(again.version.n, n, "{title}");
+            assert!(again.notes.iter().any(|m| m.contains("artifact_update")));
+        }
+        assert_eq!(store.list(conv).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_different_page_is_still_a_new_artifact() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let first = make(&store, conv, "html", "Snake Game", false);
+        // Another type, another name, and the unguarded call (a seed, the person's own call).
+        for (ty, title, run) in [
+            ("markdown", "Snake Game", true),
+            ("html", "Tetris", true),
+            ("html", "Snake Game v2", false),
+        ] {
+            let made = make(&store, conv, ty, title, run);
+            assert_ne!(made.artifact_id, first.artifact_id, "{ty} {title}");
+        }
+        // Two artifacts that only share a beginning: no guess.
+        make(&store, conv, "html", "Budget Tracker", false);
+        make(&store, conv, "html", "Budget Planner", false);
+        let third = make(&store, conv, "html", "Budget", true);
+        assert_eq!(third.version.n, 1);
     }
 
     #[test]

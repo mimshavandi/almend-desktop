@@ -816,6 +816,16 @@ async fn run_case(
             Err(e) => return (failed(case, format!("seed: {e}")), vec![]),
         }
     }
+    // The app names the chat's artifacts and their ids in the system text.
+    if seeded.is_some() {
+        let conn = exec.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let list = ArtifactStore::new(&conn)
+            .list(exec.conversation)
+            .unwrap_or_default();
+        if let Some(note) = dn_artifacts::context::artifacts_note(&list) {
+            history[0] = ChatMessage::text(Role::System, format!("{}\n\n{note}", file.system));
+        }
+    }
     history.push(ChatMessage::text(Role::User, &case.ask));
     // The model reads the latest write's source only, as in the app.
     dn_artifacts::context::leave_out_old_sources(&mut history);

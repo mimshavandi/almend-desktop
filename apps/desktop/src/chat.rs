@@ -721,6 +721,19 @@ fn attached_files_note(
     }))
 }
 
+/// The artifacts this chat already has, with their ids, so a follow-up change reaches for
+/// `artifact_view` and `artifact_update` and not for a second `artifact_create`. None when the
+/// chat has no artifact. Titles are text a model or a person wrote: one line, neutralised.
+fn artifacts_note(db: &dn_store::Connection, conversation_id: Id) -> IpcResult<Option<String>> {
+    let list = dn_artifacts::ArtifactStore::new(db)
+        .list(conversation_id)
+        .map_err(|e| IpcError::new("artifacts", format!("Couldn't read the artifacts: {e}")))?;
+    if list.is_empty() {
+        return Ok(None);
+    }
+    Ok(dn_artifacts::context::artifacts_note(&list))
+}
+
 /// What one turn sends (ADR-0020 §2): the slots the assembler fills around the stored
 /// conversation, and that conversation with the new input last.
 pub(crate) struct TurnInput {
@@ -770,6 +783,7 @@ fn turn_parts(
         .unwrap_or_default();
     let retrieved = crate::knowledge::context_for(db, conversation_id, exclude, &question, search)?;
     let attached = attached_files_note(db, conversation_id)?;
+    let artifacts = artifacts_note(db, conversation_id)?;
     // The core profile (ADR-0020 §4.1): frozen per chat, in the stable prefix (#511).
     let conversation = store::get_conversation(db, conversation_id)?;
     let settings = crate::settings::load(db)?;
@@ -795,6 +809,7 @@ fn turn_parts(
         )
         .chain(project)
         .chain(attached)
+        .chain(artifacts)
         .chain(skill.map(Skill::system_text))
         .collect();
     let kept: Vec<_> = messages
@@ -3557,6 +3572,16 @@ mod tests {
             "not_found"
         );
         assert_eq!(crate::artifacts::list(&st, conv.id).unwrap().len(), 1);
+
+        // The next turn's prompt names the artifact and its id, and says how to change it.
+        let note = artifacts_note(&st.db().unwrap(), conv.id).unwrap().unwrap();
+        assert!(note.contains(&format!("id {id}")), "{note}");
+        assert!(note.contains("artifact_view") && note.contains("artifact_update"));
+        assert!(
+            artifacts_note(&st.db().unwrap(), other.id)
+                .unwrap()
+                .is_none()
+        );
     }
 
     /// An answer with `<artifact>` text in it: it must never create anything (no text format).
