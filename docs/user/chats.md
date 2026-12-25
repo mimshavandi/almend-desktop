@@ -37,10 +37,11 @@ Chats are listed in the sidebar under **Recent**, the most recently used first, 
 - **Chats in a project** get the project's instructions. See [Projects](projects.md).
 - **The top bar** shows the open chat's project (if it's in one), then its name. Select the project to open its home page.
 - **Chat menu:** select the chat's name in the top bar, or point at a chat in the sidebar (or move to it with Tab) and select **More actions** (the … button). Both have the same entries:
+  - **Pin** (or **Unpin**): a pinned chat is listed in the sidebar under **Pinned**, after any pinned projects and with the newest pin first, instead of under **Recent**. The **Pinned** section is only there while something is pinned.
   - **Rename**: type the new name in place and press **Enter**. **Esc** keeps the old name. A name can be up to 200 characters. In the top bar, **F2** on the chat's name starts renaming.
   - **Move to project**: pick a project, **No project**, or **New project…**, which moves the chat into the project once you create it. A message lets you **Undo** for 10 seconds. See [Projects](projects.md).
   - **Delete**: the chat goes at once, and a message lets you **Undo** for 10 seconds. After that it is removed for good the next time the app starts.
-  - A new chat with nothing sent yet can be moved, but not renamed or deleted.
+  - A new chat with nothing sent yet can be moved, but not pinned, renamed or deleted.
 - **Hide or show the sidebar:** select the sidebar button at the top left, or press ⌘\ (Ctrl+\).
 
 ## Skills

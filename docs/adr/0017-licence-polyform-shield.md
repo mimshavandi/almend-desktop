@@ -2,6 +2,9 @@
 
 **Status:** Accepted (owner, 2026-11-26) · **Date:** 2026-11-26 · **Deciders:** project owner, lead · **Supersedes:** the licence named in [ADR-0001](0001-repo-and-crate-layout.md) (Apache-2.0) · **Affects:** [ADR-0015](0015-encrypted-sharing-and-forms.md), [ADR-0016](0016-almend-relay.md)
 
+
+> **Amended by [ADR-0042](0042-two-licences-one-repository.md) (2026-12-25):** paid code moves into this repository under `commercial/`, licensed under the Elastic License 2.0 and switched on by the licence key.
+
 ## Context
 This repository was published under Apache-2.0. Apache-2.0 lets anyone fork the app, rebrand it and sell it, or build a competing product or hosted service on it. The owner decided that nobody may sell Almend or compete with it using its code, and that the restriction must not lapse over time.
 

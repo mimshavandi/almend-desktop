@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { Api } from "../ipc/commands";
 import { errorCode, errorMessage, type PairOffer, type PairProgress } from "../ipc/types";
 import { Dialog } from "./Dialog";
@@ -184,8 +184,9 @@ export function PairDeviceDialog({
   // After "Try again" or "Show a new code" the button is gone: focus follows to the status
   // line, which stays on screen from "Making a code…" through "Waiting for your device to
   // connect…", or to the new button if it fails again. Focused again on reaching "Waiting":
-  // anything that took focus while the code was being made (#1327) doesn't keep it.
-  useEffect(() => {
+  // anything that took focus while the code was being made (#1327) doesn't keep it. A layout
+  // effect, so focus is in place when the button is drawn and not left for later (#1573).
+  useLayoutEffect(() => {
     if (!refocus.current) return;
     if (code.kind === "making") return statusRef.current?.focus();
     refocus.current = false;
