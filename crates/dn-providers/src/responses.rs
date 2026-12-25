@@ -6,7 +6,7 @@
 
 use crate::adapter::{Inner, text_of};
 use crate::http::{self, Call, OptionalParam, bad_response, stream_error};
-use crate::policy::{is_reasoning_model, openai_lowest_effort};
+use crate::policy::{OPENAI_LOWEST_EFFORT, is_reasoning_model};
 use crate::util::Emit;
 use crate::{emit, finish_tool_args, new_call_id, send_done};
 use dn_core::CoreError;
@@ -70,7 +70,7 @@ pub(crate) fn body(model: &str, inner: &Inner, req: &ChatRequest) -> Value {
         } else if on {
             "medium"
         } else {
-            openai_lowest_effort(model, req.native_web_search.is_some())
+            OPENAI_LOWEST_EFFORT
         };
         o.insert("reasoning".into(), json!({ "effort": effort }));
     }

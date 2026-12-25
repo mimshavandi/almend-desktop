@@ -360,6 +360,10 @@ fn thinking_config(model: &str, effort: Effort) -> Value {
         return match effort {
             Effort::Medium => json!({"includeThoughts": true}),
             Effort::Low => json!({"includeThoughts": true, "thinkingLevel": "low"}),
+            // Flash models (but 3.8) go down to `minimal`; `low` is in every list.
+            Effort::Off if rest.contains("flash") && !rest.starts_with("3.8") => {
+                json!({"thinkingLevel": "minimal"})
+            }
             Effort::Off => json!({"thinkingLevel": "low"}),
         };
     }
@@ -377,6 +381,14 @@ mod thinking_tests {
 
     #[test]
     fn each_gemini_generation_gets_a_config_it_accepts() {
+        assert_eq!(
+            thinking_config("gemini-3-flash-preview", Effort::Off),
+            json!({"thinkingLevel": "minimal"})
+        );
+        assert_eq!(
+            thinking_config("gemini-3.8-flash", Effort::Off),
+            json!({"thinkingLevel": "low"})
+        );
         assert_eq!(
             thinking_config("gemini-2.5-flash", Effort::Off),
             json!({"thinkingBudget": 0})
