@@ -154,23 +154,17 @@ fn code(s: &str) -> String {
     }
 }
 
-/// Code fences as CommonMark reads them: up to three spaces of indent, three or more of one
-/// character, a closer of the same character, at least as long and with nothing after it.
+/// Code fences as CommonMark reads them: three or more of one character, a closer of the same
+/// character, at least as long, up to three spaces in and with nothing after it. Only an opener at
+/// the left edge counts: one indented may be inside a list item that the next line ends, so a
+/// viewer and this code could disagree about where it closes (`body` escapes those).
+#[derive(Default)]
 struct Fences {
-    /// The character, length and indent of the opener of the fence that is open.
-    open: Option<(char, usize, usize)>,
-    /// The most indent an opener may have to count. A closer may always have three spaces.
-    opener_indent: usize,
+    /// The character and length of the opener of the fence that is open.
+    open: Option<(char, usize)>,
 }
 
 impl Fences {
-    fn new(opener_indent: usize) -> Self {
-        Fences {
-            open: None,
-            opener_indent,
-        }
-    }
-
     /// Takes the next line; true when it is a fence line or inside a fenced block.
     fn feed(&mut self, line: &str) -> bool {
         let indent = line.chars().take_while(|c| *c == ' ').count();
@@ -187,7 +181,7 @@ impl Fences {
                 })
         };
         match (self.open, fence) {
-            (Some((oc, ol, _)), Some((c, run, info)))
+            (Some((oc, ol)), Some((c, run, info)))
                 if oc == c && run >= ol && info.trim_matches([' ', '\t']).is_empty() =>
             {
                 self.open = None;
@@ -195,8 +189,8 @@ impl Fences {
             }
             (Some(_), _) => true,
             (None, Some(('`', _, info))) if info.contains('`') => false,
-            (None, Some((c, run, _))) if indent <= self.opener_indent => {
-                self.open = Some((c, run, indent));
+            (None, Some((c, run, _))) if indent == 0 => {
+                self.open = Some((c, run));
                 true
             }
             (None, _) => false,
@@ -211,17 +205,15 @@ fn unix_lines(text: &str) -> String {
 }
 
 /// Message text with its code fence closed: a stopped answer often ends inside one, and an open
-/// fence would turn everything after it into code. The closer has the opener's indent, so it
-/// closes the fence wherever a viewer finds it (at the top, or in a list item).
+/// fence would turn everything after it into code.
 fn closed_fences(text: &str) -> String {
     let mut out = text.trim_end_matches([' ', '\t', '\n', '\r']).to_string();
-    let mut fences = Fences::new(3);
+    let mut fences = Fences::default();
     for line in out.lines() {
         fences.feed(line);
     }
-    if let Some((c, len, indent)) = fences.open {
+    if let Some((c, len)) = fences.open {
         out.push('\n');
-        out.extend(std::iter::repeat_n(' ', indent));
         out.extend(std::iter::repeat_n(c, len));
     }
     out
@@ -356,9 +348,7 @@ fn is_turn_mark(rest: &str, after_text: bool) -> bool {
 /// fence is closed.
 fn body(text: &str) -> String {
     let text = unix_lines(text);
-    // Only a fence at the left edge is certainly a fence to a viewer (one indented may be inside
-    // a list item that the next line ends), so only its contents are left alone.
-    let mut fences = Fences::new(0);
+    let mut fences = Fences::default();
     let mut out: Vec<String> = vec![];
     let mut after_text = false;
     let mut distrust = false;
@@ -374,6 +364,17 @@ fn body(text: &str) -> String {
             continue;
         }
         let mut escaped = line.to_string();
+        // A fence indented one to three spaces is text here (see `Fences`): its marker is escaped
+        // so no viewer opens one that this code doesn't know of.
+        let indent = line.chars().take_while(|c| *c == ' ').count();
+        if (1..=3).contains(&indent) {
+            let rest = &line[indent..];
+            if let Some(c) = rest.chars().next().filter(|c| matches!(c, '`' | '~')) {
+                if rest.chars().take_while(|x| *x == c).count() >= 3 {
+                    escaped.insert(indent, '\\');
+                }
+            }
+        }
         if let Some(p) = starts(line)
             .into_iter()
             .find(|p| is_turn_mark(&line[*p..], after_text))
@@ -1425,17 +1426,25 @@ mod tests {
             "`\n\u{a0}\nx` \\<img src=a> `"
         );
         assert_eq!(body("You\n\u{a0}\n---"), "You\n\u{a0}\n\\---");
-        // A fence that isn't at the left edge may end with its list item: nothing after it is
-        // trusted, and its closer is written with its own indent.
+        // A fence that isn't at the left edge may end with its list item: its marker is escaped,
+        // so it opens nothing, and what follows is not trusted.
         assert_eq!(
             body("- a\n  ```\n<img src=x onerror=1>"),
-            "- a\n  ```\n\\<img src=x onerror=1>\n  ```"
+            "- a\n  \\```\n\\<img src=x onerror=1>"
         );
+        // An indented opener and a closer-looking line at the left edge: only the second is a
+        // fence (to a viewer too, as the first is escaped), so the image line is code.
+        assert_eq!(
+            body("  ```\n```\n<img src=x onerror=1>"),
+            "  \\```\n```\n<img src=x onerror=1>\n```"
+        );
+        assert_eq!(body(" ~~~\n~~~\n## You"), " \\~~~\n~~~\n## You\n~~~");
+        // A fence in a list item that a later fence-looking line would otherwise pair with.
+        assert_eq!(body("- a\n  ```\n```"), "- a\n  \\```\n```\n```");
         // A closer with something after it, even a no-break space, doesn't close the fence.
         assert_eq!(body("```\ncode\n```\u{a0}"), "```\ncode\n```\u{a0}\n```");
         // A closer indented up to three spaces does close one at the left edge.
         assert_eq!(body("```\n<b>\n  ```\n<i>"), "```\n<b>\n  ```\n\\<i>");
-        assert_eq!(closed_fences("  ```\nx"), "  ```\nx\n  ```");
     }
 
     #[test]
