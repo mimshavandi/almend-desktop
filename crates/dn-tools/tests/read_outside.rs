@@ -401,3 +401,13 @@ async fn a_record_of_an_unknown_kind_says_to_update_the_app() {
     let err = ex.load_reads("conv:c").unwrap_err();
     assert!(format!("{err:?}").contains("newer version"), "{err:?}");
 }
+
+#[tokio::test]
+async fn only_a_read_tier_tool_is_read_only_for_the_loop() {
+    use dn_agent::ToolExecutor;
+    let Setup { ex, .. } = setup();
+    assert!(ex.is_read_only(READ));
+    assert!(!ex.is_read_only(POST));
+    assert!(!ex.is_read_only(NOTE));
+    assert!(!ex.is_read_only("no_such_tool"));
+}

@@ -1669,3 +1669,158 @@ async fn a_connected_tool_in_the_streak_keeps_the_check_the_tool_wording() {
         "{note}"
     );
 }
+
+// ---- reads that can run together
+
+/// Two reads, a slow read and a write. The reads wait for each other at a barrier, so they
+/// only finish if both are running at the same time; the log shows what started and ended.
+struct ParallelTools {
+    log: Mutex<Vec<String>>,
+    barrier: tokio::sync::Barrier,
+}
+
+impl ParallelTools {
+    fn new() -> Self {
+        Self {
+            log: Mutex::new(Vec::new()),
+            barrier: tokio::sync::Barrier::new(2),
+        }
+    }
+}
+
+impl ToolExecutor for ParallelTools {
+    fn tools(&self) -> Vec<ToolSpec> {
+        ["read_a", "read_b", "slow_read", "fast_read", "write_c"]
+            .iter()
+            .map(|n| ToolSpec {
+                name: (*n).into(),
+                description: (*n).into(),
+                input_schema: json!({"type": "object"}),
+            })
+            .collect()
+    }
+
+    fn is_read_only(&self, name: &str) -> bool {
+        name != "write_c"
+    }
+
+    fn execute<'a>(
+        &'a self,
+        call: &'a ToolCall,
+        _ctx: &'a ToolContext,
+    ) -> BoxFuture<'a, Result<ToolOutput, CoreError>> {
+        Box::pin(async move {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("start {}", call.name));
+            match call.name.as_str() {
+                "read_a" | "read_b" => {
+                    self.barrier.wait().await;
+                }
+                "slow_read" => tokio::time::sleep(std::time::Duration::from_millis(40)).await,
+                _ => {}
+            }
+            self.log.lock().unwrap().push(format!("end {}", call.name));
+            Ok(ToolOutput::text(format!("result of {}", call.name)))
+        })
+    }
+}
+
+async fn run_calls(names: &[&str]) -> (dn_agent::RunOutcome, Arc<ParallelTools>, Vec<String>) {
+    let calls: Vec<StreamEvent> = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| call(&format!("c{i}"), n, json!({ "i": i })))
+        .collect();
+    let mut first = calls;
+    first.push(done(FinishReason::ToolCalls, 5, 5));
+    let model = ScriptedModel::new(vec![
+        first,
+        vec![text("Done."), done(FinishReason::Stop, 5, 1)],
+    ]);
+    let tools = Arc::new(ParallelTools::new());
+    let mut finished = Vec::new();
+    let out = run_loop(
+        &model,
+        &*tools,
+        &cfg(),
+        history(),
+        &CancelToken::new(),
+        &mut |e| {
+            if let AgentEvent::ToolCallFinished { call_id, .. } = e {
+                finished.push(call_id.clone());
+            }
+        },
+    )
+    .await
+    .unwrap();
+    (out, tools, finished)
+}
+
+#[tokio::test]
+async fn read_only_calls_next_to_each_other_run_at_the_same_time_and_answer_in_order() {
+    // The barrier needs both reads in flight; run one after the other, this would never end.
+    let (out, tools, finished) = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        run_calls(&["read_a", "read_b"]),
+    )
+    .await
+    .expect("the two reads ran together");
+    assert_eq!(out.result.stop, StopReason::Completed);
+    assert_eq!(finished, ["c0", "c1"]);
+    let ids: Vec<_> = out
+        .messages
+        .iter()
+        .filter(|m| m.role == Role::Tool)
+        .map(|m| m.tool_call_id.clone().unwrap())
+        .collect();
+    assert_eq!(ids, ["c0", "c1"]);
+    let log = tools.log.lock().unwrap().clone();
+    assert_eq!(&log[..2], ["start read_a", "start read_b"]);
+}
+
+#[tokio::test]
+async fn results_keep_the_order_of_the_calls_whichever_read_finishes_first() {
+    let (out, tools, finished) = run_calls(&["slow_read", "fast_read"]).await;
+    assert_eq!(finished, ["c0", "c1"]);
+    let results: Vec<String> = out
+        .messages
+        .iter()
+        .filter(|m| m.role == Role::Tool)
+        .map(texts)
+        .collect();
+    assert_eq!(results, ["result of slow_read", "result of fast_read"]);
+    let log = tools.log.lock().unwrap().clone();
+    let pos = |s: &str| log.iter().position(|l| l == s).unwrap();
+    assert!(
+        pos("end fast_read") < pos("end slow_read"),
+        "they overlapped: {log:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_write_runs_alone_in_its_place_and_the_reads_around_it_wait_for_it() {
+    let (out, tools, finished) = run_calls(&["fast_read", "write_c", "slow_read"]).await;
+    assert_eq!(finished, ["c0", "c1", "c2"]);
+    assert_eq!(out.result.stop, StopReason::Completed);
+    let log = tools.log.lock().unwrap().clone();
+    assert_eq!(
+        log,
+        [
+            "start fast_read",
+            "end fast_read",
+            "start write_c",
+            "end write_c",
+            "start slow_read",
+            "end slow_read",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_single_read_and_a_write_before_reads_run_in_order() {
+    let (_, tools, _) = run_calls(&["write_c", "fast_read", "slow_read"]).await;
+    let log = tools.log.lock().unwrap().clone();
+    assert_eq!(&log[..2], ["start write_c", "end write_c"]);
+}

@@ -170,6 +170,14 @@ pub trait ToolExecutor: Send + Sync {
     fn is_own_tool(&self, _name: &str) -> bool {
         false
     }
+
+    /// Whether a call to `name` only reads and needs no approval, so the loop may run it at
+    /// the same time as the calls next to it. The default is `false`, the safe answer: an
+    /// executor that wraps another must pass this on, and one that forgets only loses the
+    /// speed.
+    fn is_read_only(&self, _name: &str) -> bool {
+        false
+    }
 }
 
 /// No tools: the loop degenerates to a single streamed model reply.

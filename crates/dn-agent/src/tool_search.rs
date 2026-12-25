@@ -110,6 +110,10 @@ impl<E: ToolExecutor> ToolExecutor for SearchingTools<E> {
         self.inner.is_own_tool(name)
     }
 
+    fn is_read_only(&self, name: &str) -> bool {
+        name != SEARCH_TOOL && self.inner.is_read_only(name)
+    }
+
     fn tools(&self) -> Vec<ToolSpec> {
         let all = self.inner.tools();
         if !self.searching(&all) {
