@@ -11,12 +11,15 @@
 //!
 //! - [`page`]: a fetched page as a map of its sections, then one section, kept for an hour.
 //!
-//! A real HTML-to-markdown step, robots.txt and search providers come later (#369).
+//! - [`search`]: web search behind one interface; SearXNG at the person's own address.
+//!
+//! robots.txt and search backends that need a key come later (#369).
 
 pub mod fetch;
 pub mod guard;
 pub mod page;
 mod rate;
+pub mod search;
 
 pub use fetch::{FetchError, Fetched, Fetcher, FetcherConfig};
 pub use page::{Page, PageCache};

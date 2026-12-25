@@ -159,6 +159,10 @@ pub struct Settings {
     /// The one-time "Check for updates when Almend starts?" question was answered (either
     /// way), so it isn't asked again.
     pub launch_check_offered: bool,
+    /// The address of the SearXNG instance the web search tool uses (http or https, the
+    /// person's own). Empty or missing: no search tool. Read when Almend starts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub web_search_url: Option<String>,
     /// MCP servers the tool runtime connects to at startup (secret *ids* only).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<dn_tools::McpServerConfig>,
