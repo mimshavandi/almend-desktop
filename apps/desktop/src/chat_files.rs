@@ -169,16 +169,6 @@ pub fn has_data_files(conn: &Connection, conversation_id: Id) -> bool {
         .unwrap_or(false)
 }
 
-/// Whether a document has ever been attached to the chat, removed or not. Its text is
-/// third-party text (ADR-0033 §3.5), and it stays in the chat's history and answers after the
-/// file is removed, so the chat stays tainted for good: a tool call that writes needs a fresh
-/// approval. A chat whose files can't be read counts as having one: the safe side.
-pub fn has_documents(conn: &Connection, conversation_id: Id) -> bool {
-    select(conn, conversation_id, "1 = 1", None).map_or(true, |fs| {
-        fs.iter().any(|f| dn_docs::kind_of(&f.name).is_some())
-    })
-}
-
 /// The extracted text of a document's copy.
 fn text_path(root: &Path, f: &ChatFile) -> PathBuf {
     file_path(root, f).with_file_name(format!("{}.txt", f.id))
@@ -413,6 +403,11 @@ pub fn add_with(
                     let _ = std::fs::remove_file(dir.join(format!("{id}.txt")));
                     out.skipped.push(skip(&reason));
                     continue;
+                }
+                // A document is third-party text: the chat counts as having read from outside,
+                // for good, before the file is listed (ADR-0033 §3.5).
+                if document && let Some(exec) = &state.executor {
+                    exec.note_document_read(&format!("conv:{conversation_id}"), &name);
                 }
                 let f = ChatFile {
                     id,
@@ -758,7 +753,7 @@ pub async fn restore_chat_file(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn state() -> (std::sync::Arc<AppState>, PathBuf) {
@@ -892,15 +887,13 @@ mod tests {
     }
 
     #[test]
-    fn a_chat_is_tainted_for_good_once_a_document_was_attached() {
+    fn a_document_counts_as_outside_content_the_chat_read_for_good() {
         let (st, dir) = state();
+        let exec = st.executor.clone().expect("the app has an executor");
         let c = st.create_conversation().unwrap();
-        assert!(!has_documents(&st.db().unwrap(), c.id));
+        let reads = |id: Id| exec.gate().reads(&format!("conv:{id}"));
         add(&st, c.id, &[src(&dir, "sales.csv", b"a,b\n1,2\n")]).unwrap();
-        assert!(
-            !has_documents(&st.db().unwrap(), c.id),
-            "a table is not text"
-        );
+        assert!(reads(c.id).is_empty(), "a table is the person's own data");
         let f = add(
             &st,
             c.id,
@@ -913,15 +906,23 @@ mod tests {
         .unwrap()
         .added
         .remove(0);
-        assert!(has_documents(&st.db().unwrap(), c.id));
+        let r = reads(c.id);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].kind, dn_tools::ReadKind::Document);
+        assert_eq!(r[0].name, "plan.pdf");
         remove(&st, c.id, f.id).unwrap().unwrap();
-        assert!(
-            has_documents(&st.db().unwrap(), c.id),
+        assert_eq!(
+            reads(c.id).len(),
+            1,
             "removed: its text is still in the chat"
         );
+        // Kept across a restart: the record is in the ledger, not only in memory.
+        exec.gate().forget_all_reads();
+        exec.load_reads(&format!("conv:{}", c.id)).unwrap();
+        assert_eq!(reads(c.id)[0].kind, dn_tools::ReadKind::Document);
         // Not another chat.
         let other = st.create_conversation().unwrap();
-        assert!(!has_documents(&st.db().unwrap(), other.id));
+        assert!(reads(other.id).is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 

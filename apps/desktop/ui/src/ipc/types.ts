@@ -394,7 +394,7 @@ export interface AnswerSkill {
 
 /** `dn_tools::ReadSource`: what kind of outside content a chat read, by our own name for it. */
 export interface ReadSource {
-  kind: "tool_server" | "addon" | "web_search";
+  kind: "tool_server" | "addon" | "web_search" | "document";
   /** The name the person gave the server, the add-on's id, or "web search". */
   name: string;
 }
@@ -1348,6 +1348,8 @@ export interface KnowledgeStatus {
 export interface MessageSources {
   mode: SearchMode;
   citations: Citation[];
+  /** Passages of the attached documents the model's context had no room for (not listed). */
+  documents_left_out?: number;
 }
 
 export interface ArtifactSummary {
@@ -1966,9 +1968,18 @@ export interface NodeActivityStatus {
   failures: number;
 }
 
+/** Counts of everything a filter matches, not only the rows shown. */
+export interface ActivitySummary {
+  total: number;
+  by_result: { outcome: ActivityResult; count: number }[];
+  by_tool: { capability_id: string; title: string; count: number }[];
+}
+
 export interface ActivityView {
+  /** The latest few calls. The whole log is the exported file. */
   entries: ActivityRow[];
   more: boolean;
+  summary: ActivitySummary;
   keep_full_text: boolean;
   /** Calls since Almend started that couldn't be listed. */
   unrecorded: number;
@@ -1978,16 +1989,16 @@ export interface ActivityView {
 
 /**
  * Why a tool call failed: the person declined it, it was refused before it ran, its server
- * couldn't be reached, or it ran and failed. Stored with the result as `tool_failure:<code>`.
+ * couldn't be reached, the model was cut off at its output limit while writing it, or it ran and failed. Stored with the result as `tool_failure:<code>`.
  */
-export type ToolFailure = "declined" | "refused" | "unreachable" | "failed";
+export type ToolFailure = "declined" | "refused" | "unreachable" | "cut_off" | "failed";
 
 const TOOL_FAILURE_PREFIX = "tool_failure:";
 
 /** A failed tool row's reason, from its stored `error`. Anything else, or nothing, is "failed". */
 export function toolFailureOf(error: string | null | undefined): ToolFailure {
   const code = error?.startsWith(TOOL_FAILURE_PREFIX) === true ? error.slice(TOOL_FAILURE_PREFIX.length) : "";
-  return code === "declined" || code === "refused" || code === "unreachable" ? code : "failed";
+  return code === "declined" || code === "refused" || code === "unreachable" || code === "cut_off" ? code : "failed";
 }
 
 /** One count of the "Try this model" check (#1249): `count` of `of` prompts. */

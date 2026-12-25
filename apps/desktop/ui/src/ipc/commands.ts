@@ -170,6 +170,7 @@ interface Commands {
   launch_update_check: { args: Record<string, never>; ret: UpdateCheck | null };
   delete_all_local_data: { args: Record<string, never>; ret: null };
   list_activity: { args: { filter: ActivityFilter }; ret: ActivityView };
+  export_activity: { args: { filter: ActivityFilter }; ret: string | null };
   delete_activity: { args: Record<string, never>; ret: null };
   node_activity_status: { args: Record<string, never>; ret: NodeActivityStatus };
   retry_node_activity: { args: Record<string, never>; ret: NodeActivityStatus };
@@ -346,6 +347,10 @@ interface Commands {
   check_provider_key: { args: { providerId: string }; ret: number };
   server_address: { args: { baseUrl: string }; ret: ServerAddress };
   set_remote_server_forwards: { args: { serverId: string; forwards: boolean }; ret: ModelCatalog };
+  update_remote_server: {
+    args: { serverId: string; name: string; apiKey: string | null; removeKey: boolean };
+    ret: ModelCatalog;
+  };
   refresh_remote_server: { args: { serverId: string }; ret: ModelCatalog };
   remove_remote_server: { args: { serverId: string }; ret: ModelCatalog };
   restore_remote_server: { args: { serverId: string }; ret: ModelCatalog };
@@ -474,6 +479,8 @@ export const api = {
   deleteAllLocalData: () => call("delete_all_local_data", {}),
   localDataSummary: () => call("local_data_summary", {}),
   listActivity: (filter: ActivityFilter) => call("list_activity", { filter }),
+  /** Asks where to save, then writes every matching call there (JSON Lines). `null`: cancelled. */
+  exportActivity: (filter: ActivityFilter) => call("export_activity", { filter }),
   /** "Delete activity": every row, and the fingerprint key. */
   deleteActivity: () => call("delete_activity", {}),
   /** What is known about the paired Node's activity rows (no screen uses it yet). */
@@ -743,6 +750,8 @@ export const api = {
   serverAddress: (baseUrl: string) => call("server_address", { baseUrl }),
   setRemoteServerForwards: (serverId: string, forwards: boolean) =>
     call("set_remote_server_forwards", { serverId, forwards }),
+  updateRemoteServer: (serverId: string, name: string, apiKey: string | null, removeKey: boolean) =>
+    call("update_remote_server", { serverId, name, apiKey, removeKey }),
   refreshRemoteServer: (serverId: string) => call("refresh_remote_server", { serverId }),
   removeRemoteServer: (serverId: string) => call("remove_remote_server", { serverId }),
   restoreRemoteServer: (serverId: string) => call("restore_remote_server", { serverId }),

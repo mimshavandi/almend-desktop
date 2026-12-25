@@ -32,9 +32,6 @@ pub struct AppBackend {
     /// What the host has handed this run that came from a connected service (ADR-0022
     /// Amendment A): everything the run writes through the host carries it.
     taint: std::sync::Mutex<Origins>,
-    /// The run's chat holds third-party text the person attached (ADR-0033 §3.5): a tool this
-    /// add-on calls from here is tainted too.
-    tainted: std::sync::atomic::AtomicBool,
 }
 
 impl AppBackend {
@@ -42,39 +39,7 @@ impl AppBackend {
         Arc::new(Self {
             state: Arc::downgrade(state),
             taint: Default::default(),
-            tainted: Default::default(),
         })
-    }
-
-    /// The context of a tool this add-on calls from here: it starts with what this run read
-    /// (ADR-0022 Amendment A) and is tainted if the run's chat is (ADR-0033 §3.5).
-    pub(crate) fn nested_context(&self, caller: &Caller, job: Option<String>) -> CallContext {
-        CallContext::for_plugin(
-            caller.run,
-            PluginCall {
-                plugin_id: caller.plugin_id.to_string(),
-                name: caller.plugin_name.clone(),
-                max_tier: caller.max_tool_tier,
-                job: job.map(|id| JobCall {
-                    name: id.clone(),
-                    id,
-                    auto_tools: Vec::new(),
-                }),
-            },
-            caller.allowed_tools.clone(),
-        )
-        .with_origins(self.taint())
-        .with_tainted(self.tainted())
-    }
-
-    /// Marks the run as called from a tainted chat.
-    pub(crate) fn set_tainted(&self, tainted: bool) {
-        self.tainted
-            .store(tainted, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    fn tainted(&self) -> bool {
-        self.tainted.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// What this run has read from connected services so far.
@@ -550,7 +515,22 @@ impl HostBackend for AppBackend {
                     "This call waits for your answer in Settings › Add-ons before it runs",
                 ));
             }
-            let ctx = self.nested_context(caller, job);
+            let ctx = CallContext::for_plugin(
+                caller.run,
+                PluginCall {
+                    plugin_id: caller.plugin_id.to_string(),
+                    name: caller.plugin_name.clone(),
+                    max_tier: caller.max_tool_tier,
+                    job: job.map(|id| JobCall {
+                        name: id.clone(),
+                        id,
+                        auto_tools: Vec::new(),
+                    }),
+                },
+                caller.allowed_tools.clone(),
+            )
+            // An add-on tool called from here starts with what this run read.
+            .with_origins(self.taint());
             let call = ToolCall {
                 id: Id::new().to_string(),
                 name: capability_id,
@@ -1022,7 +1002,6 @@ impl dn_tools::InProcessTool for ToolBridge {
             }
             let backend = AppBackend::new(&state);
             backend.add_taint(&ctx.origins);
-            backend.set_tainted(ctx.tainted);
             let host = Host::new(
                 Arc::clone(&backend) as Arc<dyn HostBackend>,
                 self.grants.clone(),

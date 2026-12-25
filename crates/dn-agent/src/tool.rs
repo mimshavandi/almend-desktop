@@ -41,10 +41,6 @@ pub struct ToolContext {
     /// What the run has read from connected services (ADR-0022 Amendment A), as the host
     /// tracks it. A tool that keeps what it's given (an add-on's) starts from it.
     pub origins: dn_core::origin::Origins,
-    /// The chat holds third-party text a person attached (a document, ADR-0033 §3.5): a
-    /// call that changes something outside the computer needs a fresh approval, whatever
-    /// "allow for this chat" says.
-    pub tainted: bool,
 }
 
 /// Why a tool call failed, for the person's view of it (the model sees only the text). Stored
@@ -60,6 +56,9 @@ pub enum ToolFailure {
     Refused,
     /// The server couldn't be reached or didn't answer in time.
     Unreachable,
+    /// It never ran: the model hit its output limit while writing the call, and goes on in
+    /// smaller steps.
+    CutOff,
     /// It ran and failed (or its outcome isn't known).
     Failed,
 }
@@ -73,6 +72,7 @@ impl ToolFailure {
             Self::Declined => "declined",
             Self::Refused => "refused",
             Self::Unreachable => "unreachable",
+            Self::CutOff => "cut_off",
             Self::Failed => "failed",
         }
     }
@@ -89,6 +89,7 @@ impl ToolFailure {
             Some("declined") => Self::Declined,
             Some("refused") => Self::Refused,
             Some("unreachable") => Self::Unreachable,
+            Some("cut_off") => Self::CutOff,
             _ => Self::Failed,
         }
     }
@@ -204,6 +205,7 @@ mod tests {
             ToolFailure::Declined,
             ToolFailure::Refused,
             ToolFailure::Unreachable,
+            ToolFailure::CutOff,
             ToolFailure::Failed,
         ] {
             assert!(f.stored().starts_with("tool_failure:"));
@@ -236,7 +238,6 @@ mod tests {
             allowed_tools: Vec::new(),
             incognito: false,
             origins: Default::default(),
-            tainted: false,
         };
         let call = ToolCall {
             id: "c1".into(),

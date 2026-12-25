@@ -11,6 +11,7 @@ pub mod design;
 pub mod doc;
 pub mod error;
 pub mod files;
+pub mod guidance;
 pub mod model_use;
 pub mod protocol;
 pub mod sites;
@@ -24,6 +25,6 @@ pub use protocol::{
 };
 pub use storage::{ArtifactData, Grant, MAX_KEY_BYTES, MAX_STORAGE_BYTES};
 pub use store::{
-    Applied, ArtifactStore, ArtifactSummary, OpContext, migrations, origins_present,
-    remove_by_origin, type_name,
+    Applied, ArtifactStore, ArtifactSummary, EXCERPT_CHARS, LibraryEntry, OpContext, migrations,
+    origins_present, remove_by_origin, type_name,
 };

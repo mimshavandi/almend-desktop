@@ -538,6 +538,10 @@ impl AppState {
             tracing::info!("marked {n} interrupted answer(s) as cancelled");
         }
         store::purge_deleted(&conn, dn_store::now_ms())?;
+        // Artifacts deleted from the library in an earlier session (their Undo is over).
+        if let Err(e) = dn_artifacts::ArtifactStore::new(&conn).purge_removed() {
+            tracing::warn!("could not delete the artifacts removed earlier: {e}");
+        }
         // Then projects and project files deleted earlier (their chats went just above).
         let project_files = path.parent().map(|d| d.join(crate::projects::FILES_DIR));
         let chat_files = path.parent().map(|d| d.join(crate::chat_files::FILES_DIR));

@@ -748,7 +748,6 @@ fn an_add_on_tools_result_carries_what_its_run_read() {
             allowed_tools: Vec::new(),
             incognito: false,
             origins: Default::default(),
-            tainted: false,
         };
         let call = dn_core::chat::ToolCall {
             id: "c1".into(),
@@ -793,7 +792,6 @@ fn chat_ctx() -> dn_agent::ToolContext {
         allowed_tools: Vec::new(),
         incognito: false,
         origins: Default::default(),
-        tainted: false,
     }
 }
 
@@ -833,28 +831,6 @@ fn a_nested_tool_call_keeps_the_runs_origins() {
             None,
             "nothing saved"
         );
-    });
-}
-
-/// ADR-0033 §3.5: an add-on called from a chat that holds attached documents calls its own
-/// tools tainted, so they ask for approval like the chat's own.
-#[test]
-fn a_nested_tool_call_from_a_tainted_chat_is_tainted() {
-    with_state(async |st| {
-        let a = TestAddon::new("brief", vec![], Does::Nothing);
-        let brief = a.m.clone();
-        Addons::install(&st, vec![Arc::new(a)]);
-        let caller = dn_plugin_api::Caller::for_tool(
-            &brief,
-            "plugin.brief.look",
-            RiskTier::Read,
-            Id::new(),
-            vec![],
-        );
-        let backend = backend::AppBackend::new(&st);
-        assert!(!backend.nested_context(&caller, None).tainted);
-        backend.set_tainted(true);
-        assert!(backend.nested_context(&caller, None).tainted);
     });
 }
 
@@ -3010,5 +2986,86 @@ fn a_views_redraws_are_coalesced_and_only_for_its_own_views() {
         assert_eq!(heard.lock().unwrap().len(), 1);
         assert!(Addons::view_changed(&st, &id, "nope").is_err());
         assert!(Addons::view_changed(&st, &PluginId::new("other").unwrap(), "brief").is_err());
+    });
+}
+
+/// "Delete all local data" keeps only the time records an add-on declared, and only while
+/// they hold just a time; every other secret goes. A kept record stays owned, so a later
+/// Delete all still finds it.
+#[test]
+fn delete_all_keeps_only_declared_time_records_that_hold_a_time() {
+    struct Clock(PluginManifest, &'static [&'static str]);
+    impl Plugin for Clock {
+        fn manifest(&self) -> &PluginManifest {
+            &self.0
+        }
+        fn register(&self, r: &mut Registrar) -> Result<(), PluginError> {
+            for name in self.1 {
+                r.kept_time(name)?;
+            }
+            Ok(())
+        }
+        fn forget_conversation<'a>(
+            &'a self,
+            _: &'a Host,
+            _: Id,
+        ) -> BoxFuture<'a, Result<(), PluginError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn delete_all<'a>(&'a self, _: &'a Host) -> BoxFuture<'a, Result<(), PluginError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+    with_state(async |st| {
+        let clock = PluginManifest::new(PluginId::new("clock").unwrap(), "Clock", "1.0.0");
+        let other = PluginManifest::new(PluginId::new("other").unwrap(), "Other", "1.0.0");
+        Addons::install(
+            &st,
+            vec![
+                Arc::new(Clock(clock.clone(), &["seen", "note"])),
+                Arc::new(Clock(other.clone(), &[])),
+            ],
+        );
+        let set = async |m: &PluginManifest, name: &str, value: &str| {
+            let grants = st
+                .addons
+                .loaded()
+                .into_iter()
+                .find(|(lm, ..)| lm.id == m.id)
+                .unwrap()
+                .1;
+            let (h, _) = Addons::job_host(&st, m, grants, "daily", None, Id::new());
+            h.secrets().set(name, value).await.unwrap();
+        };
+        set(&clock, "seen", "1800000000").await;
+        // Declared, but it holds something that isn't a time.
+        set(&clock, "note", "jo@example.com").await;
+        set(&clock, "token", "1800000000").await;
+        // The same name, not declared by this add-on.
+        set(&other, "seen", "1800000000").await;
+
+        let failed = st.delete_all_local_data().await;
+        assert!(failed.is_empty(), "{failed:?}");
+        let get = |id: &str, name: &str| {
+            st.keys
+                .store
+                .get(&dn_secrets::SecretId::addon(id, name))
+                .unwrap()
+                .map(|v| v.expose().to_owned())
+        };
+        assert_eq!(get("clock", "seen").as_deref(), Some("1800000000"));
+        assert_eq!(get("clock", "note"), None);
+        assert_eq!(get("clock", "token"), None);
+        assert_eq!(get("other", "seen"), None);
+        let db = st.db().unwrap();
+        assert_eq!(
+            store::owned(&db, store::Owned::Secret, &clock.id).unwrap(),
+            vec!["clock/seen".to_owned()]
+        );
+        drop(db);
+        // A build without the add-on: the next Delete all finds the record and deletes it.
+        Addons::install(&st, vec![Arc::new(Clock(other.clone(), &[]))]);
+        assert!(wipe(&st).is_empty());
+        assert_eq!(get("clock", "seen"), None);
     });
 }
