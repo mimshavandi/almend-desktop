@@ -31,6 +31,8 @@ export interface RunActivity {
   reasoning: number;
   /** The model whose weights are being loaded right now (its reference), or null. */
   loading: string | null;
+  /** A tool call the model is writing that hasn't closed yet: its name and the size so far. */
+  writing: { name: string; bytes: number } | null;
 }
 
 export interface ChatState {
@@ -84,6 +86,13 @@ function applyActivity(a: RunActivity, ev: ChatEvent, at: number): RunActivity |
     lastAt: at,
     reasoning: ev.type === "reasoning_delta" ? a.reasoning + [...ev.text].length : a.reasoning,
     loading: ev.type === "model_loading" ? ev.model : ev.type === "model_loaded" ? null : a.loading,
+    // A call is under way until it is complete (started) or the model writes words again.
+    writing:
+      ev.type === "tool_call_progress"
+        ? { name: ev.name, bytes: ev.bytes }
+        : ev.type === "tool_call_started" || ev.type === "text_delta" || ev.type === "reasoning_delta"
+          ? null
+          : a.writing,
   };
 }
 
@@ -207,7 +216,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       const buffered = state.pending[assistant.id] ?? [];
       let tools = state.tools;
       let sum: Pick<ChatState, "summary" | "summarising"> = state;
-      let activity: RunActivity | null = { id: assistant.id, since: action.at, lastAt: action.at, reasoning: 0, loading: null };
+      let activity: RunActivity | null = { id: assistant.id, since: action.at, lastAt: action.at, reasoning: 0, loading: null, writing: null };
       for (const ev of buffered) {
         assistant = applyEvent(assistant, ev);
         tools = applyTools(tools, ev);

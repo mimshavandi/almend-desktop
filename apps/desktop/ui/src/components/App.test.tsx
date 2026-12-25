@@ -1655,6 +1655,37 @@ describe("App", () => {
     await waitFor(() => expect(stops).toBe(1));
   });
 
+  it("an answer that has started and then goes quiet says what is happening, and a call being written is named (#1541)", async () => {
+    const { api, emit } = fakeApi();
+    let stops = 0;
+    api.stopGeneration = async () => {
+      stops += 1;
+      return true;
+    };
+    render(<App api={api} />);
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "add a count down for the start" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await screen.findByTestId("run-progress");
+    // The model says one line, then writes a long tool call the stream doesn't show.
+    act(() => emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "Here's the implementation:" }));
+    await waitFor(() => expect(screen.queryByTestId("run-progress")).toBeNull());
+    expect(screen.queryByTestId("stream-note")).toBeNull();
+    // Nothing arrives: after a few seconds the answer says so.
+    const note = await screen.findByTestId("stream-note", {}, { timeout: 6000 });
+    expect(note.getAttribute("data-stage")).toBe("quiet");
+    expect(screen.getByText("Waiting for the model…")).toBeTruthy();
+    // A call that is being written is named with its size, at once.
+    act(() => emit({ type: "tool_call_progress", message_id: "id-3", name: "artifact_update", bytes: 5120 }));
+    expect(await screen.findByText("Writing a call to artifact_update…")).toBeTruthy();
+    expect(screen.getByText("5.0 KB so far")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("run-stop"));
+    await waitFor(() => expect(stops).toBe(1));
+    // When the call is complete the note goes (the tool card takes over).
+    act(() => emit({ type: "tool_call_started", message_id: "id-3", call_id: "c1", name: "artifact_update", arguments: {} }));
+    await waitFor(() => expect(screen.queryByTestId("stream-note")).toBeNull());
+  }, 15000);
+
   it("a retry shows its answer's progress at once, and a second press meanwhile does nothing", async () => {
     const { api, emit, msgs } = fakeApi();
     let started = 0;

@@ -30,7 +30,7 @@ import { AlmendMark } from "./AlmendLogo";
 import { ArtifactCard } from "./ArtifactPane";
 import { FileChips, NotAttached } from "./ChatAttachments";
 import { DropdownMenu, type MenuEntry, type MenuOption } from "./DropdownMenu";
-import { RunProgress } from "./RunProgress";
+import { RunProgress, StreamNote } from "./RunProgress";
 import { Dictation } from "./Dictation";
 import type { Api } from "../ipc/commands";
 import { Sources } from "./Sources";
@@ -967,6 +967,10 @@ export function Message({
             {streaming && <span className="caret" aria-hidden="true" />}
           </div>
         )
+      )}
+      {/* The answer has started (or a call is under way) and nothing shows what is happening. */}
+      {streaming && (text !== "" || calls.length > 0) && !calls.some((c) => c.status === "running") && (
+        <StreamNote activity={activity ?? null} onStop={onStop} />
       )}
       {blocks.map((c) => (
         <InlineBlock

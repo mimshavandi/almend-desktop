@@ -1,6 +1,6 @@
 // What the person sees while an answer hasn't started: how long it has been, how much the
 // model has reasoned (that text isn't shown), and, once nothing has arrived for a while, how
-// long that has been. The stream carries nothing else during a long reply or tool call.
+// long that has been. Once the answer has started, the same is said by StreamNote below.
 
 import { LoaderCircle } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -9,6 +9,8 @@ import { Button, ICON } from "./primitives";
 
 /** Silence shorter than this is normal for a model that is starting up. */
 export const QUIET_SECONDS = 15;
+/** Once an answer has started, this much silence is said out loud (#1541). */
+export const MID_QUIET_SECONDS = 3;
 /** The screen-reader line changes this often, not every second. */
 const ANNOUNCE_EVERY = 30;
 
@@ -85,6 +87,41 @@ export function RunProgress({
       <span className="dn-visually-hidden" role="status" aria-live="polite" data-testid="run-silence">
         {announced > 0 ? `No response for ${announced} seconds` : ""}
       </span>
+    </span>
+  );
+}
+
+/** "4.2 KB" for the size of a tool call the model is writing. */
+export function formatSize(bytes: number): string {
+  return bytes < 1024 ? `${bytes} bytes` : `${(bytes / 1024).toFixed(1)} KB`;
+}
+
+/**
+ * Under an answer that has started and is still being written (#1541): which of the two things
+ * is true. The model is writing a tool call the stream doesn't show (its name and size so far),
+ * or nothing has arrived for a few seconds. Both come from real events and clocks; nothing
+ * shows while words are arriving. Stop is offered because a long wait is the time a person wants it.
+ */
+export function StreamNote({ activity, onStop }: { activity: RunActivity | null; onStop?: (() => void) | undefined }) {
+  const now = useNow();
+  if (activity === null) return null;
+  const idle = now - activity.lastAt;
+  const writing = activity.writing;
+  if (writing === null && idle < MID_QUIET_SECONDS * 1000) return null;
+  return (
+    <span className="thinking run-progress" data-testid="stream-note" data-stage={writing !== null ? "writing" : "quiet"}>
+      <LoaderCircle {...ICON} className="dn-spin run-spinner" aria-hidden="true" />
+      <span className="run-title" role="status">
+        {writing !== null ? `Writing a call to ${writing.name}…` : "Waiting for the model…"}
+      </span>
+      <span className="dn-help">
+        {writing !== null ? `${formatSize(writing.bytes)} so far` : `Nothing new for ${formatWait(idle)}`}
+      </span>
+      {onStop !== undefined && (
+        <Button size="sm" variant="secondary" onClick={onStop} aria-label="Stop this answer" data-testid="run-stop">
+          Stop
+        </Button>
+      )}
     </span>
   );
 }
