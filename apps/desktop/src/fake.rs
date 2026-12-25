@@ -435,7 +435,32 @@ impl FakeChatModel {
                 }),
             );
         }
+        // "wide reply": a code line, a table and a link that are each wider than the chat
+        // column (the e2e checks the message list never scrolls sideways for them, #1537).
+        if asked.contains("wide reply") {
+            return (Self::wide_reply(), None);
+        }
         (Self::reply_for(req), None)
+    }
+
+    /// A reply with a 300-character code line, a table of twelve columns and a long link.
+    pub fn wide_reply() -> String {
+        let line = "x".repeat(WIDE_LINE);
+        let head = (1..=12)
+            .map(|n| format!("Column{n}"))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        let rule = ["---"; 12].join(" | ");
+        let row = (1..=12)
+            .map(|n| format!("value-{n}-{}", "v".repeat(20)))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        format!(
+            "A wide reply.\n\n```text\nlet wide = \"{line}\";\n```\n\n\
+             | {head} |\n| {rule} |\n| {row} |\n\n\
+             https://example.com/{}\n\nThe end of the wide reply.",
+            "segment/".repeat(30)
+        )
     }
 
     pub fn reply_for(req: &ChatRequest) -> String {
@@ -511,6 +536,9 @@ impl ChatModel for FakeChatModel {
             drop_after: asked
                 .contains("drop the stream")
                 .then_some(DROP_AFTER_CHUNKS),
+            quiet: asked
+                .contains("go quiet")
+                .then_some((QUIET_AFTER_CHUNKS, QUIET_FOR)),
             sent: 0,
             done_reason: FinishReason::Stop,
             done: false,
@@ -518,16 +546,24 @@ impl ChatModel for FakeChatModel {
     }
 }
 
+/// "wide reply": the length of its code line.
+const WIDE_LINE: usize = 300;
 /// "take your time": nothing arrives for this long, as from a big model reading the prompt.
 const FIRST_TOKEN_WAIT: Duration = Duration::from_millis(3_000);
 /// "drop the stream": the connection dies after this many chunks.
 const DROP_AFTER_CHUNKS: usize = 8;
+/// "go quiet": after this many chunks nothing arrives for [`QUIET_FOR`], as while a model
+/// writes a long tool call that the stream doesn't show (#1541).
+const QUIET_AFTER_CHUNKS: usize = 6;
+const QUIET_FOR: Duration = Duration::from_millis(8_000);
 
 struct FakeStream {
     /// Silence before the first chunk, once.
     first_wait: Option<Duration>,
     /// The stream fails after this many chunks.
     drop_after: Option<usize>,
+    /// Once, after this many chunks, nothing arrives for this long.
+    quiet: Option<(usize, Duration)>,
     sent: usize,
     chunks: VecDeque<String>,
     tool_call: Option<ToolCall>,
@@ -555,6 +591,18 @@ impl futures_core::Stream for FakeStream {
             }
             self.sleep = None;
             self.first_wait = None;
+        }
+        if let Some((after, wait)) = self.quiet
+            && self.sent >= after
+        {
+            let sleep = self
+                .sleep
+                .get_or_insert_with(|| Box::pin(tokio::time::sleep(wait)));
+            if sleep.as_mut().poll(cx).is_pending() {
+                return Poll::Pending;
+            }
+            self.sleep = None;
+            self.quiet = None;
         }
         if self.drop_after.is_some_and(|n| self.sent >= n) {
             self.done = true;
@@ -607,6 +655,7 @@ pub(crate) mod test_support {
 
     pub(crate) fn request(text: &str) -> ChatRequest {
         ChatRequest {
+            thinking: None,
             model: FAKE_MODEL_REF.parse().unwrap(),
             messages: vec![ChatMessage::text(Role::User, text)],
             tools: vec![],
@@ -774,5 +823,53 @@ mod tests {
         assert!(text.contains("> hello\n> world"), "{text}");
         assert!(text.contains("```rust"));
         assert_eq!(text, FakeChatModel::reply_for(&request("hello\nworld")));
+    }
+
+    #[test]
+    fn wide_reply_has_a_long_code_line_a_wide_table_and_a_long_link() {
+        let (text, call) = FakeChatModel::plan(&request("Give me a wide reply"));
+        assert!(call.is_none());
+        assert!(text.lines().any(|l| l.len() > WIDE_LINE), "{text}");
+        assert!(text.contains("| Column12 |"), "{text}");
+        assert!(text.contains("https://example.com/segment/"), "{text}");
+        assert!(text.ends_with("The end of the wide reply."));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn go_quiet_stops_the_stream_once_and_then_finishes() {
+        let model = FakeChatModel {
+            delay: Duration::from_millis(1),
+        };
+        let mut s = model.chat(request("please go quiet"));
+        let mut text = String::new();
+        let mut longest_gap = Duration::ZERO;
+        let mut chunks_before_gap = 0;
+        let mut chunks = 0;
+        let mut last = tokio::time::Instant::now();
+        let mut done = false;
+        while let Some(ev) = std::future::poll_fn(|cx| s.as_mut().poll_next(cx)).await {
+            let now = tokio::time::Instant::now();
+            if now - last > longest_gap {
+                longest_gap = now - last;
+                chunks_before_gap = chunks;
+            }
+            last = now;
+            match ev.unwrap() {
+                StreamEvent::TextDelta { text: t } => {
+                    chunks += 1;
+                    text.push_str(&t);
+                }
+                StreamEvent::Done { .. } => done = true,
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert!(done);
+        assert!(longest_gap >= QUIET_FOR, "{longest_gap:?}");
+        // Some words came first: the silence is in the middle of the answer.
+        assert!(
+            chunks_before_gap >= QUIET_AFTER_CHUNKS,
+            "{chunks_before_gap}"
+        );
+        assert_eq!(text, FakeChatModel::reply_for(&request("please go quiet")));
     }
 }

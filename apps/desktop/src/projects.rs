@@ -371,6 +371,7 @@ pub async fn delete_project(state: AppStateRef<'_>, project_id: Id) -> IpcResult
         if let Some(exec) = &state.executor {
             exec.gate().clear_conversation(&format!("conv:{c}"));
             exec.gate().forget_reads(&format!("conv:{c}"));
+            exec.forget_read_text(&format!("conv:{c}"));
         }
         state.forget_grants_model(*c);
     }

@@ -235,6 +235,10 @@ pub struct Entry {
     pub confirmed: bool,
     /// When they answered.
     pub answered_at_ms: Option<i64>,
+    /// Where the row's content came from (a service with a data rule). Not sent to the
+    /// screen; an export marks the row with it, as the memory export marks its items.
+    #[serde(skip)]
+    pub origins: Origins,
 }
 
 /// A new per-install fingerprint key: 32 random bytes, hex.
@@ -519,7 +523,8 @@ pub fn list(conn: &Connection, f: &Filter, limit: usize) -> Result<Vec<Entry>, A
                 CASE WHEN l.status = 'unknown' OR l.resolved_at_ms IS NOT NULL
                      THEN a.ledger_key END,
                 (l.resolved_at_ms IS NOT NULL) AS confirmed,
-                l.resolved_at_ms
+                l.resolved_at_ms,
+                a.origins
          FROM tool_activity a
          LEFT JOIN tool_ledger_runs l ON l.idempotency_key = a.ledger_key
          WHERE (?1 IS NULL OR (?1 = 'node' AND a.source <> 'local')
@@ -572,6 +577,15 @@ pub fn list(conn: &Connection, f: &Filter, limit: usize) -> Result<Vec<Entry>, A
                 settle_key: r.get(17)?,
                 confirmed: r.get::<_, Option<bool>>(18)?.unwrap_or(false),
                 answered_at_ms: r.get(19)?,
+                origins: Origins::from_json(r.get::<_, Option<String>>(20)?.as_deref()).map_err(
+                    |e| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            20,
+                            rusqlite::types::Type::Text,
+                            Box::new(e),
+                        )
+                    },
+                )?,
             })
         },
     )?;

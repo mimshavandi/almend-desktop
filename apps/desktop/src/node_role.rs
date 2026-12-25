@@ -1,6 +1,6 @@
 //! This computer's Node role (ADR-0025 §1, §9; the screens are #810).
 //!
-//! Every desktop includes the Node runtime (`dn-node`), but holds the role only once For teams or a
+//! Every desktop includes the Node runtime (`dn-node`), but holds the role only once Almend Mesh or a
 //! trial is activated on it. The Node's folder is `node` inside the app's data folder, with
 //! its own secret store (the system keychain under the Node's service name): its keys and its
 //! licence are not the app's own device keys.
@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "role", rename_all = "snake_case")]
 pub enum RoleView {
-    /// For teams or a trial hasn't been activated on this computer.
+    /// Almend Mesh or a trial hasn't been activated on this computer.
     NotActive,
     /// This computer is the Node. `licence.state` is `ended` once the licence lapses: the
     /// role, keys and data stay, and a new licence resumes it.
@@ -143,7 +143,7 @@ pub(crate) fn refuse_if_paired(db: &rusqlite::Connection) -> IpcResult<()> {
     }
 }
 
-/// Makes this computer the Node when `licence` is a For teams or trial licence in force.
+/// Makes this computer the Node when `licence` is an Almend Mesh or trial licence in force.
 pub async fn activate(state: &AppState, licence: String) -> IpcResult<RoleView> {
     if cfg!(windows) {
         return Err(IpcError::new(
@@ -173,7 +173,7 @@ mod tests {
         ))
     }
 
-    /// No Node without For teams: a file that isn't a licence is refused with the Node's own words,
+    /// No Node without Almend Mesh: a file that isn't a licence is refused with the Node's own words,
     /// and no Node folder, key or keychain entry is made.
     #[test]
     fn a_file_that_is_no_licence_makes_no_node() {
