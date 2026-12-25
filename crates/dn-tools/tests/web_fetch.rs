@@ -111,6 +111,10 @@ async fn a_long_page_is_a_map_then_a_section_and_the_site_is_asked_once() {
         .await
         .unwrap();
     assert!(text(&section.output).contains("## Usage\n\nRun it."));
+    assert!(
+        text(&section.output).starts_with("[Text from the web page https://a.example/g/final."),
+        "a cached page names the same address as the first look"
+    );
     assert_eq!(
         src.asked.load(Ordering::SeqCst),
         1,

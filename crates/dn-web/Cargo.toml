@@ -12,6 +12,7 @@ description = "Web search providers and the local page fetcher: private-network 
 dn-sandbox = { path = "../dn-sandbox", version = "0.1.0" }
 reqwest.workspace = true
 thiserror.workspace = true
+htmd.workspace = true
 tokio = { workspace = true, features = ["net", "sync", "time"] }
 
 [dev-dependencies]

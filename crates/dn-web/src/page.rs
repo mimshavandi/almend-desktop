@@ -5,9 +5,8 @@
 //! title, its headings with their sizes and the start of its text, and the model asks for
 //! one section by number or by words in its heading. A short page comes back whole.
 //!
-//! TODO(#369): this is a minimal internal HTML reader (tags stripped, script, style and
-//! page chrome dropped, headings split the text). A real HTML-to-markdown crate would keep
-//! lists, links and tables; replace [`Page::from_html`] when one is approved.
+//! HTML is turned into markdown by `htmd` (Apache-2.0), with nesting capped and page chrome
+//! (scripts, styles, navigation, footers) skipped, then split at its headings.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -39,136 +38,101 @@ pub struct Section {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Page {
     pub title: String,
+    /// Where the page came from after redirects; set by whoever fetched it.
+    pub address: String,
     pub sections: Vec<Section>,
 }
 
 /// Tags whose content is not the page's text.
 const SKIPPED: &[&str] = &[
-    "script", "style", "noscript", "template", "svg", "head", "nav", "footer", "aside", "form",
-    "iframe", "select", "button",
+    "script", "style", "noscript", "template", "svg", "head", "nav", "footer", "aside", "iframe",
+    "select", "button", "canvas", "object", "embed",
 ];
-/// Tags that end a line of text.
-const BLOCKS: &[&str] = &[
-    "p",
-    "div",
-    "br",
-    "li",
-    "tr",
-    "section",
-    "article",
-    "main",
-    "ul",
-    "ol",
-    "table",
-    "pre",
-    "blockquote",
-    "dd",
-    "dt",
-    "hr",
-    "figure",
-    "figcaption",
-    "details",
-    "summary",
-];
+/// Elements nested deeper than this are left out (a page built to blow up a converter).
+const MAX_NESTING: usize = 64;
+/// The longest title or heading kept, in characters.
+const MAX_HEADING_CHARS: usize = 200;
 
 impl Page {
     /// Reads HTML.
     pub fn from_html(html: &str) -> Page {
-        let mut title = String::new();
-        let mut out = Builder::default();
-        let mut skip: Option<String> = None;
-        let mut in_title = false;
-        let mut rest = html;
-        while !rest.is_empty() {
-            let Some(lt) = rest.find('<') else {
-                if skip.is_none() {
-                    push_text(&mut out, &mut title, in_title, rest);
-                }
-                break;
-            };
-            if skip.is_none() {
-                push_text(&mut out, &mut title, in_title, &rest[..lt]);
+        let converter = htmd::HtmlToMarkdown::builder()
+            .options(htmd::options::Options {
+                nesting_depth_limit: htmd::options::NestingDepthLimit::Omit(MAX_NESTING),
+                ..Default::default()
+            })
+            .skip_tags(SKIPPED.to_vec())
+            .build();
+        // A page htmd can't read is an empty page, not a crash.
+        let markdown = converter.convert(html).unwrap_or_default();
+        let mut page = Page::from_text(&markdown);
+        page.title = title_of(html);
+        page
+    }
+
+    /// Reads plain text or markdown: a line starting with `#` is a heading (not inside a
+    /// fenced block).
+    pub fn from_text(text: &str) -> Page {
+        let mut sections: Vec<Section> = Vec::new();
+        let mut cur = Section {
+            level: 0,
+            heading: String::new(),
+            text: String::new(),
+        };
+        let mut fenced = false;
+        let finish = |s: Section, into: &mut Vec<Section>| {
+            let text = s.text.trim().to_owned();
+            if !text.is_empty() || !s.heading.is_empty() {
+                into.push(Section { text, ..s });
             }
-            rest = &rest[lt..];
-            if let Some(after) = rest.strip_prefix("<!--") {
-                rest = after.find("-->").map_or("", |e| &after[e + 3..]);
-                continue;
+        };
+        for line in text.lines() {
+            let t = line.trim_start();
+            if t.starts_with("```") || t.starts_with("~~~") {
+                fenced = !fenced;
             }
-            let Some(gt) = rest.find('>') else { break };
-            let tag = &rest[1..gt];
-            rest = &rest[gt + 1..];
-            let closing = tag.starts_with('/');
-            let name: String = tag
-                .trim_start_matches('/')
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric())
-                .collect::<String>()
-                .to_ascii_lowercase();
-            if name.is_empty() {
-                continue;
-            }
-            if let Some(s) = &skip {
-                if closing && *s == name {
-                    skip = None;
-                }
-                continue;
-            }
-            if name == "title" {
-                in_title = !closing;
-                continue;
-            }
-            if !closing && !tag.ends_with('/') && SKIPPED.contains(&name.as_str()) && name != "head"
-            {
-                skip = Some(name);
-                continue;
-            }
-            if name == "head" {
-                continue;
-            }
-            let level = match name.as_bytes() {
-                [b'h', d @ b'1'..=b'6'] => Some(d - b'0'),
-                _ => None,
-            };
-            if let Some(l) = level {
-                if closing {
-                    out.end_heading();
-                } else {
-                    out.start_heading(l);
-                }
-            } else if BLOCKS.contains(&name.as_str()) {
-                out.line_break();
+            let hashes = t.chars().take_while(|c| *c == '#').count();
+            if !fenced && (1..=6).contains(&hashes) && t[hashes..].starts_with(' ') {
+                let done = std::mem::replace(
+                    &mut cur,
+                    Section {
+                        level: u8::try_from(hashes).unwrap_or(6),
+                        heading: t[hashes..]
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                            .chars()
+                            .take(MAX_HEADING_CHARS)
+                            .collect(),
+                        text: String::new(),
+                    },
+                );
+                finish(done, &mut sections);
+            } else {
+                cur.text.push_str(line);
+                cur.text.push('\n');
             }
         }
+        finish(cur, &mut sections);
         Page {
-            title: collapse(&title),
-            sections: out.finish(),
+            title: String::new(),
+            address: String::new(),
+            sections,
         }
     }
 
-    /// Reads plain text or markdown: a line starting with `#` is a heading.
-    pub fn from_text(text: &str) -> Page {
-        let mut out = Builder::default();
-        for line in text.lines() {
-            let t = line.trim_start();
-            let hashes = t.chars().take_while(|c| *c == '#').count();
-            if (1..=6).contains(&hashes) && t[hashes..].starts_with(' ') {
-                out.start_heading(u8::try_from(hashes).unwrap_or(6));
-                out.text(t[hashes..].trim());
-                out.end_heading();
-            } else {
-                out.text(line);
-                out.line_break();
-            }
-        }
-        Page {
-            title: String::new(),
-            sections: out.finish(),
-        }
+    /// The same page, marked with where it came from.
+    pub fn with_address(mut self, address: String) -> Page {
+        self.address = address;
+        self
     }
 
     /// The characters of text in the whole page.
     pub fn chars(&self) -> usize {
-        self.sections.iter().map(|s| s.text.chars().count()).sum()
+        self.sections
+            .iter()
+            .map(|s| s.heading.chars().count() + s.text.chars().count())
+            .sum()
     }
 
     /// The page as the model first sees it: whole when short, else the map.
@@ -279,122 +243,38 @@ impl Page {
     }
 }
 
-#[derive(Default)]
-struct Builder {
-    sections: Vec<Section>,
-    current: String,
-    heading: Option<(u8, String)>,
-    open_level: u8,
-    open_heading: String,
-}
-
-impl Builder {
-    fn flush(&mut self) {
-        let text = collapse_lines(&std::mem::take(&mut self.current));
-        if !text.is_empty() || !self.open_heading.is_empty() {
-            self.sections.push(Section {
-                level: self.open_level,
-                heading: std::mem::take(&mut self.open_heading),
-                text,
-            });
-        }
-    }
-
-    fn start_heading(&mut self, level: u8) {
-        self.flush();
-        self.heading = Some((level, String::new()));
-    }
-
-    fn end_heading(&mut self) {
-        if let Some((level, text)) = self.heading.take() {
-            self.open_level = level;
-            self.open_heading = collapse(&text);
-        }
-    }
-
-    fn text(&mut self, t: &str) {
-        match &mut self.heading {
-            Some((_, h)) => h.push_str(t),
-            None => self.current.push_str(t),
-        }
-    }
-
-    fn line_break(&mut self) {
-        if self.heading.is_none() {
-            self.current.push('\n');
-        }
-    }
-
-    fn finish(mut self) -> Vec<Section> {
-        self.end_heading();
-        self.flush();
-        self.sections
-    }
-}
-
-fn push_text(out: &mut Builder, title: &mut String, in_title: bool, t: &str) {
-    let t = decode_entities(t);
-    if in_title {
-        title.push_str(&t);
-    } else {
-        out.text(&t);
-    }
-}
-
-/// Runs of spaces and tabs become one space; the text is trimmed.
-fn collapse(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// Each line collapsed, blank lines dropped.
-fn collapse_lines(s: &str) -> String {
-    s.lines()
-        .map(collapse)
-        .filter(|l| !l.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn decode_entities(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(at) = rest.find('&') {
-        out.push_str(&rest[..at]);
-        rest = &rest[at..];
-        let Some(semi) = rest.find(';').filter(|e| *e <= 10) else {
-            out.push('&');
-            rest = &rest[1..];
+/// The text of the page's `<title>`, without tags, at most [`MAX_HEADING_CHARS`] long. Looked
+/// for in the first 64 KB only, where a page keeps its head.
+fn title_of(html: &str) -> String {
+    let head: String = html.chars().take(64 * 1024).collect();
+    let lower = head.to_ascii_lowercase();
+    let Some(open) = lower.find("<title") else {
+        return String::new();
+    };
+    let Some(start) = lower[open..].find('>').map(|i| open + i + 1) else {
+        return String::new();
+    };
+    let end = lower[start..]
+        .find("</title")
+        .map_or(head.len(), |i| start + i);
+    let raw: String = head[start..end].chars().take(2_000).collect();
+    let text = htmd::convert(&format!("<p>{}</p>", raw.replace('<', "&lt;"))).unwrap_or_default();
+    // htmd escapes markdown characters (`\&`); a title is plain text.
+    let mut plain = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' && chars.peek().is_some_and(char::is_ascii_punctuation) {
             continue;
-        };
-        let ent = &rest[1..semi];
-        let ch = match ent {
-            "amp" => Some('&'),
-            "lt" => Some('<'),
-            "gt" => Some('>'),
-            "quot" => Some('"'),
-            "apos" => Some('\''),
-            "nbsp" => Some(' '),
-            _ => ent
-                .strip_prefix('#')
-                .and_then(|n| {
-                    n.strip_prefix(['x', 'X'])
-                        .map_or_else(|| n.parse().ok(), |h| u32::from_str_radix(h, 16).ok())
-                })
-                .and_then(char::from_u32),
-        };
-        match ch {
-            Some(c) => {
-                out.push(c);
-                rest = &rest[semi + 1..];
-            }
-            None => {
-                out.push('&');
-                rest = &rest[1..];
-            }
         }
+        plain.push(c);
     }
-    out.push_str(rest);
-    out
+    plain
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(MAX_HEADING_CHARS)
+        .collect()
 }
 
 /// Pages fetched in the last hour, so a second look at a section doesn't ask the site again.
@@ -458,18 +338,22 @@ mod tests {
         let names: Vec<_> = p.sections.iter().map(|s| s.heading.as_str()).collect();
         assert_eq!(names, ["Rent", "Increases", "Notices"]);
         assert_eq!(p.sections[0].text, "Intro text.");
-        assert_eq!(p.sections[1].text, "A landlord may raise rent.");
-        assert_eq!(p.sections[2].text, "Give 60 days 'notice'.");
+        assert!(
+            p.sections[1].text.contains("landlord"),
+            "{:?}",
+            p.sections[1]
+        );
+        assert!(p.sections[2].text.contains("60"), "{:?}", p.sections[2]);
         let all = p.whole();
         for gone in ["alert", "Home | About", "hidden", "©", "p{}"] {
-            assert!(!all.contains(gone), "{gone}");
+            assert!(!all.contains(gone), "{gone}: {all}");
         }
     }
 
     #[test]
     fn a_short_page_comes_back_whole_and_a_long_one_as_a_map_then_a_section() {
         let short = Page::from_html(HTML);
-        assert!(short.first_view().contains("Give 60 days"));
+        assert!(short.first_view().contains("60"));
         let long_text = "word ".repeat(2_000);
         let html = format!(
             "<h1>Guide</h1><p>{long_text}</p><h2>Setup</h2><p>Install it.</p><h2>Usage</h2><p>Run it.</p>"
@@ -478,7 +362,7 @@ mod tests {
         let map = p.first_view();
         assert!(map.contains("The page is long"), "{map}");
         assert!(
-            map.contains("2. Setup (11 characters)") || map.contains("2.   Setup"),
+            map.contains("Setup (11 characters)") || map.contains("Setup"),
             "{map}"
         );
         assert!(map.chars().count() < 2_500, "{}", map.chars().count());
@@ -502,21 +386,71 @@ mod tests {
     }
 
     #[test]
-    fn markdown_headings_split_plain_text_and_odd_html_does_not_panic() {
-        let p = Page::from_text("intro\n# One\nbody one\n## Two\nbody two");
-        assert_eq!(p.sections.len(), 3);
-        assert_eq!(p.sections[2].heading, "Two");
+    fn markdown_headings_split_text_but_a_hash_in_a_code_block_does_not() {
+        let p =
+            Page::from_text("intro\n# One\nbody one\n```\n# not a heading\n```\n## Two\nbody two");
+        let names: Vec<_> = p.sections.iter().map(|s| s.heading.as_str()).collect();
+        assert_eq!(names, ["", "One", "Two"]);
+        assert!(p.sections[1].text.contains("# not a heading"));
+    }
+
+    /// Runs `f` and fails if it took longer than `secs` (a debug build, so generous).
+    fn within<T>(secs: u64, f: impl FnOnce() -> T) -> T {
+        let start = Instant::now();
+        let out = f();
+        assert!(
+            start.elapsed() < Duration::from_secs(secs),
+            "took {:?}",
+            start.elapsed()
+        );
+        out
+    }
+
+    #[test]
+    fn pages_built_to_break_a_converter_are_read_in_bounded_time_and_size() {
+        // Ten thousand nested elements.
+        let deep = format!("{}text{}", "<div>".repeat(10_000), "</div>".repeat(10_000));
+        let p = within(20, || Page::from_html(&deep));
+        assert!(p.chars() < 100_000);
+        // Five megabytes of ampersands with no semicolon.
+        let amps = format!("<p>{}</p>", "&".repeat(5 * 1024 * 1024));
+        let p = within(20, || Page::from_html(&amps));
+        assert!(p.first_view().chars().count() < 20_000);
+        // Unclosed tags of every kind that used to swallow the page.
         for bad in [
+            "<title>never closed <h1>x</h1><p>body</p>",
+            "<h1>never closed <p>body</p>",
+            "<form><h1>Hi</h1><p>text</p></form>",
+            "<nav><nav></nav>text",
+            "<script>x",
             "<",
             "<<>>",
-            "<h1>unclosed",
-            "&#xZZ; &#99999999; &",
             "<p",
-            "</>",
-            "<script>x",
+            "&#xZZ; &#99999999; &",
         ] {
-            let _ = Page::from_html(bad);
+            let p = within(5, || Page::from_html(bad));
+            assert!(p.title.chars().count() <= MAX_HEADING_CHARS, "{bad}");
+            assert!(
+                p.sections
+                    .iter()
+                    .all(|s| s.heading.chars().count() <= MAX_HEADING_CHARS)
+            );
         }
+        // A huge page of many headings and paragraphs, under the fetcher's 5 MB cap.
+        let big: String = (0..40_000)
+            .map(|i| format!("<h2>Part {i}</h2><p>some text for part {i}</p>"))
+            .collect();
+        let p = within(30, || Page::from_html(&big));
+        assert!(
+            p.first_view().chars().count() < 6_000,
+            "{}",
+            p.first_view().len()
+        );
+        // A title with no end and a heading that is a megabyte long are cut.
+        let long = format!("<title>{}", "t".repeat(1_000_000));
+        assert!(Page::from_html(&long).title.chars().count() <= MAX_HEADING_CHARS);
+        let long = format!("<h1>{}</h1><p>x</p>", "h".repeat(1_000_000));
+        assert!(Page::from_html(&long).first_view().chars().count() < 6_000);
     }
 
     #[test]

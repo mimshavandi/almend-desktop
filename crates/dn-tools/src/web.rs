@@ -127,19 +127,31 @@ impl InProcessTool for WebFetch {
                 Some(Value::String(s)) if !s.trim().is_empty() => Some(s.as_str()),
                 Some(_) => return Err(bad("`section` must be a number or words of a heading.")),
             };
-            let (page, address) = match self.cache.get(url) {
-                Some(page) => (page, url.to_owned()),
+            let page = match self.cache.get(url) {
+                Some(page) => page,
                 None => {
                     let fetched = self.source.fetch(url).await.map_err(|e| failed(&e))?;
-                    let page = if fetched.content_type.contains("html") {
-                        Page::from_html(&fetched.text)
-                    } else {
-                        Page::from_text(&fetched.text)
-                    };
+                    // A big page takes a while to convert: not on the async threads.
+                    let html = fetched.content_type.contains("html");
+                    let mut page = tokio::task::spawn_blocking(move || {
+                        if html {
+                            Page::from_html(&fetched.text)
+                        } else {
+                            Page::from_text(&fetched.text)
+                        }
+                        .with_address(fetched.final_url)
+                    })
+                    .await
+                    .map_err(|e| {
+                        ToolError::new(FETCH_ID, ToolErrorKind::Connection, e.to_string())
+                            .with_model_message("Couldn't read the page.")
+                    })?;
+                    page.title.truncate(page.title.floor_char_boundary(200));
                     self.cache.put(url, page.clone());
-                    (page, fetched.final_url)
+                    page
                 }
             };
+            let address = page.address.clone();
             let body = match section {
                 Some(s) => page.section(s).map_err(bad)?,
                 None => page.first_view(),
