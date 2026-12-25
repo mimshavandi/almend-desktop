@@ -4,6 +4,9 @@
 
 **Status:** Proposed · **Date:** 2026-11-24 (amended 2026-11-26: `dn-jobs`; 2026-11-27: `dn-web`, `dn-licence` (ADR-0014 §9a); 2026-11-28: `dn-runtime`, ADR-0020; `dn-data`; `dn-memory`, ADR-0020 §4; `dn-sandbox`, ADR-0021; 2026-11-29: `dn-outlook`; 2026-12-12: `dn-node`; 2026-12-19: `dn-docs`) · **Deciders:** project owner
 
+
+> **Amended by [ADR-0042](0042-two-licences-one-repository.md) (2026-12-25):** paid code moves into this repository under `commercial/`, licensed under the Elastic License 2.0 and switched on by the licence key.
+
 ## Context
 The open-source app and any proprietary add-ons share one base. The app and every shared crate are public; proprietary add-ons live in a separate private repository. Almend suffered from copied helpers across 11 services with no shared package; we want one source of truth per concern from day one.
 

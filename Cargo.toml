@@ -28,6 +28,7 @@ tauri-build = { version = "~2.6", features = [] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "charset"] }
 zeroize = "1"
 tokio = { version = "1", default-features = false }
+htmd = { version = "0.8", default-features = false, features = ["ego-tree"] }
 # Structured spans for model and tool calls (ADR-0020 §8); kept local.
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 # Writes those to stderr; initialised only by the binaries (apps/desktop, apps/cli).

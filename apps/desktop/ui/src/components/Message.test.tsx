@@ -296,6 +296,42 @@ describe("tries of one call (ToolCallAttempts)", () => {
   });
 });
 
+describe("an answer whose call waits for approval (#1544)", () => {
+  const running = [{ call_id: "c1", name: "web_search", arguments: {}, status: "running" as const, summary: "" }];
+  const view = (awaitingApproval: boolean) => (
+    <ToastProvider>
+      <TooltipProvider>
+        <Message
+          m={msg({ status: "streaming", finish_reason: null, content: [{ type: "text", text: "Let me look." }] })}
+          catalog={null as never}
+          streaming
+          isLast
+          canRetry={false}
+          onRetry={() => {}}
+          summarising={false}
+          activity={{ id: "m1", since: 0, lastAt: Date.now(), reasoning: 0, loading: null, writing: null, thinking: false, startKnown: true }}
+          sizeSaved={[]}
+          live={running}
+          results={new Map()}
+          artifacts={[]}
+          onOpenArtifact={() => {}}
+          newChat={undefined}
+          awaitingApproval={awaitingApproval}
+        />
+      </TooltipProvider>
+    </ToastProvider>
+  );
+
+  it("says so in the line, which a running call alone would hide", () => {
+    const { rerender } = render(view(false));
+    expect(screen.queryByTestId("stream-note")).toBeNull();
+    rerender(view(true));
+    expect(screen.getByTestId("stream-note").textContent).toContain("Waiting for your approval…");
+    rerender(view(false));
+    expect(screen.queryByTestId("stream-note")).toBeNull();
+  });
+});
+
 describe("an answer that hit the length limit", () => {
   it("tells the person why and what to do, from the run's own note", () => {
     show(

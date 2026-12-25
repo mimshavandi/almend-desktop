@@ -435,7 +435,32 @@ impl FakeChatModel {
                 }),
             );
         }
+        // "wide reply": a code line, a table and a link that are each wider than the chat
+        // column (the e2e checks the message list never scrolls sideways for them, #1537).
+        if asked.contains("wide reply") {
+            return (Self::wide_reply(), None);
+        }
         (Self::reply_for(req), None)
+    }
+
+    /// A reply with a 300-character code line, a table of twelve columns and a long link.
+    pub fn wide_reply() -> String {
+        let line = "x".repeat(WIDE_LINE);
+        let head = (1..=12)
+            .map(|n| format!("Column{n}"))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        let rule = ["---"; 12].join(" | ");
+        let row = (1..=12)
+            .map(|n| format!("value-{n}-{}", "v".repeat(20)))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        format!(
+            "A wide reply.\n\n```text\nlet wide = \"{line}\";\n```\n\n\
+             | {head} |\n| {rule} |\n| {row} |\n\n\
+             https://example.com/{}\n\nThe end of the wide reply.",
+            "segment/".repeat(30)
+        )
     }
 
     pub fn reply_for(req: &ChatRequest) -> String {
@@ -521,6 +546,8 @@ impl ChatModel for FakeChatModel {
     }
 }
 
+/// "wide reply": the length of its code line.
+const WIDE_LINE: usize = 300;
 /// "take your time": nothing arrives for this long, as from a big model reading the prompt.
 const FIRST_TOKEN_WAIT: Duration = Duration::from_millis(3_000);
 /// "drop the stream": the connection dies after this many chunks.
@@ -796,6 +823,16 @@ mod tests {
         assert!(text.contains("> hello\n> world"), "{text}");
         assert!(text.contains("```rust"));
         assert_eq!(text, FakeChatModel::reply_for(&request("hello\nworld")));
+    }
+
+    #[test]
+    fn wide_reply_has_a_long_code_line_a_wide_table_and_a_long_link() {
+        let (text, call) = FakeChatModel::plan(&request("Give me a wide reply"));
+        assert!(call.is_none());
+        assert!(text.lines().any(|l| l.len() > WIDE_LINE), "{text}");
+        assert!(text.contains("| Column12 |"), "{text}");
+        assert!(text.contains("https://example.com/segment/"), "{text}");
+        assert!(text.ends_with("The end of the wide reply."));
     }
 
     #[tokio::test(start_paused = true)]
