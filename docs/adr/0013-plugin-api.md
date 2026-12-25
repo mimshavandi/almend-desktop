@@ -1,6 +1,6 @@
 # ADR-0013: Plugin API (`dn-plugin-api`): what add-ons may register, and how they stay inside the app's rules
 
-**Status:** Accepted (owner, 2026-11-26), amended (§9, owner 2026-11-26; §10, owner 2026-11-29) · **Date:** 2026-11-25 (amended 2026-11-25 for [ADR-0014](0014-almend-node.md); amended 2026-11-26: missed-run rules; amended 2026-11-26: §9; 2026-11-29: §10) · **Deciders:** project owner, lead · **Extends:** [ADR-0001](0001-repo-and-crate-layout.md), [ADR-0005](0005-agent-skill-manifests.md), [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0009](0009-security-baseline.md)
+**Status:** Accepted (owner, 2026-11-26), amended (§9, owner 2026-11-26; §10, owner 2026-11-29; §11, owner 2026-12-24) · **Date:** 2026-11-25 (amended 2026-11-25 for [ADR-0014](0014-almend-node.md); amended 2026-11-26: missed-run rules; amended 2026-11-26: §9; 2026-11-29: §10; 2026-12-24: §11) · **Deciders:** project owner, lead · **Extends:** [ADR-0001](0001-repo-and-crate-layout.md), [ADR-0005](0005-agent-skill-manifests.md), [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0009](0009-security-baseline.md)
 
 ## Context
 ADR-0001 reserves `dn-plugin-api` as the "stable trait surface that add-ons plug into". Add-ons, including proprietary ones in a separate repository, build on it. ADR-0001 also sets two constraints:
@@ -432,6 +432,19 @@ Each addition below is plain, serialisable data, like the rest of the view docum
    - the conformance scenarios for each.
 2. The app: views (§9.3 with this section), with registration, a read-tier render command, and a renderer drawn from the design reference (`MeetingBrief` first), with every state.
 3. The Connect catalogue (ADR-0018): an optional thread address template on mail entries.
+
+### 11. Amendment (accepted, owner 2026-12-24): time records kept through "Delete all"
+
+**Why.** A licensed add-on checks its licence offline and keeps the latest time it has seen, so setting the clock back can't bring an ended licence back (§6). Under §5 step 3, "Delete all local data" deletes that record with every other secret. After that, adding the ended licence file again with the clock set back would work.
+
+**Decision.**
+- **An add-on may declare a secret as a kept time record** at registration: `Registrar::kept_time(name)`, at most `MAX_KEPT_TIMES` (4).
+- **The host keeps it through "Delete all" only while it holds a time:** a Unix time in seconds, as plain decimal digits, from 0 to the end of the year 9999 (`is_kept_time`). The host reads it before deleting. Any other value, a value it can't read, and every secret the add-on didn't declare are deleted as before.
+- **A kept record must hold nothing personal.** That is the add-on's declaration and a review rule. The host's check makes sure the record is a number in that range, so it can't hold text such as an address or a name. It can't tell a time from another number.
+- **The record stays in the ownership registry**, so a later "Delete all" still finds it once the add-on stops declaring it or leaves the build. The add-on's own `delete_all` may still delete it. Where "Delete all" also deletes the encrypted database (ADR-0038), the registry goes with it; the add-on claims the record again the next time it writes it. A record the add-on never writes again stays in the keychain, holding only a time. If the record can't be claimed again, it is deleted.
+- **Only the desktop host wipes add-on secrets this way.** On a Node, `dn node delete-all` is unchanged.
+
+**Trade-off.** "Delete all" leaves one number per declared record on the computer, so a licence clock guard survives it. A person who wants that gone too can remove the keychain entries named `addon/<id>/<name>` themselves.
 
 ## Options considered
 

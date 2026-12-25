@@ -2,7 +2,7 @@
 
 use dn_agent::{
     AgentEvent, BoxFuture, CancelToken, LoopConfig, StopReason, ToolContext, ToolExecutor,
-    ToolOutput, run_loop,
+    ToolFailure, ToolOutput, run_loop,
 };
 use dn_core::CoreError;
 use dn_core::chat::{
@@ -93,12 +93,15 @@ struct NotesTools {
     run_ids: Mutex<Vec<dn_core::Id>>,
     /// Block `read` until cancelled (simulates waiting for approval).
     block_read: bool,
+    /// Also offer `artifact_view`.
+    offer_view: bool,
 }
 
 impl ToolExecutor for NotesTools {
     fn tools(&self) -> Vec<ToolSpec> {
         ["search", "read"]
             .into_iter()
+            .chain(self.offer_view.then_some("artifact_view"))
             .map(|n| ToolSpec {
                 name: n.into(),
                 description: format!("{n} notes"),
@@ -117,7 +120,9 @@ impl ToolExecutor for NotesTools {
             self.run_ids.lock().unwrap().push(ctx.run_id);
             match call.name.as_str() {
                 "search" => Ok(ToolOutput::text("/notes/groceries.md")),
-                n if n.starts_with("thing_") || n == "file_write" => Ok(ToolOutput::text("ok")),
+                n if n.starts_with("thing_") || n.starts_with("artifact_") || n == "file_write" => {
+                    Ok(ToolOutput::text("ok"))
+                }
                 "read" if self.block_read => {
                     ctx.cancel.cancelled().await;
                     Err(CoreError::Cancelled)
@@ -490,7 +495,7 @@ async fn empty_and_duplicate_call_ids_are_made_unique_and_results_line_up() {
     let model = ScriptedModel::new(vec![
         vec![
             call("", "search", json!({})),
-            call("", "search", json!({})),
+            call("", "search", json!({"again": true})),
             done(FinishReason::ToolCalls, 1, 1),
         ],
         // Local models often reuse the same id every step.
@@ -560,31 +565,90 @@ async fn stream_without_done_is_an_error() {
 }
 
 #[tokio::test]
-async fn length_finish_never_runs_tool_calls() {
-    let model = ScriptedModel::new(vec![vec![
-        text("Let me"),
-        call("c1", "search", json!({"q": "gro"})),
-        done(FinishReason::Length, 5, 64),
-    ]]);
+async fn a_call_cut_off_by_the_output_limit_never_runs_and_the_model_goes_on() {
+    let model = ScriptedModel::new(vec![
+        vec![
+            text("Let me"),
+            call("c1", "search", json!({"q": "gro"})),
+            done(FinishReason::Length, 5, 64),
+        ],
+        vec![
+            call("c2", "search", json!({"q": "smaller"})),
+            done(FinishReason::ToolCalls, 5, 8),
+        ],
+        vec![text("Done."), done(FinishReason::Stop, 5, 2)],
+    ]);
     let tools = NotesTools::default();
+    let mut finished = Vec::new();
     let out = run_loop(
         &model,
         &tools,
         &cfg(),
         history(),
         &CancelToken::new(),
+        &mut |e| {
+            if let AgentEvent::ToolCallFinished {
+                call_id, output, ..
+            } = e
+            {
+                finished.push((call_id.clone(), output.failure));
+            }
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.result.stop, StopReason::Completed);
+    // The person's row for the cut-off call says so; the other call ran.
+    assert_eq!(finished[0], ("c1".to_string(), Some(ToolFailure::CutOff)));
+    assert_eq!(finished[1].1, None);
+    // Only the second, whole call ran.
+    assert_eq!(tools.calls.lock().unwrap().len(), 1);
+    // The cut-off call stays in history with emptied arguments, paired with a result that
+    // tells the model what happened.
+    assert_eq!(out.messages[0].tool_calls.len(), 1);
+    assert_eq!(out.messages[0].tool_calls[0].arguments, json!({}));
+    assert_eq!(out.messages[1].role, Role::Tool);
+    let told = format!("{:?}", out.messages[1].content);
+    assert!(
+        told.contains("output limit") && told.contains("smaller calls"),
+        "{told}"
+    );
+    assert_eq!(out.result.usage.output_tokens, 74);
+    assert!(out.stop_note.is_none());
+}
+
+#[tokio::test]
+async fn a_model_that_keeps_hitting_the_output_limit_is_stopped_by_the_step_limit() {
+    let step = || {
+        vec![
+            call("c", "search", json!({"q": "x"})),
+            done(FinishReason::Length, 5, 64),
+        ]
+    };
+    let model = ScriptedModel::new(vec![step(), step(), step()]);
+    let tools = NotesTools::default();
+    let mut c = cfg();
+    c.max_steps = 3;
+    let out = run_loop(
+        &model,
+        &tools,
+        &c,
+        history(),
+        &CancelToken::new(),
         &mut |_| {},
     )
     .await
     .unwrap();
-    assert_eq!(out.result.stop, StopReason::Length);
+    assert_eq!(out.result.stop, StopReason::StepLimit);
     assert!(tools.calls.lock().unwrap().is_empty());
-    assert_eq!(out.messages.len(), 1);
-    assert!(out.messages[0].tool_calls.is_empty());
-    assert_eq!(out.result.usage.output_tokens, 64);
-    // The person is told why, and that the call didn't run.
-    let note = out.stop_note.expect("a note");
-    assert!(note.contains("still writing a tool call") && note.contains("that call didn't run"));
+    // Every cut-off call has its result, so history stays paired.
+    let calls = out
+        .messages
+        .iter()
+        .map(|m| m.tool_calls.len())
+        .sum::<usize>();
+    let results = out.messages.iter().filter(|m| m.role == Role::Tool).count();
+    assert_eq!((calls, results), (3, 3));
 }
 
 #[tokio::test]
@@ -601,10 +665,8 @@ async fn length_finish_in_plain_text_says_the_answer_was_cut_off() {
     .await
     .unwrap();
     let note = out.stop_note.expect("a note");
-    assert!(
-        note.starts_with("The model ran out of room before it finished"),
-        "{note}"
-    );
+    assert!(note.contains("hit its output limit"), "{note}");
+    assert!(!note.contains("Ask for"), "{note}");
 }
 
 #[tokio::test]
@@ -795,7 +857,7 @@ fn last_text(m: &ChatMessage) -> String {
 }
 
 #[tokio::test]
-async fn the_third_identical_call_doesnt_run_and_the_run_says_why() {
+async fn the_second_identical_call_gets_a_steer_and_the_third_stops_the_run() {
     // The same search three times; the third with its keys in another order.
     let step = |args| {
         vec![
@@ -820,16 +882,139 @@ async fn the_third_identical_call_doesnt_run_and_the_run_says_why() {
     .await
     .unwrap();
     assert_eq!(out.result.stop, StopReason::RepeatedCall);
-    assert_eq!(tools.calls.lock().unwrap().len(), 2, "the third didn't run");
+    assert_eq!(tools.calls.lock().unwrap().len(), 1, "neither repeat ran");
     assert!(consistent(&out.messages));
-    let last = out.messages.last().unwrap();
-    assert_eq!(last.role, Role::Tool);
-    assert!(last_text(last).contains("Not run"), "{}", last_text(last));
+    let results: Vec<String> = out
+        .messages
+        .iter()
+        .filter(|m| m.role == Role::Tool)
+        .map(last_text)
+        .collect();
+    assert_eq!(results.len(), 3);
+    assert!(
+        results[1].contains("identical call was already made") && !results[1].starts_with("Error"),
+        "the second is a steer, not an error: {}",
+        results[1]
+    );
+    assert!(results[2].contains("Not run"), "{}", results[2]);
     let note = out.stop_note.unwrap();
     assert!(
         note.contains("“search”") && note.contains("3 times"),
         "{note}"
     );
+}
+
+#[tokio::test]
+async fn a_model_that_changes_course_after_the_steer_finishes_normally() {
+    let model = ScriptedModel::new(vec![
+        vec![
+            call("c1", "search", json!({"q": "eggs"})),
+            done(FinishReason::ToolCalls, 5, 5),
+        ],
+        vec![
+            call("c2", "search", json!({"q": "eggs"})),
+            done(FinishReason::ToolCalls, 5, 5),
+        ],
+        vec![
+            call("c3", "read", json!({"path": "/notes/groceries.md"})),
+            done(FinishReason::ToolCalls, 5, 5),
+        ],
+        vec![text("eggs, milk"), done(FinishReason::Stop, 5, 5)],
+    ]);
+    let tools = NotesTools::default();
+    let mut c = cfg();
+    c.max_steps = 10;
+    let out = run_loop(
+        &model,
+        &tools,
+        &c,
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.result.stop, StopReason::Completed);
+    assert_eq!(out.stop_note, None);
+    let names: Vec<String> = tools
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|c| c.name.clone())
+        .collect();
+    assert_eq!(names, ["search", "read"], "the repeat was never run");
+    assert!(consistent(&out.messages));
+}
+
+#[tokio::test]
+async fn an_artifact_tool_is_steered_to_read_the_artifact_and_change_less() {
+    for offer_view in [true, false] {
+        let step = || {
+            vec![
+                call(
+                    "c",
+                    "artifact_update",
+                    json!({"id": "a1", "find": "x", "replace": "y"}),
+                ),
+                done(FinishReason::ToolCalls, 5, 5),
+            ]
+        };
+        let model = ScriptedModel::new(vec![step(), step(), step()]);
+        let tools = NotesTools {
+            offer_view,
+            ..Default::default()
+        };
+        let out = run_loop(
+            &model,
+            &tools,
+            &cfg(),
+            history(),
+            &CancelToken::new(),
+            &mut |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.result.stop, StopReason::RepeatedCall);
+        let steer = out
+            .messages
+            .iter()
+            .filter(|m| m.role == Role::Tool)
+            .map(last_text)
+            .nth(1)
+            .unwrap();
+        // The view tool is named only when the run has it.
+        assert_eq!(steer.contains("artifact_view"), offer_view, "{steer}");
+        assert_eq!(steer.contains("smaller change"), offer_view, "{steer}");
+        assert!(steer.contains("identical call was already made"), "{steer}");
+    }
+}
+
+#[tokio::test]
+async fn a_cap_of_two_still_stops_at_the_second_call_without_a_steer() {
+    let step = || {
+        vec![
+            call("c", "search", json!({"q": "eggs"})),
+            done(FinishReason::ToolCalls, 5, 5),
+        ]
+    };
+    let model = ScriptedModel::new(vec![step(), step()]);
+    let tools = NotesTools::default();
+    let mut c = cfg();
+    c.max_identical_calls = 2;
+    let out = run_loop(
+        &model,
+        &tools,
+        &c,
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.result.stop, StopReason::RepeatedCall);
+    assert_eq!(tools.calls.lock().unwrap().len(), 1);
+    assert!(out.stop_note.unwrap().contains("2 times"));
 }
 
 #[tokio::test]
@@ -1330,7 +1515,7 @@ async fn with_no_usage_and_a_growing_prompt_each_step_and_result_counts_once() {
     let step = |id: &str| {
         vec![
             text(&"y".repeat(400 - 40)),
-            call(id, "search", json!({})),
+            call(id, "search", json!({"step": id})),
             done(FinishReason::ToolCalls, 0, 0),
         ]
     };
@@ -1377,7 +1562,7 @@ async fn a_tool_that_returns_only_images_still_reaches_the_limit() {
     // 3,210 after the second, past the limit of 3,000, so a third step never starts.
     let step = |id: &str| {
         vec![
-            call(id, "search", json!({})),
+            call(id, "search", json!({"step": id})),
             done(FinishReason::ToolCalls, 100, 5),
         ]
     };

@@ -167,6 +167,55 @@ describe("chatReducer", () => {
     expect(s.messages[1]?.content).toEqual([{ type: "text", text: "Hello world" }]);
   });
 
+  describe("saved messages read after an answer (#1562)", () => {
+    const shown = (...ms: StoredMessage[]): ChatState => chatReducer(opened, { kind: "open", conversationId: "c1", messages: ms });
+    const saved = (forId: string, ...messages: StoredMessage[]) =>
+      ({ kind: "saved", conversationId: "c1", forId, messages }) as const;
+
+    it("replaces what is shown while that answer is still the last and nothing is running", () => {
+      const s = chatReducer(shown(msg("u1", "user", "hi"), msg("a1", "assistant", "He")), saved("a1", msg("u1", "user", "hi"), msg("a1", "assistant", "Hello")));
+      expect(s.messages.map((m) => m.id)).toEqual(["u1", "a1"]);
+      expect(JSON.stringify(s.messages[1]?.content)).toContain("Hello");
+    });
+
+    it("shows the tool rows stored after the answer, though the live list ends at the answer", () => {
+      const tool = msg("t1", "tool", "result");
+      const later = msg("a2", "assistant", "Done");
+      const s = chatReducer(shown(msg("u1", "user", "hi"), msg("a1", "assistant", "Working")), saved("a1", msg("u1", "user", "hi"), msg("a1", "assistant", "Working"), tool, later));
+      expect(s.messages.map((m) => m.id)).toEqual(["u1", "a1", "t1", "a2"]);
+    });
+
+    it("is dropped while an answer is streaming, even with no turn starting", () => {
+      const base = shown(msg("u1", "user", "hi"), msg("a1", "assistant", "x", "streaming"));
+      expect(base.streamingId).toBe("a1");
+      expect(chatReducer(base, saved("a1", msg("u1", "user", "hi"), msg("a1", "assistant", "y")))).toBe(base);
+    });
+
+    it("is dropped when a retry has started since: the old read doesn't wipe the new answer", () => {
+      let s = shown(msg("u1", "user", "hi"), msg("a1", "assistant", "failed", "error"));
+      s = chatReducer(s, { kind: "sending" });
+      s = chatReducer(s, {
+        kind: "turn_started",
+        conversationId: "c1",
+        turn: { user_message: null, assistant_message: msg("a2", "assistant", "", "streaming"), title: null, skill: null, grants_reset: false },
+        at: 10,
+      } as never);
+      s = chatReducer(s, { kind: "event", event: { type: "model_loading", message_id: "a2", model: "local:m" }, at: 11 });
+      const after = chatReducer(s, saved("a1", msg("u1", "user", "hi"), msg("a1", "assistant", "failed", "error")));
+      expect(after).toBe(s);
+      expect(after.streamingId).toBe("a2");
+      expect(after.activity?.loading).toBe("local:m");
+    });
+
+    it("is dropped while a turn is starting, for another chat, or for an answer no longer last", () => {
+      const base = shown(msg("u1", "user", "hi"), msg("a1", "assistant", "x"));
+      const reply = [msg("u1", "user", "hi"), msg("a1", "assistant", "y")];
+      expect(chatReducer({ ...base, awaiting: true }, saved("a1", ...reply))).toEqual({ ...base, awaiting: true });
+      expect(chatReducer(base, { kind: "saved", conversationId: "c2", forId: "a1", messages: reply })).toBe(base);
+      expect(chatReducer(base, saved("a0", ...reply))).toBe(base);
+    });
+  });
+
   describe("activity", () => {
     const reasoning = (text: string, id = "a1"): ChatEvent => ({ type: "reasoning_delta", message_id: id, text });
     const started = (at: number): ChatState =>
@@ -185,12 +234,92 @@ describe("chatReducer", () => {
 
     it("starts when the turn does, counts reasoning, and notes when anything last arrived", () => {
       let s = started(1000);
-      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 1000, reasoning: 0, loading: null });
+      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 1000, reasoning: 0, loading: null, writing: null });
       s = chatReducer(s, { kind: "event", event: reasoning("abcd"), at: 3000 });
       s = chatReducer(s, { kind: "event", event: reasoning("ef"), at: 4000 });
-      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 4000, reasoning: 6, loading: null });
+      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 4000, reasoning: 6, loading: null, writing: null });
       s = chatReducer(s, { kind: "event", event: delta("Hi", "a1", 0), at: 9000 });
-      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 9000, reasoning: 6, loading: null });
+      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 9000, reasoning: 6, loading: null, writing: null });
+    });
+
+    it("notes a tool call being written until it is complete or words arrive again (#1541)", () => {
+      let s = started(1000);
+      s = chatReducer(s, { kind: "event", event: delta("Here it is:", "a1", 0), at: 2000 });
+      s = chatReducer(s, { kind: "event", event: { type: "tool_call_progress", message_id: "a1", name: "artifact_update", bytes: 2048 }, at: 5000 });
+      expect(s.activity).toMatchObject({ lastAt: 5000, writing: { name: "artifact_update", bytes: 2048 } });
+      s = chatReducer(s, { kind: "event", event: { type: "tool_call_progress", message_id: "a1", name: "artifact_update", bytes: 4096 }, at: 7000 });
+      expect(s.activity?.writing).toEqual({ name: "artifact_update", bytes: 4096 });
+      s = chatReducer(s, {
+        kind: "event",
+        event: { type: "tool_call_started", message_id: "a1", call_id: "c1", name: "artifact_update", arguments: {} },
+        at: 9000,
+      });
+      expect(s.activity?.writing).toBeNull();
+    });
+
+    it("a call that is dropped before it starts leaves no stale note (#1541)", () => {
+      const progress = (at: number): [ChatEvent, number] => [
+        { type: "tool_call_progress", message_id: "a1", name: "artifact_update", bytes: 512 },
+        at,
+      ];
+      for (const end of [
+        { type: "tool_call_finished", message_id: "a1", call_id: "c1", is_error: true, summary: "" },
+        { type: "model_loaded", message_id: "a1" },
+        { type: "summarising", message_id: "a1" },
+        { type: "summarised", message_id: "a1", summary: "s", first_verbatim: "m1" },
+      ] as unknown as ChatEvent[]) {
+        let s = started(1000);
+        const [ev, at] = progress(2000);
+        s = chatReducer(s, { kind: "event", event: ev, at });
+        expect(s.activity?.writing).not.toBeNull();
+        s = chatReducer(s, { kind: "event", event: end, at: 3000 });
+        expect(s.activity?.writing, end.type).toBeNull();
+      }
+    });
+
+    it("shows only a call name the engine's own rule allows, and ends with the answer however it ends", () => {
+      let s = started(1000);
+      s = chatReducer(s, {
+        kind: "event",
+        event: { type: "tool_call_progress", message_id: "a1", name: "x".repeat(65), bytes: 9 },
+        at: 2000,
+      });
+      expect(s.activity?.writing).toBeNull();
+      s = chatReducer(s, {
+        kind: "event",
+        event: { type: "tool_call_progress", message_id: "a1", name: "<b>no</b>", bytes: 9 },
+        at: 2500,
+      });
+      expect(s.activity?.writing).toBeNull();
+      for (const end of [
+        { type: "done", message_id: "a1", finish_reason: "stop", usage: {} },
+        { type: "done", message_id: "a1", finish_reason: "cancelled", usage: {} },
+        { type: "error", message_id: "a1", message: "x" },
+      ] as unknown as ChatEvent[]) {
+        let t = started(1000);
+        t = chatReducer(t, { kind: "event", event: { type: "tool_call_progress", message_id: "a1", name: "ok_name", bytes: 9 }, at: 2000 });
+        expect(t.activity?.writing).toEqual({ name: "ok_name", bytes: 9 });
+        t = chatReducer(t, { kind: "event", event: end, at: 3000 });
+        expect(t.activity, end.type).toBeNull();
+      }
+    });
+
+    it("a chat reopened while an answer streams counts from then, so the line comes back (#1541)", () => {
+      const streaming = { id: "a9", status: "streaming" } as unknown as StoredMessage;
+      const s = chatReducer(initialChat, { kind: "open", conversationId: "c1", messages: [streaming], at: 5000 });
+      expect(s.streamingId).toBe("a9");
+      expect(s.activity).toEqual({ id: "a9", since: 5000, lastAt: 5000, reasoning: 0, loading: null, writing: null });
+      // Nothing is streaming, or no time was given: no activity.
+      const idle = chatReducer(initialChat, { kind: "open", conversationId: "c1", messages: [{ id: "a1", status: "complete" } as unknown as StoredMessage], at: 5000 });
+      expect(idle.activity).toBeNull();
+    });
+
+    it("words arriving again end a call that was being written (#1541)", () => {
+      let s = started(1000);
+      s = chatReducer(s, { kind: "event", event: { type: "tool_call_progress", message_id: "a1", name: "x", bytes: 300 }, at: 2000 });
+      expect(s.activity?.writing).not.toBeNull();
+      s = chatReducer(s, { kind: "event", event: delta("More words", "a1", 0), at: 3000 });
+      expect(s.activity?.writing).toBeNull();
     });
 
     it("ends with the answer, and when the turn fails", () => {
@@ -220,9 +349,9 @@ describe("chatReducer", () => {
         conversationId: "c1",
         turn: { user_message: null, assistant_message: msg("a2", "assistant", "", "streaming"), title: "t", skill: null, grants_reset: false },
       });
-      expect(s.activity).toEqual({ id: "a2", since: 9000, lastAt: 9000, reasoning: 0, loading: null });
+      expect(s.activity).toEqual({ id: "a2", since: 9000, lastAt: 9000, reasoning: 0, loading: null, writing: null });
       s = chatReducer(s, { kind: "event", event: reasoning("zzzz", "a1"), at: 9500 });
-      expect(s.activity).toEqual({ id: "a2", since: 9000, lastAt: 9000, reasoning: 0, loading: null });
+      expect(s.activity).toEqual({ id: "a2", since: 9000, lastAt: 9000, reasoning: 0, loading: null, writing: null });
     });
 
     it("says which model is loading until it is loaded, even when the event came before the turn's reply", () => {
@@ -230,7 +359,7 @@ describe("chatReducer", () => {
       s = chatReducer(s, { kind: "event", event: { type: "model_loading", message_id: "a1", model: "local:big" }, at: 2000 });
       expect(s.activity?.loading).toBe("local:big");
       s = chatReducer(s, { kind: "event", event: { type: "model_loaded", message_id: "a1" }, at: 9000 });
-      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 9000, reasoning: 0, loading: null });
+      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 9000, reasoning: 0, loading: null, writing: null });
       // The same events, buffered while the send was in flight.
       let b = chatReducer(opened, { kind: "sending" });
       b = chatReducer(b, { kind: "event", event: { type: "model_loading", message_id: "a1", model: "local:big" }, at: 1500 });
