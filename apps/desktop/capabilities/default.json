@@ -178,6 +178,7 @@
     "allow-respond-approval",
     "allow-list-unknown-outcomes",
     "allow-list-activity",
+    "allow-export-activity",
     "allow-delete-activity",
     "allow-node-activity-status",
     "allow-retry-node-activity",

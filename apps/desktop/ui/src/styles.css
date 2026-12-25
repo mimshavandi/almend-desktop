@@ -1119,7 +1119,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 
 /* Settings › Memory (MemorySettings) */
 .memory-text { white-space: pre-wrap; overflow-wrap: anywhere; }
-.memory-clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.memory-oneline { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .memory-form { display: grid; gap: var(--dn-space-3); }
 .memory-form textarea { width: 100%; resize: vertical; }
 .memory-form-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--dn-space-3); }

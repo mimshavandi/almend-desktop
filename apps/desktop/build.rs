@@ -181,6 +181,7 @@ const COMMANDS: &[&str] = &[
     "respond_approval",
     "list_unknown_outcomes",
     "list_activity",
+    "export_activity",
     "delete_activity",
     "node_activity_status",
     "retry_node_activity",

@@ -5,6 +5,7 @@
 #[cfg(all(fake_model, not(debug_assertions)))]
 compile_error!("the dev fake model must never be in a release build");
 
+pub mod activity_export;
 pub mod addons;
 pub mod agent;
 pub mod artifact_bridge;
@@ -31,6 +32,7 @@ pub mod denylist;
 pub mod disk_encryption;
 pub mod distribution;
 pub mod error;
+pub mod export_file;
 #[cfg(any(fake_model, test))]
 pub mod fake;
 pub mod hub;
@@ -775,6 +777,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::respond_approval,
             commands::list_unknown_outcomes,
             commands::list_activity,
+            commands::export_activity,
             commands::delete_activity,
             commands::node_activity_status,
             commands::retry_node_activity,

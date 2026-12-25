@@ -805,7 +805,8 @@ function fakeApi() {
       return structuredClone(a);
     },
     listUnknownOutcomes: async () => [...unknowns],
-    listActivity: async () => ({ entries: [], more: false, keep_full_text: false, unrecorded: 0, waiting: 0 }),
+    listActivity: async () => ({ entries: [], more: false, summary: { total: 0, by_result: [], by_tool: [] }, keep_full_text: false, unrecorded: 0, waiting: 0 }),
+    exportActivity: async () => null,
     deleteActivity: async () => null,
     nodeActivityStatus: async () => ({
       paired: false,
