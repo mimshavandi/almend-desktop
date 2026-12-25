@@ -40,6 +40,7 @@ Only changes people using the app or the `dn` command-line tool can notice are l
 
 ### Changed
 
+- **Delete all local data** keeps one kind of add-on record: a time an add-on declared, which holds only a number (the latest time it has seen, for its licence check). So setting the clock back after Delete all can't bring an ended licence back. Every other add-on secret is deleted as before (ADR-0013 §11).
 - **Settings:** **Help and legal** (replay the tour, report a problem, the privacy policy, accessibility and open-source licences) moved from **General** to **About** ([#1482](https://github.com/mimshavandi/almend-desktop/pull/1482)).
 - **Delete all local data** now also destroys the key of your encrypted data and deletes the copies Almend kept from before encryption or set aside, so an earlier backup or snapshot of the data folder is unreadable unless it also holds your keychain, or you still have a recovery key. It restarts Almend as a new install. It doesn't erase old blocks from a solid-state drive ([#1355](https://github.com/mimshavandi/almend-desktop/pull/1355)).
 - **Settings › Devices › Pair a device:** pair a phone or another computer from this app instead of the Node's terminal. It shows a QR code for a phone (the link is under **Can't scan?**) or a link to copy for a computer, then the 12 check digits to compare, with **They match** and **They don't match**. The Node makes the code, holds it for 10 minutes and takes one pairing at a time; only a computer that is already paired can open one. Needs a Node updated to this version.
