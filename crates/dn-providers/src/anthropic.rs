@@ -28,21 +28,32 @@ const OPTIONAL: &[OptionalParam] = &[OptionalParam::new("temperature")];
 /// The signed thinking blocks this provider and model left on an assistant turn
 /// ([`ChatMessage::provider_state`], in memory only): Anthropic needs them back on the
 /// tool-result continuation to keep thinking there. Another provider's or model's state is
-/// ignored, and only thinking blocks are taken.
-fn thoughts_of(inner: &Inner, model: &str, m: &ChatMessage) -> Vec<Value> {
-    let Some(st) = &m.provider_state else {
-        return vec![];
-    };
+/// ignored, and only thinking blocks are taken. `None`: no state from this provider and
+/// model (it was never made, or was lost in a restart); `Some` of no blocks: the turn ran
+/// with thinking on but wrote none.
+fn thoughts_of(inner: &Inner, model: &str, m: &ChatMessage) -> Option<Vec<Value>> {
+    let st = m.provider_state.as_ref()?;
     if st.provider_id != inner.id() || st.model_id != model {
-        return vec![];
+        return None;
     }
-    st.data
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|b| matches!(b["type"].as_str(), Some("thinking" | "redacted_thinking")))
-        .cloned()
-        .collect()
+    Some(
+        st.data
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|b| matches!(b["type"].as_str(), Some("thinking" | "redacted_thinking")))
+            .cloned()
+            .collect(),
+    )
+}
+
+/// Whether a tool-result continuation has its turn's thinking state back.
+fn carried(inner: &Inner, model: &str, req: &ChatRequest) -> bool {
+    req.messages
+        .iter()
+        .rev()
+        .find(|m| m.role == Role::Assistant)
+        .is_some_and(|m| !m.tool_calls.is_empty() && thoughts_of(inner, model, m).is_some())
 }
 
 /// A model that always thinks can't continue a tool turn without that turn's thinking,
@@ -59,13 +70,7 @@ fn lost_thinking(
             can_turn_off: false,
         };
     let continuing_tools = req.messages.last().is_some_and(|m| m.role == Role::Tool);
-    let carried = req
-        .messages
-        .iter()
-        .rev()
-        .find(|m| m.role == Role::Assistant)
-        .is_some_and(|m| !thoughts_of(inner, model, m).is_empty());
-    if always_thinks && continuing_tools && !carried {
+    if always_thinks && continuing_tools && !carried(inner, model, req) {
         return Err(http::unavailable(
             format!(
                 "{model} can't go on with this answer: its thinking was lost when Almend \
@@ -129,8 +134,10 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
                 vec![json!({"type": "text", "text": text})],
             ),
             Role::Assistant => {
-                // The turn's thinking goes first, as it was written.
-                let mut blocks = thoughts_of(inner, model, m);
+                // The turn's thinking goes first, as it was written. This assumes no
+                // interleaved thinking (thinking between tool calls), which Almend doesn't
+                // ask for.
+                let mut blocks = thoughts_of(inner, model, m).unwrap_or_default();
                 if !text.is_empty() {
                     blocks.push(json!({"type": "text", "text": text}));
                 }
@@ -170,12 +177,16 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
     // so after a restart the continuation of a model that can turn thinking off runs
     // without it, and `Usage.thinking` says so.
     let continuing_tools = req.messages.last().is_some_and(|m| m.role == Role::Tool);
-    let carried = req
-        .messages
-        .iter()
-        .rev()
-        .find(|m| m.role == Role::Assistant)
-        .is_some_and(|m| !m.tool_calls.is_empty() && !thoughts_of(inner, model, m).is_empty());
+    // A model that can turn thinking off thinks on the continuation only with blocks to
+    // send back; one that always thinks needs the state (checked in `run`).
+    let carried = carried(inner, model, req)
+        && req
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.role == Role::Assistant)
+            .and_then(|m| thoughts_of(inner, model, m))
+            .is_some_and(|b| !b.is_empty());
     let mode = claude_thinking(model);
     let effort = inner.cfg.reasoning.effort(req);
     // A per-chat level (checked in `run`) is used as it is; without one the caller
@@ -384,6 +395,10 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
         lost_thinking(&inner, &id, &model, &req)?;
         let sent = body(&inner, &model, &req);
         let level = thinking::anthropic_sent(&model, &sent, req.thinking);
+        let thought = matches!(
+            sent["thinking"]["type"].as_str(),
+            Some("enabled" | "adaptive")
+        );
         let resp = http::send(Call {
             client: &inner.client,
             provider_id: &id,
@@ -556,8 +571,9 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
             finish = FinishReason::ToolCalls;
         }
         citations.send(&tx).await?;
-        // The continuation of a turn with tool calls needs its thinking back.
-        if any_call && !thoughts.is_empty() {
+        // The continuation of a turn with tool calls needs its thinking back, also when a
+        // turn under thinking wrote none (then the state holds no blocks).
+        if any_call && thought {
             let state = ProviderState {
                 provider_id: id.clone(),
                 model_id: model.clone(),

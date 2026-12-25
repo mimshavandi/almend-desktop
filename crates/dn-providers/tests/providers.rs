@@ -851,6 +851,80 @@ async fn anthropic_chosen_thinking_holds_on_a_tool_continuation() {
     assert_eq!(b3["messages"][1]["content"][0]["type"], "tool_use");
 }
 
+fn provider_state_of(evs: &[StreamEvent]) -> Option<dn_core::chat::ProviderState> {
+    evs.iter().find_map(|e| match e {
+        StreamEvent::ProviderState { state } => Some(state.clone()),
+        _ => None,
+    })
+}
+
+/// A model that always thinks may make a tool turn without a thinking block: its state
+/// (with no blocks) still comes back, so the live continuation goes on and doesn't fail
+/// as if Almend had restarted.
+#[tokio::test]
+async fn an_always_thinking_tool_turn_without_thinking_goes_on() {
+    let srv = serve(vec![
+        Reply::sse("anthropic/tool_call.sse"),
+        Reply::sse("anthropic/text.sse"),
+    ])
+    .await;
+    let p = build(cfg("anthropic", ProviderKind::Anthropic, &srv.base)).unwrap();
+    let mut req = request("byok:anthropic:claude-opus-5-5", "chat.reply");
+    req.tools = vec![weather_tool()];
+    let evs = collect(&*p, req.clone()).await.unwrap();
+    let state = provider_state_of(&evs).expect("state, with no blocks");
+    assert_eq!(state.data, json!([]));
+    let c = calls(&evs);
+    let mut req2 = with_tool_history(req, &c[0].id);
+    let turn = req2.messages.len() - 2;
+    req2.messages[turn].provider_state = Some(state);
+    collect(&*p, req2).await.unwrap();
+    let b = &srv.requests()[1].body;
+    assert_eq!(b["thinking"]["type"], "adaptive");
+    assert_eq!(b["messages"][1]["content"][0]["type"], "tool_use");
+}
+
+/// Redacted thinking goes back as it came, and a block without a signature is sent as it
+/// is (the provider decides).
+#[tokio::test]
+async fn redacted_thinking_round_trips() {
+    let srv = serve(vec![
+        Reply::sse("anthropic/redacted_tool_call.sse"),
+        Reply::sse("anthropic/text.sse"),
+        Reply::sse("anthropic/text.sse"),
+    ])
+    .await;
+    let p = build(cfg("anthropic", ProviderKind::Anthropic, &srv.base)).unwrap();
+    let mut req = request("byok:anthropic:claude-opus-4-7", "chat.reply");
+    req.tools = vec![weather_tool()];
+    req.thinking = Some(dn_core::chat::ThinkingLevel::High);
+    let evs = collect(&*p, req.clone()).await.unwrap();
+    let mut state = provider_state_of(&evs).expect("state");
+    assert_eq!(
+        state.data,
+        json!([{"type": "redacted_thinking", "data": "RU5DUllQVEVE"}])
+    );
+    let c = calls(&evs);
+    let mut req2 = with_tool_history(req, &c[0].id);
+    let turn = req2.messages.len() - 2;
+    req2.messages[turn].provider_state = Some(state.clone());
+    collect(&*p, req2.clone()).await.unwrap();
+    let b = &srv.requests()[1].body;
+    assert_eq!(b["thinking"]["type"], "adaptive");
+    assert_eq!(
+        b["messages"][1]["content"][0],
+        json!({"type": "redacted_thinking", "data": "RU5DUllQVEVE"})
+    );
+    // A thinking block without a signature.
+    state.data = json!([{"type": "thinking", "thinking": "t"}]);
+    req2.messages[turn].provider_state = Some(state);
+    collect(&*p, req2).await.unwrap();
+    assert_eq!(
+        srv.requests()[2].body["messages"][1]["content"][0],
+        json!({"type": "thinking", "thinking": "t"})
+    );
+}
+
 /// Structured output keeps its format next to the effort of a model that always thinks.
 #[tokio::test]
 async fn anthropic_structured_output_on_an_always_thinking_model() {
