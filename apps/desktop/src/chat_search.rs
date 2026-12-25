@@ -78,6 +78,31 @@ impl ChatSearch {
                 .map_err(|e| e.to_string())?;
             let found =
                 chats::search(&db, &asking, &query, qv.as_ref()).map_err(|e| e.to_string())?;
+            // A found chat that read outside content (a document, a tool's result) passes
+            // those reads on: its text is now in this chat too (ADR-0033 §3.5).
+            if let Some(exec) = &state.executor {
+                let scope = format!("conv:{conversation_id}");
+                for f in &found {
+                    let from = format!("conv:{}", f.conversation_id);
+                    if let Ok(id) = serde_json::from_value::<Id>(serde_json::Value::String(
+                        f.conversation_id.clone(),
+                    )) {
+                        for name in
+                            crate::chat_files::document_names(&db, id).map_err(|e| e.to_string())?
+                        {
+                            exec.note_document_read(&from, &name);
+                        }
+                    }
+                    let read = exec.carry_reads(&from, &scope).map_err(|e| {
+                        format!(
+                            "Earlier chats couldn't be searched: what they read is unknown ({e})."
+                        )
+                    })?;
+                    if read {
+                        exec.remember_read_text(&scope, &f.excerpt);
+                    }
+                }
+            }
             // What was found carries where it came from (ADR-0022): the run inherits it.
             let origins = found
                 .iter()
@@ -291,5 +316,39 @@ mod offer_tests {
         let cloud = gate(Locality::Cloud);
         assert!(!cloud.admit(out).is_error);
         assert!(cloud.read().get(&gmail).is_some());
+    }
+
+    /// ADR-0033 §3.5: text found in a chat that read a document brings that read along, so
+    /// the searching chat's risky calls ask too. A chat that read nothing passes nothing on.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_hit_from_a_chat_that_read_a_document_marks_the_searching_chat() {
+        let dir = std::env::temp_dir().join(format!("dn-chat-search-{}", Id::new()));
+        let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+        let exec = st.executor.clone().expect("the app has an executor");
+        let reads = |id: Id| exec.gate().reads(&format!("conv:{id}"));
+        let plain = chat(&st, "Lunch", false, "Lunch on Friday at noon");
+        let asking = chat(&st, "Today", false, "hi");
+        let t = ChatSearch {
+            state: Arc::clone(&st),
+            conversation_id: asking,
+        };
+        assert!(!t.execute(&call("lunch")).await.is_error);
+        assert!(reads(asking).is_empty(), "{plain} read nothing outside");
+
+        let contract = chat(
+            &st,
+            "Contract",
+            false,
+            "The contract says the rent is due Friday",
+        );
+        exec.note_document_read(&format!("conv:{contract}"), "contract.pdf");
+        // A restart: only the ledger knows what that chat read.
+        exec.gate().forget_all_reads();
+        assert!(!t.execute(&call("rent")).await.is_error);
+        let r = reads(asking);
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert_eq!(r[0].kind, dn_tools::ReadKind::Document);
+        assert_eq!(r[0].name, "contract.pdf");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

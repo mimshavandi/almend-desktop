@@ -1901,6 +1901,23 @@ impl Executor {
         Ok(())
     }
 
+    /// `to` has read what `from` read: text found in another chat carries its outside reads
+    /// with it (ADR-0033 §3.5). Returns whether `from` had read any.
+    pub fn carry_reads(&self, from: &str, to: &str) -> Result<bool, CoreError> {
+        self.load_reads(from)?;
+        let sources = self.gate.reads(from);
+        for s in &sources {
+            self.note_read(to, s.clone());
+        }
+        Ok(!sources.is_empty())
+    }
+
+    /// Remembers outside text the chat has, such as a document's (as hashes, in memory
+    /// only), so a call that copies a run of it asks, however short its arguments.
+    pub fn remember_read_text(&self, scope: &str, text: &str) {
+        self.read_text.remember(scope, text);
+    }
+
     /// Forgets the text a chat read (kept only as hashes, in memory).
     pub fn forget_read_text(&self, scope: &str) {
         self.read_text.forget(scope);

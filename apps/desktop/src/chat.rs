@@ -790,6 +790,13 @@ fn turn_parts(
         .map(|m| m.text())
         .unwrap_or_default();
     let documents = crate::chat_files::document_texts(state, db, conversation_id)?;
+    // A call that copies a run of a document, a short number say, asks too.
+    if let Some(exec) = &state.executor {
+        let scope = format!("conv:{conversation_id}");
+        for d in &documents {
+            exec.remember_read_text(&scope, &d.text);
+        }
+    }
     let retrieved =
         crate::knowledge::context_for(db, conversation_id, exclude, &question, search, &documents)?;
     let attached = attached_files_note(db, conversation_id)?;
