@@ -1876,6 +1876,36 @@ describe("App", () => {
       expect(convs.map((c) => c.id)).toEqual([plain.id]);
     });
 
+    it("starting another incognito chat deletes the one that was open", async () => {
+      const { api, convs, discarded } = fakeApi();
+      await api.updateSettings({ ...(await api.getSettings()), incognito_intro_seen: true });
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByTestId("new-incognito-chat"));
+      await screen.findByTestId("incognito-banner");
+      const first = convs[0]!.id;
+      fireEvent.click(screen.getByTestId("new-incognito-chat"));
+      await waitFor(() => expect(discarded).toEqual([first]));
+      expect(convs.length).toBe(1);
+      expect(convs[0]!.id).not.toBe(first);
+    });
+
+    it("says a deletion that fails again for another reason, and not the same reason twice", async () => {
+      const { api } = fakeApi();
+      await api.updateSettings({ ...(await api.getSettings()), incognito_intro_seen: true });
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByTestId("new-incognito-chat"));
+      await screen.findByTestId("incognito-banner");
+      let reason = "The answer is still being stopped.";
+      api.discardIncognitoChat = async () => {
+        throw { code: "busy", message: reason };
+      };
+      fireEvent.click(screen.getByTestId("new-chat"));
+      expect(await screen.findAllByText(/still being stopped/)).not.toHaveLength(0);
+      reason = "Couldn't delete the chat completely: its files.";
+      fireEvent.click(screen.getByTestId("new-chat"));
+      expect(await screen.findAllByText(/completely: its files/)).not.toHaveLength(0);
+    });
+
     it("is deleted for good when New chat is chosen, and says so if that fails", async () => {
       const { api, discarded } = fakeApi();
       await api.updateSettings({ ...(await api.getSettings()), incognito_intro_seen: true });

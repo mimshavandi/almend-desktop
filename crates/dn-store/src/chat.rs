@@ -632,7 +632,9 @@ pub fn incognito_chat_ids(conn: &Connection) -> Result<Vec<Id>> {
 
 /// Deletes one incognito chat for good, with its messages and summaries, as [`purge_incognito`]
 /// does for all of them, and leaves no tombstone. Returns false, and deletes nothing, when
-/// `id` is not an incognito chat: no other chat is ever deleted this way.
+/// `id` is not an incognito chat: no other chat is ever deleted this way. The caller runs
+/// [`crate::checkpoint`] afterwards, when it can afford the wait (it may wait for readers), so
+/// the deleted text doesn't linger in old WAL frames.
 pub fn purge_incognito_chat(conn: &Connection, id: Id) -> Result<bool> {
     let tx = conn.unchecked_transaction()?;
     let id = id.to_string();
@@ -659,8 +661,6 @@ pub fn purge_incognito_chat(conn: &Connection, id: Id) -> Result<bool> {
         [&id],
     )?;
     tx.commit()?;
-    // As every other purge: the deleted text doesn't linger in old WAL frames.
-    crate::checkpoint(conn);
     Ok(true)
 }
 

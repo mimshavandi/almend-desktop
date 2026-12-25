@@ -10,7 +10,7 @@ use dn_core::Id;
 use dn_store::{Connection, MigrationSet, chat as store};
 use dn_tools::{ApprovalDecision, ApprovalPrompt, ApprovalRequest};
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -218,7 +218,7 @@ pub struct AppState {
     /// deleting an incognito chat can wait for a stopped run that is still storing its text.
     alive: Mutex<HashMap<u64, Id>>,
     /// Chats being deleted for good: no answer can start in them.
-    discarding: Mutex<HashSet<Id>>,
+    discarding: Mutex<HashMap<Id, u32>>,
     /// Model calls that belong to no chat (an artifact's), so Stop everything can end them.
     side_calls: Mutex<HashMap<u64, CancelToken>>,
     /// Set while Stop everything runs, so a second one is refused (#1252).
@@ -337,10 +337,6 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Removes what the app keeps for a chat outside dn-store's tables: its artifacts, its
-/// skill, its knowledge citations, its tool history (unknown writes stay until resolved)
-/// and its "allow for this chat" grants. Keeps going after a failure and returns the parts
-/// it could not remove, in the user's words. Idempotent.
 /// Removes what the app keeps for chats that have no row any more (not even a deleted one):
 /// their artifacts and attached files. Run at start, before sync, so no chat that is still on
 /// its way in is touched. Best effort: what fails is logged and tried again at the next start.
@@ -377,6 +373,10 @@ fn forget_orphaned_chats(
     }
 }
 
+/// Removes what the app keeps for a chat outside dn-store's tables: its artifacts, its
+/// skill, its knowledge citations, its tool history (unknown writes stay until resolved)
+/// and its "allow for this chat" grants. Keeps going after a failure and returns the parts
+/// it could not remove, in the user's words. Idempotent.
 fn forget_chat_data(
     conn: &Connection,
     executor: Option<&dn_tools::Executor>,
@@ -462,7 +462,7 @@ impl AppState {
             mcp_status: Mutex::new(Default::default()),
             running: Mutex::new(HashMap::new()),
             alive: Mutex::new(HashMap::new()),
-            discarding: Mutex::new(HashSet::new()),
+            discarding: Mutex::new(HashMap::new()),
             side_calls: Mutex::new(HashMap::new()),
             stopping: std::sync::atomic::AtomicBool::new(false),
             refusing: std::sync::atomic::AtomicBool::new(false),
@@ -899,7 +899,7 @@ impl AppState {
         }
         // Checked under the same lock `discard_incognito` cancels under, after it has marked the
         // chat: an answer is either seen by the deletion or refused here.
-        if lock(&self.discarding).contains(&conversation_id) {
+        if lock(&self.discarding).contains_key(&conversation_id) {
             return Err(IpcError::new("busy", "This chat is being deleted."));
         }
         let token = self.next_token.fetch_add(1, Ordering::Relaxed);
@@ -1436,9 +1436,9 @@ impl AppState {
         // No answer can start in the chat from here on (`reserve` refuses it), and the ones
         // running, stopped by Stop earlier or not, are waited for until they have stored their
         // last write, so nothing is written after the rows are gone.
-        lock(&self.discarding).insert(conversation_id);
+        self.mark_discarding(&[conversation_id]);
         let result = self.discard_marked(conversation_id, wait).await;
-        lock(&self.discarding).remove(&conversation_id);
+        self.unmark_discarding(&[conversation_id]);
         result
     }
 
@@ -1465,7 +1465,9 @@ impl AppState {
                     ),
                 ));
             }
-            store::purge_incognito_chat(&*this.db()?, conversation_id)?;
+            let db = this.db()?;
+            store::purge_incognito_chat(&db, conversation_id)?;
+            dn_store::checkpoint(&db);
             Ok(())
         })
         .await
@@ -1504,7 +1506,7 @@ impl AppState {
         }
         // No answer starts in them from here on; the ones running are stopped and waited for
         // until they have stored their last write, so none lands after its chat is gone.
-        lock(&self.discarding).extend(ids.iter().copied());
+        self.mark_discarding(&ids);
         for id in &ids {
             self.stop(*id);
         }
@@ -1514,6 +1516,7 @@ impl AppState {
         // One hold of the database for all of it: what is left is local deletes.
         match self.db_within(left()) {
             Ok(Some(db)) => {
+                let mut purged = false;
                 for id in &ids {
                     if Instant::now() >= deadline {
                         tracing::warn!("quit ran out of time; the other incognito chats stay");
@@ -1533,9 +1536,15 @@ impl AppState {
                     if !failed.is_empty() {
                         continue;
                     }
-                    if let Err(e) = store::purge_incognito_chat(&db, *id) {
-                        tracing::warn!("could not delete an incognito chat at quit: {e}");
+                    match store::purge_incognito_chat(&db, *id) {
+                        Ok(_) => purged = true,
+                        Err(e) => tracing::warn!("could not delete an incognito chat at quit: {e}"),
                     }
+                }
+                // One checkpoint for all of them, and only if there is time: it can wait for
+                // readers on other connections.
+                if purged && Instant::now() < deadline {
+                    dn_store::checkpoint(&db);
                 }
             }
             Ok(None) => tracing::warn!(
@@ -1543,7 +1552,28 @@ impl AppState {
             ),
             Err(_) => {}
         }
-        lock(&self.discarding).retain(|c| !ids.contains(c));
+        self.unmark_discarding(&ids);
+    }
+
+    /// Marks chats as being deleted (no answer starts in them). Counted, so two deletions of one
+    /// chat that overlap don't clear each other's mark.
+    fn mark_discarding(&self, ids: &[Id]) {
+        let mut marks = lock(&self.discarding);
+        for id in ids {
+            *marks.entry(*id).or_insert(0) += 1;
+        }
+    }
+
+    fn unmark_discarding(&self, ids: &[Id]) {
+        let mut marks = lock(&self.discarding);
+        for id in ids {
+            if let Some(n) = marks.get_mut(id) {
+                *n -= 1;
+                if *n == 0 {
+                    marks.remove(id);
+                }
+            }
+        }
     }
 
     /// Whether a run reserved for the chat has not ended: its slot is taken, or it was stopped
@@ -2582,6 +2612,23 @@ mod tests {
             // A chat with no row at all is not found (the page counts that as deleted).
             let err = st.discard_incognito(chat).await.unwrap_err();
             assert_eq!(err.code, "not_found");
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn two_deletions_of_one_chat_do_not_clear_each_others_mark() {
+        let dir = std::env::temp_dir().join(format!("dn-app-discard-marks-{}", Id::new()));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+            let chat = st.create_conversation_with(None, true).unwrap().id;
+            st.mark_discarding(&[chat]);
+            st.mark_discarding(&[chat]);
+            st.unmark_discarding(&[chat]);
+            assert_eq!(st.reserve(chat).err().unwrap().code, "busy");
+            st.unmark_discarding(&[chat]);
+            assert!(st.reserve(chat).is_ok());
         });
         let _ = std::fs::remove_dir_all(dir);
     }

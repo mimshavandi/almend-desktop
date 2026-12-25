@@ -197,8 +197,10 @@ function Shell({
   /** Incognito chats that were left and not yet deleted (a failure keeps one here to try again). */
   const incognitoLeftRef = useRef<Set<Id>>(new Set());
   const incognitoBusyRef = useRef<Set<Id>>(new Set());
-  /** Chats whose failed deletion was already said: a retry that fails again stays quiet. */
-  const incognitoToldRef = useRef<Set<Id>>(new Set());
+  /** What was last said about a chat's failed deletion: a retry that fails the same way stays quiet. */
+  const incognitoToldRef = useRef<Map<Id, string>>(new Map());
+  /** Where focus goes when the one-time note closes after Start (the new chat's field). */
+  const afterNoteRef = useRef<HTMLElement | null>(null);
   // Unsaved project edits survive a look at a chat and back.
   const [projectDrafts, setProjectDrafts] = useState<Record<Id, ProjectDraft>>({});
   const [view, setView] = useState<View>({ kind: "chat" });
@@ -496,9 +498,12 @@ function Shell({
         if (isIpcError(e) && e.code === "not_found") {
           incognitoLeftRef.current.delete(id);
           incognitoToldRef.current.delete(id);
-        } else if (!incognitoToldRef.current.has(id)) {
-          incognitoToldRef.current.add(id);
-          toast({ tone: "error", title: `Couldn't delete the incognito chat. ${errorMessage(e)}` });
+        } else {
+          const said = errorMessage(e);
+          if (incognitoToldRef.current.get(id) !== said) {
+            incognitoToldRef.current.set(id, said);
+            toast({ tone: "error", title: `Couldn't delete the incognito chat. ${said}` });
+          }
         }
       } finally {
         incognitoBusyRef.current.delete(id);
@@ -884,20 +889,24 @@ function Shell({
       return;
     }
     await refreshConversations();
+    // `open` sees the incognito chat that is showing, if any, and deletes it: set after it starts.
+    const opened = open(id);
     incognitoOpenRef.current = id;
-    await open(id);
-    // After the note, the dialog hands focus back to the button that opened it: the person came
-    // to type, so it goes to the new chat's field.
-    window.requestAnimationFrame(() => composerRef.current?.focus());
+    await opened;
   }, [api, open, refreshConversations, toast]);
 
   /** The sidebar button: the one-time note first, then the chat. */
   const newIncognito = useCallback(() => {
     if (catalog?.settings.incognito_intro_seen === true) void startIncognito();
-    else setIncognitoNote(true);
+    else {
+      afterNoteRef.current = null;
+      setIncognitoNote(true);
+    }
   }, [catalog, startIncognito]);
 
   const confirmIncognitoNote = useCallback(async () => {
+    // The person came to type: the dialog hands focus to the new chat's field, not back to the button.
+    afterNoteRef.current = composerRef.current;
     setIncognitoNote(false);
     try {
       // Start from the stored settings, not this render's copy (another screen may have saved).
@@ -1790,6 +1799,7 @@ function Shell({
           title="Start an incognito chat?"
           confirmLabel="Start incognito chat"
           confirmVariant="primary"
+          returnFocusTo={afterNoteRef}
           onConfirm={() => void confirmIncognitoNote()}
         >
           <p>
