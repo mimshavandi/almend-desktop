@@ -763,7 +763,7 @@ function Shell({
             .listMessages(id)
             .then((messages) => {
               if (openIdRef.current === id && messages.some((m) => m.id === event.message_id)) {
-                dispatch({ kind: "open", conversationId: id, messages, at: Date.now() });
+                dispatch({ kind: "saved", conversationId: id, forId: event.message_id, messages });
               }
             })
             .catch((e: unknown) => {

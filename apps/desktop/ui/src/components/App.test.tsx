@@ -1799,6 +1799,51 @@ describe("App", () => {
     expect(screen.getByTestId("run-progress").getAttribute("data-stage")).toBe("waiting");
   });
 
+  it("a late refresh of the failed answer doesn't wipe the retry that has started since (#1562)", async () => {
+    const { api, emit, msgs } = fakeApi();
+    api.regenerate = async (cid) => {
+      const list = msgs.get(cid) ?? [];
+      const old = list[list.length - 1]!;
+      const next = { ...old, id: "id-9", content: [{ type: "text" as const, text: "" }], status: "streaming" as const };
+      return structuredClone({ user_message: null, assistant_message: next, title: null, skill: null, grants_reset: false });
+    };
+    render(<App api={api} />);
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "hi" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await screen.findByTestId("run-progress");
+    const answer = [...msgs.values()][0]!.at(-1)!;
+    answer.content = [{ type: "text", text: "Hello" }];
+    answer.status = "complete";
+    // The read of the saved answer after it ends is slow: it takes the store as it is now and
+    // answers only when told to.
+    const read = api.listMessages;
+    let release: () => void = () => {};
+    const slow = new Promise<void>((r) => {
+      release = r;
+    });
+    api.listMessages = async (cid) => {
+      const snapshot = structuredClone(await read(cid));
+      await slow;
+      return snapshot;
+    };
+    act(() => emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "Hello" }));
+    act(() => emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: doneUsage }));
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    expect(await screen.findByTestId("run-progress")).toBeTruthy();
+    act(() => emit({ type: "model_loading", message_id: "id-9", model: "local:dev-fake" }));
+    expect(screen.getByTestId("run-progress").getAttribute("data-stage")).toBe("loading");
+    // The old read now arrives: it is about an answer that has been replaced.
+    await act(async () => {
+      release();
+      await slow;
+    });
+    await act(async () => {});
+    expect(screen.getByTestId("run-progress").getAttribute("data-stage")).toBe("loading");
+    expect(screen.getAllByTestId("message-assistant")).toHaveLength(1);
+    expect(screen.getByTestId("message-assistant").getAttribute("data-status")).toBe("streaming");
+  });
+
   it("a retry refused as busy loads and shows the answer that is running, with Stop, not an error", async () => {
     const { api, emit, msgs } = fakeApi();
     // Another window started an answer for this chat meanwhile.
