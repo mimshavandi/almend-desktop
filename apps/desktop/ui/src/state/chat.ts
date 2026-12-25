@@ -33,7 +33,20 @@ export interface RunActivity {
   loading: string | null;
   /** A tool call the model is writing that hasn't closed yet: its name and the size so far. */
   writing: { name: string; bytes: number } | null;
+  /** The last thing that arrived was reasoning: the model is thinking, not writing the answer. */
+  thinking: boolean;
 }
+
+/**
+ * The text of the reasoning a model sent for one answer. Live only: it is kept in memory while
+ * the chat is open and is never stored, sent or exported. Past `MAX_NOTES` characters the start
+ * is dropped and `cut` says so.
+ */
+export interface Notes {
+  text: string;
+  cut: boolean;
+}
+export const MAX_NOTES = 100_000;
 
 export interface ChatState {
   conversationId: Id | null;
@@ -51,6 +64,10 @@ export interface ChatState {
   summarising: Id | null;
   /** The answer being written, for the progress line; null when none is. */
   activity: RunActivity | null;
+  /** The reasoning text of answers seen in this window, by message id (live only, #1544). */
+  notes: Record<Id, Notes>;
+  /** How long answers seen finishing in this window took, in ms, by message id. */
+  took: Record<Id, number>;
 }
 
 export type ChatAction =
@@ -74,6 +91,8 @@ export const initialChat: ChatState = {
   summary: null,
   summarising: null,
   activity: null,
+  notes: {},
+  took: {},
 };
 
 /**
@@ -105,7 +124,29 @@ function applyActivity(a: RunActivity, ev: ChatEvent, at: number): RunActivity |
     loading: ev.type === "model_loading" ? ev.model : ev.type === "model_loaded" ? null : a.loading,
     // A call is under way until it is complete or dropped, or the model moves on.
     writing: ev.type === "tool_call_progress" ? writingCall(ev.name, ev.bytes) : WRITING_ENDS.has(ev.type) ? null : a.writing,
+    // Thinking lasts until the next thing that isn't reasoning.
+    thinking: ev.type === "reasoning_delta",
   };
+}
+
+/** The notes and the time taken after `ev` (arriving `at`) for the answer it belongs to. */
+function applyRecord(
+  state: Pick<ChatState, "notes" | "took">,
+  activity: RunActivity | null,
+  ev: ChatEvent,
+  at: number,
+): Pick<ChatState, "notes" | "took"> {
+  if (ev.type === "reasoning_delta") {
+    const have = state.notes[ev.message_id] ?? { text: "", cut: false };
+    const joined = have.text + ev.text;
+    const notes: Notes =
+      joined.length > MAX_NOTES ? { text: joined.slice(joined.length - MAX_NOTES), cut: true } : { text: joined, cut: have.cut };
+    return { notes: { ...state.notes, [ev.message_id]: notes }, took: state.took };
+  }
+  if (isTerminal(ev) && activity !== null && activity.id === ev.message_id) {
+    return { notes: state.notes, took: { ...state.took, [ev.message_id]: Math.max(0, at - activity.since) } };
+  }
+  return { notes: state.notes, took: state.took };
 }
 
 function applyEvent(m: StoredMessage, ev: ChatEvent): StoredMessage {
@@ -191,6 +232,14 @@ function isTerminal(ev: ChatEvent): boolean {
   return ev.type === "done" || ev.type === "error";
 }
 
+/** What was seen live, kept for the messages that are still in the chat. */
+function keepRecord(state: Pick<ChatState, "notes" | "took">, messages: StoredMessage[]): Pick<ChatState, "notes" | "took"> {
+  const ids = new Set(messages.map((m) => m.id));
+  const keep = <T,>(from: Record<Id, T>): Record<Id, T> =>
+    Object.fromEntries(Object.entries(from).filter(([id]) => ids.has(id)));
+  return { notes: keep(state.notes), took: keep(state.took) };
+}
+
 export function chatReducer(state: ChatState, action: ChatAction): ChatState {
   switch (action.kind) {
     case "open": {
@@ -204,10 +253,12 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         tools: {},
         summary: action.summary ?? null,
         summarising: null,
+        // Reading the same chat again keeps what was seen live; another chat starts empty.
+        ...(action.conversationId === state.conversationId ? keepRecord(state, action.messages) : { notes: {}, took: {} }),
         // A chat reopened mid-answer counts from now: what came before isn't known.
         activity:
           streaming !== undefined && action.at !== undefined
-            ? { id: streaming.id, since: action.at, lastAt: action.at, reasoning: 0, loading: null, writing: null }
+            ? { id: streaming.id, since: action.at, lastAt: action.at, reasoning: 0, loading: null, writing: null, thinking: false }
             : null,
       };
     }
@@ -232,11 +283,13 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       const buffered = state.pending[assistant.id] ?? [];
       let tools = state.tools;
       let sum: Pick<ChatState, "summary" | "summarising"> = state;
-      let activity: RunActivity | null = { id: assistant.id, since: action.at, lastAt: action.at, reasoning: 0, loading: null, writing: null };
+      let activity: RunActivity | null = { id: assistant.id, since: action.at, lastAt: action.at, reasoning: 0, loading: null, writing: null, thinking: false };
+      let record: Pick<ChatState, "notes" | "took"> = state;
       for (const ev of buffered) {
         assistant = applyEvent(assistant, ev);
         tools = applyTools(tools, ev);
         sum = applySummary({ ...state, ...sum }, ev);
+        record = applyRecord(record, activity, ev, action.at);
         activity = activity === null ? null : applyActivity(activity, ev, action.at);
       }
       const { [assistant.id]: _drop, ...pending } = state.pending;
@@ -250,6 +303,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         summary: sum.summary,
         summarising: sum.summarising,
         activity,
+        notes: record.notes,
+        took: record.took,
       };
     }
     case "event": {
@@ -272,6 +327,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         streamingId,
         tools: applyTools(state.tools, ev),
         ...applySummary(state, ev),
+        ...applyRecord(state, state.activity, ev, action.at),
         activity:
           state.activity !== null && state.activity.id === ev.message_id
             ? applyActivity(state.activity, ev, action.at)

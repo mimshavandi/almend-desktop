@@ -25,11 +25,12 @@ import { StartCard } from "../tour/StartCard";
 import { useTour } from "../tour/TourProvider";
 import { chatModelsAvailable, describeModel } from "../models";
 import { mod } from "../platform";
-import { canRegenerate, type ChatState, type LiveToolCall, type RunActivity } from "../state/chat";
+import { canRegenerate, type ChatState, type LiveToolCall, type Notes, type RunActivity } from "../state/chat";
 import { AlmendMark } from "./AlmendLogo";
 import { ArtifactCard } from "./ArtifactPane";
 import { FileChips, NotAttached } from "./ChatAttachments";
 import { DropdownMenu, type MenuEntry, type MenuOption } from "./DropdownMenu";
+import { Reasoning, WhatItDid, type DidStep } from "./AnswerSteps";
 import { RunProgress, StreamNote } from "./RunProgress";
 import { Dictation } from "./Dictation";
 import type { Api } from "../ipc/commands";
@@ -198,6 +199,17 @@ export function groupTries<C extends { name: string; status: string; failure?: T
     } else {
       out.push({ call: c, tries: [] });
     }
+  }
+  return out;
+}
+
+/** What a finished answer did, from its cards: the tools it used and the artifacts it made. */
+function didSteps(cards: Array<MessageCard<LiveToolCall>>): DidStep[] {
+  const out: DidStep[] = [];
+  for (const c of cards) {
+    if (c.kind === "artifact") out.push({ kind: "artifact", title: c.artifact.title, version: c.artifact.version });
+    else if (c.call.status !== "running")
+      out.push({ kind: "tool", name: c.call.name, failed: c.call.status === "error", tries: c.tries.length, result: c.call.summary });
   }
   return out;
 }
@@ -517,6 +529,8 @@ export function ChatView(p: Props) {
                   onChangeLimit={p.onChangeLimit}
                   summarising={p.state.summarising === m.id}
                   activity={m.id === p.state.streamingId ? p.state.activity : null}
+                  notes={p.state.notes[m.id]}
+                  tookMs={p.state.took[m.id]}
                   onStop={p.onStop}
                   newChat={p.newChatFor?.includes(m.id) ? p.onNewChat : undefined}
                   rateLimited={p.rateLimited?.[m.id]}
@@ -843,6 +857,8 @@ export function Message({
   onRetry,
   summarising,
   activity = null,
+  notes,
+  tookMs,
   onStop,
   newChat,
   needsSize,
@@ -879,6 +895,10 @@ export function Message({
   summarising: boolean;
   /** What the stream has shown so far for this answer, while it is being written. */
   activity?: RunActivity | null;
+  /** The reasoning the model wrote for this answer, kept only while the chat is open here. */
+  notes?: Notes | undefined;
+  /** How long this answer took, when it finished while this window was watching. */
+  tookMs?: number | undefined;
   /** Stops this answer (offered beside the time while it hasn't started writing). */
   onStop?: (() => void) | undefined;
   /** Offered with the error when the chat is too long: start a new chat. */
@@ -974,6 +994,7 @@ export function Message({
         !calls.some((c) => c.status === "running") && (
           <StreamNote activity={activity ?? null} summarising={summarising} onStop={onStop} />
         )}
+      {notes !== undefined && notes.text !== "" && <Reasoning notes={notes} />}
       {blocks.map((c) => (
         <InlineBlock
           key={c.call_id}
@@ -1014,6 +1035,7 @@ export function Message({
           />
         ),
       )}
+      {!streaming && <WhatItDid steps={didSteps(cards)} tookMs={tookMs} />}
       {m.status === "complete" && m.finish_reason === "length" && isLast && (
         <InlineMessage
           tone="info"

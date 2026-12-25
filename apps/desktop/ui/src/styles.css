@@ -385,6 +385,17 @@ kbd { font-family: var(--dn-font-sans); font-size: var(--dn-text-xs); color: var
 /* The slot for the line under an answer that is being written: its height stays, so the line coming and going moves nothing. */
 .run-note { display: block; min-height: var(--dn-hit-target); }
 .run-quiet { color: var(--dn-color-text); font-weight: var(--dn-weight-medium); }
+/* Under an answer: Reasoning and What it did (#1544). Closed by default; nothing moves. */
+.answer-detail { margin-top: var(--dn-space-2); font-size: var(--dn-text-sm); }
+.answer-detail > summary { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-1) var(--dn-space-2); min-height: var(--dn-hit-target); cursor: pointer; list-style: none; }
+.answer-detail > summary::-webkit-details-marker { display: none; }
+.answer-detail > summary:focus-visible { outline: 2px solid var(--dn-color-focus); outline-offset: 2px; border-radius: var(--dn-radius-sm); }
+.answer-detail-title { color: var(--dn-color-text); font-weight: var(--dn-weight-medium); }
+.answer-detail[open] > summary .answer-chevron { transform: rotate(90deg); }
+.answer-notes { margin: 0 0 var(--dn-space-2); padding: var(--dn-space-2) var(--dn-space-3); max-height: calc(var(--dn-space-16) * 5); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--dn-color-text-muted); border-inline-start: 2px solid var(--dn-color-border); }
+.answer-steps { margin: 0 0 var(--dn-space-2); padding-inline-start: var(--dn-space-6); display: grid; gap: var(--dn-space-1); }
+.answer-steps .dn-help { display: block; }
+.answer-step-name { font-family: var(--dn-font-mono); color: var(--dn-color-text); overflow-wrap: anywhere; }
 /* SummaryMarker (ADR-0020 §3): a full-width divider where the model reads a summary. */
 .summary-marker { display: grid; gap: var(--dn-space-2); }
 .summary-divider { display: flex; align-items: center; gap: var(--dn-space-2); font-size: var(--dn-text-xs); color: var(--dn-color-text-muted); }
