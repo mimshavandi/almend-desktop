@@ -143,7 +143,9 @@ an error message echoes a header.*
   known token shape (the activity list's redaction rules), a string of 200 characters or more,
   or a run of five words the chat read (kept as hashes in memory, for this process only).
   What this can't see: a short fragment that was never read in this process (for example after
-  a restart), or a secret the person typed that isn't in a known shape.
+  a restart), or a secret the person typed that isn't in a known shape. A model that is
+  steering the call can also avoid it (a paraphrase, an encoding, a fragment of four words), so
+  it is a speed bump and the activity list is the backstop. Known gaps are tracked in #1558.
 - The ledger stores write arguments and outputs in the app database (encrypted at rest once
   SQLCipher lands). Developer messages may include server stderr; they go to logs, not to
   other services.

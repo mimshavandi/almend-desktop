@@ -2453,6 +2453,9 @@ impl Executor {
             self.note_read(&scope, source);
             if let Ok(o) = &result {
                 self.read_text.remember(&scope, &o.text());
+                if let Some(v) = &o.structured_content {
+                    self.read_text.remember_value(&scope, v);
+                }
             }
         }
         result.map(|output| ToolOutcome {
