@@ -1784,8 +1784,9 @@ describe("App", () => {
     }
 
     /** A chat with one finished answer ("Hello") and a second model to retry with. */
-    async function answered() {
+    async function answered(tweak?: (api: Api) => void) {
       const f = fakeApi();
+      tweak?.(f.api);
       const list = f.api.listModels;
       f.api.listModels = async () => {
         const c = await list();
@@ -1830,6 +1831,8 @@ describe("App", () => {
       };
       fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
       await screen.findByTestId("run-progress");
+      // The new version is said politely, as a switch is.
+      await waitFor(() => expect(screen.getAllByRole("status").some((el) => /^Answer 2 of 2/.test(el.textContent ?? ""))).toBe(true));
       const second2 = [...msgs.values()][0]!.at(-1)!;
       second2.content = [{ type: "text", text: "Hi again" }];
       second2.status = "complete";
@@ -1843,6 +1846,16 @@ describe("App", () => {
       // Focus stays on the arrow used, though there is no earlier version to go to now.
       await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Previous answer" })));
       await waitFor(() => expect(screen.getAllByRole("status").some((el) => /^Answer 1 of 2/.test(el.textContent ?? ""))).toBe(true));
+    });
+
+    it("says nothing about replacing or keeping the answer until it is known whether versions are on", async () => {
+      await answered((api) => {
+        api.chatVersions = () => new Promise(() => undefined);
+      });
+      const menu = await openRetryMenu();
+      expect(within(menu).getByText("Retry with")).toBeTruthy();
+      expect(within(menu).queryByText(/Replaces the answer/)).toBeNull();
+      expect(within(menu).queryByText(/stays as an earlier version/)).toBeNull();
     });
 
     it("has no arrows while an answer has one version", async () => {

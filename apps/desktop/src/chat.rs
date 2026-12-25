@@ -537,6 +537,7 @@ fn send_turn(
             &db,
             conversation_id,
             assistant.id,
+            &model,
             skill.as_deref(),
             &search,
         )?;
@@ -644,14 +645,6 @@ pub fn regenerate(
         if let (Some(after), true) = (after, replace) {
             store::truncate_from(&db, conversation_id, after)?;
         }
-        // Before the placeholder: a failure here must not leave a streaming row behind. Without a
-        // model chosen for this retry, this is the chat's own model (or the slot's, for a chat
-        // with none), so a retry refused later has changed nothing that matters. A model chosen
-        // for this retry is kept apart from the chat's only as a version of its own: with versions
-        // off the answer replaces the old one and has nowhere to keep it, so the chat takes it.
-        if only_for_this_turn.is_none() || !versions {
-            store::set_conversation_model(&db, conversation_id, &model.to_string())?;
-        }
         let placeholder = NewMessage::assistant_placeholder(Some(model.to_string()));
         let assistant = match after {
             // With versions on the old answer stays behind the arrows; the new one is shown.
@@ -660,20 +653,39 @@ pub fn regenerate(
             }
             _ => store::add_message(&db, conversation_id, placeholder)?,
         };
-        // After the answer is written, so a refused retry (the version limit) leaves the grants as
-        // they were.
-        let grants_reset = reset_grants_on_model_change(state, conversation_id, &model);
-        if let Some(s) = &skill {
-            crate::skills::record_answer_skill(&db, conversation_id, assistant.id, s)?;
-        }
-        let history = turn_parts(
-            state,
-            &db,
-            conversation_id,
-            assistant.id,
-            skill.as_deref(),
-            &search,
-        )?;
+        // Everything after the answer is written: a refused retry (the version limit) has
+        // changed nothing else. If a step fails, the answer is marked failed rather than left
+        // streaming, which would block its arrows and Retry until the app restarts.
+        let prepared = (|| {
+            // Without a model chosen for this retry this is the chat's own model (or the slot's,
+            // for a chat with none). A model chosen for this retry is kept apart from the chat's
+            // only as a version of its own: with versions off the answer replaces the old one and
+            // has nowhere to keep it, so the chat takes it.
+            if only_for_this_turn.is_none() || !versions {
+                store::set_conversation_model(&db, conversation_id, &model.to_string())?;
+            }
+            let grants_reset = reset_grants_on_model_change(state, conversation_id, &model);
+            if let Some(s) = &skill {
+                crate::skills::record_answer_skill(&db, conversation_id, assistant.id, s)?;
+            }
+            let history = turn_parts(
+                state,
+                &db,
+                conversation_id,
+                assistant.id,
+                &model,
+                skill.as_deref(),
+                &search,
+            )?;
+            Ok::<_, IpcError>((history, grants_reset))
+        })();
+        let (history, grants_reset) = match prepared {
+            Ok(p) => p,
+            Err(e) => {
+                fail_answer(&db, assistant.id, &e);
+                return Err(e);
+            }
+        };
         (assistant, history, skill, read, grants_reset)
     };
     let label = skill.as_ref().map(|s| s.skill.label());
@@ -697,6 +709,22 @@ pub fn regenerate(
         grants_reset,
         edit: None,
     })
+}
+
+/// Marks an answer that never started as failed with the reason, so it isn't left streaming.
+fn fail_answer(db: &dn_store::Connection, id: Id, why: &IpcError) {
+    let outcome = MessageOutcome {
+        content: vec![],
+        tool_calls: vec![],
+        status: MessageStatus::Error,
+        finish_reason: None,
+        error: Some(why.message.clone()),
+        web_citations: vec![],
+        search_suggestions: None,
+    };
+    if let Err(e) = store::finish_message(db, id, outcome) {
+        tracing::warn!("could not mark an answer that didn't start as failed: {e}");
+    }
 }
 
 /// Stops the running answer in `conversation_id`, if any. Returns whether one was running.
@@ -799,6 +827,7 @@ fn turn_parts(
     db: &dn_store::Connection,
     conversation_id: Id,
     exclude: Id,
+    model: &ModelRef,
     skill: Option<&Skill>,
     search: &crate::knowledge::SearchPrep,
 ) -> IpcResult<TurnInput> {
@@ -823,13 +852,9 @@ fn turn_parts(
     // The core profile (ADR-0020 §4.1): frozen per chat, in the stable prefix (#511).
     let conversation = store::get_conversation(db, conversation_id)?;
     let settings = crate::settings::load(db)?;
-    let locality = conversation
-        .model
-        .as_deref()
-        .and_then(|m| m.parse::<ModelRef>().ok())
-        .map_or(dn_core::origin::Locality::Cloud, |m| {
-            crate::origins::locality(&settings, &m)
-        });
+    // Where this turn goes: a model chosen for one retry is not the chat's, and the memory it may
+    // read depends on where it runs.
+    let locality = crate::origins::locality(&settings, model);
     let profile = crate::chat_profile::for_turn(db, &conversation, &settings, locality)
         .map_err(|e| IpcError::new("memory", format!("Couldn't read your memory: {e}")))?;
     let system: Vec<String> = state
@@ -2807,6 +2832,216 @@ mod tests {
             shown[1].versions.as_ref().map(|v| (v.index, v.count)),
             Some((2, 2))
         );
+    }
+
+    /// A model chosen for one retry reads the memory its own locality allows: a chat on this
+    /// device, retried with a cloud model, doesn't send what needs consent.
+    #[test]
+    fn a_one_off_models_context_is_built_for_where_it_runs() {
+        use dn_core::origin::{OriginId, Origins};
+        let st = two_models(0);
+        let conv = st.create_conversation().unwrap();
+        let search = crate::knowledge::prepare_search(&st, conv.id, None).unwrap();
+        let db = st.db().unwrap();
+        store::set_conversation_model(&db, conv.id, "local:dev-fake").unwrap();
+        store::add_message(&db, conv.id, NewMessage::user_text("hi")).unwrap();
+        let mail = OriginId::mcp("gmail").unwrap();
+        let tag = Origins::one(
+            mail.clone(),
+            dn_store::retention::stamp(&db, &mail).unwrap(),
+        );
+        let it = dn_memory::add_user(
+            &db,
+            dn_memory::Scope::Account,
+            dn_memory::Kind::Preference,
+            "answers",
+            "Flies to Porto on Friday.",
+            None,
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE memory_items SET origins = ?2 WHERE id = ?1",
+            rusqlite::params![it.id, tag.to_json()],
+        )
+        .unwrap();
+        let mut s = crate::settings::load(&db).unwrap();
+        s.data_rules
+            .insert("mcp:gmail".into(), "provider_mail".into());
+        crate::settings::save(&db, &s).unwrap();
+        let cloud: ModelRef = "byok:openai:gpt".parse().unwrap();
+        let local: ModelRef = "local:dev-fake".parse().unwrap();
+        let sent = |m: &ModelRef| {
+            turn_parts(&st, &db, conv.id, Id::new(), m, None, &search)
+                .unwrap()
+                .parts
+                .profile
+                .unwrap_or_default()
+        };
+        assert!(
+            !sent(&cloud).contains("Porto"),
+            "needs consent for a cloud model"
+        );
+        assert!(
+            sent(&local).contains("Porto"),
+            "rebuilt for the model it runs on"
+        );
+    }
+
+    /// A step that fails after the answer was written leaves a failed answer, not a streaming
+    /// one: its arrows and Retry keep working, and Retry replaces it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_retry_that_fails_after_its_answer_was_written_leaves_a_failed_answer() {
+        let st = two_models(0);
+        force_versions(&st, true);
+        let conv = st.create_conversation().unwrap();
+        let (_e, s1) = sink();
+        send(&st, conv.id, "hi".into(), s1).unwrap();
+        wait_idle(&st, conv.id).await;
+        st.db()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER no_model BEFORE UPDATE OF model ON store_conversations
+                 BEGIN SELECT RAISE(ABORT, 'no'); END;",
+            )
+            .unwrap();
+        let (_e, s2) = sink();
+        assert!(regenerate(&st, conv.id, None, s2).is_err());
+        {
+            let shown = store::list_messages(&st.db().unwrap(), conv.id).unwrap();
+            assert_eq!(shown[1].status, MessageStatus::Error);
+            assert!(shown.iter().all(|m| m.status != MessageStatus::Streaming));
+        }
+        assert!(!st.is_generating(conv.id));
+        st.db()
+            .unwrap()
+            .execute_batch("DROP TRIGGER no_model")
+            .unwrap();
+        let (_e, s3) = sink();
+        regenerate(&st, conv.id, None, s3).unwrap();
+        wait_idle(&st, conv.id).await;
+        let shown = store::list_messages(&st.db().unwrap(), conv.id).unwrap();
+        assert_eq!(shown[1].status, MessageStatus::Complete);
+        assert_eq!(
+            shown[1].versions.as_ref().map(|v| (v.index, v.count)),
+            Some((2, 2)),
+            "the failed answer was replaced, not kept"
+        );
+    }
+
+    /// A model that can't answer (no key, not set up) writes nothing and changes nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_one_off_with_a_model_that_cant_answer_writes_nothing() {
+        let st = two_models(0);
+        force_versions(&st, true);
+        let conv = st.create_conversation().unwrap();
+        let (_e, s1) = sink();
+        send(&st, conv.id, "hi".into(), s1).unwrap();
+        wait_idle(&st, conv.id).await;
+        let count = |st: &AppState| {
+            store::list_all_messages(&st.db().unwrap(), conv.id)
+                .unwrap()
+                .len()
+        };
+        let before = count(&st);
+        let (_e, s2) = sink();
+        let e = regenerate(&st, conv.id, Some("byok:anthropic:claude"), s2).unwrap_err();
+        assert_eq!(e.code, "model_unavailable");
+        let (_e, s3) = sink();
+        let e = regenerate(&st, conv.id, Some("nonsense"), s3).unwrap_err();
+        assert_eq!(e.code, "invalid_input");
+        assert_eq!(count(&st), before);
+        assert!(!st.is_generating(conv.id));
+        assert_eq!(model_of(&st, conv.id).as_deref(), Some("local:dev-fake"));
+    }
+
+    /// A cloud model chosen for one retry needs the consent the chat's content needs, before
+    /// anything is written.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_one_off_cloud_model_needs_consent_before_anything_is_written() {
+        use dn_core::origin::{OriginId, Origins};
+        let st = two_models(0);
+        force_versions(&st, true);
+        let conv = st.create_conversation().unwrap();
+        let (_e, s1) = sink();
+        send(&st, conv.id, "hi".into(), s1).unwrap();
+        wait_idle(&st, conv.id).await;
+        {
+            let db = st.db().unwrap();
+            let gmail = OriginId::new("mcp:gmail").unwrap();
+            store::add_message(
+                &db,
+                conv.id,
+                NewMessage::tool_result("c", "mail").with_origins(Origins::one(
+                    gmail.clone(),
+                    dn_store::retention::stamp(&db, &gmail).unwrap(),
+                )),
+            )
+            .unwrap();
+        }
+        let before = store::list_all_messages(&st.db().unwrap(), conv.id)
+            .unwrap()
+            .len();
+        let (_e, s2) = sink();
+        let e = regenerate(&st, conv.id, Some("byok:openai:gpt"), s2).unwrap_err();
+        assert_eq!(e.code, "consent_needed");
+        let db = st.db().unwrap();
+        assert_eq!(
+            store::list_all_messages(&db, conv.id).unwrap().len(),
+            before
+        );
+        assert_eq!(
+            store::get_conversation(&db, conv.id)
+                .unwrap()
+                .model
+                .as_deref(),
+            Some("local:dev-fake")
+        );
+    }
+
+    /// At the version limit a retry is refused whatever its model, and stores no model.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn at_the_version_limit_a_retry_is_refused_and_stores_no_model() {
+        let st = two_models(0);
+        force_versions(&st, true);
+        let conv = st.create_conversation().unwrap();
+        let (_e, s1) = sink();
+        send(&st, conv.id, "hi".into(), s1).unwrap();
+        wait_idle(&st, conv.id).await;
+        for _ in 1..dn_store::chat::MAX_VERSIONS {
+            let (_e, s) = sink();
+            regenerate(&st, conv.id, None, s).unwrap();
+            wait_idle(&st, conv.id).await;
+        }
+        st.db()
+            .unwrap()
+            .execute("UPDATE store_conversations SET model = NULL", [])
+            .unwrap();
+        for model in [None, Some("local:other")] {
+            let (_e, s) = sink();
+            assert!(regenerate(&st, conv.id, model, s).is_err());
+            assert!(!st.is_generating(conv.id));
+            assert_eq!(model_of(&st, conv.id), None, "{model:?}");
+        }
+    }
+
+    /// A retry with a model given is refused while an answer is being written, like any retry.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_one_off_retry_while_streaming_is_refused() {
+        let st = two_models(40);
+        let conv = st.create_conversation().unwrap();
+        let (_e, s1) = sink();
+        let first = send(&st, conv.id, "q".into(), s1).unwrap();
+        let (_e, s2) = sink();
+        assert_eq!(
+            regenerate(&st, conv.id, Some("local:other"), s2)
+                .unwrap_err()
+                .code,
+            "busy"
+        );
+        let msgs = store::list_messages(&st.db().unwrap(), conv.id).unwrap();
+        assert_eq!(msgs[1].id, first.assistant_message.id, "live answer kept");
+        stop(&st, conv.id);
+        wait_idle(&st, conv.id).await;
     }
 
     /// A failed answer that made tool calls did work: Retry keeps it as a version.

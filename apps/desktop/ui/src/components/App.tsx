@@ -957,7 +957,15 @@ function Shell({
       // With versions on the new answer is one more version: its "n of m" comes from the store.
       refreshVersions();
       void api.listMessages(id).then(
-        (messages) => dispatch({ kind: "versions", conversationId: id, messages }),
+        (messages) => {
+          dispatch({ kind: "versions", conversationId: id, messages });
+          // The new answer is one more version: say which one is shown, as a switch does.
+          const root = messages[messages.map((x) => x.role).lastIndexOf("user") + 1];
+          if (root?.versions != null && root.versions.count > 1) {
+            const name = root.model != null ? describeModel(root.model, catalog)?.text : undefined;
+            say(`Answer ${root.versions.index} of ${root.versions.count}${name !== undefined ? `, ${name}` : ""}`);
+          }
+        },
         () => undefined, // The reload after the answer shows them too.
       );
     } catch (e) {
@@ -971,7 +979,7 @@ function Shell({
     } finally {
       retrying.current = false;
     }
-  }, [api, chat.conversationId, chat.awaiting, chat.streamingId, onEvent, noteAnswerSkill, refreshVersions, refreshConversations]);
+  }, [api, chat.conversationId, chat.awaiting, chat.streamingId, onEvent, noteAnswerSkill, refreshVersions, refreshConversations, say, catalog]);
 
   /** Edits a sent message and answers it; null once started, or why it couldn't be saved. */
   const editMessage = useCallback(

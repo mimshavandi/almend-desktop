@@ -8,6 +8,8 @@
 import * as RMenu from "@radix-ui/react-dropdown-menu";
 import { ChevronDown, RotateCcw } from "lucide-react";
 import type { PickerGroup } from "./ChatModelPicker";
+import { DataUseBadge } from "./FreePlans";
+import { NotOnListBadge } from "./NotOnList";
 import { ICON, IconButton } from "./primitives";
 
 export function RetryButton({
@@ -21,8 +23,8 @@ export function RetryButton({
   groups: PickerGroup[];
   /** The model of this answer. */
   model: string | null;
-  /** Message versions are on: the answer before is kept. */
-  keepsOld: boolean;
+  /** Message versions are on: the answer before is kept. `null`: not known yet, nothing is said. */
+  keepsOld: boolean | null;
   onRetry: () => void;
   onRetryWith: (ref: string) => void;
 }) {
@@ -43,17 +45,25 @@ export function RetryButton({
             <RMenu.Content className="dn-menu model-picker-menu" align="start" side="top" sideOffset={4}>
               <RMenu.Label className="model-picker-group">
                 <span className="model-picker-name">Retry with</span>
-                <span className="dn-help">
-                  {keepsOld
-                    ? "The answer before stays as an earlier version. The chat keeps its own model."
-                    : "Replaces the answer. This chat switches to the model you choose."}
-                </span>
+                {keepsOld !== null && (
+                  <span className="dn-help">
+                    {keepsOld
+                      ? "The answer before stays as an earlier version. The chat keeps its own model."
+                      : "Replaces the answer. This chat switches to the model you choose."}
+                  </span>
+                )}
               </RMenu.Label>
               {usable.map((g) => (
                 <RMenu.Group key={g.key}>
                   <RMenu.Separator className="dn-menu-sep" />
                   <RMenu.Label className="model-picker-group">
                     <span className="model-picker-name">{g.name}</span>
+                    {g.use !== null && (
+                      <span className="model-picker-use">
+                        <DataUseBadge use={g.use} />
+                        <span className="dn-help">{g.use.detail}</span>
+                      </span>
+                    )}
                   </RMenu.Label>
                   {g.options.map((o) => (
                     <RMenu.Item
@@ -64,6 +74,14 @@ export function RetryButton({
                       <span className="model-picker-label">
                         {o.label}
                         {o.ref === model && <span className="dn-menu-hint"> · This answer's model</span>}
+                        {o.source !== null && <span className="dn-help model-picker-source">{o.source}</span>}
+                        {o.unlisted && <NotOnListBadge short />}
+                        {o.use !== null && (
+                          <span className="model-picker-use">
+                            <DataUseBadge use={o.use} />
+                            {o.note !== null && <span className="dn-help">{o.note}</span>}
+                          </span>
+                        )}
                       </span>
                     </RMenu.Item>
                   ))}

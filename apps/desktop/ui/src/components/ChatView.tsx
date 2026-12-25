@@ -528,7 +528,7 @@ export function ChatView(p: Props) {
               .filter((m) => m.role !== "tool" && m.role !== "system")
               .map((m, i, shown) => (
                 <Fragment key={m.id}>
-                {switchedBefore(shown, i) && <SwitchLine model={m.model} catalog={p.catalog} />}
+                {switchedBefore(shown, i, p.model) && <SwitchLine model={m.model} catalog={p.catalog} />}
                 {p.state.summary?.first_verbatim === m.id && <SummaryMarker text={p.state.summary.text} />}
                 <Message
                   m={m}
@@ -539,7 +539,7 @@ export function ChatView(p: Props) {
                   onRetry={p.onRegenerate}
                   retryWith={
                     p.onRetryWith !== undefined && p.retryGroups !== undefined
-                      ? { groups: p.retryGroups, keepsOld: p.versions?.on === true, onPick: p.onRetryWith }
+                      ? { groups: p.retryGroups, keepsOld: p.versions == null ? null : p.versions.on, onPick: p.onRetryWith }
                       : undefined
                   }
                   answerVersions={answerActions(m, shown, i)}
@@ -928,7 +928,7 @@ export function Message({
   canRetry: boolean;
   onRetry: () => void;
   /** The models Retry can use instead, in the picker's grouping. */
-  retryWith?: { groups: PickerGroup[]; keepsOld: boolean; onPick: (ref: string) => void } | undefined;
+  retryWith?: { groups: PickerGroup[]; keepsOld: boolean | null; onPick: (ref: string) => void } | undefined;
   /** This answer has other versions (an earlier Retry): the arrows between them. */
   answerVersions?: AnswerActions | undefined;
   /** The earlier messages are being summarised before this answer. */
@@ -1317,25 +1317,29 @@ function SummaryMarker({ text }: { text: string }) {
 }
 
 /** An answer written with another model than the answer before it: the chat was switched there (#878). */
-function switchedBefore(shown: StoredMessage[], i: number): boolean {
+function switchedBefore(shown: StoredMessage[], i: number, chatModel: string | null): boolean {
   const m = shown[i];
-  if (m === undefined || m.role !== "assistant" || m.model == null || retriedWith(shown, i)) return false;
+  if (m === undefined || m.role !== "assistant" || m.model == null || retriedWith(shown, i, chatModel)) return false;
   const prev = shown
     .slice(0, i)
     .map((x, k) => ({ x, k }))
     .reverse()
-    .find(({ x, k }) => x.role === "assistant" && !retriedWith(shown, k));
+    .find(({ x, k }) => x.role === "assistant" && !retriedWith(shown, k, chatModel));
   return prev?.x.model != null && prev.x.model !== m.model;
 }
 
 /**
  * An answer that has other versions (a Retry kept the one before it) may have been written with
- * another model for that answer only: it says nothing about which model the chat has.
+ * another model for that answer only: it says nothing about which model the chat has. The last
+ * answer is the exception when it was written with the chat's own model: the chat's model is
+ * known, so a plain Retry after a switch still shows the switch.
  */
-function retriedWith(shown: StoredMessage[], i: number): boolean {
+function retriedWith(shown: StoredMessage[], i: number, chatModel: string | null): boolean {
   let first = i;
   while (first > 0 && shown[first - 1]?.role !== "user") first -= 1;
-  return (shown[first]?.versions?.count ?? 1) > 1;
+  if ((shown[first]?.versions?.count ?? 1) <= 1) return false;
+  const last = !shown.slice(i + 1).some((x) => x.role === "assistant");
+  return !(last && chatModel !== null && shown[i]?.model === chatModel);
 }
 
 /** The chat's model differs from its last answer's: switched since, nothing answered yet. */
@@ -1343,7 +1347,7 @@ function switchedSince(messages: StoredMessage[], model: string | null): boolean
   const shown = messages.filter((x) => x.role !== "tool" && x.role !== "system");
   const at = shown.map((x) => x.role).lastIndexOf("assistant");
   const last = shown[at];
-  return model !== null && last?.model != null && last.model !== model && !retriedWith(shown, at);
+  return model !== null && last?.model != null && last.model !== model && !retriedWith(shown, at, model);
 }
 
 function SwitchLine({ model, catalog }: { model: string | null; catalog: ModelCatalog | null }) {
