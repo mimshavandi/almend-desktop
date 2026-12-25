@@ -913,7 +913,7 @@ fn apply_thinking(rendered: &mut String, thinks: bool, thinking: bool) -> bool {
 /// the next version of an artifact, switches thinking off. (Harmony models have a level of
 /// their own and don't come through here.)
 fn thinks_at(effort: Effort) -> bool {
-    effort == Effort::Medium
+    !matches!(effort, Effort::Off | Effort::Low)
 }
 
 /// The prompt for `req`, tokenized: harmony's own form for a harmony model, else the GGUF's
