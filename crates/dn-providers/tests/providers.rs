@@ -715,6 +715,27 @@ async fn anthropic_refused_adaptive_thinking_is_not_retried_without_it() {
     assert_eq!(srv.requests().len(), 1, "not retried");
 }
 
+/// The same on a model that takes a thinking budget: a 400 naming it is a real error.
+#[tokio::test]
+async fn anthropic_refused_thinking_budget_is_not_retried_without_it() {
+    let srv = serve(vec![Reply::inline(
+        400,
+        "application/json",
+        r#"{"type":"error","error":{"type":"invalid_request_error","message":"thinking.budget_tokens: must be less than max_tokens"}}"#,
+    )])
+    .await;
+    let p = build(cfg("anthropic", ProviderKind::Anthropic, &srv.base)).unwrap();
+    assert!(
+        collect(
+            &*p,
+            request("byok:anthropic:claude-sonnet-4-5", "chat.reply")
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(srv.requests().len(), 1, "not retried");
+}
+
 /// Structured output keeps its format next to the effort of a model that always thinks.
 #[tokio::test]
 async fn anthropic_structured_output_on_an_always_thinking_model() {

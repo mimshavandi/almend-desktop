@@ -18,17 +18,9 @@ pub(crate) struct Anthropic(pub Arc<Inner>);
 const API_VERSION: &str = "2023-06-01";
 const DEFAULT_MAX_TOKENS: u32 = 8192;
 
-const OPTIONAL: &[OptionalParam] = &[
-    OptionalParam::new("temperature"),
-    OptionalParam {
-        aliases: &["budget_tokens"],
-        ..OptionalParam::new("thinking")
-    },
-];
-
-/// Models with adaptive thinking: `thinking` is never dropped and retried, since an Off
-/// request could then think, and a refused setting must fail clearly.
-const OPTIONAL_ADAPTIVE: &[OptionalParam] = &[OptionalParam::new("temperature")];
+/// `thinking` is never dropped and retried: an Off request could then think, and a refused
+/// setting must fail clearly.
+const OPTIONAL: &[OptionalParam] = &[OptionalParam::new("temperature")];
 
 fn headers(inner: &Inner, accept: &str) -> Vec<(&'static str, String)> {
     let mut h = vec![
@@ -315,10 +307,7 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
             url: format!("{}/messages", inner.base),
             headers: headers(&inner, "text/event-stream"),
             body: Some(body(&inner, &model, &req)),
-            optional: match claude_thinking(&model) {
-                ClaudeThinking::Adaptive { .. } => OPTIONAL_ADAPTIVE.to_vec(),
-                _ => OPTIONAL.to_vec(),
-            },
+            optional: OPTIONAL.to_vec(),
             first_byte: inner.cfg.first_byte_timeout,
         })
         .await?;
