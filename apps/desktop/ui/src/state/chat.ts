@@ -53,6 +53,12 @@ export interface ChatState {
 
 export type ChatAction =
   | { kind: "open"; conversationId: Id | null; messages: StoredMessage[]; summary?: ChatSummary | null }
+  /**
+   * The saved messages, read again after answer `forId` ended (its tool calls and results are
+   * stored by then). Shown only while that answer is still the last one and nothing newer has
+   * started: the read is slow, and a Retry pressed meanwhile must not be replaced by it (#1562).
+   */
+  | { kind: "saved"; conversationId: Id; forId: Id; messages: StoredMessage[] }
   | { kind: "sending" }
   /** `edited`: the turn answers an edit of that message, which it replaces on screen with what followed it. */
   | { kind: "turn_started"; conversationId: Id; turn: TurnStarted; at: number; edited?: Id }
@@ -185,6 +191,15 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         summarising: null,
         activity: null,
       };
+    }
+    case "saved": {
+      const last = state.messages[state.messages.length - 1];
+      const current =
+        state.conversationId === action.conversationId &&
+        !state.awaiting &&
+        state.streamingId === null &&
+        last?.id === action.forId;
+      return current ? chatReducer(state, { kind: "open", conversationId: action.conversationId, messages: action.messages }) : state;
     }
     case "sending":
       return { ...state, awaiting: true };

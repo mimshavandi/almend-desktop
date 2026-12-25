@@ -167,6 +167,42 @@ describe("chatReducer", () => {
     expect(s.messages[1]?.content).toEqual([{ type: "text", text: "Hello world" }]);
   });
 
+  describe("saved messages read after an answer (#1562)", () => {
+    const shown = (...ms: StoredMessage[]): ChatState => chatReducer(opened, { kind: "open", conversationId: "c1", messages: ms });
+    const saved = (forId: string, ...messages: StoredMessage[]) =>
+      ({ kind: "saved", conversationId: "c1", forId, messages }) as const;
+
+    it("replaces what is shown while that answer is still the last and nothing is running", () => {
+      const s = chatReducer(shown(msg("u1", "user", "hi"), msg("a1", "assistant", "He")), saved("a1", msg("u1", "user", "hi"), msg("a1", "assistant", "Hello")));
+      expect(s.messages.map((m) => m.id)).toEqual(["u1", "a1"]);
+      expect(JSON.stringify(s.messages[1]?.content)).toContain("Hello");
+    });
+
+    it("is dropped when a retry has started since: the old read doesn't wipe the new answer", () => {
+      let s = shown(msg("u1", "user", "hi"), msg("a1", "assistant", "failed", "error"));
+      s = chatReducer(s, { kind: "sending" });
+      s = chatReducer(s, {
+        kind: "turn_started",
+        conversationId: "c1",
+        turn: { user_message: null, assistant_message: msg("a2", "assistant", "", "streaming"), title: null, skill: null, grants_reset: false },
+        at: 10,
+      } as never);
+      s = chatReducer(s, { kind: "event", event: { type: "model_loading", message_id: "a2", model: "local:m" }, at: 11 });
+      const after = chatReducer(s, saved("a1", msg("u1", "user", "hi"), msg("a1", "assistant", "failed", "error")));
+      expect(after).toBe(s);
+      expect(after.streamingId).toBe("a2");
+      expect(after.activity?.loading).toBe("local:m");
+    });
+
+    it("is dropped while a turn is starting, for another chat, or for an answer no longer last", () => {
+      const base = shown(msg("u1", "user", "hi"), msg("a1", "assistant", "x"));
+      const reply = [msg("u1", "user", "hi"), msg("a1", "assistant", "y")];
+      expect(chatReducer({ ...base, awaiting: true }, saved("a1", ...reply))).toEqual({ ...base, awaiting: true });
+      expect(chatReducer(base, { kind: "saved", conversationId: "c2", forId: "a1", messages: reply })).toBe(base);
+      expect(chatReducer(base, saved("a0", ...reply))).toBe(base);
+    });
+  });
+
   describe("activity", () => {
     const reasoning = (text: string, id = "a1"): ChatEvent => ({ type: "reasoning_delta", message_id: id, text });
     const started = (at: number): ChatState =>

@@ -85,6 +85,7 @@ Only changes people using the app or the `dn` command-line tool can notice are l
 
 ### Fixed
 
+- **Retry:** pressing **Retry** soon after an answer failed could lose the new answer's "Loading…" line and show the failed answer again while the retry ran; the chat now ignores the late read of the old answer (PRNUM).
 - **Sidebar:** a project that is not pinned no longer shows under **Pinned projects**; the **Projects** entry is marked as the current one while its page is open ([#1480](https://github.com/mimshavandi/almend-desktop/pull/1480)).
 - **Chat shows it is working at once:** when a local model has to load, your message and the answer's row appear right away with **Loading ‹model›…**, then **Thinking…**, the seconds so far and a **Stop** button. Retry shows its answer at once, can't be pressed twice, and a Retry that meets a running answer shows that answer with Stop instead of "An answer is already streaming in this chat". The model picker waits while an answer is starting, and Stop works during the load. A model that fails to load now ends the answer with the same message instead of showing nothing ([#1454](https://github.com/mimshavandi/almend-desktop/issues/1454))
 - **Connected services with a 30-day rule (Gmail, Google Calendar):** while their content is stored, the app asks the service at least once a day whether your sign-in still stands, even when no tool is used. If you revoked access at the service, what came from it is removed and the server shows **Needs sign-in**. ([#713](https://github.com/mimshavandi/almend-desktop/issues/713))
