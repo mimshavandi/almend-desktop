@@ -33,7 +33,8 @@ impl ToolExecutor for Executor {
     /// out, so its cards come one at a time, in order.
     ///
     /// Only the tool's own settings are looked at. A call can still ask because of what the
-    /// chat has read (ADR-0033 §3.5); such a call asks on its own, in its place in the group.
+    /// chat has read (ADR-0033 §3.5): the loop asks [`ToolExecutor::may_ask`] for that, and a
+    /// call that would ask is not put in a group.
     fn is_read_only(&self, name: &str) -> bool {
         self.resolve(name).is_some_and(|c| {
             !c.disabled
@@ -41,6 +42,15 @@ impl ToolExecutor for Executor {
                 && !c.spec.approval_required
                 && c.approval == dn_core::capability::ApprovalPolicy::Auto
         })
+    }
+
+    fn may_ask(&self, call: &ToolCall, ctx: &ToolContext) -> bool {
+        let Some(cap) = self.resolve(&call.name) else {
+            return false;
+        };
+        let mut cctx = CallContext::new(ctx.conversation_id.map(|id| id.to_string()), ctx.run_id);
+        cctx.origins = ctx.origins.clone();
+        self.would_ask_after_reads(&cctx, cap.spec.risk, call)
     }
 
     /// A connected server's id, so the loop sends it one call at a time; add-on tools run in

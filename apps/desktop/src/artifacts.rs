@@ -777,6 +777,10 @@ impl ToolExecutor for RunTools {
         !self.is_own_tool(name) && self.base.is_read_only(name)
     }
 
+    fn may_ask(&self, call: &ToolCall, ctx: &ToolContext) -> bool {
+        self.base.may_ask(call, ctx)
+    }
+
     fn server_of(&self, name: &str) -> Option<String> {
         self.base.server_of(name)
     }

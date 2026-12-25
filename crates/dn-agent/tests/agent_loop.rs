@@ -1747,18 +1747,29 @@ impl ParallelTools {
 
 impl ToolExecutor for ParallelTools {
     fn tools(&self) -> Vec<ToolSpec> {
-        ["read_a", "read_b", "slow_read", "fast_read", "write_c"]
-            .iter()
-            .map(|n| ToolSpec {
-                name: (*n).into(),
-                description: (*n).into(),
-                input_schema: json!({"type": "object"}),
-            })
-            .collect()
+        [
+            "read_a",
+            "read_b",
+            "slow_read",
+            "fast_read",
+            "asking_read",
+            "write_c",
+        ]
+        .iter()
+        .map(|n| ToolSpec {
+            name: (*n).into(),
+            description: (*n).into(),
+            input_schema: json!({"type": "object"}),
+        })
+        .collect()
     }
 
     fn is_read_only(&self, name: &str) -> bool {
         name != "write_c"
+    }
+
+    fn may_ask(&self, call: &ToolCall, _ctx: &ToolContext) -> bool {
+        call.name == "asking_read"
     }
 
     fn execute<'a>(
@@ -1813,6 +1824,25 @@ async fn run_calls(names: &[&str]) -> (dn_agent::RunOutcome, Arc<ParallelTools>,
     .await
     .unwrap();
     (out, tools, finished)
+}
+
+#[tokio::test]
+async fn a_read_that_may_ask_comes_up_alone_and_in_its_place() {
+    // Beside the slow read it would start at once; asking, it waits for the calls before it
+    // and runs before the ones after it.
+    let (out, tools, _) = run_calls(&["slow_read", "asking_read", "fast_read"]).await;
+    assert_eq!(out.result.stop, StopReason::Completed);
+    assert_eq!(
+        *tools.log.lock().unwrap(),
+        [
+            "start slow_read",
+            "end slow_read",
+            "start asking_read",
+            "end asking_read",
+            "start fast_read",
+            "end fast_read"
+        ]
+    );
 }
 
 #[tokio::test]

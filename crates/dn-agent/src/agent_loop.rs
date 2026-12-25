@@ -808,13 +808,14 @@ async fn run(
             // stdio server often answers one request at a time, and a queued call's timeout
             // would start early).
             let mut k = i + 1;
-            if tools.is_read_only(&calls[i].name) {
+            // Whether a call asks is judged now, from what the chat had read before this group:
+            // what one call of the group reads counts only for the calls after the group.
+            let groupable =
+                |call: &ToolCall| tools.is_read_only(&call.name) && !tools.may_ask(call, &ctx);
+            if groupable(&calls[i]) {
                 let mut servers: Vec<String> =
                     tools.server_of(&calls[i].name).into_iter().collect();
-                while k < runnable
-                    && k - i < MAX_PARALLEL_READS
-                    && tools.is_read_only(&calls[k].name)
-                {
+                while k < runnable && k - i < MAX_PARALLEL_READS && groupable(&calls[k]) {
                     if let Some(server) = tools.server_of(&calls[k].name) {
                         if servers.contains(&server) {
                             break;

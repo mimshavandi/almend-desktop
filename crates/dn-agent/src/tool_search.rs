@@ -114,6 +114,10 @@ impl<E: ToolExecutor> ToolExecutor for SearchingTools<E> {
         name != SEARCH_TOOL && self.inner.is_read_only(name)
     }
 
+    fn may_ask(&self, call: &ToolCall, ctx: &ToolContext) -> bool {
+        self.inner.may_ask(call, ctx)
+    }
+
     fn server_of(&self, name: &str) -> Option<String> {
         self.inner.server_of(name)
     }

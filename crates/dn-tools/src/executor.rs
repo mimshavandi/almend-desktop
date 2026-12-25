@@ -1905,6 +1905,16 @@ impl Executor {
         Ok(self.with_ledger("reads", |c| ledger::forget_reads(c, None))?)
     }
 
+    /// Whether what the chat read from outside makes `call` ask again (see `read_before`).
+    pub(crate) fn would_ask_after_reads(
+        &self,
+        ctx: &CallContext,
+        risk: RiskTier,
+        call: &ToolCall,
+    ) -> bool {
+        !self.read_before(ctx, risk, call).is_empty()
+    }
+
     /// What the chat read from outside before this call, when that makes the call ask again:
     /// a chat's own call above `LowWrite` (ADR-0033 §3.5), or a read call whose arguments
     /// could carry that content or a secret out (#514). An add-on's call has its own scope
