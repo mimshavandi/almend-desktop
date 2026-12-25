@@ -1305,6 +1305,16 @@ const MESSAGE_COLS: &str = "id, conversation_id, role, content, tool_calls, tool
     status, finish_reason, error, created_at, updated_at, origins, redacted_at, web_citations,
     search_suggestions";
 
+/// Chats stored before thought signatures moved to in-memory state (#1588) have Gemini's
+/// signature after a `~` in their tool call ids. It is cut off on read, so it reaches no
+/// export or other provider. No current provider's ids contain `~`.
+fn without_signature(id: String) -> String {
+    match id.split_once('~') {
+        Some((base, _)) => base.to_string(),
+        None => id,
+    }
+}
+
 fn message_from_row(r: &Row<'_>) -> Result<StoredMessage> {
     let role: String = r.get(2)?;
     let content: String = r.get(3)?;
@@ -1316,8 +1326,14 @@ fn message_from_row(r: &Row<'_>) -> Result<StoredMessage> {
         conversation_id: parse_id(&r.get::<_, String>(1)?)?,
         role: enum_from(&role)?,
         content: serde_json::from_str(&content)?,
-        tool_calls: serde_json::from_str(&tool_calls)?,
-        tool_call_id: r.get(5)?,
+        tool_calls: serde_json::from_str::<Vec<ToolCall>>(&tool_calls)?
+            .into_iter()
+            .map(|c| ToolCall {
+                id: without_signature(c.id),
+                ..c
+            })
+            .collect(),
+        tool_call_id: r.get::<_, Option<String>>(5)?.map(without_signature),
         model: r.get(6)?,
         status: enum_from(&status)?,
         finish_reason: finish.as_deref().map(enum_from).transpose()?,
@@ -2210,6 +2226,30 @@ mod tests {
             get_message(&c, Id::new()),
             Err(StoreError::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn an_old_signature_in_a_tool_call_id_is_cut_off_on_read() {
+        let c = open_in_memory(&[]).unwrap();
+        let conv = create_conversation(&c, "t").unwrap();
+        let m = add_message(
+            &c,
+            conv.id,
+            NewMessage::tool_result("gm1~c2lnLVJFREFDVEVE", "42"),
+        )
+        .unwrap();
+        c.execute(
+            "UPDATE store_messages SET tool_calls = ?1 WHERE id = ?2",
+            rusqlite::params![
+                r#"[{"id":"gm1~c2lnLVJFREFDVEVE","name":"get_weather","arguments":{}}]"#,
+                m.id.to_string()
+            ],
+        )
+        .unwrap();
+        let m = &list_messages(&c, conv.id).unwrap()[0];
+        assert_eq!(m.tool_call_id.as_deref(), Some("gm1"));
+        assert_eq!(m.tool_calls[0].id, "gm1");
+        assert_eq!(m.tool_calls[0].name, "get_weather");
     }
 
     #[test]
