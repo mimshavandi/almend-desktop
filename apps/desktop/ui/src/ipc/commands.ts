@@ -347,6 +347,10 @@ interface Commands {
   check_provider_key: { args: { providerId: string }; ret: number };
   server_address: { args: { baseUrl: string }; ret: ServerAddress };
   set_remote_server_forwards: { args: { serverId: string; forwards: boolean }; ret: ModelCatalog };
+  update_remote_server: {
+    args: { serverId: string; name: string; apiKey: string | null; removeKey: boolean };
+    ret: ModelCatalog;
+  };
   refresh_remote_server: { args: { serverId: string }; ret: ModelCatalog };
   remove_remote_server: { args: { serverId: string }; ret: ModelCatalog };
   restore_remote_server: { args: { serverId: string }; ret: ModelCatalog };
@@ -746,6 +750,8 @@ export const api = {
   serverAddress: (baseUrl: string) => call("server_address", { baseUrl }),
   setRemoteServerForwards: (serverId: string, forwards: boolean) =>
     call("set_remote_server_forwards", { serverId, forwards }),
+  updateRemoteServer: (serverId: string, name: string, apiKey: string | null, removeKey: boolean) =>
+    call("update_remote_server", { serverId, name, apiKey, removeKey }),
   refreshRemoteServer: (serverId: string) => call("refresh_remote_server", { serverId }),
   removeRemoteServer: (serverId: string) => call("remove_remote_server", { serverId }),
   restoreRemoteServer: (serverId: string) => call("restore_remote_server", { serverId }),
