@@ -747,6 +747,7 @@ function fakeApi() {
     setRemoteModelTools: async () => catalog(),
     serverAddress: async () => ({ place: "this_computer", named: false }),
     setRemoteServerForwards: async () => catalog(),
+    updateRemoteServer: async () => catalog(),
     deleteProviderKey: async () => catalog(),
     restoreProviderKey: async () => catalog(),
     freePlanPresets: async () => [],
