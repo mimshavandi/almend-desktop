@@ -3,7 +3,8 @@
 //!
 //! Stuck caps (#513), each a stop that says why in plain words ([`RunOutcome::stop_note`]):
 //! - the same tool call (same tool, same arguments) asked for [`LoopConfig::max_identical_calls`]
-//!   times in one run: that call doesn't run, and the run stops;
+//!   times in one run: that call doesn't run, and the run stops. The call before it doesn't run
+//!   either, but the model gets a result that steers it to something else instead;
 //! - a tool that creates (its name has "create") asked for [`LoopConfig::max_near_identical_calls`]
 //!   times with the same short arguments and only the text it writes differing: that call doesn't
 //!   run, and the run stops. Edits, rewrites and writes to one place are never counted;
@@ -39,7 +40,8 @@ pub struct LoopConfig {
     /// the level never changes.
     pub low_after_tools: Vec<String>,
     pub conversation_id: Option<dn_core::Id>,
-    /// Stop when the same tool call is asked for this many times in one run (#513).
+    /// Stop when the same tool call is asked for this many times in one run (#513). The call
+    /// before the last one is not run and answered with a steer, so the model gets one chance.
     pub max_identical_calls: u32,
     /// Stop when a tool that creates (its name has "create") is called this many times in one
     /// run with the same arguments apart from the text it writes: a model making "Meal Plan"
@@ -754,6 +756,16 @@ async fn run(
                 .entry((call.name.clone(), canonical(&call.arguments)))
                 .or_insert(0);
             *seen += 1;
+            // The call before the stopping one: it doesn't run, and the model is told why and
+            // what to do instead. Only if it repeats again does the run stop.
+            if *seen >= 2 && *seen + 1 == cfg.max_identical_calls {
+                let can_view = tools.tools().iter().any(|t| t.name == "artifact_view");
+                messages.push(tool_message(
+                    call,
+                    &ToolOutput::text(repeat_steer(&call.name, can_view)),
+                ));
+                continue;
+            }
             if *seen >= cfg.max_identical_calls {
                 let n = *seen;
                 not_run(
@@ -923,6 +935,21 @@ async fn until(deadline: Option<tokio::time::Instant>) {
 fn not_run(messages: &mut Vec<ChatMessage>, calls: &[ToolCall], why: &str) {
     for c in calls {
         messages.push(tool_message(c, &ToolOutput::error(why)));
+    }
+}
+
+/// What a repeated call gets back instead of running (the result of the first one is
+/// unchanged): steers the model to something different. An artifact tool points at reading
+/// the artifact and making a smaller change, when `artifact_view` is one of the run's tools.
+fn repeat_steer(tool: &str, can_view: bool) -> String {
+    if tool.starts_with("artifact_") && can_view {
+        "Not run: an identical call was already made and its result is unchanged. Read the \
+         artifact with artifact_view and make a smaller change."
+            .into()
+    } else {
+        "Not run: an identical call was already made. Don't repeat it: use its result, or try a \
+         different call."
+            .into()
     }
 }
 
