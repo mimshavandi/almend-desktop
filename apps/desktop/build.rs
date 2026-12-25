@@ -170,6 +170,7 @@ const COMMANDS: &[&str] = &[
     "add_free_plan_server",
     "set_gemini_region",
     "check_provider_key",
+    "refresh_provider_models",
     "refresh_remote_server",
     "remove_remote_server",
     "restore_remote_server",

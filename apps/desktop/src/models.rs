@@ -797,7 +797,9 @@ mod tests {
             .filter(|m| m.source == ModelSource::Byok)
             .collect();
         assert_eq!(
-            byok.iter().map(|m| m.model_ref.as_str()).collect::<Vec<_>>(),
+            byok.iter()
+                .map(|m| m.model_ref.as_str())
+                .collect::<Vec<_>>(),
             ["byok:anthropic:claude-opus-5-5"]
         );
         assert!(byok.iter().all(|m| m.available));
@@ -817,7 +819,10 @@ mod tests {
             "openai".to_string(),
             vec!["gpt-5.2".to_string()],
         )]));
-        reg.set_listing_error("openai", Some("Couldn't list OpenAI's models: offline".into()));
+        reg.set_listing_error(
+            "openai",
+            Some("Couldn't list OpenAI's models: offline".into()),
+        );
         let settings = Settings::default();
         let c = catalog(&reg, "test", &check(&keys, &settings), &settings);
         let openai = c.providers.iter().find(|p| p.id == "openai").unwrap();
@@ -825,7 +830,11 @@ mod tests {
             openai.models_error.as_deref(),
             Some("Couldn't list OpenAI's models: offline")
         );
-        assert!(c.models.iter().any(|m| m.model_ref == "byok:openai:gpt-5.2"));
+        assert!(
+            c.models
+                .iter()
+                .any(|m| m.model_ref == "byok:openai:gpt-5.2")
+        );
         assert!(reg.listed("openai") && !reg.listed("gemini"));
         reg.set_listing_error("openai", None);
         let c = catalog(&reg, "test", &check(&keys, &settings), &settings);
@@ -943,6 +952,10 @@ mod tests {
             ..Default::default()
         };
         reg.set_remote_servers(&settings.remote_servers);
+        reg.set_provider_models(&BTreeMap::from([(
+            "anthropic".to_string(),
+            vec!["claude-opus-5-5".to_string()],
+        )]));
         let c = catalog(&reg, "test", &check(&keys, &settings), &settings);
         assert!(
             c.models

@@ -92,13 +92,7 @@ The key is stored in your system keychain (Keychain on macOS, Credential Manager
 
 If the app can't read your system keychain (none is installed, it is locked, or access was refused), Settings › Models says so above the keys, with what to do and a **Retry** button, instead of showing "No key yet". If the keychain asks for a password, answer it; the list updates once it has.
 
-Once a key is saved, that provider's models appear in the model lists:
-
-| Provider | Models |
-|---|---|
-| Anthropic | claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5 |
-| OpenAI | gpt-5, gpt-5-mini |
-| Google Gemini | gemini-2.5-pro, gemini-2.5-flash |
+Once a key is saved, Almend asks the provider which models your key can use and lists the ones that chat (not its embedding, speech, image or moderation models). To ask again, for example after the provider releases a model, select **Refresh** next to the provider. If the provider can't be reached, Settings › Models says why, with a **Retry** button; Almend never puts a built-in list in its place, and the last list it got stays until a new one comes.
 
 Using a provider's model costs whatever that provider charges your account.
 

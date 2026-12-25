@@ -404,6 +404,10 @@ mod tests {
         let keys = crate::secrets::Keys::memory();
         let check = |k: &crate::secrets::Keys| KeyCheck::run(k, ["anthropic"]);
         let models = ModelRegistry::default();
+        models.set_provider_models(&std::collections::BTreeMap::from([(
+            "anthropic".to_string(),
+            vec!["claude-sonnet-5-5".to_string()],
+        )]));
         let mut s = Settings::default();
         // Nothing chosen: the task asks for a choice, with a button to the picker (#219).
         let e = agent.resolve_model(&s, &models, &check(&keys)).unwrap_err();
