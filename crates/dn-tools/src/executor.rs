@@ -1909,6 +1909,7 @@ impl Executor {
             && (risk > RiskTier::LowWrite
                 || (risk == RiskTier::Read
                     && (crate::outbound::may_carry_data_out(&call.arguments)
+                        || self.read_text.is_saturated(&ctx.scope())
                         || self.read_text.repeats_in(&ctx.scope(), &call.arguments))))
         {
             self.gate.reads(&ctx.scope())
@@ -1926,10 +1927,10 @@ impl Executor {
         call: &ToolCall,
         policy: ApprovalPolicy,
         approval_required: bool,
+        read: Vec<ReadSource>,
         cancel: std::pin::Pin<&mut (impl std::future::Future<Output = ()> + Send)>,
     ) -> Result<GateOutcome, ToolError> {
         let id = &cap.spec.id;
-        let read = self.read_before(ctx, cap.spec.risk, call);
         let asked_after_read = !read.is_empty();
         let approval = self.gate.check(ApprovalPrompt {
             request_id: Id::new(),
@@ -2020,11 +2021,14 @@ impl Executor {
         let target = self.target(&cap)?;
 
         let required = cap.spec.approval_required;
+        // What the chat read that makes this call ask again, worked out once: what it read
+        // while a card was open doesn't change why this call was asked.
+        let read_before = self.read_before(ctx, cap.spec.risk, call);
         let approved_already = if required {
             ctx.approval.is_some()
         } else {
             job_auto
-                || (self.read_before(ctx, cap.spec.risk, call).is_empty()
+                || (read_before.is_empty()
                     && self
                         .gate
                         .is_satisfied(&scope, &id, cap.approval, cap.spec.risk))
@@ -2179,11 +2183,17 @@ impl Executor {
                 Some(t.clone())
             }
             (_, required) => {
-                // Read before the card opens: what the chat read while it was open doesn't
-                // change why this call was asked.
-                let asked_after_read = !self.read_before(ctx, cap.spec.risk, call).is_empty();
+                let asked_after_read = !read_before.is_empty();
                 let outcome = self
-                    .ask(ctx, &cap, call, policy, required, cancel.as_mut())
+                    .ask(
+                        ctx,
+                        &cap,
+                        call,
+                        policy,
+                        required,
+                        read_before,
+                        cancel.as_mut(),
+                    )
                     .await?;
                 trace.approval = Some(match (policy, outcome) {
                     (_, GateOutcome::Approved) if asked_after_read => activity::Approval::AfterRead,
@@ -2446,15 +2456,23 @@ impl Executor {
         if ctx.origin == CallOrigin::Chat
             && result.as_ref().map_or_else(
                 |e| e.kind == ToolErrorKind::ToolFailed,
-                |o| !o.text().is_empty() || o.structured_content.is_some(),
+                |o| !o.read_text().is_empty() || o.structured_content.is_some(),
             )
         {
             let source = self.read_source_of(&cap);
             self.note_read(&scope, source);
-            if let Ok(o) = &result {
-                self.read_text.remember(&scope, &o.text());
-                if let Some(v) = &o.structured_content {
-                    self.read_text.remember_value(&scope, v);
+            match &result {
+                Ok(o) => {
+                    self.read_text.remember(&scope, &o.read_text());
+                    if let Some(v) = &o.structured_content {
+                        self.read_text.remember_value(&scope, v);
+                    }
+                }
+                // A server's error text reaches the model too.
+                Err(e) => {
+                    if let Some(m) = &e.model_message {
+                        self.read_text.remember(&scope, m);
+                    }
                 }
             }
         }
@@ -2485,6 +2503,11 @@ impl Executor {
     /// listed or not, since each blocks calls to its tool.
     pub fn waiting_count(&self) -> Result<u32, ToolError> {
         self.with_ledger("ledger", ledger::count_unknown)
+    }
+
+    /// Forgets the text a chat read (kept only as hashes, in memory).
+    pub fn forget_read_text(&self, scope: &str) {
+        self.read_text.forget(scope);
     }
 
     /// Drops the finished ledger rows of a purged conversation; unknown ones stay until

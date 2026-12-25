@@ -140,12 +140,19 @@ an error message echoes a header.*
 - **Residual:** if the model has seen a secret (the user pasted it into the chat), it can put it
   into arguments. Approval prompts show arguments for writes. A read call from a chat that has
   already read content from outside (ADR-0033 §3.5) also asks first when its arguments hold a
-  known token shape (the activity list's redaction rules), a string of 200 characters or more,
-  or a run of five words the chat read (kept as hashes in memory, for this process only).
-  What this can't see: a short fragment that was never read in this process (for example after
-  a restart), or a secret the person typed that isn't in a known shape. A model that is
-  steering the call can also avoid it (a paraphrase, an encoding, a fragment of four words), so
-  it is a speed bump and the activity list is the backstop. Known gaps are tracked in #1558.
+  known token shape (the activity list's redaction rules), 300 characters of text in all (the
+  sum of every string, so many short fields count too), or a run of about four words that the
+  chat read. That run is compared as lower-case letters and digits, after percent-decoding
+  and without the address part of links, so spacing, case, punctuation, joined words, URL
+  encoding and a run split over two fields don't hide a copy. What the chat read is kept as
+  hashes in memory, for this process only, for the 64 chats used most recently. A chat that
+  read more than is kept (about 200,000 characters) asks for every read call. The check
+  covers a chat's own calls: an add-on's or a job's call has its own scope and rules
+  (ADR-0013).
+  What this can't see: a short fragment, a run that was read before a restart, or a secret
+  the person typed that isn't in a known shape. A model that is steering the call can also
+  avoid it (a paraphrase, a translation, base64, hex or ROT encoding), so it is a speed bump and the activity list is the
+  backstop. Known gaps are tracked in #1558.
 - The ledger stores write arguments and outputs in the app database (encrypted at rest once
   SQLCipher lands). Developer messages may include server stderr; they go to logs, not to
   other services.
