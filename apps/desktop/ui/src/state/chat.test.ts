@@ -178,6 +178,19 @@ describe("chatReducer", () => {
       expect(JSON.stringify(s.messages[1]?.content)).toContain("Hello");
     });
 
+    it("shows the tool rows stored after the answer, though the live list ends at the answer", () => {
+      const tool = msg("t1", "tool", "result");
+      const later = msg("a2", "assistant", "Done");
+      const s = chatReducer(shown(msg("u1", "user", "hi"), msg("a1", "assistant", "Working")), saved("a1", msg("u1", "user", "hi"), msg("a1", "assistant", "Working"), tool, later));
+      expect(s.messages.map((m) => m.id)).toEqual(["u1", "a1", "t1", "a2"]);
+    });
+
+    it("is dropped while an answer is streaming, even with no turn starting", () => {
+      const base = shown(msg("u1", "user", "hi"), msg("a1", "assistant", "x", "streaming"));
+      expect(base.streamingId).toBe("a1");
+      expect(chatReducer(base, saved("a1", msg("u1", "user", "hi"), msg("a1", "assistant", "y")))).toBe(base);
+    });
+
     it("is dropped when a retry has started since: the old read doesn't wipe the new answer", () => {
       let s = shown(msg("u1", "user", "hi"), msg("a1", "assistant", "failed", "error"));
       s = chatReducer(s, { kind: "sending" });
