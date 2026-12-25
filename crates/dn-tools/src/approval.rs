@@ -119,7 +119,7 @@ pub struct ApprovalPrompt {
 impl ApprovalPrompt {
     /// The call asks again whatever the policy and grants say.
     pub fn asks_fresh(&self) -> bool {
-        self.approval_required || (!self.read.is_empty() && self.risk > RiskTier::LowWrite)
+        self.approval_required || !self.read.is_empty()
     }
 }
 
