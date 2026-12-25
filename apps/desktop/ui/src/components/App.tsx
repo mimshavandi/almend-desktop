@@ -1231,7 +1231,10 @@ function Shell({
   const frameUrl = useMemo(() => artifactFrameUrl(), []);
 
   // Opening an artifact adds its tab, or shows the one that is open; the others stay.
+  // A deliberate Open (the card, a tab) also gives the page the keyboard; the model's own changes never do.
+  const [focusRequest, setFocusRequest] = useState(0);
   const openArtifactById = useCallback((aid: Id) => {
+    setFocusRequest((n) => n + 1);
     const chatId = openIdRef.current;
     if (chatId !== null) setTabsByChat((m) => ({ ...m, [chatId]: addTab(m[chatId] ?? [], aid) }));
     setArtifactOpened(true);
@@ -1854,6 +1857,7 @@ function Shell({
           detail={openArtifact === null ? null : (artifactDetails[openArtifact] ?? null)}
           frameUrl={frameUrl}
           onOpen={openArtifactById}
+          focusRequest={focusRequest}
           onRestore={(aid, n) => void restoreArtifact(aid, n)}
           onFix={(prompt) => void send(prompt)}
           busy={chat.awaiting || chat.streamingId !== null}

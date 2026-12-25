@@ -38,6 +38,8 @@ export interface ArtifactPaneProps {
   /** Frame shell on the artifact origin (see `artifactFrameUrl`). */
   frameUrl: string;
   onOpen: (id: Id) => void;
+  /** Counts deliberate Opens (the card's Open, a tab): each gives the page the keyboard. */
+  focusRequest?: number;
   onRestore: (id: Id, n: number) => void;
   /** "Ask to fix": the prompt is sent as the user's next message. */
   onFix: (prompt: string) => void;
@@ -278,6 +280,7 @@ export function ArtifactPane(p: ArtifactPaneProps) {
           allowNetwork: (id) => network.current.has(id),
           theme: appTheme,
           onAllowNetwork: (id) => network.current.add(id),
+          onKeys: () => setKeysHint(true),
           onShow: (a, v) =>
             setShown({ id: a.id, n: v.n, asks: askedCapabilities(v.capabilities ?? [], usesArtifactWebview) }),
           madeBy: (v) => {
@@ -361,9 +364,36 @@ export function ArtifactPane(p: ArtifactPaneProps) {
 
   useEffect(() => {
     if (viewRef.current !== null && p.detail !== null) {
-      void viewRef.current.setArtifact(p.detail as SandboxArtifact);
+      void viewRef.current.setArtifact(p.detail as SandboxArtifact).then(() => {
+        // After a deliberate Open, once the page is there.
+        if (wantFocus.current) {
+          wantFocus.current = false;
+          viewRef.current?.focusContent();
+        }
+      });
     }
   }, [p.detail, viewReady]);
+
+  // Each deliberate Open gives the content the keyboard; the first value is the pane's own start.
+  const wantFocus = useRef(false);
+  const seenFocusRequest = useRef(p.focusRequest ?? 0);
+  useEffect(() => {
+    const n = p.focusRequest ?? 0;
+    if (n === seenFocusRequest.current) return;
+    seenFocusRequest.current = n;
+    if (viewRef.current !== null && p.detail !== null) viewRef.current.focusContent();
+    else wantFocus.current = true;
+  }, [p.focusRequest, p.detail]);
+
+  // A page that listens for keys only hears them once the frame has focus, which a click gives
+  // it. Until focus leaves this page for the frame, say so; a new render asks again.
+  const [keysHint, setKeysHint] = useState(false);
+  useEffect(() => {
+    if (!keysHint) return;
+    const gone = () => setKeysHint(false);
+    window.addEventListener("blur", gone);
+    return () => window.removeEventListener("blur", gone);
+  }, [keysHint]);
 
   /**
    * Shows version `n` (menu, shortcuts) and says so: "Showing v2 of 3". A step the frame
@@ -518,6 +548,11 @@ export function ArtifactPane(p: ArtifactPaneProps) {
             // The version shown, as the menu's Versions list names it (end-to-end tests read it).
             data-version-label={shownLabel}
           />
+          {keysHint && hasDetail && (
+            <p className="artifact-keys-hint" role="status" data-testid="artifact-keys-hint">
+              Click the page to use the keyboard
+            </p>
+          )}
           {viewRef.current !== null &&
             p.detail !== null &&
             shown?.id === p.detail.id &&

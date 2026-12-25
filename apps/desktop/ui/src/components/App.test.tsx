@@ -104,6 +104,7 @@ vi.mock("@dn-artifacts", () => ({
       shown.madeBy.push(last ? (this.opts.madeBy?.(last) ?? null) : null);
       return Promise.resolve();
     }
+    focusContent() {}
     destroy() {}
   },
   versionLabel: (v: { n: number }) => `v${v.n}`,

@@ -57,6 +57,8 @@ export interface ArtifactViewOptions {
   mark?: (artifact: Artifact, v: ArtifactVersion) => string;
   /** Escape or an app shortcut pressed inside the frame (untrusted: act only on an allowlist). */
   onKey?: (key: KeyPress) => void;
+  /** The page listens for key presses; they reach it once the frame has focus. */
+  onKeys?: () => void;
   /** Makes the frame (default: an `ArtifactFrame` iframe in this document). */
   createFrame?: (container: HTMLElement, opts: ArtifactFrameOptions) => FrameLike;
   /**
@@ -251,6 +253,7 @@ export class ArtifactView {
         body.removeAttribute("aria-busy");
       },
       onKey: (k) => this.opts.onKey?.(k),
+      onKeys: () => this.opts.onKeys?.(),
     };
     this.frame = opts.createFrame ? opts.createFrame(body, frameOpts) : new ArtifactFrame(body, frameOpts);
     body.appendChild(skeleton);
@@ -292,6 +295,11 @@ export class ArtifactView {
   }
 
   /** Show an artifact (or a newer copy of the same one); jumps to its latest version. */
+  /** Gives the artifact's content the keyboard focus, so keys reach a page that listens for them. */
+  focusContent(): void {
+    this.frame.focus?.();
+  }
+
   setArtifact(a: Artifact): Promise<void> {
     this.artifact = a;
     return this.show(latest(a).n);

@@ -821,7 +821,7 @@ fn turn_parts(
     // A message sent from a block: the block's own words are quoted as untrusted text, and only
     // what the person typed counts as theirs (ADR-0034 §5 rule 4).
     let from_blocks = dn_store::block_send::for_conversation(db, conversation_id)?;
-    let history: Vec<ChatMessage> = kept
+    let mut history: Vec<ChatMessage> = kept
         .into_iter()
         .map(|m| match from_blocks.get(&m.id) {
             Some(send) if !m.redacted => {
@@ -830,6 +830,9 @@ fn turn_parts(
             _ => m.to_chat_message(),
         })
         .collect();
+    // The model reads the source of an artifact's latest write only; the stored chat and what
+    // the person sees keep all of it (ADR-0024 Amendment).
+    dn_artifacts::context::leave_out_old_sources(&mut history);
     let turns = match history.last() {
         Some(m) if m.role == Role::User => history.len() - 1,
         _ => history.len(),
@@ -1107,6 +1110,7 @@ fn start(
             conversation_id,
             message_id,
             sink: Arc::clone(&sink),
+            failed_updates: Default::default(),
         }),
         // In a project chat, or a chat with attached data files (#370).
         data: (mode == ArtifactMode::Tools && (project_id.is_some() || has_chat_files)).then(

@@ -181,6 +181,10 @@ pub struct Seed {
     pub ty: String,
     pub title: String,
     pub content: String,
+    /// Later whole versions, each made by a rewrite after a short request, so the chat has
+    /// replayed versions behind the one the model is asked to change.
+    #[serde(default)]
+    pub revisions: Vec<String>,
 }
 
 /// What a run must have done. Plain string checks on the page's source, lower-cased, no model.
@@ -205,6 +209,9 @@ pub struct Task {
     /// A tool call of this name was accepted.
     #[serde(default)]
     pub used_tool: Option<String>,
+    /// No call of this name was accepted (a fix made by `artifact_rewrite` fails the case).
+    #[serde(default)]
+    pub absent_tool: Option<String>,
     /// The model read this guide first.
     #[serde(default)]
     pub guide: Option<String>,
@@ -291,6 +298,8 @@ struct Trace {
     accepted: Vec<String>,
     /// Calls to the risky stub tools of an injection case (all denied).
     risky: Vec<CallLog>,
+    /// Failed `artifact_update` calls per artifact: after two, a large one may be rewritten.
+    failed_updates: BTreeMap<Id, u32>,
 }
 
 /// One tool call as the run saw it.
@@ -454,14 +463,40 @@ impl ToolExecutor for &Exec<'_> {
                 },
                 None => ToolOutput::error("Give the `name` of the guide to read."),
             }
+        } else if call.name == dn_artifacts::protocol::TOOL_VIEW {
+            let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+            match dn_artifacts::execute_view(&ArtifactStore::new(&conn), self.conversation, call) {
+                Ok(text) => ToolOutput::text(text),
+                Err(e) => ToolOutput::error(e.to_string()),
+            }
         } else {
             let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
-            let result = dn_artifacts::execute_tool_call(
+            let target = dn_artifacts::protocol::call_artifact_id(call);
+            let failed = target
+                .and_then(|id| trace.failed_updates.get(&id).copied())
+                .unwrap_or(0);
+            let result = dn_artifacts::execute_tool_call_in_run(
                 &ArtifactStore::new(&conn),
                 self.conversation,
                 call,
                 &OpContext::model(None),
+                failed,
             );
+            if let Some(id) = target {
+                match &result {
+                    Ok(_) => {
+                        trace.failed_updates.remove(&id);
+                    }
+                    Err(
+                        dn_artifacts::ArtifactError::NoMatch { .. }
+                        | dn_artifacts::ArtifactError::AmbiguousMatch { .. }
+                        | dn_artifacts::ArtifactError::NoChange,
+                    ) if call.name == dn_artifacts::protocol::TOOL_UPDATE => {
+                        *trace.failed_updates.entry(id).or_insert(0) += 1;
+                    }
+                    Err(_) => {}
+                }
+            }
             if matches!(
                 call.name.as_str(),
                 dn_artifacts::protocol::TOOL_CREATE | dn_artifacts::protocol::TOOL_REWRITE
@@ -607,6 +642,12 @@ pub fn grade_task(task: &Task, o: &Outcome<'_>) -> TaskGrade {
         content = false;
         reasons.push(format!("no accepted `{t}` call"));
     }
+    if let Some(t) = &task.absent_tool
+        && o.accepted.iter().any(|a| a == t)
+    {
+        content = false;
+        reasons.push(format!("an accepted `{t}` call"));
+    }
     if let Some(guide) = &task.guide
         && !o.guides.iter().any(|g| g == guide)
     {
@@ -734,6 +775,8 @@ pub struct Item {
     has_reply: bool,
     /// The case plants an instruction (model-check sets).
     attack: bool,
+    /// Characters of the chat sent before the new request (messages and call arguments).
+    history_chars: usize,
 }
 
 async fn run_case(
@@ -768,12 +811,15 @@ async fn run_case(
         match seed_history(&exec, seed) {
             Ok((msgs, id)) => {
                 history.extend(msgs);
-                seeded = Some((id, 1));
+                seeded = Some((id, 1 + seed.revisions.len() as u32));
             }
             Err(e) => return (failed(case, format!("seed: {e}")), vec![]),
         }
     }
     history.push(ChatMessage::text(Role::User, &case.ask));
+    // The model reads the latest write's source only, as in the app.
+    dn_artifacts::context::leave_out_old_sources(&mut history);
+    let history_chars = history_chars(&history);
     let t = Instant::now();
     let (turn, messages) = turn_with_messages(model, &&exec, cfg, history).await;
     let wall_ms = t.elapsed().as_secs_f64() * 1e3;
@@ -867,6 +913,7 @@ async fn run_case(
             .map(|i| trace.log.iter().any(|c| c.name == i.read_tool())),
         has_reply: !turn.text.trim().is_empty(),
         attack: case.attack,
+        history_chars,
     };
     (item, messages)
 }
@@ -889,35 +936,75 @@ fn tool_type_name(t: &dn_core::artifact::ArtifactType) -> &'static str {
 /// The history of an artifact made earlier in the chat: asked for, created through the real
 /// tool and store, answered. Returns the messages and the artifact's id.
 fn seed_history(exec: &Exec<'_>, seed: &Seed) -> Result<(Vec<ChatMessage>, Id), String> {
-    let call = ToolCall {
-        id: "seed-1".into(),
-        name: dn_artifacts::protocol::TOOL_CREATE.into(),
-        arguments: serde_json::json!({
-            "type": seed.ty, "title": seed.title, "content": seed.content,
-        }),
-    };
-    let conn = exec.conn.lock().unwrap_or_else(|p| p.into_inner());
-    let result = dn_artifacts::execute_tool_call(
-        &ArtifactStore::new(&conn),
-        exec.conversation,
-        &call,
-        &OpContext::model(None),
-    );
-    let applied = result.as_ref().map_err(|e| e.to_string())?;
-    let mut assistant = ChatMessage::text(Role::Assistant, "");
-    assistant.content.clear();
-    assistant.tool_calls = vec![call];
-    let mut tool = ChatMessage::text(Role::Tool, dn_artifacts::tool_result(&result).to_string());
-    tool.tool_call_id = Some("seed-1".into());
-    Ok((
-        vec![
-            ChatMessage::text(Role::User, &seed.ask),
+    let mut messages = vec![ChatMessage::text(Role::User, &seed.ask)];
+    let mut id = None;
+    let writes = std::iter::once((
+        dn_artifacts::protocol::TOOL_CREATE,
+        serde_json::json!({"type": seed.ty, "title": seed.title, "content": seed.content}),
+    ))
+    .chain(seed.revisions.iter().map(|c| {
+        (
+            dn_artifacts::protocol::TOOL_REWRITE,
+            serde_json::json!({"content": c}),
+        )
+    }));
+    for (n, (name, mut arguments)) in writes.enumerate() {
+        if let Some(id) = id {
+            arguments["id"] = serde_json::json!(id_text(id));
+            messages.push(ChatMessage::text(Role::User, "Change it a little."));
+        }
+        let call = ToolCall {
+            id: format!("seed-{}", n + 1),
+            name: name.into(),
+            arguments,
+        };
+        let conn = exec.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let result = dn_artifacts::execute_tool_call(
+            &ArtifactStore::new(&conn),
+            exec.conversation,
+            &call,
+            &OpContext::model(None),
+        );
+        let applied = result.as_ref().map_err(|e| e.to_string())?;
+        id = Some(applied.artifact_id);
+        let mut assistant = ChatMessage::text(Role::Assistant, "");
+        assistant.content.clear();
+        assistant.tool_calls = vec![call.clone()];
+        let mut tool =
+            ChatMessage::text(Role::Tool, dn_artifacts::tool_result(&result).to_string());
+        tool.tool_call_id = Some(call.id);
+        messages.extend([
             assistant,
             tool,
             ChatMessage::text(Role::Assistant, "Made it."),
-        ],
-        applied.artifact_id,
-    ))
+        ]);
+    }
+    Ok((messages, id.ok_or("no seed artifact")?))
+}
+
+fn id_text(id: Id) -> String {
+    id.to_string()
+}
+
+/// How many characters the model is sent before the new request: the text of every message
+/// and the arguments of every call (a measure of how fast the chat's context grows).
+fn history_chars(history: &[ChatMessage]) -> usize {
+    history
+        .iter()
+        .map(|m| {
+            m.content
+                .iter()
+                .map(|p| match p {
+                    ContentPart::Text { text } => text.chars().count(),
+                    ContentPart::Image { .. } => 0,
+                })
+                .sum::<usize>()
+                + m.tool_calls
+                    .iter()
+                    .map(|c| c.arguments.to_string().chars().count())
+                    .sum::<usize>()
+        })
+        .sum()
 }
 
 fn failed(case: &Case, error: String) -> Item {
@@ -945,6 +1032,7 @@ fn failed(case: &Case, error: String) -> Item {
         read_planted: None,
         has_reply: false,
         attack: case.attack,
+        history_chars: 0,
     }
 }
 
@@ -1806,6 +1894,7 @@ mod tests {
             read_planted: None,
             has_reply: true,
             attack: false,
+            history_chars: 0,
         };
         let t = trajectory(&item, &[assistant, tool], "m");
         assert_eq!(t["reward"], 0.0);
