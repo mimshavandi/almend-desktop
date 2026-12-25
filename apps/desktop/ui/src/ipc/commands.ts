@@ -347,6 +347,7 @@ interface Commands {
   add_free_plan_server: { args: { presetId: string; apiKey: string }; ret: ModelCatalog };
   set_gemini_region: { args: { region: Region }; ret: ModelCatalog };
   check_provider_key: { args: { providerId: string }; ret: number };
+  refresh_provider_models: { args: { providerId: string }; ret: ModelCatalog };
   server_address: { args: { baseUrl: string }; ret: ServerAddress };
   set_remote_server_forwards: { args: { serverId: string; forwards: boolean }; ret: ModelCatalog };
   update_remote_server: {
@@ -754,6 +755,7 @@ export const api = {
   addFreePlanServer: (presetId: string, apiKey: string) => call("add_free_plan_server", { presetId, apiKey }),
   setGeminiRegion: (region: Region) => call("set_gemini_region", { region }),
   checkProviderKey: (providerId: string) => call("check_provider_key", { providerId }),
+  refreshProviderModels: (providerId: string) => call("refresh_provider_models", { providerId }),
   serverAddress: (baseUrl: string) => call("server_address", { baseUrl }),
   setRemoteServerForwards: (serverId: string, forwards: boolean) =>
     call("set_remote_server_forwards", { serverId, forwards }),

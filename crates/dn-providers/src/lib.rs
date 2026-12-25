@@ -16,6 +16,7 @@ mod endpoint;
 mod gemini;
 mod http;
 pub mod limits;
+pub mod listing;
 mod openai;
 pub mod policy;
 pub mod presets;

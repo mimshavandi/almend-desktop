@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 pub(crate) struct Anthropic(pub Arc<Inner>);
 
-const API_VERSION: &str = "2023-06-01";
+pub(crate) const API_VERSION: &str = "2023-06-01";
 const DEFAULT_MAX_TOKENS: u32 = 8192;
 
 /// `thinking` is never dropped and retried: an Off request could then think, and a refused
@@ -520,11 +520,13 @@ impl ProviderAdapter for Anthropic {
                 .ok_or_else(|| bad_response(id, "models: missing `data`"))?;
             Ok(data
                 .iter()
+                // A retired model no longer answers.
+                .filter(|m| m["lifecycle"].as_str() != Some("retired"))
                 .filter_map(|m| {
                     Some(ModelInfo {
                         id: m["id"].as_str()?.into(),
                         display_name: m["display_name"].as_str().map(Into::into),
-                        context_window: None,
+                        context_window: m["max_input_tokens"].as_u64().map(|n| n as u32),
                         methods: vec![],
                         tool_calls: None,
                         embedding: None,

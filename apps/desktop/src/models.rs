@@ -14,7 +14,7 @@ use dn_core::model::{Capability, ModelRef, Readiness};
 use dn_core::{CoreError, RecoveryAction};
 use dn_providers::{ProviderAdapter, ProviderConfig, ProviderKind, SourceEntry};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
@@ -30,6 +30,12 @@ pub struct ModelRegistry {
     providers: Mutex<Providers>,
     /// The OpenAI-compatible servers in settings (kept in step by `AppState::save_settings`).
     remotes: Mutex<Vec<RemoteServer>>,
+    /// Each provider's listed chat models (settings `provider_models`, kept in step by
+    /// `AppState::save_settings`).
+    provider_models: Mutex<BTreeMap<String, Vec<String>>>,
+    /// Why listing a provider's models failed last, until it next succeeds (provider id →
+    /// message). Shown with a retry; never replaced by a built-in list.
+    listing_errors: Mutex<HashMap<String, String>>,
     /// Catalogue models on this device (llama.cpp); `None` in tests that don't need them.
     pub local: Option<Arc<crate::local::LocalModels>>,
 }
@@ -131,6 +137,34 @@ impl ModelRegistry {
                 }
             }
         }
+    }
+
+    /// Replaces each provider's listed models (after every settings save).
+    pub fn set_provider_models(&self, models: &BTreeMap<String, Vec<String>>) {
+        *lock(&self.provider_models) = models.clone();
+    }
+
+    /// Records the outcome of listing a provider's models: `None` clears the error.
+    pub fn set_listing_error(&self, provider_id: &str, error: Option<String>) {
+        let mut e = lock(&self.listing_errors);
+        match error {
+            Some(m) => e.insert(provider_id.to_string(), m),
+            None => e.remove(provider_id),
+        };
+    }
+
+    /// Whether a provider's models have been listed (or listing failed) since the key was
+    /// saved; one that hasn't is listed when the Models list next opens.
+    pub fn listed(&self, provider_id: &str) -> bool {
+        lock(&self.provider_models).contains_key(provider_id)
+            || lock(&self.listing_errors).contains_key(provider_id)
+    }
+
+    fn listed_models(&self, provider_id: &str) -> Vec<String> {
+        lock(&self.provider_models)
+            .get(provider_id)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Replaces the known OpenAI-compatible servers (after every settings save). Cached
@@ -349,11 +383,11 @@ impl ModelRegistry {
         }
         for p in PROVIDERS {
             let ready = keys.saved(p.id);
-            for m in p.suggested_models {
+            for m in self.listed_models(p.id) {
                 out.push(SourceEntry {
                     model: ModelRef::Byok {
                         provider_id: p.id.into(),
-                        model_id: (*m).into(),
+                        model_id: m,
                     },
                     capabilities: vec![Capability::Chat],
                     readiness: if ready {
@@ -439,8 +473,6 @@ pub struct ProviderDef {
     /// The provider's own terms, linked from the consent question (#484).
     pub terms_url: &'static str,
     pub kind: ProviderKind,
-    /// Model ids offered once a key is set (`list_models` can extend this later).
-    pub suggested_models: &'static [&'static str],
 }
 
 pub const PROVIDERS: &[ProviderDef] = &[
@@ -449,21 +481,18 @@ pub const PROVIDERS: &[ProviderDef] = &[
         name: "Anthropic",
         terms_url: "https://www.anthropic.com/legal/commercial-terms",
         kind: ProviderKind::Anthropic,
-        suggested_models: &["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
     },
     ProviderDef {
         id: "openai",
         name: "OpenAI",
         terms_url: "https://openai.com/policies/business-terms/",
         kind: ProviderKind::OpenAi,
-        suggested_models: &["gpt-5", "gpt-5-mini"],
     },
     ProviderDef {
         id: "gemini",
         name: "Google Gemini",
         terms_url: "https://ai.google.dev/gemini-api/terms",
         kind: ProviderKind::Gemini,
-        suggested_models: &["gemini-2.5-pro", "gemini-2.5-flash"],
     },
 ];
 
@@ -498,6 +527,9 @@ pub struct ProviderInfo {
     pub name: String,
     pub key: KeyState,
     pub terms_url: String,
+    /// Why listing this provider's models failed, if it did: the Models screen shows it
+    /// with a retry.
+    pub models_error: Option<String>,
 }
 
 /// An OpenAI-compatible server as the settings screen shows it.
@@ -619,13 +651,14 @@ pub fn catalog(
             name: p.name.into(),
             key: keys.state(p.id),
             terms_url: p.terms_url.into(),
+            models_error: lock(&registry.listing_errors).get(p.id).cloned(),
         })
         .collect();
     for (p, info) in PROVIDERS.iter().zip(&providers) {
         if info.key != KeyState::Saved {
             continue;
         }
-        for m in p.suggested_models {
+        for m in registry.listed_models(p.id) {
             models.push(ModelOption {
                 label: format!("{} · {m}", p.name),
                 available: true,
@@ -730,6 +763,18 @@ mod tests {
         assert_eq!(ids, ["chat", "fast", "embed"]);
 
         keys.set("anthropic", &Secret::new("x")).unwrap();
+        // Not listed yet: no models, and none made up.
+        let c = catalog(
+            &reg,
+            "test",
+            &check(&keys, &Settings::default()),
+            &Settings::default(),
+        );
+        assert!(c.models.iter().all(|m| m.source != ModelSource::Byok));
+        reg.set_provider_models(&BTreeMap::from([(
+            "anthropic".to_string(),
+            vec!["claude-opus-5-5".to_string()],
+        )]));
         let c = catalog(
             &reg,
             "test",
@@ -741,13 +786,40 @@ mod tests {
             .iter()
             .filter(|m| m.source == ModelSource::Byok)
             .collect();
-        assert!(!byok.is_empty());
+        assert_eq!(
+            byok.iter().map(|m| m.model_ref.as_str()).collect::<Vec<_>>(),
+            ["byok:anthropic:claude-opus-5-5"]
+        );
         assert!(byok.iter().all(|m| m.available));
         assert!(
             c.providers
                 .iter()
                 .any(|p| p.id == "anthropic" && p.key == KeyState::Saved)
         );
+    }
+
+    #[test]
+    fn a_failed_listing_is_shown_and_keeps_the_last_list() {
+        let keys = Keys::memory();
+        keys.set("openai", &Secret::new("x")).unwrap();
+        let reg = ModelRegistry::default();
+        reg.set_provider_models(&BTreeMap::from([(
+            "openai".to_string(),
+            vec!["gpt-5.2".to_string()],
+        )]));
+        reg.set_listing_error("openai", Some("Couldn't list OpenAI's models: offline".into()));
+        let settings = Settings::default();
+        let c = catalog(&reg, "test", &check(&keys, &settings), &settings);
+        let openai = c.providers.iter().find(|p| p.id == "openai").unwrap();
+        assert_eq!(
+            openai.models_error.as_deref(),
+            Some("Couldn't list OpenAI's models: offline")
+        );
+        assert!(c.models.iter().any(|m| m.model_ref == "byok:openai:gpt-5.2"));
+        assert!(reg.listed("openai") && !reg.listed("gemini"));
+        reg.set_listing_error("openai", None);
+        let c = catalog(&reg, "test", &check(&keys, &settings), &settings);
+        assert!(c.providers.iter().all(|p| p.models_error.is_none()));
     }
 
     #[test]

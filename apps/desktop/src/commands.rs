@@ -787,6 +787,7 @@ pub async fn list_models(state: AppStateRef<'_>) -> IpcResult<ModelCatalog> {
         Ok(c) => c,
         Err(_) => Arc::new(KeyCheck::checking()),
     };
+    list_unlisted(&state, &check).await?;
     blocking(&state, move |s| catalog_with(s, &settings, &check)).await
 }
 
@@ -801,7 +802,19 @@ pub async fn check_keys(state: AppStateRef<'_>) -> IpcResult<ModelCatalog> {
     })
     .await?;
     let check = crate::secrets::answer(pending).await;
+    list_unlisted(&state, &check).await?;
     blocking(&state, move |s| catalog_with(s, &settings, &check)).await
+}
+
+/// Lists the models of each provider whose key is saved but whose models haven't been
+/// listed yet (a key saved before lists came from the provider).
+async fn list_unlisted(state: &AppStateRef<'_>, check: &KeyCheck) -> IpcResult<()> {
+    for p in models::PROVIDERS {
+        if check.saved(p.id) && !state.models.listed(p.id) {
+            list_provider_models(state, p.id).await?;
+        }
+    }
+    Ok(())
 }
 
 fn known_provider(provider_id: &str) -> IpcResult<()> {
@@ -823,13 +836,16 @@ pub async fn set_provider_key(
             "Paste the key as one line without spaces.",
         ));
     }
+    let id = provider_id.clone();
     blocking(&state, move |s| {
-        region_given(&provider_id, &s.settings()?)?;
-        s.keys.set(&provider_id, &Secret::new(key))?;
-        s.models.invalidate(&provider_id);
-        catalog(s)
+        region_given(&id, &s.settings()?)?;
+        s.keys.set(&id, &Secret::new(key))?;
+        s.models.invalidate(&id);
+        Ok(())
     })
-    .await
+    .await?;
+    list_provider_models(&state, &provider_id).await?;
+    blocking(&state, |s| catalog(s)).await
 }
 
 /// Gemini's free-tier terms depend on where the person is (#854): its key is saved only
@@ -882,6 +898,67 @@ pub async fn check_provider_key(state: AppStateRef<'_>, provider_id: String) -> 
         e => IpcError::new("provider_failed", e.to_string()),
     })?;
     Ok(list.len())
+}
+
+/// How long listing a provider's models may take before it counts as failed.
+const LISTING_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Lists `provider_id`'s chat models with the saved key and keeps them in settings. A
+/// failure is recorded for the Models screen (shown with a retry) and the last list stays:
+/// nothing is put in its place.
+async fn list_provider_models(state: &AppStateRef<'_>, provider_id: &str) -> IpcResult<()> {
+    let def =
+        models::provider(provider_id).ok_or_else(|| IpcError::invalid("Unknown provider."))?;
+    let id = provider_id.to_string();
+    let key = blocking(state, move |s| Ok(s.keys.get(&id)?)).await?;
+    let Some(key) = key else {
+        return Ok(());
+    };
+    let listed = async {
+        let adapter = dn_providers::build(
+            dn_providers::ProviderConfig::new(provider_id, def.kind).with_key(key),
+        )
+        .map_err(|e| e.to_string())?;
+        match tokio::time::timeout(LISTING_WAIT, adapter.list_models()).await {
+            Err(_) => Err(format!("{} didn't answer in time.", def.name)),
+            Ok(Err(dn_core::CoreError::ModelUnavailable { user_message, .. })) => Err(user_message),
+            Ok(Err(e)) => Err(e.to_string()),
+            Ok(Ok(list)) => Ok(dn_providers::listing::chat_models(def.kind, list)
+                .into_iter()
+                .map(|m| m.id)
+                .collect::<Vec<_>>()),
+        }
+    }
+    .await;
+    let id = provider_id.to_string();
+    let name = def.name;
+    blocking(state, move |s| {
+        match listed {
+            Ok(ids) => {
+                let mut settings = s.settings()?;
+                settings.provider_models.insert(id.clone(), ids);
+                s.save_settings(&settings)?;
+                s.models.set_listing_error(&id, None);
+            }
+            Err(e) => s
+                .models
+                .set_listing_error(&id, Some(format!("Couldn't list {name}'s models: {e}"))),
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// Lists a provider's models again (Settings › Models "Refresh", and the retry after a
+/// failure).
+#[tauri::command]
+pub async fn refresh_provider_models(
+    state: AppStateRef<'_>,
+    provider_id: String,
+) -> IpcResult<ModelCatalog> {
+    known_provider(&provider_id)?;
+    list_provider_models(&state, &provider_id).await?;
+    blocking(&state, |s| catalog(s)).await
 }
 
 /// Removes the key from the key store at once. It is held in memory for

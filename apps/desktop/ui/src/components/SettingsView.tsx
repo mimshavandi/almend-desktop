@@ -1,4 +1,4 @@
-import { Activity, BookMarked, Blocks, Boxes, Cpu, ExternalLink, Info, KeyRound, List, Mic, MonitorSmartphone, Plus, SlidersHorizontal, Sparkles, Trash2, Wrench } from "lucide-react";
+import { Activity, BookMarked, Blocks, Boxes, Cpu, ExternalLink, Info, KeyRound, List, Mic, RefreshCw, MonitorSmartphone, Plus, SlidersHorizontal, Sparkles, Trash2, Wrench } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { Api } from "../ipc/commands";
 import { AlmendLockup } from "./AlmendLogo";
@@ -795,6 +795,20 @@ export function ProvidersCard({
     }
   };
 
+  const refresh = async (p: ProviderInfo) => {
+    setBusy(`refresh:${p.id}`);
+    try {
+      const c = await api.refreshProviderModels(p.id);
+      onCatalog(c);
+      const failed = c.providers.find((x) => x.id === p.id)?.models_error ?? null;
+      if (failed === null) toast({ tone: "success", title: `${p.name}'s models are up to date.` });
+    } catch (e) {
+      toast({ tone: "error", title: `${p.name}: ${errorMessage(e)}` });
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const removeKey = async (p: ProviderInfo) => {
     setBusy(`remove:${p.id}`);
     try {
@@ -876,6 +890,24 @@ export function ProvidersCard({
                       <span className="dn-help">{use.detail}</span>
                     </span>
                   )}
+                  {p.key === "saved" && p.models_error !== null && (
+                    <InlineMessage
+                      tone="error"
+                      action={
+                        <Button
+                          size="sm"
+                          aria-busy={busy === `refresh:${p.id}`}
+                          onClick={() => {
+                            if (busy === null) void refresh(p);
+                          }}
+                        >
+                          Retry
+                        </Button>
+                      }
+                    >
+                      {p.models_error}
+                    </InlineMessage>
+                  )}
                 </div>
                 <div className="compact-icons">
                   <IconButton
@@ -895,6 +927,18 @@ export function ProvidersCard({
                       }}
                     >
                       <Activity {...ICON} aria-hidden="true" />
+                    </IconButton>
+                  )}
+                  {p.key === "saved" && (
+                    <IconButton
+                      size="sm"
+                      label={`Refresh ${p.name}'s models`}
+                      aria-busy={busy === `refresh:${p.id}`}
+                      onClick={() => {
+                        if (busy === null) void refresh(p);
+                      }}
+                    >
+                      <RefreshCw {...ICON} aria-hidden="true" />
                     </IconButton>
                   )}
                   {models > 0 && (

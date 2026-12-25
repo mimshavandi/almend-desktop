@@ -767,6 +767,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::free_plan_presets,
             commands::set_gemini_region,
             commands::check_provider_key,
+            commands::refresh_provider_models,
             remote::refresh_remote_server,
             remote::remove_remote_server,
             remote::restore_remote_server,
