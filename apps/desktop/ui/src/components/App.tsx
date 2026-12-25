@@ -49,7 +49,7 @@ import { CloudConsentDialog } from "./CloudConsentDialog";
 import { AddonView } from "./AddonView";
 import { resetAt, type RateLimit } from "./RateLimited";
 import { ChatView, type ArtifactCardInfo } from "./ChatView";
-import { ChatModelPicker } from "./ChatModelPicker";
+import { ChatModelPicker, pickerGroups } from "./ChatModelPicker";
 import { ChatTitle } from "./ChatTitle";
 import { usePresets } from "./FreePlans";
 import { ProjectHome, type SettingsTarget } from "./ProjectHome";
@@ -236,7 +236,7 @@ function Shell({
   // A switch waiting for the consent dialog, with the chat it is for.
   const [pendingSwitch, setPendingSwitch] = useState<{ ref: string; id: Id | null } | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const pickModelRef = useRef<(ref: string, id: Id | null) => Promise<void>>(async () => undefined);
+  const pickModelRef = useRef<(ref: string, id: Id | null) => Promise<boolean>>(async () => false);
   // The chat's own model can't answer (gone, or no key): the error offers the picker (#878).
   const [modelGone, setModelGone] = useState(false);
   const failed = (e: unknown) => {
@@ -949,13 +949,19 @@ function Shell({
       const turn = await api.regenerate(id, onEvent);
       dispatch({ kind: "turn_started", conversationId: id, turn, at: Date.now() });
       noteAnswerSkill(turn);
+      // With versions on the new answer is one more version: its "n of m" comes from the store.
+      refreshVersions();
+      void api.listMessages(id).then(
+        (messages) => dispatch({ kind: "versions", conversationId: id, messages }),
+        () => undefined, // The reload after the answer shows them too.
+      );
     } catch (e) {
       dispatch({ kind: "turn_failed" });
       await showRunningOrFail(id, e);
     } finally {
       retrying.current = false;
     }
-  }, [api, chat.conversationId, chat.awaiting, chat.streamingId, onEvent, noteAnswerSkill]);
+  }, [api, chat.conversationId, chat.awaiting, chat.streamingId, onEvent, noteAnswerSkill, refreshVersions]);
 
   /** Edits a sent message and answers it; null once started, or why it couldn't be saved. */
   const editMessage = useCallback(
@@ -986,14 +992,15 @@ function Shell({
 
   /** Shows another version with its answers; its place once shown, or null. */
   const chooseVersion = useCallback(
-    async (messageId: Id): Promise<MessageVersions | null> => {
+    async (messageId: Id): Promise<(MessageVersions & { model: string | null }) | null> => {
       const id = chat.conversationId;
       if (id === null) return null;
       try {
         await api.chooseVersion(id, messageId);
         const messages = await api.listMessages(id);
         dispatch({ kind: "open", conversationId: id, messages, summary: chat.summary, at: Date.now() });
-        return messages.find((m) => m.id === messageId)?.versions ?? null;
+        const shown = messages.find((m) => m.id === messageId);
+        return shown?.versions != null ? { ...shown.versions, model: shown.model } : null;
       } catch (e) {
         toast({ tone: "error", title: errorMessage(e) });
         return null;
@@ -1329,7 +1336,8 @@ function Shell({
   // for it or the Chat slot's.
   const chatModelRef =
     chat.conversationId === null ? (pendingModel ?? model) : (activeConversation?.model ?? model);
-  const pickModel = async (ref: string, id: Id | null = chat.conversationId) => {
+  // Resolves to whether the chat has the model now: a refused switch says why and is false.
+  const pickModel = async (ref: string, id: Id | null = chat.conversationId): Promise<boolean> => {
     const name = describeModel(ref, catalog)?.text ?? ref;
     try {
       if (id === null) {
@@ -1342,13 +1350,20 @@ function Shell({
       setError(null);
       setConsent(null);
       setAnnounce(`Switched this chat to ${name}.`);
+      return true;
     } catch (e) {
       failed(e);
       if (isIpcError(e) && e.consent?.server_id != null) {
         setPendingSwitch({ ref, id });
         setConsentOpen(true);
       }
+      return false;
     }
+  };
+  // "Retry with another model": the chat takes the model, then answers again with it.
+  const regenerateWith = async (ref: string) => {
+    if (chat.conversationId === null || chat.awaiting || chat.streamingId !== null) return;
+    if (await pickModel(ref)) await regenerate();
   };
   // "Use for new chats" in the chat's model picker: the New chats slot gets this model.
   const setNewChatsModel = async (ref: string, name: string) => {
@@ -1672,6 +1687,8 @@ function Shell({
             sentBlocks={sentBlocks}
             onStop={() => void stop()}
             onRegenerate={() => void regenerate()}
+            retryGroups={catalog === null ? undefined : pickerGroups(catalog, presets)}
+            onRetryWith={(ref) => void regenerateWith(ref)}
             versions={chatVersions}
             onEditMessage={editMessage}
             onChooseVersion={chooseVersion}

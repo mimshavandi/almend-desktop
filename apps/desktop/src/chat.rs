@@ -581,8 +581,10 @@ fn check_consent(
     }
 }
 
-/// Drops the answer after the last user message and answers it again. Refused while an
-/// answer is streaming, so the live answer is never truncated.
+/// Answers the last user message again. With message versions on, the new answer is a new
+/// version and the old one stays behind the arrows (ADR-0007 Amendment A); with them off it
+/// replaces the answer after the last user message. Refused while an answer is streaming, so
+/// the live answer is never truncated.
 pub fn regenerate(
     state: &Arc<AppState>,
     conversation_id: Id,
@@ -604,15 +606,21 @@ pub fn regenerate(
         let skill = turn_skill(state, &db, conversation_id)?;
         let read = check_consent(&db, conversation_id, &model)?;
         let grants_reset = reset_grants_on_model_change(state, conversation_id, &model);
-        if let Some(after) = msgs.get(last_user + 1) {
-            store::truncate_from(&db, conversation_id, after.id)?;
+        let after = msgs.get(last_user + 1).map(|m| m.id);
+        let versions = store::versions_on(&db)?;
+        // With versions off the old answer is dropped, as it always was.
+        if let (Some(after), false) = (after, versions) {
+            store::truncate_from(&db, conversation_id, after)?;
         }
         store::set_conversation_model(&db, conversation_id, &model.to_string())?;
-        let assistant = store::add_message(
-            &db,
-            conversation_id,
-            NewMessage::assistant_placeholder(Some(model.to_string())),
-        )?;
+        let placeholder = NewMessage::assistant_placeholder(Some(model.to_string()));
+        let assistant = match after {
+            // With versions on the old answer stays behind the arrows; the new one is shown.
+            Some(after) if versions => {
+                store::edit_message(&db, conversation_id, after, placeholder)?
+            }
+            _ => store::add_message(&db, conversation_id, placeholder)?,
+        };
         if let Some(s) = &skill {
             crate::skills::record_answer_skill(&db, conversation_id, assistant.id, s)?;
         }
@@ -2599,6 +2607,93 @@ mod tests {
         let shown = store::list_messages(&db, conv.id).unwrap();
         assert_eq!(shown[0].text(), "one");
         assert_eq!(shown[1].id, first.assistant_message.id);
+    }
+
+    /// With versions on, Retry keeps the first answer behind the arrows and shows the new one;
+    /// the model only sees the question once, and the old answer comes back when chosen.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn retry_makes_a_new_version_of_the_answer_when_versions_are_on() {
+        let st = state(0);
+        force_versions(&st, true);
+        let conv = st.create_conversation().unwrap();
+        let (_e, s1) = sink();
+        let first = send(&st, conv.id, "again".into(), s1).unwrap();
+        wait_idle(&st, conv.id).await;
+        let (_e, s2) = sink();
+        let second = regenerate(&st, conv.id, s2).unwrap();
+        assert_eq!(second.edit, None);
+        wait_idle(&st, conv.id).await;
+        {
+            let db = st.db().unwrap();
+            let shown = store::list_messages(&db, conv.id).unwrap();
+            assert_eq!(shown.len(), 2);
+            assert_eq!(shown[1].id, second.assistant_message.id);
+            assert_eq!(shown[1].status, MessageStatus::Complete);
+            assert_eq!(
+                shown[1].versions.as_ref().map(|v| (v.index, v.count)),
+                Some((2, 2))
+            );
+            assert_eq!(
+                shown[1].versions.as_ref().and_then(|v| v.previous),
+                Some(first.assistant_message.id)
+            );
+            // The old answer is kept whole, not truncated.
+            assert_eq!(store::list_all_messages(&db, conv.id).unwrap().len(), 3);
+        }
+        choose_version(&st, conv.id, first.assistant_message.id).unwrap();
+        let shown = store::list_messages(&st.db().unwrap(), conv.id).unwrap();
+        assert_eq!(shown[1].id, first.assistant_message.id);
+        assert_eq!(
+            shown[1].versions.as_ref().map(|v| (v.index, v.count)),
+            Some((1, 2))
+        );
+        // Another message continues from the version shown.
+        let (_e, s3) = sink();
+        send(&st, conv.id, "go on".into(), s3).unwrap();
+        wait_idle(&st, conv.id).await;
+        let shown = store::list_messages(&st.db().unwrap(), conv.id).unwrap();
+        assert_eq!(shown.len(), 4);
+        assert_eq!(shown[1].id, first.assistant_message.id);
+    }
+
+    /// Retry past the most versions a message keeps is refused clearly, nothing is dropped.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn retry_past_the_most_versions_is_refused_and_keeps_the_answer() {
+        let st = state(0);
+        force_versions(&st, true);
+        let conv = st.create_conversation().unwrap();
+        let (_e, s1) = sink();
+        send(&st, conv.id, "again".into(), s1).unwrap();
+        wait_idle(&st, conv.id).await;
+        for _ in 1..dn_store::chat::MAX_VERSIONS {
+            let (_e, s) = sink();
+            regenerate(&st, conv.id, s).unwrap();
+            wait_idle(&st, conv.id).await;
+        }
+        let before = store::list_messages(&st.db().unwrap(), conv.id).unwrap();
+        let (_e, s) = sink();
+        assert!(regenerate(&st, conv.id, s).is_err());
+        let after = store::list_messages(&st.db().unwrap(), conv.id).unwrap();
+        assert_eq!(before.len(), after.len());
+        assert_eq!(before[1].id, after[1].id);
+        assert_eq!(after[1].status, MessageStatus::Complete);
+    }
+
+    /// With versions off (a sync group with an older device), Retry replaces, as before.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn retry_replaces_the_answer_when_versions_are_off() {
+        let st = state(0);
+        force_versions(&st, false);
+        let conv = st.create_conversation().unwrap();
+        let (_e, s1) = sink();
+        send(&st, conv.id, "again".into(), s1).unwrap();
+        wait_idle(&st, conv.id).await;
+        let (_e, s2) = sink();
+        regenerate(&st, conv.id, s2).unwrap();
+        wait_idle(&st, conv.id).await;
+        let db = st.db().unwrap();
+        assert_eq!(store::list_all_messages(&db, conv.id).unwrap().len(), 2);
+        assert!(!store::holds_versions(&db).unwrap());
     }
 
     /// With versions off (a sync group with an older device), Edit replaces, as before.

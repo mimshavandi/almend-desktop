@@ -44,6 +44,9 @@ import { Badge, Button, ICON, IconButton, InlineMessage, Skeleton } from "./prim
 import { ApprovalCard, ToolCallCard, UnknownOutcomeCard } from "./ToolCards";
 import { useToast } from "./toast";
 import { UserMessage, type MessageFocus } from "./UserMessage";
+import { AnswerVersions } from "./AnswerVersions";
+import type { PickerGroup } from "./ChatModelPicker";
+import { RetryButton } from "./RetryButton";
 
 type UserActions = Omit<Parameters<typeof UserMessage>[0], "m" | "text">;
 
@@ -71,12 +74,16 @@ interface Props {
   onSend: (text: string) => Promise<boolean>;
   onStop: () => void;
   onRegenerate: () => void;
+  /** The models Retry can use instead (the picker's list); none: Retry has no arrow. */
+  retryGroups?: PickerGroup[] | undefined;
+  /** Answers again with `ref`, which the chat keeps. */
+  onRetryWith?: (ref: string) => void;
   /** Message versions in this chat: on or off, the devices to update, forks made on two devices. */
   versions?: ChatVersions | null;
   /** Edits a sent message; resolves to null once the answer started, or to why it couldn't be saved. */
   onEditMessage?: (id: Id, text: string) => Promise<string | null>;
   /** Shows another version; resolves to its place ("1 of 2") once shown, or null if it wasn't. */
-  onChooseVersion?: (id: Id) => Promise<MessageVersions | null>;
+  onChooseVersion?: (id: Id) => Promise<(MessageVersions & { model?: string | null }) | null>;
   /** Opens the Remove device confirmation for a device that holds versions back. */
   onRemoveDevice?: (d: BehindDevice) => void;
   /** Opens Settings at the device list. */
@@ -305,6 +312,34 @@ export function ChatView(p: Props) {
   // Where focus goes once a message is shown: the arrow used on the version switched to, or
   // Edit on the message an edit just sent.
   const [focusOn, setFocusOn] = useState<{ id: Id | "last-user"; what: MessageFocus } | null>(null);
+  // The versions of an answer: those of the first message after the question it answers, shown
+  // under the turn's last message (a run's steps are one answer).
+  const answerVersionsOf = (m: StoredMessage, shown: StoredMessage[], i: number) => {
+    if (m.role !== "assistant" || p.versions?.on !== true) return undefined;
+    if (shown[i + 1] !== undefined && shown[i + 1]?.role !== "user") return undefined;
+    let first = i;
+    while (first > 0 && shown[first - 1]?.role !== "user") first -= 1;
+    const root = shown[first];
+    return root?.versions != null && root.versions.count > 1 ? { root: root.id, versions: root.versions } : undefined;
+  };
+  const answerActions = (m: StoredMessage, shown: StoredMessage[], i: number): AnswerActions | undefined => {
+    const own = answerVersionsOf(m, shown, i);
+    if (own === undefined) return undefined;
+    return {
+      versions: own.versions,
+      busy: streaming || p.state.awaiting,
+      focus: focusOn !== null && focusOn.id === own.root && focusOn.what !== "edit" ? focusOn.what : undefined,
+      onFocused: () => setFocusOn(null),
+      onChoose: (id, via) => {
+        void p.onChooseVersion?.(id).then((v) => {
+          if (v === null) return;
+          setFocusOn({ id, what: via });
+          const model = v.model != null ? describeModel(v.model, p.catalog)?.text : undefined;
+          say(`Answer ${v.index} of ${v.count}${model !== undefined ? `, ${model}` : ""}`);
+        });
+      },
+    };
+  };
   const forkOf = (id: Id) => p.versions?.forks.find((f) => f.messages.includes(id))?.devices;
   const userActions = (m: StoredMessage): UserActions => {
     const target = focusOn !== null && (focusOn.id === m.id || (focusOn.id === "last-user" && m.id === lastUserId));
@@ -502,6 +537,12 @@ export function ChatView(p: Props) {
                   isLast={m.id === lastId}
                   canRetry={canRegenerate(p.state)}
                   onRetry={p.onRegenerate}
+                  retryWith={
+                    p.onRetryWith !== undefined && p.retryGroups !== undefined
+                      ? { groups: p.retryGroups, keepsOld: p.versions?.on === true, onPick: p.onRetryWith }
+                      : undefined
+                  }
+                  answerVersions={answerActions(m, shown, i)}
                   needsSize={p.contextNeeded?.[m.id]}
                   sizeSaved={p.contextSaved ?? []}
                   onSetContextSize={p.onSetContextSize}
@@ -834,6 +875,15 @@ function modelOnly(ref: string, catalog: ModelCatalog | null): string | undefine
   return text?.split(" · ").slice(1).join(" · ") || text;
 }
 
+/** What an answer needs to switch between its versions. */
+interface AnswerActions {
+  versions: MessageVersions;
+  busy: boolean;
+  focus: "previous" | "next" | undefined;
+  onFocused: () => void;
+  onChoose: (id: Id, via: "previous" | "next") => void;
+}
+
 export function Message({
   m,
   catalog,
@@ -841,6 +891,8 @@ export function Message({
   isLast,
   canRetry,
   onRetry,
+  retryWith,
+  answerVersions,
   summarising,
   activity = null,
   onStop,
@@ -875,6 +927,10 @@ export function Message({
   isLast: boolean;
   canRetry: boolean;
   onRetry: () => void;
+  /** The models Retry can use instead, in the picker's grouping. */
+  retryWith?: { groups: PickerGroup[]; keepsOld: boolean; onPick: (ref: string) => void } | undefined;
+  /** This answer has other versions (an earlier Retry): the arrows between them. */
+  answerVersions?: AnswerActions | undefined;
   /** The earlier messages are being summarised before this answer. */
   summarising: boolean;
   /** What the stream has shown so far for this answer, while it is being written. */
@@ -1130,10 +1186,21 @@ export function Message({
           >
             <Copy {...ICON} aria-hidden="true" />
           </IconButton>
+          {answerVersions !== undefined && <AnswerVersions {...answerVersions} />}
           {retry && m.status === "complete" && (
-            <IconButton size="sm" label="Retry" onClick={onRetry}>
-              <RotateCcw {...ICON} aria-hidden="true" />
-            </IconButton>
+            retryWith !== undefined ? (
+              <RetryButton
+                groups={retryWith.groups}
+                model={m.model}
+                keepsOld={retryWith.keepsOld}
+                onRetry={onRetry}
+                onRetryWith={retryWith.onPick}
+              />
+            ) : (
+              <IconButton size="sm" label="Retry" onClick={onRetry}>
+                <RotateCcw {...ICON} aria-hidden="true" />
+              </IconButton>
+            )
           )}
           {onReport !== undefined && (
             <IconButton size="sm" label="Report this answer" onClick={() => onReport(m.id)}>

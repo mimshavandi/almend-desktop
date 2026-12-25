@@ -1772,6 +1772,132 @@ describe("App", () => {
     expect(screen.queryByText("An answer is already streaming in this chat.")).toBeNull();
   });
 
+  describe("Retry keeps the answer before it, and Retry with another model", () => {
+    const usage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 };
+
+    /** Opens the arrow's menu the way a keyboard does. */
+    async function openRetryMenu() {
+      const arrow = await screen.findByRole("button", { name: "Retry with another model" });
+      arrow.focus();
+      fireEvent.keyDown(arrow, { key: "Enter" });
+      return screen.findByRole("menu");
+    }
+
+    /** A chat with one finished answer ("Hello") and a second model to retry with. */
+    async function answered() {
+      const f = fakeApi();
+      const list = f.api.listModels;
+      f.api.listModels = async () => {
+        const c = await list();
+        return {
+          ...c,
+          models: [
+            ...c.models,
+            { model_ref: "byok:openai:gpt-5", label: "gpt-5", source: "byok", capabilities: ["chat"], available: true, note: null },
+          ],
+        };
+      };
+      render(<App api={f.api} />);
+      const box = await screen.findByLabelText("Message");
+      fireEvent.change(box, { target: { value: "hi" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      await screen.findByTestId("run-progress");
+      const answer = [...f.msgs.values()][0]!.at(-1)!;
+      answer.content = [{ type: "text", text: "Hello" }];
+      answer.status = "complete";
+      answer.model = "local:dev-fake";
+      act(() => f.emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "Hello" }));
+      act(() => f.emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage }));
+      await screen.findByRole("button", { name: "Retry" });
+      return { ...f, answer };
+    }
+
+    it("shows the new answer as version 2 of 2, and the arrows go back to the first", async () => {
+      const { api, msgs, emit, answer } = await answered();
+      const [q] = [...msgs.values()][0]!;
+      const second: StoredMessage = { ...answer, id: "a2", status: "streaming", content: [], versions: { index: 2, count: 2, previous: answer.id, next: null } };
+      api.regenerate = async (cid) => {
+        const list = msgs.get(cid) ?? [];
+        list.splice(1, 1, { ...second });
+        return { user_message: null, assistant_message: second, title: null, skill: null, grants_reset: false };
+      };
+      let chosen: string | null = null;
+      api.chooseVersion = async (_c, id) => {
+        chosen = id;
+        const list = msgs.get(q!.conversation_id) ?? [];
+        list.splice(1, 1, { ...answer, versions: { index: 1, count: 2, previous: null, next: "a2" } });
+        return null;
+      };
+      fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+      await screen.findByTestId("run-progress");
+      const second2 = [...msgs.values()][0]!.at(-1)!;
+      second2.content = [{ type: "text", text: "Hi again" }];
+      second2.status = "complete";
+      act(() => emit({ type: "text_delta", message_id: "a2", offset: 0, text: "Hi again" }));
+      act(() => emit({ type: "done", message_id: "a2", finish_reason: "stop", usage }));
+      expect(await screen.findByText("2 of 2")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Previous answer" }));
+      await waitFor(() => expect(chosen).toBe(answer.id));
+      expect(await screen.findByText("1 of 2")).toBeTruthy();
+      expect(screen.getByText("Hello")).toBeTruthy();
+      // Focus stays on the arrow used, though there is no earlier version to go to now.
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Previous answer" })));
+      await waitFor(() => expect(screen.getAllByRole("status").some((el) => /^Answer 1 of 2/.test(el.textContent ?? ""))).toBe(true));
+    });
+
+    it("has no arrows while an answer has one version", async () => {
+      await answered();
+      expect(screen.queryByRole("button", { name: "Previous answer" })).toBeNull();
+      expect(screen.queryByText(/ of \d/)).toBeNull();
+    });
+
+    it("Retry with another model switches the chat to it, then answers again", async () => {
+      const { api, modelCalls } = await answered();
+      const order: string[] = [];
+      const set = api.setChatModel;
+      api.setChatModel = async (...args) => {
+        order.push(`set ${args[1]}`);
+        return set(...args);
+      };
+      api.regenerate = async () => {
+        order.push("regenerate");
+        throw { code: "busy", message: "An answer is already streaming in this chat." };
+      };
+      const menu = await openRetryMenu();
+
+      // Versions on: the old answer is kept, and the menu says so.
+      expect(within(menu).getByText(/stays as an earlier version/)).toBeTruthy();
+      expect(within(menu).getByText(/This answer's model/)).toBeTruthy();
+      fireEvent.click(within(menu).getByRole("menuitem", { name: /gpt-5/ }));
+      await waitFor(() => expect(order).toEqual(["set byok:openai:gpt-5", "regenerate"]));
+      expect(modelCalls.at(-1)?.[1]).toBe("byok:openai:gpt-5");
+    });
+
+    it("a switch that is refused says why and doesn't retry", async () => {
+      const { api } = await answered();
+      let retried = 0;
+      api.regenerate = async () => {
+        retried += 1;
+        throw { code: "busy", message: "x" };
+      };
+      api.setChatModel = async () => {
+        throw { code: "missing_key", message: "Add your OpenAI key first.", recovery: [] };
+      };
+      fireEvent.click(within(await openRetryMenu()).getByRole("menuitem", { name: /gpt-5/ }));
+      expect(await screen.findByText("Add your OpenAI key first.")).toBeTruthy();
+      expect(retried).toBe(0);
+    });
+
+    it("with versions off the menu says it replaces the answer", async () => {
+      const { api } = await answered();
+      api.chatVersions = async () => ({ on: false, max: 20, behind: [], forks: [] });
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await waitFor(async () => expect(within(await openRetryMenu()).getByText(/Replaces the answer/)).toBeTruthy());
+    });
+  });
+
   it("keeps the prompt when sending fails", async () => {
     const { api } = fakeApi();
     api.sendMessage = async () => {
