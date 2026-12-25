@@ -212,9 +212,15 @@ export function ChatModelPicker({
    * still pick. */
   const rowKeys = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const field = search.current;
-    if (field === null || e.target === field) return;
-    const rows = [...e.currentTarget.querySelectorAll<HTMLElement>('[role^="menuitem"]')];
-    if (e.key === "ArrowUp" && rows[0] === e.target) {
+    if (field === null || e.target === field || !(e.target instanceof HTMLElement)) return;
+    // Submenus render in a portal but their events bubble here: each menu's keys stay within its own rows.
+    const list = e.target.closest<HTMLElement>('[role="menu"]');
+    if (list === null) return;
+    const inSubmenu = list !== e.currentTarget;
+    const rows = [...list.querySelectorAll<HTMLElement>('[role^="menuitem"]')].filter(
+      (r) => r.closest('[role="menu"]') === list,
+    );
+    if (e.key === "ArrowUp" && !inSubmenu && rows[0] === e.target) {
       e.preventDefault();
       e.stopPropagation();
       field.focus();
@@ -232,6 +238,8 @@ export function ChatModelPicker({
       e.stopPropagation();
       setQuery((q) => (printable ? q + e.key : q.slice(0, -1)));
       field.focus();
+      // From a submenu, the search closes it; its closing must not take focus back to its maker row.
+      if (inSubmenu) window.setTimeout(() => field.focus(), 0);
     }
   };
 
@@ -447,6 +455,14 @@ export function ChatModelPicker({
           // the menu, so screen readers reach them as a field and a live region, not as menu items.
           role="dialog"
           aria-label="Choose a model for this chat"
+          onEscapeKeyDown={(e) => {
+            // The menu hears Esc before the field does: with text in the search, Esc clears it and the menu stays.
+            if (query !== "") {
+              e.preventDefault();
+              setQuery("");
+              search.current?.focus();
+            }
+          }}
         >
           {rows.length > 1 && (
             <div className="model-picker-search">

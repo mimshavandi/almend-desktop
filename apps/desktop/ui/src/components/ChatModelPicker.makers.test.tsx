@@ -77,18 +77,26 @@ describe("who made a model", () => {
     expect(modelMaker("remote:x:llama3.1:8b", c)).toBe("Llama");
     expect(modelMaker("remote:x:gpt-oss-20b", c)).toBe("OpenAI");
     expect(modelMaker("remote:x:Meta-Llama-3-8B", c)).toBe("Llama");
+    // An uploader's org prefix names the model's own maker, and is dropped from the name.
+    expect(modelMaker("remote:x:google_gemma-3-4b-it", c)).toBe("Google");
+    expect(modelMaker("remote:x:microsoft_Phi-4", c)).toBe("Microsoft");
+    expect(modelMaker("remote:x:mistralai_Mistral-7B", c)).toBe("Mistral");
+    expect(modelMaker("remote:x:deepseek-ai_DeepSeek-R1", c)).toBe("DeepSeek");
+    expect(modelMaker("remote:x:someone_gemma-3", c)).toBe(OTHER_MAKER);
     expect(nameWords("Qwen3-30B_A3B.gguf")).toEqual(["qwen", "3", "30b", "a", "3b", "gguf"]);
   });
 });
 
 describe("one name for a model", () => {
-  it("drops a leading Maker_ that repeats the model's name, and nothing else", () => {
+  it("drops a known maker's or org's leading prefix, and nothing else", () => {
     expect(dropMakerPrefix("Qwen_Qwen3-30B-A3B")).toBe("Qwen3-30B-A3B");
-    expect(dropMakerPrefix("google_gemma-3-4b-it")).toBe("google_gemma-3-4b-it");
     expect(dropMakerPrefix("Qwen3-30B-A3B")).toBe("Qwen3-30B-A3B");
     // Only a known maker's name is dropped.
     expect(dropMakerPrefix("a_ab")).toBe("a_ab");
-    expect(dropMakerPrefix("mistralai_Mistral-7B")).toBe("mistralai_Mistral-7B");
+    expect(dropMakerPrefix("google_gemma-3-4b-it")).toBe("gemma-3-4b-it");
+    expect(dropMakerPrefix("microsoft_Phi-4")).toBe("Phi-4");
+    expect(dropMakerPrefix("mistralai_Mistral-7B")).toBe("Mistral-7B");
+    expect(dropMakerPrefix("someone_gemma-3")).toBe("someone_gemma-3");
   });
 
   it("gives the button and the menu row the same name", () => {
@@ -367,5 +375,47 @@ describe("the picker by maker", () => {
     fireEvent.change(search, { target: { value: "gpt-5" } });
     fireEvent.click(within(menu).getByRole("menuitemradio", { name: /^gpt-5.2,/ }));
     expect(onPick).toHaveBeenCalledWith("byok:openai:gpt-5.2");
+  });
+
+  it("Home and End on a submenu row stay in that submenu", async () => {
+    picker();
+    const menu = await screen.findByRole("menu", { name: /^Model for this chat/ });
+    const llama = within(menu).getByRole("menuitem", { name: "Llama, 2 models" });
+    llama.focus();
+    fireEvent.keyDown(llama, { key: "ArrowRight" });
+    const sub = await screen.findByRole("menu", { name: "Llama, 2 models" });
+    const rows = within(sub).getAllByRole("menuitemradio");
+    rows[0]!.focus();
+    fireEvent.keyDown(rows[0]!, { key: "End" });
+    expect(document.activeElement).toBe(rows[1]);
+    fireEvent.keyDown(rows[1]!, { key: "Home" });
+    expect(document.activeElement).toBe(rows[0]);
+  });
+
+  it("a letter typed on a submenu row closes it and filters in the search field", async () => {
+    picker();
+    const menu = await screen.findByRole("menu", { name: /^Model for this chat/ });
+    const llama = within(menu).getByRole("menuitem", { name: "Llama, 2 models" });
+    llama.focus();
+    fireEvent.keyDown(llama, { key: "ArrowRight" });
+    const sub = await screen.findByRole("menu", { name: "Llama, 2 models" });
+    const row = within(sub).getAllByRole("menuitemradio")[0]!;
+    row.focus();
+    fireEvent.keyDown(row, { key: "g" });
+    const search = screen.getByRole("combobox", { name: "Search models" }) as HTMLInputElement;
+    expect(search.value).toBe("g");
+    await waitFor(() => expect(screen.queryByRole("menu", { name: "Llama, 2 models" })).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(search));
+  });
+
+  it("Esc with text in the search clears it and keeps the menu open, even though the menu hears Esc first", async () => {
+    picker();
+    await screen.findByRole("menu", { name: /^Model for this chat/ });
+    const search = screen.getByRole("combobox", { name: "Search models" }) as HTMLInputElement;
+    fireEvent.change(search, { target: { value: "qwen" } });
+    // The menu's own Esc handling listens on the document before the field's handler.
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(search.value).toBe("");
+    expect(screen.getByRole("menu", { name: /^Model for this chat/ })).toBeTruthy();
   });
 });

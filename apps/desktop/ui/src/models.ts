@@ -80,9 +80,22 @@ export function uploadLine(repo: string): string {
   return owner === null ? "From a file on this computer" : `From ${owner} on Hugging Face`;
 }
 
-/** "Qwen_Qwen3-30B-A3B" is "Qwen3-30B-A3B": a leading "Maker_" naming a known maker, repeated at the start of the
- * model's name, is dropped (some uploaders add it). Any other name is kept as it is. */
+/** Organisations whose name an uploader puts before a model's name ("google_gemma-3-4b-it", "microsoft_Phi-4"). */
+const ORG_PREFIXES = ["google", "microsoft", "mistralai", "meta-llama", "qwen", "deepseek-ai", "openai"];
+
+/** The known organisation an uploader put before the model's name with "_", lower case, or `null`. */
+function orgPrefix(name: string): string | null {
+  const i = name.indexOf("_");
+  if (i <= 0) return null;
+  const org = name.slice(0, i).toLowerCase();
+  return ORG_PREFIXES.includes(org) ? org : null;
+}
+
+/** "Qwen_Qwen3-30B-A3B" is "Qwen3-30B-A3B" and "google_gemma-3-4b-it" is "gemma-3-4b-it": a leading "Org_" from a
+ * short list of organisations, or a known maker's name repeated at the start of the model's name, is dropped (some
+ * uploaders add it). Any other name is kept as it is. */
 export function dropMakerPrefix(name: string): string {
+  if (orgPrefix(name) !== null) return name.slice(name.indexOf("_") + 1);
   const i = name.indexOf("_");
   if (i <= 0) return name;
   const maker = name.slice(0, i).toLowerCase();
@@ -181,6 +194,9 @@ export function modelMaker(ref: string, catalog: ModelCatalog | null): string {
   }
   const org = owner === null ? undefined : MAKER_ORGS[owner.toLowerCase()];
   if (org !== undefined) return org;
+  // An uploader's "google_…" names the model's own maker (the uploader never is).
+  const prefixed = orgPrefix(name);
+  if (prefixed !== null) return MAKER_ORGS[prefixed] ?? OTHER_MAKER;
   const words = nameWords(dropMakerPrefix(name));
   const two = words.slice(0, 2).join(" ");
   return MAKER_TWO_WORDS[two] ?? MAKER_WORDS[words[0] ?? ""] ?? OTHER_MAKER;
