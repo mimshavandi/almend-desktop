@@ -28,9 +28,11 @@ impl InProcessTool for Ran {
         _arguments: serde_json::Value,
     ) -> BoxFuture<'a, Result<McpCallOutput, ToolError>> {
         *self.0.lock().unwrap() += 1;
+        // Returns nothing: a result with text would itself count as outside content read by
+        // the chat (#1263), and these tests are about attached documents alone.
         Box::pin(async {
             Ok(McpCallOutput {
-                content: json!([{"type": "text", "text": "done"}]),
+                content: json!([]),
                 structured_content: None,
                 is_error: false,
                 origins: Default::default(),
