@@ -1733,7 +1733,7 @@ describe("App", () => {
       expect(screen.getByTestId("stream-note").textContent).toContain("Waiting for the model…");
       // A call that is being written is named with its size, at once.
       act(() => emit({ type: "tool_call_progress", message_id: "id-3", name: "artifact_update", bytes: 5120 }));
-      expect(screen.getByTestId("stream-note").textContent).toContain("Writing a call to artifact_update…");
+      expect(screen.getByTestId("stream-note").textContent).toContain("Editing the artifact…");
       expect(screen.getByTestId("stream-note").textContent).toContain("5.0 KB so far");
       fireEvent.click(screen.getByTestId("run-stop"));
       await waitFor(() => expect(stopped).toEqual([[...msgs.keys()][0]]));
@@ -1756,8 +1756,65 @@ describe("App", () => {
     fireEvent.keyDown(box, { key: "Enter" });
     await screen.findByTestId("run-progress");
     act(() => emit({ type: "tool_call_progress", message_id: "id-3", name: "artifact_create", bytes: 700 }));
-    expect((await screen.findByTestId("stream-note")).textContent).toContain("Writing a call to artifact_create…");
+    expect((await screen.findByTestId("stream-note")).textContent).toContain("Writing the artifact…");
     expect(screen.queryByTestId("run-progress")).toBeNull();
+  });
+
+  it("reasoning the model sends is shown collapsed under the answer, and a finished answer says what it did (#1544)", async () => {
+    const { api, emit, msgs } = fakeApi();
+    render(<App api={api} />);
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "look it up" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await screen.findByTestId("run-progress");
+    // The model thinks: the line says so and the notes are there, closed.
+    act(() => emit({ type: "reasoning_delta", message_id: "id-3", text: "The user wants a lookup. " }));
+    act(() => emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "Looking." }));
+    act(() => emit({ type: "reasoning_delta", message_id: "id-3", text: "Now the second thought." }));
+    expect((await screen.findByTestId("stream-note")).textContent).toContain("Thinking…");
+    const notes = screen.getByTestId("reasoning") as HTMLDetailsElement;
+    expect(notes.open).toBe(false);
+    expect(screen.getByText("The model's notes, not checked")).toBeTruthy();
+    fireEvent.click(screen.getByText("Reasoning"));
+    await waitFor(() =>
+      expect(screen.getByTestId("reasoning-text").textContent).toBe("The user wants a lookup. \n\nNow the second thought."),
+    );
+    // One tool call, then the answer ends: what it did is a closed line under it.
+    act(() => emit({ type: "tool_call_started", message_id: "id-3", call_id: "c1", name: "search_chats", arguments: {} }));
+    act(() => emit({ type: "tool_call_finished", message_id: "id-3", call_id: "c1", is_error: false, summary: "Found 2 chats", failure: null }));
+    expect(screen.queryByTestId("what-it-did")).toBeNull();
+    const answer = [...msgs.values()][0]!.at(-1)!;
+    answer.content = [{ type: "text", text: "Looking." }];
+    answer.status = "complete";
+    answer.tool_calls = [{ id: "c1", name: "search_chats", arguments: {} }];
+    act(() => emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: doneUsage }));
+    const did = await screen.findByTestId("what-it-did");
+    expect((did as HTMLDetailsElement).open).toBe(false);
+    expect(screen.getByTestId("what-it-did-summary").textContent).toMatch(/^Used 1 tool/);
+    // The notes are still there, still open, after the saved messages were read again.
+    await waitFor(() => expect(screen.getByTestId("reasoning-text").textContent).toContain("second thought"));
+    expect((screen.getByTestId("reasoning") as HTMLDetailsElement).open).toBe(true);
+  });
+
+  it("reasoning is shown even when animation frames don't run, as in a hidden window (#1544)", async () => {
+    // A hidden or minimised window never calls frame callbacks: the reasoning must not wait for one.
+    const frame = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 1);
+    try {
+      const { api, emit } = fakeApi();
+      render(<App api={api} />);
+      const box = await screen.findByLabelText("Message");
+      fireEvent.change(box, { target: { value: "think" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      await screen.findByTestId("run-progress");
+      act(() => emit({ type: "reasoning_delta", message_id: "id-3", text: "First. " }));
+      act(() => emit({ type: "reasoning_delta", message_id: "id-3", text: "Second." }));
+      expect(screen.queryByTestId("reasoning")).toBeNull();
+      expect(frame).toHaveBeenCalled();
+      fireEvent.click(await screen.findByText("Reasoning", {}, { timeout: 2000 }));
+      expect((await screen.findByTestId("reasoning-text")).textContent).toBe("First. Second.");
+    } finally {
+      frame.mockRestore();
+    }
   });
 
   it("a retry shows its answer's progress at once, and a second press meanwhile does nothing", async () => {

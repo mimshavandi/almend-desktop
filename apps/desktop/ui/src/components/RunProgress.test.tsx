@@ -32,7 +32,7 @@ describe("RunProgress", () => {
   });
 
   it("counts the time and says nothing about silence at first", () => {
-    render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0, loading: null, writing: null }} />);
+    render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0, loading: null, writing: null, thinking: false, startKnown: true }} />);
     tick(5000);
     expect(screen.getByText("Thinking…")).toBeTruthy();
     expect(screen.getByText("5 seconds so far")).toBeTruthy();
@@ -40,12 +40,12 @@ describe("RunProgress", () => {
   });
 
   it("shows how much the model has reasoned", () => {
-    render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 1840, loading: null, writing: null }} />);
+    render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 1840, loading: null, writing: null, thinking: false, startKnown: true }} />);
     expect(screen.getByText("Reasoned 1,840 characters so far")).toBeTruthy();
   });
 
   it("says how long nothing has arrived once it has been quiet for a while, and the time keeps counting", () => {
-    render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0 + 3000, reasoning: 0, loading: null, writing: null }} />);
+    render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0 + 3000, reasoning: 0, loading: null, writing: null, thinking: false, startKnown: true }} />);
     tick(14_000);
     expect(screen.queryByText(/No response/)).toBeNull();
     tick(5000);
@@ -56,7 +56,7 @@ describe("RunProgress", () => {
   });
 
   it("announces the silence to a screen reader every 30 seconds, not every second", () => {
-    render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0, loading: null, writing: null }} />);
+    render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0, loading: null, writing: null, thinking: false, startKnown: true }} />);
     const status = screen.getByTestId("run-silence");
     tick(20_000);
     expect(status.textContent).toBe("");
@@ -69,27 +69,27 @@ describe("RunProgress", () => {
   });
 
   it("clears the silence line as soon as something arrives", () => {
-    const { rerender } = render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0, loading: null, writing: null }} />);
+    const { rerender } = render(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0, loading: null, writing: null, thinking: false, startKnown: true }} />);
     tick(40_000);
     expect(screen.getByText("No response for 40 seconds")).toBeTruthy();
-    rerender(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0 + 40_000, reasoning: 12, loading: null, writing: null }} />);
+    rerender(<RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0 + 40_000, reasoning: 12, loading: null, writing: null, thinking: false, startKnown: true }} />);
     expect(screen.queryByText(/No response/)).toBeNull();
     expect(screen.getByTestId("run-silence").textContent).toBe("");
   });
 
   it("keeps the summarising title", () => {
-    render(<RunProgress summarising activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0, loading: null, writing: null }} />);
+    render(<RunProgress summarising activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0, loading: null, writing: null, thinking: false, startKnown: true }} />);
     expect(screen.getByText("Summarising earlier messages…")).toBeTruthy();
   });
 });
 
 describe("RunProgress while a model loads", () => {
   it("says Loading with the model's name, then Thinking once it is loaded", () => {
-    const a = { id: "a1", since: T0, lastAt: T0, reasoning: 0, loading: "local:big", writing: null };
+    const a = { id: "a1", since: T0, lastAt: T0, reasoning: 0, loading: "local:big", writing: null, thinking: false, startKnown: true };
     const { rerender } = render(<RunProgress summarising={false} activity={a} modelName="Llama 3.3 70B" />);
     expect(screen.getByText("Loading Llama 3.3 70B…")).toBeTruthy();
     expect(screen.getByTestId("run-progress").getAttribute("data-stage")).toBe("loading");
-    rerender(<RunProgress summarising={false} activity={{ ...a, loading: null, writing: null }} />);
+    rerender(<RunProgress summarising={false} activity={{ ...a, loading: null, writing: null, thinking: false, startKnown: true }} />);
     expect(screen.getByText("Thinking…")).toBeTruthy();
     expect(screen.getByTestId("run-progress").getAttribute("data-stage")).toBe("waiting");
   });
@@ -97,7 +97,7 @@ describe("RunProgress while a model loads", () => {
   it("offers Stop beside the time", () => {
     const onStop = vi.fn();
     render(
-      <RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0, loading: null, writing: null }} onStop={onStop} />,
+      <RunProgress summarising={false} activity={{ id: "a1", since: T0, lastAt: T0, reasoning: 0, loading: null, writing: null, thinking: false, startKnown: true }} onStop={onStop} />,
     );
     // Not "Stop answer": that is the message box's own button, and the two must tell apart.
     act(() => screen.getByRole("button", { name: "Stop this answer" }).click());
@@ -105,17 +105,17 @@ describe("RunProgress while a model loads", () => {
   });
 
   it("announces its stage in a live region, not the per-second counter", () => {
-    const a = { id: "a1", since: T0, lastAt: T0, reasoning: 0, loading: "local:big", writing: null };
+    const a = { id: "a1", since: T0, lastAt: T0, reasoning: 0, loading: "local:big", writing: null, thinking: false, startKnown: true };
     const { rerender } = render(<RunProgress summarising={false} activity={a} modelName="Big" />);
     expect(screen.getByText("Loading Big…").getAttribute("role")).toBe("status");
-    rerender(<RunProgress summarising={false} activity={{ ...a, loading: null, writing: null }} />);
+    rerender(<RunProgress summarising={false} activity={{ ...a, loading: null, writing: null, thinking: false, startKnown: true }} />);
     expect(screen.getByText("Thinking…").getAttribute("role")).toBe("status");
     expect(screen.getByText(/so far/).getAttribute("role")).toBeNull();
   });
 });
 
 describe("StreamNote (#1541)", () => {
-  const a = { id: "a1", since: T0, lastAt: T0, reasoning: 0, loading: null, writing: null };
+  const a = { id: "a1", since: T0, lastAt: T0, reasoning: 0, loading: null, writing: null, thinking: false, startKnown: true };
   const note = () => screen.getByTestId("stream-note").textContent;
   const live = () => screen.getByRole("status").textContent;
 
@@ -148,15 +148,41 @@ describe("StreamNote (#1541)", () => {
   });
 
   it("names a tool call that is being written, with its size, at once", () => {
-    render(<StreamNote activity={{ ...a, writing: { name: "artifact_update", bytes: 4300 } }} />);
+    render(<StreamNote activity={{ ...a, writing: { name: "artifact_update", bytes: 4300 }, thinking: false, startKnown: true }} />);
     expect(screen.getByTestId("stream-note").getAttribute("data-stage")).toBe("writing");
-    expect(note()).toContain("Writing a call to artifact_update…");
+    expect(note()).toContain("Editing the artifact…");
+    expect(note()).not.toContain("artifact_update");
     expect(note()).toContain("4.2 KB so far");
-    expect(live()).toBe("Writing a call to artifact_update…");
+    expect(live()).toBe("Editing the artifact…");
+  });
+
+  it("says a call waits for the person's approval, at once, and keeps Stop", () => {
+    render(<StreamNote activity={a} approval onStop={() => {}} />);
+    expect(screen.getByTestId("stream-note").getAttribute("data-stage")).toBe("approval");
+    expect(note()).toContain("Waiting for your approval…");
+    expect(note()).toContain("Allow or deny it below.");
+    expect(live()).toBe("Waiting for your approval…");
+    expect(screen.getByRole("button", { name: "Stop this answer" })).toBeTruthy();
+  });
+
+  it("says a tool the app doesn't know by its own name", () => {
+    render(<StreamNote activity={{ ...a, writing: { name: "mcp__files__write_file", bytes: 100 }, thinking: false, startKnown: true }} />);
+    expect(note()).toContain("Writing a call to write_file…");
+  });
+
+  it("says Thinking with the characters so far while reasoning arrives, at once", () => {
+    const { rerender } = render(<StreamNote activity={{ ...a, reasoning: 1840, thinking: true, startKnown: true }} />);
+    expect(screen.getByTestId("stream-note").getAttribute("data-stage")).toBe("thinking");
+    expect(note()).toContain("Thinking…");
+    expect(note()).toContain("1,840 characters so far");
+    expect(live()).toBe("Thinking…");
+    // The live region says the step, not the running count.
+    rerender(<StreamNote activity={{ ...a, reasoning: 2500, thinking: true, startKnown: true }} />);
+    expect(live()).toBe("Thinking…");
   });
 
   it("a call being written that then goes silent says so, with the size", () => {
-    render(<StreamNote activity={{ ...a, writing: { name: "artifact_update", bytes: 5120 } }} />);
+    render(<StreamNote activity={{ ...a, writing: { name: "artifact_update", bytes: 5120 }, thinking: false, startKnown: true }} />);
     expect(note()).toContain("5.0 KB so far");
     expect(note()).not.toContain("nothing new");
     tick(20_000);
