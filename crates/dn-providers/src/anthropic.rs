@@ -45,6 +45,41 @@ fn thoughts_of(inner: &Inner, model: &str, m: &ChatMessage) -> Vec<Value> {
         .collect()
 }
 
+/// A model that always thinks can't continue a tool turn without that turn's thinking,
+/// which is kept in memory only: after a restart it is gone. Fail before sending, rather
+/// than send a request Anthropic may refuse.
+fn lost_thinking(
+    inner: &Inner,
+    provider_id: &str,
+    model: &str,
+    req: &ChatRequest,
+) -> Result<(), CoreError> {
+    let always_thinks = claude_thinking(model)
+        == ClaudeThinking::Adaptive {
+            can_turn_off: false,
+        };
+    let continuing_tools = req.messages.last().is_some_and(|m| m.role == Role::Tool);
+    let carried = req
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == Role::Assistant)
+        .is_some_and(|m| !thoughts_of(inner, model, m).is_empty());
+    if always_thinks && continuing_tools && !carried {
+        return Err(http::unavailable(
+            format!(
+                "{model} can't go on with this answer: its thinking was lost when Almend \
+                 restarted. Retry to answer again."
+            ),
+            format!("{provider_id}: {model} tool continuation without its thinking blocks"),
+            vec![dn_core::RecoveryAction::Retry {
+                after_seconds: None,
+            }],
+        ));
+    }
+    Ok(())
+}
+
 fn headers(inner: &Inner, accept: &str) -> Vec<(&'static str, String)> {
     let mut h = vec![
         ("accept", accept.to_string()),
@@ -346,6 +381,7 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
     let result: Result<(), CoreError> = async {
         let model = inner.model_id(&req)?;
         thinking::chosen(ProviderKind::Anthropic, &id, &model, &req)?;
+        lost_thinking(&inner, &id, &model, &req)?;
         let sent = body(&inner, &model, &req);
         let level = thinking::anthropic_sent(&model, &sent, req.thinking);
         let resp = http::send(Call {

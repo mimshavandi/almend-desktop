@@ -682,14 +682,7 @@ async fn anthropic_temperature_only_where_the_model_takes_it() {
 /// effort instead of dropping to the lowest mid-turn.
 #[tokio::test]
 async fn anthropic_continuation_keeps_the_effort_of_a_model_that_always_thinks() {
-    for (model, thinking, effort) in [
-        ("claude-opus-4-7", json!({"type": "disabled"}), None),
-        (
-            "claude-opus-5-5",
-            json!({"type": "adaptive", "display": "summarized"}),
-            None,
-        ),
-    ] {
+    for (model, thinking, effort) in [("claude-opus-4-7", json!({"type": "disabled"}), None)] {
         let srv = serve(vec![Reply::sse("anthropic/text.sse")]).await;
         let p = build(cfg("anthropic", ProviderKind::Anthropic, &srv.base)).unwrap();
         let mut req = request(&format!("byok:anthropic:{model}"), "chat.reply");
@@ -700,6 +693,43 @@ async fn anthropic_continuation_keeps_the_effort_of_a_model_that_always_thinks()
         assert_eq!(b["thinking"], thinking, "{model}");
         assert_eq!(b["output_config"]["effort"].as_str(), effort, "{model}");
     }
+}
+
+/// A model that always thinks can't continue a tool turn whose thinking was lost (a
+/// restart): it fails before sending, with Retry; with its thinking it goes on thinking.
+#[tokio::test]
+async fn anthropic_always_thinking_model_without_its_thinking_fails_clearly() {
+    let srv = serve(vec![Reply::sse("anthropic/text.sse")]).await;
+    let p = build(cfg("anthropic", ProviderKind::Anthropic, &srv.base)).unwrap();
+    let mut req = request("byok:anthropic:claude-opus-5-5", "chat.reply");
+    req.reasoning = Reasoning::On;
+    let mut req = with_tool_history(req, "call_1");
+    let err = collect(&*p, req.clone()).await.unwrap_err();
+    let CoreError::ModelUnavailable {
+        user_message,
+        recovery,
+        ..
+    } = err
+    else {
+        panic!("{err:?}");
+    };
+    assert!(user_message.contains("restarted"), "{user_message}");
+    assert!(
+        recovery
+            .iter()
+            .any(|r| matches!(r, RecoveryAction::Retry { .. }))
+    );
+    assert!(srv.requests().is_empty(), "nothing sent");
+    let turn = req.messages.len() - 2;
+    req.messages[turn].provider_state = Some(dn_core::chat::ProviderState {
+        provider_id: "anthropic".into(),
+        model_id: "claude-opus-5-5".into(),
+        data: json!([{"type": "thinking", "thinking": "t", "signature": "s"}]),
+    });
+    collect(&*p, req).await.unwrap();
+    let b = &srv.requests()[0].body;
+    assert_eq!(b["thinking"]["type"], "adaptive");
+    assert_eq!(b["messages"][1]["content"][0]["type"], "thinking");
 }
 
 /// A refused thinking setting on an adaptive model fails clearly: never dropped and sent
