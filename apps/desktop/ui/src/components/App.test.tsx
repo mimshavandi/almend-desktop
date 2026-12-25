@@ -1655,6 +1655,57 @@ describe("App", () => {
     await waitFor(() => expect(stops).toBe(1));
   });
 
+  it("an answer that has started and then goes quiet says what is happening, and a call being written is named (#1541)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { api, emit, msgs } = fakeApi();
+      const stopped: string[] = [];
+      api.stopGeneration = async (cid) => {
+        stopped.push(cid);
+        return true;
+      };
+      render(<App api={api} />);
+      const box = await screen.findByLabelText("Message");
+      fireEvent.change(box, { target: { value: "add a count down for the start" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      await screen.findByTestId("run-progress");
+      // The model says one line, then writes a long tool call the stream doesn't show.
+      act(() => emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "Here's the implementation:" }));
+      await waitFor(() => expect(screen.queryByTestId("run-progress")).toBeNull());
+      expect(screen.queryByTestId("stream-note")).toBeNull();
+      // Nothing arrives: after a few seconds the answer says so.
+      await act(() => vi.advanceTimersByTimeAsync(3500));
+      expect(screen.getByTestId("stream-note").getAttribute("data-stage")).toBe("quiet");
+      expect(screen.getByTestId("stream-note").textContent).toContain("Waiting for the model…");
+      // A call that is being written is named with its size, at once.
+      act(() => emit({ type: "tool_call_progress", message_id: "id-3", name: "artifact_update", bytes: 5120 }));
+      expect(screen.getByTestId("stream-note").textContent).toContain("Writing a call to artifact_update…");
+      expect(screen.getByTestId("stream-note").textContent).toContain("5.0 KB so far");
+      fireEvent.click(screen.getByTestId("run-stop"));
+      await waitFor(() => expect(stopped).toEqual([[...msgs.keys()][0]]));
+      // When the call is complete the note goes and stays away while the tool runs, longer than
+      // the quiet time (the tool card says it is running).
+      act(() => emit({ type: "tool_call_started", message_id: "id-3", call_id: "c1", name: "artifact_update", arguments: {} }));
+      expect(screen.queryByTestId("stream-note")).toBeNull();
+      await act(() => vi.advanceTimersByTimeAsync(4000));
+      expect(screen.queryByTestId("stream-note")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a call written before any word is named too (#1541)", async () => {
+    const { api, emit } = fakeApi();
+    render(<App api={api} />);
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "make it" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await screen.findByTestId("run-progress");
+    act(() => emit({ type: "tool_call_progress", message_id: "id-3", name: "artifact_create", bytes: 700 }));
+    expect((await screen.findByTestId("stream-note")).textContent).toContain("Writing a call to artifact_create…");
+    expect(screen.queryByTestId("run-progress")).toBeNull();
+  });
+
   it("a retry shows its answer's progress at once, and a second press meanwhile does nothing", async () => {
     const { api, emit, msgs } = fakeApi();
     let started = 0;

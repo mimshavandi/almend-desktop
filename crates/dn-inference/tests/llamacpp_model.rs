@@ -37,6 +37,7 @@ async fn model() -> LoadedModel<LlamaCppBackend> {
 
 fn req(prompt: &str, tools: Vec<ToolSpec>) -> ChatRequest {
     ChatRequest {
+        thinking: None,
         model: "local:test".parse().unwrap(),
         messages: vec![ChatMessage::text(Role::User, prompt)],
         tools,

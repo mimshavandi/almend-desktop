@@ -31,6 +31,8 @@ export interface RunActivity {
   reasoning: number;
   /** The model whose weights are being loaded right now (its reference), or null. */
   loading: string | null;
+  /** A tool call the model is writing that hasn't closed yet: its name and the size so far. */
+  writing: { name: string; bytes: number } | null;
 }
 
 export interface ChatState {
@@ -52,7 +54,8 @@ export interface ChatState {
 }
 
 export type ChatAction =
-  | { kind: "open"; conversationId: Id | null; messages: StoredMessage[]; summary?: ChatSummary | null }
+  /** `at`: when the messages were read; an answer still streaming in them gets its progress line from then. */
+  | { kind: "open"; conversationId: Id | null; messages: StoredMessage[]; summary?: ChatSummary | null; at?: number }
   /**
    * The saved messages, read again after answer `forId` ended (its tool calls and results are
    * stored by then). Shown only while that answer is still the last one and nothing newer has
@@ -83,6 +86,22 @@ export const initialChat: ChatState = {
  * The progress record after `ev` (arriving `at`). It is made when the turn starts and never
  * here: a chat opened while an answer is already streaming has no start time to show.
  */
+/** The tool-call name the engine sends is checked again here before it is shown (as the engine does). */
+const CALL_NAME = /^[A-Za-z0-9_.-]{1,64}$/;
+/** Events after which no call is being written any more. */
+const WRITING_ENDS: ReadonlySet<string> = new Set([
+  "tool_call_started",
+  "tool_call_finished",
+  "text_delta",
+  "reasoning_delta",
+  "model_loaded",
+  "summarising",
+  "summarised",
+]);
+function writingCall(name: string, bytes: number): RunActivity["writing"] {
+  return CALL_NAME.test(name) ? { name, bytes } : null;
+}
+
 function applyActivity(a: RunActivity, ev: ChatEvent, at: number): RunActivity | null {
   if (isTerminal(ev)) return null;
   return {
@@ -90,6 +109,8 @@ function applyActivity(a: RunActivity, ev: ChatEvent, at: number): RunActivity |
     lastAt: at,
     reasoning: ev.type === "reasoning_delta" ? a.reasoning + [...ev.text].length : a.reasoning,
     loading: ev.type === "model_loading" ? ev.model : ev.type === "model_loaded" ? null : a.loading,
+    // A call is under way until it is complete or dropped, or the model moves on.
+    writing: ev.type === "tool_call_progress" ? writingCall(ev.name, ev.bytes) : WRITING_ENDS.has(ev.type) ? null : a.writing,
   };
 }
 
@@ -189,7 +210,11 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         tools: {},
         summary: action.summary ?? null,
         summarising: null,
-        activity: null,
+        // A chat reopened mid-answer counts from now: what came before isn't known.
+        activity:
+          streaming !== undefined && action.at !== undefined
+            ? { id: streaming.id, since: action.at, lastAt: action.at, reasoning: 0, loading: null, writing: null }
+            : null,
       };
     }
     case "saved": {
@@ -222,7 +247,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       const buffered = state.pending[assistant.id] ?? [];
       let tools = state.tools;
       let sum: Pick<ChatState, "summary" | "summarising"> = state;
-      let activity: RunActivity | null = { id: assistant.id, since: action.at, lastAt: action.at, reasoning: 0, loading: null };
+      let activity: RunActivity | null = { id: assistant.id, since: action.at, lastAt: action.at, reasoning: 0, loading: null, writing: null };
       for (const ev of buffered) {
         assistant = applyEvent(assistant, ev);
         tools = applyTools(tools, ev);

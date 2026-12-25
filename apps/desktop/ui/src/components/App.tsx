@@ -258,7 +258,7 @@ function Shell({
         // ref yet (it updates on the next render); an empty new chat is never reopened.
         const stillHere = openIdRef.current === id || (created && openIdRef.current === null);
         if (stillHere && messages.some((m) => m.status === "streaming")) {
-          dispatch({ kind: "open", conversationId: id, messages, summary: chat.summary });
+          dispatch({ kind: "open", conversationId: id, messages, summary: chat.summary, at: Date.now() });
           return;
         }
       } catch {
@@ -627,7 +627,7 @@ function Shell({
             api.listBlockSends(id),
           ]);
           setSentBlocks(sends);
-          dispatch({ kind: "open", conversationId: id, messages, summary });
+          dispatch({ kind: "open", conversationId: id, messages, summary, at: Date.now() });
         } catch (e) {
           setError(errorMessage(e));
         } finally {
@@ -992,7 +992,7 @@ function Shell({
       try {
         await api.chooseVersion(id, messageId);
         const messages = await api.listMessages(id);
-        dispatch({ kind: "open", conversationId: id, messages, summary: chat.summary });
+        dispatch({ kind: "open", conversationId: id, messages, summary: chat.summary, at: Date.now() });
         return messages.find((m) => m.id === messageId)?.versions ?? null;
       } catch (e) {
         toast({ tone: "error", title: errorMessage(e) });
