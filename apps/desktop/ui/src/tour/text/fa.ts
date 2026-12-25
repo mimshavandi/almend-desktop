@@ -1,3 +1,4 @@
+import { PLAN_NAME } from "../../plan";
 import { en } from "./en";
 import type { TourText } from "./types";
 
@@ -76,7 +77,7 @@ export const fa: TourText = {
     node: {
       label: "Node شما",
       title: "Node شما",
-      text: "Node یعنی Almend که روی دستگاهی که مال خودتان است اجرا می‌شود. گفتگوهای شما را بین دستگاه‌هایتان همگام نگه می‌دارد و وقتی برنامه بسته است کارها را اجرا می‌کند. این بخشی از «برای تیم‌ها» است، با دورهٔ آزمایشی ۱۴ روزه. Almend بدون آن هم کاملاً کار می‌کند.",
+      text: `Node یعنی Almend که روی دستگاهی که مال خودتان است اجرا می‌شود. گفتگوهای شما را بین دستگاه‌هایتان همگام نگه می‌دارد و وقتی برنامه بسته است کارها را اجرا می‌کند. این بخشی از ${PLAN_NAME} است، با دورهٔ آزمایشی ۱۴ روزه. Almend بدون آن هم کاملاً کار می‌کند.`,
       where: "نمایش تنظیمات دستگاه‌ها",
     },
   },
@@ -107,7 +108,6 @@ export const fa: TourText = {
     later: (reason) => `بعداً: ${reason}`,
     downloading: "در حال دانلود",
     downloadingPercent: (percent) => `در حال دانلود · ${percent}٪`,
-    forTeams: "برای تیم‌ها",
     reasons: { needsModel: "به یک مدل نیاز دارد", needsArtifact: "به یک آرتیفکت نیاز دارد", whenToolAsks: "وقتی ابزاری بپرسد" },
   },
   coach: {

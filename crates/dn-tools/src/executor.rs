@@ -932,7 +932,7 @@ impl Executor {
     /// tier, and for an add-on tool also the tier it declared, whichever is higher. Its
     /// handler's `Host` follows the declared tier, so a user who lowers the tool's tier
     /// doesn't let a lower-tier handler reach that access through it.
-    fn limit_tier(&self, cap: &McpCapability) -> RiskTier {
+    pub(crate) fn limit_tier(&self, cap: &McpCapability) -> RiskTier {
         let declared = cap
             .server_id
             .strip_prefix("plugin:")
@@ -1905,6 +1905,16 @@ impl Executor {
         Ok(self.with_ledger("reads", |c| ledger::forget_reads(c, None))?)
     }
 
+    /// Whether what the chat read from outside makes `call` ask again (see `read_before`).
+    pub(crate) fn would_ask_after_reads(
+        &self,
+        ctx: &CallContext,
+        risk: RiskTier,
+        call: &ToolCall,
+    ) -> bool {
+        !self.read_before(ctx, risk, call).is_empty()
+    }
+
     /// What the chat read from outside before this call, when that makes the call ask again:
     /// a chat's own call above `LowWrite` (ADR-0033 §3.5), or a read call whose arguments
     /// could carry that content or a secret out (#514). An add-on's call has its own scope
@@ -2764,6 +2774,34 @@ impl Executor {
         })
     }
 
+    /// Calls `each` on every row `filter` matches, newest first, a page at a time (the lock
+    /// is let go between pages). For a summary and an export; `filter.before_id` is ignored.
+    pub fn activity_for_each(
+        &self,
+        filter: &activity::Filter,
+        each: impl FnMut(&activity::Entry),
+    ) -> Result<(), ToolError> {
+        self.activity_pages(filter, 500, each)
+    }
+
+    fn activity_pages(
+        &self,
+        filter: &activity::Filter,
+        page_size: usize,
+        mut each: impl FnMut(&activity::Entry),
+    ) -> Result<(), ToolError> {
+        let mut f = filter.clone();
+        f.before_id = None;
+        loop {
+            let page = self.activity_list(&f, page_size)?;
+            page.iter().for_each(&mut each);
+            match page.last() {
+                Some(last) if page.len() == page_size => f.before_id = Some(last.id),
+                _ => return Ok(()),
+            }
+        }
+    }
+
     /// Copies a page of a paired Node's activity rows (#940): see
     /// [`activity::import_node_rows`]. How many were copied.
     pub fn import_node_activity(
@@ -3539,6 +3577,23 @@ mod busy_retry_tests {
         assert!(holder.join().unwrap(), "the lock was never let go");
         assert_eq!(exec.activity_unrecorded(), 0);
         assert_eq!(activity_rows(&reader), ["late"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An export or a summary reads every matching row, a page at a time, newest first.
+    #[test]
+    fn every_row_is_visited_across_pages_newest_first() {
+        let (exec, _other, dir) = setup_with_writer();
+        for n in 0..5 {
+            exec.write_activity_for_test(activity_entry(&format!("row{n}")));
+        }
+        assert!(exec.flush_activity(SCRIPT_WAIT));
+        let mut seen = Vec::new();
+        exec.activity_pages(&activity::Filter::default(), 2, |e| {
+            seen.push(e.capability_id.clone())
+        })
+        .unwrap();
+        assert_eq!(seen, ["row4", "row3", "row2", "row1", "row0"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

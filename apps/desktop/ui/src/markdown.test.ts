@@ -54,6 +54,15 @@ describe("renderMarkdown", () => {
     expect(sneaky).not.toMatch(/<span class=/);
   });
 
+  it("puts each table in a box of its own, and text that looks like a table tag stays text", () => {
+    const html = renderMarkdown("| a | b |\n| - | - |\n| 1 | 2 |\n\n`<table>` and </table> in prose");
+    expect(html.match(/<div class="md-table"><table>/g)).toHaveLength(1);
+    expect(html.match(/<\/table><\/div>/g)).toHaveLength(1);
+    expect(html).toContain("&lt;table&gt;");
+    // The model cannot make the box or any other class of ours.
+    expect(renderMarkdown('<div class="md-table">x</div>')).not.toContain('<div class="md-table">x');
+  });
+
   it("keeps https links", () => {
     expect(renderMarkdown("[site](https://example.com)")).toContain('href="https://example.com"');
   });

@@ -275,6 +275,20 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
     }
   };
 
+  const [exporting, setExporting] = useState(false);
+  // The whole log goes to a file the person places; only the filters apply.
+  const exportLog = async () => {
+    setExporting(true);
+    try {
+      const path = await api.exportActivity({ ...filter, before_id: null });
+      if (path !== null) setToast("Activity log exported");
+    } catch (e) {
+      setError(`Couldn't export. ${errorMessage(e)}`);
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const setFullText = async (on: boolean) => {
     try {
       await api.setActivityFullText(on);
@@ -298,6 +312,14 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
           )}
         </h2>
         <Button
+          variant="secondary"
+          loading={exporting}
+          disabled={view === null || view.summary.total === 0 || exporting}
+          onClick={() => void exportLog()}
+        >
+          Export activity log
+        </Button>
+        <Button
           ref={deleteRef}
           variant="secondary"
           disabled={view === null || (rows.length === 0 && !filtered && view.unrecorded === 0)}
@@ -306,7 +328,10 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
           Delete activity
         </Button>
       </div>
-      <p className="dn-help">What your tools did, with who asked and who allowed it. Kept for 90 days on this computer.</p>
+      <p className="dn-help">
+        What your tools did, with who asked and who allowed it. Kept for 90 days on this computer. The whole log is in the
+        file you export.
+      </p>
       <div className="filter-bar">
         <SearchField
           wide
@@ -430,6 +455,31 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
           </Button>
         </div>
       )}
+      {view !== null && view.summary.total > 0 && (
+        <div data-testid="activity-summary">
+          <p>
+            <B>{view.summary.total}</B> {view.summary.total === 1 ? "call" : "calls"}
+            {filtered ? " match" : ""}:{" "}
+            {view.summary.by_result.map((r, i) => (
+              <span key={r.outcome}>
+                {i > 0 && ", "}
+                {r.count} {RESULT[r.outcome].label.toLowerCase()}
+              </span>
+            ))}
+          </p>
+          <ul className="link-list">
+            {view.summary.by_tool.map((t) => (
+              <li key={t.capability_id} className="row">
+                <span className="row-title">{t.title}</span>
+                <span className="dn-help">{t.count}</span>
+              </li>
+            ))}
+          </ul>
+          {view.summary.total > rows.length && (
+            <h3 className="card-subhead">Latest {rows.length}</h3>
+          )}
+        </div>
+      )}
       {days.map((d) => (
         <div key={d.label}>
           <h3 className="card-subhead">{d.label}</h3>
@@ -512,9 +562,6 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
           </ul>
         </div>
       ))}
-      {view?.more === true && rows.length > 0 && (
-        <Button disabled={loading} onClick={() => void load({ ...filter, before_id: rows[rows.length - 1]!.id }, true)}>Show more</Button>
-      )}
       <p className="dn-visually-hidden" role="status">
         {announce}
       </p>
