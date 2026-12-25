@@ -1085,22 +1085,7 @@ fn start(
             .settings()
             .is_ok_and(|s| crate::origins::locality(&s, &model) != dn_core::origin::Locality::Cloud)
     {
-        let request = history
-            .history
-            .iter()
-            .rev()
-            .find(|m| m.role == Role::User)
-            .map(|m| {
-                m.content
-                    .iter()
-                    .filter_map(|p| match p {
-                        dn_core::chat::ContentPart::Text { text } => Some(text.as_str()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-            .unwrap_or_default();
+        let request = request_text(&history.history);
         let has_artifact = state
             .db()
             .ok()
@@ -1168,11 +1153,14 @@ fn start(
         .settings()
         .is_ok_and(|s| crate::origins::locality(&s, &model) != dn_core::origin::Locality::Cloud)
     {
-        Arc::new(dn_agent::SearchingTools::new(
-            SharedTools(tools),
-            Box::new(|s| !s.name.starts_with("mcp__")),
-            LOCAL_TOOL_CAP,
-        ))
+        Arc::new(
+            dn_agent::SearchingTools::new(
+                SharedTools(tools),
+                Box::new(|s| !s.name.starts_with("mcp__")),
+                LOCAL_TOOL_CAP,
+            )
+            .with_request(&request_text(&history.history)),
+        )
     } else {
         tools
     };
@@ -1343,6 +1331,25 @@ fn native_web_search(state: &AppState, model: &ModelRef) -> Option<dn_core::chat
     on.then_some(dn_core::chat::NativeWebSearch {
         max_uses: NATIVE_SEARCH_MAX_USES,
     })
+}
+
+/// What the person last asked: the text of the newest user message.
+fn request_text(history: &[ChatMessage]) -> String {
+    history
+        .iter()
+        .rev()
+        .find(|m| m.role == Role::User)
+        .map(|m| {
+            m.content
+                .iter()
+                .filter_map(|p| match p {
+                    dn_core::chat::ContentPart::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
 }
 
 /// A run's tools held by a wrapper that takes its executor by value.
@@ -3945,11 +3952,19 @@ mod tests {
     impl dn_agent::ToolExecutor for Connected {
         fn tools(&self) -> Vec<dn_core::chat::ToolSpec> {
             let mut v = Calc(false).tools();
-            v.extend((0..8).map(|n| dn_core::chat::ToolSpec {
-                name: format!("mcp__files__tool_{n}"),
-                description: format!("Does thing {n} with files"),
-                input_schema: serde_json::json!({ "type": "object" }),
-            }));
+            let words = [
+                "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel",
+            ];
+            v.extend(
+                words
+                    .iter()
+                    .enumerate()
+                    .map(|(n, w)| dn_core::chat::ToolSpec {
+                        name: format!("mcp__files__tool_{n}"),
+                        description: format!("Reads the {w} records"),
+                        input_schema: serde_json::json!({ "type": "object" }),
+                    }),
+            );
             v
         }
         fn execute<'a>(
@@ -3961,7 +3976,11 @@ mod tests {
         }
     }
 
-    async fn tools_offered(model: &str, tools: Arc<dyn dn_agent::ToolExecutor>) -> Vec<String> {
+    async fn tools_offered(
+        model: &str,
+        tools: Arc<dyn dn_agent::ToolExecutor>,
+        ask: &str,
+    ) -> Vec<String> {
         let rec = Arc::new(Recorder::default());
         let mut models = crate::models::ModelRegistry::default();
         models.register(model.parse().unwrap(), rec.clone());
@@ -3974,7 +3993,7 @@ mod tests {
         settings.slots.insert("chat".into(), model.into());
         st.save_settings(&settings).unwrap();
         let conv = st.create_conversation().unwrap();
-        turn(&st, conv.id, "hi").await;
+        turn(&st, conv.id, ask).await;
         let reqs = rec.requests.lock().unwrap();
         reqs[0].tools.iter().map(|t| t.name.clone()).collect()
     }
@@ -3982,7 +4001,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_local_model_finds_a_connected_servers_tools_by_search_and_a_cloud_model_sees_them_all()
      {
-        let local = tools_offered("local:scripted", Arc::new(Connected)).await;
+        let local = tools_offered("local:scripted", Arc::new(Connected), "hi").await;
         assert!(local.contains(&"calc".to_string()), "{local:?}");
         assert!(local.contains(&"artifact_create".to_string()), "{local:?}");
         assert!(local.contains(&"search_tools".to_string()), "{local:?}");
@@ -3990,14 +4009,32 @@ mod tests {
             !local.iter().any(|n| n.starts_with("mcp__")),
             "none of the server's tools until one is found: {local:?}"
         );
-        let cloud = tools_offered("byok:openai:gpt-5-mini", Arc::new(Connected)).await;
+        let cloud = tools_offered("byok:openai:gpt-5-mini", Arc::new(Connected), "hi").await;
         assert_eq!(cloud.iter().filter(|n| n.starts_with("mcp__")).count(), 8);
         assert!(!cloud.contains(&"search_tools".to_string()), "{cloud:?}");
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_local_model_is_offered_the_connected_tool_its_request_names() {
+        let local = tools_offered(
+            "local:scripted",
+            Arc::new(Connected),
+            "Read the charlie records",
+        )
+        .await;
+        let connected: Vec<&String> = local.iter().filter(|n| n.starts_with("mcp__")).collect();
+        // The best matches, at most the cap of them, with the named one among them.
+        assert!(connected.len() <= LOCAL_TOOL_CAP, "{local:?}");
+        assert!(
+            connected.iter().any(|n| *n == "mcp__files__tool_2"),
+            "{local:?}"
+        );
+        assert!(local.contains(&"search_tools".to_string()), "{local:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_local_model_with_no_connected_tools_gets_no_search_tool() {
-        let local = tools_offered("local:scripted", Arc::new(Calc(false))).await;
+        let local = tools_offered("local:scripted", Arc::new(Calc(false)), "hi").await;
         assert!(!local.contains(&"search_tools".to_string()), "{local:?}");
         assert!(local.contains(&"artifact_create".to_string()), "{local:?}");
     }
