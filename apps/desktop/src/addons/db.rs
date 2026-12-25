@@ -216,6 +216,7 @@ fn with_db<T>(
     // The lock "Delete all" takes to set `deleted` is held for the whole call: without it a
     // sweep that read the key before the deletion could open the file after it was removed,
     // and make an empty one that nothing reports.
+    // `f` runs under it, so it must never reach `handle` (it takes the same lock): the sweeps' closures only use the `AddonDb` they are given.
     let _opening = lock(&state.addons.dbs.opening);
     if state.addons.dbs.deleted.load(Ordering::SeqCst) {
         return Err("the add-on's data was deleted; it starts again when Almend restarts".into());
