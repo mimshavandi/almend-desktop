@@ -1902,6 +1902,8 @@ describe("App", () => {
     expect(screen.queryByRole("button", { name: "Use for new chats (Tiny Model)" })).toBeNull();
     // A provider's models, once its key is saved, have it too.
     fireEvent.click(screen.getByRole("tab", { name: "Providers" }));
+    // Its models open in a dialog from the row's Models icon.
+    fireEvent.click(await screen.findByRole("button", { name: "Models of OpenAI" }));
     fireEvent.click(await screen.findByRole("button", { name: "Use for new chats (gpt-5)" }));
     await waitFor(async () => expect((await api.getSettings()).slots["chat"]).toBe("byok:openai:gpt-5"));
   });
@@ -1920,6 +1922,7 @@ describe("App", () => {
     render(<App api={api} />);
     await openSettings("Models");
     fireEvent.click(await screen.findByRole("tab", { name: "Providers" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Models of OpenAI" }));
     const trigger = await screen.findByRole("button", { name: "Default for… (gpt-5)" });
     expect(trigger.textContent).toBe("Default for…");
     trigger.focus();
@@ -1960,6 +1963,7 @@ describe("App", () => {
     render(<App api={api} />);
     await openSettings("Models");
     fireEvent.click(await screen.findByRole("tab", { name: "Providers" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Models of Anthropic" }));
     const rows = await screen.findAllByTestId("provider-model");
     expect(rows).toHaveLength(3);
     // The warning is said once, above the list, not under each model.
@@ -1997,13 +2001,17 @@ describe("App", () => {
     expect(screen.getByRole("tab", { name: "On this device" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.getByText("Downloaded models are stored in /tmp/models")).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: "Providers" }));
-    const key = (await screen.findByLabelText("OpenAI")) as HTMLInputElement;
-    expect(key.type).toBe("password");
     // The data-flow sentence once for all providers, not under every key.
     expect(screen.getAllByText(/sent to that provider under your account/)).toHaveLength(1);
+    // The key is set in a dialog from the row's key icon.
+    fireEvent.click(await screen.findByRole("button", { name: "Set key for OpenAI" }));
+    const key = (await screen.findByLabelText("OpenAI")) as HTMLInputElement;
+    expect(key.type).toBe("password");
     fireEvent.click(screen.getByRole("button", { name: "Save key" }));
     expect(await screen.findByText("Paste the key first.")).toBeTruthy();
     expect(key.getAttribute("aria-invalid")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     // Privacy is on About, not General (the owner asked for About to be its own tab).
     settingsSection("General");
@@ -4123,9 +4131,13 @@ describe("System keychain state in Settings (#200)", () => {
       await openSettings("Models");
       fireEvent.click(screen.getByRole("tab", { name: "Providers" }));
       expect(await screen.findByText(message)).toBeTruthy();
-      expect(screen.getByText(/Can't tell whether a key is saved/)).toBeTruthy();
-      expect(screen.queryByText("No key yet.")).toBeNull();
-      expect(screen.queryByRole("button", { name: "Remove key" })).toBeNull();
+      expect(screen.getAllByText("Can't tell").length).toBeGreaterThan(0);
+      expect(screen.queryByText("No key")).toBeNull();
+      expect(screen.queryByRole("button", { name: /Remove key/ })).toBeNull();
+      // The key dialog says why too.
+      fireEvent.click(screen.getByRole("button", { name: "Set key for OpenAI" }));
+      expect(await screen.findByText(/Can't tell whether a key is saved/)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
       // The same message on the Model servers tab, with Retry.
       fireEvent.click(screen.getByRole("tab", { name: "Model servers" }));
       expect(await screen.findByText(message)).toBeTruthy();
@@ -4146,9 +4158,9 @@ describe("System keychain state in Settings (#200)", () => {
     await openSettings("Models");
     fireEvent.click(screen.getByRole("tab", { name: "Providers" }));
     expect(await screen.findByText("Checking your system keychain for saved keys…")).toBeTruthy();
-    expect(screen.getByLabelText("OpenAI")).toBeTruthy();
+    expect(screen.getAllByTestId("provider").length).toBeGreaterThan(0);
     await act(async () => answer());
-    expect(await screen.findByText("No key yet.")).toBeTruthy();
+    expect((await screen.findAllByText("No key")).length).toBeGreaterThan(0);
     expect(screen.queryByText(/Checking your system keychain/)).toBeNull();
   });
 
