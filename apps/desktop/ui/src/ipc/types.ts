@@ -1702,6 +1702,8 @@ export interface MemoryScope {
 export interface MemoryOverview {
   enabled: boolean;
   remember_automatically: boolean;
+  /** Chats with a pay-per-use model may read answers for things to remember. */
+  from_paid_models: boolean;
   /** Everywhere first, then each project. */
   scopes: MemoryScope[];
 }

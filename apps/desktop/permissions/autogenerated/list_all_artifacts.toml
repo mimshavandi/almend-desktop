@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-all-artifacts"
+description = "Enables the list_all_artifacts command without any pre-configured scope."
+commands.allow = ["list_all_artifacts"]
+
+[[permission]]
+identifier = "deny-list-all-artifacts"
+description = "Denies the list_all_artifacts command without any pre-configured scope."
+commands.deny = ["list_all_artifacts"]

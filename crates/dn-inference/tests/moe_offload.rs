@@ -34,6 +34,7 @@ async fn generate(moe: MoeOffload) -> String {
     .await
     .unwrap_or_else(|e| panic!("load with {moe:?}: {e}"));
     let mut s = m.chat(ChatRequest {
+        thinking: None,
         model: "local:test".parse().unwrap(),
         messages: vec![ChatMessage::text(Role::User, "Once upon a time")],
         tools: vec![],

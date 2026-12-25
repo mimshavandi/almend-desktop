@@ -7,4 +7,12 @@ import type { Id } from "./Id";
 /**
  * The three operations models use on artifacts (tool names `artifact_create`, `artifact_update`, `artifact_rewrite`).
  */
-export type ArtifactOp = { "op": "create", artifact_type: ArtifactType, title: string, content: string, files?: Array<ArtifactFile>, capabilities?: Array<ArtifactCapability>, } | { "op": "update", id: Id, path?: string | null, old_str: string, new_str: string, } | { "op": "rewrite", id: Id, path?: string | null, content: string, capabilities?: Array<ArtifactCapability> | null, };
+export type ArtifactOp = { "op": "create", artifact_type: ArtifactType, title: string, content: string, files?: Array<ArtifactFile>, capabilities?: Array<ArtifactCapability>, 
+/**
+ * The artifact's `DESIGN.md` (ADR-0040), for `html` and `react`; `None` for none.
+ */
+design?: string | null, } | { "op": "update", id: Id, path?: string | null, old_str: string, new_str: string, } | { "op": "rewrite", id: Id, path?: string | null, content: string, capabilities?: Array<ArtifactCapability> | null, 
+/**
+ * A new `DESIGN.md` (ADR-0040); `None` keeps the previous version's.
+ */
+design?: string | null, };
