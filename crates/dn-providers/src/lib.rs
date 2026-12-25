@@ -36,7 +36,7 @@ pub use dn_core::CoreError;
 pub use endpoint::{UrlRejected, check_server_url, is_local_host, same_origin_redirects};
 pub use policy::{Effort, ReasoningPolicy};
 pub use resolver::{ModelResolver, Resolved, ResolvedFrom, SourceEntry};
-pub use thinking::{sends_reasoning_text, thinking_levels};
+pub use thinking::{sends_reasoning_text, thinking_always_on, thinking_levels};
 pub use util::{BoxFuture, next_event};
 
 use dn_core::chat::{FinishReason, StreamEvent, Usage};

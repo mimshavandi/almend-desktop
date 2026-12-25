@@ -490,6 +490,10 @@ pub struct ModelOption {
     pub available: bool,
     /// Why it is not available, if it is not.
     pub note: Option<String>,
+    /// The thinking levels a chat can pick for this model, in menu order; empty: no control.
+    pub thinking_levels: Vec<dn_core::chat::ThinkingLevel>,
+    /// Whether the model thinks at its lowest level too (it lists no `off`).
+    pub thinking_always_on: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -597,6 +601,8 @@ pub fn catalog(
             capabilities: vec![Capability::Chat],
             available: true,
             note: None,
+            thinking_levels: vec![],
+            thinking_always_on: false,
         });
     }
     if let Some(local) = &registry.local {
@@ -609,6 +615,8 @@ pub fn catalog(
                 capabilities: e.capabilities.clone(),
                 available: fits,
                 note: (!fits).then(|| "Won't fit in this computer's memory".into()),
+                thinking_levels: vec![],
+                thinking_always_on: false,
             });
         }
     }
@@ -626,6 +634,7 @@ pub fn catalog(
             continue;
         }
         for m in p.suggested_models {
+            let levels = dn_providers::thinking_levels(p.kind, m);
             models.push(ModelOption {
                 label: format!("{} · {m}", p.name),
                 available: true,
@@ -633,6 +642,8 @@ pub fn catalog(
                 model_ref: format!("byok:{}:{m}", p.id),
                 source: ModelSource::Byok,
                 capabilities: vec![Capability::Chat],
+                thinking_always_on: dn_providers::thinking_always_on(&levels),
+                thinking_levels: levels,
             });
         }
     }
@@ -651,6 +662,8 @@ pub fn catalog(
                 capabilities: vec![remote_capability(m)],
                 available: true,
                 note: None,
+                thinking_levels: vec![],
+                thinking_always_on: false,
             });
             views.push(RemoteModelView {
                 id: m.id.clone(),

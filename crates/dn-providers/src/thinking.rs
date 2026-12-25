@@ -51,6 +51,11 @@ pub fn thinking_levels(kind: ProviderKind, model_id: &str) -> Vec<ThinkingLevel>
     }
 }
 
+/// Whether a model with these levels still thinks at its lowest one: it lists levels but no `Off`.
+pub fn thinking_always_on(levels: &[ThinkingLevel]) -> bool {
+    !levels.is_empty() && !levels.contains(&ThinkingLevel::Off)
+}
+
 /// Whether a thinking model on this provider sends its reasoning as text, or only a token
 /// count (the UI then says the reasoning isn't shown by this model):
 /// - Anthropic: yes; Almend asks newer models for a summary (`display: "summarized"`),
@@ -114,6 +119,21 @@ pub(crate) fn gemini_major(rest: &str) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn always_on_is_a_list_without_off() {
+        let a = |id| thinking_always_on(&thinking_levels(ProviderKind::Anthropic, id));
+        assert!(a("claude-sonnet-5-5"));
+        assert!(!a("claude-opus-4-7"));
+        assert!(thinking_always_on(&thinking_levels(
+            ProviderKind::OpenAi,
+            "gpt-5"
+        )));
+        assert!(!thinking_always_on(&thinking_levels(
+            ProviderKind::OpenAiCompatible,
+            "x"
+        )));
+    }
 
     #[test]
     fn levels_per_model() {
