@@ -273,6 +273,7 @@ export function createMockApi(): Api {
   };
   let memoryOn = true;
   let memoryAuto = false;
+  let memoryPaid = false;
   const heldMemory = new Map<Id, { items: MemoryItem[]; pending?: MemoryItem[] }>();
   const defFiles = [
     {
@@ -1132,11 +1133,12 @@ export function createMockApi(): Api {
       const { project_id: _p, ...out } = d;
       return out;
     },
-    getMemory: async () => ({ enabled: memoryOn, remember_automatically: memoryAuto, scopes: memoryScopes }),
-    setMemorySettings: async (enabled, auto) => {
+    getMemory: async () => ({ enabled: memoryOn, remember_automatically: memoryAuto, from_paid_models: memoryPaid, scopes: memoryScopes }),
+    setMemorySettings: async (enabled, auto, paid) => {
       memoryOn = enabled;
       memoryAuto = auto;
-      return { enabled: memoryOn, remember_automatically: memoryAuto, scopes: memoryScopes };
+      memoryPaid = paid;
+      return { enabled: memoryOn, remember_automatically: memoryAuto, from_paid_models: memoryPaid, scopes: memoryScopes };
     },
     listMemories: async (f) => {
       const q = f.query?.toLowerCase();

@@ -1,8 +1,18 @@
-import { BadgeCheck, BookMarked, Blocks, Boxes, Cpu, ExternalLink, Info, KeyRound, Mic, MonitorSmartphone, SlidersHorizontal, Sparkles, Trash2, Wrench } from "lucide-react";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Activity, BadgeCheck, BookMarked, Blocks, Boxes, Cpu, ExternalLink, Info, KeyRound, List, Mic, MonitorSmartphone, Plus, SlidersHorizontal, Sparkles, Trash2, Wrench } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { Api } from "../ipc/commands";
 import { AlmendLockup } from "./AlmendLogo";
-import { FreePlansCard, GeminiRegionRow, RegionFieldset, dataUseFor, usePresets } from "./FreePlans";
+import {
+  DataUseBadge,
+  FreePlansChooser,
+  GeminiRegionRow,
+  RegionFieldset,
+  checkedOn,
+  dataUseFor,
+  presetFor,
+  usePresets,
+} from "./FreePlans";
+import { Dialog } from "./Dialog";
 import {
   errorMessage,
   type AddonViewSummary,
@@ -13,6 +23,7 @@ import {
   type LocalDataSummary,
   type McpServerStatus,
   type ModelCatalog,
+  type FreePlanPreset,
   type ProviderInfo,
   type Settings,
   type SlotInfo,
@@ -21,7 +32,9 @@ import {
 import {
   Badge,
   Button,
+  EmptyState,
   ICON,
+  IconButton,
   InlineMessage,
   Select,
   Skeleton,
@@ -501,26 +514,7 @@ function ModelsPage({
         )}
         {shown !== "device" && <KeychainNotice api={api} status={catalog.keychain} onCatalog={onCatalog} />}
         {shown === "servers" && <RemoteServersCard api={api} catalog={catalog} onCatalog={onCatalog} />}
-        {shown === "providers" && <FreePlansCard api={api} catalog={catalog} onCatalog={onCatalog} />}
-        {shown === "providers" && (
-          <section className="card" aria-labelledby="keys-h">
-            <h2 id="keys-h">Provider keys</h2>
-            <p className="dn-help">
-              Bring your own key. Keys are never shown again after you save them. Storage: {catalog.key_store}. Messages
-              in chats that use a provider's models are sent to that provider under your account with them.{" "}
-              {WEB_SEARCH_SENT}
-            </p>
-            {catalog.providers.map((p) => (
-              <Fragment key={p.id}>
-                <ProviderRow api={api} catalog={catalog} provider={p} onCatalog={onCatalog} />
-                {p.key === "saved" && p.id === "gemini" && (
-                  <GeminiRegionRow api={api} catalog={catalog} onCatalog={onCatalog} />
-                )}
-                {p.key === "saved" && <ProviderModels api={api} catalog={catalog} provider={p} />}
-              </Fragment>
-            ))}
-          </section>
-        )}
+        {shown === "providers" && <ProvidersCard api={api} catalog={catalog} onCatalog={onCatalog} />}
       </div>
     </DefaultsContext.Provider>
   );
@@ -743,10 +737,253 @@ function ProviderModels({
   );
 }
 
-export function ProviderRow({
+/** The key badge in a provider's row. */
+function KeyBadge({ state }: { state: ProviderInfo["key"] }) {
+  if (state === "saved") return <Badge tone="success">Key saved</Badge>;
+  if (state === "none") return <Badge tone="neutral">No key</Badge>;
+  return (
+    <span title="Can't tell whether a key is saved: see the keychain message above this list.">
+      <Badge tone="warning">Can't tell</Badge>
+    </span>
+  );
+}
+
+/**
+ * Settings › Models › Providers (design "ProvidersList"): one compact list of providers and
+ * keys. Each row has icons to set or replace the key, test it, see its models, read what the
+ * provider does with your data and its terms, and remove the key (with Undo). Adding from a
+ * free plan, the key, the models and the terms each open in a dialog. A key lives only in the
+ * key dialog's form while it is typed; it goes to the keychain and the form is gone on close.
+ */
+export function ProvidersCard({
   api,
   catalog,
-  provider,
+  onCatalog,
+}: {
+  api: Api;
+  catalog: ModelCatalog;
+  onCatalog: (c: ModelCatalog) => void;
+}) {
+  const toast = useToast();
+  const [presets, setPresets] = useState<FreePlanPreset[] | null>(null);
+  const [presetsFailed, setPresetsFailed] = useState<string | null>(null);
+  useEffect(() => {
+    api.freePlanPresets().then(setPresets, (e: unknown) => setPresetsFailed(errorMessage(e)));
+  }, [api]);
+  const [adding, setAdding] = useState(false);
+  // While a key is being saved its dialog stays open, so a failure is never lost.
+  const [saving, setSaving] = useState(false);
+  const [dialog, setDialog] = useState<{ kind: "key" | "models" | "terms"; id: string } | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const addRef = useRef<HTMLButtonElement>(null);
+  const returnTo = useRef<HTMLElement | null>(null);
+  const open = (kind: "key" | "models" | "terms", id: string, el: HTMLElement) => {
+    returnTo.current = el;
+    setDialog({ kind, id });
+  };
+  const shown = dialog === null ? null : (catalog.providers.find((p) => p.id === dialog.id) ?? null);
+  useEffect(() => {
+    if (dialog !== null && shown === null) setDialog(null);
+  }, [dialog, shown]);
+
+  const test = async (p: ProviderInfo) => {
+    setBusy(`test:${p.id}`);
+    try {
+      const n = await api.checkProviderKey(p.id);
+      toast({ tone: "success", title: `Works: ${p.name} lists ${n} model${n === 1 ? "" : "s"}.` });
+    } catch (e) {
+      toast({ tone: "error", title: `${p.name}: ${errorMessage(e)}` });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const removeKey = async (p: ProviderInfo) => {
+    setBusy(`remove:${p.id}`);
+    try {
+      onCatalog(await api.deleteProviderKey(p.id));
+      toast({
+        tone: "info",
+        title: `${p.name} key removed`,
+        duration: 10_000,
+        action: {
+          label: "Undo",
+          onAction: () => {
+            void api
+              .restoreProviderKey(p.id)
+              .then((c) => {
+                onCatalog(c);
+                toast({ tone: "success", title: `${p.name} key restored` });
+              })
+              .catch((e: unknown) => toast({ tone: "error", title: errorMessage(e) }));
+          },
+        },
+      });
+    } catch (e) {
+      toast({ tone: "error", title: `Couldn't remove the key. ${errorMessage(e)}` });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const addButton = (
+    <Button
+      ref={addRef}
+      variant="primary"
+      icon={<Plus {...ICON} aria-hidden="true" />}
+      data-testid="add-provider"
+      onClick={() => setAdding(true)}
+    >
+      Add provider
+    </Button>
+  );
+
+  return (
+    <section className="card" aria-labelledby="keys-h" data-testid="providers">
+      <div className="card-head">
+        <h2 id="keys-h">Providers</h2>
+        {catalog.providers.length > 0 && addButton}
+      </div>
+      <p className="dn-help">
+        Bring your own key. Keys are never shown again after you save them. Storage: {catalog.key_store}. Messages in chats
+        that use a provider's models are sent to that provider under your account with them. {WEB_SEARCH_SENT}
+      </p>
+      {presetsFailed !== null && (
+        <InlineMessage tone="error">
+          Couldn't load the free plans, so what each provider does with your data isn't shown. {presetsFailed}
+        </InlineMessage>
+      )}
+      {catalog.providers.length === 0 ? (
+        <EmptyState title="No providers yet" action={addButton}>
+          Start from a free plan, or add a key for a provider you use.
+        </EmptyState>
+      ) : (
+        <ul className="compact-list">
+          {catalog.providers.map((p) => {
+            const models = catalog.models.filter((m) => m.model_ref.startsWith(`byok:${p.id}:`)).length;
+            const preset = presetFor(presets, p.id);
+            const use = preset === null ? null : dataUseFor(preset, catalog.settings.gemini_region);
+            return (
+              <li key={p.id} className="compact-item" data-testid="provider">
+                <div className="row-main">
+                  <span className="row-title">
+                    {p.name} <KeyBadge state={p.key} />
+                  </span>
+                  <span className="dn-help">
+                    {preset !== null ? "Free plan · " : ""}
+                    {models === 1 ? "1 model" : `${models} models`}
+                  </span>
+                  {use !== null && (
+                    <span className="free-plan-data">
+                      <DataUseBadge use={use} />
+                      <span className="dn-help">{use.detail}</span>
+                    </span>
+                  )}
+                </div>
+                <div className="compact-icons">
+                  <IconButton
+                    size="sm"
+                    label={`${p.key === "saved" ? "Replace" : "Set"} key for ${p.name}`}
+                    onClick={(e) => open("key", p.id, e.currentTarget)}
+                  >
+                    <KeyRound {...ICON} aria-hidden="true" />
+                  </IconButton>
+                  {p.key === "saved" && (
+                    <IconButton
+                      size="sm"
+                      label={`Test ${p.name}`}
+                      aria-busy={busy === `test:${p.id}`}
+                      onClick={() => {
+                        if (busy === null) void test(p);
+                      }}
+                    >
+                      <Activity {...ICON} aria-hidden="true" />
+                    </IconButton>
+                  )}
+                  {models > 0 && (
+                    <IconButton size="sm" label={`Models of ${p.name}`} onClick={(e) => open("models", p.id, e.currentTarget)}>
+                      <List {...ICON} aria-hidden="true" />
+                    </IconButton>
+                  )}
+                  {(preset !== null || p.terms_url !== undefined) && (
+                    <IconButton
+                      size="sm"
+                      label={`Data use and terms of ${p.name}`}
+                      onClick={(e) => open("terms", p.id, e.currentTarget)}
+                    >
+                      <Info {...ICON} aria-hidden="true" />
+                    </IconButton>
+                  )}
+                  {p.key === "saved" && (
+                    <IconButton
+                      size="sm"
+                      label={`Remove key for ${p.name}`}
+                      aria-busy={busy === `remove:${p.id}`}
+                      onClick={() => {
+                        if (busy === null) void removeKey(p);
+                      }}
+                    >
+                      <Trash2 {...ICON} aria-hidden="true" />
+                    </IconButton>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <Dialog
+        open={adding}
+        onOpenChange={(o) => {
+          if (o || !saving) setAdding(o);
+        }}
+        title="Add provider"
+        description="Providers with a free plan. You paste your own key; it's saved in your system keychain. Each says what the provider does with what you send, from its own terms."
+        returnFocusTo={addRef}
+        testId="add-provider-dialog"
+      >
+        <FreePlansChooser api={api} catalog={catalog} onCatalog={onCatalog} onBusy={setSaving} />
+      </Dialog>
+      {shown !== null && dialog !== null && (
+        <Dialog
+          open
+          onOpenChange={(o) => {
+            if (!o && !saving) setDialog(null);
+          }}
+          title={
+            dialog.kind === "key"
+              ? `${shown.key === "saved" ? "Replace" : "Set"} key for ${shown.name}`
+              : dialog.kind === "models"
+                ? `Models of ${shown.name}`
+                : `${shown.name}: data use and terms`
+          }
+          size={dialog.kind === "models" ? "large" : "medium"}
+          returnFocusTo={returnTo}
+          testId={`provider-${dialog.kind}-dialog`}
+        >
+          {dialog.kind === "key" && (
+            <ProviderRow
+              api={api}
+              catalog={catalog}
+              provider={shown}
+              onCatalog={onCatalog}
+              onBusy={setSaving}
+              onSaved={() => setDialog(null)}
+            />
+          )}
+          {dialog.kind === "models" && <ProviderModels api={api} catalog={catalog} provider={shown} />}
+          {dialog.kind === "terms" && <ProviderTerms api={api} catalog={catalog} provider={shown} onCatalog={onCatalog} />}
+        </Dialog>
+      )}
+    </section>
+  );
+}
+
+/** What a provider does with what you send (its free plan's terms, as checked), and its terms. */
+function ProviderTerms({
+  api,
+  catalog,
+  provider: p,
   onCatalog,
 }: {
   api: Api;
@@ -754,10 +991,72 @@ export function ProviderRow({
   provider: ProviderInfo;
   onCatalog: (c: ModelCatalog) => void;
 }) {
+  const presets = usePresets(api);
+  const preset = presetFor(presets, p.id);
+  const use = preset === null ? null : dataUseFor(preset, catalog.settings.gemini_region);
+  return (
+    <>
+      {preset !== null && (
+        <>
+          <span className="free-plan-data">
+            {use !== null ? (
+              <>
+                <DataUseBadge use={use} />
+                <span className="dn-help">{use.detail}</span>
+              </>
+            ) : (
+              <>
+                <Badge tone="neutral">Depends on your region</Badge>
+                <span className="dn-help">
+                  Used for training and read by people, unless you're in the EEA, Switzerland or the UK.
+                </span>
+              </>
+            )}
+          </span>
+          <p className="dn-help">
+            {preset.summary} {preset.limits}
+          </p>
+          <span className="dn-help free-plan-checked">Checked {checkedOn(preset.checked)}</span>
+        </>
+      )}
+      {p.id === "gemini" && <GeminiRegionRow api={api} catalog={catalog} onCatalog={onCatalog} />}
+      <div className="mcp-form-actions">
+        {(preset?.data_use_source ?? p.terms_url) !== undefined && (
+          <Button
+            variant="ghost"
+            aria-label={`${p.name}'s terms (opens in your browser)`}
+            icon={<ExternalLink {...ICON} aria-hidden="true" />}
+            onClick={() => void api.openLink((preset?.data_use_source ?? p.terms_url) as string).catch(() => undefined)}
+          >
+            Their terms
+          </Button>
+        )}
+      </div>
+    </>
+  );
+}
+
+export function ProviderRow({
+  api,
+  catalog,
+  provider,
+  onCatalog,
+  onSaved,
+  onBusy,
+}: {
+  api: Api;
+  catalog: ModelCatalog;
+  provider: ProviderInfo;
+  onCatalog: (c: ModelCatalog) => void;
+  /** After the key is saved (the key dialog closes). */
+  onSaved?: () => void;
+  /** While the key is being saved (its dialog then stays open). */
+  onBusy?: (busy: boolean) => void;
+}) {
   const toast = useToast();
   const [key, setKey] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<"save" | "remove" | null>(null);
+  const [busy, setBusy] = useState(false);
   // Gemini: the same region question and warning as its free-plan setup (#854), so the
   // warning can't be skipped by pasting the key here.
   const presets = usePresets(api);
@@ -779,7 +1078,8 @@ export function ProviderRow({
       setConfirming(true);
       return;
     }
-    setBusy("save");
+    setBusy(true);
+    onBusy?.(true);
     setError(null);
     try {
       if (regionPreset !== null && region !== undefined) onCatalog(await api.setGeminiRegion(region));
@@ -787,45 +1087,21 @@ export function ProviderRow({
       setConfirming(false);
       setKey("");
       toast({ tone: "success", title: `${provider.name} key saved` });
+      onBusy?.(false);
+      onSaved?.();
     } catch (e) {
       setConfirming(false);
       setError(errorMessage(e));
     } finally {
-      setBusy(null);
-    }
-  };
-
-  const removeKey = async () => {
-    setBusy("remove");
-    try {
-      onCatalog(await api.deleteProviderKey(provider.id));
-      toast({
-        tone: "info",
-        title: `${provider.name} key removed`,
-        duration: 10_000,
-        action: {
-          label: "Undo",
-          onAction: () => {
-            void api
-              .restoreProviderKey(provider.id)
-              .then((c) => {
-                onCatalog(c);
-                toast({ tone: "success", title: `${provider.name} key restored` });
-              })
-              .catch((e: unknown) => toast({ tone: "error", title: errorMessage(e) }));
-          },
-        },
-      });
-    } catch (e) {
-      toast({ tone: "error", title: `Couldn't remove the key. ${errorMessage(e)}` });
-    } finally {
-      setBusy(null);
+      setBusy(false);
+      onBusy?.(false);
     }
   };
 
   return (
     <form
       className="row row-form"
+      aria-label={`${provider.name} API key`}
       onSubmit={(e) => {
         e.preventDefault();
         void saveKey();
@@ -845,7 +1121,7 @@ export function ProviderRow({
             ? "Key saved."
             : provider.key === "none"
               ? "No key yet."
-              : "Can't tell whether a key is saved: see the keychain message above."
+              : "Can't tell whether a key is saved: see the keychain message on the Providers page."
         }
         onChange={(e) => {
           setKey(e.target.value);
@@ -857,7 +1133,7 @@ export function ProviderRow({
         <Button
           type="submit"
           variant="secondary"
-          loading={busy === "save"}
+          loading={busy}
           icon={<KeyRound {...ICON} aria-hidden="true" />}
         >
           {confirming ? "Use it anyway" : "Save key"}
@@ -865,11 +1141,6 @@ export function ProviderRow({
         {confirming && (
           <Button variant="ghost" onClick={() => setConfirming(false)}>
             Back
-          </Button>
-        )}
-        {provider.key === "saved" && (
-          <Button variant="ghost" loading={busy === "remove"} onClick={() => void removeKey()}>
-            Remove key
           </Button>
         )}
       </div>
@@ -901,7 +1172,28 @@ function AboutPage({
   launchUpdate: UpdateCheck | null;
   revealUpdates: boolean;
 }) {
+  const toast = useToast();
+  const tour = useTour();
+  const tourText = useTourText();
   const [waiting, setWaiting] = useState(0);
+  const reportProblem = async () => {
+    try {
+      await api.reportProblem("problem");
+      toast({ tone: "info", title: "Opened the report form in your browser" });
+    } catch (e) {
+      toast({ tone: "error", title: errorMessage(e) });
+    }
+  };
+
+  // Through the same native "Open link?" confirm as links in answers (`open_link`).
+  const openPage = async (url: string) => {
+    try {
+      await api.openLink(url);
+    } catch (e) {
+      toast({ tone: "error", title: `Couldn't open the page. ${errorMessage(e)}` });
+    }
+  };
+
   // Calls waiting for the person's answer (the Activity list says which).
   useEffect(() => {
     let live = true;
@@ -1002,76 +1294,6 @@ function AboutPage({
           )}
         </ul>
       </section>
-    </>
-  );
-}
-
-function GeneralPage({ api, info }: { api: Api; info: AppInfo | null }) {
-  const toast = useToast();
-  const tour = useTour();
-  const tourText = useTourText();
-  const [confirming, setConfirming] = useState(false);
-  const [summary, setSummary] = useState<LocalDataSummary | null>(null);
-  const [deleting, setDeleting] = useState(false);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-
-  const openConfirm = async () => {
-    setDeleteError(null);
-    setSummary(null);
-    setConfirming(true);
-    try {
-      setSummary(await api.localDataSummary());
-    } catch (e) {
-      setDeleteError(`Couldn't check what is stored. ${errorMessage(e)}`);
-    }
-  };
-
-  const reportProblem = async () => {
-    try {
-      await api.reportProblem("problem");
-      toast({ tone: "info", title: "Opened the report form in your browser" });
-    } catch (e) {
-      toast({ tone: "error", title: errorMessage(e) });
-    }
-  };
-
-  // Through the same native "Open link?" confirm as links in answers (`open_link`).
-  const openPage = async (url: string) => {
-    try {
-      await api.openLink(url);
-    } catch (e) {
-      toast({ tone: "error", title: `Couldn't open the page. ${errorMessage(e)}` });
-    }
-  };
-
-  const deleteAll = async () => {
-    setDeleting(true);
-    setDeleteError(null);
-    try {
-      await api.deleteAllLocalData();
-      if (summary?.encrypted === true) {
-        // The app restarts to finish deleting: the dialog stays as it is, busy, until it does.
-        return;
-      }
-      setConfirming(false);
-      setDeleting(false);
-      toast({ tone: "success", title: "All local data deleted" });
-      // Start over with an empty app (also drops anything the window kept in memory).
-      window.setTimeout(() => window.location.reload(), 600);
-    } catch (e) {
-      setDeleteError(errorMessage(e));
-      setDeleting(false);
-    }
-  };
-
-  const dataDir = summary?.data_dir ?? info?.data_dir ?? null;
-  const modelsDir = summary?.models_dir ?? info?.models_dir ?? null;
-
-  return (
-    <>
-      <AnswerLimit api={api} />
-      <ActivityLog api={api} />
 
       <section className="card" aria-labelledby="help-h">
         <h2 id="help-h">Help and legal</h2>
@@ -1111,6 +1333,56 @@ function GeneralPage({ api, info }: { api: Api; info: AppInfo | null }) {
         <p className="dn-help">Almend asks before it opens a page in your browser.</p>
         <Licences />
       </section>
+    </>
+  );
+}
+
+function GeneralPage({ api, info }: { api: Api; info: AppInfo | null }) {
+  const toast = useToast();
+  const [confirming, setConfirming] = useState(false);
+  const [summary, setSummary] = useState<LocalDataSummary | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+
+  const openConfirm = async () => {
+    setDeleteError(null);
+    setSummary(null);
+    setConfirming(true);
+    try {
+      setSummary(await api.localDataSummary());
+    } catch (e) {
+      setDeleteError(`Couldn't check what is stored. ${errorMessage(e)}`);
+    }
+  };
+
+  const deleteAll = async () => {
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await api.deleteAllLocalData();
+      if (summary?.encrypted === true) {
+        // The app restarts to finish deleting: the dialog stays as it is, busy, until it does.
+        return;
+      }
+      setConfirming(false);
+      setDeleting(false);
+      toast({ tone: "success", title: "All local data deleted" });
+      // Start over with an empty app (also drops anything the window kept in memory).
+      window.setTimeout(() => window.location.reload(), 600);
+    } catch (e) {
+      setDeleteError(errorMessage(e));
+      setDeleting(false);
+    }
+  };
+
+  const dataDir = summary?.data_dir ?? info?.data_dir ?? null;
+  const modelsDir = summary?.models_dir ?? info?.models_dir ?? null;
+
+  return (
+    <>
+      <AnswerLimit api={api} />
+      <ActivityLog api={api} />
 
       <StoredOnThisComputer api={api} />
 
