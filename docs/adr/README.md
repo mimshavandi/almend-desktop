@@ -44,3 +44,4 @@ Format: Context → Decision → Options (table) → Trade-offs → Consequences
 | [0039](0039-curated-local-model-catalogue.md) | Local models come from a curated, tested catalogue; every other model comes by connection | Accepted |
 | [0040](0040-artifact-design-spec.md) | A design spec before the build: DESIGN.md per artifact, a UI kit, a deterministic check and live design settings | Accepted |
 | [0041](0041-licence-service.md) | The licence service: trials, purchases and renewals, with a short-lived issuing key | Accepted |
+| [0042](0042-two-licences-one-repository.md) | Two licences in one repository: free code under PolyForm Shield, paid code under the Elastic License 2.0, unlocked by the licence key | Accepted |

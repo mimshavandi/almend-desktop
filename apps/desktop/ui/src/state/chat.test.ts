@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { toolFailureOf, type ChatEvent, type StoredMessage } from "../ipc/types";
-import { canRegenerate, chatReducer, initialChat, type ChatState } from "./chat";
+import { canRegenerate, chatReducer, initialChat, MAX_NOTES, NOTES_SLACK, type ChatState } from "./chat";
 
 function msg(id: string, role: StoredMessage["role"], text: string, status: StoredMessage["status"] = "complete"): StoredMessage {
   return {
@@ -234,19 +234,19 @@ describe("chatReducer", () => {
 
     it("starts when the turn does, counts reasoning, and notes when anything last arrived", () => {
       let s = started(1000);
-      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 1000, reasoning: 0, loading: null, writing: null });
+      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 1000, reasoning: 0, loading: null, writing: null, thinking: false, startKnown: true });
       s = chatReducer(s, { kind: "event", event: reasoning("abcd"), at: 3000 });
       s = chatReducer(s, { kind: "event", event: reasoning("ef"), at: 4000 });
-      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 4000, reasoning: 6, loading: null, writing: null });
+      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 4000, reasoning: 6, loading: null, writing: null, thinking: true, startKnown: true });
       s = chatReducer(s, { kind: "event", event: delta("Hi", "a1", 0), at: 9000 });
-      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 9000, reasoning: 6, loading: null, writing: null });
+      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 9000, reasoning: 6, loading: null, writing: null, thinking: false, startKnown: true });
     });
 
     it("notes a tool call being written until it is complete or words arrive again (#1541)", () => {
       let s = started(1000);
       s = chatReducer(s, { kind: "event", event: delta("Here it is:", "a1", 0), at: 2000 });
       s = chatReducer(s, { kind: "event", event: { type: "tool_call_progress", message_id: "a1", name: "artifact_update", bytes: 2048 }, at: 5000 });
-      expect(s.activity).toMatchObject({ lastAt: 5000, writing: { name: "artifact_update", bytes: 2048 } });
+      expect(s.activity).toMatchObject({ lastAt: 5000, writing: { name: "artifact_update", bytes: 2048 }, thinking: false, startKnown: true });
       s = chatReducer(s, { kind: "event", event: { type: "tool_call_progress", message_id: "a1", name: "artifact_update", bytes: 4096 }, at: 7000 });
       expect(s.activity?.writing).toEqual({ name: "artifact_update", bytes: 4096 });
       s = chatReducer(s, {
@@ -308,7 +308,7 @@ describe("chatReducer", () => {
       const streaming = { id: "a9", status: "streaming" } as unknown as StoredMessage;
       const s = chatReducer(initialChat, { kind: "open", conversationId: "c1", messages: [streaming], at: 5000 });
       expect(s.streamingId).toBe("a9");
-      expect(s.activity).toEqual({ id: "a9", since: 5000, lastAt: 5000, reasoning: 0, loading: null, writing: null });
+      expect(s.activity).toEqual({ id: "a9", since: 5000, lastAt: 5000, reasoning: 0, loading: null, writing: null, thinking: false, startKnown: false });
       // Nothing is streaming, or no time was given: no activity.
       const idle = chatReducer(initialChat, { kind: "open", conversationId: "c1", messages: [{ id: "a1", status: "complete" } as unknown as StoredMessage], at: 5000 });
       expect(idle.activity).toBeNull();
@@ -349,9 +349,9 @@ describe("chatReducer", () => {
         conversationId: "c1",
         turn: { user_message: null, assistant_message: msg("a2", "assistant", "", "streaming"), title: "t", skill: null, grants_reset: false },
       });
-      expect(s.activity).toEqual({ id: "a2", since: 9000, lastAt: 9000, reasoning: 0, loading: null, writing: null });
+      expect(s.activity).toEqual({ id: "a2", since: 9000, lastAt: 9000, reasoning: 0, loading: null, writing: null, thinking: false, startKnown: true });
       s = chatReducer(s, { kind: "event", event: reasoning("zzzz", "a1"), at: 9500 });
-      expect(s.activity).toEqual({ id: "a2", since: 9000, lastAt: 9000, reasoning: 0, loading: null, writing: null });
+      expect(s.activity).toEqual({ id: "a2", since: 9000, lastAt: 9000, reasoning: 0, loading: null, writing: null, thinking: false, startKnown: true });
     });
 
     it("says which model is loading until it is loaded, even when the event came before the turn's reply", () => {
@@ -359,7 +359,7 @@ describe("chatReducer", () => {
       s = chatReducer(s, { kind: "event", event: { type: "model_loading", message_id: "a1", model: "local:big" }, at: 2000 });
       expect(s.activity?.loading).toBe("local:big");
       s = chatReducer(s, { kind: "event", event: { type: "model_loaded", message_id: "a1" }, at: 9000 });
-      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 9000, reasoning: 0, loading: null, writing: null });
+      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 9000, reasoning: 0, loading: null, writing: null, thinking: false, startKnown: true });
       // The same events, buffered while the send was in flight.
       let b = chatReducer(opened, { kind: "sending" });
       b = chatReducer(b, { kind: "event", event: { type: "model_loading", message_id: "a1", model: "local:big" }, at: 1500 });
@@ -436,5 +436,173 @@ describe("why a tool call failed", () => {
     expect(toolFailureOf("declined")).toBe("failed");
     expect(toolFailureOf("tool_failure:something_new")).toBe("failed");
     expect(toolFailureOf(null)).toBe("failed");
+  });
+});
+
+describe("what the answer wrote and how long it took (#1544)", () => {
+  const reasoning = (text: string, id = "a1"): ChatEvent => ({ type: "reasoning_delta", message_id: id, text });
+  const started = (at: number, conversationId = "c1"): ChatState =>
+    chatReducer(chatReducer(initialChat, { kind: "open", conversationId, messages: [] }), {
+      kind: "turn_started",
+      at,
+      conversationId,
+      turn: {
+        user_message: msg("u1", "user", "q"),
+        assistant_message: msg("a1", "assistant", "", "streaming"),
+        title: "t",
+        skill: null,
+        grants_reset: false,
+      },
+    });
+
+  it("keeps the reasoning text per answer and is thinking until something else arrives", () => {
+    let s = started(1000);
+    s = chatReducer(s, { kind: "event", event: reasoning("First "), at: 2000 });
+    s = chatReducer(s, { kind: "event", event: reasoning("thought."), at: 2500 });
+    expect(s.notes["a1"]).toEqual({ text: "First thought.", cut: false });
+    expect(s.activity?.thinking).toBe(true);
+    s = chatReducer(s, { kind: "event", event: delta("Hi", "a1", 0), at: 3000 });
+    expect(s.activity?.thinking).toBe(false);
+    expect(s.notes["a1"]?.text).toBe("First thought.");
+  });
+
+  it("is not thinking while a call is being written, and the reasoning text stays", () => {
+    let s = started(1000);
+    s = chatReducer(s, { kind: "event", event: reasoning("hm"), at: 2000 });
+    s = chatReducer(s, { kind: "event", event: { type: "tool_call_progress", message_id: "a1", name: "artifact_update", bytes: 10 }, at: 3000 });
+    expect(s.activity).toMatchObject({ thinking: false, writing: { name: "artifact_update", bytes: 10 } });
+    expect(s.notes["a1"]?.text).toBe("hm");
+  });
+
+  it("keeps the end of very long reasoning, trimming in steps, and says the start is left out", () => {
+    let s = started(1000);
+    s = chatReducer(s, { kind: "event", event: reasoning("a".repeat(MAX_NOTES + NOTES_SLACK)), at: 2000 });
+    // Past the limit but within the slack: nothing is cut yet, so a long run isn't copying it every piece.
+    expect(s.notes["a1"]?.cut).toBe(false);
+    s = chatReducer(s, { kind: "event", event: reasoning("END"), at: 2100 });
+    const n = s.notes["a1"];
+    expect(n?.cut).toBe(true);
+    expect(n?.text.length).toBe(MAX_NOTES);
+    expect(n?.text.endsWith("aaEND")).toBe(true);
+  });
+
+  it("never starts the kept end between the two halves of a character", () => {
+    let s = started(1000);
+    // Every character is a surrogate pair, so one cut position in two falls between halves.
+    s = chatReducer(s, { kind: "event", event: reasoning("😀".repeat((MAX_NOTES + NOTES_SLACK) / 2 + 1)), at: 2000 });
+    const text = s.notes["a1"]!.text;
+    expect(s.notes["a1"]!.cut).toBe(true);
+    const first = text.charCodeAt(0);
+    expect(first >= 0xdc00 && first <= 0xdfff).toBe(false);
+    expect(text.length).toBeLessThanOrEqual(MAX_NOTES);
+  });
+
+  it("starts the reasoning of a later model step as a new paragraph", () => {
+    let s = started(1000);
+    s = chatReducer(s, { kind: "event", event: reasoning("First "), at: 2000 });
+    s = chatReducer(s, { kind: "event", event: reasoning("thought."), at: 2001 });
+    expect(s.notes["a1"]?.text).toBe("First thought.");
+    s = chatReducer(s, { kind: "event", event: delta("Looking.", "a1", 0), at: 2002 });
+    s = chatReducer(s, { kind: "event", event: reasoning("Second thought."), at: 2003 });
+    expect(s.notes["a1"]?.text).toBe("First thought.\n\nSecond thought.");
+  });
+
+  it("drops what a regenerated answer wrote and how long it took", () => {
+    let s = started(1000);
+    s = chatReducer(s, { kind: "event", event: reasoning("old notes"), at: 2000 });
+    s = chatReducer(s, { kind: "event", event: done(), at: 3000 });
+    expect(s.notes["a1"]?.text).toBe("old notes");
+    expect(s.took["a1"]).toBe(2000);
+    // Regenerate: no new user message; the old answer goes, a new one starts.
+    s = chatReducer(s, {
+      kind: "turn_started",
+      at: 5000,
+      conversationId: "c1",
+      turn: { user_message: null, assistant_message: msg("a2", "assistant", "", "streaming"), title: "t", skill: null, grants_reset: false },
+    });
+    expect(Object.keys(s.notes)).toEqual([]);
+    expect(Object.keys(s.took)).toEqual([]);
+    s = chatReducer(s, { kind: "event", event: reasoning("new notes", "a2"), at: 5100 });
+    expect(Object.keys(s.notes)).toEqual(["a2"]);
+  });
+
+  it("keeps the notes of earlier answers when a new one starts", () => {
+    let s = started(1000);
+    s = chatReducer(s, { kind: "event", event: reasoning("first"), at: 2000 });
+    s = chatReducer(s, { kind: "event", event: done(), at: 3000 });
+    s = chatReducer(s, {
+      kind: "turn_started",
+      at: 5000,
+      conversationId: "c1",
+      turn: { user_message: msg("u2", "user", "again"), assistant_message: msg("a2", "assistant", "", "streaming"), title: "t", skill: null, grants_reset: false },
+    });
+    expect(s.notes["a1"]?.text).toBe("first");
+  });
+
+  it("forgets everything when another chat is opened mid-answer, and drops its late events", () => {
+    let s = started(1000);
+    s = chatReducer(s, { kind: "event", event: reasoning("secret plan"), at: 2000 });
+    s = chatReducer(s, { kind: "open", conversationId: "c2", messages: [msg("x1", "user", "hi")], at: 2500 });
+    expect(s.notes).toEqual({});
+    expect(s.took).toEqual({});
+    // The first chat's answer goes on streaming: nothing of it lands in the second chat.
+    s = chatReducer(s, { kind: "event", event: reasoning("more of it"), at: 2600 });
+    s = chatReducer(s, { kind: "event", event: done(), at: 2700 });
+    expect(s.notes).toEqual({});
+    expect(s.took).toEqual({});
+  });
+
+  it("notes how long the answer took when it ends while this window watched", () => {
+    let s = started(1000);
+    s = chatReducer(s, { kind: "event", event: delta("Hi", "a1", 0), at: 2000 });
+    s = chatReducer(s, { kind: "event", event: done(), at: 43_000 });
+    expect(s.took["a1"]).toBe(42_000);
+    expect(s.activity).toBeNull();
+  });
+
+  it("notes the time of an answer that failed too", () => {
+    let s = started(1000);
+    s = chatReducer(s, { kind: "event", event: { type: "error", message_id: "a1", message: "x", recovery: [] }, at: 6000 });
+    expect(s.took["a1"]).toBe(5000);
+  });
+
+  it("keeps the notes and the time when the same chat is read again, and drops them for another chat", () => {
+    let s = started(1000);
+    s = chatReducer(s, { kind: "event", event: reasoning("notes"), at: 2000 });
+    s = chatReducer(s, { kind: "event", event: done(), at: 5000 });
+    const saved = [msg("u1", "user", "q"), msg("a1", "assistant", "A")];
+    const again = chatReducer(s, { kind: "open", conversationId: "c1", messages: saved });
+    expect(again.notes["a1"]?.text).toBe("notes");
+    expect(again.took["a1"]).toBe(4000);
+    // A message that is gone from the chat takes its notes with it.
+    const trimmed = chatReducer(s, { kind: "open", conversationId: "c1", messages: [msg("u1", "user", "q")] });
+    expect(trimmed.notes).toEqual({});
+    const other = chatReducer(s, { kind: "open", conversationId: "c2", messages: saved });
+    expect(other.notes).toEqual({});
+    expect(other.took).toEqual({});
+  });
+
+  it("keeps the notes of events that arrived before the turn was announced", () => {
+    let s = chatReducer(opened, { kind: "sending" });
+    s = chatReducer(s, { kind: "event", event: reasoning("early"), at: 100 });
+    s = chatReducer(s, {
+      kind: "turn_started",
+      at: 200,
+      conversationId: "c1",
+      turn: { user_message: msg("u1", "user", "q"), assistant_message: msg("a1", "assistant", "", "streaming"), title: "t", skill: null, grants_reset: false },
+    });
+    expect(s.notes["a1"]?.text).toBe("early");
+    expect(s.activity?.thinking).toBe(true);
+  });
+
+  it("a chat opened while an answer streams doesn't claim to know when it began or what it said first", () => {
+    const streaming = msg("a1", "assistant", "partial", "streaming");
+    let s = chatReducer(initialChat, { kind: "open", conversationId: "c1", messages: [msg("u1", "user", "q"), streaming], at: 50_000 });
+    expect(s.activity).toMatchObject({ id: "a1", since: 50_000, startKnown: false });
+    s = chatReducer(s, { kind: "event", event: reasoning("later notes"), at: 51_000 });
+    expect(s.notes["a1"]).toEqual({ text: "later notes", cut: true });
+    s = chatReducer(s, { kind: "event", event: done(), at: 60_000 });
+    // The time since the chat was opened is not how long the answer took.
+    expect(s.took["a1"]).toBeUndefined();
   });
 });

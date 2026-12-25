@@ -129,6 +129,18 @@ impl<E: ToolExecutor> ToolExecutor for SearchingTools<E> {
         self.inner.is_own_tool(name)
     }
 
+    fn is_read_only(&self, name: &str) -> bool {
+        name != SEARCH_TOOL && self.inner.is_read_only(name)
+    }
+
+    fn may_ask(&self, call: &ToolCall, ctx: &ToolContext) -> bool {
+        self.inner.may_ask(call, ctx)
+    }
+
+    fn server_of(&self, name: &str) -> Option<String> {
+        self.inner.server_of(name)
+    }
+
     fn tools(&self) -> Vec<ToolSpec> {
         let all = self.inner.tools();
         if !self.searching(&all) {

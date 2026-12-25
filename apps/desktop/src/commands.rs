@@ -759,11 +759,11 @@ pub(crate) fn fill_empty_slots(
 fn catalog_with(s: &AppState, settings: &Settings, check: &KeyCheck) -> IpcResult<ModelCatalog> {
     let settings = fill_empty_slots(s, settings.clone(), check)?;
     let mut c = models::catalog(&s.models, s.keys.description, check, &settings);
-    let resolved = s.agent.resolve_model(&settings, &s.models, check).ok();
-    c.chat_model_tools = resolved
-        .as_ref()
-        .is_some_and(|m| s.models.supports_tools(m));
-    c.chat_model = resolved.map(|m| m.to_string());
+    c.chat_model = s
+        .agent
+        .resolve_model(&settings, &s.models, check)
+        .ok()
+        .map(|m| m.to_string());
     Ok(c)
 }
 
