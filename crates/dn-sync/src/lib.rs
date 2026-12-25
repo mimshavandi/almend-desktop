@@ -72,6 +72,7 @@ pub fn migrations() -> &'static [&'static str] {
         versions::MIGRATION_SHOWN,
         space::MIGRATION,
         space::request::MIGRATION,
+        space::removal::MIGRATION,
     ]
 }
 

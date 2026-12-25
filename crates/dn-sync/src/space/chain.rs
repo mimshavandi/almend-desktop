@@ -1414,6 +1414,12 @@ impl StewardChain {
         self.with_rotation(steward, before, removed)
     }
 
+    /// Puts back a chain and key taken before a step that failed halfway.
+    pub(crate) fn restore(&mut self, chain: Chain, key: GroupKey) {
+        self.chain = chain;
+        self.key = key;
+    }
+
     /// The `Rotate` that follows a removal. The two go together: if the rotation can't be
     /// written, the removal is taken back out of the chain too, so the steward is never left
     /// holding a removal nobody received.
