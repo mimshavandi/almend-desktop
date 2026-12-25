@@ -1,9 +1,13 @@
 //! The helper process and its client, end to end, with the real `almend-docs` binary.
 
-use dn_docs::{Client, DocError, Limits};
+#[cfg(unix)]
+use dn_docs::Limits;
+use dn_docs::{Client, DocError};
 use std::io::Write;
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::process::Command;
+#[cfg(unix)]
 use std::time::Duration;
 
 fn helper() -> PathBuf {
