@@ -71,6 +71,8 @@
     "allow-cancel-skill-import",
     "allow-get-chat-skill",
     "allow-set-chat-skill",
+    "allow-get-chat-thinking",
+    "allow-set-chat-thinking",
     "allow-set-chat-model",
     "allow-list-messages",
     "allow-get-chat-summary",

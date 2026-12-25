@@ -185,6 +185,8 @@ function Shell({
   // The thinking level chosen for the open chat (#1548); null = none chosen (Auto, or the default
   // for a chat that isn't made yet).
   const [thinking, setThinking] = useState<ThinkingLevel | null>(null);
+  // Counts the person's picks in the open chat: a slower read of the saved level doesn't undo one.
+  const thinkingPicks = useRef(0);
   // Which answers of the open chat were written with a skill (message id → label).
   const [answerSkills, setAnswerSkills] = useState<Record<Id, string>>({});
   const [listState, setListState] = useState<ListState>({ kind: "loading" });
@@ -601,12 +603,13 @@ function Shell({
       void refreshArtifacts(id);
       setSkill(null);
       setThinking(null);
+      thinkingPicks.current = 0;
       setAnswerSkills({});
       if (id !== null) {
         void api
           .getChatThinking(id)
           .then((l) => {
-            if (openIdRef.current === id) setThinking(l);
+            if (openIdRef.current === id && thinkingPicks.current === 0) setThinking(l);
           })
           .catch((e: unknown) => {
             if (openIdRef.current === id) setError(`Couldn't read this chat's thinking level. ${errorMessage(e)}`);
@@ -845,6 +848,7 @@ function Shell({
           if (skill !== null) await api.setChatSkill(id, skill);
           const level = startingLevel(thinking, catalog, pendingModel ?? chatModel(catalog, devFake));
           if (level !== null) await api.setChatThinking(id, level);
+          setThinking(level);
           dispatch({ kind: "open", conversationId: id, messages: [] });
           dispatch({ kind: "sending" });
         }
@@ -1360,7 +1364,15 @@ function Shell({
     chat.conversationId === null ? (pendingModel ?? model) : (activeConversation?.model ?? model);
   const pickModel = async (ref: string, id: Id | null = chat.conversationId) => {
     const name = describeModel(ref, catalog)?.text ?? ref;
+    // The level this chat had, if the new model doesn't have it (#1548): dropped before the switch, so
+    // the engine never holds a level for a model that lacks it, and put back if the switch fails.
+    let dropped: ThinkingLevel | null = null;
     try {
+      const own = id === null ? thinking : await api.getChatThinking(id);
+      if (own !== null && !levelsFor(catalog, ref).includes(own)) {
+        if (id !== null) await api.setChatThinking(id, null);
+        dropped = own;
+      }
       if (id === null) {
         setPendingModel(ref);
       } else {
@@ -1370,14 +1382,19 @@ function Shell({
       }
       setError(null);
       setConsent(null);
-      // A level the new model doesn't have is dropped, and said so (#1548): never a silent change.
-      if (thinking !== null && !levelsFor(catalog, ref).includes(thinking)) {
-        setThinking(null);
-        if (id !== null) await api.setChatThinking(id, null);
-        toast({ tone: "info", title: `${LEVEL_WORDS[thinking]} thinking isn't available for ${name}. Using Auto.` });
+      if (dropped !== null) {
+        if (id === null || openIdRef.current === id) setThinking(null);
+        toast({ tone: "info", title: `${LEVEL_WORDS[dropped]} thinking isn't available for ${name}. Using Auto.` });
       }
       setAnnounce(`Switched this chat to ${name}.`);
     } catch (e) {
+      if (dropped !== null && id !== null) {
+        try {
+          await api.setChatThinking(id, dropped);
+        } catch (restore) {
+          toast({ tone: "error", title: `Couldn't put the thinking level back. ${errorMessage(restore)}` });
+        }
+      }
       failed(e);
       if (isIpcError(e) && e.consent?.server_id != null) {
         setPendingSwitch({ ref, id });
@@ -1396,6 +1413,7 @@ function Shell({
   const chooseThinking = async (level: ThinkingLevel | null) => {
     const id = chat.conversationId;
     const before = thinking;
+    thinkingPicks.current += 1;
     setThinking(level);
     setAnnounce(`Thinking level: ${level === null ? "Auto" : LEVEL_WORDS[level]}. It applies from the next answer.`);
     if (id === null) return;
@@ -1437,6 +1455,7 @@ function Shell({
       if (skill !== null) await api.setChatSkill(id, skill);
       const level = startingLevel(thinking, catalog, pendingModel ?? chatModel(catalog, devFake));
       if (level !== null) await api.setChatThinking(id, level);
+      setThinking(level);
       // Set when add_chat_files created the chat (#944).
       setPendingModel(null);
       dispatch({ kind: "open", conversationId: id, messages: [] });

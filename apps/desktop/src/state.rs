@@ -2167,6 +2167,12 @@ mod tests {
                     )
                     .unwrap();
                     crate::skills::set_chat_skill(&c, conv, Some("summarize")).unwrap();
+                    crate::chat_thinking::set_chat_thinking(
+                        &c,
+                        conv,
+                        Some(dn_core::chat::ThinkingLevel::High),
+                    )
+                    .unwrap();
                 }
                 (gone.id, kept.id)
             };
@@ -2183,6 +2189,12 @@ mod tests {
             assert_eq!(arts.list(kept).unwrap().len(), 1);
             assert_eq!(crate::skills::chat_skill(&c, gone).unwrap(), None);
             assert!(crate::skills::chat_skill(&c, kept).unwrap().is_some());
+            assert_eq!(crate::chat_thinking::chat_thinking(&c, gone).unwrap(), None);
+            assert!(
+                crate::chat_thinking::chat_thinking(&c, kept)
+                    .unwrap()
+                    .is_some()
+            );
         });
         let _ = std::fs::remove_dir_all(dir);
     }

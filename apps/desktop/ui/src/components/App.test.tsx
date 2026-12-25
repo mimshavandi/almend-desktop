@@ -1589,6 +1589,40 @@ describe("App", () => {
       await waitFor(() => expect(chatThinking.get("id-1")).toBe("off"));
     });
 
+    it("the button still shows the default after the chat is made with it", async () => {
+      const { api, chatThinking } = fakeApi();
+      withLevels(api);
+      await withDefault(api, "high");
+      render(<App api={api} />);
+      await screen.findByRole("button", { name: "Thinking level, High" });
+      const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+      fireEvent.change(box, { target: { value: "hi" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      await waitFor(() => expect(chatThinking.get("id-1")).toBe("high"));
+      expect(await screen.findByRole("button", { name: "Thinking level, High" })).toBeTruthy();
+    });
+
+    it("puts the level back when the switch to a model without it fails", async () => {
+      const { api, chatThinking } = fakeApi();
+      withLevels(api);
+      const conv = await api.createConversation(null);
+      await api.setChatModel(conv.id, "local:dev-fake");
+      chatThinking.set(conv.id, "low");
+      api.setChatModel = async () => {
+        throw { code: "model_unavailable", message: "Nope.", recovery: [] };
+      };
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: conv.title }));
+      await screen.findByRole("button", { name: "Thinking level, Low" });
+      const picker = await screen.findByRole("button", { name: /^Model for this chat:/ });
+      picker.focus();
+      fireEvent.keyDown(picker, { key: "Enter" });
+      fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitemradio", { name: /Deep/ }));
+      await waitFor(() => expect(chatThinking.get(conv.id)).toBe("low"));
+      expect(screen.queryByText(/isn't available for/)).toBeNull();
+      expect(screen.getByRole("button", { name: "Thinking level, Low" })).toBeTruthy();
+    });
+
     it("a default the model doesn't have is not used and not shown", async () => {
       const { api, chatThinking } = fakeApi();
       withLevels(api);
