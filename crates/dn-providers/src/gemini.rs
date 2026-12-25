@@ -168,6 +168,8 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
     let result: Result<(), CoreError> = async {
         let model = inner.model_id(&req)?;
         thinking::chosen(ProviderKind::Gemini, &id, &model, &req)?;
+        let sent = body(&inner, &model, &req);
+        let level = thinking::gemini_sent(&model, &sent);
         let resp = http::send(Call {
             client: &inner.client,
             provider_id: &id,
@@ -177,7 +179,7 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
                 inner.base
             ),
             headers: headers(&inner, "text/event-stream"),
-            body: Some(body(&inner, &model, &req)),
+            body: Some(sent),
             optional: OPTIONAL.to_vec(),
             first_byte: inner.cfg.first_byte_timeout,
         })
@@ -271,6 +273,7 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
         {
             emit(&tx, StreamEvent::SearchSuggestions { html: html.into() }).await?;
         }
+        usage.thinking = level;
         send_done(&tx, finish, usage).await;
         Ok(())
     }

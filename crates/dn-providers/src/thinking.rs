@@ -8,6 +8,7 @@ use crate::http::unavailable;
 use crate::policy::is_reasoning_model;
 use dn_core::CoreError;
 use dn_core::chat::{ChatRequest, ThinkingLevel};
+use serde_json::Value;
 
 use ThinkingLevel::*;
 
@@ -48,6 +49,63 @@ pub fn thinking_levels(kind: ProviderKind, model_id: &str) -> Vec<ThinkingLevel>
             }
         }
         _ => vec![],
+    }
+}
+
+fn named(s: &str) -> Option<ThinkingLevel> {
+    Some(match s {
+        "minimal" => Minimal,
+        "low" => Low,
+        "medium" => Medium,
+        "high" => High,
+        "max" => Max,
+        _ => return None,
+    })
+}
+
+/// The level an Anthropic request body was sent with (`Usage.thinking`). Adaptive thinking
+/// without an effort runs at Anthropic's default, high; a budget without a chosen level is
+/// the configured budget, medium.
+pub(crate) fn anthropic_sent(
+    model: &str,
+    body: &Value,
+    chosen: Option<ThinkingLevel>,
+) -> Option<ThinkingLevel> {
+    if claude_thinking(model) == ClaudeThinking::None {
+        return None;
+    }
+    match body["thinking"]["type"].as_str() {
+        None | Some("disabled") => Some(Off),
+        Some("enabled") => Some(chosen.unwrap_or(Medium)),
+        Some(_) => match body["output_config"]["effort"].as_str() {
+            None => Some(High),
+            Some(e) => named(e),
+        },
+    }
+}
+
+/// The level an OpenAI Responses body was sent with.
+pub(crate) fn responses_sent(body: &Value) -> Option<ThinkingLevel> {
+    body["reasoning"]["effort"].as_str().and_then(named)
+}
+
+/// The level a Gemini body was sent with. Gemini 3 without a level runs at its default,
+/// high; 2.5 budgets map back to the levels they were sent for (128 is 2.5 Pro's lowest).
+pub(crate) fn gemini_sent(model: &str, body: &Value) -> Option<ThinkingLevel> {
+    if thinking_levels(ProviderKind::Gemini, model).is_empty() {
+        return None;
+    }
+    let c = &body["generationConfig"]["thinkingConfig"];
+    if let Some(l) = c["thinkingLevel"].as_str() {
+        return named(l);
+    }
+    match c["thinkingBudget"].as_i64() {
+        None if c["includeThoughts"] == true => Some(High),
+        None => None,
+        Some(0) => Some(Off),
+        Some(-1) => Some(Medium),
+        Some(n) if n <= 1024 => Some(Low),
+        Some(_) => Some(High),
     }
 }
 
@@ -119,6 +177,79 @@ pub(crate) fn gemini_major(rest: &str) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_level_sent_is_read_back_from_the_body() {
+        use serde_json::json;
+        let a = |m, b| anthropic_sent(m, &b, None);
+        assert_eq!(a("claude-3-5-haiku", json!({})), None);
+        assert_eq!(a("claude-sonnet-4-5", json!({})), Some(Off));
+        assert_eq!(
+            a(
+                "claude-sonnet-4-5",
+                json!({"thinking": {"type": "enabled"}})
+            ),
+            Some(Medium)
+        );
+        assert_eq!(
+            a("claude-opus-4-7", json!({"thinking": {"type": "disabled"}})),
+            Some(Off)
+        );
+        assert_eq!(
+            a(
+                "claude-sonnet-5-5",
+                json!({"thinking": {"type": "adaptive"}})
+            ),
+            Some(High)
+        );
+        assert_eq!(
+            a(
+                "claude-sonnet-5-5",
+                json!({"thinking": {"type": "adaptive"}, "output_config": {"effort": "low"}})
+            ),
+            Some(Low)
+        );
+        assert_eq!(
+            responses_sent(&json!({"reasoning": {"effort": "low"}})),
+            Some(Low)
+        );
+        assert_eq!(responses_sent(&json!({})), None);
+        let g = |m, c| gemini_sent(m, &json!({"generationConfig": {"thinkingConfig": c}}));
+        assert_eq!(
+            g(
+                "gemini-3-flash-preview",
+                json!({"thinkingLevel": "minimal"})
+            ),
+            Some(Minimal)
+        );
+        assert_eq!(
+            g("gemini-3-pro-preview", json!({"includeThoughts": true})),
+            Some(High)
+        );
+        assert_eq!(
+            g("gemini-2.5-flash", json!({"thinkingBudget": 0})),
+            Some(Off)
+        );
+        assert_eq!(
+            g("gemini-2.5-pro", json!({"thinkingBudget": 128})),
+            Some(Low)
+        );
+        assert_eq!(
+            g(
+                "gemini-2.5-flash",
+                json!({"includeThoughts": true, "thinkingBudget": -1})
+            ),
+            Some(Medium)
+        );
+        assert_eq!(
+            g(
+                "gemini-2.5-pro",
+                json!({"includeThoughts": true, "thinkingBudget": 32768})
+            ),
+            Some(High)
+        );
+        assert_eq!(g("gemini-1.5-pro", json!({})), None);
+    }
 
     #[test]
     fn always_on_is_a_list_without_off() {

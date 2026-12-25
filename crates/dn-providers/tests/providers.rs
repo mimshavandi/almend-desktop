@@ -557,6 +557,7 @@ async fn anthropic_streams_text_and_thinking() {
             Usage {
                 input_tokens: 21,
                 output_tokens: 18,
+                thinking: Some(dn_core::chat::ThinkingLevel::Medium),
                 ..Default::default()
             }
         )
@@ -769,6 +770,7 @@ async fn anthropic_reports_cache_reads_and_writes() {
             output_tokens: 18,
             cached_input_tokens: 3400,
             cache_write_tokens: 1200,
+            thinking: Some(dn_core::chat::ThinkingLevel::Medium),
             ..Default::default()
         }
     );
@@ -861,6 +863,7 @@ async fn anthropic_tool_call_round_trip() {
             Usage {
                 input_tokens: 402,
                 output_tokens: 54,
+                thinking: Some(dn_core::chat::ThinkingLevel::Off),
                 ..Default::default()
             }
         )
@@ -926,6 +929,7 @@ async fn gemini_streams_text_and_thoughts() {
             Usage {
                 input_tokens: 8,
                 output_tokens: 24,
+                thinking: Some(dn_core::chat::ThinkingLevel::Medium),
                 ..Default::default()
             }
         )

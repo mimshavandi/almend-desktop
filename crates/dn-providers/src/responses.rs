@@ -128,6 +128,8 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
     let result = async {
         let model = inner.model_id(&req)?;
         thinking::chosen(ProviderKind::OpenAi, &id, &model, &req)?;
+        let sent = body(&model, &inner, &req);
+        let level = thinking::responses_sent(&sent);
         let mut headers = vec![("accept", "text/event-stream".to_string())];
         if let Some(k) = inner.key() {
             headers.push(("authorization", format!("Bearer {k}")));
@@ -138,7 +140,7 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
             method: reqwest::Method::POST,
             url: format!("{}/responses", inner.base),
             headers,
-            body: Some(body(&model, &inner, &req)),
+            body: Some(sent),
             optional: OPTIONAL.to_vec(),
             first_byte: inner.cfg.first_byte_timeout,
         })
@@ -245,6 +247,7 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
         // Hitting the token limit can cut tool-call arguments off mid-JSON: keep `Length`
         // and drop the calls instead of running half-formed ones.
         if finish != FinishReason::Stop {
+            usage.thinking = level;
             send_done(&tx, finish, usage).await;
             return Ok(());
         }
@@ -276,6 +279,7 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
         } else {
             FinishReason::Stop
         };
+        usage.thinking = level;
         send_done(&tx, finish, usage).await;
         Ok(())
     }

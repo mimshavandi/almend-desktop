@@ -255,6 +255,10 @@ pub struct Usage {
     /// analysis channel). 0 when there was none, or when the backend doesn't report it.
     #[serde(default)]
     pub reasoning_tokens: u32,
+    /// The thinking level the call was actually sent with (ADR-0020 §6), so each answer can
+    /// say it. `None`: the model has no levels, or the backend doesn't report one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<ThinkingLevel>,
 }
 
 impl Usage {
@@ -267,6 +271,10 @@ impl Usage {
         self.draft_tokens += o.draft_tokens;
         self.draft_accepted_tokens += o.draft_accepted_tokens;
         self.reasoning_tokens += o.reasoning_tokens;
+        // A run's level is its latest call's.
+        if o.thinking.is_some() {
+            self.thinking = o.thinking;
+        }
     }
 }
 
@@ -376,6 +384,21 @@ pub trait ChatModel: Send + Sync {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn usage_without_a_thinking_level_still_reads_and_writes_the_same() {
+        let old = r#"{"input_tokens":5,"output_tokens":7,"cached_input_tokens":0,"cache_write_tokens":0,"draft_tokens":0,"draft_accepted_tokens":0,"reasoning_tokens":0}"#;
+        let u: super::Usage = serde_json::from_str(old).unwrap();
+        assert_eq!(u.thinking, None);
+        assert_eq!(serde_json::to_string(&u).unwrap(), old);
+        let with = super::Usage {
+            thinking: Some(super::ThinkingLevel::High),
+            ..u
+        };
+        let json = serde_json::to_string(&with).unwrap();
+        assert!(json.ends_with(r#""thinking":"high"}"#), "{json}");
+        assert_eq!(serde_json::from_str::<super::Usage>(&json).unwrap(), with);
+    }
+
     #[test]
     fn thinking_level_is_optional_and_lowercase() {
         let r: super::ChatRequest = serde_json::from_value(serde_json::json!({

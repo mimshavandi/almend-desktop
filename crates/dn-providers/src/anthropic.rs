@@ -314,13 +314,15 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
     let result: Result<(), CoreError> = async {
         let model = inner.model_id(&req)?;
         thinking::chosen(ProviderKind::Anthropic, &id, &model, &req)?;
+        let sent = body(&inner, &model, &req);
+        let level = thinking::anthropic_sent(&model, &sent, req.thinking);
         let resp = http::send(Call {
             client: &inner.client,
             provider_id: &id,
             method: reqwest::Method::POST,
             url: format!("{}/messages", inner.base),
             headers: headers(&inner, "text/event-stream"),
-            body: Some(body(&inner, &model, &req)),
+            body: Some(sent),
             optional: OPTIONAL.to_vec(),
             first_byte: inner.cfg.first_byte_timeout,
         })
@@ -466,6 +468,7 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
             finish = FinishReason::ToolCalls;
         }
         citations.send(&tx).await?;
+        usage.thinking = level;
         send_done(&tx, finish, usage).await;
         Ok(())
     }
