@@ -607,6 +607,7 @@ pub(crate) mod test_support {
 
     pub(crate) fn request(text: &str) -> ChatRequest {
         ChatRequest {
+            thinking: None,
             model: FAKE_MODEL_REF.parse().unwrap(),
             messages: vec![ChatMessage::text(Role::User, text)],
             tools: vec![],

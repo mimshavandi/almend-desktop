@@ -154,8 +154,11 @@ Exact versions pinned in `package.json` and `package-lock.json`. Runtime librari
 | SheetJS (`xlsx`) Community Edition 0.20.3 | bundled, lazy (490 KB) | spreadsheets. **From the `cdn.sheetjs.com` tarball (the lock file keeps its integrity hash), never npm's `xlsx` 0.18.5** (unmaintained there, with known advisories). SheetJS Pro isn't used | Apache-2.0 | ADR-0024 step 1 |
 | mathjs 15.3.0 | bundled, lazy (736 KB) | maths; its dependencies are MIT. **15.x, not the approved 13.x:** every 13.x release has a high-severity advisory (GHSA-jvff-x2qm-6286); the owner approved 15.3.0 (2026-12-01) | Apache-2.0 | ADR-0024 step 1 |
 | date-fns 4.4.0 | bundled, lazy (70 KB) | dates | MIT | ADR-0024 step 1 |
-| **Approved, not yet added** (ADR-0024 §3) | | | | |
-| @almend/ui (ours) | bundled, lazy (≈0.1 MB) | a small UI kit from the Design System's tokens; needs a Design System proposal first | Apache-2.0 | ADR-0024 |
+| **The artifact kit** (ADR-0024 §3; the owner approved its look and these packages, 2026-12-24) | | | | |
+| @almend/ui 0.1.0 (ours, `ui/artifact-sandbox/kit`) | bundled, lazy (144 KB, with the Radix parts below) | the artifact kit (ADR-0040 §6): Button, Badge, Card, Tabs, Segmented, Field, Input, Select, Slider, Switch, Table, Stat tile, Toolbar, Dialog, App layout, styled by the starter tokens. Shares the one React. Not advertised to models until the design rollout turns it on | Apache-2.0 | ADR-0040 rollout 2 |
+| @radix-ui/react-{dialog 1.3.6, tabs 1.2.6, switch 1.4.6, slider 1.7.1, select 2.5.1, slot 1.5.4} | bundled in the kit | the behaviour (focus, keys, roles) of Dialog, Tabs, Switch, Slider, Select and `asChild`; licences read from each package. They bring 34 transitive packages, 33 MIT and `tslib` (0BSD): the other `@radix-ui/*` helpers, `@floating-ui/*`, `react-remove-scroll`, `react-style-singleton`, `use-callback-ref`, `use-sidecar`, `get-nonce`, `detect-node-es`. No install scripts | MIT | ADR-0040 rollout 2 |
+| class-variance-authority 0.7.1 | bundled in the kit | button and badge variants (shadcn/ui's structure). **Apache-2.0, not MIT** (read from the package) | Apache-2.0 | ADR-0040 rollout 2 |
+| clsx 2.1.1 | bundled in the kit | joins class names | MIT | ADR-0040 rollout 2 |
 | esbuild 0.28.2 | dev | bundles runtimes and the host library | MIT | T-ART-02 |
 | typescript 5.9.3 | dev | strict type-check | Apache-2.0 | T-ART-02 |
 | @playwright/test 1.57.0 | dev | UI flow and sandbox escape tests in Chromium + WebKit | Apache-2.0 | T-ART-05 |
