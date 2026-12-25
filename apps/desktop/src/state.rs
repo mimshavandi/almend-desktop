@@ -600,6 +600,39 @@ impl AppState {
         // Content from connected services (ADR-0022): revocations again, then the age sweep.
         let mut conn = conn;
         let saved = settings::load(&conn)?;
+        // The built-in web tools (#369). Search needs a SearXNG address in the settings
+        // (`web_search_url`); without one there is no search tool. If a tool can't be
+        // registered, the log says so.
+        {
+            let search: Option<Arc<dyn dn_web::search::SearchProvider>> = match saved
+                .web_search_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|u| !u.is_empty())
+            {
+                None => None,
+                Some(url) => match dn_web::search::client()
+                    .and_then(|c| dn_web::search::Searxng::new(c, url))
+                {
+                    Ok(p) => Some(Arc::new(p)),
+                    Err(e) => {
+                        tracing::warn!("web search isn't available: {e}");
+                        None
+                    }
+                },
+            };
+            match dn_web::Fetcher::new(dn_web::FetcherConfig::default()) {
+                Ok(fetcher) => {
+                    if let Err(e) = executor.add_plugin(
+                        dn_tools::web::WEB_PLUGIN,
+                        dn_tools::web::web_tools(Arc::new(fetcher), search),
+                    ) {
+                        tracing::warn!("the web tools aren't available: {e}");
+                    }
+                }
+                Err(e) => tracing::warn!("the web tools aren't available: {e}"),
+            }
+        }
         let n = crate::origins::on_start(&mut conn, &saved)?;
         if n > 0 {
             tracing::info!("removed {n} item(s) of content from connected services");

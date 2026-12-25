@@ -1537,6 +1537,29 @@ mod windows_memory_watch_tests {
             .start_time()
     }
 
+    /// The id of a process whose parent is `parent`, waited for up to a minute. Fails with
+    /// what it saw if the program ended or none came, so a runner too slow to start one is
+    /// told apart from a child that did not join the job.
+    fn wait_for_child_of(parent: u32) -> u32 {
+        let mut sys = sysinfo::System::new();
+        for _ in 0..600 {
+            sys.refresh_processes_specifics(
+                sysinfo::ProcessesToUpdate::All,
+                true,
+                sysinfo::ProcessRefreshKind::nothing(),
+            );
+            if let Some(p) = sys
+                .processes()
+                .values()
+                .find(|p| p.parent().map(sysinfo::Pid::as_u32) == Some(parent))
+            {
+                return p.pid().as_u32();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("the test program started no child of its own within a minute");
+    }
+
     fn stop(child: &mut std::process::Child) {
         let _ = std::process::Command::new("taskkill")
             .args(["/F", "/T", "/PID", &child.id().to_string()])
@@ -1553,14 +1576,21 @@ mod windows_memory_watch_tests {
         assert_eq!(watch.check(limit), MemoryCheck::Within);
         let mut ids = watch.job_members(limit).unwrap();
         assert!(ids.contains(&child.id()), "{ids:?}");
-        for _ in 0..80 {
-            if ids.len() >= 2 {
+        // Waits for the later child itself, not a fixed time: a loaded runner can take longer
+        // than any fixed wait to start a second PowerShell. Only when it exists does the job
+        // have to hold it, so a failure here is the watch's and not the runner's.
+        let later = wait_for_child_of(child.id());
+        for _ in 0..30 {
+            ids = watch.job_members(limit).unwrap();
+            if ids.contains(&later) {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
-            ids = watch.job_members(limit).unwrap();
         }
-        assert!(ids.len() >= 2, "the later child joined the job: {ids:?}");
+        assert!(
+            ids.contains(&later),
+            "the later child {later} exists but did not join the job: {ids:?}"
+        );
         assert!(child.try_wait().unwrap().is_none(), "left running");
         stop(&mut child);
     }

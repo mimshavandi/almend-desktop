@@ -49,7 +49,7 @@ async fn a_tagged_servers_tools_give_its_origin() {
 }
 
 /// #474: what a tagged server returns comes back as it was, through the ledger and its
-/// replay. The Twin tells the person's own mail from forged mail by Gmail's `labelIds`
+/// replay. A mail add-on tells the person's own mail from forged mail by Gmail's `labelIds`
 /// (`SENT`), never by the From: header, so nothing on the path may drop or rewrite them.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_tagged_servers_output_keeps_gmails_label_ids_through_the_ledger() {
