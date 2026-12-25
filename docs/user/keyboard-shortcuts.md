@@ -7,6 +7,7 @@ On Windows and Linux, use Ctrl where macOS uses ⌘.
 | New chat | ⌘N | Ctrl+N |
 | Open Settings | ⌘, | Ctrl+, |
 | Stop the answer | ⌘. | Ctrl+. |
+| Stop everything: every answer and background job | ⇧⌘. | Ctrl+Shift+. |
 | Copy the last answer | ⌘⇧C | Ctrl+Shift+C |
 | Show or hide the sidebar | ⌘\ | Ctrl+\ |
 | Send the message | Enter | Enter |

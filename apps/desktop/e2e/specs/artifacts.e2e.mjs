@@ -119,9 +119,18 @@ async function frameHeading(expected) {
   );
 }
 
+/** The shown version as the header's Versions list names it, e.g. "v2 · model …". */
 async function versionLabel() {
-  const select = await byTestId("version-select");
-  return browser.execute((s) => s.selectedOptions[0]?.textContent ?? "", select);
+  const host = await byTestId("artifact-host");
+  return (await host.getAttribute("data-version-label")) ?? "";
+}
+
+/** Opens the artifact header's "…" menu and chooses `label`, e.g. "Previous version". */
+async function artifactMenu(label) {
+  await (await byTestId("artifact-menu")).click();
+  const item = await $(`//*[@role="menuitem" and normalize-space()="${label}"]`);
+  await item.waitForClickable({ timeout: 10_000, timeoutMsg: `no "${label}" in the artifact menu` });
+  await item.click();
 }
 
 describe("artifacts", () => {
@@ -150,7 +159,9 @@ describe("artifacts", () => {
     expect(await textOf(card)).toContain("Fake artifact");
     await frameReady();
     expect(await versionLabel()).toMatch(/^v1 · model/);
-    expect(await textOf(await byTestId("artifact-made-by"))).toMatch(/^AI-generated · Made by /);
+    // The badge says the fact; the model's name is in its tooltip (and the "…" menu).
+    expect((await textOf(await byTestId("artifact-made-by"))).trim()).toBe("AI-generated");
+    expect(await (await byTestId("artifact-made-by")).getAttribute("title")).toMatch(/^AI-generated · Made by /);
     // No iframe in the main webview: the frame lives in the artifact webview, shown over the
     // pane's frame area.
     expect((await $$('[data-testid="artifact-frame"]')).length).toBe(0);
@@ -171,7 +182,7 @@ describe("artifacts", () => {
     await setPane(true);
     await browser.waitUntil(async () => /^v2 · model/.test(await versionLabel()), { timeout: 20_000 });
     await frameReady();
-    await (await byTestId("version-prev")).click();
+    await artifactMenu("Previous version");
     await (await byTestId("version-restore")).click();
     await browser.waitUntil(async () => /^v3 — restored from v1 · you/.test(await versionLabel()), {
       timeout: 20_000,
@@ -195,7 +206,9 @@ describe("artifacts", () => {
     await frameHeading("Version one");
     expect(await versionLabel()).toMatch(/^v1 · model/);
     // AI labelling: the pane names the model, the rendered document carries the marker.
-    expect(await textOf(await byTestId("artifact-made-by"))).toMatch(/^AI-generated · Made by /);
+    // The badge says the fact; the model's name is in its tooltip (and the "…" menu).
+    expect((await textOf(await byTestId("artifact-made-by"))).trim()).toBe("AI-generated");
+    expect(await (await byTestId("artifact-made-by")).getAttribute("title")).toMatch(/^AI-generated · Made by /);
 
     // 2. Update → v2 (an exact-match patch through artifact_update).
     await send("Please update the artifact");
@@ -205,7 +218,7 @@ describe("artifacts", () => {
     expect(await versionLabel()).toMatch(/^v2 · model/);
 
     // 3. Back to v1 and restore it: a new v3 by the user, with v1's content.
-    await (await byTestId("version-prev")).click();
+    await artifactMenu("Previous version");
     await frameHeading("Version one");
     await (await byTestId("version-restore")).click();
     await browser.waitUntil(async () => /^v3 — restored from v1 · you/.test(await versionLabel()), {
@@ -331,6 +344,64 @@ describe("artifacts", () => {
     // in an artifact frame, which behaves like a browser on every engine.
     expect(r).toEqual({ origin: "null", frozenPrototype: false, charts: 1, icons: 1, tailwindPadding: "16px" });
     expect(await browser.execute(() => Object.isFrozen(Object.prototype))).toBe(true);
+  });
+
+  // A small model's diagram arrives with its fence, or with the fence's word left in. The store
+  // takes that off, so the pane draws it and reports nothing.
+  for (const shape of ["fenced", "worded"]) {
+    it(`a ${shape} diagram is drawn with no error in the pane`, async () => {
+      await (await byTestId("new-chat")).click();
+      await send(`Make a ${shape} diagram artifact`);
+      await finalAnswer(1, DONE);
+      await setPane(true);
+      const issues = await byTestId("artifact-issues");
+      await browser.pause(5000); // the diagram renders in its frame; a failure would be listed
+      expect(await browser.execute((e) => e.textContent ?? "", issues)).not.toMatch(/No diagram type detected|Mermaid diagram has an error/);
+    });
+  }
+
+  // A model that makes the same artifact again and again is stopped with a note, and the pane
+  // never shows more than a few tabs: the rest are behind "N more".
+  it("a runaway model is stopped, and its artifacts don't flood the tab strip", async () => {
+    await (await byTestId("new-chat")).click();
+    await send("Make runaway artifacts");
+    await browser.waitUntil(async () => /Stopped: the model made something new with/.test(await browser.execute(() => document.body.innerText)), {
+      timeout: 60_000,
+      timeoutMsg: "the run was never stopped",
+    });
+    await setPane(true);
+    const tabs = await $$('[data-testid="artifact-tab"]');
+    expect(tabs.length).toBeLessThanOrEqual(4);
+  });
+
+  // Each tab has a close button; closing the last tab closes the pane, and Open on the card adds
+  // the artifact as a tab again.
+  it("a tab closes with its ×, and Open on the card brings it back as a tab", async () => {
+    await (await byTestId("new-chat")).click();
+    await send("Make an HTML artifact");
+    await finalAnswer(1, DONE);
+    await setPane(true);
+    const close = await $('button[aria-label="Close Fake artifact"]');
+    await close.waitForExist({ timeout: 30_000, timeoutMsg: "the artifact tab has no × button" });
+    await close.click();
+    await browser.waitUntil(async () => !(await $('[data-testid="artifact-pane"]').isExisting()), {
+      timeout: 10_000,
+      timeoutMsg: "closing the last tab didn't close the pane",
+    });
+    await (await $('button[aria-label="Open Fake artifact"]')).click();
+    await (await byTestId("artifact-pane")).waitForExist({ timeout: 10_000, timeoutMsg: "Open didn't show the pane" });
+    const tabs = await $$('[data-testid="artifact-tab"]');
+    expect(tabs.length).toBe(1);
+    expect(await textOf(tabs[0])).toContain("Fake artifact");
+  });
+
+  // A refused call shows Failed, never Done.
+  it("a refused artifact call shows as failed", async () => {
+    await (await byTestId("new-chat")).click();
+    await send("Make a refused artifact");
+    const failed = await byTestId("tool-outcome-failed");
+    await failed.waitForExist({ timeout: 30_000, timeoutMsg: "the refused call never showed as failed" });
+    expect(await browser.execute(() => document.body.innerText)).not.toMatch(/Create artifact\s*\n?\s*Done/);
   });
 
   // ADR-0024 §2: a multi-file artifact goes through the store and IPC with its file table, and

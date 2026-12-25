@@ -1,7 +1,7 @@
 //! dn-web: web search and page fetching for the engine (#369).
 //!
 //! Every request goes from the user's device or Node, with the user's own keys; there is no
-//! Demios proxy.
+//! Almend proxy.
 //!
 //! - [`guard`]: which addresses a fetch may reach. Loopback, private, link-local (cloud
 //!   metadata), CGNAT and other non-public ranges are refused, for IPv4 and IPv6, at DNS

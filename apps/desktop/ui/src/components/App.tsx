@@ -8,10 +8,14 @@ import {
   type AddonViewSummary,
   type AppInfo,
   type ApprovalDecision,
+  type BlockAction,
+  type SentBlock,
   type ApprovalPrompt,
   type ArtifactDetail,
   type ArtifactSummary,
   type ChatEvent,
+  type ChatVersions,
+  type MessageVersions,
   type Conversation,
   type SkillInfo,
   type TurnStarted,
@@ -26,22 +30,27 @@ import {
   type AddModelLink,
   type AddonConsentRequest,
   type Settings,
+  type StartNotice,
   type UnknownOutcome,
   type UpdateCheck,
 } from "../ipc/types";
 import { markArtifact } from "../artifactMarks";
+import { addTab, closeTab, tabsAfterLoad } from "../artifactTabs";
+import { autoRepairs, liveVersions } from "../autoRepair";
 import { onHubDownloadFinished } from "../hubDownloads";
 import { chatModel, chatModelReady, describeModel, modelName, providerName } from "../models";
 import { artifactFrameUrl, isMac, mod } from "../platform";
 import { chatReducer, initialChat } from "../state/chat";
 import { AddonConsent } from "./AddonConsent";
 import { ArtifactPane, NO_ARTIFACT_TOOLS } from "./ArtifactPane";
+import { configureBlocks } from "./InlineBlock";
 import { configureSources } from "./Sources";
 import { CloudConsentDialog } from "./CloudConsentDialog";
 import { AddonView } from "./AddonView";
 import { resetAt, type RateLimit } from "./RateLimited";
 import { ChatView, type ArtifactCardInfo } from "./ChatView";
 import { ChatModelPicker } from "./ChatModelPicker";
+import { ChatTitle } from "./ChatTitle";
 import { usePresets } from "./FreePlans";
 import { ProjectHome, type SettingsTarget } from "./ProjectHome";
 import { ProjectsPage } from "./ProjectsPage";
@@ -52,26 +61,48 @@ import { Sidebar, type ListState } from "./Sidebar";
 import { ToastProvider, useToast } from "./toast";
 import { useChatFiles } from "./useChatFiles";
 import { useTitlebarDoubleClick } from "../titlebar";
+import { StopEverythingButton, useStopEverything } from "./StopEverything";
 import { downloadFacts, hasAnswer, hasChatModel } from "../tour/facts";
 import type { Facts, ItemId } from "../tour/model";
 import { TourProvider } from "../tour/TourProvider";
+import { RecoveryKeyDialog } from "./RecoveryKeyDialog";
+import { StartActions } from "./StartGate";
 
 type View =
   | { kind: "chat" }
   | { kind: "settings"; route: SettingsRoute }
   | { kind: "projects" }
-  | { kind: "project"; id: Id | "new"; settings?: { focus?: SettingsTarget } }
+  | {
+      kind: "project";
+      id: Id | "new";
+      settings?: { focus?: SettingsTarget };
+      /**
+       * "New project…" from a chat menu: the chat that moves into the project once it is
+       * created (`null`: the new chat, before its first message). Part of the view, so leaving
+       * the form drops it and a project created later from elsewhere moves nothing.
+       */
+      into?: Id | null;
+    }
   | { kind: "addon"; addon: string; view: string };
 
 /** Errors that mean the chat's model can't answer now; they offer "Choose another model". */
 const MODEL_GONE = ["model_unavailable", "model_source_required"];
 
-export function App({ api = realApi }: { api?: Api }) {
+export function App({
+  api = realApi,
+  startNotice = null,
+  offerRecovery = false,
+}: {
+  api?: Api;
+  startNotice?: StartNotice | null;
+  offerRecovery?: boolean;
+}) {
   configureSources(api.messageSources, api.knowledgeStatus);
+  configureBlocks(api.blockCheck);
   return (
     <TooltipProvider>
       <ToastProvider>
-        <Shell api={api} />
+        <Shell api={api} startNotice={startNotice} offerRecovery={offerRecovery} />
       </ToastProvider>
     </TooltipProvider>
   );
@@ -104,8 +135,43 @@ function writePref(key: string, v: boolean) {
   }
 }
 
-function Shell({ api }: { api: Api }) {
+function Shell({
+  api,
+  startNotice,
+  offerRecovery,
+}: {
+  api: Api;
+  startNotice: StartNotice | null;
+  offerRecovery: boolean;
+}) {
   const toast = useToast();
+  // What the start says about the data (encrypted now, or why it isn't), said once.
+  const [noticeOpen, setNoticeOpen] = useState(startNotice?.kind === "not_encrypted");
+  // The recovery key's dialog opens by itself once, after the first encrypted start.
+  const [recoveryOpen, setRecoveryOpen] = useState(offerRecovery);
+  useEffect(() => {
+    if (startNotice?.kind === "encrypted") toast({ tone: "success", title: "Your data is encrypted." });
+    if (startNotice?.kind === "brought_over") {
+      const parts = [
+        startNotice.data_files > 0 ? "your chats and settings" : null,
+        startNotice.model_files > 0 ? "your downloaded models" : null,
+        startNotice.keys > 0 ? `${startNotice.keys} saved ${startNotice.keys === 1 ? "key" : "keys"}` : null,
+      ].filter(Boolean);
+      toast({
+        tone: "success",
+        title: `Brought over ${parts.join(", ")} from the earlier version. The earlier copies are untouched; remove them when you no longer need them.`,
+        duration: 15000,
+      });
+      if (startNotice.skipped.length > 0) {
+        toast({
+          tone: "warning",
+          title: `These keys weren't brought over: ${startNotice.skipped.join(", ")}. Add them again in Settings.`,
+          duration: 20000,
+        });
+      }
+    }
+    // Once, when the app opens: the notice is the start's, not this render's.
+  }, []);
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -130,7 +196,36 @@ function Shell({ api }: { api: Api }) {
   const [addonViews, setAddonViews] = useState<AddonViewSummary[]>([]);
   const [viewTicks, setViewTicks] = useState<Record<string, number>>({});
   const [chat, dispatch] = useReducer(chatReducer, initialChat);
+  // Message versions in the open chat (on or off, devices to update, forks), read again when
+  // the chat changes and when an answer starts or ends.
+  const [chatVersions, setChatVersions] = useState<ChatVersions | null>(null);
+  const versionsFor = useRef<Id | null>(null);
+  const refreshVersions = useCallback(() => {
+    const id = chat.conversationId;
+    versionsFor.current = id;
+    if (id === null) {
+      setChatVersions(null);
+      return;
+    }
+    api.chatVersions(id).then(
+      (v) => {
+        if (versionsFor.current === id) setChatVersions(v);
+      },
+      (e: unknown) => {
+        if (versionsFor.current === id) setError(errorMessage(e));
+      },
+    );
+  }, [api, chat.conversationId]);
+  // Read again after an answer, and on the way back from Settings, where a device may have
+  // been removed or updated.
+  useEffect(() => refreshVersions(), [refreshVersions, chat.streamingId, view.kind]);
+  // Sync may have turned versions on or off while the window was in the background.
+  useEffect(() => {
+    window.addEventListener("focus", refreshVersions);
+    return () => window.removeEventListener("focus", refreshVersions);
+  }, [refreshVersions]);
   const [loadingMessages, setLoadingMessages] = useState(false);
+  const [sentBlocks, setSentBlocks] = useState<SentBlock[]>([]);
   const [error, setError] = useState<string | null>(null);
   // A cloud model was refused for a service's content: the chat offers to allow it (#478).
   const [consent, setConsent] = useState<{ server_id: string; name: string } | null>(null);
@@ -150,6 +245,28 @@ function Shell({ api }: { api: Api }) {
     const c = isIpcError(e) ? e.consent : undefined;
     setConsent(c?.server_id != null ? { server_id: c.server_id, name: c.name } : null);
   };
+  /**
+   * A turn that couldn't start. "Busy" means an answer is running in this chat that the screen
+   * isn't showing (another window started it, or this one lost track): it is loaded and shown,
+   * with its progress and Stop, instead of an error with nothing behind it.
+   */
+  const showRunningOrFail = async (id: Id, e: unknown, created = false) => {
+    if (isIpcError(e) && e.code === "busy") {
+      try {
+        const messages = await api.listMessages(id);
+        // Only into the chat that is open. A chat this very call created may not be in the
+        // ref yet (it updates on the next render); an empty new chat is never reopened.
+        const stillHere = openIdRef.current === id || (created && openIdRef.current === null);
+        if (stillHere && messages.some((m) => m.status === "streaming")) {
+          dispatch({ kind: "open", conversationId: id, messages, summary: chat.summary });
+          return;
+        }
+      } catch {
+        // Falls through to the error below.
+      }
+    }
+    failed(e);
+  };
   // Answers that failed because nobody knows the model's context size (design ContextSize):
   // message id → model ref; and the models whose size was saved since.
   const [contextNeeded, setContextNeeded] = useState<Record<Id, string>>({});
@@ -165,13 +282,21 @@ function Shell({ api }: { api: Api }) {
   const [sidebarOpen, setSidebarOpen] = useState(() => readPref("dn.sidebar", true));
   const [artifactsOpen, setArtifactsOpen] = useState(artifactPaneAtLaunch);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  // Set while Stop everything runs (#1252).
+  const stoppingAll = useRef(false);
   const [approvals, setApprovals] = useState<ApprovalPrompt[]>([]);
   const [unknowns, setUnknowns] = useState<UnknownOutcome[]>([]);
   const [servers, setServers] = useState<McpServerStatus[]>([]);
   const [artifacts, setArtifacts] = useState<ArtifactSummary[]>([]);
   const [artifactDetails, setArtifactDetails] = useState<Record<Id, ArtifactDetail>>({});
   const [openArtifact, setOpenArtifact] = useState<Id | null>(null);
+  // The artifact tabs that are open, per chat, in the order they were opened (this session only).
+  const [tabsByChat, setTabsByChat] = useState<Record<Id, Id[]>>({});
+  const tabsByChatRef = useRef(tabsByChat);
+  tabsByChatRef.current = tabsByChat;
   const openIdRef = useRef<Id | null>(null);
+  // A retry is starting (set synchronously, unlike chat.awaiting, which a double click outruns).
+  const retrying = useRef(false);
   const announceRef = useRef<((msg: string) => void) | null>(null);
   const shownApprovals = useRef<Set<Id>>(new Set());
   openIdRef.current = chat.conversationId;
@@ -416,17 +541,19 @@ function Shell({ api }: { api: Api }) {
         const ids = focus !== undefined ? [focus] : list.map((a) => a.id);
         const details = await Promise.all(ids.map((aid) => api.getArtifact(id, aid)));
         if (openIdRef.current !== id) return;
+        const tabs = tabsAfterLoad(
+          tabsByChatRef.current[id],
+          list.map((a) => a.id),
+          focus,
+        );
+        setTabsByChat((m) => ({ ...m, [id]: tabs }));
         setArtifacts(list);
         setArtifactDetails((all) => {
           const fresh = Object.fromEntries(details.map((d) => [d.id, d]));
           return focus !== undefined ? { ...all, ...fresh } : fresh;
         });
         setOpenArtifact((cur) =>
-          focus !== undefined
-            ? focus
-            : cur !== null && list.some((a) => a.id === cur)
-              ? cur
-              : (list.at(-1)?.id ?? null),
+          focus !== undefined ? focus : cur !== null && tabs.includes(cur) ? cur : (tabs.at(-1) ?? null),
         );
         if (focus !== undefined) {
           setArtifactsOpen(true);
@@ -489,14 +616,17 @@ function Shell({ api }: { api: Api }) {
           });
       }
       if (id === null) {
+        setSentBlocks([]);
         dispatch({ kind: "open", conversationId: null, messages: [] });
       } else {
         setLoadingMessages(true);
         try {
-          const [messages, summary] = await Promise.all([
+          const [messages, summary, sends] = await Promise.all([
             api.listMessages(id),
             api.getChatSummary(id),
+            api.listBlockSends(id),
           ]);
+          setSentBlocks(sends);
           dispatch({ kind: "open", conversationId: id, messages, summary });
         } catch (e) {
           setError(errorMessage(e));
@@ -590,6 +720,7 @@ function Shell({ api }: { api: Api }) {
   const onEvent = useCallback(
     (event: ChatEvent) => {
       if (event.type === "artifact_changed") {
+        liveVersions.note(event.artifact_id, event.version);
         if (event.conversation_id === openIdRef.current) {
           void refreshArtifacts(event.conversation_id, event.artifact_id);
           announceRef.current?.(`Artifact ${event.title}, version ${event.version}`);
@@ -619,9 +750,10 @@ function Shell({ api }: { api: Api }) {
             : event.finish_reason === "cancelled"
               ? "Answer stopped"
               : "Answer complete";
-        // Clear first so the same words are announced again for the next answer.
+        // Clear first so the same words are announced again for the next answer. Stop
+        // everything announces its own result, once.
         setAnnounce("");
-        window.setTimeout(() => setAnnounce(msg), 50);
+        if (!stoppingAll.current) window.setTimeout(() => setAnnounce(msg), 50);
         void refreshConversations();
         // The run's tool calls and results are stored now; show them as saved.
         const id = openIdRef.current;
@@ -686,9 +818,11 @@ function Shell({ api }: { api: Api }) {
       setError(null);
       setConsent(null);
       dispatch({ kind: "sending" });
+      let id = chat.conversationId;
+      let created = false;
       try {
-        let id = chat.conversationId;
         if (id === null) {
+          created = true;
           // The picked model is set when the chat is created, so one that can't answer
           // creates nothing (#944).
           const c = await api.createConversation(newChatProject, pendingModel);
@@ -704,11 +838,38 @@ function Shell({ api }: { api: Api }) {
         return true;
       } catch (e) {
         dispatch({ kind: "turn_failed" });
-        failed(e);
+        if (id !== null) await showRunningOrFail(id, e, created);
+        else failed(e);
         return false;
       }
     },
     [api, chat.conversationId, newChatProject, onEvent, refreshConversations, skill, noteAnswerSkill, pendingModel],
+  );
+
+  /** A click on an inline block: the engine sends the message built from the stored block. */
+  const sendBlock = useCallback(
+    async (messageId: Id, callId: string, action: BlockAction): Promise<boolean> => {
+      const id = chat.conversationId;
+      if (id === null) return false;
+      setError(null);
+      setConsent(null);
+      dispatch({ kind: "sending" });
+      try {
+        const turn = await api.sendBlockAction(id, messageId, callId, action, onEvent);
+        void api.listBlockSends(id).then((s) => {
+          if (openIdRef.current === id) setSentBlocks(s);
+        });
+        dispatch({ kind: "turn_started", conversationId: id, turn, at: Date.now() });
+        noteAnswerSkill(turn);
+        void refreshConversations();
+        return true;
+      } catch (e) {
+        dispatch({ kind: "turn_failed" });
+        failed(e);
+        return false;
+      }
+    },
+    [api, chat.conversationId, onEvent, refreshConversations, noteAnswerSkill],
   );
 
   /** Starts a chat in a project from its home with the first message; false when it didn't start. */
@@ -778,7 +939,10 @@ function Shell({ api }: { api: Api }) {
 
   const regenerate = useCallback(async () => {
     const id = chat.conversationId;
-    if (id === null) return;
+    // One retry at a time: a second press while the first is starting does nothing. The ref
+    // is set at once, so two presses inside one render (a double click) can't both pass.
+    if (id === null || retrying.current || chat.awaiting || chat.streamingId !== null) return;
+    retrying.current = true;
     setError(null);
     dispatch({ kind: "sending" });
     try {
@@ -787,9 +951,73 @@ function Shell({ api }: { api: Api }) {
       noteAnswerSkill(turn);
     } catch (e) {
       dispatch({ kind: "turn_failed" });
-      failed(e);
+      await showRunningOrFail(id, e);
+    } finally {
+      retrying.current = false;
     }
-  }, [api, chat.conversationId, onEvent, noteAnswerSkill]);
+  }, [api, chat.conversationId, chat.awaiting, chat.streamingId, onEvent, noteAnswerSkill]);
+
+  /** Edits a sent message and answers it; null once started, or why it couldn't be saved. */
+  const editMessage = useCallback(
+    async (messageId: Id, text: string): Promise<string | null> => {
+      const id = chat.conversationId;
+      if (id === null) return "The chat isn't open.";
+      setError(null);
+      dispatch({ kind: "sending" });
+      try {
+        const turn = await api.editMessage(id, messageId, text, onEvent);
+        dispatch({ kind: "turn_started", conversationId: id, turn, at: Date.now(), edited: messageId });
+        noteAnswerSkill(turn);
+        // What the edit did (a version, or a replacement) may differ from what was last read.
+        refreshVersions();
+        // The new version's "n of m" comes from the store.
+        void api.listMessages(id).then(
+          (messages) => dispatch({ kind: "versions", conversationId: id, messages }),
+          () => undefined, // The reload after the answer shows them too.
+        );
+        return null;
+      } catch (e) {
+        dispatch({ kind: "turn_failed" });
+        return errorMessage(e);
+      }
+    },
+    [api, chat.conversationId, onEvent, noteAnswerSkill, refreshVersions],
+  );
+
+  /** Shows another version with its answers; its place once shown, or null. */
+  const chooseVersion = useCallback(
+    async (messageId: Id): Promise<MessageVersions | null> => {
+      const id = chat.conversationId;
+      if (id === null) return null;
+      try {
+        await api.chooseVersion(id, messageId);
+        const messages = await api.listMessages(id);
+        dispatch({ kind: "open", conversationId: id, messages, summary: chat.summary });
+        return messages.find((m) => m.id === messageId)?.versions ?? null;
+      } catch (e) {
+        toast({ tone: "error", title: errorMessage(e) });
+        return null;
+      }
+    },
+    [api, chat.conversationId, chat.summary, toast],
+  );
+
+  // Stop everything (#1252): the toolbar button, ⇧⌘. / Ctrl+Shift+. and the Mac menu item.
+  const stopAll = useStopEverything(api, chat.streamingId, stoppingAll);
+  // After Stop everything the button is gone: focus goes back to the message box when it
+  // was on the button.
+  const stopAllAndFocus = useCallback(async () => {
+    const onButton = document.activeElement?.closest(".stop-everything") != null;
+    await stopAll.stop();
+    if (onButton) composerRef.current?.focus();
+  }, [stopAll.stop]);
+  const stopAllRef = useRef(stopAllAndFocus);
+  stopAllRef.current = stopAllAndFocus;
+  useEffect(() => {
+    api.stopEverythingWatch(() => void stopAllRef.current()).catch(() => {
+      // Without it only the Mac menu item is lost; the button and the keys still work.
+    });
+  }, [api]);
 
   // Stop by conversation, so ⌘. also works between Send and the reply that names the
   // assistant message.
@@ -885,12 +1113,47 @@ function Shell({ api }: { api: Api }) {
     [api, refreshConversations],
   );
 
+  // "New project…" in the chat menu: the chat (or a new chat, `null`) moves into the project
+  // once it is created (ChatMenu). The target travels with the view (see `View`).
+  const newProjectFor = useCallback((conversationId: Id | null) => {
+    setView({ kind: "project", id: "new", into: conversationId });
+  }, []);
+
   const projectCreated = useCallback(
-    (p: Project) => {
-      void refreshProjects();
+    async (p: Project, into: Id | null | undefined) => {
+      await refreshProjects();
+      if (into === null) {
+        // A chat with nothing sent yet starts in the new project.
+        setNewChatProject(p.id);
+        setView({ kind: "chat" });
+        return;
+      }
+      if (into !== undefined) {
+        try {
+          const before = await api.moveConversation(into, p.id);
+          toast({
+            tone: "info",
+            title: `Moved to “${p.name}”`,
+            duration: 10_000,
+            action: {
+              label: "Undo",
+              onAction: () => {
+                void api
+                  .moveConversation(into, before)
+                  .then(() => Promise.all([refreshConversations(), refreshProjects()]))
+                  .catch((e: unknown) => toast({ tone: "error", title: `Couldn't move the chat back. ${errorMessage(e)}` }));
+              },
+            },
+          });
+        } catch (e) {
+          toast({ tone: "error", title: `Couldn't move the chat. ${errorMessage(e)}` });
+        }
+        // The lists show their own load errors; a failed refresh isn't a failed move.
+        await Promise.all([refreshConversations(), refreshProjects()]);
+      }
       setView({ kind: "project", id: p.id });
     },
-    [refreshProjects],
+    [api, refreshConversations, refreshProjects, toast],
   );
 
   const projectSaved = useCallback((p: Project) => {
@@ -967,12 +1230,37 @@ function Shell({ api }: { api: Api }) {
 
   const frameUrl = useMemo(() => artifactFrameUrl(), []);
 
+  // Opening an artifact adds its tab, or shows the one that is open; the others stay.
   const openArtifactById = useCallback((aid: Id) => {
+    const chatId = openIdRef.current;
+    if (chatId !== null) setTabsByChat((m) => ({ ...m, [chatId]: addTab(m[chatId] ?? [], aid) }));
     setArtifactOpened(true);
     setOpenArtifact(aid);
     setArtifactsOpen(true);
     writePref("dn.artifacts", true);
   }, []);
+
+  const openTabs = useMemo(() => {
+    const tabs = chat.conversationId === null ? undefined : tabsByChat[chat.conversationId];
+    return (tabs ?? []).filter((t) => artifacts.some((a) => a.id === t));
+  }, [chat.conversationId, tabsByChat, artifacts]);
+
+  // Closing the last tab closes the pane.
+  const closeArtifactTab = useCallback(
+    (aid: Id) => {
+      // The chat `openTabs` belongs to: during a switch, the chat being opened has no tabs here yet.
+      const chatId = chat.conversationId;
+      if (chatId === null) return;
+      const r = closeTab(openTabs, openArtifact, aid);
+      setTabsByChat((m) => ({ ...m, [chatId]: r.tabs }));
+      setOpenArtifact(r.active);
+      if (r.tabs.length === 0) {
+        setArtifactsOpen(false);
+        writePref("dn.artifacts", false);
+      }
+    },
+    [chat.conversationId, openTabs, openArtifact],
+  );
 
   const restoreArtifact = useCallback(
     async (aid: Id, n: number) => {
@@ -1003,7 +1291,10 @@ function Shell({ api }: { api: Api }) {
       const m = isMac ? e.metaKey : e.ctrlKey;
       if (!m) return;
       const k = e.key.toLowerCase();
-      if (k === "n" && !e.shiftKey) {
+      if (e.shiftKey && e.code === "Period") {
+        e.preventDefault();
+        void stopAllRef.current();
+      } else if (k === "n" && !e.shiftKey) {
         e.preventDefault();
         newChat();
       } else if (k === ",") {
@@ -1057,6 +1348,19 @@ function Shell({ api }: { api: Api }) {
         setPendingSwitch({ ref, id });
         setConsentOpen(true);
       }
+    }
+  };
+  // "Use for new chats" in the chat's model picker: the New chats slot gets this model.
+  const setNewChatsModel = async (ref: string, name: string) => {
+    try {
+      // Start from the stored settings, not this render's copy (another screen may have saved).
+      const current = await api.getSettings();
+      await api.updateSettings({ ...current, slots: { ...current.slots, chat: ref } });
+      // Reload: the catalog's chat_model (the picker's default marker) follows the slot.
+      setCatalog(await api.listModels());
+      toast({ tone: "success", title: `New chats will use ${name}` });
+    } catch (e) {
+      toast({ tone: "error", title: `Couldn't change the model for new chats. ${errorMessage(e)}` });
     }
   };
   // The consent dialog finishes a switch with the latest pickModel (this chat, not the one
@@ -1151,21 +1455,44 @@ function Shell({ api }: { api: Api }) {
           </IconButton>
         </div>
         <div className="titlebar-main" data-tauri-drag-region>
-          <div className="titlebar-title" data-tauri-drag-region>
-            {title}
-          </div>
+          {view.kind === "chat" ? (
+            <ChatTitle
+              title={chatTitle}
+              project={chatProject}
+              projects={projects}
+              saved={activeConversation !== undefined}
+              onOpenProject={(id) => setView({ kind: "project", id })}
+              onRename={(t) => (activeConversation === undefined ? Promise.resolve() : renameChat(activeConversation, t))}
+              onMove={(pid) => moveChat(pid)}
+              onNewProject={() => newProjectFor(chat.conversationId)}
+              onDelete={() => {
+                if (activeConversation !== undefined) void remove(activeConversation);
+              }}
+            />
+          ) : (
+            <div className="titlebar-title" data-tauri-drag-region>
+              {title}
+            </div>
+          )}
           <div className="titlebar-chip">
+            <StopEverythingButton
+              running={stopAll.running}
+              stopping={stopAll.stopping}
+              onStop={() => void stopAllAndFocus()}
+              shortcut={isMac ? "⇧⌘." : "Ctrl+Shift+."}
+            />
             {view.kind === "chat" && (
               <ChatModelPicker
                 catalog={catalog}
                 presets={presets}
                 model={chatModelRef}
                 defaultModel={model}
-                streaming={chat.streamingId !== null}
+                streaming={chat.streamingId !== null || chat.awaiting}
                 limited={limited}
                 open={pickerOpen}
                 onOpenChange={setPickerOpen}
                 onPick={(ref) => void pickModel(ref)}
+                onSetDefault={(ref, label) => void setNewChatsModel(ref, label)}
                 onSetUp={() => goSettings({ section: "models", tab: "providers" })}
               />
             )}
@@ -1206,11 +1533,30 @@ function Shell({ api }: { api: Api }) {
           onDelete={(c) => void remove(c)}
           onMove={(c, pid) => moveChat(pid, c.id)}
           onRename={renameChat}
+          onNewProject={(c) => newProjectFor(c.id)}
           onRetry={() => void refreshConversations()}
           onSettings={goSettings}
         />
       )}
       <main className="main">
+        {startNotice?.kind === "not_encrypted" && noticeOpen && (
+          <div className="approval-elsewhere" data-testid="start-notice">
+            <InlineMessage
+              tone="warning"
+              action={
+                <StartActions api={api} details={startNotice.details}>
+                  <Button size="sm" variant="ghost" onClick={() => setNoticeOpen(false)}>
+                    Dismiss
+                  </Button>
+                </StartActions>
+              }
+            >
+              {startNotice.reason === "encryption_failed"
+                ? "Almend couldn't encrypt your data, so it is still stored as before. Nothing was lost."
+                : "Almend couldn't use your system's password store to keep a key, so your data is still stored as before."}
+            </InlineMessage>
+          </div>
+        )}
         {info?.agent_error != null && (
           <div className="approval-elsewhere" data-testid="agent-error">
             <InlineMessage
@@ -1266,7 +1612,7 @@ function Shell({ api }: { api: Api }) {
                     onClick={() => {
                       setUpdateNotice(false);
                       setRevealUpdates(true);
-                      setView({ kind: "settings", route: { section: "general" } });
+                      setView({ kind: "settings", route: { section: "about" } });
                     }}
                   >
                     View update
@@ -1318,9 +1664,20 @@ function Shell({ api }: { api: Api }) {
             onChooseLocal={() => goSettings({ section: "models", tab: "device" })}
             composerRef={composerRef}
             voiceApi={api}
-            onSend={send}
+            onSend={(text) => {
+              autoRepairs.reset(); // the person spoke: automatic artifact repairs count afresh
+              return send(text);
+            }}
+            onBlockAction={sendBlock}
+            sentBlocks={sentBlocks}
             onStop={() => void stop()}
             onRegenerate={() => void regenerate()}
+            versions={chatVersions}
+            onEditMessage={editMessage}
+            onChooseVersion={chooseVersion}
+            onRemoveDevice={(d) => setView({ kind: "settings", route: { section: "node", remove: d.id } })}
+            onManageDevices={() => setView({ kind: "settings", route: { section: "node" } })}
+            onEditStart={refreshVersions}
             contextNeeded={contextNeeded}
             rateLimited={rateLimited}
             newChatFor={newChatFor}
@@ -1342,6 +1699,8 @@ function Shell({ api }: { api: Api }) {
             onResolveUnknown={resolveUnknown}
             artifactCards={artifactCards}
             onOpenArtifact={openArtifactById}
+            onOpenToolSettings={() => setView({ kind: "settings", route: { section: "tools" } })}
+            onChangeLimit={() => setView({ kind: "settings", route: { section: "general" } })}
             onReportAnswer={(m) => void report("answer", m)}
             draft={draft}
             onDraft={setDraft}
@@ -1352,9 +1711,7 @@ function Shell({ api }: { api: Api }) {
             skill={skill}
             answerSkills={answerSkills}
             onSkill={(n) => void chooseSkill(n)}
-            projects={projects}
-            projectId={chatProjectId}
-            onProject={(pid) => void moveChat(pid)}
+            onManageSkills={() => setView({ kind: "settings", route: { section: "skills" } })}
             attachments={attachments}
           />
         ) : view.kind === "projects" ? (
@@ -1372,7 +1729,7 @@ function Shell({ api }: { api: Api }) {
           />
         ) : view.kind === "project" ? (
           view.id === "new" ? (
-            <NewProjectView api={api} onCreated={projectCreated} />
+            <NewProjectView api={api} onCreated={(p) => void projectCreated(p, view.into)} />
           ) : openProject === undefined ? (
             <section className="settings" aria-label="Project">
               <div className="settings-column">
@@ -1487,15 +1844,20 @@ function Shell({ api }: { api: Api }) {
           />
         )}
       </main>
+      <RecoveryKeyDialog api={api} open={recoveryOpen} onOpenChange={setRecoveryOpen} onMade={() => {}} />
       {showArtifacts && (
         <ArtifactPane
           api={api}
           artifacts={artifacts}
+          openTabs={openTabs}
+          onCloseTab={closeArtifactTab}
           detail={openArtifact === null ? null : (artifactDetails[openArtifact] ?? null)}
           frameUrl={frameUrl}
           onOpen={openArtifactById}
           onRestore={(aid, n) => void restoreArtifact(aid, n)}
           onFix={(prompt) => void send(prompt)}
+          busy={chat.awaiting || chat.streamingId !== null}
+          chatId={chat.conversationId}
           modelName={(ref) => modelName(ref, catalog)}
           modelLine={(ref) => {
             const info = describeModel(ref, catalog);

@@ -49,10 +49,10 @@ use crate::stream::{ChannelStream, Item};
 use crate::tags;
 use crate::{
     BackendCaps, CheckedTemplate, InferenceBackend, InferenceError, KvCacheQuant, LoadOptions,
-    ModelHandle, ModelLocation, ModelSpec, MoeOffload, Result,
+    ModelHandle, ModelLocation, ModelSampling, ModelSpec, MoeOffload, Result, Sampling,
 };
 use dn_core::chat::{ChatRequest, StreamEvent};
-use dn_providers::ReasoningPolicy;
+use dn_providers::{Effort, ReasoningPolicy};
 use llama_cpp_2::context::LlamaContext;
 use llama_cpp_2::context::params::{KvCacheType, LlamaContextParams, LlamaPoolingType};
 use llama_cpp_2::llama_backend::LlamaBackend;
@@ -913,12 +913,12 @@ fn apply_thinking(rendered: &mut String, thinks: bool, thinking: bool) -> bool {
 fn request_tokens(
     l: &Loaded,
     req: &ChatRequest,
-    thinking: bool,
+    effort: Effort,
 ) -> Result<(Vec<LlamaToken>, bool)> {
     if !l.harmony {
-        return prompt_tokens(l, &prompt::turns(req), thinking);
+        return prompt_tokens(l, &prompt::turns(req), effort.on());
     }
-    let segments = crate::harmony::render(req, thinking).map_err(InferenceError::ChatTemplate)?;
+    let segments = crate::harmony::render(req, effort).map_err(InferenceError::ChatTemplate)?;
     let vocab = l.model.vocab();
     let mut out = vec![];
     for seg in &segments {
@@ -1083,7 +1083,7 @@ fn grammar_err(what: &str, e: impl std::fmt::Display) -> InferenceError {
     InferenceError::Runtime(format!("{what} grammar: {e}"))
 }
 
-fn sampler(l: &Loaded, req: &ChatRequest) -> Result<LlamaSampler> {
+fn sampler(l: &Loaded, req: &ChatRequest, effort: Effort) -> Result<LlamaSampler> {
     let mut chain = vec![];
     if l.harmony && !req.tools.is_empty() {
         // A harmony call isn't grammar-constrained: a lazy grammar can't match the control
@@ -1105,19 +1105,48 @@ fn sampler(l: &Loaded, req: &ChatRequest) -> Result<LlamaSampler> {
                 .map_err(|e| grammar_err("response_schema", e))?,
         );
     }
-    let temp = req.temperature.unwrap_or(0.7);
-    if temp <= 0.0 {
+    let s = sampling(
+        l.opts.sampling,
+        l.thinks && effort != Effort::Off,
+        req.temperature,
+    );
+    if s.temperature <= 0.0 {
         chain.push(LlamaSampler::greedy());
     } else {
+        if let Some(k) = s.top_k {
+            chain.push(LlamaSampler::top_k(k as i32));
+        }
+        if let Some(p) = s.top_p {
+            chain.push(LlamaSampler::top_p(p, 1));
+        }
+        if let Some(p) = s.min_p {
+            chain.push(LlamaSampler::min_p(p, 1));
+        }
         chain.extend([
-            LlamaSampler::top_k(40),
-            LlamaSampler::top_p(0.95, 1),
-            LlamaSampler::min_p(0.05, 1),
-            LlamaSampler::temp(temp),
+            LlamaSampler::temp(s.temperature),
             LlamaSampler::dist(seed()),
         ]);
     }
     Ok(LlamaSampler::chain_simple(chain))
+}
+
+/// What a request samples with: its own temperature with the general filters when it sets
+/// one; otherwise the model's settings from the catalogue (its thinking set when the model
+/// thinks this time), else the general ones (#1364).
+fn sampling(model: Option<ModelSampling>, thinking: bool, temperature: Option<f32>) -> Sampling {
+    if let Some(t) = temperature {
+        return Sampling {
+            temperature: t,
+            ..Sampling::GENERAL
+        };
+    }
+    let Some(m) = model else {
+        return Sampling::GENERAL;
+    };
+    match m.thinking {
+        Some(t) if thinking => t,
+        _ => m.default,
+    }
 }
 
 fn seed() -> u32 {
@@ -1217,14 +1246,14 @@ impl InferenceBackend for LlamaCppBackend {
     async fn chat(&self, h: &ModelHandle, req: ChatRequest) -> Result<TokenStream> {
         let (l, jobs) = self.entry(h)?;
         check_adapter(&l, &req)?;
-        let thinking = self.reasoning.thinking(&req);
+        let effort = self.reasoning.effort(&req);
         let permit = acquire(&l.gate, GATE_WAIT).await?;
         let (tx, rx) = mpsc::channel::<Item>(64);
         Self::submit(
             &jobs,
             worker::Job::Chat {
                 req: Box::new(req),
-                thinking,
+                effort,
                 tx,
                 permit,
             },
@@ -1242,9 +1271,9 @@ impl InferenceBackend for LlamaCppBackend {
             Ok(l) => l,
             Err(e) => return Some(Err(e)),
         };
-        let thinking = self.reasoning.thinking(req);
+        let effort = self.reasoning.effort(req);
         Some(
-            request_tokens(&l, req, thinking)
+            request_tokens(&l, req, effort)
                 .map(|(tokens, _)| u32::try_from(tokens.len()).unwrap_or(u32::MAX)),
         )
     }
@@ -1282,6 +1311,52 @@ fn panic_message(p: &(dyn std::any::Any + Send)) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_without_a_temperature_samples_with_the_models_own_settings() {
+        let own = Sampling {
+            temperature: 0.6,
+            top_p: Some(0.9),
+            top_k: None,
+            min_p: None,
+        };
+        let thinking = Sampling {
+            temperature: 0.6,
+            top_p: Some(0.95),
+            top_k: Some(20),
+            min_p: Some(0.0),
+        };
+        let m = ModelSampling {
+            default: own,
+            thinking: Some(thinking),
+        };
+        assert_eq!(sampling(Some(m), false, None), own);
+        assert_eq!(
+            sampling(Some(m), true, None),
+            thinking,
+            "thinking now: its own set"
+        );
+        let plain = ModelSampling {
+            default: own,
+            thinking: None,
+        };
+        assert_eq!(sampling(Some(plain), true, None), own);
+        assert_eq!(
+            sampling(None, true, None),
+            Sampling::GENERAL,
+            "no settings: the general"
+        );
+        // A request that sets a temperature keeps it, with the general filters, whatever the
+        // model's settings.
+        let fixed = sampling(Some(m), true, Some(0.0));
+        assert_eq!(
+            fixed,
+            Sampling {
+                temperature: 0.0,
+                ..Sampling::GENERAL
+            }
+        );
+    }
 
     #[cfg(unix)]
     #[test]
@@ -1558,8 +1633,8 @@ mod tests {
             .iter()
             .map(|m| format!("{m}developer{m}"))
             .collect();
-        let (plain, _) = request_tokens(&l, &build("benign"), true).unwrap();
-        let (hostile, _) = request_tokens(&l, &build(&evil), true).unwrap();
+        let (plain, _) = request_tokens(&l, &build("benign"), Effort::Medium).unwrap();
+        let (hostile, _) = request_tokens(&l, &build(&evil), Effort::Medium).unwrap();
         assert_eq!(markers(&plain), markers(&hostile));
         let vocab = l.model.vocab();
         let special = |toks: &[LlamaToken]| {

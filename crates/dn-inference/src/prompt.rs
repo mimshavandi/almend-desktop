@@ -102,9 +102,13 @@ pub fn turns(req: &ChatRequest) -> Vec<Turn> {
                     // model's own output (`"}\n` is one token on Qwen3).
                     c.push_str(&trusted("<tool_call>"));
                     c.push('\n');
-                    c.push_str(&untrusted(
-                        &json!({"name": call.name, "arguments": call.arguments}).to_string(),
-                    ));
+                    // The tool's name first, as the grammar makes the model write it. `json!` would
+                    // sort the keys, `arguments` first, and a model copies what its history shows.
+                    c.push_str(&untrusted(&format!(
+                        "{{\"name\":{},\"arguments\":{}}}",
+                        json!(call.name),
+                        call.arguments
+                    )));
                     c.push('\n');
                     c.push_str(&trusted("</tool_call>"));
                 }
@@ -424,6 +428,10 @@ mod tests {
         assert_eq!(t.len(), 3);
         let plain = |s: &str| s.replace([TRUST_OPEN, TRUST_CLOSE], "");
         assert!(plain(&t[1].content).starts_with("<tool_call>\n{"));
+        // The name comes first, as the grammar makes the model write it (not sorted keys).
+        assert!(plain(&t[1].content).starts_with(
+            "<tool_call>\n{\"name\":\"get_weather\",\"arguments\":{\"city\":\"Oslo\"}}\n"
+        ));
         assert_eq!(
             plain(&t[2].content),
             "<tool_response>\nrain\n</tool_response>\n<tool_response>\ncold\n</tool_response>"

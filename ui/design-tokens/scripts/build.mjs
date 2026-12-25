@@ -1,6 +1,7 @@
 // Generates tokens.css + tokens.ts from tokens.json and verifies WCAG contrast pairs.
 // Usage: node scripts/build.mjs            (write files)
 //        node scripts/build.mjs --check    (fail if files are stale or contrast fails)
+import { baseProblems, minify as baseMinify, selfTest as baseSelfTest } from "./base-check.mjs";
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -66,7 +67,92 @@ export const space = (step: SpaceToken): string => \`var(--dn-space-\${step})\`;
 export const radius = (r: RadiusToken): string => \`var(--dn-radius-\${r})\`;
 `;
 
-const out = { "tokens.css": css, "tokens.ts": ts };
+// The starter tokens for html and react artifacts (ADR-0010 Amendment A): only the names in
+// artifact-tokens.allowlist, generated from the JSON above (never scraped from tokens.css).
+const ALLOWED_PREFIX = /^--dn-(color|space|radius|font|text|leading|weight|shadow|motion)-/;
+const NEVER = /^--dn-(color-(local|sidebar|overlay)|space-0$|z-|sidebar|chat|artifact|titlebar|composer|hit)/;
+const allowlist = readFileSync(join(root, "artifact-tokens.allowlist"), "utf8")
+  .split("\n").map((l) => l.trim()).filter((l) => l !== "" && !l.startsWith("#"));
+const flat = (m) => {
+  const own = (obj, prefix) => Object.entries(obj).map(([k, v]) => [`--dn-${prefix}${k}`, v]);
+  const text = Object.entries(t.text).flatMap(([k, [s, l]]) => [[`--dn-text-${k}`, s], [`--dn-leading-${k}`, l]]);
+  return new Map([
+    ...own(t.font, "font-"), ...text, ...own(t.weight, "weight-"), ...own(t.space, "space-"),
+    ...own(t.radius, "radius-"), ...own(t.motion, "motion-"),
+    ...own(t.color[m], "color-"), ...own(t.shadow[m], "shadow-"),
+  ]);
+};
+const byMode = { light: flat("light"), dark: flat("dark") };
+let allowFail = false;
+const seen = new Set();
+for (const n of allowlist) {
+  if (seen.has(n)) { console.error(`artifact-tokens.allowlist: ${n} is listed twice`); allowFail = true; }
+  seen.add(n);
+  if (!ALLOWED_PREFIX.test(n) || NEVER.test(n)) { console.error(`artifact-tokens.allowlist: ${n} may not be exposed to artifacts`); allowFail = true; }
+  if (!byMode.light.has(n) || !byMode.dark.has(n)) { console.error(`artifact-tokens.allowlist: ${n} is not in tokens.json`); allowFail = true; }
+}
+if (allowFail) process.exit(1);
+const block = (m) => allowlist.map((n) => `${n}:${byMode[m].get(n)};`).join("");
+const motion = allowlist.filter((n) => /^--dn-motion-(fast|base|slow)$/.test(n));
+const reduced = motion.length ? `@media (prefers-reduced-motion:reduce){:root{${motion.map((n) => `${n}:0ms;`).join("")}}}` : "";
+const artifact = {
+  system: `:root{${block("light")}color-scheme:light dark}@media (prefers-color-scheme:dark){:root{${allowlist.filter((n) => byMode.light.get(n) !== byMode.dark.get(n)).map((n) => `${n}:${byMode.dark.get(n)};`).join("")}}}${reduced}`,
+  light: `:root{${block("light")}color-scheme:light}${reduced}`,
+  dark: `:root{${block("dark")}color-scheme:dark}${reduced}`,
+};
+// The Design System card (docs/design/artifact-starter.html) shows the same values: its token
+// blocks must equal the generated ones, name for name. A missing card fails the build.
+const cardPath = join(root, "..", "..", "docs", "design", "artifact-starter.html");
+const card = existsSync(cardPath) ? readFileSync(cardPath, "utf8") : null;
+if (card === null) { console.error("docs/design/artifact-starter.html is missing: the card is part of the starter tokens (ADR-0010 Amendment A)"); process.exit(1); }
+for (const m of ["light", "dark"]) {
+  const body = new RegExp(`^\\.theme-${m}\\{([^}]*)\\}`, "m").exec(card)?.[1];
+  if (body === undefined) { console.error(`artifact-starter.html has no .theme-${m} block`); process.exit(1); }
+  const shown = new Map([...body.matchAll(/(--dn-[a-z0-9-]+):([^;]*);/g)].map((x) => [x[1], x[2]]));
+  const bad = allowlist.filter((n) => shown.get(n) !== String(byMode[m].get(n)));
+  if (bad.length || shown.size !== allowlist.length) {
+    console.error(`artifact-starter.html .theme-${m} differs from the generated tokens (${bad.length ? bad.join(", ") : "extra names"}); copy them from artifact-tokens.css`);
+    process.exit(1);
+  }
+}
+
+// The emitted text is checked as text, in both themes: exactly the allowlist, nothing else.
+const declared = (text) => [...text.matchAll(/(--dn-[a-z0-9-]+):/g)].map((m) => m[1]);
+const sameSet = (x, y) => x.length === y.length && x.every((n) => y.includes(n));
+for (const m of ["light", "dark"]) {
+  if (!sameSet([...new Set(declared(artifact[m]))], allowlist)) {
+    console.error(`artifact style (${m}): its names differ from artifact-tokens.allowlist`); process.exit(1);
+  }
+}
+const systemLight = artifact.system.split("@media")[0];
+if (!sameSet([...new Set(declared(systemLight))], allowlist) || declared(artifact.system).some((n) => !allowlist.includes(n))) {
+  console.error("artifact style (system): its names differ from artifact-tokens.allowlist"); process.exit(1);
+}
+if (allowlist.length !== 64) { console.error(`artifact-tokens.allowlist has ${allowlist.length} names; the accepted set is 64 (ADR-0010 Amendment A): change the ADR first`); process.exit(1); }
+
+const artifactCss = `/* GENERATED from tokens.json and artifact-tokens.allowlist by scripts/build.mjs — do not edit. ADR-0010 Amendment A. The style an html or react artifact gets when the app follows the system theme. */\n${artifact.system}\n`;
+const artifactTs = `// GENERATED from tokens.json and artifact-tokens.allowlist by scripts/build.mjs — do not edit. ADR-0010 Amendment A.
+/** The style text an html or react artifact document gets, by the app's theme: following the system, or forced. */
+export const ARTIFACT_STYLE = ${JSON.stringify(artifact, null, 2)} as const;
+export type ArtifactTheme = keyof typeof ARTIFACT_STYLE;
+`;
+
+// The base layer (ADR-0024 Amendment D, D.8 item 1): one @layer dn-base block, :where() selectors only,
+// allowlisted tokens only, no forbidden construct, and within the size budget (D.6).
+const BASE_BUDGET = 5000;
+const baseSrc = readFileSync(join(root, "artifact-base.css"), "utf8");
+const baseFail = (list) => { for (const m of list) console.error(`artifact-base.css: ${m}`); process.exit(1); };
+const selfBad = baseSelfTest(allowlist);
+if (selfBad.length) { for (const m of selfBad) console.error(`base-check self-test: ${m}`); process.exit(1); }
+const baseBad = baseProblems(baseSrc, allowlist, BASE_BUDGET);
+if (baseBad.length) baseFail(baseBad);
+const baseMin = baseMinify(baseSrc);
+const baseTs = `// GENERATED from artifact-base.css by scripts/build.mjs — do not edit. ADR-0024 Amendment D.
+/** The base layer html and react artifact documents get after the starter tokens, minified. */
+export const ARTIFACT_BASE = ${JSON.stringify(baseMin)};
+`;
+
+const out = { "tokens.css": css, "tokens.ts": ts, "artifact-tokens.css": artifactCss, "artifact-tokens.ts": artifactTs, "artifact-base.ts": baseTs };
 let stale = false;
 for (const [f, body] of Object.entries(out)) {
   const p = join(root, f);

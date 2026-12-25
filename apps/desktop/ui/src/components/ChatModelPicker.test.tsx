@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ModelCatalog } from "../ipc/types";
 import { ChatModelPicker } from "./ChatModelPicker";
 import { TooltipProvider } from "./primitives";
@@ -41,6 +41,7 @@ describe("ChatModelPicker long names (#1049)", () => {
           open
           onOpenChange={() => {}}
           onPick={() => {}}
+          onSetDefault={() => {}}
           onSetUp={() => {}}
         />
       </TooltipProvider>,
@@ -56,5 +57,80 @@ describe("ChatModelPicker long names (#1049)", () => {
     const rule = /\.model-picker-label\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
     expect(rule).toMatch(/min-width:\s*0/);
     expect(rule).toMatch(/overflow-wrap:\s*anywhere/);
+  });
+});
+
+describe("ChatModelPicker: Use for new chats", () => {
+  const picker = (model: string, defaultModel: string | null, onSetDefault = vi.fn()) => {
+    render(
+      <TooltipProvider>
+        <ChatModelPicker
+          catalog={catalog()}
+          presets={null}
+          model={model}
+          defaultModel={defaultModel}
+          streaming={false}
+          limited={{}}
+          open
+          onOpenChange={() => {}}
+          onPick={() => {}}
+          onSetDefault={onSetDefault}
+          onSetUp={() => {}}
+        />
+      </TooltipProvider>,
+    );
+    return onSetDefault;
+  };
+
+  it("sets this chat's model as the default for new chats, by keyboard", async () => {
+    const onSetDefault = picker("local:short", "local:long");
+    const menu = await screen.findByRole("menu");
+    const item = within(menu).getByRole("menuitem", { name: "Use Phi-4-mini · Q4_K_M for new chats" });
+    expect(item.textContent).toBe("Use for new chats");
+    item.focus();
+    fireEvent.keyDown(item, { key: "Enter" });
+    expect(onSetDefault).toHaveBeenCalledWith("local:short", "Phi-4-mini · Q4_K_M");
+  });
+
+  it("marks the default and offers no action when this chat already uses it", async () => {
+    picker("local:short", "local:short");
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).queryByRole("menuitem", { name: /for new chats/ })).toBeNull();
+    const item = within(menu).getByRole("menuitemradio", { name: /Phi-4-mini/ });
+    expect(item.textContent).toContain("Default for new chats");
+  });
+});
+
+describe("ChatModelPicker: models not in Almend's list (#1248)", () => {
+  it("labels the one that isn't in the catalogue, with the full text as its name, and not the other", async () => {
+    const c = catalog() as unknown as { local_models: unknown[] };
+    c.local_models = [
+      { id: "short", origin: "catalog", model_ref: "local:short", repo: "", quant: "Q4_K_M" },
+      { id: "long", origin: "hub", model_ref: "local:long", repo: "org/long-GGUF", quant: "IQ4_NL" },
+    ];
+    render(
+      <TooltipProvider>
+        <ChatModelPicker
+          catalog={c as unknown as ModelCatalog}
+          presets={null}
+          model="local:short"
+          defaultModel={null}
+          streaming={false}
+          limited={{}}
+          open
+          onOpenChange={() => {}}
+          onPick={() => {}}
+          onSetDefault={() => {}}
+          onSetUp={() => {}}
+        />
+      </TooltipProvider>,
+    );
+    const menu = await screen.findByRole("menu");
+    const long = within(menu).getByRole("menuitemradio", { name: new RegExp(LONG) });
+    expect(long.textContent).toContain("Not on list");
+    expect(long.textContent).toContain("(not on almend's list)");
+    const short = within(menu).getByRole("menuitemradio", { name: /Phi-4-mini/ });
+    expect(short.textContent).not.toContain("Not on list");
+    fireEvent.keyDown(menu, { key: "Escape" });
   });
 });

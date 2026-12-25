@@ -1,0 +1,113 @@
+// What the chat shows while an answer hasn't started (the fake model loads for ALMEND_FAKE_LOAD_MS
+// before each answer, and "take your time" holds its first word back), and that a retry after a
+// stream that died starts at once and leaves the chat free. Runs against the dev fake model.
+
+import { $, $$, browser, expect } from "@wdio/globals";
+
+const byTestId = (id) => $(`[data-testid="${id}"]`);
+const allByTestId = (id) => $$(`[data-testid="${id}"]`);
+const textOf = (el) => browser.execute((e) => e.textContent ?? "", el);
+
+async function send(text) {
+  const box = await byTestId("composer-input");
+  await box.waitForEnabled({ timeout: 30_000, timeoutMsg: "composer stayed disabled (no model?)" });
+  await box.click();
+  await box.setValue(text);
+  await browser.keys("Enter");
+}
+
+async function lastAssistant() {
+  const list = await allByTestId("message-assistant");
+  return list.at(-1);
+}
+
+async function stage() {
+  const row = await byTestId("run-progress");
+  return (await row.isExisting()) ? row.getAttribute("data-stage") : null;
+}
+
+// The loading state lasts as long as the fake's load delay (ALMEND_FAKE_LOAD_MS), and a slow
+// driver can poll right past it. Watch from inside the page instead: an observer notes the
+// moment a row is in that stage, however long the driver takes to ask.
+async function watchStage(name) {
+  await browser.execute((n) => {
+    const seen = (window.__stagesSeen ??= {});
+    seen[n] = false;
+    const check = () => {
+      if (document.querySelector(`[data-testid="run-progress"][data-stage="${n}"]`)) seen[n] = true;
+    };
+    new MutationObserver(check).observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["data-stage"],
+    });
+  }, name);
+}
+
+async function sawStage(name) {
+  return browser.execute((n) => window.__stagesSeen?.[n] === true, name);
+}
+
+async function waitForStatus(status, timeout = 60_000) {
+  await browser.waitUntil(async () => (await (await lastAssistant())?.getAttribute("data-status")) === status, {
+    timeout,
+    timeoutMsg: `the answer never became ${status}`,
+  });
+}
+
+describe("what the chat shows before an answer starts", () => {
+  it("shows the turn at once, says Loading then Thinking, and Stop is in the row", async () => {
+    await (await byTestId("new-chat")).waitForExist({ timeout: 60_000 });
+    await (await byTestId("new-chat")).click();
+    await send("Hello, take your time");
+    // The user's message and the answer's row are there before the model is, with Stop.
+    await browser.waitUntil(async () => (await allByTestId("message-user")).length === 1, { timeout: 5_000 });
+    await browser.waitUntil(async () => (await stage()) === "loading", {
+      timeout: 5_000,
+      timeoutMsg: "the row never said the model is loading",
+    });
+    expect(await textOf(await byTestId("run-progress"))).toContain("Loading");
+    await (await byTestId("run-stop")).waitForExist({ timeout: 2_000 });
+    // Loaded; the first word is held back for seconds: Thinking, with the time so far.
+    await browser.waitUntil(async () => (await stage()) === "waiting", {
+      timeout: 10_000,
+      timeoutMsg: "the row never moved on to Thinking",
+    });
+    expect(await textOf(await byTestId("run-progress"))).toContain("Thinking…");
+    expect(await textOf(await byTestId("run-progress"))).toContain("so far");
+    await waitForStatus("complete");
+  });
+
+  it("a retry after a stream that died starts at once and leaves the chat free", async () => {
+    await send("Please drop the stream");
+    await waitForStatus("error");
+    const before = (await allByTestId("message-assistant")).length;
+    // Retry: the new answer's row is there at once (it shows Loading), not nothing.
+    await watchStage("loading");
+    await (await $("button=Retry")).click();
+    try {
+      await browser.waitUntil(async () => await sawStage("loading"), {
+        timeout: 10_000,
+        interval: 100,
+      });
+    } catch (e) {
+      // Say what the screen showed instead, so a failure here can be read from the log.
+      const shown = await browser.execute(() => {
+        const rows = [...document.querySelectorAll('[data-testid="message-assistant"]')];
+        const alerts = [...document.querySelectorAll('[role="alert"], .dn-inline-message')];
+        return {
+          rows: rows.map((r) => `${r.getAttribute("data-status")}: ${(r.textContent ?? "").slice(0, 120)}`),
+          alerts: alerts.map((a) => (a.textContent ?? "").slice(0, 160)),
+        };
+      });
+      throw new Error(`the retry showed nothing while the model loaded: ${JSON.stringify(shown)}`, { cause: e });
+    }
+    expect((await allByTestId("message-assistant")).length).toBe(before);
+    // The fake drops this stream again; the chat is free afterwards, never "already streaming".
+    await waitForStatus("error");
+    await send("Hello again");
+    await waitForStatus("complete");
+    expect(await textOf(await lastAssistant())).toContain("Hello again");
+  });
+});

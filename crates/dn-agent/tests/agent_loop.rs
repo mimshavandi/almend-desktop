@@ -117,6 +117,7 @@ impl ToolExecutor for NotesTools {
             self.run_ids.lock().unwrap().push(ctx.run_id);
             match call.name.as_str() {
                 "search" => Ok(ToolOutput::text("/notes/groceries.md")),
+                n if n.starts_with("thing_") || n == "file_write" => Ok(ToolOutput::text("ok")),
                 "read" if self.block_read => {
                     ctx.cancel.cancelled().await;
                     Err(CoreError::Cancelled)
@@ -607,6 +608,56 @@ async fn length_finish_in_plain_text_says_the_answer_was_cut_off() {
 }
 
 #[tokio::test]
+async fn later_steps_think_at_the_lowest_level_once_a_named_tool_was_called() {
+    let model = ScriptedModel::new(vec![
+        vec![
+            call("c1", "search", json!({"q": "gro"})),
+            done(FinishReason::ToolCalls, 5, 5),
+        ],
+        vec![text("Done."), done(FinishReason::Stop, 5, 5)],
+    ]);
+    let mut c = cfg();
+    c.low_after_tools = vec!["sea".into()];
+    run_loop(
+        &model,
+        &NotesTools::default(),
+        &c,
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    let r = model.requests();
+    assert_eq!(
+        r[0].reasoning,
+        dn_core::chat::Reasoning::Auto,
+        "the first step can't know"
+    );
+    assert_eq!(r[1].reasoning, dn_core::chat::Reasoning::Low);
+    // A run that turns reasoning off keeps it off.
+    let model = ScriptedModel::new(vec![
+        vec![
+            call("c1", "search", json!({})),
+            done(FinishReason::ToolCalls, 5, 5),
+        ],
+        vec![text("Done."), done(FinishReason::Stop, 5, 5)],
+    ]);
+    c.reasoning = dn_core::chat::Reasoning::Off;
+    run_loop(
+        &model,
+        &NotesTools::default(),
+        &c,
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(model.requests()[1].reasoning, dn_core::chat::Reasoning::Off);
+}
+
+#[tokio::test]
 async fn ids_already_in_history_are_never_reused() {
     // A previous run of a local backend already used `call_0` and `call_0_0`.
     let mut h = history();
@@ -782,6 +833,130 @@ async fn the_third_identical_call_doesnt_run_and_the_run_says_why() {
 }
 
 #[tokio::test]
+async fn the_same_title_again_and_again_with_other_text_is_stopped() {
+    // A small model making "Meal Plan" over and over, each time a little different, and a
+    // "Shopping List" between: each title is counted on its own.
+    let step = |title: &str, n: u32| {
+        vec![
+            call(
+                "c",
+                "thing_create",
+                json!({"title": title, "content": format!("page {n}")}),
+            ),
+            done(FinishReason::ToolCalls, 5, 5),
+        ]
+    };
+    let model = ScriptedModel::new(vec![
+        step("Meal Plan", 1),
+        step("Shopping List", 2),
+        step("Meal Plan", 3),
+        step("Shopping List", 4),
+        step("Meal Plan", 5),
+        step("Shopping List", 6),
+        step("Meal Plan", 7),
+        step("Meal Plan", 8),
+    ]);
+    let mut c = cfg();
+    c.max_steps = 20;
+    let tools = NotesTools::default();
+    let out = run_loop(
+        &model,
+        &tools,
+        &c,
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.result.stop, StopReason::RepeatedCall);
+    assert_eq!(
+        tools.calls.lock().unwrap().len(),
+        6,
+        "the fourth Meal Plan didn't run"
+    );
+    assert!(consistent(&out.messages));
+    let note = out.stop_note.unwrap();
+    assert!(
+        note.contains("“thing_create”") && note.contains("4 times"),
+        "{note}"
+    );
+}
+
+#[tokio::test]
+async fn other_titles_or_only_text_arguments_dont_count_as_near_repeats() {
+    let step = |args| {
+        vec![
+            call("c", "thing_create", args),
+            done(FinishReason::ToolCalls, 5, 5),
+        ]
+    };
+    let model = ScriptedModel::new(vec![
+        step(json!({"title": "A", "content": "1"})),
+        step(json!({"title": "B", "content": "2"})),
+        step(json!({"title": "C", "content": "3"})),
+        step(json!({"title": "D", "content": "4"})),
+        step(json!({"content": "5"})),
+        step(json!({"content": "6"})),
+        step(json!({"content": "7"})),
+        step(json!({"content": "8"})),
+        vec![text("Done."), done(FinishReason::Stop, 5, 5)],
+    ]);
+    let mut c = cfg();
+    c.max_steps = 20;
+    let out = run_loop(
+        &model,
+        &NotesTools::default(),
+        &c,
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.result.stop, StopReason::Completed);
+}
+
+#[tokio::test]
+async fn five_edits_rewrites_or_writes_to_one_place_all_run() {
+    for (tool, key) in [
+        ("thing_update", "id"),
+        ("thing_rewrite", "id"),
+        ("file_write", "path"),
+    ] {
+        let mut steps: Vec<_> = (0..5)
+            .map(|n| {
+                vec![
+                    call(
+                        "c",
+                        tool,
+                        json!({key: "same", "content": format!("text {n}"), "new_str": format!("n{n}")}),
+                    ),
+                    done(FinishReason::ToolCalls, 5, 5),
+                ]
+            })
+            .collect();
+        steps.push(vec![text("Done."), done(FinishReason::Stop, 5, 5)]);
+        let model = ScriptedModel::new(steps);
+        let mut c = cfg();
+        c.max_steps = 20;
+        let tools = NotesTools::default();
+        let out = run_loop(
+            &model,
+            &tools,
+            &c,
+            history(),
+            &CancelToken::new(),
+            &mut |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.result.stop, StopReason::Completed, "{tool}");
+        assert_eq!(tools.calls.lock().unwrap().len(), 5, "{tool}");
+    }
+}
+
+#[tokio::test]
 async fn different_inputs_dont_count_as_repeats() {
     let step = |args| {
         vec![
@@ -934,6 +1109,335 @@ async fn the_time_limit_is_checked_between_tool_calls_never_cutting_one_off() {
     assert_eq!(*tools.0.lock().unwrap(), 1);
     assert!(consistent(&out.messages));
     assert!(last_text(out.messages.last().unwrap()).contains("time limit"));
+}
+
+// ---------- the answer's token limit (#1252) ----------
+
+#[tokio::test]
+async fn the_token_limit_stops_a_run_whose_steps_add_up_to_it_and_keeps_its_work() {
+    // What the answer adds: step one writes 20 tokens (its 40-token prompt is the chat it was
+    // given), the tool returns 4, and step two writes 30: 54 in all against a limit of 50.
+    // The second step passes it, so its tool calls don't run and the third step never starts.
+    let model = ScriptedModel::new(vec![
+        vec![
+            call("a", "search", json!({"q": "one"})),
+            done(FinishReason::ToolCalls, 40, 20),
+        ],
+        vec![
+            call("b", "search", json!({"q": "two"})),
+            done(FinishReason::ToolCalls, 70, 30),
+        ],
+        vec![text("never"), done(FinishReason::Stop, 1, 1)],
+    ]);
+    let mut c = cfg();
+    c.max_total_tokens = Some(50);
+    let tools = NotesTools::default();
+    let out = run_loop(
+        &model,
+        &tools,
+        &c,
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.result.stop, StopReason::TokenLimit);
+    assert_eq!(model.requests().len(), 2, "no third model call");
+    assert_eq!(
+        tools.calls.lock().unwrap().len(),
+        1,
+        "the second step's call didn't run"
+    );
+    assert!(consistent(&out.messages), "every call has its result");
+    let note = out.stop_note.unwrap();
+    assert_eq!(note, "This answer stopped at its limit of 50 tokens.");
+    assert!(note.starts_with(dn_agent::TOKEN_LIMIT_PREFIX));
+}
+
+#[tokio::test]
+async fn the_token_limit_stops_a_step_that_never_ends_and_keeps_what_it_wrote() {
+    // One step that keeps writing: 4 bytes count as a token, so the limit of 50 is passed
+    // after about 200 bytes, long before the (never sent) end of the step.
+    let mut events: Vec<StreamEvent> = (0..100).map(|_| text("loop loop loop ")).collect();
+    events.push(done(FinishReason::Stop, 10, 400));
+    let model = ScriptedModel::new(vec![events]);
+    let mut c = cfg();
+    c.max_total_tokens = Some(50);
+    let out = run_loop(
+        &model,
+        &NotesTools::default(),
+        &c,
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.result.stop, StopReason::TokenLimit);
+    let kept = last_text(out.messages.last().unwrap());
+    assert!(
+        kept.starts_with("loop loop"),
+        "the text so far is kept: {kept}"
+    );
+    assert!(kept.len() < 100 * 15, "the rest was never written");
+    assert!(out.stop_note.unwrap().contains("limit of 50 tokens"));
+}
+
+#[tokio::test]
+async fn a_server_that_reports_no_usage_is_still_counted_from_what_it_wrote() {
+    // 4,000 bytes a step is 1,000 tokens; with no usage reported, two steps reach 2,000.
+    let big = "x".repeat(4_000);
+    let step = |id: &str| {
+        vec![
+            text(&big),
+            call(id, "search", json!({"q": id})),
+            done(FinishReason::ToolCalls, 0, 0),
+        ]
+    };
+    let model = ScriptedModel::new(vec![step("a"), step("b"), step("c")]);
+    let mut c = cfg();
+    c.max_total_tokens = Some(2_000);
+    let out = run_loop(
+        &model,
+        &NotesTools::default(),
+        &c,
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.result.stop, StopReason::TokenLimit);
+    assert_eq!(model.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn the_chat_the_answer_was_given_is_not_counted_against_its_limit() {
+    // A long chat: the first prompt alone is 150,000 tokens. The answer adds 20, a tool
+    // result of 4 and 5 written in its second step: far under the smallest limit.
+    let model = ScriptedModel::new(vec![
+        vec![
+            call("a", "search", json!({"q": "one"})),
+            done(FinishReason::ToolCalls, 150_000, 20),
+        ],
+        vec![text("Fine"), done(FinishReason::Stop, 150_030, 5)],
+    ]);
+    let mut c = cfg();
+    c.max_total_tokens = Some(1_024);
+    let out = run_loop(
+        &model,
+        &NotesTools::default(),
+        &c,
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.result.stop, StopReason::Completed);
+    assert_eq!(model.requests().len(), 2);
+}
+
+/// `search` returns `bytes` bytes (4 bytes count as a token).
+struct BigResult(usize, Mutex<u32>);
+
+impl ToolExecutor for BigResult {
+    fn tools(&self) -> Vec<ToolSpec> {
+        vec![ToolSpec {
+            name: "search".into(),
+            description: "search".into(),
+            input_schema: json!({"type": "object"}),
+        }]
+    }
+
+    fn execute<'a>(
+        &'a self,
+        _call: &'a ToolCall,
+        _ctx: &'a ToolContext,
+    ) -> BoxFuture<'a, Result<ToolOutput, CoreError>> {
+        Box::pin(async move {
+            *self.1.lock().unwrap() += 1;
+            Ok(ToolOutput::text("x".repeat(self.0)))
+        })
+    }
+}
+
+async fn limited(model: &ScriptedModel, tools: &BigResult, limit: u64) -> dn_agent::RunOutcome {
+    let mut c = cfg();
+    c.max_total_tokens = Some(limit);
+    run_loop(
+        model,
+        tools,
+        &c,
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_tool_result_counts_when_it_is_added_even_if_the_context_is_trimmed() {
+    // The tool returns 1,000 tokens, but the next prompt is trimmed to the same 100 tokens.
+    // The result counts as it is added: 10 + 1,000 passes the limit of 500 before step two.
+    let model = ScriptedModel::new(vec![
+        vec![
+            call("a", "search", json!({})),
+            done(FinishReason::ToolCalls, 100, 10),
+        ],
+        vec![
+            call("b", "search", json!({})),
+            done(FinishReason::ToolCalls, 100, 10),
+        ],
+        vec![text("never"), done(FinishReason::Stop, 100, 1)],
+    ]);
+    let tools = BigResult(4_000, Mutex::new(0));
+    let out = limited(&model, &tools, 500).await;
+    assert_eq!(out.result.stop, StopReason::TokenLimit);
+    assert_eq!(
+        model.requests().len(),
+        1,
+        "stopped before the next model call"
+    );
+    assert!(consistent(&out.messages));
+}
+
+#[tokio::test]
+async fn reasoning_left_out_of_the_next_prompt_does_not_hide_a_tool_result() {
+    // Step one writes 200 tokens, most of them reasoning the next prompt leaves out, and the
+    // tool returns 150. Step two's prompt (200) is smaller than step one's 40 + 200, which
+    // used to cancel the tool result out. 200 + 150 passes the limit of 300.
+    let model = ScriptedModel::new(vec![
+        vec![
+            call("a", "search", json!({})),
+            done(FinishReason::ToolCalls, 40, 200),
+        ],
+        vec![text("Fine"), done(FinishReason::Stop, 200, 10)],
+    ]);
+    let tools = BigResult(600, Mutex::new(0));
+    let out = limited(&model, &tools, 300).await;
+    assert_eq!(out.result.stop, StopReason::TokenLimit);
+    assert_eq!(model.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn with_no_usage_and_a_growing_prompt_each_step_and_result_counts_once() {
+    // No usage reported. Each step writes 100 tokens and each result is 100: 200 a step.
+    // The growing prompt isn't counted again, so 400 after two steps is under 450, and the
+    // third step's 100 written passes it: its call doesn't run.
+    let step = |id: &str| {
+        vec![
+            text(&"y".repeat(400 - 40)),
+            call(id, "search", json!({})),
+            done(FinishReason::ToolCalls, 0, 0),
+        ]
+    };
+    let model = ScriptedModel::new(vec![step("a"), step("b"), step("c"), step("d")]);
+    let tools = BigResult(400, Mutex::new(0));
+    let out = limited(&model, &tools, 450).await;
+    assert_eq!(out.result.stop, StopReason::TokenLimit);
+    assert_eq!(model.requests().len(), 3);
+    assert_eq!(
+        *tools.1.lock().unwrap(),
+        2,
+        "the third step's call didn't run"
+    );
+}
+
+/// `search` returns one image and no text.
+struct ImageResult(Mutex<u32>);
+
+impl ToolExecutor for ImageResult {
+    fn tools(&self) -> Vec<ToolSpec> {
+        BigResult(0, Mutex::new(0)).tools()
+    }
+
+    fn execute<'a>(
+        &'a self,
+        _call: &'a ToolCall,
+        _ctx: &'a ToolContext,
+    ) -> BoxFuture<'a, Result<ToolOutput, CoreError>> {
+        Box::pin(async move {
+            *self.0.lock().unwrap() += 1;
+            let mut out = ToolOutput::text("");
+            out.content = vec![ContentPart::Image {
+                attachment_id: "shot".into(),
+                mime_type: "image/png".into(),
+            }];
+            Ok(out)
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_tool_that_returns_only_images_still_reaches_the_limit() {
+    // Each image counts 1,600 tokens and each step writes 5: 1,605 after the first result,
+    // 3,210 after the second, past the limit of 3,000, so a third step never starts.
+    let step = |id: &str| {
+        vec![
+            call(id, "search", json!({})),
+            done(FinishReason::ToolCalls, 100, 5),
+        ]
+    };
+    let model = ScriptedModel::new((0..8).map(|i| step(&format!("c{i}"))).collect());
+    let tools = ImageResult(Mutex::new(0));
+    let mut c = cfg();
+    c.max_total_tokens = Some(3_000);
+    let out = run_loop(
+        &model,
+        &tools,
+        &c,
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.result.stop, StopReason::TokenLimit);
+    assert_eq!(model.requests().len(), 2);
+    assert_eq!(*tools.0.lock().unwrap(), 2);
+}
+
+#[tokio::test]
+async fn a_server_that_reports_input_but_no_output_is_counted_from_what_it_wrote() {
+    // Usage says 100 in and 0 out, but each step writes 4,000 bytes (1,000 tokens): two steps
+    // pass the limit of 1,500.
+    let big = "x".repeat(4_000);
+    let step = |id: &str| {
+        vec![
+            text(&big),
+            call(id, "search", json!({})),
+            done(FinishReason::ToolCalls, 100, 0),
+        ]
+    };
+    let model = ScriptedModel::new((0..8).map(|i| step(&format!("c{i}"))).collect());
+    let tools = BigResult(4, Mutex::new(0));
+    let out = limited(&model, &tools, 1_500).await;
+    assert_eq!(out.result.stop, StopReason::TokenLimit);
+    assert_eq!(model.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn with_no_token_limit_or_room_left_a_run_is_not_stopped() {
+    for limit in [None, Some(10_000)] {
+        let model = ScriptedModel::new(vec![vec![text("Fine"), done(FinishReason::Stop, 100, 50)]]);
+        let mut c = cfg();
+        c.max_total_tokens = limit;
+        let out = run_loop(
+            &model,
+            &NotesTools::default(),
+            &c,
+            history(),
+            &CancelToken::new(),
+            &mut |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.result.stop, StopReason::Completed, "{limit:?}");
+        assert!(out.stop_note.is_none());
+    }
 }
 
 // ---------- run_finished (#510) ----------

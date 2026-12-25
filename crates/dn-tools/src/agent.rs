@@ -272,7 +272,36 @@ fn map_error(e: ToolError) -> Result<ToolOutput, CoreError> {
         Some(m) => format!("{}\n{m}", e.user_message()),
         None => e.user_message(),
     };
-    Ok(ToolOutput::error(text))
+    let mut out = ToolOutput::failure(text, failure_of(e.kind));
+    out.after_read = e.after_read;
+    Ok(out)
+}
+
+/// What the person sees about a failed call: declined, refused (nothing ran), unreachable or
+/// failed. Every kind is placed here, so a new one doesn't build until it is.
+pub fn failure_of(kind: ToolErrorKind) -> dn_agent::ToolFailure {
+    use dn_agent::ToolFailure::{Declined, Failed, Refused, Unreachable};
+    match kind {
+        ToolErrorKind::Denied => Declined,
+        ToolErrorKind::Blocked
+        | ToolErrorKind::Changing
+        | ToolErrorKind::PermissionChanged
+        | ToolErrorKind::InFlight
+        | ToolErrorKind::Held
+        | ToolErrorKind::NeedsSandboxChoice
+        | ToolErrorKind::NeedsSandboxPermission
+        | ToolErrorKind::Unavailable
+        | ToolErrorKind::Config
+        | ToolErrorKind::Ledger
+        | ToolErrorKind::Cancelled => Refused,
+        ToolErrorKind::Connection | ToolErrorKind::Timeout | ToolErrorKind::AuthRequired => {
+            Unreachable
+        }
+        ToolErrorKind::ToolFailed
+        | ToolErrorKind::NotFound
+        | ToolErrorKind::InvalidInput
+        | ToolErrorKind::OutcomeUnknown => Failed,
+    }
 }
 
 /// MCP content → chat content. Text blocks pass through; images can't be referenced as
@@ -325,13 +354,45 @@ pub fn to_tool_output(out: &McpCallOutput) -> ToolOutput {
     ToolOutput {
         content: parts,
         is_error: out.is_error,
+        // The server says its tool failed: it ran.
+        failure: out.is_error.then_some(dn_agent::ToolFailure::Failed),
         origins: dn_core::origin::Origins::new(),
+        after_read: false,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_asked_first_mark_reaches_the_output() {
+        let e = ToolError::new("mcp.s.t", ToolErrorKind::Denied, "no").after_read();
+        assert!(map_error(e).unwrap().after_read);
+        let e = ToolError::new("mcp.s.t", ToolErrorKind::Denied, "no");
+        assert!(!map_error(e).unwrap().after_read);
+    }
+
+    #[test]
+    fn a_failed_call_carries_why() {
+        use dn_agent::ToolFailure;
+        let out = |k| {
+            map_error(ToolError::new("mcp.s.t", k, "detail"))
+                .unwrap()
+                .failure
+        };
+        assert_eq!(out(ToolErrorKind::Denied), Some(ToolFailure::Declined));
+        assert_eq!(out(ToolErrorKind::Blocked), Some(ToolFailure::Refused));
+        assert_eq!(out(ToolErrorKind::Held), Some(ToolFailure::Refused));
+        assert_eq!(out(ToolErrorKind::InFlight), Some(ToolFailure::Refused));
+        assert_eq!(
+            out(ToolErrorKind::Connection),
+            Some(ToolFailure::Unreachable)
+        );
+        assert_eq!(out(ToolErrorKind::Timeout), Some(ToolFailure::Unreachable));
+        assert_eq!(out(ToolErrorKind::ToolFailed), Some(ToolFailure::Failed));
+        assert_eq!(out(ToolErrorKind::InvalidInput), Some(ToolFailure::Failed));
+    }
 
     #[test]
     fn error_mapping() {

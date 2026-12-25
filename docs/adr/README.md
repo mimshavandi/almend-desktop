@@ -17,9 +17,9 @@ Format: Context → Decision → Options (table) → Trade-offs → Consequences
 | [0011](0011-model-sources.md) | Model sources: Hugging Face Hub first, no in-house registry | Accepted |
 | [0012](0012-windows-artifact-webview.md) | Artifacts on Windows render in a separate, capability-less webview | Accepted |
 | [0013](0013-plugin-api.md) | Plugin API: in-process add-ons behind host services, same approvals, offline licences | Accepted (amended §9, §10) |
-| [0014](0014-demios-node.md) | Demios Node: the engine run headless on the user's own machine or server, with paired clients | Accepted (amended §4a, §9a; ADR-0025 amends §1, §2, §4a, §6a, §9, §9a) |
+| [0014](0014-almend-node.md) | Almend Node: the engine run headless on the user's own machine or server, with paired clients | Accepted (amended §4a, §9a; ADR-0025 amends §1, §2, §4a, §6a, §9, §9a) |
 | [0015](0015-encrypted-sharing-and-forms.md) | Sharing artifacts through encrypted links, and forms that collect encrypted responses | Accepted |
-| [0016](0016-demios-relay.md) | Demios Relay: encrypted store-and-forward mailboxes, addressed by public key | Accepted |
+| [0016](0016-almend-relay.md) | Almend Relay: encrypted store-and-forward mailboxes, addressed by public key | Accepted |
 | [0017](0017-licence-polyform-shield.md) | Licence: PolyForm Shield 1.0.0 for the app, `dn`, the Node and the shared crates | Accepted |
 | [0018](0018-connect-catalogue.md) | Connect: a curated catalogue of tool servers, with no connector code to maintain | Accepted |
 | [0019](0019-iphone-app.md) | The iPhone app: a companion for approvals and add-on views, paired with a Node | Accepted |
@@ -36,6 +36,10 @@ Format: Context → Decision → Options (table) → Trade-offs → Consequences
 | [0030](0030-open-model-link-host.md) | Almend as an Open Model Link host: other apps use the person's own models, with consent per app | Accepted |
 | [0031](0031-audio-artifacts.md) | Audio artifacts: audiobooks and podcasts as editable sources, rendered per segment on the Node | Proposed |
 | [0032](0032-inference-queue.md) | The inference queue on the Node: one in-process scheduler for the person, paired apps and long jobs | Accepted |
-| [0033](0033-roles.md) | Roles: who does the work, with its own skills, tools and model, inline or isolated | Proposed |
+| [0033](0033-roles.md) | Roles: who does the work, with its own skills, tools and model, inline or isolated | Accepted |
 | [0034](0034-inline-blocks-a2ui.md) | Inline blocks in chat as data: A2UI v1.0 with our own catalog | Accepted |
 | [0035](0035-shared-spaces.md) | Shared spaces: team sharing over the Relay, end-to-end encrypted, with a full copy on every member's device | Accepted |
+| [0037](0037-more-connectors-brokers-and-registry.md) | More connectors: a larger signed catalogue | Accepted |
+| [0038](0038-local-data-encryption.md) | Encrypting Almend's own local data: what it would protect against, and what we would build | Accepted |
+| [0039](0039-curated-local-model-catalogue.md) | Local models come from a curated, tested catalogue; every other model comes by connection | Accepted |
+| [0041](0041-licence-service.md) | The licence service: trials, purchases and renewals, with a short-lived issuing key | Accepted |

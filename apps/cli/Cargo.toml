@@ -22,6 +22,8 @@ vulkan = ["dn-inference/vulkan"]
 [dependencies]
 dn-core.workspace = true
 dn-agent.workspace = true
+dn-blocks.workspace = true
+dn-modelcheck.workspace = true
 dn-artifacts = { path = "../../crates/dn-artifacts", version = "0.1.0" }
 dn-runtime.workspace = true
 dn-data.workspace = true

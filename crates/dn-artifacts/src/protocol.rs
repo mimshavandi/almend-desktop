@@ -93,7 +93,9 @@ const ARTIFACT_CREATE_DESCRIPTION: &str = "Create an artifact: a self-contained 
     file that `export default`s a component. Use `html` only for a simple, mostly static page. \
     A page is interactive and remembers by default: a list has real checkboxes and a tracker keeps \
     its entries, so ask for `storage` and save what the person changes (a page that only looks like a \
-    list is not finished). \
+    list is not finished). A page that only shows something to read or print (a plan, a report, a \
+    list for the person to copy) asks for no `capabilities`, and only `html` and `react` artifacts \
+    can ask for any. \
     Artifacts run in a sandbox without network access, so inline all data, CSS and other code. \
     A React artifact may import only these libraries, which are bundled offline: react, \
     react-dom, recharts (charts), lucide-react (icons), d3, three (3D), papaparse (CSV), xlsx \
@@ -104,6 +106,7 @@ const ARTIFACT_CREATE_DESCRIPTION: &str = "Create an artifact: a self-contained 
     and images or fonts in Base64. A React artifact that should remember things between visits \
     asks for `capabilities: [\"storage\"]` and uses `window.almend.storage` (`get(key)`, \
     `set(key, value)`, `delete(key)`, `keys()`; values are strings, so use JSON; up to 5 MB). Never use `localStorage`, `sessionStorage`, `indexedDB` or `document.cookie`: they fail in the sandbox and a page that names one is refused. \
+    One call carries at most 24,000 characters in all; a larger page is made as several files, written one per call. \
     An artifact that should ask the person's own AI model questions asks for \
     `capabilities: [\"model\"]` and uses `await window.almend.model.complete(messages, { max_tokens })`, \
     where `messages` is a list of `{ role: \"user\" | \"assistant\", content }` ending with a user \
@@ -120,7 +123,7 @@ const ARTIFACT_CREATE_DESCRIPTION: &str = "Create an artifact: a self-contained 
     Returns the artifact id.";
 
 /// The `capabilities` the tools accept (ADR-0024 §4); later rollout steps add more.
-pub const CAPABILITY_NAMES: [&str; 4] = ["storage", "model", "files.open", "files.save"];
+pub const CAPABILITY_NAMES: [&str; 5] = ["storage", "model", "files.open", "files.save", "network"];
 
 fn parse_capability(name: &str) -> Option<ArtifactCapability> {
     match name {
@@ -128,6 +131,7 @@ fn parse_capability(name: &str) -> Option<ArtifactCapability> {
         "model" => Some(ArtifactCapability::Model),
         "files.open" => Some(ArtifactCapability::FilesOpen),
         "files.save" => Some(ArtifactCapability::FilesSave),
+        "network" => Some(ArtifactCapability::Network),
         _ => None,
     }
 }
@@ -135,7 +139,7 @@ fn parse_capability(name: &str) -> Option<ArtifactCapability> {
 /// What an artifact id looks like (a UUID), so a grammar cannot write a made-up one.
 const ARTIFACT_ID_PATTERN: &str =
     "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$";
-const CAPABILITIES_DESCRIPTION: &str = "What the artifact asks to do beyond showing itself; the person allows each one or not. `storage`: remember things on this computer through `window.almend.storage` (5 MB). `model`: ask the person's own AI model questions through `window.almend.model.complete`, within a daily limit. `files.open` and `files.save`: open or save one file the person picks, through `window.almend.files`.";
+const CAPABILITIES_DESCRIPTION: &str = "What the artifact asks to do beyond showing itself; the person allows each one or not. `storage`: remember things on this computer through `window.almend.storage` (5 MB). `model`: ask the person's own AI model questions through `window.almend.model.complete`, within a daily limit. `files.open` and `files.save`: open or save one file the person picks, through `window.almend.files`. `network`: fetch from named websites through `window.almend.fetch(url, init)`; the person allows each site (exact names, https only) and the page can reach no other.";
 const DOC_DESCRIPTION: &str = "The document, as JSON of schema `almend.doc/1`. Call artifact_guide(\"artifact-doc\") for the shape. The host checks it and refuses a document that breaks a rule, naming the field and the rule.";
 
 fn capabilities_schema(description: &str) -> Value {
@@ -247,7 +251,7 @@ fn rewrite_schema() -> Value {
     let id = json!({ "type": "string", "pattern": ARTIFACT_ID_PATTERN, "description": "Artifact id returned by artifact_create." });
     let path = json!({ "type": "string", "description": "The file to replace or add, for an artifact of several files." });
     let content = json!({ "type": "string", "minLength": 1, "description": "New full content." });
-    let caps_desc = "What the new version asks to do (leave it out to keep what the last version asked for) beyond showing itself; the person allows each one or not. `storage`: remember things on this computer through `window.almend.storage` (5 MB). `model`: ask the person's own AI model questions through `window.almend.model.complete`, within a daily limit. `files.open` and `files.save`: open or save one file the person picks, through `window.almend.files`.";
+    let caps_desc = "What the new version asks to do (leave it out to keep what the last version asked for) beyond showing itself; the person allows each one or not. `storage`: remember things on this computer through `window.almend.storage` (5 MB). `model`: ask the person's own AI model questions through `window.almend.model.complete`, within a daily limit. `files.open` and `files.save`: open or save one file the person picks, through `window.almend.files`. `network`: fetch from named websites through `window.almend.fetch(url, init)`; the person allows each site (exact names, https only) and the page can reach no other.";
     let caps = || capabilities_schema(caps_desc);
     json!({
         "type": "object",
@@ -277,6 +281,39 @@ fn rewrite_schema() -> Value {
     })
 }
 
+const DESIGN_DESCRIPTION: &str = "For `html` and `react`: the page's design, as a short DESIGN.md (ADR-0040): `---`, then name, colors (primary, on-primary, background, surface, text, muted, border, danger, success, warning as #rrggbb), typography (headline and body fontFamily: sans, serif or mono), rounded (sm, md, lg), spacing (density: compact, default or roomy), then `---`, then a short `## Overview`. At most 4,096 characters. Colours must be readable (4.5:1). Or start from a preset: calm, warm, forest or graphite.";
+
+/// Put a `design` property next to every `capabilities` one, in the schema's own forms.
+fn add_design(v: &mut Value) {
+    match v {
+        Value::Object(m) => {
+            if let Some(Value::Object(props)) = m.get_mut("properties")
+                && props.contains_key("capabilities")
+            {
+                props.insert(
+                    "design".into(),
+                    json!({ "type": "string", "minLength": 1, "description": DESIGN_DESCRIPTION }),
+                );
+            }
+            m.values_mut().for_each(add_design);
+        }
+        Value::Array(a) => a.iter_mut().for_each(add_design),
+        _ => {}
+    }
+}
+
+/// [`tool_specs`] with the `design` argument on `artifact_create` and `artifact_rewrite`
+/// (ADR-0040). Off by default: the app calls [`tool_specs`] until the design flow is turned on.
+pub fn tool_specs_with_design() -> Vec<ToolSpec> {
+    let mut specs = tool_specs();
+    for s in &mut specs {
+        if s.name == TOOL_CREATE || s.name == TOOL_REWRITE {
+            add_design(&mut s.input_schema);
+        }
+    }
+    specs
+}
+
 /// Tool specs to expose to every model.
 pub fn tool_specs() -> Vec<ToolSpec> {
     vec![
@@ -291,8 +328,8 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             description: "Edit an existing artifact by replacing one exact piece of text. \
                 `old_str` must appear exactly once in the latest version, character for \
                 character including whitespace; include enough surrounding text to make it \
-                unique. Prefer this for small changes; use artifact_rewrite for large ones or \
-                when an update fails twice. For an artifact of several files, give the `path` of \
+                unique. Prefer this for small changes (`new_str` at most 24,000 characters); use \
+                artifact_rewrite for large ones or when an update fails twice. For an artifact of several files, give the `path` of \
                 the file to edit."
                 .into(),
             input_schema: json!({
@@ -309,9 +346,10 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: TOOL_REWRITE.into(),
-            description: "Replace the whole content of an existing artifact with a new version. \
-                For an artifact of several files, give the `path` of one text file to replace \
-                (a new path adds the file)."
+            description: "Replace the whole content of an existing artifact with a new version, at \
+                most 24,000 characters per call. For an artifact of several files, give the \
+                `path` of one text file to replace (a new path adds the file); a larger page is \
+                written one file per call."
                 .into(),
             input_schema: rewrite_schema(),
         },
@@ -387,6 +425,16 @@ pub fn op_from_tool_call(call: &ToolCall) -> Result<ArtifactOp> {
             Some(_) => Err(bad("`capabilities` must be an array of names".into())),
         }
     };
+    let design = || -> Result<Option<String>> {
+        match args.get("design") {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(t)) => {
+                check_content("design", t)?;
+                Ok(Some(t.clone()))
+            }
+            Some(_) => Err(bad("`design` must be a string".into())),
+        }
+    };
     let path = || -> Result<Option<String>> {
         match args.get("path") {
             None | Some(Value::Null) => Ok(None),
@@ -452,6 +500,7 @@ pub fn op_from_tool_call(call: &ToolCall) -> Result<ArtifactOp> {
                 content,
                 files,
                 capabilities: capabilities()?.unwrap_or_default(),
+                design: design()?,
             })
         }
         TOOL_UPDATE => Ok(ArtifactOp::Update {
@@ -469,6 +518,7 @@ pub fn op_from_tool_call(call: &ToolCall) -> Result<ArtifactOp> {
                 field("content")?
             },
             capabilities: capabilities()?,
+            design: design()?,
         }),
         other => Err(ArtifactError::UnknownTool(other.to_owned())),
     }
@@ -629,7 +679,47 @@ pub fn execute_tool_call(
     ctx: &OpContext,
 ) -> Result<Applied> {
     let op = op_from_tool_call(call)?;
+    check_write_size(&op)?;
     store.apply(conversation_id, &op, ctx)
+}
+
+/// The most text a model may send in one artifact call (characters). Real artifacts written by
+/// local models run 0.1 to 6 KB, so this is four times the largest, and a runaway (one turn
+/// wrote 25,975 tokens, about 100 KB, before the context filled) is refused at the call, with
+/// a message that names the split into files.
+pub const MAX_WRITE_CHARS: usize = 24_000;
+
+fn check_write_size(op: &ArtifactOp) -> Result<()> {
+    let (actual, advice) = match op {
+        ArtifactOp::Create { content, files, .. } => (
+            content.chars().count()
+                + files
+                    .iter()
+                    .map(|f| match &f.body {
+                        FileBody::Text(t) => t.chars().count(),
+                        FileBody::Base64(_) => 0,
+                    })
+                    .sum::<usize>(),
+            "Split the artifact into several files (create it with `files`, for example \
+             `App.tsx`, `styles.ts`, `data.ts`) and write one file per call",
+        ),
+        ArtifactOp::Update { new_str, .. } => (
+            new_str.chars().count(),
+            "Change a smaller piece of text, or use artifact_rewrite with the `path` of one file",
+        ),
+        ArtifactOp::Rewrite { content, .. } => (
+            content.chars().count(),
+            "Rewrite one file at a time with `path`, or split the page into smaller files",
+        ),
+    };
+    if actual > MAX_WRITE_CHARS {
+        return Err(ArtifactError::WriteTooLarge {
+            max: MAX_WRITE_CHARS,
+            actual,
+            advice,
+        });
+    }
+    Ok(())
 }
 
 /// The capabilities `version` asks for and never uses: its text (the content, or the text
@@ -657,6 +747,7 @@ pub fn unused_capabilities(version: &ArtifactVersion) -> Vec<&'static str> {
                 ArtifactCapability::Model => ("model", "almend.model"),
                 ArtifactCapability::FilesOpen => ("files.open", "almend.files.open"),
                 ArtifactCapability::FilesSave => ("files.save", "almend.files.save"),
+                ArtifactCapability::Network => ("network", "almend.fetch"),
             };
             (!uses(needle)).then_some(name)
         })
@@ -741,6 +832,99 @@ mod tests {
             assert!(s.input_schema["required"].is_array());
             assert!(is_artifact_tool(&s.name));
         }
+    }
+
+    #[test]
+    fn an_update_or_rewrite_over_the_limit_is_refused_with_its_own_advice_and_stores_nothing() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let ctx = OpContext::model(None);
+        let made = execute_tool_call(
+            &store,
+            conv,
+            &call(
+                TOOL_CREATE,
+                json!({"type": "html", "title": "T", "content": "<p>hi</p>"}),
+            ),
+            &ctx,
+        );
+        let id = tool_result(&made)["id"].as_str().unwrap().to_owned();
+        let big = "z".repeat(MAX_WRITE_CHARS + 1);
+        let upd = execute_tool_call(
+            &store,
+            conv,
+            &call(
+                TOOL_UPDATE,
+                json!({"id": id, "old_str": "hi", "new_str": big}),
+            ),
+            &ctx,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(upd.contains("Change a smaller piece of text"), "{upd}");
+        let rew = execute_tool_call(
+            &store,
+            conv,
+            &call(TOOL_REWRITE, json!({"id": id, "content": big})),
+            &ctx,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            rew.contains("Rewrite one file at a time with `path`"),
+            "{rew}"
+        );
+        let a = store.get(store.list(conv).unwrap()[0].id).unwrap();
+        assert_eq!(a.versions.len(), 1, "nothing was stored");
+        assert_eq!(a.versions[0].content, "<p>hi</p>");
+    }
+
+    #[test]
+    fn one_write_over_the_limit_is_refused_and_told_to_split_into_files() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let ctx = OpContext::model(None);
+        let big = "a".repeat(MAX_WRITE_CHARS + 1);
+        let r = execute_tool_call(
+            &store,
+            conv,
+            &call(
+                TOOL_CREATE,
+                json!({"type": "html", "title": "T", "content": big}),
+            ),
+            &ctx,
+        );
+        let e = r.unwrap_err().to_string();
+        assert!(e.contains("Split the artifact into several files"), "{e}");
+        assert!(store.list(conv).unwrap().is_empty());
+        // Several files count together; at the limit is fine.
+        let half = "b".repeat(MAX_WRITE_CHARS / 2 + 1);
+        let files = json!([{"path": "a.js", "content": half}, {"path": "b.js", "content": half}]);
+        assert!(
+            execute_tool_call(
+                &store,
+                conv,
+                &call(
+                    TOOL_CREATE,
+                    json!({"type": "react", "title": "T", "files": files})
+                ),
+                &ctx,
+            )
+            .is_err()
+        );
+        let ok = "c".repeat(MAX_WRITE_CHARS);
+        let made = execute_tool_call(
+            &store,
+            conv,
+            &call(
+                TOOL_CREATE,
+                json!({"type": "html", "title": "T", "content": ok}),
+            ),
+            &ctx,
+        );
+        assert_eq!(tool_result(&made)["ok"], true);
     }
 
     #[test]
@@ -978,7 +1162,12 @@ mod capability_protocol_tests {
                 ..
             }
         ));
-        for bad in [json!(["network"]), json!("storage"), json!([1])] {
+        for bad in [
+            json!(["internet"]),
+            json!(["network:a.example.com"]),
+            json!("storage"),
+            json!([1]),
+        ] {
             let r = op_from_tool_call(&call(
                 TOOL_CREATE,
                 json!({"type": "react", "title": "A", "content": "x", "capabilities": bad}),
@@ -1360,6 +1549,7 @@ mod unused_capability_tests {
 
     fn version(content: &str, caps: Vec<ArtifactCapability>) -> ArtifactVersion {
         ArtifactVersion {
+            design: None,
             n: 1,
             content: content.into(),
             files: vec![],
@@ -1529,5 +1719,79 @@ mod unused_capability_tests {
         };
         let e = op_from_tool_call(&call(json!({"type":"html","title":"T"}))).unwrap_err();
         assert!(e.to_string().contains("content"), "{e}");
+    }
+}
+
+#[cfg(test)]
+mod design_arg_tests {
+    use super::*;
+
+    fn accepts(specs: &[ToolSpec], tool: &str, args: &Value) -> bool {
+        let spec = specs.iter().find(|t| t.name == tool).unwrap();
+        jsonschema::validator_for(&spec.input_schema)
+            .unwrap()
+            .is_valid(args)
+    }
+
+    fn call(name: &str, args: Value) -> ToolCall {
+        ToolCall {
+            id: "c1".into(),
+            name: name.into(),
+            arguments: args,
+        }
+    }
+
+    #[test]
+    fn the_design_argument_is_not_offered_until_the_flow_is_on() {
+        let page =
+            json!({"type":"html","title":"T","content":"<p>x</p>","design":"---\nname: T\n---\n"});
+        let rewrite = json!({"id":"00000000-0000-0000-0000-000000000000","content":"x","design":"---\nname: T\n---\n"});
+        let off = tool_specs();
+        let on = tool_specs_with_design();
+        assert!(!accepts(&off, TOOL_CREATE, &page), "off by default");
+        assert!(!accepts(&off, TOOL_REWRITE, &rewrite));
+        assert!(accepts(&on, TOOL_CREATE, &page));
+        assert!(accepts(&on, TOOL_REWRITE, &rewrite));
+        // Everything that was valid stays valid, and the update tool is unchanged.
+        let plain = json!({"type":"react","title":"T","content":"x"});
+        assert!(accepts(&on, TOOL_CREATE, &plain));
+        let schema = |specs: &[ToolSpec]| {
+            specs
+                .iter()
+                .find(|s| s.name == TOOL_UPDATE)
+                .unwrap()
+                .input_schema
+                .to_string()
+        };
+        assert_eq!(schema(&off), schema(&on));
+    }
+
+    #[test]
+    fn a_design_in_a_call_reaches_the_operation() {
+        let design = "---\nname: T\n---\n";
+        let op = op_from_tool_call(&call(
+            TOOL_CREATE,
+            json!({"type":"html","title":"T","content":"<p>x</p>","design":design}),
+        ))
+        .unwrap();
+        assert!(matches!(op, ArtifactOp::Create { design: Some(ref d), .. } if d == design));
+        let op = op_from_tool_call(&call(
+            TOOL_REWRITE,
+            json!({"id":"00000000-0000-0000-0000-000000000001","content":"x","design":design}),
+        ))
+        .unwrap();
+        assert!(matches!(op, ArtifactOp::Rewrite { design: Some(ref d), .. } if d == design));
+        let op = op_from_tool_call(&call(
+            TOOL_CREATE,
+            json!({"type":"html","title":"T","content":"<p>x</p>"}),
+        ))
+        .unwrap();
+        assert!(matches!(op, ArtifactOp::Create { design: None, .. }));
+        let e = op_from_tool_call(&call(
+            TOOL_CREATE,
+            json!({"type":"html","title":"T","content":"x","design":5}),
+        ))
+        .unwrap_err();
+        assert!(e.to_string().contains("`design` must be a string"), "{e}");
     }
 }

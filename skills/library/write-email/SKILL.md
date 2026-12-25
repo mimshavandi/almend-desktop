@@ -1,6 +1,7 @@
 ---
 name: write-email
 description: Drafts a new email or a reply to one the user pastes, ready to send as it is.
+# Text-only on purpose: it writes an email in the chat, with no tool to call.
 allowed-tools: []
 license: Apache-2.0
 ---

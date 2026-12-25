@@ -1,6 +1,7 @@
 ---
 name: summarize
 description: Summarises text the user pastes (an article, a thread, notes) into the key points and any actions.
+# Text-only on purpose: it summarises what the user gives, with no tool to call.
 allowed-tools: []
 license: Apache-2.0
 ---

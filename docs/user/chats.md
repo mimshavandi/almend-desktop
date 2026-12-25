@@ -14,7 +14,19 @@ The name of the model that wrote an answer appears under it once it's finished, 
 - **Retry:** select **Retry** under the last answer to get a new one. It also appears when an answer was stopped or failed.
 - **Copy an answer:** select the copy button under it. ⌘⇧C (Ctrl+Shift+C) copies the last answer.
 
-If an answer stops early, a note says why: it hit the length limit, or it reached the maximum number of tool steps.
+If an answer stops early, a note says why: it hit the length limit, it reached the maximum number of tool steps, or it reached its token limit (see below).
+
+## Stop everything
+
+**Stop everything** ends all the work Almend is doing at once: every answer in every chat, and every background job. Each answer keeps what it wrote so far. Background jobs are then paused, here and on your Node if it answers, and stay paused until you turn **Pause all background jobs** off in **Settings › Add-ons** or choose **Resume jobs** in the message that tells you what was stopped. It deletes nothing, and downloads, tool servers and sync go on.
+
+- The button **Stop everything** is in the title bar of a chat, and only while something is running. Its tooltip says what it would stop.
+- On a Mac it is also in the menu bar, **Chat › Stop everything** (⇧⌘.). On Windows and Linux press Ctrl+Shift+.
+- If an answer, or your Node, didn't stop in time, the message says which. With nothing running, it says "Nothing was running." and changes nothing.
+
+## The limit for one answer
+
+An answer may add up to **200,000 tokens** to the chat: what it writes plus what its tools return, over all its steps. The chat it started from is not counted. An answer that reaches the limit stops, keeps what it wrote, and says "This answer stopped at its limit of 200,000 tokens." with **Change limit**. Change it in **Settings › General › Limits**: type a whole number of tokens from 1,024 to 10,000,000 (the line under the field says about how many words that is) or choose **Reset to default**. A new limit applies from the next answer. An answer also stops after 10 minutes, or after 8 steps of using tools.
 
 ## Your chats
 
@@ -23,10 +35,12 @@ Chats are listed in the sidebar under **Recent**, the most recently used first, 
 - **New chat:** select **New chat** in the sidebar or press ⌘N (Ctrl+N).
 - **Open a chat:** select it in the sidebar.
 - **Chats in a project** get the project's instructions. See [Projects](projects.md).
-- **Chat menu:** point at a chat in the sidebar, or move to it with Tab, and select **More actions** (the … button). It has:
-  - **Move to project**: pick a project, or **No project**. A message lets you **Undo** for 10 seconds. See [Projects](projects.md).
-  - **Rename**: type the new name in place and press **Enter**. **Esc** keeps the old name. A name can be up to 200 characters.
+- **The top bar** shows the open chat's project (if it's in one), then its name. Select the project to open its home page.
+- **Chat menu:** select the chat's name in the top bar, or point at a chat in the sidebar (or move to it with Tab) and select **More actions** (the … button). Both have the same entries:
+  - **Rename**: type the new name in place and press **Enter**. **Esc** keeps the old name. A name can be up to 200 characters. In the top bar, **F2** on the chat's name starts renaming.
+  - **Move to project**: pick a project, **No project**, or **New project…**, which moves the chat into the project once you create it. A message lets you **Undo** for 10 seconds. See [Projects](projects.md).
   - **Delete**: the chat goes at once, and a message lets you **Undo** for 10 seconds. After that it is removed for good the next time the app starts.
+  - A new chat with nothing sent yet can be moved, but not renamed or deleted.
 - **Hide or show the sidebar:** select the sidebar button at the top left, or press ⌘\ (Ctrl+\).
 
 ## Attach files

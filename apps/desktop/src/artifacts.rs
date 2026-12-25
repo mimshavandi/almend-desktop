@@ -525,6 +525,9 @@ pub(crate) fn capability_id(tool: &str) -> Option<String> {
     if tool == dn_tools::contrast::TOOL_NAME {
         return Some(dn_tools::contrast::CAPABILITY_ID.into());
     }
+    if tool == crate::blocks::TOOL_NAME {
+        return Some(crate::blocks::CAPABILITY_ID.into());
+    }
     if let Some(c) = crate::data_tools::capability_id(tool) {
         return Some(c.into());
     }
@@ -560,6 +563,8 @@ pub struct RunTools {
     /// Offer `contrast_check` (#365): a pure function, so it runs without approval and
     /// writes nothing. See [`contrast_offered`].
     pub contrast: bool,
+    /// Offer `show_block` (ADR-0034): a pure check; the block is drawn from the stored call.
+    pub blocks: bool,
     /// `None` outside a project, or for a model without tool calls.
     pub data: Option<crate::data_tools::DataTools>,
     /// `search_chats` (#346): `None` for a model without tool calls. Offered per call only when
@@ -568,6 +573,8 @@ pub struct RunTools {
     /// The chat has attached documents: third-party text (ADR-0033 §3.5), so a call that
     /// acts outside the computer needs a fresh approval each time.
     pub tainted: bool,
+    /// Where this run's calls of the tools above are listed as activity. `None` in tests.
+    pub activity: Option<Arc<dn_tools::Executor>>,
 }
 
 /// What a run has read, and whether a tool result may reach its model (ADR-0022 §2, §4).
@@ -712,6 +719,9 @@ impl RunTools {
         if self.contrast {
             v.push(dn_tools::contrast::tool_spec());
         }
+        if self.blocks {
+            v.push(crate::blocks::tool_spec());
+        }
         if let Some(c) = &self.chats {
             v.extend(c.specs());
         }
@@ -742,6 +752,11 @@ impl ToolExecutor for RunTools {
             v.retain(|s| s.name != dn_tools::contrast::TOOL_NAME);
             v.push(dn_tools::contrast::tool_spec());
         }
+        // Only the built-in one, and only when offered.
+        v.retain(|s| s.name != crate::blocks::TOOL_NAME);
+        if self.blocks {
+            v.push(crate::blocks::tool_spec());
+        }
         // Never from another executor: only the built-in one, and only when offered.
         v.retain(|s| s.name != crate::chat_search::TOOL_NAME);
         if let Some(c) = &self.chats {
@@ -764,7 +779,10 @@ impl ToolExecutor for RunTools {
                 ctx.origins = ctx.origins.union(&g.read());
             }
             let ctx = &ctx;
-            let out = self.execute_inner(call, ctx).await?;
+            let epoch = self.activity.as_ref().map(|e| e.activity_epoch());
+            let result = self.execute_inner(call, ctx).await;
+            self.record_activity(call, ctx, epoch, &result);
+            let out = result?;
             Ok(match &self.gate {
                 Some(g) => g.admit(g.stamp(call, out)),
                 None => out,
@@ -773,13 +791,60 @@ impl ToolExecutor for RunTools {
     }
 }
 
+/// How the activity list names one of the app's own tools, and whether it handles the
+/// person's own content (then its row keeps only a fingerprint of what it was given).
+fn builtin_listing(name: &str) -> (&'static str, bool) {
+    match name {
+        n if n == dn_tools::contrast::TOOL_NAME => ("Contrast check", false),
+        n if n == crate::blocks::TOOL_NAME => ("Show a chart or block", true),
+        n if n == crate::chat_search::TOOL_NAME => ("Search earlier chats", true),
+        n if crate::data_tools::is_data_tool(n) => ("Read a data file", true),
+        _ => ("Make or change an artifact", true),
+    }
+}
+
 impl RunTools {
+    /// Lists a call of one of the app's own tools in the activity list, as a tool server's
+    /// call is listed. It never fails the call.
+    fn record_activity(
+        &self,
+        call: &ToolCall,
+        ctx: &ToolContext,
+        epoch: Option<u64>,
+        result: &Result<ToolOutput, CoreError>,
+    ) {
+        let (Some(exec), Some(epoch)) = (&self.activity, epoch) else {
+            return;
+        };
+        // An incognito chat leaves nothing behind, not even the fact that a tool ran.
+        if ctx.incognito || !self.is_own_tool(&call.name) {
+            return;
+        }
+        let (title, sensitive) = builtin_listing(&call.name);
+        exec.record_builtin_activity(dn_tools::BuiltinCall {
+            conversation_id: ctx.conversation_id.map(|c| c.to_string()),
+            tool: call.name.clone(),
+            title: title.to_owned(),
+            sensitive,
+            arguments: call.arguments.clone(),
+            failed: !matches!(result, Ok(o) if !o.is_error),
+            origins: ctx.origins.clone(),
+            epoch,
+        });
+    }
+
     fn execute_inner<'a>(
         &'a self,
         call: &'a ToolCall,
         ctx: &'a ToolContext,
     ) -> BoxFuture<'a, Result<ToolOutput, CoreError>> {
         Box::pin(async move {
+            if self.blocks && call.name == crate::blocks::TOOL_NAME {
+                return Ok(match crate::blocks::call(&call.arguments) {
+                    Ok(text) => ToolOutput::text(text),
+                    Err(e) => ToolOutput::error(e),
+                });
+            }
             if self.contrast && call.name == dn_tools::contrast::TOOL_NAME {
                 return Ok(match dn_tools::contrast::call(&call.arguments) {
                     Ok(json) => ToolOutput::text(json),

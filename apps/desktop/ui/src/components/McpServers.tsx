@@ -16,6 +16,7 @@ import { CloudConsentRow } from "./CloudConsentRow";
 import { DropdownMenu } from "./DropdownMenu";
 import { McpToolsPanel } from "./McpTools";
 import { SandboxPermissionDialog, needsSandboxPermission } from "./SandboxPermission";
+import { Dialog } from "./Dialog";
 import { Badge, Button, EmptyState, ICON, IconButton, InlineMessage, Skeleton, Switch, TextField } from "./primitives";
 import { useToast } from "./toast";
 
@@ -69,6 +70,9 @@ export function McpServersCard({
   const cardRef = useRef<HTMLElement>(null);
   // Where focus goes when the form closes: the button that opened it (§7).
   const returnFocus = useRef<string | null>(null);
+  // Esc, the close button and a click outside ask the form, which knows if it has unsaved text.
+  const [closeAsk, setCloseAsk] = useState(0);
+  const [formBusy, setFormBusy] = useState(false);
 
   const closeForm = () => {
     setEditing(null);
@@ -176,29 +180,6 @@ export function McpServersCard({
           ) ?? null);
     return el ?? addRef.current;
   };
-
-  if (editing !== null && view !== null) {
-    return (
-      <section className="card" aria-labelledby="mcp-form-h" ref={cardRef}>
-        <ServerForm
-          api={api}
-          server={editing.server}
-          focusHow={editing.focusHow === true}
-          blocked={editing.server === null ? [] : (activity.get(editing.server.id)?.blocked ?? [])}
-          stateRoot={view.sandbox.state_root}
-          localAllowed={view.local_servers_allowed}
-          onCancel={closeForm}
-          onSave={async (input) => {
-            const v = await api.saveMcpServer(input, editing.server?.id ?? null);
-            setView(v);
-            onChanged?.();
-            closeForm();
-            toast({ tone: "success", title: `${input.name ?? input.id} saved. Connecting…` });
-          }}
-        />
-      </section>
-    );
-  }
 
   return (
     <section className="card" aria-labelledby="servers-h" ref={cardRef}>
@@ -477,6 +458,37 @@ export function McpServersCard({
       <div className="dn-visually-hidden" role="status" aria-live="polite">
         {announce}
       </div>
+      {editing !== null && view !== null && (
+        <Dialog
+          open
+          onOpenChange={(o) => {
+            // While Save is running the dialog stays: closing it then could add the server twice.
+            if (!o && !formBusy) setCloseAsk((n) => n + 1);
+          }}
+          title={editing.server === null ? "Add a tool server" : `Edit ${editing.server.name}`}
+          {...(editing.focusHow === true ? { description: "Choose how it runs before it can start." } : {})}
+          testId="server-dialog"
+        >
+          <ServerForm
+            api={api}
+            server={editing.server}
+            focusHow={editing.focusHow === true}
+            blocked={editing.server === null ? [] : (activity.get(editing.server.id)?.blocked ?? [])}
+            stateRoot={view.sandbox.state_root}
+            localAllowed={view.local_servers_allowed}
+            closeAsk={closeAsk}
+            onBusy={setFormBusy}
+            onCancel={closeForm}
+            onSave={async (input) => {
+              const v = await api.saveMcpServer(input, editing.server?.id ?? null);
+              setView(v);
+              onChanged?.();
+              closeForm();
+              toast({ tone: "success", title: `${input.name ?? input.id} saved. Connecting…` });
+            }}
+          />
+        </Dialog>
+      )}
       <SandboxPermissionDialog
         api={api}
         open={permissionFor !== null}
@@ -706,6 +718,8 @@ function ServerForm({
   blocked,
   stateRoot,
   localAllowed,
+  closeAsk,
+  onBusy,
   onSave,
   onCancel,
 }: {
@@ -717,6 +731,9 @@ function ServerForm({
   blocked: { target: string; count: number }[];
   stateRoot: string | null;
   localAllowed: boolean;
+  /** Goes up each time the dialog is asked to close: unsaved text asks before it is lost. */
+  closeAsk: number;
+  onBusy: (busy: boolean) => void;
   onSave: (input: McpServerInput) => Promise<void>;
   onCancel: () => void;
 }) {
@@ -742,12 +759,16 @@ function ServerForm({
   const [allow, setAllow] = useState(was?.mode === "sandboxed" ? was.allow.join("\n") : "");
   const [read, setRead] = useState<string[]>(was?.mode === "sandboxed" ? was.read : []);
   const [execs, setExecs] = useState(was?.mode === "sandboxed" ? was.executables.join("\n") : "");
+  // Full access needs this tick every time it is saved. Limits: 1 GB and 2 minutes unless changed.
+  const [trusted, setTrusted] = useState(false);
+  const [memoryMb, setMemoryMb] = useState(String(t?.type === "stdio" ? t.memory_mb : 1024));
+  const [callSeconds, setCallSeconds] = useState(String(t?.type === "stdio" ? t.call_seconds : 120));
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
-  const headingRef = useRef<HTMLHeadingElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
   const initial = useRef<string | null>(null);
-  const snapshot = JSON.stringify([kind, name, id, command, args, env, url, headers, oauth, scopes, clientId, how, allow, read, execs]);
+  const snapshot = JSON.stringify([kind, name, id, command, args, env, url, headers, oauth, scopes, clientId, how, allow, read, execs, trusted, memoryMb, callSeconds]);
   if (initial.current === null) initial.current = snapshot;
   const dirty = snapshot !== initial.current;
   // Saved secrets aren't reused for a new address or program (including new arguments:
@@ -763,9 +784,22 @@ function ServerForm({
       : url.trim() !== t.url);
 
   const howRef = useRef<HTMLInputElement>(null);
+  // Focus starts on Name (or on the choice, from "Edit server"). The dialog puts it on its first
+  // button as it opens, so this goes after.
   useEffect(() => {
-    (focusHow ? howRef.current : headingRef.current)?.focus();
+    const timer = setTimeout(() => {
+      (focusHow ? howRef.current : formRef.current?.querySelector<HTMLInputElement>("input"))?.focus();
+    }, 0);
+    return () => clearTimeout(timer);
   }, [focusHow]);
+  useEffect(() => onBusy(saving), [saving, onBusy]);
+  const asked = useRef(closeAsk);
+  useEffect(() => {
+    if (closeAsk === asked.current) return;
+    asked.current = closeAsk;
+    if (dirty) setConfirmDiscard(true);
+    else onCancel();
+  });
 
   // Suggest an id from the name while adding.
   const suggestedId = name
@@ -802,7 +836,21 @@ function ServerForm({
       }
       sandbox = { mode: "sandboxed", allow: lines(allow), read, executables: lines(execs) };
     } else if (kind === "stdio") {
-      sandbox = { mode: "unsandboxed" };
+      if (!trusted) {
+        setError("To run this program with your full access, tick “I trust this program”.");
+        return;
+      }
+      sandbox = { mode: "unsandboxed", trusted };
+    }
+    const mb = Number(memoryMb);
+    const secs = Number(callSeconds);
+    if (kind === "stdio" && (!Number.isInteger(mb) || mb < 1 || mb > 65536)) {
+      setError("The memory limit is a whole number of MB, from 1 to 65536.");
+      return;
+    }
+    if (kind === "stdio" && (!Number.isInteger(secs) || secs < 1 || secs > 3600)) {
+      setError("The time limit for a call is a whole number of seconds, from 1 to 3600.");
+      return;
     }
     const finalId = server?.id ?? (id.trim() || suggestedId);
     if (finalId === "") {
@@ -820,6 +868,7 @@ function ServerForm({
               args: argList,
               env: values(env),
               ...(sandbox === undefined ? {} : { sandbox }),
+              limits: { memory_mb: mb, call_seconds: secs },
             }
           : {
               type: "streamable_http",
@@ -843,15 +892,12 @@ function ServerForm({
   return (
     <form
       className="mcp-form"
-      aria-labelledby="mcp-form-h"
+      ref={formRef}
       onSubmit={(e) => {
         e.preventDefault();
         void submit();
       }}
     >
-      <h2 id="mcp-form-h" ref={headingRef} tabIndex={-1}>
-        {server === null ? "Add a tool server" : `Edit ${server.name}`}
-      </h2>
       <TextField label="Name" value={name} placeholder="e.g. Work files" onChange={(e) => setName(e.target.value)} />
       {server === null ? (
         <TextField
@@ -1006,10 +1052,19 @@ function ServerForm({
               Run without sandbox <span className="mcp-warn-note">Runs with your full access</span>
             </label>
             {how === "unsandboxed" && (
-              <InlineMessage tone="warning">
-                This program can read your files and reach the internet, like any program you start yourself. Choose this
-                only for a program you trust.
-              </InlineMessage>
+              <div className="mcp-full-access" data-testid="full-access-confirm">
+                <InlineMessage tone="warning">
+                  This program can read and change your files and reach the internet, like any program you start
+                  yourself. Choose this only for a program you trust.
+                </InlineMessage>
+                <p className="dn-help">
+                  It will run: <span className="mcp-mono">{[command.trim() || "‹command›", ...argList].join(" ")}</span>
+                </p>
+                <label>
+                  <input type="checkbox" checked={trusted} onChange={(e) => setTrusted(e.target.checked)} />I trust this
+                  program
+                </label>
+              </div>
             )}
             {how === null && (
               <span id="mcp-how-error" className="dn-field-error">
@@ -1029,6 +1084,20 @@ function ServerForm({
             spellCheck={false}
             onChange={(e) => setCommand(e.target.value)}
           />
+          <div className="dn-field" data-testid="server-limits">
+            <label htmlFor="mcp-memory">Memory limit (MB)</label>
+            <input id="mcp-memory" inputMode="numeric" value={memoryMb} onChange={(e) => setMemoryMb(e.target.value)} />
+            <label htmlFor="mcp-call-seconds">Longest a call may take (seconds)</label>
+            <input
+              id="mcp-call-seconds"
+              inputMode="numeric"
+              value={callSeconds}
+              onChange={(e) => setCallSeconds(e.target.value)}
+            />
+            <p className="dn-help">
+              The program is stopped if it uses more memory than this, and a call that takes longer is cancelled.
+            </p>
+          </div>
           <div className="dn-field">
             <label htmlFor="mcp-args">Arguments</label>
             <textarea
@@ -1097,7 +1166,7 @@ function ServerForm({
         </InlineMessage>
       )}
       <div className="mcp-form-actions">
-        <Button variant="ghost" onClick={() => (dirty ? setConfirmDiscard(true) : onCancel())}>
+        <Button variant="ghost" disabled={saving} onClick={() => (dirty ? setConfirmDiscard(true) : onCancel())}>
           Cancel
         </Button>
         <Button type="submit" variant="primary" loading={saving} disabled={kind === "stdio" && how === null}>

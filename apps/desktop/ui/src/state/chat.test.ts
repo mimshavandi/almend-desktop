@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import type { ChatEvent, StoredMessage } from "../ipc/types";
+import { toolFailureOf, type ChatEvent, type StoredMessage } from "../ipc/types";
 import { canRegenerate, chatReducer, initialChat, type ChatState } from "./chat";
 
 function msg(id: string, role: StoredMessage["role"], text: string, status: StoredMessage["status"] = "complete"): StoredMessage {
@@ -30,7 +30,7 @@ const done = (id = "a1"): ChatEvent => ({
   type: "done",
   message_id: id,
   finish_reason: "stop",
-  usage: { input_tokens: 1, output_tokens: 2, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0 },
+  usage: { input_tokens: 1, output_tokens: 2, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 },
 });
 
 describe("chatReducer", () => {
@@ -101,6 +101,27 @@ describe("chatReducer", () => {
     expect(s.messages.map((m) => m.id)).toEqual(["u1", "a2"]);
   });
 
+  it("an edit replaces the edited message and what followed it, and takes its versions later", () => {
+    let s = chatReducer(initialChat, {
+      kind: "open",
+      conversationId: "c1",
+      messages: [msg("u1", "user", "q"), msg("a1", "assistant", "x"), msg("u2", "user", "q2"), msg("a2", "assistant", "y")],
+    });
+    s = chatReducer(s, {
+      kind: "turn_started",
+      at: 0,
+      conversationId: "c1",
+      edited: "u1",
+      turn: { user_message: msg("u3", "user", "q again"), assistant_message: msg("a3", "assistant", "", "streaming"), title: null, skill: null, grants_reset: false },
+    });
+    expect(s.messages.map((m) => m.id)).toEqual(["u3", "a3"]);
+    const v = { index: 2, count: 2, previous: "u1", next: null };
+    s = chatReducer(s, { kind: "versions", conversationId: "c1", messages: [{ ...msg("u3", "user", "q again"), versions: v }, msg("a3", "assistant", "")] });
+    expect(s.messages[0]?.versions).toEqual(v);
+    expect(s.messages[1]?.content).toEqual([]);
+    expect(s.streamingId).toBe("a3");
+  });
+
   it("marks stopped and failed answers", () => {
     let s = chatReducer(initialChat, {
       kind: "open",
@@ -110,7 +131,7 @@ describe("chatReducer", () => {
     expect(s.streamingId).toBe("a1");
     s = chatReducer(s, {
       kind: "event",
-      event: { type: "done", message_id: "a1", finish_reason: "cancelled", usage: { input_tokens: 0, output_tokens: 0, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0 } },
+      event: { type: "done", message_id: "a1", finish_reason: "cancelled", usage: { input_tokens: 0, output_tokens: 0, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 } },
       at: 0,
     });
     expect(s.messages[1]?.status).toBe("cancelled");
@@ -164,12 +185,12 @@ describe("chatReducer", () => {
 
     it("starts when the turn does, counts reasoning, and notes when anything last arrived", () => {
       let s = started(1000);
-      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 1000, reasoning: 0 });
+      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 1000, reasoning: 0, loading: null });
       s = chatReducer(s, { kind: "event", event: reasoning("abcd"), at: 3000 });
       s = chatReducer(s, { kind: "event", event: reasoning("ef"), at: 4000 });
-      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 4000, reasoning: 6 });
+      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 4000, reasoning: 6, loading: null });
       s = chatReducer(s, { kind: "event", event: delta("Hi", "a1", 0), at: 9000 });
-      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 9000, reasoning: 6 });
+      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 9000, reasoning: 6, loading: null });
     });
 
     it("ends with the answer, and when the turn fails", () => {
@@ -199,9 +220,47 @@ describe("chatReducer", () => {
         conversationId: "c1",
         turn: { user_message: null, assistant_message: msg("a2", "assistant", "", "streaming"), title: "t", skill: null, grants_reset: false },
       });
-      expect(s.activity).toEqual({ id: "a2", since: 9000, lastAt: 9000, reasoning: 0 });
+      expect(s.activity).toEqual({ id: "a2", since: 9000, lastAt: 9000, reasoning: 0, loading: null });
       s = chatReducer(s, { kind: "event", event: reasoning("zzzz", "a1"), at: 9500 });
-      expect(s.activity).toEqual({ id: "a2", since: 9000, lastAt: 9000, reasoning: 0 });
+      expect(s.activity).toEqual({ id: "a2", since: 9000, lastAt: 9000, reasoning: 0, loading: null });
+    });
+
+    it("says which model is loading until it is loaded, even when the event came before the turn's reply", () => {
+      let s = started(1000);
+      s = chatReducer(s, { kind: "event", event: { type: "model_loading", message_id: "a1", model: "local:big" }, at: 2000 });
+      expect(s.activity?.loading).toBe("local:big");
+      s = chatReducer(s, { kind: "event", event: { type: "model_loaded", message_id: "a1" }, at: 9000 });
+      expect(s.activity).toEqual({ id: "a1", since: 1000, lastAt: 9000, reasoning: 0, loading: null });
+      // The same events, buffered while the send was in flight.
+      let b = chatReducer(opened, { kind: "sending" });
+      b = chatReducer(b, { kind: "event", event: { type: "model_loading", message_id: "a1", model: "local:big" }, at: 1500 });
+      b = chatReducer(b, {
+        kind: "turn_started",
+        at: 2000,
+        conversationId: "c1",
+        turn: { user_message: msg("u1", "user", "q"), assistant_message: msg("a1", "assistant", "", "streaming"), title: "t", skill: null, grants_reset: false },
+      });
+      expect(b.activity?.loading).toBe("local:big");
+    });
+
+    it("a load that fails or is stopped ends with error or done and no model_loaded; nothing keeps saying Loading", () => {
+      for (const end of [
+        { type: "error", message_id: "a1", message: "couldn't be loaded", recovery: [] } as ChatEvent,
+        done(),
+      ]) {
+        let s = started(1000);
+        s = chatReducer(s, { kind: "event", event: { type: "model_loading", message_id: "a1", model: "local:big" }, at: 2000 });
+        expect(s.activity?.loading).toBe("local:big");
+        s = chatReducer(s, { kind: "event", event: end, at: 3000 });
+        expect(s.activity).toBeNull();
+        expect(s.streamingId).toBeNull();
+      }
+    });
+
+    it("offers no retry while a send or retry is still starting", () => {
+      const done1 = chatReducer(started(1000), { kind: "event", event: done(), at: 2000 });
+      expect(canRegenerate(done1)).toBe(true);
+      expect(canRegenerate(chatReducer(done1, { kind: "sending" }))).toBe(false);
     });
 
     it("counts characters, not UTF-16 units", () => {
@@ -226,5 +285,27 @@ describe("chatReducer", () => {
       });
       expect(s.activity?.reasoning).toBe(3);
     });
+  });
+});
+
+describe("why a tool call failed", () => {
+  it("keeps the reason a finished call sends, and reads one an older app leaves out as failed", () => {
+    const start = (call_id: string): ChatEvent => ({ type: "tool_call_started", message_id: "m1", call_id, name: "t", arguments: {} });
+    let s: ChatState = chatReducer(initialChat, { kind: "open", conversationId: "c1", messages: [msg("m1", "assistant", "", "streaming")] });
+    for (const id of ["a", "b", "c"]) s = chatReducer(s, { kind: "event", event: start(id), at: 0 });
+    s = chatReducer(s, { kind: "event", event: { type: "tool_call_finished", message_id: "m1", call_id: "a", is_error: true, failure: "declined", summary: "" }, at: 0 });
+    s = chatReducer(s, { kind: "event", event: { type: "tool_call_finished", message_id: "m1", call_id: "b", is_error: true, summary: "" }, at: 0 });
+    s = chatReducer(s, { kind: "event", event: { type: "tool_call_finished", message_id: "m1", call_id: "c", is_error: false, summary: "" }, at: 0 });
+    expect(s.tools.m1?.map((c) => c.failure)).toEqual(["declined", "failed", undefined]);
+  });
+
+  it("reads only the prefixed codes from a stored row; free text or nothing is failed", () => {
+    expect(toolFailureOf("tool_failure:declined")).toBe("declined");
+    expect(toolFailureOf("tool_failure:refused")).toBe("refused");
+    expect(toolFailureOf("tool_failure:unreachable")).toBe("unreachable");
+    expect(toolFailureOf("tool_failure:failed")).toBe("failed");
+    expect(toolFailureOf("declined")).toBe("failed");
+    expect(toolFailureOf("tool_failure:something_new")).toBe("failed");
+    expect(toolFailureOf(null)).toBe("failed");
   });
 });

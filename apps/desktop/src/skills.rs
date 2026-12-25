@@ -42,6 +42,8 @@ pub struct SkillInfo {
     pub description: String,
     /// The tool patterns it allows (`[]` = no tools).
     pub allowed_tools: Vec<String>,
+    /// The same tools with their plain names, for the list (`crate::tool_labels`).
+    pub tools: Vec<crate::tool_labels::SkillTool>,
     pub source: SkillSource,
 }
 
@@ -80,6 +82,7 @@ impl Skill {
             label: self.skill.label(),
             description: self.skill.description.clone(),
             allowed_tools: self.skill.allowed_tools.clone(),
+            tools: crate::tool_labels::skill_tools(&self.skill.allowed_tools),
             source: self.source,
         }
     }
@@ -113,16 +116,36 @@ pub struct Library {
     bundled: Option<PathBuf>,
     user: Option<PathBuf>,
     loaded: RwLock<Arc<Loaded>>,
+    /// The folder the person picked for Import, until they confirm or the next pick.
+    pending_import: std::sync::Mutex<Option<PathBuf>>,
 }
 
 impl Library {
+    pub fn set_pending_import(&self, p: Option<PathBuf>) {
+        *self
+            .pending_import
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = p;
+    }
+
+    pub fn take_pending_import(&self) -> Option<PathBuf> {
+        self.pending_import
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+
     /// Loads `<skills>/library` and the user's folder. A file that doesn't load is left
     /// out; the rest still load. Problems in the user's folder are kept for Settings.
     pub fn load(skills: Option<&Path>, user: Option<PathBuf>) -> Self {
+        if let Some(u) = user.as_deref() {
+            crate::skill_import::sweep_stale(u);
+        }
         let lib = Self {
             bundled: skills.map(|d| d.join(LIBRARY_DIR)),
             user,
             loaded: Default::default(),
+            pending_import: Default::default(),
         };
         lib.reload();
         lib
@@ -192,35 +215,15 @@ impl Library {
             let ruleset = dn_skillscan::Ruleset::builtin(&dn_skillscan::Limits::default());
             for s in skills {
                 let file = format!("{}/{}", s.name, dn_agent::chat_skill::SKILL_FILE);
-                if s.name == dn_artifacts::protocol::GUIDE_DOC {
+                if let Some(message) = name_refusal(
+                    &s.name,
+                    out.skills.iter().any(|b| b.skill.name == s.name),
+                    taken,
+                ) {
                     out.problems.push(SkillProblem {
                         file,
                         source: SkillSource::User,
-                        message: format!(
-                            "\"{}\" is a built-in guide's name. Rename the folder and the name \
-                             in the file.",
-                            s.name
-                        ),
-                    });
-                    continue;
-                }
-                if out.skills.iter().any(|b| b.skill.name == s.name) {
-                    out.problems.push(SkillProblem {
-                        file,
-                        source: SkillSource::User,
-                        message: format!(
-                            "A built-in skill is already called \"{}\". Rename the folder and \
-                             the name in the file.",
-                            s.name
-                        ),
-                    });
-                    continue;
-                }
-                if taken == MAX_USER_SKILLS {
-                    out.problems.push(SkillProblem {
-                        file,
-                        source: SkillSource::User,
-                        message: format!("Only {MAX_USER_SKILLS} of your skills can load."),
+                        message,
                     });
                     continue;
                 }
@@ -234,14 +237,7 @@ impl Library {
                         continue;
                     }
                 };
-                let mut texts = vec![
-                    ("SKILL.md description", s.description.as_str()),
-                    ("SKILL.md", s.instructions.as_str()),
-                ];
-                if let Some(l) = &local {
-                    texts.push(("SKILL.local.md", l.as_str()));
-                }
-                if let Err(message) = scan_blocks(&ruleset, &folder, &texts) {
+                if let Err(message) = scan_skill(&ruleset, &folder, &s, local.as_deref()) {
                     out.problems.push(SkillProblem {
                         file,
                         source: SkillSource::User,
@@ -390,6 +386,75 @@ fn scan_blocks(
         "The skill scanner stopped it from loading: {}.",
         why.join("; ")
     ))
+}
+
+/// Scans a person's skill the way `reload` does: its folder, and the exact texts that will be served.
+fn scan_skill(
+    ruleset: &std::result::Result<dn_skillscan::Ruleset, dn_skillscan::RuleError>,
+    folder: &Path,
+    s: &ChatSkill,
+    local: Option<&str>,
+) -> std::result::Result<(), String> {
+    let mut texts = vec![
+        ("SKILL.md description", s.description.as_str()),
+        ("SKILL.md", s.instructions.as_str()),
+    ];
+    if let Some(l) = local {
+        texts.push(("SKILL.local.md", l));
+    }
+    scan_blocks(ruleset, folder, &texts)
+}
+
+/// Why a person's skill of this name can't load, apart from what is in its files: a built-in
+/// guide's name, a built-in skill's name, or the cap on their skills (`taken` already load).
+fn name_refusal(name: &str, is_builtin: bool, taken: usize) -> Option<String> {
+    if name == dn_artifacts::protocol::GUIDE_DOC {
+        return Some(format!(
+            "\"{name}\" is a built-in guide's name. Rename the folder and the name in the file."
+        ));
+    }
+    if is_builtin {
+        return Some(format!(
+            "A built-in skill is already called \"{name}\". Rename the folder and the name in the file."
+        ));
+    }
+    (taken >= MAX_USER_SKILLS).then(|| format!("Only {MAX_USER_SKILLS} of your skills can load."))
+}
+
+/// Whether a folder that is about to become one of the person's skills would load: the same
+/// format check, allowlist check and scanner as `reload`. `Err` is the reason, for Settings.
+/// The folder's own name must be the skill's name, as for any skill. `lib` is what is loaded now.
+pub fn check_staged(lib: &Library, folder: &Path) -> std::result::Result<(), String> {
+    let first = |e: &ManifestError| {
+        e.problems
+            .iter()
+            .map(|p| match p.path.trim_start_matches('/') {
+                "" => p.message.clone(),
+                field => format!("{field}: {}", p.message),
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    let s = dn_agent::chat_skill::load(&folder.join(dn_agent::chat_skill::SKILL_FILE))
+        .map_err(|e| first(&e))?;
+    // The same name rules as `reload`. A skill that replaces one of the same name adds none.
+    let now = lib.current();
+    let taken = now
+        .skills
+        .iter()
+        .filter(|k| k.source == SkillSource::User && k.skill.name != s.name)
+        .count();
+    let builtin = now
+        .skills
+        .iter()
+        .any(|k| k.source == SkillSource::Builtin && k.skill.name == s.name);
+    if let Some(message) = name_refusal(&s.name, builtin, taken) {
+        return Err(message);
+    }
+    ToolAllowlist::new(&s.allowed_tools)?;
+    let local = dn_agent::chat_skill::load_local(folder, &s).map_err(|e| first(&e))?;
+    let ruleset = dn_skillscan::Ruleset::builtin(&dn_skillscan::Limits::default());
+    scan_skill(&ruleset, folder, &s, local.as_deref())
 }
 
 /// A load error as Settings shows it: the file relative to the folder, and each problem
@@ -632,6 +697,162 @@ mod tests {
         }
         let checklist = lib.guide("artifact-checklist", true).unwrap();
         assert!(checklist.contains("type=\"checkbox\"") && checklist.contains("storage"));
+    }
+
+    /// A skill with `allowed-tools: []` leaves the chat with no tools at all, the artifact tools
+    /// included. The two guides are chosen in the composer to make artifacts, so they keep them:
+    /// with none, a local model writes its `<tool_call>` as plain text and nothing is made.
+    #[test]
+    fn the_artifact_guides_keep_the_artifact_tools_when_chosen_for_a_chat() {
+        let bundled = crate::agent::skills_dir(None).expect("repo skills/");
+        let lib = Library::load(Some(&bundled), None);
+        for name in ["artifact-design", "artifact-checklist"] {
+            let skill = lib.get(name).unwrap_or_else(|| panic!("{name} is shipped"));
+            for tool in ["artifact.create", "artifact.update", "artifact.rewrite"] {
+                assert!(skill.allows(tool), "{name} turns off {tool}");
+            }
+        }
+    }
+
+    /// The inline code spans of `text`, line by line: a stray backtick spoils only its own
+    /// line, and fenced blocks (templates, code) are skipped.
+    fn code_spans(text: &str) -> Vec<String> {
+        let (mut spans, mut fenced) = (vec![], false);
+        for line in text.lines() {
+            if line.trim_start().starts_with("```") {
+                fenced = !fenced;
+                continue;
+            }
+            if !fenced {
+                // Only a span that closes on its line counts.
+                let parts: Vec<&str> = line.split('`').collect();
+                spans.extend(
+                    (1..parts.len().saturating_sub(1))
+                        .step_by(2)
+                        .map(|i| parts[i].to_string()),
+                );
+            }
+        }
+        spans
+    }
+
+    /// The capability id a code span names, when it names a tool: `artifact_guide(..)`,
+    /// `artifact.update`, `web_search`. A span that isn't tool-shaped has none.
+    fn tool_id(span: &str) -> Option<String> {
+        const NAMESPACES: [&str; 6] = ["artifact", "data", "contrast", "blocks", "memory", "web"];
+        let name = span.split('(').next().unwrap();
+        if name.is_empty()
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '.')
+        {
+            return None;
+        }
+        if let Some(id) = crate::artifacts::capability_id(name) {
+            return Some(id);
+        }
+        let (space, rest) = name.split_once(['.', '_'])?;
+        (NAMESPACES.contains(&space) && !rest.is_empty()).then(|| format!("{space}.{rest}"))
+    }
+
+    #[test]
+    fn the_skill_test_reads_tool_names_the_way_it_says() {
+        // An unbalanced backtick spoils only its own line; fenced code is skipped.
+        let text = "Call `artifact_guide(\"x\")` now.\nA stray ` here.\n```\n`web_search`\n```\nThen `artifact.update`.";
+        assert_eq!(
+            code_spans(text),
+            ["artifact_guide(\"x\")", "artifact.update"]
+        );
+        assert_eq!(tool_id("web_search").as_deref(), Some("web.search"));
+        assert_eq!(
+            tool_id("artifact.update").as_deref(),
+            Some("artifact.update")
+        );
+        assert_eq!(tool_id("data_profile").as_deref(), Some("data.profile"));
+        assert_eq!(tool_id("window.almend.storage"), None);
+        assert_eq!(tool_id(".save"), None);
+        assert_eq!(tool_id("Label"), None);
+    }
+
+    /// A skill's text must not tell the model to call a tool the skill's `allowed-tools` turns
+    /// off (`artifact_guide` in a skill with `allowed-tools: []` was the bug: the chat had no
+    /// tools, and the model wrote its call as text). An empty list is for a text-only skill,
+    /// and both files say so. Only names in backticks are read; a tool named another way in
+    /// prose is not found, so a skill's text names tools in backticks.
+    #[test]
+    fn a_bundled_skills_text_only_names_tools_it_allows() {
+        let dir = crate::agent::skills_dir(None)
+            .expect("repo skills/")
+            .join("library");
+        let mut counts = std::collections::HashMap::<String, usize>::new();
+        let mut skills = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let folder = entry.unwrap().path();
+            let file = folder.join(dn_agent::chat_skill::SKILL_FILE);
+            let skill = dn_agent::chat_skill::load(&file)
+                .unwrap_or_else(|e| panic!("{}: {e:?}", file.display()));
+            skills += 1;
+            let allow = ToolAllowlist::new(&skill.allowed_tools).unwrap();
+            let mut texts = vec![skill.instructions.clone()];
+            texts.extend(dn_agent::chat_skill::load_local(&folder, &skill).unwrap());
+            for text in &texts {
+                for token in code_spans(text) {
+                    let Some(id) = tool_id(&token) else {
+                        continue;
+                    };
+                    assert!(
+                        allow.allows(&id),
+                        "{}: the text says to use `{token}`, but allowed-tools has no `{id}`",
+                        skill.name
+                    );
+                    *counts.entry(skill.name.clone()).or_default() += 1;
+                }
+            }
+            // The local file's list is not read by the app (the skill's is), so it must match.
+            let local_file = folder.join(dn_agent::chat_skill::LOCAL_SKILL_FILE);
+            let mut files = vec![file.clone()];
+            if local_file.is_file() {
+                let text = std::fs::read_to_string(&local_file).unwrap();
+                let local =
+                    dn_agent::chat_skill::parse(&local_file, &text, Some(&skill.name)).unwrap();
+                assert_eq!(
+                    local.allowed_tools, skill.allowed_tools,
+                    "{}: SKILL.local.md has a different allowed-tools",
+                    skill.name
+                );
+                files.push(local_file);
+            }
+            if skill.allowed_tools.is_empty() {
+                for f in files {
+                    let raw = std::fs::read_to_string(&f).unwrap().replace("\r\n", "\n");
+                    assert!(
+                        raw.contains("\n# Text-only on purpose")
+                            && raw.contains("\nallowed-tools: []\n")
+                            && raw.find("\n# Text-only on purpose")
+                                < raw.find("\nallowed-tools: []\n"),
+                        "{}: an empty allowed-tools in {} needs a front-matter comment above it saying \
+                         it is text-only on purpose",
+                        skill.name,
+                        f.display()
+                    );
+                }
+            }
+        }
+        assert!(skills >= 9, "found {skills} bundled skills");
+        // Tool names each skill's text (full and local) puts in backticks: a skill that loses
+        // its mentions, or a reader that stops finding them, fails here.
+        for (skill, at_least) in [
+            ("artifact-design", 1),
+            ("artifact-checklist", 1),
+            ("design-review", 2),
+            ("analyze-data-file", 2),
+        ] {
+            let found = counts.get(skill).copied().unwrap_or(0);
+            assert!(
+                found >= at_least,
+                "{skill}: found {found} tool names, expected {at_least}"
+            );
+        }
     }
 
     #[test]

@@ -99,6 +99,7 @@ async fn run(
             StreamEvent::ToolCall { .. }
             | StreamEvent::ToolCallProgress { .. }
             | StreamEvent::WebCitations { .. }
+            | StreamEvent::WebSearchRan
             | StreamEvent::SearchSuggestions { .. } => {}
         }
     }

@@ -12,7 +12,7 @@ import {
   Trash2,
   Unlink,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { Api } from "../ipc/commands";
 import {
   errorMessage,
@@ -24,10 +24,14 @@ import {
   type SyncStatus,
 } from "../ipc/types";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { isolate } from "./isolate";
+import { PairDeviceDialog } from "./PairDeviceDialog";
 import { Dialog } from "./Dialog";
 import { DropdownMenu } from "./DropdownMenu";
 import { Badge, Button, EmptyState, ICON, InlineMessage, Skeleton, TextField } from "./primitives";
 import { useToast } from "./toast";
+
+export { isolate };
 
 /** "03:12" today, otherwise "26 Nov, 03:12". */
 export function whenText(ms: number, now = Date.now()): string {
@@ -71,8 +75,12 @@ function stoppedText(error: string | null): string {
 
 const KIND_ICON = { desktop: Laptop, node: Server, phone: Smartphone } as const;
 
-/** Where to get Pro; opened in the browser only when the person asks. */
-export const PRO_URL = "https://demios.io/pro";
+/** The user docs' section for a lost or broken computer, opened only when the person asks. */
+export const LOST_COMPUTER_URL =
+  "https://github.com/mimshavandi/almend-desktop/blob/main/docs/user/node.md#lost-or-broken-computer";
+
+/** Where to read about For teams; opened in the browser only when the person asks. */
+export const FOR_TEAMS_URL = "https://almend.ai";
 
 const DAY_MS = 86_400_000;
 
@@ -87,7 +95,7 @@ export function daysLeft(unixSeconds: number, now = Date.now()): number {
 }
 
 function kindName(kind: LicenceKind): string {
-  return kind === "pro" ? "Pro" : kind === "founding" ? "Founding" : kind === "alpha" ? "Alpha" : "Trial";
+  return kind === "pro" ? "For teams" : kind === "founding" ? "Founding" : kind === "alpha" ? "Alpha" : "Trial";
 }
 
 /** True when the licence stops sync, jobs and pairing on the Node. */
@@ -99,7 +107,7 @@ export function licenceBlocks(licence: NodeLicence | undefined): boolean {
 function licenceStoppedText(licence: NodeLicence): string {
   switch (licence.state) {
     case "ended":
-      return `Your Node's ${kindName(licence.kind)} licence ended on ${dateText(licence.ended_at)}. Sync and jobs on the Node have stopped. Everything stays on the Node and on your devices, and nothing was deleted.`;
+      return `Your Node's licence ended on ${dateText(licence.ended_at)}. Sync and jobs on the Node have stopped. Everything stays on the Node and on your devices, and nothing was deleted.`;
     case "unusable":
       return `Your Node's licence can't be used: ${licence.reason}. Sync and jobs on the Node have stopped. Nothing was deleted.`;
     case "missing":
@@ -109,16 +117,16 @@ function licenceStoppedText(licence: NodeLicence): string {
   }
 }
 
-/** Settings › Node › Licence (#377; design: NodeSettings › Licence). */
-function LicenceFact({ licence, onSeePro }: { licence: NodeLicence; onSeePro: () => void }) {
-  const seePro = (
-    <Button variant="ghost" size="sm" icon={<ExternalLink {...ICON} aria-hidden="true" />} onClick={onSeePro}>
-      See Pro
+/** Settings › Devices › Licence (#377; design: NodeSettings › Licence). */
+function LicenceFact({ licence, onSeeTeams }: { licence: NodeLicence; onSeeTeams: () => void }) {
+  const seeTeams = (
+    <Button variant="ghost" size="sm" icon={<ExternalLink {...ICON} aria-hidden="true" />} onClick={onSeeTeams}>
+      See licences
     </Button>
   );
   if (licence.state === "valid" && licence.kind === "trial" && licence.expires_at !== null) {
     const left = daysLeft(licence.expires_at);
-    const help = `Ends ${dateText(licence.expires_at).replace(/ \d{4}$/, "")}. Get Pro to keep the Node running after that.`;
+    const help = `Ends ${dateText(licence.expires_at).replace(/ \d{4}$/, "")}. Get a licence to keep the Node running after that.`;
     return (
       <dd>
         {left <= 3 ? (
@@ -129,7 +137,7 @@ function LicenceFact({ licence, onSeePro }: { licence: NodeLicence; onSeePro: ()
           `Trial, ${left} days left`
         )}
         <div className="dn-help">{help}</div>
-        {seePro}
+        {seeTeams}
       </dd>
     );
   }
@@ -137,8 +145,8 @@ function LicenceFact({ licence, onSeePro }: { licence: NodeLicence; onSeePro: ()
     return (
       <dd>
         {licence.expires_at === null
-          ? kindName(licence.kind)
-          : `${kindName(licence.kind)} until ${dateText(licence.expires_at)}`}
+          ? `${kindName(licence.kind)} licence`
+          : `${kindName(licence.kind)} licence until ${dateText(licence.expires_at)}`}
         <div className="dn-help">Licensed to {licence.licensee}</div>
       </dd>
     );
@@ -146,7 +154,7 @@ function LicenceFact({ licence, onSeePro }: { licence: NodeLicence; onSeePro: ()
   if (licence.state === "ended") {
     return (
       <dd>
-        {kindName(licence.kind)}, ended {dateText(licence.ended_at)}
+        {kindName(licence.kind)} licence, ended {dateText(licence.ended_at)}
         <div className="dn-help">Licensed to {licence.licensee}</div>
       </dd>
     );
@@ -157,31 +165,53 @@ function LicenceFact({ licence, onSeePro }: { licence: NodeLicence; onSeePro: ()
 type Load = { kind: "loading" } | { kind: "error"; message: string } | { kind: "ready"; view: NodeOverview };
 
 /**
- * Settings › Node (ADR-0014; design: NodeSettings): pair this computer with an Almend Node,
- * see the Node's status and the devices paired with it, remove a device, or unpair.
+ * Settings › Devices (ADR-0014; design: Devices page): four cards, each answering one
+ * question: what this computer is in the setup, whether the Node works, which other devices
+ * can reach the data, and how to add one. Pair this computer with an Almend Node, see the
+ * Node's status and the devices paired with it, remove a device, or unpair.
  * - The overview is asked of the Node when the page opens and on Retry. When the Node
  *   doesn't answer, the page says since when; it never shows a frozen "Online".
  * - Removing a device can't be undone (its key is dropped at once), so it asks first.
  * - Who can connect (#308): the Node's own network by default, or a warning when it was set
  *   up to be reachable from outside. An older Node doesn't say, and the row isn't shown.
  */
-export function NodeSettings({ api }: { api: Api }) {
+export function NodeSettings({ api, remove }: { api: Api; remove?: string | undefined }) {
   const toast = useToast();
   const [load, setLoad] = useState<Load>({ kind: "loading" });
-  // Through the same native "Open link?" confirm as other links; nothing is sent by Demios.
-  const openPro = async () => {
+  // Through the same native "Open link?" confirm as other links; nothing is sent by Almend.
+  const openTeams = async () => {
     try {
-      await api.openLink(PRO_URL);
+      await api.openLink(FOR_TEAMS_URL);
+    } catch (e) {
+      toast({ tone: "error", title: `Couldn't open the page. ${errorMessage(e)}` });
+    }
+  };
+  const openLostComputer = async () => {
+    try {
+      await api.openLink(LOST_COMPUTER_URL);
     } catch (e) {
       toast({ tone: "error", title: `Couldn't open the page. ${errorMessage(e)}` });
     }
   };
   const [joining, setJoining] = useState(false);
+  const [pairingDevice, setPairingDevice] = useState(false);
+  const pairDeviceRef = useRef<HTMLButtonElement>(null);
   const [removing, setRemoving] = useState<NodeDevice | null>(null);
   const [forgetting, setForgetting] = useState(false);
+  // "Keep paired" closed the out-of-date-device notice for this device; sync stays paused.
+  const [keptFor, setKeptFor] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const pairRef = useRef<HTMLButtonElement>(null);
+  const focusAfter = useRef("node-devices-h");
+  const afterRemove = useMemo<RefObject<HTMLElement | null>>(
+    () => ({
+      get current() {
+        return document.getElementById(focusAfter.current);
+      },
+    }),
+    [],
+  );
 
   const refresh = useCallback(async () => {
     setLoad({ kind: "loading" });
@@ -196,9 +226,18 @@ export function NodeSettings({ api }: { api: Api }) {
     void refresh();
   }, [refresh]);
 
+  // Opened from a chat's "Remove Work laptop…": the confirmation opens once the list is in.
+  const asked = useRef(false);
+  useEffect(() => {
+    if (remove === undefined || asked.current || load.kind !== "ready") return;
+    asked.current = true;
+    const d = load.view.devices.find((x) => x.id === remove && !x.this_device);
+    if (d !== undefined) setRemoving(d);
+  }, [remove, load]);
+
   if (load.kind === "loading") {
     return (
-      <section className="card" aria-busy="true" aria-label="Node">
+      <section className="card" aria-busy="true" aria-label="Devices">
         <Skeleton />
         <Skeleton />
       </section>
@@ -215,6 +254,7 @@ export function NodeSettings({ api }: { api: Api }) {
 
   const confirmRemove = async () => {
     if (removing === null) return;
+    const after = removing.this_device ? "node-this-h" : "node-devices-h";
     setBusy(true);
     setError(null);
     try {
@@ -224,8 +264,10 @@ export function NodeSettings({ api }: { api: Api }) {
         tone: "success",
         title: removing.this_device
           ? "This computer is unpaired. Your data stays here."
-          : `${removing.name} removed. It can't connect or sync again.`,
+          : `${isolate(removing.name)} removed. It can't connect or sync again.`,
       });
+      // The row (or the button) that opened the dialog is gone: focus goes to the card's heading.
+      focusAfter.current = after;
       setRemoving(null);
     } catch (e) {
       setError(errorMessage(e));
@@ -260,10 +302,38 @@ export function NodeSettings({ api }: { api: Api }) {
     }
   };
 
+  // A record that can't be read has no address at all (`paired_view` in `node.rs`): the Node's
+  // card says so and the cards about other devices don't show.
+  const unreadable = view.paired !== null && view.paired.address === "";
+  const thisComputer = (
+    <section className="card" aria-labelledby="node-this-h">
+      <h2 id="node-this-h" tabIndex={-1}>
+        This computer
+      </h2>
+      <div className="row-main node-device">
+        <Laptop {...ICON} aria-hidden="true" />
+        <div>
+          <span className="row-title">
+            <bdi>{view.this_computer}</bdi>
+          </span>
+          <div className="dn-help">
+            {view.paired === null
+              ? "This computer is not paired with a Node"
+              : unreadable
+                ? "This computer is paired with a Node"
+                : `This computer is paired with ${isolate(view.paired.name)}`}
+          </div>
+          {view.paired !== null && !unreadable && <div className="dn-help">{thisDeviceSyncText(view.sync)}</div>}
+        </div>
+      </div>
+    </section>
+  );
+
   if (view.paired === null) {
     return (
       <>
-        <section className="card" aria-label="Node">
+        {thisComputer}
+        <section className="card" aria-label="Your Node">
           {view.problem !== null && <InlineMessage tone="warning">{view.problem}</InlineMessage>}
           <EmptyState
             title="No Node paired"
@@ -298,11 +368,19 @@ export function NodeSettings({ api }: { api: Api }) {
   const status = view.status;
   const licence = status?.licence;
   const blocked = view.online && licenceBlocks(licence);
+  // Sync stopped because this device keeps message versions and a device can't show them.
+  const held = view.sync.held_by?.[0];
+  const heldDevice = held?.removable === true ? view.devices.find((d) => d.id === held.id && !d.this_device) : undefined;
+  // The Node answered and lists this computer: it can unpair here, as it could from its row.
+  const thisDevice = view.devices.find((d) => d.this_device);
+  // Everything but this computer and the Node, which have cards of their own.
+  const others = view.devices.filter((d) => !d.this_device && d.kind !== "node");
   return (
     <>
+      {thisComputer}
       <section className="card node-card" aria-labelledby="node-h">
         <h2 id="node-h">
-          {paired.name}{" "}
+          <bdi>{paired.name}</bdi>{" "}
           {blocked ? (
             <Badge tone="warning" icon={<BadgeAlert size={12} strokeWidth={1.5} aria-hidden="true" />}>
               {licence?.state === "ended" ? "Licence ended" : "Licence can't be used"}
@@ -334,8 +412,8 @@ export function NodeSettings({ api }: { api: Api }) {
           <InlineMessage
             tone="error"
             action={
-              <Button size="sm" onClick={() => void openPro()}>
-                See Pro
+              <Button size="sm" onClick={() => void openTeams()}>
+                See licences
               </Button>
             }
           >
@@ -348,7 +426,47 @@ export function NodeSettings({ api }: { api: Api }) {
         {!blocked && view.sync.state === "retrying" && view.sync.error !== null && (
           <InlineMessage tone="warning">{view.sync.error} Trying again soon.</InlineMessage>
         )}
-        {!blocked && view.sync.state === "stopped" && (
+        {!blocked && view.sync.state === "stopped" && held !== undefined && keptFor === held.id && (
+          <InlineMessage
+            tone="warning"
+            action={
+              <Button size="sm" disabled={busy} onClick={() => void syncNow()}>
+                Sync now
+              </Button>
+            }
+          >
+            Sync is paused until {held.name} is updated.
+          </InlineMessage>
+        )}
+        {!blocked && view.sync.state === "stopped" && held !== undefined && keptFor !== held.id && (
+          <InlineMessage
+            tone="error"
+            action={
+              <>
+                <Button size="sm" variant="primary" disabled={busy} onClick={() => setKeptFor(held.id)}>
+                  Keep paired
+                </Button>
+                {heldDevice !== undefined && (
+                  <Button size="sm" disabled={busy} onClick={() => setRemoving(heldDevice)}>
+                    Remove {held.name}…
+                  </Button>
+                )}
+                <Button size="sm" disabled={busy} onClick={() => void syncNow()}>
+                  Sync now
+                </Button>
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => setForgetting(true)}>
+                  Forget this Node…
+                </Button>
+              </>
+            }
+          >
+            Update {held.name}, or remove it, first.
+            <div className="dn-help">
+              This device keeps message versions, and {held.name} can't show them yet.
+            </div>
+          </InlineMessage>
+        )}
+        {!blocked && view.sync.state === "stopped" && held === undefined && (
           <InlineMessage
             tone="error"
             action={
@@ -370,7 +488,7 @@ export function NodeSettings({ api }: { api: Api }) {
           {licence !== undefined && (
             <>
               <dt>Licence</dt>
-              <LicenceFact licence={licence} onSeePro={() => void openPro()} />
+              <LicenceFact licence={licence} onSeeTeams={() => void openTeams()} />
             </>
           )}
           <dt>Reached through</dt>
@@ -408,98 +526,154 @@ export function NodeSettings({ api }: { api: Api }) {
           <dt>Phone wake-ups</dt>
           <dd>Off</dd>
         </dl>
-        {(!view.online || view.problem !== null) && (
-          <div>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                setError(null);
-                setForgetting(true);
-              }}
-            >
-              Forget this Node
-            </Button>
+        {(thisDevice !== undefined || !view.online || view.problem !== null) && (
+          <div className="node-actions">
+            {thisDevice !== undefined && (
+              <Button
+                variant="ghost"
+                size="sm"
+                icon={<Unlink {...ICON} aria-hidden="true" />}
+                onClick={() => {
+                  setError(null);
+                  setRemoving(thisDevice);
+                }}
+              >
+                Unpair this device
+              </Button>
+            )}
+            {(!view.online || view.problem !== null) && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setError(null);
+                  setForgetting(true);
+                }}
+              >
+                Forget this Node
+              </Button>
+            )}
           </div>
+        )}
+        {thisDevice === undefined && !view.online && (
+          <p className="dn-help">
+            Unpair needs your Node to answer. Until it does, you can forget it here; the Node keeps
+            listing this computer until you remove it there.
+          </p>
         )}
       </section>
 
-      <section className="card" aria-labelledby="node-devices-h">
-        <h2 id="node-devices-h">Devices</h2>
-        {view.devices.length === 0 ? (
-          <p className="dn-help">
-            {view.online ? "No devices listed." : "The device list shows when your Node answers."}
-          </p>
-        ) : (
-          <ul className="node-devices">
-            {view.devices.map((d) => {
-              const Icon = KIND_ICON[d.kind];
-              return (
-                <li key={d.id} className="row">
-                  <div className="row-main node-device">
-                    <Icon {...ICON} aria-hidden="true" />
-                    <div>
-                      <span className="row-title">{d.name}</span>{" "}
-                      {d.this_device && <Badge>This device</Badge>}
-                      {d.kind === "node" && <Badge>Node</Badge>}
-                      <div className="dn-help">
-                        {d.this_device ? thisDeviceSyncText(view.sync) : lastSyncedText(d.last_synced_at)}
+      {!unreadable && (
+        <>
+          <section className="card" aria-labelledby="node-devices-h">
+            <h2 id="node-devices-h" tabIndex={-1}>
+              Paired devices
+            </h2>
+            {others.length === 0 ? (
+              <p className="dn-help">
+                {view.online
+                  ? "No other devices paired yet. Choose Pair a device to add a phone or another computer."
+                  : "The device list shows when your Node answers."}
+              </p>
+            ) : (
+              <ul className="node-devices">
+                {others.map((d) => {
+                  const Icon = KIND_ICON[d.kind];
+                  return (
+                    <li key={d.id} className="row">
+                      <div className="row-main node-device">
+                        <Icon {...ICON} aria-hidden="true" />
+                        <div>
+                          <span className="row-title">
+                            <bdi>{d.name}</bdi>
+                          </span>{" "}
+                          <Badge>{d.kind === "phone" ? "Phone" : "Desktop"}</Badge>
+                          <div className="dn-help">{lastSyncedText(d.last_synced_at)}</div>
+                        </div>
                       </div>
-                    </div>
-                  </div>
-                  {d.kind !== "node" && (
-                    <div className="row-actions">
-                      <DropdownMenu
-                        label={`More for ${d.name}`}
-                        trigger={<MoreHorizontal {...ICON} aria-hidden="true" />}
-                        entries={[
-                          d.this_device
-                            ? {
-                                kind: "item",
-                                label: "Unpair this device",
-                                icon: <Unlink {...ICON} aria-hidden="true" />,
-                                danger: true,
-                                failure: "Couldn't unpair",
-                                run: () => {
-                                  setError(null);
-                                  setRemoving(d);
-                                },
-                              }
-                            : {
-                                kind: "item",
-                                label: "Remove device",
-                                icon: <Trash2 {...ICON} aria-hidden="true" />,
-                                danger: true,
-                                failure: "Couldn't remove the device",
-                                run: () => {
-                                  setError(null);
-                                  setRemoving(d);
-                                },
+                      <div className="row-actions">
+                        <DropdownMenu
+                          label={`More for ${isolate(d.name)}`}
+                          trigger={<MoreHorizontal {...ICON} aria-hidden="true" />}
+                          entries={[
+                            {
+                              kind: "item",
+                              label: "Remove device",
+                              icon: <Trash2 {...ICON} aria-hidden="true" />,
+                              danger: true,
+                              failure: "Couldn't remove the device",
+                              run: () => {
+                                setError(null);
+                                setRemoving(d);
                               },
-                        ]}
-                      />
-                    </div>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-        <p className="dn-help">
-          To pair another device, run <code>dn node pair</code> on the Node and open its link on
-          the device.
-        </p>
-      </section>
+                            },
+                          ]}
+                        />
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {others.length > 0 && (
+              <Button
+                variant="ghost"
+                size="sm"
+                icon={<ExternalLink {...ICON} aria-hidden="true" />}
+                onClick={() => void openLostComputer()}
+              >
+                Lost or broken computer?
+              </Button>
+            )}
+          </section>
+
+          <section className="card" aria-labelledby="node-pair-h">
+            <h2 id="node-pair-h">Pair a new device</h2>
+            <p className="dn-help">
+              {!view.online
+                ? "Pairing needs your Node to answer."
+                : blocked
+                  ? "Pairing is off while the Node's licence can't be used."
+                  : "Add a phone or another computer. You confirm the numbers on both devices."}
+            </p>
+            <div className="node-actions">
+              <Button
+                ref={pairDeviceRef}
+                variant="primary"
+                disabled={!view.online || blocked}
+                onClick={() => setPairingDevice(true)}
+              >
+                Pair a device
+              </Button>
+            </div>
+            <p className="dn-help">
+              Or run <code>dn node pair</code> on the Node and open its link on the device.
+            </p>
+          </section>
+          <PairDeviceDialog
+            api={api}
+            open={pairingDevice}
+            onOpenChange={setPairingDevice}
+            returnFocusTo={pairDeviceRef}
+            onPaired={(name) => {
+              setPairingDevice(false);
+              toast({ tone: "success", title: `${isolate(name)} was added.` });
+              void refresh();
+            }}
+          />
+        </>
+      )}
 
       <ConfirmDialog
         open={removing !== null}
         onOpenChange={(o) => {
           if (!o) setRemoving(null);
         }}
-        title={removing?.this_device ? "Unpair this device?" : `Remove ${removing?.name ?? "device"}?`}
+        title={removing?.this_device ? "Unpair this device?" : `Remove ${removing ? isolate(removing.name) : "device"}?`}
         confirmLabel={removing?.this_device ? "Unpair this device" : "Remove device"}
         busy={busy}
         error={error}
+        returnFocusTo={afterRemove}
         onConfirm={() => void confirmRemove()}
       >
         <p>
@@ -511,16 +685,16 @@ export function NodeSettings({ api }: { api: Api }) {
       <ConfirmDialog
         open={forgetting}
         onOpenChange={setForgetting}
-        title={`Forget ${paired.name}?`}
+        title={`Forget ${isolate(paired.name)}?`}
         confirmLabel="Forget this Node"
         busy={busy}
         error={error}
         onConfirm={() => void confirmForget()}
       >
         <p>
-          This computer stops syncing with it. Your data stays here. The Node still lists this
-          computer until you run <code>dn node remove-device</code> on the Node, or remove it from
-          another paired device.
+          This computer stops syncing with it, and your data stays here. The Node keeps its copy of
+          your data, and still lists this computer until you run <code>dn node remove-device</code>{" "}
+          on the Node, or remove it from another paired device.
         </p>
       </ConfirmDialog>
     </>

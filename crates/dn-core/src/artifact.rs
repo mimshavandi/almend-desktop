@@ -49,6 +49,9 @@ pub enum ArtifactCapability {
     #[serde(rename = "files.save")]
     #[cfg_attr(feature = "ts", ts(rename = "files.save"))]
     FilesSave,
+    /// The sites the person allowed for this artifact (`window.almend.fetch`, ADR-0024
+    /// Amendment E): exact host names, kept in `artifact_sites`; the grant says the list is on.
+    Network,
 }
 
 /// One file of a multi-file artifact (ADR-0024 §2): a relative path and its content.
@@ -86,6 +89,10 @@ pub struct ArtifactVersion {
     /// for one that asks for nothing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capabilities: Vec<ArtifactCapability>,
+    /// The `DESIGN.md` this version was built from (ADR-0040), for `html` and `react`; `None`
+    /// for a version with no design, which looks as it did before designs existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design: Option<String>,
     pub author: Author,
     /// Version this one was derived from (`None` for v1; a rollback points at the restored version).
     pub parent_n: Option<u32>,
@@ -125,6 +132,9 @@ pub enum ArtifactOp {
         files: Vec<ArtifactFile>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         capabilities: Vec<ArtifactCapability>,
+        /// The artifact's `DESIGN.md` (ADR-0040), for `html` and `react`; `None` for none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        design: Option<String>,
     },
     /// Exact-match replacement; `old_str` must occur exactly once in the latest version (in
     /// file `path` of a multi-file version, which requires it).
@@ -144,5 +154,8 @@ pub enum ArtifactOp {
         content: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         capabilities: Option<Vec<ArtifactCapability>>,
+        /// A new `DESIGN.md` (ADR-0040); `None` keeps the previous version's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        design: Option<String>,
     },
 }

@@ -1,4 +1,4 @@
-import { MoreHorizontal, Plus, Search, Trash2, X } from "lucide-react";
+import { MoreHorizontal, Plus, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { Api } from "../ipc/commands";
 import {
@@ -14,12 +14,12 @@ import {
 } from "../ipc/types";
 import { Dialog } from "./Dialog";
 import { DropdownMenu } from "./DropdownMenu";
-import { Badge, Button, EmptyState, ICON, IconButton, InlineMessage, Select, Skeleton, TextField } from "./primitives";
+import { Badge, Button, EmptyState, ICON, IconButton, InlineMessage, SearchField, Select, Skeleton, TextField } from "./primitives";
 import { useToast } from "./toast";
 
 /**
  * The People, Organisations and Projects tabs of Settings › Memory, the entity panel, and the
- * link and merge rows of Waiting for you (MemoryMap in the Design System, approved 2026-12-01).
+ * link and merge rows of Waiting for you (MemoryMap in the Design System).
  * Lists only: no graph. Every name, alias and source is shown as plain text, and a link from
  * someone else's content is shown as their claim.
  */
@@ -167,19 +167,16 @@ export function MapTab({
           {words.add}
         </Button>
       </div>
-      <div className="memory-toolbar">
-        <div className="memory-search">
-          <Search {...ICON} aria-hidden="true" />
-          <TextField
-            label={`Search ${words.manyLower}`}
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") setQuery("");
-            }}
-          />
-        </div>
+      <div className="filter-bar">
+        <SearchField
+          wide
+          label={`Search ${words.manyLower}`}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setQuery("");
+          }}
+        />
         <div className="dn-field">
           <label htmlFor={`${id}-where`}>Where</label>
           <Select

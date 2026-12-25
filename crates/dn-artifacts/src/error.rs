@@ -23,6 +23,12 @@ pub enum ArtifactError {
     #[error("there is no artifact {id} in this chat. {}", known_ids(.known))]
     NotInChat { id: Id, known: Vec<(Id, String)> },
 
+    #[error("That site is already on the list.")]
+    SiteListed,
+
+    #[error("That's the most an artifact can reach. Remove one to add another.")]
+    SiteLimit,
+
     #[error("artifact {id} has no version {n}")]
     VersionNotFound { id: Id, n: u32 },
 
@@ -51,6 +57,13 @@ pub enum ArtifactError {
         actual: usize,
     },
 
+    #[error("this write is {actual} characters; one write may be at most {max}. {advice}")]
+    WriteTooLarge {
+        max: usize,
+        actual: usize,
+        advice: &'static str,
+    },
+
     #[error(
         "the limit of {max} {what} is reached, so this change was not saved; change an existing \
          artifact instead of creating more, or start a new chat"
@@ -64,6 +77,17 @@ pub enum ArtifactError {
     /// and fixed rule texts, never the document's own text.
     #[error("{0}")]
     InvalidDoc(String),
+
+    /// `capabilities` on an artifact that runs no code (code, markdown, diagram, image).
+    #[error(
+        "only `html` and `react` artifacts can ask for `capabilities`: this one runs no code, so \
+         leave `capabilities` out"
+    )]
+    CapabilitiesNeedCode,
+
+    /// A `design` (a DESIGN.md) breaks a rule (ADR-0040), phrased for the model.
+    #[error("design: {0}")]
+    InvalidDesign(String),
 
     /// A multi-file artifact's files break a rule (ADR-0024 §2), phrased for the model.
     #[error("{0}")]

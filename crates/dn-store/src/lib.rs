@@ -7,6 +7,7 @@
 //!   `updated_at` so they can sync later (ADR-0008).
 //! - [`project`]: projects (T-PRJ-01): chats, files and standing instructions grouped
 //!   together, with tombstones like chats.
+//! - [`tree`]: a chat's messages as a tree, for message versions (ADR-0007 Amendment A).
 //! - [`retention`]: data origin and retention (ADR-0022): the generations of each origin,
 //!   the clock that never goes back, and the runner that removes an origin's content from
 //!   every storing crate.
@@ -14,7 +15,11 @@
 //! Other crates never open the database themselves: the app opens it with [`open`] and
 //! passes `&rusqlite::Connection` around.
 
+pub mod block_send;
 pub mod chat;
+pub mod key;
+#[cfg(feature = "sqlcipher")]
+mod keyed;
 pub mod migrate;
 pub mod paths;
 pub mod pin;
@@ -22,7 +27,11 @@ pub mod project;
 pub mod retention;
 pub mod summary;
 pub mod sync_rows;
+pub mod tree;
 
+pub use key::DbKey;
+#[cfg(feature = "sqlcipher")]
+pub use keyed::{CopyReport, encrypt_copy, open_connection_keyed, open_keyed};
 pub use migrate::{MigrationSet, run_migrations};
 pub use rusqlite::Connection;
 
@@ -47,6 +56,10 @@ pub enum StoreError {
         version: i64,
         known: usize,
     },
+    /// SQLCipher can't tell a wrong key from a file that isn't encrypted: both read as
+    /// "not a database". The file is left as it was.
+    #[error("the database key was refused: it is wrong, or the file isn't encrypted")]
+    KeyRefused,
     #[error("invalid stored value: {0}")]
     Invalid(String),
     #[error("not found: {0}")]
@@ -71,13 +84,13 @@ pub fn open(path: &std::path::Path, sets: &[MigrationSet]) -> Result<Connection>
         create_private_dir(dir)?;
     }
     let mut conn = Connection::open(path)?;
-    prepare(&mut conn, sets)?;
+    prepare(&mut conn, sets, false)?;
     Ok(conn)
 }
 
 /// Creates `dir` (and parents); on Unix the leaf is `0700` so other users cannot read
 /// the history.
-fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+pub fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
@@ -95,7 +108,7 @@ fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
 /// In-memory database with every migration applied (tests, dev mode).
 pub fn open_in_memory(sets: &[MigrationSet]) -> Result<Connection> {
     let mut conn = Connection::open_in_memory()?;
-    prepare(&mut conn, sets)?;
+    prepare(&mut conn, sets, false)?;
     Ok(conn)
 }
 
@@ -111,14 +124,16 @@ pub fn open_connection(path: &std::path::Path) -> Result<Connection> {
             | OpenFlags::SQLITE_OPEN_URI
             | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    apply_pragmas(&mut conn)?;
+    apply_pragmas(&mut conn, false)?;
     Ok(conn)
 }
 
 /// How long a connection waits for another connection's write lock before `SQLITE_BUSY`.
 pub const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-fn apply_pragmas(conn: &mut Connection) -> Result<()> {
+/// `keyed`: the database is encrypted, so SQLite's temporary files (sorting, big queries)
+/// are kept in memory instead of being written to the disk in plain text.
+fn apply_pragmas(conn: &mut Connection, keyed: bool) -> Result<()> {
     // A transaction takes the write lock when it starts. A deferred one that read first and
     // wrote later fails at once with SQLITE_BUSY (no busy timeout applies) when another
     // connection to the file, such as the tool ledger's, committed in between; this way it
@@ -131,6 +146,9 @@ fn apply_pragmas(conn: &mut Connection) -> Result<()> {
     // Deleted content is overwritten with zeros instead of left in free pages
     // (T-STORE-11: a purged chat must not be recoverable from the file).
     conn.pragma_update(None, "secure_delete", true)?;
+    if keyed {
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
+    }
     conn.busy_timeout(BUSY_TIMEOUT)?;
     Ok(())
 }
@@ -219,8 +237,8 @@ pub fn checkpoint(conn: &Connection) {
     }
 }
 
-fn prepare(conn: &mut Connection, sets: &[MigrationSet]) -> Result<()> {
-    apply_pragmas(conn)?;
+fn prepare(conn: &mut Connection, sets: &[MigrationSet], keyed: bool) -> Result<()> {
+    apply_pragmas(conn, keyed)?;
     let mut all = vec![MigrationSet::new("store", migrations())];
     all.extend_from_slice(sets);
     run_migrations(conn, &all)
@@ -391,35 +409,33 @@ mod tests {
         let path = dir.0.join("db.sqlite3");
         let mut main = open(&path, &[MigrationSet::new("tool_ledger", LEDGER)]).unwrap();
         let extra = open_connection(&path).unwrap();
-        let writer = std::thread::spawn(move || {
-            for i in 0..300 {
-                extra
-                    .execute(
-                        "INSERT INTO tool_ledger_entries (id) VALUES (?1)",
-                        [format!("x{i}")],
-                    )
-                    .unwrap();
-            }
-        });
-        for i in 0..300 {
-            // Read, then write: a deferred transaction fails here, at once, when the other
-            // connection committed in between.
-            let tx = main.transaction().unwrap();
-            let _: i64 = tx
-                .query_row("SELECT COUNT(*) FROM tool_ledger_entries", [], |r| r.get(0))
-                .unwrap();
-            tx.execute(
-                "INSERT INTO tool_ledger_entries (id) VALUES (?1)",
-                [format!("m{i}")],
-            )
+        // No waiting: whether another write is let in is the whole question, and a hammer of
+        // many writes from two threads races the busy timeout on a slow disk (#1451).
+        extra.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let tx = main.transaction().unwrap();
+        let _: i64 = tx
+            .query_row("SELECT COUNT(*) FROM tool_ledger_entries", [], |r| r.get(0))
             .unwrap();
-            tx.commit().unwrap();
-        }
-        writer.join().unwrap();
+        // The transaction took the write lock when it began, before its first read. Were it
+        // deferred, this write would get in between the read and the write below, and that
+        // write would fail at once with SQLITE_BUSY_SNAPSHOT, which no timeout turns into a wait.
+        let err = extra
+            .execute("INSERT INTO tool_ledger_entries VALUES ('other')", [])
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::DatabaseBusy
+        ));
+        tx.execute("INSERT INTO tool_ledger_entries VALUES ('mine')", [])
+            .unwrap();
+        tx.commit().unwrap();
+        extra
+            .execute("INSERT INTO tool_ledger_entries VALUES ('other')", [])
+            .unwrap();
         let n: i64 = main
             .query_row("SELECT COUNT(*) FROM tool_ledger_entries", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(n, 600);
+        assert_eq!(n, 2);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-import { BookmarkCheck, FileText, MessageSquare, MoreHorizontal, Pencil, Plus, Search, Trash2, X } from "lucide-react";
+import { BookmarkCheck, FileText, MessageSquare, MoreHorizontal, Pencil, Plus, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { Api } from "../ipc/commands";
 import {
@@ -15,11 +15,11 @@ import {
 import { ConfirmDialog } from "./ConfirmDialog";
 import { DropdownMenu } from "./DropdownMenu";
 import { MapTab, WaitingMapRows } from "./MemoryMap";
-import { Badge, Button, EmptyState, ICON, IconButton, InlineMessage, Select, Skeleton, Switch, Tabs, tabPanelProps, TextField } from "./primitives";
+import { Badge, Button, EmptyState, ICON, IconButton, InlineMessage, SearchField, Select, Skeleton, Switch, Tabs, tabPanelProps, TextField } from "./primitives";
 import { useToast } from "./toast";
 
 /**
- * Settings › Memory (MemorySettings in the Design System, approved 2026-11-27): the switches,
+ * Settings › Memory (MemorySettings in the Design System): the switches,
  * **Waiting for you**, and the list with Why, Export and Delete all. Everything a memory says
  * is shown as plain text, and a memory from someone else's content is shown as their claim.
  */
@@ -129,7 +129,7 @@ export function MemoryPage({ api }: { api: Api }) {
   if (error !== null && overview === null) {
     return (
       <section className="card" aria-labelledby="memory-h">
-        <h2 id="memory-h">Memory</h2>
+        <h2 id="memory-h">Settings</h2>
         <InlineMessage
           tone="error"
           action={
@@ -144,9 +144,9 @@ export function MemoryPage({ api }: { api: Api }) {
     );
   }
 
-  const setSettings = (enabled: boolean, auto: boolean) =>
+  const setSettings = (enabled: boolean, auto: boolean, paid: boolean) =>
     api
-      .setMemorySettings(enabled, auto)
+      .setMemorySettings(enabled, auto, paid)
       .then(setOverview)
       .catch(failed("Couldn't change memory."));
 
@@ -268,7 +268,7 @@ export function MemoryPage({ api }: { api: Api }) {
         <InlineMessage
           tone="info"
           action={
-            <Button size="sm" variant="secondary" onClick={() => void setSettings(true, overview.remember_automatically)}>
+            <Button size="sm" variant="secondary" onClick={() => void setSettings(true, overview.remember_automatically, overview.from_paid_models)}>
               Turn on
             </Button>
           }
@@ -278,7 +278,7 @@ export function MemoryPage({ api }: { api: Api }) {
       )}
 
       <section className="card" aria-labelledby="memory-h">
-        <h2 id="memory-h">Memory</h2>
+        <h2 id="memory-h">Settings</h2>
         {overview === null ? (
           <Skeleton kind="block" />
         ) : (
@@ -287,14 +287,21 @@ export function MemoryPage({ api }: { api: Api }) {
               label="Use memory"
               description="Chats can use what's below and suggest new things to remember. Turned off, chats neither read nor add memories. What's here stays until you delete it."
               checked={overview.enabled}
-              onCheckedChange={(v) => void setSettings(v, overview.remember_automatically)}
+              onCheckedChange={(v) => void setSettings(v, overview.remember_automatically, overview.from_paid_models)}
             />
             <Switch
               label="Remember without asking"
               description="Save what Almend learns from your own messages straight away, instead of waiting for you. Anything learned from mail, web pages or files other people wrote always waits."
               checked={overview.remember_automatically}
               disabled={!overview.enabled}
-              onCheckedChange={(v) => void setSettings(overview.enabled, v)}
+              onCheckedChange={(v) => void setSettings(overview.enabled, v, overview.from_paid_models)}
+            />
+            <Switch
+              label="Suggest memories with paid models"
+              description="After each answer, Almend checks it for things worth remembering. With a model you pay for per use, that's one more request each time. Models on your computer always do this."
+              checked={overview.from_paid_models}
+              disabled={!overview.enabled}
+              onCheckedChange={(v) => void setSettings(overview.enabled, overview.remember_automatically, v)}
             />
             <p className="dn-help">Almend never saves health details, money matters, ID numbers or passwords.</p>
           </>
@@ -516,19 +523,16 @@ function Toolbar({
     onChange(next as MemoryFilter);
   };
   return (
-    <div className="memory-toolbar">
-      <div className="memory-search">
-        <Search {...ICON} aria-hidden="true" />
-        <TextField
-          label="Search memories"
-          type="search"
-          value={filter.query ?? ""}
-          onChange={(e) => set({ query: e.target.value })}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") set({ query: "" });
-          }}
-        />
-      </div>
+    <div className="filter-bar">
+      <SearchField
+        wide
+        label="Search memories"
+        value={filter.query ?? ""}
+        onChange={(e) => set({ query: e.target.value })}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") set({ query: "" });
+        }}
+      />
       <div className="dn-field">
         <label htmlFor={`${id}-kind`}>Kind</label>
         <Select

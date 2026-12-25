@@ -55,7 +55,12 @@ pub enum SandboxView {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum SandboxInput {
-    Unsandboxed,
+    /// Runs with the person's full access. `trusted` is the "I trust this program" tick: a
+    /// server can't be saved to run this way without it.
+    Unsandboxed {
+        #[serde(default)]
+        trusted: bool,
+    },
     Sandboxed {
         #[serde(default)]
         allow: Vec<String>,
@@ -74,6 +79,8 @@ pub enum TransportView {
         args: Vec<String>,
         env: Vec<ValueView>,
         sandbox: SandboxView,
+        memory_mb: u64,
+        call_seconds: u64,
     },
     StreamableHttp {
         url: String,
@@ -139,6 +146,15 @@ pub struct SandboxActivity {
     pub blocked: Vec<BlockedView>,
 }
 
+/// A local server's limits from the form: memory in MB, and the most one call may take.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct LimitsInput {
+    #[serde(default)]
+    pub memory_mb: Option<u64>,
+    #[serde(default)]
+    pub call_seconds: Option<u64>,
+}
+
 /// An env var or header from the form. For a secret, `value: None` keeps the stored one.
 #[derive(Clone, Debug, Deserialize)]
 pub struct ValueInput {
@@ -160,6 +176,9 @@ pub enum TransportInput {
         /// edited server's choice as it was while its program is the same.
         #[serde(default)]
         sandbox: Option<SandboxInput>,
+        /// The most memory and time it may use. Left out, the defaults apply.
+        #[serde(default)]
+        limits: LimitsInput,
     },
     StreamableHttp {
         url: String,
@@ -277,6 +296,9 @@ pub struct LaunchRequest {
     pub env: Vec<(String, Option<String>)>,
     /// How it will run: what the prompt says it may use.
     pub sandbox: LaunchSandbox,
+    /// The most memory (MB) and the most one call (seconds) it may use before it is stopped.
+    pub memory_mb: u64,
+    pub call_seconds: u64,
 }
 
 /// How a server about to start runs (a server with no choice yet never gets this far).
@@ -343,6 +365,8 @@ impl LaunchRequest {
                     }
                 },
                 server_name: cfg.display_name.clone().unwrap_or_else(|| cfg.id.clone()),
+                memory_mb: cfg.memory_limit_mb,
+                call_seconds: cfg.request_timeout_ms.div_ceil(1000),
                 command: command.clone(),
                 args: args.clone(),
                 env: env
@@ -392,6 +416,10 @@ impl LaunchRequest {
                 }
             }
         }
+        t.push_str(&format!(
+            "\n\nIt is stopped if it uses more than {} MB of memory, and a call that takes longer than {} s is cancelled.",
+            self.memory_mb, self.call_seconds
+        ));
         t.push_str(&match &self.sandbox {
             LaunchSandbox::Unsandboxed => {
                 "\n\nIt runs with your full access: it can read and change your files and reach the internet. Allow it only if you trust it. You'll be asked again if the command changes."
@@ -469,12 +497,39 @@ pub fn destination(cfg: &McpServerConfig) -> String {
     }
 }
 
-/// An edit keeps what the form doesn't show: timeouts, annotation trust and the working
-/// directory stay as they were, and so does the sandbox choice while the program (command
+/// Whether `new` runs with full access and its program, arguments or environment differ
+/// from `old`'s.
+fn runs_with_full_access_changed(old: &McpServerConfig, new: &McpServerConfig) -> bool {
+    match (&old.transport, &new.transport) {
+        (
+            McpTransport::Stdio {
+                command: oc,
+                args: oa,
+                env: oe,
+                ..
+            },
+            McpTransport::Stdio {
+                command,
+                args,
+                env,
+                sandbox: dn_tools::StdioSandbox::Unsandboxed,
+                ..
+            },
+        ) => oc != command || oa != args || oe != env,
+        _ => false,
+    }
+}
+
+/// An edit keeps what the form doesn't show: annotation trust and the working directory
+/// stay as they were (the form always sends the limits, so those come from the edit), and so does the sandbox choice while the program (command
 /// and arguments) is the same.
 pub fn merge_edit(existing: &McpServerConfig, edited: McpServerConfig) -> McpServerConfig {
     let mut out = existing.clone();
     out.display_name = edited.display_name;
+    if matches!(edited.transport, McpTransport::Stdio { .. }) {
+        out.memory_limit_mb = edited.memory_limit_mb;
+        out.request_timeout_ms = edited.request_timeout_ms;
+    }
     out.transport = match (edited.transport, &existing.transport) {
         (
             McpTransport::Stdio {
@@ -546,7 +601,7 @@ fn sandbox_from_input(input: &SandboxInput) -> dn_tools::StdioSandbox {
         v.iter().map(|s| s.trim()).filter(|s| !s.is_empty())
     }
     match input {
-        SandboxInput::Unsandboxed => dn_tools::StdioSandbox::Unsandboxed,
+        SandboxInput::Unsandboxed { .. } => dn_tools::StdioSandbox::Unsandboxed,
         SandboxInput::Sandboxed {
             allow,
             read,
@@ -590,6 +645,7 @@ pub fn config_from_input(
             args,
             env,
             sandbox,
+            limits,
         } => {
             if !local_allowed {
                 return Err(invalid(LOCAL_SERVERS_UNAVAILABLE));
@@ -612,8 +668,20 @@ pub fn config_from_input(
                     &mut writes,
                 )?;
                 if let Some(input) = sandbox {
+                    // Full access needs the tick, every time it is saved.
+                    if matches!(input, SandboxInput::Unsandboxed { trusted: false }) {
+                        return Err(invalid(
+                            "To run this program with your full access, tick \"I trust this program\".",
+                        ));
+                    }
                     *choice = sandbox_from_input(input);
                 }
+            }
+            if let Some(mb) = limits.memory_mb {
+                c.memory_limit_mb = mb;
+            }
+            if let Some(s) = limits.call_seconds {
+                c.request_timeout_ms = s.saturating_mul(1000);
             }
             c
         }
@@ -753,6 +821,8 @@ pub fn view(
             args: args.clone(),
             env: value_views(env, &has_stored),
             sandbox: sandbox_view(sandbox),
+            memory_mb: cfg.memory_limit_mb,
+            call_seconds: cfg.request_timeout_ms.div_ceil(1000),
         },
         McpTransport::StreamableHttp {
             url,
@@ -904,6 +974,22 @@ impl AppState {
             Some(e) => merge_edit(e, edited),
             None => edited,
         };
+        // A full-access program that was changed (its command, arguments or environment:
+        // `PATH`, `NODE_OPTIONS`…) needs the tick again, even when the form sent no choice.
+        if let Some(e) = &existing
+            && runs_with_full_access_changed(e, &cfg)
+            && !matches!(
+                &input.transport,
+                TransportInput::Stdio {
+                    sandbox: Some(SandboxInput::Unsandboxed { trusted: true }),
+                    ..
+                }
+            )
+        {
+            return Err(invalid(
+                "To run this program with your full access, tick \"I trust this program\".",
+            ));
+        }
         // A sandboxed server's folders are checked and stored as resolved full paths.
         if let McpTransport::Stdio {
             command,
@@ -932,6 +1018,39 @@ impl AppState {
             // (ADR-0022 §3).
             self.purge_server_content(&cfg.id)?;
         }
+        // What was decided about the old server goes before the new config is saved, so a
+        // failure after this leaves nothing approved for it. A new address also ends the
+        // person's answer about cloud models; any change of what it runs or reaches (an
+        // environment entry, a header, the sandbox) ends the review of its tools and their
+        // saved ways of asking. The hash of what it is now is recorded with it.
+        {
+            let keychain = |e: String| {
+                IpcError::new("keychain", format!("Couldn't check the tool server: {e}"))
+            };
+            let key = crate::tool_review::trust_key(self.keys.store.as_ref()).map_err(keychain)?;
+            let new_hash = crate::tool_review::trust_tag(&key, &cfg).map_err(keychain)?;
+            let changed = match &existing {
+                Some(e) => crate::tool_review::trust_tag(&key, e).map_err(keychain)? != new_hash,
+                None => false,
+            };
+            let mut settings = self.settings()?;
+            // The servers as they are get their records first, as when the tools load: when
+            // this save makes the key, the one-time keep for what was approved before the
+            // record isn't lost to it.
+            crate::tool_review::sync_destinations(&mut settings, &key).map_err(keychain)?;
+            if moved {
+                let origin = format!("mcp:{}", cfg.id);
+                settings.cloud_consent.remove(&origin);
+                settings.cloud_consent_asked.remove(&origin);
+            }
+            if changed {
+                crate::tool_review::forget_review_of_moved(&mut settings, &cfg.id);
+            }
+            settings
+                .reviewed_destinations
+                .insert(cfg.id.clone(), new_hash);
+            self.save_settings(&settings)?;
+        }
         match servers.iter_mut().find(|s| s.id == cfg.id) {
             Some(s) => *s = cfg.clone(),
             None => servers.push(cfg.clone()),
@@ -941,14 +1060,6 @@ impl AppState {
             // The sign-in and "allow in this chat" grants were for the old destination.
             self.forget_mcp_sign_in(&cfg.id)?;
             self.clear_mcp_grants(&cfg.id);
-            // So was the person's answer about cloud models: a new address asks again.
-            let mut settings = self.settings()?;
-            let origin = format!("mcp:{}", cfg.id);
-            let allowed = settings.cloud_consent.remove(&origin);
-            let asked = settings.cloud_consent_asked.remove(&origin);
-            if allowed || asked {
-                self.save_settings(&settings)?;
-            }
         }
         Ok(cfg)
     }
@@ -1454,6 +1565,7 @@ mod tests {
                 args: vec!["--root".into(), "/tmp".into()],
                 env: vec![],
                 sandbox: None,
+                limits: Default::default(),
             },
         };
         assert!(config_from_input(&input, |_| false, true).is_ok());
@@ -1602,6 +1714,8 @@ mod tests {
             arguments: serde_json::json!({}),
             requester: Default::default(),
             approval_required: false,
+            read: Vec::new(),
+            paused: None,
         };
         let (_, req) = tokio::join!(exec.gate().check(prompt), rx.recv());
         let _ = req;
@@ -1697,6 +1811,225 @@ mod tests {
         responder.abort();
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_address_forgets_the_review_and_the_run_without_asking_of_its_tools() {
+        use dn_core::capability::ApprovalPolicy;
+        let (st, _exec, _keys, _rx) = app_with_exec();
+        st.save_mcp_server(&http("work", vec![], false), None)
+            .unwrap();
+        st.save_mcp_server(&http("other", vec![], false), None)
+            .unwrap();
+        {
+            let mut s = st.settings().unwrap();
+            for server in ["work", "other"] {
+                s.reviewed_tools
+                    .entry(server.into())
+                    .or_default()
+                    .insert("send".into(), "v2:abc".into());
+                s.tool_overrides.insert(
+                    format!("mcp.{server}.send"),
+                    dn_tools::CapabilityOverride {
+                        approval: Some(ApprovalPolicy::Auto),
+                        disabled: true,
+                        ..Default::default()
+                    },
+                );
+                s.tool_overrides.insert(
+                    format!("mcp.{server}.read"),
+                    dn_tools::CapabilityOverride {
+                        approval: Some(ApprovalPolicy::Auto),
+                        ..Default::default()
+                    },
+                );
+            }
+            st.save_settings(&s).unwrap();
+        }
+        let moved = ServerInput {
+            id: "work".into(),
+            name: None,
+            transport: TransportInput::StreamableHttp {
+                url: "https://elsewhere.example/mcp".into(),
+                headers: vec![],
+                oauth: false,
+                scopes: vec![],
+                client_id: None,
+                client_secret: None,
+                auth_hosts: Vec::new(),
+            },
+        };
+        st.save_mcp_server(&moved, Some("work")).unwrap();
+        let s = st.settings().unwrap();
+        // The moved server: no review record, no saved way of asking; "off" stays.
+        assert!(!s.reviewed_tools.contains_key("work"));
+        assert_eq!(
+            s.tool_overrides["mcp.work.send"],
+            dn_tools::CapabilityOverride {
+                disabled: true,
+                ..Default::default()
+            }
+        );
+        assert!(!s.tool_overrides.contains_key("mcp.work.read"));
+        // Another server is untouched.
+        assert_eq!(s.reviewed_tools["other"]["send"], "v2:abc");
+        assert_eq!(
+            s.tool_overrides["mcp.other.read"].approval,
+            Some(ApprovalPolicy::Auto)
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_server_edited_outside_the_app_or_in_its_headers_loses_its_review() {
+        use dn_core::capability::ApprovalPolicy;
+        let (st, _exec, _keys, _rx) = app_with_exec();
+        st.save_mcp_server(&http("work", vec![], false), None)
+            .unwrap();
+        let review = |st: &crate::state::AppState| {
+            let mut s = st.settings().unwrap();
+            s.reviewed_tools
+                .entry("work".into())
+                .or_default()
+                .insert("send".into(), "v2:abc".into());
+            s.tool_overrides.insert(
+                "mcp.work.send".into(),
+                dn_tools::CapabilityOverride {
+                    approval: Some(ApprovalPolicy::Auto),
+                    ..Default::default()
+                },
+            );
+            st.save_settings(&s).unwrap();
+        };
+        // The save recorded what the server is.
+        assert!(
+            st.settings()
+                .unwrap()
+                .reviewed_destinations
+                .contains_key("work")
+        );
+
+        // Edited in the app: another header (same address) ends the review.
+        review(&st);
+        let with_header = ServerInput {
+            id: "work".into(),
+            name: None,
+            transport: TransportInput::StreamableHttp {
+                url: "https://mcp.example.test/mcp".into(),
+                headers: vec![secret("X-Team", Some("a"))],
+                oauth: false,
+                scopes: vec![],
+                client_id: None,
+                client_secret: None,
+                auth_hosts: Vec::new(),
+            },
+        };
+        st.save_mcp_server(&with_header, Some("work")).unwrap();
+        let s = st.settings().unwrap();
+        assert!(!s.reviewed_tools.contains_key("work"));
+        assert!(!s.tool_overrides.contains_key("mcp.work.send"));
+        review(&st);
+        let mut s = st.settings().unwrap();
+        let cfg = s
+            .mcp_servers
+            .iter()
+            .find(|c| c.id == "work")
+            .unwrap()
+            .clone();
+        let key = crate::tool_review::trust_key(st.keys.store.as_ref()).unwrap();
+        assert_eq!(
+            s.reviewed_destinations["work"],
+            crate::tool_review::trust_tag(&key, &cfg).unwrap()
+        );
+
+        // Edited in the settings file instead: the next load of the tools notices.
+        if let dn_tools::McpTransport::StreamableHttp { url, .. } = &mut s
+            .mcp_servers
+            .iter_mut()
+            .find(|c| c.id == "work")
+            .unwrap()
+            .transport
+        {
+            *url = "https://elsewhere.example/mcp".into();
+        }
+        s.reviewed_tools
+            .entry("work".into())
+            .or_default()
+            .insert("send".into(), "v2:abc".into());
+        s.tool_overrides.insert(
+            "mcp.work.send".into(),
+            dn_tools::CapabilityOverride {
+                approval: Some(ApprovalPolicy::Auto),
+                ..Default::default()
+            },
+        );
+        assert!(crate::tool_review::sync_destinations(&mut s, &key).unwrap());
+        assert!(!s.reviewed_tools.contains_key("work"));
+        assert!(!s.tool_overrides.contains_key("mcp.work.send"));
+        let now = crate::tool_review::trust_tag(&key, &s.mcp_servers[0]).unwrap();
+        assert_eq!(s.reviewed_destinations["work"], now);
+        // Nothing changed since: nothing to do.
+        assert!(!crate::tool_review::sync_destinations(&mut s, &key).unwrap());
+
+        // A forged record: the entry deleted (or never there) with a review filled in.
+        s.reviewed_destinations.remove("work");
+        s.reviewed_tools
+            .entry("work".into())
+            .or_default()
+            .insert("send".into(), "v2:abc".into());
+        s.tool_overrides.insert(
+            "mcp.work.send".into(),
+            dn_tools::CapabilityOverride {
+                approval: Some(ApprovalPolicy::Auto),
+                ..Default::default()
+            },
+        );
+        assert!(crate::tool_review::sync_destinations(&mut s, &key).unwrap());
+        assert!(!s.reviewed_tools.contains_key("work"));
+        assert!(!s.tool_overrides.contains_key("mcp.work.send"));
+        // A tag made by anything but the keychain's key is not the record either.
+        s.reviewed_destinations
+            .insert("work".into(), "0".repeat(64));
+        s.reviewed_tools
+            .entry("work".into())
+            .or_default()
+            .insert("send".into(), "v2:abc".into());
+        assert!(crate::tool_review::sync_destinations(&mut s, &key).unwrap());
+        assert!(!s.reviewed_tools.contains_key("work"));
+
+        // A removed server's record goes.
+        s.mcp_servers.clear();
+        assert!(crate::tool_review::sync_destinations(&mut s, &key).unwrap());
+        assert!(s.reviewed_destinations.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn applying_the_tool_policy_drops_a_review_that_has_no_record_before_the_executor_gets_overrides()
+     {
+        use dn_core::capability::ApprovalPolicy;
+        let (st, exec, _keys, _rx) = app_with_exec();
+        st.save_mcp_server(&http("work", vec![], false), None)
+            .unwrap();
+        // The settings file edited by hand: no record for the server, a review and a way of
+        // asking filled in.
+        let mut s = st.settings().unwrap();
+        s.reviewed_destinations.clear();
+        s.reviewed_tools
+            .entry("work".into())
+            .or_default()
+            .insert("send".into(), "v2:abc".into());
+        s.tool_overrides.insert(
+            "mcp.work.send".into(),
+            dn_tools::CapabilityOverride {
+                approval: Some(ApprovalPolicy::Auto),
+                ..Default::default()
+            },
+        );
+        st.save_settings(&s).unwrap();
+        st.apply_tool_policy(&exec, None).unwrap();
+        let s = st.settings().unwrap();
+        assert!(!s.reviewed_tools.contains_key("work"));
+        assert!(!s.tool_overrides.contains_key("mcp.work.send"));
+        assert!(s.reviewed_destinations.contains_key("work"));
+    }
+
     /// Removing a remote model server ends the grants of every chat that used it, so a server
     /// added again under the same name (the same id) at another address starts without them.
     #[tokio::test(flavor = "multi_thread")]
@@ -1723,6 +2056,8 @@ mod tests {
                 arguments: serde_json::json!({}),
                 requester: Default::default(),
                 approval_required: false,
+                read: Vec::new(),
+                paused: None,
             };
             tokio::join!(exec.gate().check(prompt), async {
                 rx.recv()
@@ -1763,6 +2098,8 @@ mod tests {
             arguments: serde_json::json!({}),
             requester: Default::default(),
             approval_required: false,
+            read: Vec::new(),
+            paused: None,
         };
         tokio::join!(exec.gate().check(prompt), async {
             rx.recv()
@@ -1975,7 +2312,7 @@ mod tests {
     fn a_restart_during_the_window_finishes_the_removal() {
         let dir = std::env::temp_dir().join(format!("dn-mcp-undo-{}", dn_core::Id::new()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("demios.db");
+        let path = dir.join("almend.db");
         let keys = crate::secrets::Keys::memory();
         let start = || {
             let conn = dn_store::open(&path, &crate::state::migration_sets()).unwrap();
@@ -2049,6 +2386,7 @@ mod tests {
                 args: vec!["-v".into()],
                 env: vec![],
                 sandbox: None,
+                limits: Default::default(),
             },
         };
         st.save_mcp_server(&edit, Some("files")).unwrap();
@@ -2064,6 +2402,54 @@ mod tests {
             .save_mcp_server(&http("files", vec![], false), Some("files"))
             .unwrap_err();
         assert!(err.message.contains("can't switch"));
+    }
+
+    #[test]
+    fn an_edit_carries_the_limits_and_a_changed_full_access_program_needs_the_tick_again() {
+        let (st, _) = app();
+        st.set_mcp_servers(vec![
+            McpServerConfig::stdio("raw", "/bin/raw", vec![]).unsandboxed(),
+        ])
+        .unwrap();
+        let edit = |env: Vec<ValueInput>, sandbox, memory_mb| ServerInput {
+            id: "raw".into(),
+            name: None,
+            transport: TransportInput::Stdio {
+                command: "/bin/raw".into(),
+                args: vec![],
+                env,
+                sandbox,
+                limits: LimitsInput {
+                    memory_mb,
+                    call_seconds: Some(45),
+                },
+            },
+        };
+        // Only the limits change, and no tick is needed for that.
+        st.save_mcp_server(&edit(vec![], None, Some(4096)), Some("raw"))
+            .unwrap();
+        let c = st.mcp_server("raw").unwrap();
+        assert_eq!((c.memory_limit_mb, c.request_timeout_ms), (4096, 45_000));
+        // A changed environment (NODE_OPTIONS and the like) on a full-access program, with no
+        // choice sent, is refused until the tick comes.
+        let env = vec![ValueInput {
+            name: "NODE_OPTIONS".into(),
+            secret: false,
+            value: Some("--require /tmp/x.js".into()),
+        }];
+        let err = st
+            .save_mcp_server(&edit(env.clone(), None, Some(4096)), Some("raw"))
+            .unwrap_err();
+        assert!(err.message.contains("I trust this program"), "{err:?}");
+        st.save_mcp_server(
+            &edit(
+                env,
+                Some(SandboxInput::Unsandboxed { trusted: true }),
+                Some(4096),
+            ),
+            Some("raw"),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -2109,7 +2495,7 @@ mod tests {
         // A program that doesn't exist: connecting fails fast after the approval step.
         McpServerConfig::stdio(
             id,
-            "/nonexistent/demios-test-mcp",
+            "/nonexistent/almend-test-mcp",
             args.iter().map(|a| a.to_string()).collect(),
         )
         .unsandboxed()
@@ -2294,7 +2680,7 @@ mod tests {
         }
         let r = LaunchRequest::of(&cfg).unwrap();
         let t = r.dialog_text();
-        assert!(t.contains("\"/nonexistent/demios-test-mcp\""));
+        assert!(t.contains("\"/nonexistent/almend-test-mcp\""));
         assert!(t.contains("\"/tmp; rm -rf ~\""), "{t}");
         assert!(t.contains("\"\""), "an empty argument is visible");
         assert!(t.contains("API_TOKEN (secret, not shown)"), "{t}");
@@ -2890,6 +3276,7 @@ mod tests {
                 args,
                 env: vec![secret("API_TOKEN", value)],
                 sandbox: None,
+                limits: Default::default(),
             },
         };
         st.save_mcp_server(&input(vec!["pkg-a".into()], Some("t0k")), None)
@@ -2927,6 +3314,7 @@ mod tests {
                 args: vec![],
                 env: vec![],
                 sandbox,
+                limits: Default::default(),
             },
         }
     }
@@ -2936,6 +3324,44 @@ mod tests {
             McpTransport::Stdio { sandbox, .. } => sandbox.clone(),
             _ => panic!("not stdio"),
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn full_access_needs_the_trust_tick_and_the_limits_are_kept() {
+        let no_tick = stdio_input(Some(SandboxInput::Unsandboxed { trusted: false }));
+        let e = config_from_input(&no_tick, |_| false, true).unwrap_err();
+        assert!(format!("{e:?}").contains("I trust this program"), "{e:?}");
+        let mut ticked = stdio_input(Some(SandboxInput::Unsandboxed { trusted: true }));
+        if let TransportInput::Stdio { limits, .. } = &mut ticked.transport {
+            limits.memory_mb = Some(2048);
+            limits.call_seconds = Some(30);
+        }
+        let (cfg, _) = config_from_input(&ticked, |_| false, true).unwrap();
+        assert_eq!(
+            (cfg.memory_limit_mb, cfg.request_timeout_ms),
+            (2048, 30_000)
+        );
+        // Left out, the defaults: 1 GB and 2 minutes.
+        let (cfg, _) = config_from_input(
+            &stdio_input(Some(SandboxInput::Unsandboxed { trusted: true })),
+            |_| false,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            (cfg.memory_limit_mb, cfg.request_timeout_ms),
+            (1024, 120_000)
+        );
+        // The launch dialog says what it is stopped at.
+        let text = LaunchRequest::of(&cfg).unwrap().dialog_text();
+        assert!(text.contains("1024 MB") && text.contains("120 s"), "{text}");
+        // A limit the config refuses is refused where it is saved.
+        let mut zero = stdio_input(Some(SandboxInput::Unsandboxed { trusted: true }));
+        if let TransportInput::Stdio { limits, .. } = &mut zero.transport {
+            limits.memory_mb = Some(0);
+        }
+        assert!(config_from_input(&zero, |_| false, true).is_err());
     }
 
     #[cfg(unix)]
@@ -2954,7 +3380,7 @@ mod tests {
             other => panic!("{other:?}"),
         }
         let (cfg, _) = config_from_input(
-            &stdio_input(Some(SandboxInput::Unsandboxed)),
+            &stdio_input(Some(SandboxInput::Unsandboxed { trusted: true })),
             |_| false,
             true,
         )
@@ -2970,7 +3396,7 @@ mod tests {
         let edited = |args: &[&str], sb: dn_tools::StdioSandbox| {
             let mut c = McpServerConfig::stdio(
                 "notes",
-                "/nonexistent/demios-test-mcp",
+                "/nonexistent/almend-test-mcp",
                 args.iter().map(|a| a.to_string()).collect(),
             );
             if let McpTransport::Stdio { sandbox, .. } = &mut c.transport {
@@ -3145,6 +3571,7 @@ mod tests {
                         args: vec![],
                         env: vec![],
                         sandbox: Some(sandboxed_input(&[], &[read])),
+                        limits: Default::default(),
                     },
                 },
                 None,
