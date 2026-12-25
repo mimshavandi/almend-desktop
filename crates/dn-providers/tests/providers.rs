@@ -70,6 +70,7 @@ fn with_tool_history(mut req: ChatRequest, call_id: &str) -> ChatRequest {
         tool_call_id: None,
         web_citations: vec![],
         search_suggestions: None,
+        provider_state: None,
     });
     req.messages.push(ChatMessage {
         role: Role::Tool,
@@ -80,6 +81,7 @@ fn with_tool_history(mut req: ChatRequest, call_id: &str) -> ChatRequest {
         tool_call_id: Some(call_id.into()),
         web_citations: vec![],
         search_suggestions: None,
+        provider_state: None,
     });
     req
 }
@@ -760,6 +762,7 @@ async fn anthropic_chosen_thinking_holds_on_a_tool_continuation() {
     let srv = serve(vec![
         Reply::sse("anthropic/thinking_tool_call.sse"),
         Reply::sse("anthropic/text.sse"),
+        Reply::sse("anthropic/text.sse"),
     ])
     .await;
     let p = build(cfg("anthropic", ProviderKind::Anthropic, &srv.base)).unwrap();
@@ -769,9 +772,19 @@ async fn anthropic_chosen_thinking_holds_on_a_tool_continuation() {
     let evs = collect(&*p, req.clone()).await.unwrap();
     let c = calls(&evs);
     assert_eq!(c.len(), 1);
-    let evs2 = collect(&*p, with_tool_history(req, &c[0].id))
-        .await
-        .unwrap();
+    // The thinking comes back as in-memory state on the assistant turn, not in the ids.
+    assert_eq!(c[0].id, "toolu_REDACTED01");
+    let state = evs
+        .iter()
+        .find_map(|e| match e {
+            StreamEvent::ProviderState { state } => Some(state.clone()),
+            _ => None,
+        })
+        .expect("provider state");
+    let mut req2 = with_tool_history(req.clone(), &c[0].id);
+    let turn = req2.messages.len() - 2;
+    req2.messages[turn].provider_state = Some(state.clone());
+    let evs2 = collect(&*p, req2.clone()).await.unwrap();
     assert_eq!(
         done(&evs2).1.thinking,
         Some(dn_core::chat::ThinkingLevel::High)
@@ -779,17 +792,33 @@ async fn anthropic_chosen_thinking_holds_on_a_tool_continuation() {
     let b = &srv.requests()[1].body;
     assert_eq!(b["thinking"]["type"], "adaptive");
     assert_eq!(b["output_config"]["effort"], "high");
-    let turn = &b["messages"][1];
-    assert_eq!(turn["role"], "assistant");
-    assert_eq!(turn["content"][0]["type"], "thinking");
-    assert_eq!(turn["content"][0]["thinking"], "Need the weather.");
-    assert_eq!(turn["content"][0]["signature"], "c2lnLVJFREFDVEVE");
-    assert_eq!(turn["content"][1]["type"], "tool_use");
-    assert_eq!(turn["content"][1]["id"], "toolu_REDACTED01");
+    let t = &b["messages"][1];
+    assert_eq!(t["role"], "assistant");
+    assert_eq!(t["content"][0]["type"], "thinking");
+    assert_eq!(t["content"][0]["thinking"], "Need the weather.");
+    assert_eq!(t["content"][0]["signature"], "c2lnLVJFREFDVEVE");
+    assert_eq!(t["content"][1]["type"], "tool_use");
+    assert_eq!(t["content"][1]["id"], "toolu_REDACTED01");
     assert_eq!(
         b["messages"][2]["content"][0]["tool_use_id"],
         "toolu_REDACTED01"
     );
+    // It never serializes, so it can't reach storage or an export.
+    let json = serde_json::to_string(&req2.messages[turn]).unwrap();
+    assert!(!json.contains("Need the weather"), "{json}");
+    // Another model's state isn't read: without it the continuation can't think, and says so.
+    let mut other = state;
+    other.model_id = "claude-opus-4-6".into();
+    let mut req3 = with_tool_history(req, &c[0].id);
+    req3.messages[turn].provider_state = Some(other);
+    let evs3 = collect(&*p, req3).await.unwrap();
+    assert_eq!(
+        done(&evs3).1.thinking,
+        Some(dn_core::chat::ThinkingLevel::Off)
+    );
+    let b3 = &srv.requests()[2].body;
+    assert_eq!(b3["thinking"]["type"], "disabled");
+    assert_eq!(b3["messages"][1]["content"][0]["type"], "tool_use");
 }
 
 /// Structured output keeps its format next to the effort of a model that always thinks.

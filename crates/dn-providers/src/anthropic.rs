@@ -9,7 +9,8 @@ use crate::{emit, finish_tool_args, send_done, web_search};
 use dn_core::CoreError;
 use dn_core::chat::ThinkingLevel;
 use dn_core::chat::{
-    ChatModel, ChatRequest, EventStream, FinishReason, Role, StreamEvent, ToolCall, Usage,
+    ChatMessage, ChatModel, ChatRequest, EventStream, FinishReason, ProviderState, Role,
+    StreamEvent, ToolCall, Usage,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -24,42 +25,24 @@ const DEFAULT_MAX_TOKENS: u32 = 8192;
 /// setting must fail clearly.
 const OPTIONAL: &[OptionalParam] = &[OptionalParam::new("temperature")];
 
-/// A turn's signed thinking blocks ride in its first tool call's id, after this separator
-/// and hex-encoded, because dn-core messages can't hold them. Anthropic needs them back on
-/// the tool-result continuation to keep thinking there.
-const THOUGHTS_SEP: char = '~';
-
-fn split_id(id: &str) -> (&str, Vec<Value>) {
-    let Some((base, hex)) = id.split_once(THOUGHTS_SEP) else {
-        return (id, vec![]);
+/// The signed thinking blocks this provider and model left on an assistant turn
+/// ([`ChatMessage::provider_state`], in memory only): Anthropic needs them back on the
+/// tool-result continuation to keep thinking there. Another provider's or model's state is
+/// ignored, and only thinking blocks are taken.
+fn thoughts_of(inner: &Inner, model: &str, m: &ChatMessage) -> Vec<Value> {
+    let Some(st) = &m.provider_state else {
+        return vec![];
     };
-    let bytes: Option<Vec<u8>> = (0..hex.len())
-        .step_by(2)
-        .map(|i| {
-            hex.get(i..i + 2)
-                .and_then(|b| u8::from_str_radix(b, 16).ok())
-        })
-        .collect();
-    let blocks = bytes
-        .and_then(|b| serde_json::from_slice::<Vec<Value>>(&b).ok())
-        .unwrap_or_default()
-        .into_iter()
-        // Only thinking goes back this way, whatever the id holds.
-        .filter(|b| matches!(b["type"].as_str(), Some("thinking" | "redacted_thinking")))
-        .collect();
-    (base, blocks)
-}
-
-fn join_id(id: &str, thoughts: &[Value]) -> String {
-    use std::fmt::Write;
-    let json = serde_json::to_vec(thoughts).expect("json");
-    let mut s = String::with_capacity(id.len() + 1 + json.len() * 2);
-    s.push_str(id);
-    s.push(THOUGHTS_SEP);
-    for b in json {
-        let _ = write!(s, "{b:02x}");
+    if st.provider_id != inner.id() || st.model_id != model {
+        return vec![];
     }
-    s
+    st.data
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|b| matches!(b["type"].as_str(), Some("thinking" | "redacted_thinking")))
+        .cloned()
+        .collect()
 }
 
 fn headers(inner: &Inner, accept: &str) -> Vec<(&'static str, String)> {
@@ -111,27 +94,21 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
                 vec![json!({"type": "text", "text": text})],
             ),
             Role::Assistant => {
-                let mut blocks = Vec::new();
-                let mut uses = Vec::new();
-                for c in &m.tool_calls {
-                    let (id, thoughts) = split_id(&c.id);
-                    // The turn's thinking goes first, as it was written.
-                    blocks.extend(thoughts);
-                    uses.push(
-                        json!({"type": "tool_use", "id": id, "name": c.name, "input": c.arguments}),
-                    );
-                }
+                // The turn's thinking goes first, as it was written.
+                let mut blocks = thoughts_of(inner, model, m);
                 if !text.is_empty() {
                     blocks.push(json!({"type": "text", "text": text}));
                 }
-                blocks.extend(uses);
+                for c in &m.tool_calls {
+                    blocks.push(json!({"type": "tool_use", "id": c.id, "name": c.name, "input": c.arguments}));
+                }
                 push(&mut messages, "assistant", blocks);
             }
             Role::Tool => push(
                 &mut messages,
                 "user",
                 vec![json!({"type": "tool_result",
-                    "tool_use_id": split_id(m.tool_call_id.as_deref().unwrap_or_default()).0,
+                    "tool_use_id": m.tool_call_id.clone().unwrap_or_default(),
                     "content": text})],
             ),
         }
@@ -154,14 +131,16 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
         }
     }
     // A tool-result continuation thinks only when the turn's signed thinking blocks came
-    // back with it (in its tool call ids): Anthropic refuses thinking without them.
+    // back with it: Anthropic refuses thinking without them. They are kept in memory only,
+    // so after a restart the continuation of a model that can turn thinking off runs
+    // without it, and `Usage.thinking` says so.
     let continuing_tools = req.messages.last().is_some_and(|m| m.role == Role::Tool);
     let carried = req
         .messages
         .iter()
         .rev()
         .find(|m| m.role == Role::Assistant)
-        .is_some_and(|m| m.tool_calls.iter().any(|c| !split_id(&c.id).1.is_empty()));
+        .is_some_and(|m| !m.tool_calls.is_empty() && !thoughts_of(inner, model, m).is_empty());
     let mode = claude_thinking(model);
     let effort = inner.cfg.reasoning.effort(req);
     // A per-chat level (checked in `run`) is used as it is; without one the caller
@@ -489,12 +468,6 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
                     match blocks.remove(&idx) {
                         Some(Block::Thinking(b)) => thoughts.push(b),
                         Some(Block::Tool { id, name, json }) => {
-                            // The first call carries the turn's thinking.
-                            let id = if any_call || thoughts.is_empty() {
-                                id
-                            } else {
-                                join_id(&id, &thoughts)
-                            };
                             any_call = true;
                             let call = ToolCall {
                                 id,
@@ -547,6 +520,15 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
             finish = FinishReason::ToolCalls;
         }
         citations.send(&tx).await?;
+        // The continuation of a turn with tool calls needs its thinking back.
+        if any_call && !thoughts.is_empty() {
+            let state = ProviderState {
+                provider_id: id.clone(),
+                model_id: model.clone(),
+                data: Value::Array(thoughts),
+            };
+            emit(&tx, StreamEvent::ProviderState { state }).await?;
+        }
         usage.thinking = level;
         send_done(&tx, finish, usage).await;
         Ok(())

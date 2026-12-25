@@ -314,6 +314,45 @@ async fn runs_a_two_step_tool_chain() {
     );
 }
 
+/// The provider's in-memory state for a turn rides on that assistant turn into its
+/// continuation, and nowhere else.
+#[tokio::test]
+async fn provider_state_goes_back_with_its_turn() {
+    let state = dn_core::chat::ProviderState {
+        provider_id: "anthropic".into(),
+        model_id: "m".into(),
+        data: json!([{"type": "thinking", "thinking": "t", "signature": "s"}]),
+    };
+    let model = ScriptedModel::new(vec![
+        vec![
+            call("c1", "read", json!({"path": "/nope"})),
+            StreamEvent::ProviderState {
+                state: state.clone(),
+            },
+            done(FinishReason::ToolCalls, 1, 1),
+        ],
+        vec![text("Done."), done(FinishReason::Stop, 1, 1)],
+    ]);
+    run_loop(
+        &model,
+        &NotesTools::default(),
+        &cfg(),
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    let msgs = &model.requests()[1].messages;
+    let turn = msgs
+        .iter()
+        .rev()
+        .find(|m| m.role == Role::Assistant)
+        .unwrap();
+    assert_eq!(turn.provider_state, Some(state));
+    assert!(msgs.iter().filter(|m| m.provider_state.is_some()).count() == 1);
+}
+
 #[tokio::test]
 async fn tool_errors_go_back_to_the_model() {
     let model = ScriptedModel::new(vec![
@@ -730,6 +769,7 @@ async fn ids_already_in_history_are_never_reused() {
             tool_call_id: None,
             web_citations: vec![],
             search_suggestions: None,
+            provider_state: None,
         });
         h.push(ChatMessage {
             role: Role::Tool,
@@ -738,6 +778,7 @@ async fn ids_already_in_history_are_never_reused() {
             tool_call_id: Some(id.into()),
             web_citations: vec![],
             search_suggestions: None,
+            provider_state: None,
         });
     }
     let model = ScriptedModel::new(vec![

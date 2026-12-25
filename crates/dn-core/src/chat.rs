@@ -58,6 +58,20 @@ pub struct ChatMessage {
     /// model. At most [`MAX_SEARCH_SUGGESTIONS`] bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search_suggestions: Option<String>,
+    /// What the provider that wrote this assistant turn needs back on the same turn's
+    /// continuation (Anthropic's signed thinking blocks). In memory only: never stored,
+    /// exported or serialized, and read only by the provider and model that made it.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub provider_state: Option<ProviderState>,
+}
+
+/// See [`ChatMessage::provider_state`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProviderState {
+    pub provider_id: String,
+    pub model_id: String,
+    pub data: serde_json::Value,
 }
 
 /// The largest [`ChatMessage::search_suggestions`] kept (64 KiB); a larger one is refused.
@@ -72,6 +86,7 @@ impl ChatMessage {
             tool_call_id: None,
             web_citations: vec![],
             search_suggestions: None,
+            provider_state: None,
         }
     }
 }
@@ -311,6 +326,13 @@ pub enum StreamEvent {
     /// [`ChatMessage::search_suggestions`].
     SearchSuggestions {
         html: String,
+    },
+    /// The [`ChatMessage::provider_state`] of this assistant turn. Its content is never
+    /// serialized.
+    ProviderState {
+        #[serde(skip)]
+        #[cfg_attr(feature = "ts", ts(skip))]
+        state: ProviderState,
     },
     Done {
         finish_reason: FinishReason,
