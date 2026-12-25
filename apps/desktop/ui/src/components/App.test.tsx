@@ -1681,10 +1681,25 @@ describe("App", () => {
     expect(screen.getByText("5.0 KB so far")).toBeTruthy();
     fireEvent.click(screen.getByTestId("run-stop"));
     await waitFor(() => expect(stops).toBe(1));
-    // When the call is complete the note goes (the tool card takes over).
+    // When the call is complete the note goes and stays away while the tool runs, longer than the
+    // quiet time (the tool card says it is running).
     act(() => emit({ type: "tool_call_started", message_id: "id-3", call_id: "c1", name: "artifact_update", arguments: {} }));
     await waitFor(() => expect(screen.queryByTestId("stream-note")).toBeNull());
-  }, 15000);
+    await new Promise((r) => setTimeout(r, 3600));
+    expect(screen.queryByTestId("stream-note")).toBeNull();
+  }, 20000);
+
+  it("a call written before any word is named too (#1541)", async () => {
+    const { api, emit } = fakeApi();
+    render(<App api={api} />);
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "make it" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await screen.findByTestId("run-progress");
+    act(() => emit({ type: "tool_call_progress", message_id: "id-3", name: "artifact_create", bytes: 700 }));
+    expect(await screen.findByText("Writing a call to artifact_create…")).toBeTruthy();
+    expect(screen.queryByTestId("run-progress")).toBeNull();
+  });
 
   it("a retry shows its answer's progress at once, and a second press meanwhile does nothing", async () => {
     const { api, emit, msgs } = fakeApi();

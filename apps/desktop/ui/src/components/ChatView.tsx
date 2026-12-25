@@ -953,7 +953,7 @@ export function Message({
       data-testid="message-assistant"
       data-status={m.status}
     >
-      {text === "" && streaming && calls.length === 0 ? (
+      {text === "" && streaming && calls.length === 0 && activity?.writing == null ? (
         <RunProgress
           summarising={summarising}
           activity={activity}
@@ -969,9 +969,11 @@ export function Message({
         )
       )}
       {/* The answer has started (or a call is under way) and nothing shows what is happening. */}
-      {streaming && (text !== "" || calls.length > 0) && !calls.some((c) => c.status === "running") && (
-        <StreamNote activity={activity ?? null} onStop={onStop} />
-      )}
+      {streaming &&
+        (text !== "" || calls.length > 0 || activity?.writing != null) &&
+        !calls.some((c) => c.status === "running") && (
+          <StreamNote activity={activity ?? null} summarising={summarising} onStop={onStop} />
+        )}
       {blocks.map((c) => (
         <InlineBlock
           key={c.call_id}

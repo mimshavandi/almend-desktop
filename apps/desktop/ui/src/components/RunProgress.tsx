@@ -102,21 +102,39 @@ export function formatSize(bytes: number): string {
  * or nothing has arrived for a few seconds. Both come from real events and clocks; nothing
  * shows while words are arriving. Stop is offered because a long wait is the time a person wants it.
  */
-export function StreamNote({ activity, onStop }: { activity: RunActivity | null; onStop?: (() => void) | undefined }) {
+export function StreamNote({
+  activity,
+  summarising = false,
+  onStop,
+}: {
+  activity: RunActivity | null;
+  /** The earlier messages are being summarised (between steps of this answer). */
+  summarising?: boolean;
+  onStop?: (() => void) | undefined;
+}) {
   const now = useNow();
   if (activity === null) return null;
   const idle = now - activity.lastAt;
   const writing = activity.writing;
-  if (writing === null && idle < MID_QUIET_SECONDS * 1000) return null;
+  const quiet = idle >= MID_QUIET_SECONDS * 1000;
+  if (!summarising && writing === null && !quiet) return null;
   return (
-    <span className="thinking run-progress" data-testid="stream-note" data-stage={writing !== null ? "writing" : "quiet"}>
+    <span className="thinking run-progress" data-testid="stream-note" data-stage={summarising ? "summarising" : writing !== null ? "writing" : "quiet"}>
       <LoaderCircle {...ICON} className="dn-spin run-spinner" aria-hidden="true" />
       <span className="run-title" role="status">
-        {writing !== null ? `Writing a call to ${writing.name}…` : "Waiting for the model…"}
+        {summarising
+          ? "Summarising earlier messages…"
+          : writing !== null
+            ? `Writing a call to ${writing.name}…`
+            : "Waiting for the model…"}
       </span>
-      <span className="dn-help">
-        {writing !== null ? `${formatSize(writing.bytes)} so far` : `Nothing new for ${formatWait(idle)}`}
-      </span>
+      {!summarising && (
+        <span className="dn-help">
+          {writing !== null
+            ? `${formatSize(writing.bytes)} so far${quiet ? ` · nothing new for ${formatWait(idle)}` : ""}`
+            : `Nothing new for ${formatWait(idle)}`}
+        </span>
+      )}
       {onStop !== undefined && (
         <Button size="sm" variant="secondary" onClick={onStop} aria-label="Stop this answer" data-testid="run-stop">
           Stop

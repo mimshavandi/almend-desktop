@@ -208,6 +208,14 @@ describe("chatReducer", () => {
       expect(s.activity?.writing).toBeNull();
     });
 
+    it("words arriving again end a call that was being written (#1541)", () => {
+      let s = started(1000);
+      s = chatReducer(s, { kind: "event", event: { type: "tool_call_progress", message_id: "a1", name: "x", bytes: 300 }, at: 2000 });
+      expect(s.activity?.writing).not.toBeNull();
+      s = chatReducer(s, { kind: "event", event: delta("More words", "a1", 0), at: 3000 });
+      expect(s.activity?.writing).toBeNull();
+    });
+
     it("ends with the answer, and when the turn fails", () => {
       const s = chatReducer(started(1000), { kind: "event", event: done(), at: 2000 });
       expect(s.activity).toBeNull();

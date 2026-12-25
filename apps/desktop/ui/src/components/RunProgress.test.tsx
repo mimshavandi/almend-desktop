@@ -144,6 +144,20 @@ describe("StreamNote (#1541)", () => {
     expect(screen.getByText("4.2 KB so far")).toBeTruthy();
   });
 
+  it("a call being written that then goes silent says so, with the size", () => {
+    render(<StreamNote activity={{ ...a, writing: { name: "artifact_update", bytes: 5120 } }} />);
+    expect(screen.getByText("5.0 KB so far")).toBeTruthy();
+    tick(20_000);
+    expect(screen.getByText("5.0 KB so far · nothing new for 20 seconds")).toBeTruthy();
+  });
+
+  it("says Summarising while the earlier messages are summarised between steps", () => {
+    render(<StreamNote activity={a} summarising />);
+    expect(screen.getByTestId("stream-note").getAttribute("data-stage")).toBe("summarising");
+    expect(screen.getByText("Summarising earlier messages…")).toBeTruthy();
+    expect(screen.queryByText(/Waiting for the model/)).toBeNull();
+  });
+
   it("offers Stop, and announces only the title, not the running count", () => {
     const stop = vi.fn();
     render(<StreamNote activity={a} onStop={stop} />);
