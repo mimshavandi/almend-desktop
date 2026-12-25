@@ -922,8 +922,8 @@ fn repeat_steer(tool: &str) -> String {
          artifact with artifact_view and make a smaller change."
             .into()
     } else {
-        "Not run: an identical call was already made and its result is unchanged. Don't repeat \
-         it: use that result, or try a different call."
+        "Not run: an identical call was already made. Don't repeat it: use its result, or try a \
+         different call."
             .into()
     }
 }
