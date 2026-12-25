@@ -26,6 +26,7 @@ pub mod helper;
 mod pdf;
 mod raw;
 
+#[cfg(feature = "client")]
 pub use helper::{Client, Limits, helper_path};
 
 use serde::{Deserialize, Serialize};

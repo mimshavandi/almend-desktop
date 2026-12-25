@@ -1686,6 +1686,7 @@ dependencies = [
 name = "dn-docs"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "dn-sandbox",
  "flate2",
  "pdf-extract",

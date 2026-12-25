@@ -41,7 +41,9 @@ function main(argv) {
   const explicitTarget = i >= 0 ? argv[i + 1] : undefined;
   if (i >= 0 && !explicitTarget) throw new Error("--target needs a triple");
   const triple = explicitTarget ?? hostTriple(execFileSync("rustc", ["-vV"], { encoding: "utf8" }));
-  const args = ["build", "--release", "--locked", "-p", PACKAGE, "--bin", NAME];
+  // Without the app's client (dn-docs `client` feature): the helper links no random source or
+  // process-watching code.
+  const args = ["build", "--release", "--locked", "-p", PACKAGE, "--bin", NAME, "--no-default-features"];
   if (explicitTarget) args.push("--target", explicitTarget);
   execFileSync("cargo", args, { cwd: root, stdio: "inherit" });
   const from = builtPath(triple, explicitTarget !== undefined);

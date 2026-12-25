@@ -9,6 +9,8 @@ rust-version.workspace = true
 description = "Text from PDF and Word (DOCX) files, with limits, for a chat to read (bytes in, text out)."
 
 [dependencies]
+# The reply token (`aws_lc_rs::rand`, the system's random source): the app's client only.
+aws-lc-rs = { workspace = true, optional = true }
 flate2 = "1"
 # Reads the text of a PDF. Re-exports lopdf, which this crate uses to look at a file's streams
 # before extracting (docs/dependencies.md).
@@ -17,7 +19,7 @@ pdf-extract = "=0.12.1"
 quick-xml = { version = "0.42", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
-sysinfo.workspace = true
+sysinfo = { workspace = true, optional = true }
 thiserror.workspace = true
 unicode-normalization.workspace = true
 zip = { version = "9", default-features = false, features = ["deflate"] }
@@ -30,7 +32,13 @@ rustix = { version = "1.1", features = ["process", "stdio"] }
 # On Windows the helper runs in a job object with a hard memory limit (dn-sandbox's approved
 # job, #1199).
 [target.'cfg(windows)'.dependencies]
-dn-sandbox = { path = "../dn-sandbox", version = "0.1.0" }
+dn-sandbox = { path = "../dn-sandbox", version = "0.1.0", optional = true }
+
+# `client`: the app's side, which runs the helper. The helper binary is built without it
+# (`scripts/package/stage-docs.mjs`), so it links none of them.
+[features]
+default = ["client"]
+client = ["dep:aws-lc-rs", "dep:dn-sandbox", "dep:sysinfo"]
 
 [dev-dependencies]
 dn-sandbox = { path = "../dn-sandbox", version = "0.1.0" }
