@@ -38,7 +38,7 @@ import {
 import { markArtifact } from "../artifactMarks";
 import { addTab, closeTab, tabsAfterLoad } from "../artifactTabs";
 import { autoRepairs, liveVersions } from "../autoRepair";
-import { LEVEL_WORDS, alwaysThinks, effectiveLevel, levelsFor, startingLevel } from "../thinking";
+import { LEVEL_WORDS, alwaysThinks, wordFor, effectiveLevel, levelsFor, startingLevel } from "../thinking";
 import { onHubDownloadFinished } from "../hubDownloads";
 import { chatModel, chatModelReady, describeModel, modelName, providerName } from "../models";
 import { artifactFrameUrl, isMac, mod } from "../platform";
@@ -247,9 +247,12 @@ function Shell({
   const pickModelRef = useRef<(ref: string, id: Id | null) => Promise<void>>(async () => undefined);
   // The chat's own model can't answer (gone, or no key): the error offers the picker (#878).
   const [modelGone, setModelGone] = useState(false);
+  // The error is a saved thinking level this version can't read: the message offers a reset to Auto.
+  const [thinkingStuck, setThinkingStuck] = useState(false);
   const failed = (e: unknown) => {
     setError(errorMessage(e));
     setModelGone(isIpcError(e) && MODEL_GONE.includes(e.code));
+    setThinkingStuck(isIpcError(e) && e.code === "thinking_unreadable");
     const c = isIpcError(e) ? e.consent : undefined;
     setConsent(c?.server_id != null ? { server_id: c.server_id, name: c.name } : null);
   };
@@ -603,6 +606,7 @@ function Shell({
       void refreshArtifacts(id);
       setSkill(null);
       setThinking(null);
+      setThinkingStuck(false);
       thinkingPicks.current = 0;
       setAnswerSkills({});
       if (id !== null) {
@@ -612,7 +616,9 @@ function Shell({
             if (openIdRef.current === id && thinkingPicks.current === 0) setThinking(l);
           })
           .catch((e: unknown) => {
-            if (openIdRef.current === id) setError(`Couldn't read this chat's thinking level. ${errorMessage(e)}`);
+            if (openIdRef.current !== id) return;
+            setError(`Couldn't read this chat's thinking level. ${errorMessage(e)}`);
+            setThinkingStuck(isIpcError(e) && e.code === "thinking_unreadable");
           });
         void api
           .getChatSkill(id)
@@ -825,11 +831,26 @@ function Shell({
     void open(null);
   }, [open]);
 
+  // A level the chat's model doesn't have was dropped by the engine (#1578): the screen goes to Auto and says so.
+  const sayThinkingDropped = useCallback(
+    (level: ThinkingLevel, conversationId: Id | null, modelRef: string | null) => {
+      if (conversationId === null || openIdRef.current === conversationId) {
+        thinkingPicks.current += 1;
+        setThinking(null);
+      }
+      const name = describeModel(modelRef, catalog)?.text ?? "this model";
+      toast({ tone: "info", title: `${LEVEL_WORDS[level]} thinking isn't available for ${name}. Using Auto.` });
+    },
+    [toast, catalog],
+  );
   const noteAnswerSkill = useCallback((turn: TurnStarted) => {
     const label = turn.skill;
     if (label !== null) setAnswerSkills((m) => ({ ...m, [turn.assistant_message.id]: label }));
     if (turn.grants_reset) toast({ tone: "info", title: "Allowed tools were reset because the model changed" });
-  }, [toast]);
+    if (turn.thinking_dropped !== undefined) {
+      sayThinkingDropped(turn.thinking_dropped, turn.assistant_message.conversation_id, turn.assistant_message.model);
+    }
+  }, [toast, sayThinkingDropped]);
 
   const send = useCallback(
     async (text: string): Promise<boolean> => {
@@ -1364,37 +1385,24 @@ function Shell({
     chat.conversationId === null ? (pendingModel ?? model) : (activeConversation?.model ?? model);
   const pickModel = async (ref: string, id: Id | null = chat.conversationId) => {
     const name = describeModel(ref, catalog)?.text ?? ref;
-    // The level this chat had, if the new model doesn't have it (#1548): dropped before the switch, so
-    // the engine never holds a level for a model that lacks it, and put back if the switch fails.
-    let dropped: ThinkingLevel | null = null;
     try {
-      const own = id === null ? thinking : await api.getChatThinking(id);
-      if (own !== null && !levelsFor(catalog, ref).includes(own)) {
-        if (id !== null) await api.setChatThinking(id, null);
-        dropped = own;
-      }
       if (id === null) {
         setPendingModel(ref);
+        // A chat that isn't made yet holds its pick on screen only: a level the new model lacks goes now.
+        if (thinking !== null && !levelsFor(catalog, ref).includes(thinking)) {
+          sayThinkingDropped(thinking, null, ref);
+        }
       } else {
+        // The engine drops a level the new model doesn't have, in the same step as the switch.
         const r = await api.setChatModel(id, ref);
         await refreshConversations();
         if (r.grants_reset) toast({ tone: "info", title: "Allowed tools were reset because the model changed" });
+        if (r.thinking_dropped !== undefined) sayThinkingDropped(r.thinking_dropped, id, ref);
       }
       setError(null);
       setConsent(null);
-      if (dropped !== null) {
-        if (id === null || openIdRef.current === id) setThinking(null);
-        toast({ tone: "info", title: `${LEVEL_WORDS[dropped]} thinking isn't available for ${name}. Using Auto.` });
-      }
       setAnnounce(`Switched this chat to ${name}.`);
     } catch (e) {
-      if (dropped !== null && id !== null) {
-        try {
-          await api.setChatThinking(id, dropped);
-        } catch (restore) {
-          toast({ tone: "error", title: `Couldn't put the thinking level back. ${errorMessage(restore)}` });
-        }
-      }
       failed(e);
       if (isIpcError(e) && e.consent?.server_id != null) {
         setPendingSwitch({ ref, id });
@@ -1413,15 +1421,34 @@ function Shell({
   const chooseThinking = async (level: ThinkingLevel | null) => {
     const id = chat.conversationId;
     const before = thinking;
-    thinkingPicks.current += 1;
+    const pick = (thinkingPicks.current += 1);
     setThinking(level);
-    setAnnounce(`Thinking level: ${level === null ? "Auto" : LEVEL_WORDS[level]}. It applies from the next answer.`);
+    setAnnounce(
+      `Thinking level: ${level === null ? "Auto" : wordFor(level, modelLevels)}. It applies from the next answer.`,
+    );
     if (id === null) return;
     try {
       await api.setChatThinking(id, level);
     } catch (e) {
-      if (openIdRef.current === id) setThinking(before);
+      // Back only if no newer pick or switch has changed it since.
+      if (openIdRef.current === id && thinkingPicks.current === pick) setThinking(before);
       setError(`Couldn't save the thinking level. ${errorMessage(e)}`);
+    }
+  };
+  // The saved level can't be read: Auto clears it, so the chat can be sent again.
+  const resetThinking = async () => {
+    const id = chat.conversationId;
+    if (id === null) return;
+    try {
+      await api.setChatThinking(id, null);
+      if (openIdRef.current === id) {
+        thinkingPicks.current += 1;
+        setThinking(null);
+        setThinkingStuck(false);
+        setError(null);
+      }
+    } catch (e) {
+      setError(`Couldn't reset the thinking level. ${errorMessage(e)}`);
     }
   };
   // "Use for new chats" in the chat's model picker: the New chats slot gets this model.
@@ -1746,6 +1773,8 @@ function Shell({
             error={error}
             consent={consent}
             modelGone={modelGone}
+            thinkingStuck={thinkingStuck}
+            onResetThinking={() => void resetThinking()}
             onAllowConsent={() => setConsentOpen(true)}
             onChooseLocal={() => goSettings({ section: "models", tab: "device" })}
             composerRef={composerRef}

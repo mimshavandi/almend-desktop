@@ -367,6 +367,8 @@ export interface ChatSummary {
 export interface ModelSwitched {
   /** "Allow for this chat" answers ended: the UI says so. */
   grants_reset: boolean;
+  /** The chat's thinking level, dropped because the new model doesn't have it (#1578). */
+  thinking_dropped?: ThinkingLevel;
 }
 
 export interface TurnStarted {
@@ -377,6 +379,8 @@ export interface TurnStarted {
   skill: string | null;
   /** "Allow for this chat" answers were dropped: this turn uses another model or provider. */
   grants_reset: boolean;
+  /** The chat's thinking level, dropped because this turn's model doesn't have it (#1578). */
+  thinking_dropped?: ThinkingLevel;
   /** For an edit: a new version, or (versions off) the message and what followed were replaced. */
   edit?: "version" | "replaced";
 }

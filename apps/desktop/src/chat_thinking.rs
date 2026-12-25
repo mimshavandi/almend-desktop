@@ -3,8 +3,10 @@
 //! copied into a chat's row when the chat is made, so a later change of it touches no chat. The level is used
 //! as it is: `ChatRequest::thinking` wins over the reasoning policy.
 
+use crate::error::{IpcError, IpcResult};
 use dn_core::Id;
 use dn_core::chat::ThinkingLevel;
+use dn_core::model::ModelRef;
 use dn_store::{Connection, Result};
 use rusqlite::{OptionalExtension, params};
 
@@ -59,6 +61,71 @@ pub fn chat_thinking(conn: &Connection, conversation_id: Id) -> Result<Option<Th
             ))
         }),
     }
+}
+
+/// The error code of a saved level this version can't read (the person resets it to Auto).
+pub const UNREADABLE: &str = "thinking_unreadable";
+
+/// The chat's level for the screen and for a turn: a saved word that isn't a level is an error
+/// that says how to get out (the picker's Auto), never read as another level.
+pub fn read(conn: &Connection, conversation_id: Id) -> IpcResult<Option<ThinkingLevel>> {
+    match chat_thinking(conn, conversation_id) {
+        Err(dn_store::StoreError::Invalid(_)) => Err(IpcError::new(
+            UNREADABLE,
+            "The thinking level saved for this chat isn't one this version of Almend knows. Reset it to Auto.",
+        )),
+        other => Ok(other?),
+    }
+}
+
+/// A level the model doesn't have is not saved for it: the choice is checked where it is made.
+pub fn check_choice(model: Option<&ModelRef>, level: Option<ThinkingLevel>) -> IpcResult<()> {
+    let Some(level) = level else {
+        return Ok(());
+    };
+    let Some(model) = model else {
+        return Err(IpcError::invalid(
+            "Choose a model for this chat before choosing a thinking level.",
+        ));
+    };
+    if crate::models::thinking_levels_of(model).contains(&level) {
+        return Ok(());
+    }
+    Err(IpcError::invalid(format!(
+        "{level:?} thinking isn't available for {model}."
+    )))
+}
+
+/// The person's pick for a chat (`None` = Auto): the chat must exist, and the level must be one
+/// the chat's model has (its own model, else the one the Chat slot would give it).
+pub fn choose(
+    state: &crate::state::AppState,
+    conversation_id: Id,
+    level: Option<ThinkingLevel>,
+) -> IpcResult<()> {
+    // The model is read first: `chat_model` takes the database itself.
+    dn_store::chat::get_conversation(&*state.db()?, conversation_id)?;
+    let model = crate::chat::chat_model(state, conversation_id)?
+        .or_else(|| state.settings().ok().and_then(|s| s.slot("chat")));
+    check_choice(model.as_ref(), level)?;
+    Ok(set_chat_thinking(&*state.db()?, conversation_id, level)?)
+}
+
+/// Forgets the chat's level when `model` doesn't have it, and returns it so the screen can say so.
+/// A level that can't be read is left for [`read`] to refuse.
+pub fn drop_unlisted(
+    conn: &Connection,
+    conversation_id: Id,
+    model: &ModelRef,
+) -> IpcResult<Option<ThinkingLevel>> {
+    let Ok(Some(level)) = chat_thinking(conn, conversation_id) else {
+        return Ok(None);
+    };
+    if crate::models::thinking_levels_of(model).contains(&level) {
+        return Ok(None);
+    }
+    set_chat_thinking(conn, conversation_id, None)?;
+    Ok(Some(level))
 }
 
 /// Saves (or, with `None`, clears) the level for a chat.

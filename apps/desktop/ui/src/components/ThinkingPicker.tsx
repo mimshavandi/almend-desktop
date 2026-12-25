@@ -5,7 +5,7 @@
 import * as RMenu from "@radix-ui/react-dropdown-menu";
 import { Brain, Check, ChevronDown } from "lucide-react";
 import type { ThinkingLevel } from "../ipc/types";
-import { AUTO_HELP, LEVEL_WORDS, levelHelp } from "../thinking";
+import { AUTO_HELP, levelHelp, wordFor } from "../thinking";
 import { ICON } from "./primitives";
 
 const AUTO = "auto";
@@ -28,7 +28,7 @@ export function ThinkingPicker({
   onPick: (level: ThinkingLevel | null) => void;
 }) {
   if (levels.length === 0) return null;
-  const word = value === null ? "Auto" : LEVEL_WORDS[value];
+  const word = value === null ? "Auto" : wordFor(value, levels);
   return (
     <RMenu.Root>
       <RMenu.Trigger asChild>
@@ -65,8 +65,8 @@ export function ThinkingPicker({
                   <Check {...ICON} aria-hidden="true" />
                 </RMenu.ItemIndicator>
                 <span className="model-picker-label">
-                  {LEVEL_WORDS[l]}
-                  <span className="dn-help model-picker-source">{levelHelp(l)}</span>
+                  {wordFor(l, levels)}
+                  <span className="dn-help model-picker-source">{levelHelp(l, levels)}</span>
                 </span>
               </RMenu.RadioItem>
             ))}

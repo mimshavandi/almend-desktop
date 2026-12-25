@@ -104,6 +104,9 @@ interface Props {
   sentBlocks?: SentBlock[];
   /** The error is that the chat's model can't answer: it offers the picker. */
   modelGone?: boolean;
+  /** The error is a saved thinking level this version can't read: it offers Reset to Auto (#1578). */
+  thinkingStuck?: boolean;
+  onResetThinking?: () => void;
   /** Settings › Models › Providers, where the keychain problem is explained (#200). */
   onKeychain: () => void;
   /** Approval requests of this conversation (shown inline, never auto-allowed). */
@@ -553,6 +556,10 @@ export function ChatView(p: Props) {
                 p.modelGone === true && p.onChooseModel !== undefined ? (
                   <Button size="sm" onClick={p.onChooseModel}>
                     Choose another model
+                  </Button>
+                ) : p.thinkingStuck === true && p.onResetThinking !== undefined ? (
+                  <Button size="sm" onClick={p.onResetThinking}>
+                    Reset to Auto
                   </Button>
                 ) : undefined
               }

@@ -133,6 +133,9 @@ pub struct TurnStarted {
     /// "Allow for this chat" answers were dropped because this turn uses another model or
     /// provider than the chat's last one: the UI says so.
     pub grants_reset: bool,
+    /// The chat's thinking level, dropped because this turn's model doesn't have it: the UI says so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking_dropped: Option<dn_core::chat::ThinkingLevel>,
     /// For an edit: what it did, read under the same lock as the write, so the UI shows that
     /// and not what it last read about versions.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -266,7 +269,7 @@ fn model_for_turn(state: &AppState, conversation_id: Id) -> IpcResult<(ModelRef,
 
 /// The model this chat holds, if any. A stored ref that no longer parses is an error, never
 /// a silent switch to the slot's model.
-fn chat_model(state: &AppState, conversation_id: Id) -> IpcResult<Option<ModelRef>> {
+pub(crate) fn chat_model(state: &AppState, conversation_id: Id) -> IpcResult<Option<ModelRef>> {
     let conv = store::get_conversation(&*state.db()?, conversation_id)?;
     conv.model
         .map(|m| {
@@ -285,6 +288,9 @@ fn chat_model(state: &AppState, conversation_id: Id) -> IpcResult<Option<ModelRe
 pub struct ModelSwitched {
     /// "Allow for this chat" answers ended: the UI says so.
     pub grants_reset: bool,
+    /// The chat's thinking level, dropped because the new model doesn't have it: the UI says so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking_dropped: Option<dn_core::chat::ThinkingLevel>,
 }
 
 /// Gives this chat another model (#878). Refused while an answer streams, for a model that
@@ -310,7 +316,11 @@ pub fn set_model(
     check_consent(&db, conversation_id, &model)?;
     let grants_reset = reset_grants_on_model_change(state, conversation_id, &model);
     store::set_conversation_model(&db, conversation_id, &model.to_string())?;
-    Ok(ModelSwitched { grants_reset })
+    let thinking_dropped = crate::chat_thinking::drop_unlisted(&db, conversation_id, &model)?;
+    Ok(ModelSwitched {
+        grants_reset,
+        thinking_dropped,
+    })
 }
 
 /// The model picked for a chat that doesn't exist yet, if it can answer: an error otherwise.
@@ -468,7 +478,7 @@ fn send_turn(
     // The project search's embedding model runs here, before the database is taken (#1083).
     let search = crate::knowledge::prepare_search(state, conversation_id, Some(&text))?;
     // Before any write, like the skill: a level that can't be read stops the turn with a message.
-    let thinking = turn_thinking(state, conversation_id)?;
+    let (thinking, thinking_dropped) = turn_thinking(state, conversation_id, &model)?;
     let (user, assistant, title, history, skill, read, grants_reset, outcome) = {
         let db = state.db()?;
         let conv = store::get_conversation(&db, conversation_id)?;
@@ -563,6 +573,7 @@ fn send_turn(
         title,
         skill: label,
         grants_reset,
+        thinking_dropped,
         edit: outcome,
     })
 }
@@ -597,7 +608,7 @@ pub fn regenerate(
     let (model, backend) = model_for_turn(state, conversation_id)?;
     let mode = ArtifactMode::for_model(state, &model);
     let search = crate::knowledge::prepare_search(state, conversation_id, None)?;
-    let thinking = turn_thinking(state, conversation_id)?;
+    let (thinking, thinking_dropped) = turn_thinking(state, conversation_id, &model)?;
     let (assistant, history, skill, read, grants_reset) = {
         let db = state.db()?;
         let msgs = store::list_messages(&db, conversation_id)?;
@@ -650,6 +661,7 @@ pub fn regenerate(
         title: None,
         skill: label,
         grants_reset,
+        thinking_dropped,
         edit: None,
     })
 }
@@ -681,15 +693,24 @@ fn turn_skill(
 }
 
 /// The thinking level for the next answer: the chat's own choice, else `None` (Auto: the
-/// reasoning policy decides).
+/// reasoning policy decides). A level `model` doesn't have is never sent: it is forgotten and
+/// returned second, so the turn says so. A saved level that can't be read refuses the turn.
 fn turn_thinking(
     state: &AppState,
     conversation_id: Id,
-) -> IpcResult<Option<dn_core::chat::ThinkingLevel>> {
-    Ok(crate::chat_thinking::chat_thinking(
-        &*state.db()?,
-        conversation_id,
-    )?)
+    model: &ModelRef,
+) -> IpcResult<(
+    Option<dn_core::chat::ThinkingLevel>,
+    Option<dn_core::chat::ThinkingLevel>,
+)> {
+    let db = state.db()?;
+    let level = crate::chat_thinking::read(&db, conversation_id)?;
+    let dropped = crate::chat_thinking::drop_unlisted(&db, conversation_id, model)?;
+    Ok(if dropped.is_some() {
+        (None, dropped)
+    } else {
+        (level, None)
+    })
 }
 
 /// Model-facing tool name → capability id: artifact tools by name, MCP tools through the
@@ -3886,35 +3907,204 @@ mod tests {
         assert_eq!(crate::artifacts::list(&st, conv).unwrap().len(), 1);
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn the_chats_thinking_level_reaches_the_request() {
+    const THINKS: &str = "byok:anthropic:claude-sonnet-5-5";
+    const PLAIN: &str = "local:plain";
+
+    /// A chat on a model that lists thinking levels (Low to Max) and another that lists none.
+    fn thinking_state() -> (Arc<AppState>, Id, Arc<Recorder>) {
         use dn_core::chat::ThinkingLevel;
+        assert_eq!(
+            crate::models::thinking_levels_of(&THINKS.parse().unwrap()),
+            [
+                ThinkingLevel::Low,
+                ThinkingLevel::Medium,
+                ThinkingLevel::High,
+                ThinkingLevel::Max
+            ]
+        );
         let rec = Arc::new(Recorder::default());
-        let (st, conv) = skill_state(rec.clone(), true, &["artifact.*"]);
-        // Nothing chosen: Auto, the reasoning policy decides.
-        turn(&st, conv, "one").await;
-        // The chat's own choice is sent as it is, Off included.
-        for level in [ThinkingLevel::High, ThinkingLevel::Off] {
-            crate::chat_thinking::set_chat_thinking(&st.db().unwrap(), conv, Some(level)).unwrap();
-            turn(&st, conv, "again").await;
-        }
-        crate::chat_thinking::set_chat_thinking(&st.db().unwrap(), conv, None).unwrap();
-        turn(&st, conv, "last").await;
-        let seen: Vec<_> = rec
-            .requests
+        let mut models = crate::models::ModelRegistry::default();
+        models.register(THINKS.parse().unwrap(), rec.clone());
+        models.register(PLAIN.parse().unwrap(), rec.clone());
+        models.register(
+            "byok:anthropic:claude-opus-5-5".parse().unwrap(),
+            rec.clone(),
+        );
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        s.agent = crate::agent::Agent::load(crate::agent::skills_dir(None).as_deref());
+        let st = Arc::new(s);
+        let mut settings = crate::settings::Settings::default();
+        settings.slots.insert("chat".into(), THINKS.into());
+        st.save_settings(&settings).unwrap();
+        let conv = st.create_conversation().unwrap();
+        store::set_conversation_model(&st.db().unwrap(), conv.id, THINKS).unwrap();
+        (st, conv.id, rec)
+    }
+
+    fn sent(rec: &Recorder) -> Vec<Option<dn_core::chat::ThinkingLevel>> {
+        rec.requests
             .lock()
             .unwrap()
             .iter()
             .map(|r| r.thinking)
-            .collect();
+            .collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_chats_thinking_level_reaches_the_request_of_a_send_an_edit_and_a_regenerate() {
+        use dn_core::chat::ThinkingLevel::{High, Low};
+        let (st, conv, rec) = thinking_state();
+        // Nothing chosen: Auto, the reasoning policy decides.
+        let (first, _) = turn(&st, conv, "one").await;
+        crate::chat_thinking::set_chat_thinking(&st.db().unwrap(), conv, Some(High)).unwrap();
+        turn(&st, conv, "two").await;
+        // An edit and a regenerate read the level as it is now.
+        crate::chat_thinking::set_chat_thinking(&st.db().unwrap(), conv, Some(Low)).unwrap();
+        let (events, s) = sink();
+        edit(
+            &st,
+            conv,
+            first.user_message.unwrap().id,
+            "one, edited".into(),
+            s,
+        )
+        .unwrap();
+        wait_idle(&st, conv).await;
+        drop(events);
+        crate::chat_thinking::set_chat_thinking(&st.db().unwrap(), conv, Some(High)).unwrap();
+        let (events, s) = sink();
+        regenerate(&st, conv, s).unwrap();
+        wait_idle(&st, conv).await;
+        drop(events);
+        assert_eq!(sent(&rec), [None, Some(High), Some(Low), Some(High)]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_model_switch_drops_a_level_the_new_model_lacks_and_says_so() {
+        use dn_core::chat::ThinkingLevel::High;
+        let (st, conv, _rec) = thinking_state();
+        let db = || st.db().unwrap();
+        // A level the model has survives a switch to a model that has it too.
+        crate::chat_thinking::set_chat_thinking(&db(), conv, Some(High)).unwrap();
+        let kept = set_model(&st, conv, "byok:anthropic:claude-opus-5-5").unwrap();
+        assert_eq!(kept.thinking_dropped, None);
         assert_eq!(
-            seen,
-            [
-                None,
-                Some(ThinkingLevel::High),
-                Some(ThinkingLevel::Off),
-                None
-            ]
+            crate::chat_thinking::chat_thinking(&db(), conv).unwrap(),
+            Some(High)
+        );
+        // A model without it: the level is forgotten, and returned for the screen to say.
+        let dropped = set_model(&st, conv, PLAIN).unwrap();
+        assert_eq!(dropped.thinking_dropped, Some(High));
+        assert_eq!(
+            crate::chat_thinking::chat_thinking(&db(), conv).unwrap(),
+            None
+        );
+        // Nothing to drop: nothing said.
+        assert_eq!(set_model(&st, conv, THINKS).unwrap().thinking_dropped, None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_level_the_chats_model_lacks_is_never_sent_whatever_changed_the_model() {
+        use dn_core::chat::ThinkingLevel::High;
+        let (st, conv, rec) = thinking_state();
+        crate::chat_thinking::set_chat_thinking(&st.db().unwrap(), conv, Some(High)).unwrap();
+        // The model changed by a route that doesn't go through `set_model` (sync, an add-on).
+        store::set_conversation_model(&st.db().unwrap(), conv, PLAIN).unwrap();
+        let (started, _) = turn(&st, conv, "hi").await;
+        assert_eq!(sent(&rec), [None]);
+        assert_eq!(started.thinking_dropped, Some(High));
+        assert_eq!(
+            crate::chat_thinking::chat_thinking(&st.db().unwrap(), conv).unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_saved_level_that_cant_be_read_stops_the_turn_and_resetting_it_clears_it() {
+        let (st, conv, rec) = thinking_state();
+        st.db()
+            .unwrap()
+            .execute(
+                "INSERT INTO app_conversation_thinking VALUES (?1, 'turbo', 0)",
+                [conv.to_string()],
+            )
+            .unwrap();
+        let (_, s) = sink();
+        let e = send(&st, conv, "hi".into(), s).unwrap_err();
+        assert_eq!(e.code, crate::chat_thinking::UNREADABLE);
+        assert!(e.message.contains("Reset it to Auto"));
+        assert!(sent(&rec).is_empty());
+        // No message was written, the chat isn't left busy, and Auto clears it.
+        assert!(
+            store::list_messages(&st.db().unwrap(), conv)
+                .unwrap()
+                .is_empty()
+        );
+        crate::chat_thinking::set_chat_thinking(&st.db().unwrap(), conv, None).unwrap();
+        turn(&st, conv, "hi").await;
+        assert_eq!(sent(&rec), [None]);
+    }
+
+    #[test]
+    fn choosing_a_level_needs_a_chat_that_exists_and_a_model_that_has_it() {
+        use dn_core::chat::ThinkingLevel::{High, Off};
+        let (st, conv, _rec) = thinking_state();
+        crate::chat_thinking::choose(&st, conv, Some(High)).unwrap();
+        assert_eq!(
+            crate::chat_thinking::chat_thinking(&st.db().unwrap(), conv).unwrap(),
+            Some(High)
+        );
+        // Off isn't one of this model's levels; the saved level stays as it was.
+        assert!(crate::chat_thinking::choose(&st, conv, Some(Off)).is_err());
+        assert_eq!(
+            crate::chat_thinking::chat_thinking(&st.db().unwrap(), conv).unwrap(),
+            Some(High)
+        );
+        // A chat that doesn't exist saves nothing.
+        let ghost = Id::new();
+        assert!(crate::chat_thinking::choose(&st, ghost, Some(High)).is_err());
+        assert_eq!(
+            crate::chat_thinking::chat_thinking(&st.db().unwrap(), ghost).unwrap(),
+            None
+        );
+        // Auto is always allowed.
+        crate::chat_thinking::choose(&st, conv, None).unwrap();
+        assert_eq!(
+            crate::chat_thinking::chat_thinking(&st.db().unwrap(), conv).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn a_level_is_only_saved_for_a_model_that_has_it() {
+        use crate::chat_thinking::check_choice;
+        use dn_core::chat::ThinkingLevel::{High, Off};
+        let thinks: ModelRef = THINKS.parse().unwrap();
+        let plain: ModelRef = PLAIN.parse().unwrap();
+        assert!(check_choice(Some(&thinks), Some(High)).is_ok());
+        // Always-on models have no Off; a model with no list takes none.
+        assert!(check_choice(Some(&thinks), Some(Off)).is_err());
+        assert!(check_choice(Some(&plain), Some(High)).is_err());
+        assert!(check_choice(None, Some(High)).is_err());
+        // Clearing is always allowed.
+        assert!(check_choice(Some(&plain), None).is_ok());
+        assert!(check_choice(None, None).is_ok());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn incognito_chats_keep_a_level_like_any_chat_and_lose_it_with_the_chat() {
+        use dn_core::chat::ThinkingLevel::High;
+        let (st, _conv, rec) = thinking_state();
+        let secret = st.create_conversation_with(None, true).unwrap().id;
+        store::set_conversation_model(&st.db().unwrap(), secret, THINKS).unwrap();
+        crate::chat_thinking::set_chat_thinking(&st.db().unwrap(), secret, Some(High)).unwrap();
+        turn(&st, secret, "psst").await;
+        assert_eq!(sent(&rec), [Some(High)]);
+        crate::chat_thinking::forget_chat(&st.db().unwrap(), secret).unwrap();
+        assert_eq!(
+            crate::chat_thinking::chat_thinking(&st.db().unwrap(), secret).unwrap(),
+            None
         );
     }
 

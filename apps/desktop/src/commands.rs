@@ -464,10 +464,7 @@ pub async fn get_chat_thinking(
     conversation_id: Id,
 ) -> IpcResult<Option<dn_core::chat::ThinkingLevel>> {
     blocking(&state, move |s| {
-        Ok(crate::chat_thinking::chat_thinking(
-            &*s.db()?,
-            conversation_id,
-        )?)
+        crate::chat_thinking::read(&*s.db()?, conversation_id)
     })
     .await
 }
@@ -480,13 +477,7 @@ pub async fn set_chat_thinking(
     level: Option<dn_core::chat::ThinkingLevel>,
 ) -> IpcResult<()> {
     blocking(&state, move |s| {
-        let db = s.db()?;
-        store::get_conversation(&db, conversation_id)?;
-        Ok(crate::chat_thinking::set_chat_thinking(
-            &db,
-            conversation_id,
-            level,
-        )?)
+        crate::chat_thinking::choose(s, conversation_id, level)
     })
     .await
 }

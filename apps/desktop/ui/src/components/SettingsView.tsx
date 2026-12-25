@@ -30,7 +30,7 @@ import {
   type ThinkingLevel,
   type UpdateCheck,
 } from "../ipc/types";
-import { LEVEL_WORDS, effectiveLevel, levelsFor } from "../thinking";
+import { effectiveLevel, levelsFor, wordFor } from "../thinking";
 import {
   Badge,
   Button,
@@ -661,7 +661,7 @@ function ThinkingDefaultRow({
       <Select
         id="thinking-default"
         value={current ?? ""}
-        groups={[{ label: "", options: levels.map((l) => ({ value: l, label: LEVEL_WORDS[l] })) }]}
+        groups={[{ label: "", options: levels.map((l) => ({ value: l, label: wordFor(l, levels) })) }]}
         placeholder="Auto"
         emptyText=""
         aria-describedby="thinking-default-d"

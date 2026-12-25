@@ -22,9 +22,19 @@ const LEVEL_HELP: Record<ThinkingLevel, string> = {
   max: "Thinks as much as the model can. Slowest, and uses the most tokens",
 };
 
+/**
+ * The word for `level` in a menu of `levels`: a model that only thinks or doesn't (Off and one more)
+ * says "On" for the one more, as local models do.
+ */
+export function wordFor(level: ThinkingLevel, levels: ThinkingLevel[]): string {
+  if (levels.length === 2 && levels[0] === "off" && level === levels[1]) return "On";
+  return LEVEL_WORDS[level];
+}
+
 export const AUTO_HELP = "Thinks on questions, not on small edits to an artifact";
 
-export const levelHelp = (l: ThinkingLevel) => LEVEL_HELP[l];
+export const levelHelp = (l: ThinkingLevel, levels: ThinkingLevel[]) =>
+  levels.length === 2 && levels[0] === "off" && l === levels[1] ? "Thinks before it answers" : LEVEL_HELP[l];
 
 /** The levels `modelRef` has, in the order they are shown; none = no control for this model. */
 export function levelsFor(catalog: ModelCatalog | null, modelRef: string | null): ThinkingLevel[] {
