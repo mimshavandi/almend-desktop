@@ -1,6 +1,8 @@
 //! The thinking levels each hosted model really accepts, for the per-chat thinking level
-//! (`ChatRequest::thinking`). Lists come from each vendor's published per-model tables; a
-//! level not in a model's list is refused before anything is sent, never changed quietly.
+//! (`ChatRequest::thinking`). Anthropic's and Google's lists follow their per-model tables;
+//! OpenAI publishes none for every model, so its lists keep to the efforts its reasoning
+//! guide documents. A level not in a model's list is refused before anything is sent,
+//! never changed quietly.
 
 use crate::adapter::ProviderKind;
 use crate::anthropic::{ClaudeThinking, claude_thinking};
@@ -28,7 +30,7 @@ pub fn thinking_levels(kind: ProviderKind, model_id: &str) -> Vec<ThinkingLevel>
         },
         // `none` and `minimal` aren't confirmed per model by OpenAI's current pages, so
         // they aren't offered (see `policy::OPENAI_LOWEST_EFFORT`).
-        ProviderKind::OpenAi if is_reasoning_model(&m) => vec![Low, Medium, High],
+        ProviderKind::OpenAi => openai_efforts(&m).to_vec(),
         ProviderKind::Gemini if is_reasoning_model(&m) => {
             let rest = m.strip_prefix("gemini-").unwrap_or(&m);
             if gemini_major(rest) >= 3 {
@@ -109,6 +111,24 @@ pub(crate) fn gemini_sent(model: &str, body: &Value) -> Option<ThinkingLevel> {
     }
 }
 
+/// The reasoning efforts an OpenAI model takes, lowest first. o1-mini, o1-preview and the
+/// gpt-5 chat models take none; gpt-5-pro takes only high.
+pub(crate) fn openai_efforts(model_id: &str) -> &'static [ThinkingLevel] {
+    let m = model_id.to_ascii_lowercase();
+    let m = m.rsplit('/').next().unwrap_or(&m);
+    if !is_reasoning_model(m)
+        || m.starts_with("o1-mini")
+        || m.starts_with("o1-preview")
+        || m.starts_with("gpt-5-chat")
+    {
+        &[]
+    } else if m.starts_with("gpt-5-pro") {
+        &[High]
+    } else {
+        &[Low, Medium, High]
+    }
+}
+
 /// Whether a model with these levels still thinks at its lowest one: it lists levels but no `Off`.
 pub fn thinking_always_on(levels: &[ThinkingLevel]) -> bool {
     !levels.is_empty() && !levels.contains(&ThinkingLevel::Off)
@@ -143,11 +163,23 @@ pub(crate) fn chosen(
         return Ok(None);
     };
     let name = level_name(level);
-    if !thinking_levels(kind, model_id).contains(&level) {
-        return Err(unavailable(
+    let levels = thinking_levels(kind, model_id);
+    if !levels.contains(&level) {
+        let message = if levels.is_empty() {
             format!(
-                "{model_id} can't think at the level \"{name}\". Choose another thinking level for this chat."
-            ),
+                "{model_id} has no thinking control, so it can't take the level \"{name}\". \
+                 Turn the thinking level off for this chat (Auto)."
+            )
+        } else {
+            let names: Vec<&str> = levels.iter().map(|&l| level_name(l)).collect();
+            format!(
+                "{model_id} can't think at the level \"{name}\"; it takes {}. Choose one of \
+                 those for this chat.",
+                names.join(", ")
+            )
+        };
+        return Err(unavailable(
+            message,
             format!("{provider_id}: thinking level {name} not accepted by {model_id}"),
             vec![],
         ));

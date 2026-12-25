@@ -764,6 +764,46 @@ mod tests {
     }
 
     #[test]
+    fn catalog_models_list_their_thinking_levels() {
+        use dn_core::chat::ThinkingLevel::*;
+        let keys = Keys::memory();
+        keys.set("anthropic", &Secret::new("x")).unwrap();
+        keys.set("gemini", &Secret::new("x")).unwrap();
+        let settings = Settings {
+            remote_servers: vec![remote(
+                "box",
+                "http://localhost:11434/v1",
+                vec![rm("qwen3:8b", Some(true), None)],
+            )],
+            ..Default::default()
+        };
+        let reg = ModelRegistry::default();
+        reg.set_remote_servers(&settings.remote_servers);
+        let c = catalog(&reg, "test", &check(&keys, &settings), &settings);
+        let of = |r: &str| {
+            let m = c.models.iter().find(|m| m.model_ref == r).expect(r);
+            (m.thinking_levels.clone(), m.thinking_always_on)
+        };
+        assert_eq!(
+            of("byok:anthropic:claude-sonnet-5-5"),
+            (vec![Low, Medium, High, Max], true)
+        );
+        assert_eq!(
+            of("byok:gemini:gemini-2.5-flash"),
+            (vec![Off, Low, Medium, High], false)
+        );
+        let remote = c
+            .models
+            .iter()
+            .find(|m| m.source == ModelSource::Remote)
+            .unwrap();
+        assert!(remote.thinking_levels.is_empty() && !remote.thinking_always_on);
+        // Present on every model, also when empty.
+        let json = serde_json::to_value(remote).unwrap();
+        assert_eq!(json["thinking_levels"], serde_json::json!([]));
+    }
+
+    #[test]
     fn a_failing_keychain_shows_unknown_keys_with_the_reason_not_no_key() {
         use crate::secrets::{SecretError, tests::failing};
         let reg = ModelRegistry::default();

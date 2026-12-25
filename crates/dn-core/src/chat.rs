@@ -271,10 +271,9 @@ impl Usage {
         self.draft_tokens += o.draft_tokens;
         self.draft_accepted_tokens += o.draft_accepted_tokens;
         self.reasoning_tokens += o.reasoning_tokens;
-        // A run's level is its latest call's.
-        if o.thinking.is_some() {
-            self.thinking = o.thinking;
-        }
+        // A run's level is the highest any of its calls was sent with (a continuation
+        // that couldn't think doesn't lower it).
+        self.thinking = self.thinking.max(o.thinking);
     }
 }
 
@@ -397,6 +396,19 @@ mod tests {
         let json = serde_json::to_string(&with).unwrap();
         assert!(json.ends_with(r#""thinking":"high"}"#), "{json}");
         assert_eq!(serde_json::from_str::<super::Usage>(&json).unwrap(), with);
+    }
+
+    #[test]
+    fn a_run_keeps_the_highest_thinking_level_of_its_calls() {
+        use super::{ThinkingLevel::*, Usage};
+        let mut run = Usage::default();
+        for l in [Some(High), Some(Off), None] {
+            run.add(&Usage {
+                thinking: l,
+                ..Usage::default()
+            });
+        }
+        assert_eq!(run.thinking, Some(High));
     }
 
     #[test]

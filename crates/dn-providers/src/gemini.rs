@@ -180,7 +180,17 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
             ),
             headers: headers(&inner, "text/event-stream"),
             body: Some(sent),
-            optional: OPTIONAL.to_vec(),
+            // A model with levels takes thinkingConfig, so a refusal of it is an error, never a
+            // silent retry without it (the level sent is the one `Usage.thinking` reports).
+            optional: if thinking::thinking_levels(ProviderKind::Gemini, &model).is_empty() {
+                OPTIONAL.to_vec()
+            } else {
+                OPTIONAL
+                    .iter()
+                    .filter(|p| p.path != "generationConfig.thinkingConfig")
+                    .cloned()
+                    .collect()
+            },
             first_byte: inner.cfg.first_byte_timeout,
         })
         .await?;

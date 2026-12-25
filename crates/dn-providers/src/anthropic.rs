@@ -24,6 +24,44 @@ const DEFAULT_MAX_TOKENS: u32 = 8192;
 /// setting must fail clearly.
 const OPTIONAL: &[OptionalParam] = &[OptionalParam::new("temperature")];
 
+/// A turn's signed thinking blocks ride in its first tool call's id, after this separator
+/// and hex-encoded, because dn-core messages can't hold them. Anthropic needs them back on
+/// the tool-result continuation to keep thinking there.
+const THOUGHTS_SEP: char = '~';
+
+fn split_id(id: &str) -> (&str, Vec<Value>) {
+    let Some((base, hex)) = id.split_once(THOUGHTS_SEP) else {
+        return (id, vec![]);
+    };
+    let bytes: Option<Vec<u8>> = (0..hex.len())
+        .step_by(2)
+        .map(|i| {
+            hex.get(i..i + 2)
+                .and_then(|b| u8::from_str_radix(b, 16).ok())
+        })
+        .collect();
+    let blocks = bytes
+        .and_then(|b| serde_json::from_slice::<Vec<Value>>(&b).ok())
+        .unwrap_or_default()
+        .into_iter()
+        // Only thinking goes back this way, whatever the id holds.
+        .filter(|b| matches!(b["type"].as_str(), Some("thinking" | "redacted_thinking")))
+        .collect();
+    (base, blocks)
+}
+
+fn join_id(id: &str, thoughts: &[Value]) -> String {
+    use std::fmt::Write;
+    let json = serde_json::to_vec(thoughts).expect("json");
+    let mut s = String::with_capacity(id.len() + 1 + json.len() * 2);
+    s.push_str(id);
+    s.push(THOUGHTS_SEP);
+    for b in json {
+        let _ = write!(s, "{b:02x}");
+    }
+    s
+}
+
 fn headers(inner: &Inner, accept: &str) -> Vec<(&'static str, String)> {
     let mut h = vec![
         ("accept", accept.to_string()),
@@ -74,19 +112,26 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
             ),
             Role::Assistant => {
                 let mut blocks = Vec::new();
+                let mut uses = Vec::new();
+                for c in &m.tool_calls {
+                    let (id, thoughts) = split_id(&c.id);
+                    // The turn's thinking goes first, as it was written.
+                    blocks.extend(thoughts);
+                    uses.push(
+                        json!({"type": "tool_use", "id": id, "name": c.name, "input": c.arguments}),
+                    );
+                }
                 if !text.is_empty() {
                     blocks.push(json!({"type": "text", "text": text}));
                 }
-                for c in &m.tool_calls {
-                    blocks.push(json!({"type": "tool_use", "id": c.id, "name": c.name, "input": c.arguments}));
-                }
+                blocks.extend(uses);
                 push(&mut messages, "assistant", blocks);
             }
             Role::Tool => push(
                 &mut messages,
                 "user",
                 vec![json!({"type": "tool_result",
-                    "tool_use_id": m.tool_call_id.clone().unwrap_or_default(),
+                    "tool_use_id": split_id(m.tool_call_id.as_deref().unwrap_or_default()).0,
                     "content": text})],
             ),
         }
@@ -108,9 +153,15 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
             messages[i]["content"][b]["cache_control"] = json!({"type": "ephemeral"});
         }
     }
-    // Thinking blocks carry signatures that dn-core messages can't hold yet, so a
-    // tool-result continuation runs without thinking (Anthropic accepts that).
+    // A tool-result continuation thinks only when the turn's signed thinking blocks came
+    // back with it (in its tool call ids): Anthropic refuses thinking without them.
     let continuing_tools = req.messages.last().is_some_and(|m| m.role == Role::Tool);
+    let carried = req
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == Role::Assistant)
+        .is_some_and(|m| m.tool_calls.iter().any(|c| !split_id(&c.id).1.is_empty()));
     let mode = claude_thinking(model);
     let effort = inner.cfg.reasoning.effort(req);
     // A per-chat level (checked in `run`) is used as it is; without one the caller
@@ -122,7 +173,8 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
         == ClaudeThinking::Adaptive {
             can_turn_off: false,
         };
-    let thinking = mode != ClaudeThinking::None && wants && (!continuing_tools || always_thinks);
+    let thinking =
+        mode != ClaudeThinking::None && wants && (!continuing_tools || carried || always_thinks);
     let budget = match chosen {
         Some(ThinkingLevel::Low) => 1024,
         Some(ThinkingLevel::High) => inner.cfg.thinking_budget_tokens.saturating_mul(4),
@@ -298,7 +350,8 @@ pub(crate) fn claude_thinking(model_id: &str) -> ClaudeThinking {
 
 enum Block {
     Text,
-    Thinking,
+    /// A thinking or redacted_thinking block as it will be sent back.
+    Thinking(Value),
     /// Anthropic's own web search: the query and its results, run and used on Anthropic's
     /// side. Not a call for us to run.
     Search,
@@ -331,6 +384,7 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
         let mut usage = Usage::default();
         let mut finish = FinishReason::Stop;
         let mut any_call = false;
+        let mut thoughts: Vec<Value> = Vec::new();
         let mut stopped = false;
         let mut citations = web_search::Citations::default();
         let mut sse = http::SseReader::new(&id, resp, &inner.cfg);
@@ -358,7 +412,7 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
                             name: cb["name"].as_str().unwrap_or_default().into(),
                             json: String::new(),
                         },
-                        Some("thinking") | Some("redacted_thinking") => Block::Thinking,
+                        Some("thinking") | Some("redacted_thinking") => Block::Thinking(cb.clone()),
                         // A search that failed (`web_search_tool_result_error`): the person
                         // asked for search, so the answer doesn't go on without it.
                         Some("web_search_tool_result")
@@ -403,8 +457,23 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
                             emit(&tx, StreamEvent::TextDelta { text }).await?;
                         }
                         Some("thinking_delta") => {
-                            let text = d["thinking"].as_str().unwrap_or_default().into();
+                            let text: String = d["thinking"].as_str().unwrap_or_default().into();
+                            if let Some(Block::Thinking(b)) = blocks.get_mut(&idx) {
+                                let all =
+                                    format!("{}{text}", b["thinking"].as_str().unwrap_or_default());
+                                b["thinking"] = json!(all);
+                            }
                             emit(&tx, StreamEvent::ReasoningDelta { text }).await?;
+                        }
+                        Some("signature_delta") => {
+                            if let Some(Block::Thinking(b)) = blocks.get_mut(&idx) {
+                                let all = format!(
+                                    "{}{}",
+                                    b["signature"].as_str().unwrap_or_default(),
+                                    d["signature"].as_str().unwrap_or_default()
+                                );
+                                b["signature"] = json!(all);
+                            }
                         }
                         Some("input_json_delta") => {
                             if let Some(Block::Tool { json, .. }) = blocks.get_mut(&idx) {
@@ -412,19 +481,29 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
                             }
                         }
                         Some("citations_delta") => cite(&mut citations, &d["citation"]),
-                        _ => {} // signature_delta
+                        _ => {}
                     }
                 }
                 "content_block_stop" => {
                     let idx = v["index"].as_u64().unwrap_or(0);
-                    if let Some(Block::Tool { id, name, json }) = blocks.remove(&idx) {
-                        any_call = true;
-                        let call = ToolCall {
-                            id,
-                            name,
-                            arguments: finish_tool_args(&json),
-                        };
-                        emit(&tx, StreamEvent::ToolCall { call }).await?;
+                    match blocks.remove(&idx) {
+                        Some(Block::Thinking(b)) => thoughts.push(b),
+                        Some(Block::Tool { id, name, json }) => {
+                            // The first call carries the turn's thinking.
+                            let id = if any_call || thoughts.is_empty() {
+                                id
+                            } else {
+                                join_id(&id, &thoughts)
+                            };
+                            any_call = true;
+                            let call = ToolCall {
+                                id,
+                                name,
+                                arguments: finish_tool_args(&json),
+                            };
+                            emit(&tx, StreamEvent::ToolCall { call }).await?;
+                        }
+                        _ => {}
                     }
                 }
                 "message_delta" => {

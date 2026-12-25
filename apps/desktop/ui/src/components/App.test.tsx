@@ -258,7 +258,7 @@ function fakeApi() {
   const catalog = (): ModelCatalog => ({
     slots: [{ slot_id: "chat", label: "Chat", description: "Answers", capability: "chat" }],
     models: [
-      { model_ref: "local:dev-fake", label: "Dev fake", source: "dev", capabilities: ["chat"], available: true, note: null },
+      { model_ref: "local:dev-fake", label: "Dev fake", source: "dev", capabilities: ["chat"], available: true, note: null, thinking_levels: [], thinking_always_on: false },
     ],
     providers: [{ id: "openai", name: "OpenAI", key: "none" }],
     remote_servers: [],
@@ -1472,8 +1472,8 @@ describe("App", () => {
           ...c,
           models: [
             ...c.models,
-            { model_ref: "local:other", label: "Other", source: "dev", capabilities: ["chat"], available: true, note: null },
-            { model_ref: "byok:openai:gpt-5", label: "gpt-5", source: "byok", capabilities: ["chat"], available: keyed, note: null },
+            { model_ref: "local:other", label: "Other", source: "dev", capabilities: ["chat"], available: true, note: null, thinking_levels: [], thinking_always_on: false },
+            { model_ref: "byok:openai:gpt-5", label: "gpt-5", source: "byok", capabilities: ["chat"], available: keyed, note: null, thinking_levels: [], thinking_always_on: false },
           ],
         };
       };
@@ -1842,7 +1842,7 @@ describe("App", () => {
     api.listModels = async () => {
       const c = await list();
       const slot = { slot_id: "embed", label: "Project search", description: "Finds passages by meaning.", capability: "embedding" as const };
-      const v2 = { model_ref: "local:nomic-embed-text-v2-moe-q5_k_m", label: "Nomic Embed Text v2 MoE · Q5_K_M", source: "local" as const, capabilities: ["embedding" as const], available: true, note: null };
+      const v2 = { model_ref: "local:nomic-embed-text-v2-moe-q5_k_m", label: "Nomic Embed Text v2 MoE · Q5_K_M", source: "local" as const, capabilities: ["embedding" as const], available: true, note: null, thinking_levels: [], thinking_always_on: false };
       return { ...c, slots: [...c.slots, slot], models: [...c.models, v2] };
     };
     render(<App api={api} />);
@@ -1914,7 +1914,7 @@ describe("App", () => {
     const list = api.listModels;
     api.listModels = async () => {
       const c = await list();
-      const other = { model_ref: "local:m1", label: "Tiny Model · Q4_K_M", source: "local" as const, capabilities: ["chat" as const], available: true, note: null };
+      const other = { model_ref: "local:m1", label: "Tiny Model · Q4_K_M", source: "local" as const, capabilities: ["chat" as const], available: true, note: null, thinking_levels: [], thinking_always_on: false };
       return { ...c, models: [...c.models, other] };
     };
     render(<App api={api} />);
@@ -1937,8 +1937,8 @@ describe("App", () => {
     const list = api.listModels;
     api.listModels = async () => {
       const c = await list();
-      const tiny = { model_ref: "local:m1", label: "Tiny Model · Q4_K_M", source: "local" as const, capabilities: ["chat" as const], available: true, note: null };
-      const claude = { model_ref: "byok:openai:gpt-5", label: "OpenAI · gpt-5", source: "byok" as const, capabilities: ["chat" as const], available: true, note: null };
+      const tiny = { model_ref: "local:m1", label: "Tiny Model · Q4_K_M", source: "local" as const, capabilities: ["chat" as const], available: true, note: null, thinking_levels: [], thinking_always_on: false };
+      const claude = { model_ref: "byok:openai:gpt-5", label: "OpenAI · gpt-5", source: "byok" as const, capabilities: ["chat" as const], available: true, note: null, thinking_levels: [], thinking_always_on: false };
       return { ...c, models: [...c.models, tiny, claude], providers: [{ id: "openai", name: "OpenAI", key: "saved" as const }] };
     };
     render(<App api={api} />);
@@ -1966,7 +1966,7 @@ describe("App", () => {
     const list = api.listModels;
     api.listModels = async () => {
       const c = await list();
-      const claude = { model_ref: "byok:openai:gpt-5", label: "OpenAI · gpt-5", source: "byok" as const, capabilities: ["chat" as const], available: true, note: null };
+      const claude = { model_ref: "byok:openai:gpt-5", label: "OpenAI · gpt-5", source: "byok" as const, capabilities: ["chat" as const], available: true, note: null, thinking_levels: [], thinking_always_on: false };
       const fast = { slot_id: "fast", label: "Background", description: "Background jobs", capability: "chat" as const };
       return { ...c, slots: [...c.slots, fast], models: [...c.models, claude], providers: [{ id: "openai", name: "OpenAI", key: "saved" as const }] };
     };
@@ -2000,6 +2000,8 @@ describe("App", () => {
       capabilities: ["chat" as const],
       available,
       note: available ? null : "Not in this build yet",
+      thinking_levels: [],
+      thinking_always_on: false,
     });
     api.listModels = async () => {
       const c = await list();
