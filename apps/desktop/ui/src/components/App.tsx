@@ -38,7 +38,7 @@ import {
 import { markArtifact } from "../artifactMarks";
 import { addTab, closeTab, tabsAfterLoad } from "../artifactTabs";
 import { autoRepairs, liveVersions } from "../autoRepair";
-import { LEVEL_WORDS, effectiveLevel, levelsFor, startingLevel } from "../thinking";
+import { LEVEL_WORDS, alwaysThinks, effectiveLevel, levelsFor, startingLevel } from "../thinking";
 import { onHubDownloadFinished } from "../hubDownloads";
 import { chatModel, chatModelReady, describeModel, modelName, providerName } from "../models";
 import { artifactFrameUrl, isMac, mod } from "../platform";
@@ -1578,6 +1578,7 @@ function Shell({
                 levels={modelLevels}
                 value={shownLevel}
                 streaming={chat.streamingId !== null || chat.awaiting}
+                alwaysOn={alwaysThinks(catalog, chatModelRef)}
                 onPick={(l) => void chooseThinking(l)}
               />
             )}

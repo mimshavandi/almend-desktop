@@ -14,6 +14,7 @@ export function ThinkingPicker({
   levels,
   value,
   streaming,
+  alwaysOn,
   onPick,
 }: {
   /** The levels the chat's model has, in order. Empty: nothing is drawn. */
@@ -22,6 +23,8 @@ export function ThinkingPicker({
   value: ThinkingLevel | null;
   /** A reply is streaming: the choice applies to the next one, so it can still be made. */
   streaming: boolean;
+  /** The model's name when it always thinks (no Off): the menu says so in one line. */
+  alwaysOn: string | null;
   onPick: (level: ThinkingLevel | null) => void;
 }) {
   if (levels.length === 0) return null;
@@ -68,6 +71,12 @@ export function ThinkingPicker({
               </RMenu.RadioItem>
             ))}
           </RMenu.RadioGroup>
+          {alwaysOn !== null && (
+            <>
+              <RMenu.Separator className="dn-menu-sep" />
+              <RMenu.Label className="dn-help thinking-note">{alwaysOn} always thinks, so there is no Off.</RMenu.Label>
+            </>
+          )}
         </RMenu.Content>
       </RMenu.Portal>
     </RMenu.Root>

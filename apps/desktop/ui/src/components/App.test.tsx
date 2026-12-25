@@ -1546,6 +1546,22 @@ describe("App", () => {
       expect(await screen.findByRole("button", { name: "Thinking level, Auto" })).toBeTruthy();
     });
 
+    it("a model that always thinks says why it has no Off", async () => {
+      const { api } = fakeApi();
+      const list = api.listModels;
+      api.listModels = async () => {
+        const c = await list();
+        return {
+          ...c,
+          models: c.models.map((m) => ({ ...m, label: "Anthropic · Claude Opus", thinking_levels: ["low", "high"] as ThinkingLevel[], thinking_always_on: true })),
+        };
+      };
+      render(<App api={api} />);
+      const menu = await openThinking();
+      expect(within(menu).getByText("Claude Opus always thinks, so there is no Off.")).toBeTruthy();
+      expect(within(menu).queryByRole("menuitemradio", { name: /^Off/ })).toBeNull();
+    });
+
     it("keeps a level the next model also has", async () => {
       const { api, chatThinking } = fakeApi();
       withLevels(api);

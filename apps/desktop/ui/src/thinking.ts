@@ -32,6 +32,13 @@ export function levelsFor(catalog: ModelCatalog | null, modelRef: string | null)
   return catalog.models.find((m) => m.model_ref === modelRef)?.thinking_levels ?? [];
 }
 
+/** The model's name as the thinking menu says it ("Claude Opus"), and whether it always thinks. */
+export function alwaysThinks(catalog: ModelCatalog | null, modelRef: string | null): string | null {
+  const m = catalog?.models.find((x) => x.model_ref === modelRef);
+  if (m === undefined || m.thinking_always_on !== true) return null;
+  return m.label.split(" · ").pop() ?? m.label;
+}
+
 /**
  * The level a chat shows and uses: its own choice, else the default for new chats, each only while
  * the model has it. `null` is Auto.

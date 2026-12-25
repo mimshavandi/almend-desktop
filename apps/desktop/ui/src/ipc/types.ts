@@ -576,6 +576,8 @@ export interface ModelOption {
    * no thinking control. Read as optional until the engine lists them (#1548).
    */
   thinking_levels?: ThinkingLevel[];
+  /** The model always thinks: it has no Off, and its lowest level is the least it does (#1578). */
+  thinking_always_on?: boolean;
 }
 
 /** Whether a key is saved. `unknown`: the keychain didn't answer; `ModelCatalog.keychain` says why. */
