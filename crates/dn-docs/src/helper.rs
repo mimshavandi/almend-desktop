@@ -13,7 +13,8 @@
 //!   helper's output holds before it, so text a dependency prints while it reads a hostile
 //!   file can never pass for the reply (on Unix the helper also points fd 1 at `/dev/null`).
 //! - **Limits**: the app polls the helper and kills it at a wall-clock limit and at a
-//!   resident-memory limit ([`Limits`]); on Linux the helper also caps its own address space.
+//!   resident-memory limit ([`Limits`]); on Linux the helper also caps its own address space,
+//!   and on Windows it runs in a job object that the OS holds to the memory limit.
 //! - **No files, no network**: the helper opens nothing (the bytes arrive on its input) and has
 //!   no network code; on macOS the app starts it under a deny-by-default sandbox profile.
 //!   On Linux and Windows nothing yet stops a bug in a parser from using the person's files
@@ -341,6 +342,10 @@ impl Client {
         }
         let start = Instant::now();
         let mut child = Running(cmd.spawn().map_err(|_| DocError::NoReader)?);
+        // On Windows the OS holds the helper and what it starts to the memory limit too, and
+        // ends them all when the read is over (dropped before `child`).
+        #[cfg(windows)]
+        let job = self.job_for(&child.0)?;
         let mut stdin = child.0.stdin.take().ok_or(DocError::NoReader)?;
         let mut stdout = child.0.stdout.take().ok_or(DocError::NoReader)?;
         let token = new_token();
@@ -366,9 +371,38 @@ impl Client {
             let _ = tx.send(reply);
         });
         let answer = self.wait_for(&mut child.0, &rx, start);
+        // A helper the OS refused memory ends without a reply: that was the limit.
+        #[cfg(windows)]
+        let answer = match answer {
+            Err(DocError::Unreadable(_)) if job.limit_hit().unwrap_or(false) => {
+                Err(DocError::TooMuchData)
+            }
+            other => other,
+        };
         // Whatever the helper is still doing ends now.
         let _ = child.0.kill();
         answer
+    }
+
+    /// A job object for the helper with the memory limit. A helper that can't be put in one
+    /// is not read with: the limit is the point.
+    #[cfg(windows)]
+    fn job_for(&self, child: &Child) -> Result<dn_sandbox::MemoryJob, DocError> {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+        let unlimited = || DocError::Unreadable("its memory couldn't be limited".into());
+        let pid = Pid::from_u32(child.id());
+        let mut sys = System::new();
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        let started = sys
+            .process(pid)
+            .map(|p| p.start_time())
+            .ok_or_else(unlimited)?;
+        dn_sandbox::MemoryJob::around(child.id(), self.limits.memory, started)
+            .map_err(|_| unlimited())
     }
 
     /// Polls the helper until it answers or passes a limit (then kills it).

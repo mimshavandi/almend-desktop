@@ -1,8 +1,6 @@
 //! The helper process and its client, end to end, with the real `almend-docs` binary.
 
-#[cfg(unix)]
-use dn_docs::Limits;
-use dn_docs::{Client, DocError};
+use dn_docs::{Client, DocError, Limits};
 use std::io::Write;
 use std::path::PathBuf;
 #[cfg(unix)]
@@ -120,6 +118,41 @@ fn a_file_over_the_size_limit_is_refused_without_starting_anything() {
         Client::new(None).extract("a.pdf", &big),
         Err(DocError::TooLarge)
     );
+}
+
+/// On Windows the helper runs in a job the OS holds to the memory limit: a page of
+/// one-letter text operators (about 100 bytes of memory for each byte of it) is stopped and
+/// reported as a file that holds too much.
+#[cfg(windows)]
+#[test]
+fn on_windows_a_helper_over_the_memory_limit_is_stopped() {
+    let mut page = String::from("BT /F1 12 Tf 72 720 Td\n");
+    while page.len() < 3 * 1024 * 1024 {
+        page.push_str("(a) Tj ");
+    }
+    page.push_str("ET");
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    z.write_all(page.as_bytes()).unwrap();
+    let data = z.finish().unwrap();
+    let mut content = format!(
+        "<< /Length {} /Filter /FlateDecode >>\nstream\n",
+        data.len()
+    )
+    .into_bytes();
+    content.extend(&data);
+    content.extend(b"\nendstream");
+    let file = assemble(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>".to_vec(),
+        content,
+    ]);
+    let c = client().limited_to(Limits {
+        memory: 64 * 1024 * 1024,
+        ..Limits::default()
+    });
+    assert_eq!(c.extract("ops.pdf", &file), Err(DocError::TooMuchData));
 }
 
 #[cfg(unix)]

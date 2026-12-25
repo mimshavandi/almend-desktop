@@ -27,6 +27,11 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", features = ["process", "stdio"] }
 
+# On Windows the helper runs in a job object with a hard memory limit (dn-sandbox's approved
+# job, #1199).
+[target.'cfg(windows)'.dependencies]
+dn-sandbox = { path = "../dn-sandbox", version = "0.1.0" }
+
 [dev-dependencies]
 dn-sandbox = { path = "../dn-sandbox", version = "0.1.0" }
 
