@@ -148,4 +148,4 @@ Please report vulnerabilities privately, as described in [SECURITY.md](SECURITY.
 
 ## Licence
 
-[PolyForm Shield 1.0.0](LICENSE). Versions up to and including v0.1.0-preview.8cd482c were published under Apache-2.0 and stay under it.
+Two licences, split by folder. Everything outside `commercial/` is under [PolyForm Shield 1.0.0](LICENSE). The paid features in `commercial/` are under the [Elastic License 2.0](commercial/LICENSE): you may read and change them, and use them with a valid licence key, but not offer them as a hosted service or get around the key. Packagers can build without the paid code. [docs/licensing.md](docs/licensing.md) explains what each licence allows, with examples, and [TRADEMARKS.md](TRADEMARKS.md) covers the name and logo. Versions up to and including v0.1.0-preview.8cd482c were published under Apache-2.0 and stay under it.
