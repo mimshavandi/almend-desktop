@@ -36,6 +36,9 @@ pub struct ModelRegistry {
     /// Why listing a provider's models failed last, until it next succeeds (provider id →
     /// message). Shown with a retry; never replaced by a built-in list.
     listing_errors: Mutex<HashMap<String, String>>,
+    /// Providers whose listing has started since launch (or since their key was saved):
+    /// a provider without a list is listed at most once per launch, not on every catalog load.
+    listing_started: Mutex<std::collections::HashSet<String>>,
     /// Catalogue models on this device (llama.cpp); `None` in tests that don't need them.
     pub local: Option<Arc<crate::local::LocalModels>>,
 }
@@ -153,11 +156,75 @@ impl ModelRegistry {
         };
     }
 
-    /// Whether a provider's models have been listed (or listing failed) since the key was
-    /// saved; one that hasn't is listed when the Models list next opens.
-    pub fn listed(&self, provider_id: &str) -> bool {
-        lock(&self.provider_models).contains_key(provider_id)
-            || lock(&self.listing_errors).contains_key(provider_id)
+    /// Whether a provider needs its first listing: it has no list, and none was started
+    /// since launch or since its key was saved. Marks it started, so of several callers
+    /// only one lists it.
+    pub fn start_first_listing(&self, provider_id: &str) -> bool {
+        !lock(&self.provider_models).contains_key(provider_id)
+            && lock(&self.listing_started).insert(provider_id.to_string())
+    }
+
+    /// A key was saved for `provider_id`: its listing is started now.
+    pub fn listing_started(&self, provider_id: &str) {
+        lock(&self.listing_started).insert(provider_id.to_string());
+    }
+
+    /// Whether `model_id` is offered by the provider for the saved key, and if not, why.
+    pub fn offer(&self, provider_id: &str, model_id: &str) -> Offer {
+        let listed = lock(&self.provider_models)
+            .get(provider_id)
+            .map(|l| l.iter().any(|m| m == model_id));
+        if listed == Some(true) {
+            return Offer::Listed;
+        }
+        if let Some(e) = lock(&self.listing_errors).get(provider_id) {
+            return Offer::Failed(e.clone());
+        }
+        match listed {
+            Some(_) => Offer::Gone,
+            None => Offer::Listing,
+        }
+    }
+
+    /// For a provider model that can't be used because it isn't in the provider's list for
+    /// the saved key: a short note for the model's row and the message a send fails with.
+    /// `None` for every other model, and for a provider whose key isn't saved (that has its
+    /// own message).
+    pub fn not_offered(&self, model: &ModelRef, keys: &KeyCheck) -> Option<NotOffered> {
+        let ModelRef::Byok {
+            provider_id,
+            model_id,
+        } = model
+        else {
+            return None;
+        };
+        if self.fixed.contains_key(&model.to_string()) || !keys.saved(provider_id) {
+            return None;
+        }
+        let name = provider(provider_id)?.name;
+        Some(match self.offer(provider_id, model_id) {
+            Offer::Listed => return None,
+            Offer::Gone => NotOffered {
+                note: format!("No longer offered by {name}"),
+                message: format!(
+                    "{name} no longer offers {model_id} for your key. Choose another model."
+                ),
+            },
+            Offer::Listing => NotOffered {
+                note: format!("Still listing {name}'s models"),
+                message: format!(
+                    "Almend is still listing {name}'s models for your key, so {model_id} can't \
+                     be used yet. Try again in a moment, or choose another model."
+                ),
+            },
+            Offer::Failed(e) => NotOffered {
+                note: e.clone(),
+                message: format!(
+                    "{e} Until that works, {model_id} can't be used. Retry in Settings → \
+                     Models, or choose another model."
+                ),
+            },
+        })
     }
 
     fn listed_models(&self, provider_id: &str) -> Vec<String> {
@@ -402,6 +469,25 @@ impl ModelRegistry {
     }
 }
 
+/// Whether a provider model is in the provider's list for the saved key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Offer {
+    Listed,
+    /// The list has come back without it.
+    Gone,
+    /// No list yet (the first listing hasn't finished).
+    Listing,
+    /// The last listing failed, with its message.
+    Failed(String),
+}
+
+/// See [`ModelRegistry::not_offered`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotOffered {
+    pub note: String,
+    pub message: String,
+}
+
 /// How sure the app is that a model makes tool calls (see [`ModelRegistry::tool_support`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -444,6 +530,13 @@ fn remote_capability(m: &crate::settings::RemoteModel) -> Capability {
         Capability::Embedding
     } else {
         Capability::Chat
+    }
+}
+
+fn provider_of(model: &ModelRef) -> Option<&'static ProviderDef> {
+    match model {
+        ModelRef::Byok { provider_id, .. } => provider(provider_id),
+        _ => None,
     }
 }
 
@@ -530,6 +623,8 @@ pub struct ProviderInfo {
     /// Why listing this provider's models failed, if it did: the Models screen shows it
     /// with a retry.
     pub models_error: Option<String>,
+    /// The key is saved but its models haven't been listed yet.
+    pub models_listing: bool,
 }
 
 /// An OpenAI-compatible server as the settings screen shows it.
@@ -647,12 +742,17 @@ pub fn catalog(
     }
     let providers: Vec<ProviderInfo> = PROVIDERS
         .iter()
-        .map(|p| ProviderInfo {
-            id: p.id.into(),
-            name: p.name.into(),
-            key: keys.state(p.id),
-            terms_url: p.terms_url.into(),
-            models_error: lock(&registry.listing_errors).get(p.id).cloned(),
+        .map(|p| {
+            let models_error = lock(&registry.listing_errors).get(p.id).cloned();
+            let has_list = lock(&registry.provider_models).contains_key(p.id);
+            ProviderInfo {
+                id: p.id.into(),
+                name: p.name.into(),
+                key: keys.state(p.id),
+                terms_url: p.terms_url.into(),
+                models_listing: keys.saved(p.id) && !has_list && models_error.is_none(),
+                models_error,
+            }
         })
         .collect();
     for (p, info) in PROVIDERS.iter().zip(&providers) {
@@ -669,6 +769,28 @@ pub fn catalog(
                 capabilities: vec![Capability::Chat],
             });
         }
+    }
+    // A task's chosen model that the provider doesn't list for the key stays in view,
+    // marked, so it's never swapped for another without the person seeing it.
+    for chosen in settings.slots.keys().filter_map(|k| settings.slot(k)) {
+        let Some(n) = registry.not_offered(&chosen, keys) else {
+            continue;
+        };
+        let r = chosen.to_string();
+        if models.iter().any(|m| m.model_ref == r) {
+            continue;
+        }
+        let (ModelRef::Byok { model_id, .. }, Some(def)) = (&chosen, provider_of(&chosen)) else {
+            continue;
+        };
+        models.push(ModelOption {
+            label: format!("{} · {model_id}", def.name),
+            available: false,
+            note: Some(n.note),
+            model_ref: r,
+            source: ModelSource::Byok,
+            capabilities: vec![Capability::Chat],
+        });
     }
     let mut remote_servers = Vec::new();
     for r in &settings.remote_servers {
@@ -835,10 +957,68 @@ mod tests {
                 .iter()
                 .any(|m| m.model_ref == "byok:openai:gpt-5.2")
         );
-        assert!(reg.listed("openai") && !reg.listed("gemini"));
+        // A provider with a list isn't listed again on its own; one without is, once.
+        assert!(!reg.start_first_listing("openai"));
+        assert!(reg.start_first_listing("gemini"));
+        assert!(!reg.start_first_listing("gemini"));
         reg.set_listing_error("openai", None);
         let c = catalog(&reg, "test", &check(&keys, &settings), &settings);
         assert!(c.providers.iter().all(|p| p.models_error.is_none()));
+    }
+
+    /// A chosen model the provider no longer lists, or hasn't listed yet, stays in the
+    /// catalog, marked and not selectable; nothing takes its place.
+    #[test]
+    fn a_chosen_model_missing_from_the_list_stays_in_view_marked() {
+        let keys = Keys::memory();
+        keys.set("openai", &Secret::new("x")).unwrap();
+        let reg = ModelRegistry::default();
+        let mut settings = Settings::default();
+        settings
+            .slots
+            .insert("chat".into(), "byok:openai:gpt-5".into());
+        let row = |reg: &ModelRegistry| {
+            catalog(reg, "test", &check(&keys, &settings), &settings)
+                .models
+                .into_iter()
+                .find(|m| m.model_ref == "byok:openai:gpt-5")
+                .unwrap()
+        };
+        // No list yet.
+        let r = row(&reg);
+        assert!(!r.available);
+        assert_eq!(r.note.as_deref(), Some("Still listing OpenAI's models"));
+        let c = catalog(&reg, "test", &check(&keys, &settings), &settings);
+        assert!(
+            c.providers
+                .iter()
+                .any(|p| p.id == "openai" && p.models_listing)
+        );
+        // Listed, without it.
+        reg.set_provider_models(&BTreeMap::from([(
+            "openai".to_string(),
+            vec!["gpt-5.2".to_string()],
+        )]));
+        let r = row(&reg);
+        assert!(!r.available);
+        assert_eq!(r.note.as_deref(), Some("No longer offered by OpenAI"));
+        // The listing failed.
+        reg.set_listing_error(
+            "openai",
+            Some("Couldn't list OpenAI's models: offline".into()),
+        );
+        assert_eq!(
+            row(&reg).note.as_deref(),
+            Some("Couldn't list OpenAI's models: offline")
+        );
+        // Listed again, with it: an ordinary row.
+        reg.set_listing_error("openai", None);
+        reg.set_provider_models(&BTreeMap::from([(
+            "openai".to_string(),
+            vec!["gpt-5".to_string()],
+        )]));
+        let r = row(&reg);
+        assert!(r.available && r.note.is_none());
     }
 
     #[test]

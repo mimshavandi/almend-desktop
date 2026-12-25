@@ -113,6 +113,7 @@
     "allow-node-role",
     "allow-node-role-activate",
     "allow-set-provider-key",
+    "allow-refresh-provider-models",
     "allow-delete-provider-key",
     "allow-restore-conversation",
     "allow-list-projects",

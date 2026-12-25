@@ -92,7 +92,9 @@ The key is stored in your system keychain (Keychain on macOS, Credential Manager
 
 If the app can't read your system keychain (none is installed, it is locked, or access was refused), Settings › Models says so above the keys, with what to do and a **Retry** button, instead of showing "No key yet". If the keychain asks for a password, answer it; the list updates once it has.
 
-Once a key is saved, Almend asks the provider which models your key can use and lists the ones that chat (not its embedding, speech, image or moderation models). To ask again, for example after the provider releases a model, select **Refresh** next to the provider. If the provider can't be reached, Settings › Models says why, with a **Retry** button; Almend never puts a built-in list in its place, and the last list it got stays until a new one comes.
+Once a key is saved, Almend asks the provider which models your key can use and lists the ones that chat (not its embedding, speech, image or moderation models). To ask again, for example after the provider releases a model, select **Refresh** next to the provider. If the provider can't be reached, Settings › Models says why, with a **Retry** button; Almend never puts a built-in list in its place, and the last list it got stays until a new one comes. When you save a new key and its models can't be listed, the old key's list is removed, since it belonged to the other key.
+
+If a model you chose (for a chat, or as a task's default) isn't in the provider's list for your key, it stays where you chose it, marked **No longer offered by** the provider, or **Still listing** while the first list is on its way. Almend never switches to another model on its own: sending with it fails with that reason and a way to choose another model.
 
 Using a provider's model costs whatever that provider charges your account.
 

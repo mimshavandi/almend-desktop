@@ -4,42 +4,69 @@
 
 use crate::adapter::{ModelInfo, ProviderKind};
 
-/// Parts of an OpenAI or Gemini model id that mark a model that doesn't chat through the
-/// endpoint Almend uses (speech, images, embeddings, moderation, realtime, search-only).
-const NOT_CHAT: &[&str] = &[
-    "embed",
+/// Dash-separated words of an OpenAI or Gemini model id that mark a model for another
+/// kind of output or endpoint: speech, transcription, images, realtime audio, moderation,
+/// completions-only (`instruct`) and Chat Completions-only search models. A whole word must
+/// match, so a future chat model whose name merely contains one of these letters is kept.
+/// OpenAI's `/v1/models` has no capability fields, so its ids are all there is to go on.
+const NOT_CHAT_WORDS: &[&str] = &[
     "tts",
     "transcribe",
-    "whisper",
-    "dall-e",
-    "image",
-    "imagen",
     "audio",
+    "image",
     "realtime",
-    "live",
     "moderation",
     "instruct",
     "search",
-    "aqa",
-    "veo",
+    "embedding",
 ];
 
-/// OpenAI chat model families: everything else `/v1/models` lists (davinci, babbage,
-/// sora, computer-use…) is for another endpoint.
-const OPENAI_CHAT: &[&str] = &["gpt-", "chatgpt-", "o1", "o3", "o4"];
+/// OpenAI chat model families. OpenAI chats go through the Responses API (`responses.rs`),
+/// which also serves the Responses-only `-pro` and codex models, so those are kept.
+/// Everything else `/v1/models` lists (davinci, babbage, sora, computer-use…) is for another
+/// endpoint.
+const OPENAI_CHAT: &[&str] = &["gpt-", "chatgpt-", "o1", "o3", "o4", "codex-"];
 
-/// The models in `models` that can chat, sorted by id. Anthropic lists only chat models.
+/// The longest model id kept from a provider's list.
+pub const MAX_MODEL_ID: usize = 128;
+
+/// Whether `id`, as a provider listed it, is fit to store and show: 1 to [`MAX_MODEL_ID`]
+/// characters of ASCII letters, digits and `.-_:/`. Ids come from the network, so anything
+/// else (spaces, control or look-alike characters, markup) is skipped, never cleaned up.
+pub fn valid_model_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_MODEL_ID
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-_:/".contains(&b))
+}
+
+fn has_word(id: &str, words: &[&str]) -> bool {
+    id.split('-').any(|w| words.contains(&w))
+}
+
+/// Deep research models need a search or file tool on every request, which Almend doesn't
+/// send: left out on purpose.
+fn deep_research(id: &str) -> bool {
+    id.contains("-deep-research")
+}
+
+/// The models in `models` that can chat through Almend's adapter for `kind`, sorted by id.
+/// Ids that fail [`valid_model_id`] are skipped. Anthropic lists only chat models; Gemini
+/// says which models answer `generateContent`.
 pub fn chat_models(kind: ProviderKind, models: Vec<ModelInfo>) -> Vec<ModelInfo> {
-    let not_chat = |id: &str| NOT_CHAT.iter().any(|p| id.contains(p));
     let mut out: Vec<ModelInfo> = models
         .into_iter()
+        .filter(|m| valid_model_id(&m.id))
         .filter(|m| match kind {
             ProviderKind::Anthropic => true,
             ProviderKind::OpenAi => {
-                OPENAI_CHAT.iter().any(|p| m.id.starts_with(p)) && !not_chat(&m.id)
+                OPENAI_CHAT.iter().any(|p| m.id.starts_with(p))
+                    && !has_word(&m.id, NOT_CHAT_WORDS)
+                    && !deep_research(&m.id)
             }
             ProviderKind::Gemini => {
-                m.methods.iter().any(|x| x == "generateContent") && !not_chat(&m.id)
+                m.methods.iter().any(|x| x == "generateContent") && !has_word(&m.id, NOT_CHAT_WORDS)
             }
             ProviderKind::OpenAiCompatible => m.embedding != Some(true),
         })
@@ -86,12 +113,65 @@ mod tests {
             "davinci-002",
             "sora-2",
             "gpt-5-mini",
+            "o3",
+            "o1-pro",
+            "o3-pro",
+            "gpt-4.1",
+            "chatgpt-4o-latest",
+            "gpt-5-pro",
+            "gpt-5-codex",
+            "codex-mini-latest",
+            "o3-deep-research",
+            "o4-mini-deep-research",
+            "computer-use-preview",
+            "gpt-5-search-api",
         ]
         .map(|id| m(id, &[]));
         assert_eq!(
             ids(chat_models(ProviderKind::OpenAi, listed.into())),
-            ["gpt-5-mini", "gpt-5.2", "o4-mini"]
+            [
+                "chatgpt-4o-latest",
+                "codex-mini-latest",
+                "gpt-4.1",
+                "gpt-5-codex",
+                "gpt-5-mini",
+                "gpt-5-pro",
+                "gpt-5.2",
+                "o1-pro",
+                "o3",
+                "o3-pro",
+                "o4-mini",
+            ]
         );
+    }
+
+    #[test]
+    fn a_word_inside_a_name_does_not_drop_a_chat_model() {
+        // "live", "imagery", "researcher": not whole words from the list.
+        let listed = ["gpt-6-live", "gpt-6-imagery", "o5-researcher"].map(|id| m(id, &[]));
+        assert_eq!(
+            ids(chat_models(ProviderKind::OpenAi, listed.into())),
+            ["gpt-6-imagery", "gpt-6-live"]
+        );
+    }
+
+    #[test]
+    fn ids_that_are_too_long_or_have_odd_characters_are_skipped() {
+        let long = format!("gpt-{}", "a".repeat(MAX_MODEL_ID));
+        let listed = vec![
+            m("claude-ok", &[]),
+            m(&long, &[]),
+            m("claude bad", &[]),
+            m("claude-<b>", &[]),
+            m("claude-\u{202e}x", &[]),
+            m("", &[]),
+        ];
+        assert_eq!(
+            ids(chat_models(ProviderKind::Anthropic, listed)),
+            ["claude-ok"]
+        );
+        assert!(valid_model_id("models/gemini-3-pro"));
+        assert!(valid_model_id("qwen3:30b-a3b"));
     }
 
     #[test]

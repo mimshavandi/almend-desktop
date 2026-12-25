@@ -31,12 +31,35 @@ export interface PickerOption {
   source: string | null;
   /** A model that isn't in Almend's list: the label says so (#1248). */
   unlisted: boolean;
+  /** Why a model that can't be picked can't ("No longer offered by OpenAI"); `null`: it isn't set up. */
+  offNote: string | null;
+}
+
+/**
+ * This chat's provider model when the provider's list for the saved key doesn't have it: kept in view, marked,
+ * never swapped for another. `undefined` when it's in the catalog, or isn't a provider model with a saved key.
+ */
+function missingProviderModel(catalog: ModelCatalog, ref: string): ModelCatalog["models"][number] | undefined {
+  if (catalog.models.some((m) => m.model_ref === ref)) return undefined;
+  const [scheme, providerId = "", ...rest] = ref.split(":");
+  const p = catalog.providers.find((x) => x.id === providerId);
+  if (scheme !== "byok" || p === undefined || p.key !== "saved") return undefined;
+  const modelId = rest.join(":");
+  const note = p.models_error ?? (p.models_listing ? `Still listing ${p.name}'s models` : `No longer offered by ${p.name}`);
+  return { model_ref: ref, label: `${p.name} · ${modelId}`, source: "byok", capabilities: ["chat"], available: false, note };
 }
 
 /** The chat models set up, grouped by where they run: this device, then each provider or server. */
-export function pickerGroups(catalog: ModelCatalog, presets: FreePlanPreset[] | null): PickerGroup[] {
+export function pickerGroups(
+  catalog: ModelCatalog,
+  presets: FreePlanPreset[] | null,
+  current: string | null = null,
+): PickerGroup[] {
   const groups = new Map<string, PickerGroup>();
-  for (const m of catalog.models) {
+  const models = [...catalog.models];
+  const missing = current === null ? undefined : missingProviderModel(catalog, current);
+  if (missing !== undefined) models.push(missing);
+  for (const m of models) {
     if (!m.capabilities.includes("chat")) continue;
     const [scheme, a = ""] = m.model_ref.split(":");
     let key = "local";
@@ -74,7 +97,8 @@ export function pickerGroups(catalog: ModelCatalog, presets: FreePlanPreset[] | 
       }
     }
     const g = groups.get(key) ?? { key, name, use, options: [] };
-    g.options.push({ ref: m.model_ref, label: label || m.label, available: m.available, use: modelUse, note, source, unlisted });
+    const offNote = m.available || scheme !== "byok" ? null : m.note;
+    g.options.push({ ref: m.model_ref, label: label || m.label, available: m.available, use: modelUse, note, source, unlisted, offNote });
     groups.set(key, g);
   }
   const all = [...groups.values()];
@@ -113,7 +137,7 @@ export function ChatModelPicker({
   onSetUp: () => void;
 }) {
   const info = describeModel(model, catalog);
-  const groups = catalog === null ? [] : pickerGroups(catalog, presets);
+  const groups = catalog === null ? [] : pickerGroups(catalog, presets, model);
   const current = groups.flatMap((g) => g.options.map((o) => ({ g, o }))).find((x) => x.o.ref === model);
   const use = current?.o.use ?? current?.g.use ?? null;
   const name = `Model for this chat: ${info?.text ?? "No model"}.${use !== null ? ` ${use.label}.` : ""}`;
@@ -182,6 +206,18 @@ export function ChatModelPicker({
                         {reset !== undefined && <span className="dn-menu-hint">Limit reached · resets {reset}</span>}
                       </span>
                     </RMenu.RadioItem>
+                  ) : o.offNote !== null ? (
+                    <RMenu.Item
+                      key={o.ref}
+                      className="dn-menu-item model-picker-item"
+                      aria-label={`${o.label}, ${o.offNote}. Can't be picked.`}
+                      disabled
+                    >
+                      <span className="model-picker-off model-picker-label">
+                        {o.label}
+                        <span className="dn-help model-picker-source">{o.offNote}</span>
+                      </span>
+                    </RMenu.Item>
                   ) : (
                     <RMenu.Item
                       key={o.ref}

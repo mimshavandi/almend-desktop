@@ -26,7 +26,15 @@ pub(crate) async fn blocking<T: Send + 'static>(
     state: &AppStateRef<'_>,
     f: impl FnOnce(&Arc<AppState>) -> IpcResult<T> + Send + 'static,
 ) -> IpcResult<T> {
-    let st = Arc::clone(state.inner());
+    blocking_on(state.inner(), f).await
+}
+
+/// [`blocking`] for work that holds the state itself (a task that outlives the command).
+pub(crate) async fn blocking_on<T: Send + 'static>(
+    st: &Arc<AppState>,
+    f: impl FnOnce(&Arc<AppState>) -> IpcResult<T> + Send + 'static,
+) -> IpcResult<T> {
+    let st = Arc::clone(st);
     tauri::async_runtime::spawn_blocking(move || f(&st))
         .await
         .map_err(|e| {
@@ -787,7 +795,7 @@ pub async fn list_models(state: AppStateRef<'_>) -> IpcResult<ModelCatalog> {
         Ok(c) => c,
         Err(_) => Arc::new(KeyCheck::checking()),
     };
-    list_unlisted(&state, &check).await?;
+    first_listings(state.inner(), &check).await;
     blocking(&state, move |s| catalog_with(s, &settings, &check)).await
 }
 
@@ -802,19 +810,37 @@ pub async fn check_keys(state: AppStateRef<'_>) -> IpcResult<ModelCatalog> {
     })
     .await?;
     let check = crate::secrets::answer(pending).await;
-    list_unlisted(&state, &check).await?;
+    first_listings(state.inner(), &check).await;
     blocking(&state, move |s| catalog_with(s, &settings, &check)).await
 }
 
-/// Lists the models of each provider whose key is saved but whose models haven't been
-/// listed yet (a key saved before lists came from the provider).
-async fn list_unlisted(state: &AppStateRef<'_>, check: &KeyCheck) -> IpcResult<()> {
-    for p in models::PROVIDERS {
-        if check.saved(p.id) && !state.models.listed(p.id) {
-            list_provider_models(state, p.id).await?;
-        }
+/// Starts the first listing of each provider whose key is saved but that has no list yet (a
+/// key saved before lists came from the provider, or whose listing failed), at most once per
+/// launch, all providers at once. The catalog waits for them no longer than [`LIST_WAIT`]:
+/// a listing still running then finishes in the background, and the catalog says it's
+/// still listing until the next load.
+async fn first_listings(st: &Arc<AppState>, check: &KeyCheck) {
+    let running: Vec<_> = models::PROVIDERS
+        .iter()
+        .filter(|p| check.saved(p.id) && st.models.start_first_listing(p.id))
+        .map(|p| {
+            let st = Arc::clone(st);
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = list_provider_models(&st, p.id, false).await {
+                    tracing::warn!("listing {}'s models: {}", p.id, e.message);
+                }
+            })
+        })
+        .collect();
+    if running.is_empty() {
+        return;
     }
-    Ok(())
+    let all = async {
+        for r in running {
+            let _ = r.await;
+        }
+    };
+    let _ = tokio::time::timeout(LIST_WAIT, all).await;
 }
 
 fn known_provider(provider_id: &str) -> IpcResult<()> {
@@ -841,10 +867,11 @@ pub async fn set_provider_key(
         region_given(&id, &s.settings()?)?;
         s.keys.set(&id, &Secret::new(key))?;
         s.models.invalidate(&id);
+        s.models.listing_started(&id);
         Ok(())
     })
     .await?;
-    list_provider_models(&state, &provider_id).await?;
+    list_provider_models(state.inner(), &provider_id, true).await?;
     blocking(&state, |s| catalog(s)).await
 }
 
@@ -903,36 +930,68 @@ pub async fn check_provider_key(state: AppStateRef<'_>, provider_id: String) -> 
 /// How long listing a provider's models may take before it counts as failed.
 const LISTING_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// The longest listing error shown in a provider's row, in characters.
+const MAX_LISTING_ERROR: usize = 300;
+
 /// Lists `provider_id`'s chat models with the saved key and keeps them in settings. A
-/// failure is recorded for the Models screen (shown with a retry) and the last list stays:
-/// nothing is put in its place.
-async fn list_provider_models(state: &AppStateRef<'_>, provider_id: &str) -> IpcResult<()> {
+/// failure is recorded for the Models screen (shown with a retry). After a refresh with the
+/// same key the last list stays; after a new key (`key_changed`) the old key's list is
+/// removed, since it belongs to the other key.
+async fn list_provider_models(
+    st: &Arc<AppState>,
+    provider_id: &str,
+    key_changed: bool,
+) -> IpcResult<()> {
     let def =
         models::provider(provider_id).ok_or_else(|| IpcError::invalid("Unknown provider."))?;
     let id = provider_id.to_string();
-    let key = blocking(state, move |s| Ok(s.keys.get(&id)?)).await?;
+    list_with(
+        st,
+        provider_id,
+        key_changed,
+        LISTING_WAIT,
+        move |key| async move {
+            dn_providers::build(dn_providers::ProviderConfig::new(&id, def.kind).with_key(key))?
+                .list_models()
+                .await
+        },
+    )
+    .await
+}
+
+/// [`list_provider_models`] with the listing call passed in (tests give it failures).
+async fn list_with<F, Fut>(
+    st: &Arc<AppState>,
+    provider_id: &str,
+    key_changed: bool,
+    wait: std::time::Duration,
+    fetch: F,
+) -> IpcResult<()>
+where
+    F: FnOnce(Secret) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<dn_providers::ModelInfo>, dn_core::CoreError>>,
+{
+    let def =
+        models::provider(provider_id).ok_or_else(|| IpcError::invalid("Unknown provider."))?;
+    let id = provider_id.to_string();
+    let key = blocking_on(st, move |s| Ok(s.keys.get(&id)?)).await?;
     let Some(key) = key else {
         return Ok(());
     };
-    let listed = async {
-        let adapter = dn_providers::build(
-            dn_providers::ProviderConfig::new(provider_id, def.kind).with_key(key),
-        )
-        .map_err(|e| e.to_string())?;
-        match tokio::time::timeout(LISTING_WAIT, adapter.list_models()).await {
-            Err(_) => Err(format!("{} didn't answer in time.", def.name)),
-            Ok(Err(dn_core::CoreError::ModelUnavailable { user_message, .. })) => Err(user_message),
-            Ok(Err(e)) => Err(e.to_string()),
-            Ok(Ok(list)) => Ok(dn_providers::listing::chat_models(def.kind, list)
-                .into_iter()
-                .map(|m| m.id)
-                .collect::<Vec<_>>()),
-        }
-    }
-    .await;
+    let listed = match tokio::time::timeout(wait, fetch(key)).await {
+        Err(_) => Err(format!("{} didn't answer in time.", def.name)),
+        // The user message only: the developer one can name hosts. Neither holds the key
+        // or a request body (`dn_providers::http`).
+        Ok(Err(dn_core::CoreError::ModelUnavailable { user_message, .. })) => Err(user_message),
+        Ok(Err(e)) => Err(e.to_string()),
+        Ok(Ok(list)) => Ok(dn_providers::listing::chat_models(def.kind, list)
+            .into_iter()
+            .map(|m| m.id)
+            .collect::<Vec<_>>()),
+    };
     let id = provider_id.to_string();
     let name = def.name;
-    blocking(state, move |s| {
+    blocking_on(st, move |s| {
         match listed {
             Ok(ids) => {
                 let mut settings = s.settings()?;
@@ -940,13 +999,37 @@ async fn list_provider_models(state: &AppStateRef<'_>, provider_id: &str) -> Ipc
                 s.save_settings(&settings)?;
                 s.models.set_listing_error(&id, None);
             }
-            Err(e) => s
-                .models
-                .set_listing_error(&id, Some(format!("Couldn't list {name}'s models: {e}"))),
+            Err(e) => {
+                if key_changed {
+                    let mut settings = s.settings()?;
+                    if settings.provider_models.remove(&id).is_some() {
+                        s.save_settings(&settings)?;
+                    }
+                }
+                s.models.set_listing_error(
+                    &id,
+                    Some(shown_error(&format!("Couldn't list {name}'s models: {e}"))),
+                );
+            }
         }
         Ok(())
     })
     .await
+}
+
+/// `e` fit for a row: control characters become spaces and it's cut to
+/// [`MAX_LISTING_ERROR`] characters.
+fn shown_error(e: &str) -> String {
+    let clean: String = e
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if clean.chars().count() <= MAX_LISTING_ERROR {
+        return clean;
+    }
+    let mut cut: String = clean.chars().take(MAX_LISTING_ERROR - 1).collect();
+    cut.push('…');
+    cut
 }
 
 /// Lists a provider's models again (Settings › Models "Refresh", and the retry after a
@@ -957,7 +1040,7 @@ pub async fn refresh_provider_models(
     provider_id: String,
 ) -> IpcResult<ModelCatalog> {
     known_provider(&provider_id)?;
-    list_provider_models(&state, &provider_id).await?;
+    list_provider_models(state.inner(), &provider_id, false).await?;
     blocking(&state, |s| catalog(s)).await
 }
 
@@ -2307,6 +2390,133 @@ mod tests {
 
     use super::*;
     use dn_core::Id;
+
+    fn listed_state(list: &[&str]) -> Arc<AppState> {
+        let st = Arc::new(AppState::in_memory().unwrap());
+        st.keys.set("openai", &Secret::new("x")).unwrap();
+        let mut settings = st.settings().unwrap();
+        settings.provider_models.insert(
+            "openai".into(),
+            list.iter().map(|m| m.to_string()).collect(),
+        );
+        st.save_settings(&settings).unwrap();
+        st
+    }
+
+    fn info(id: &str) -> dn_providers::ModelInfo {
+        dn_providers::ModelInfo {
+            id: id.into(),
+            display_name: None,
+            context_window: None,
+            methods: vec![],
+            tool_calls: None,
+            embedding: None,
+            runs_remotely: None,
+        }
+    }
+
+    fn rejected(user: &str) -> dn_core::CoreError {
+        dn_core::CoreError::ModelUnavailable {
+            user_message: user.into(),
+            developer_message: "openai: HTTP 401, request req_1".into(),
+            recovery: vec![],
+        }
+    }
+
+    const WAIT: std::time::Duration = std::time::Duration::from_millis(200);
+
+    fn row_error(st: &AppState) -> Option<String> {
+        let c = catalog(st).unwrap();
+        c.providers
+            .into_iter()
+            .find(|p| p.id == "openai")
+            .unwrap()
+            .models_error
+    }
+
+    /// A refresh that fails (401, network, timeout) shows why in the row and keeps the
+    /// list, which belongs to the same key.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_refresh_shows_why_and_keeps_the_same_keys_list() {
+        let cases: Vec<(dn_core::CoreError, &str)> = vec![
+            (
+                rejected("The API key for openai was rejected. Add a valid key."),
+                "Couldn't list OpenAI's models: The API key for openai was rejected. Add a valid key.",
+            ),
+            (
+                rejected("Couldn't reach openai. Check your connection or the endpoint URL."),
+                "Couldn't list OpenAI's models: Couldn't reach openai. Check your connection or the endpoint URL.",
+            ),
+        ];
+        for (err, shown) in cases {
+            let st = listed_state(&["gpt-5.2"]);
+            list_with(&st, "openai", false, WAIT, |_| async { Err(err) })
+                .await
+                .unwrap();
+            assert_eq!(row_error(&st).as_deref(), Some(shown));
+            assert_eq!(
+                st.settings().unwrap().provider_models["openai"],
+                ["gpt-5.2"]
+            );
+        }
+        let st = listed_state(&["gpt-5.2"]);
+        list_with(&st, "openai", false, WAIT, |_| std::future::pending())
+            .await
+            .unwrap();
+        assert_eq!(
+            row_error(&st).as_deref(),
+            Some("Couldn't list OpenAI's models: OpenAI didn't answer in time.")
+        );
+        // A later success clears the error and replaces the list.
+        list_with(&st, "openai", false, WAIT, |_| async {
+            Ok(vec![info("gpt-6"), info("whisper-1")])
+        })
+        .await
+        .unwrap();
+        assert_eq!(row_error(&st), None);
+        assert_eq!(st.settings().unwrap().provider_models["openai"], ["gpt-6"]);
+    }
+
+    /// A new key that fails to list doesn't leave the old key's models selectable.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_key_that_fails_to_list_removes_the_old_keys_list() {
+        let st = listed_state(&["gpt-5.2"]);
+        list_with(&st, "openai", true, WAIT, |_| async {
+            Err(rejected(
+                "The API key for openai was rejected. Add a valid key.",
+            ))
+        })
+        .await
+        .unwrap();
+        assert!(
+            !st.settings()
+                .unwrap()
+                .provider_models
+                .contains_key("openai")
+        );
+        let c = catalog(&st).unwrap();
+        assert!(
+            !c.models
+                .iter()
+                .any(|m| m.model_ref == "byok:openai:gpt-5.2")
+        );
+        assert!(row_error(&st).is_some());
+    }
+
+    /// A long or multi-line error from a provider is cut to fit its row.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_listing_error_is_bounded() {
+        let st = listed_state(&[]);
+        let long = format!("bad\nline {}", "x".repeat(1000));
+        list_with(&st, "openai", false, WAIT, |_| async move {
+            Err(rejected(&long))
+        })
+        .await
+        .unwrap();
+        let e = row_error(&st).unwrap();
+        assert_eq!(e.chars().count(), MAX_LISTING_ERROR);
+        assert!(e.ends_with('…') && !e.contains('\n'));
+    }
 
     fn chat_entry(id: &str) -> dn_models::CatalogEntry {
         dn_models::CatalogEntry {

@@ -588,6 +588,8 @@ export interface ProviderInfo {
   terms_url?: string;
   /** Why listing this provider's models failed, if it did (shown with a retry). */
   models_error: string | null;
+  /** The key is saved but its models haven't been listed yet. */
+  models_listing: boolean;
 }
 
 /** Where a catalogue model is (design-system §4, Download row). */

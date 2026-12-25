@@ -908,6 +908,11 @@ export function ProvidersCard({
                       {p.models_error}
                     </InlineMessage>
                   )}
+                  {p.models_listing && (
+                    <span className="dn-help" role="status">
+                      Listing {p.name}'s models…
+                    </span>
+                  )}
                 </div>
                 <div className="compact-icons">
                   <IconButton
