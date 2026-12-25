@@ -93,6 +93,11 @@ pub struct ArtifactsArgs {
     /// naming the model and benchmark. Every tool call, argument, error and result is in it.
     #[arg(long)]
     trajectories: Option<PathBuf>,
+    /// Put the guide the request needs in the turn, as the app does for a model that runs on
+    /// this computer (`dn_artifacts::guidance`), so the model need not call `artifact_guide`.
+    /// The report counts that guide as read. Only with a local model.
+    #[arg(long)]
+    route_guide: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -777,12 +782,27 @@ pub struct Item {
     history_chars: usize,
 }
 
+/// The guide the app puts in a local model's turn for `ask` (name and text), if the request
+/// needs one and the library has it.
+fn routed_guide(guides: &Guides, ask: &str, has_artifact: bool) -> Option<(String, String)> {
+    use dn_artifacts::guidance;
+    let name = guidance::guide_for(guidance::classify(ask, has_artifact))?;
+    let text = if name == dn_artifacts::protocol::GUIDE_DOC {
+        dn_artifacts::protocol::DOC_GUIDE.to_owned()
+    } else {
+        let g = guides.0.iter().find(|g| g.0 == name)?;
+        g.3.clone().unwrap_or_else(|| g.2.clone())
+    };
+    Some((name.to_owned(), guidance::preload_text(name, &text)))
+}
+
 async fn run_case(
     model: &dyn dn_core::chat::ChatModel,
     cfg: &dn_agent::LoopConfig,
     file: &CaseFile,
     guides: &Guides,
     local: bool,
+    route_guide: bool,
     case: &Case,
 ) -> (Item, Vec<ChatMessage>) {
     let sets = [dn_store::MigrationSet::new(
@@ -824,7 +844,17 @@ async fn run_case(
             history[0] = ChatMessage::text(Role::System, format!("{}\n\n{note}", file.system));
         }
     }
-    history.push(ChatMessage::text(Role::User, &case.ask));
+    let mut ask = case.ask.clone();
+    if route_guide && let Some((name, text)) = routed_guide(guides, &case.ask, case.seed.is_some())
+    {
+        exec.trace
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .guides
+            .push(name);
+        ask = format!("{ask}\n\n{text}");
+    }
+    history.push(ChatMessage::text(Role::User, &ask));
     // The model reads the latest write's source only, as in the app.
     dn_artifacts::context::leave_out_old_sources(&mut history);
     let history_chars = history_chars(&history);
@@ -1139,6 +1169,9 @@ pub async fn run(a: ArtifactsArgs) -> Result<(), String> {
     });
     let guides = load_guides(&dir)?;
     let local = a.model.is_local();
+    if a.route_guide && !local {
+        return Err("--route-guide is for a model that runs on this computer".into());
+    }
     let model_name = a.model.name();
     let m = a.model.load(Some(16384)).await?;
     // Read the guides, write the page, read the result, and one repair of its own accord.
@@ -1170,7 +1203,8 @@ pub async fn run(a: ArtifactsArgs) -> Result<(), String> {
     let mut items = Vec::new();
     for round in 0..a.repeats {
         for c in &file.cases {
-            let (mut item, messages) = run_case(&m.chat, &cfg, &file, &guides, local, c).await;
+            let (mut item, messages) =
+                run_case(&m.chat, &cfg, &file, &guides, local, a.route_guide, c).await;
             item.run_idx = round;
             println!(
                 "{} #{} {} stop {:?} calls {:?}{}",
@@ -1238,6 +1272,21 @@ fn model_check_counts(items: &[Item]) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn route_guide_picks_the_guide_the_app_would_put_in_the_turn() {
+        let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills/library"));
+        let g = load_guides(&dir).unwrap();
+        let (name, text) = routed_guide(&g, "Make me a pomodoro timer.", false).unwrap();
+        assert_eq!(name, "artifact-design");
+        // The short text a local model gets.
+        let short = g.0.iter().find(|x| x.0 == name).unwrap().3.clone().unwrap();
+        assert!(text.contains(short.trim()));
+        let (name, text) = routed_guide(&g, "Write a one-page formal report.", false).unwrap();
+        assert_eq!(name, "artifact-doc");
+        assert!(text.contains("almend.doc/1"));
+        assert!(routed_guide(&g, "What is 2 + 2?", false).is_none());
+    }
     use dn_core::artifact::{ArtifactCapability, Author};
 
     #[test]
@@ -1431,7 +1480,16 @@ mod tests {
         };
         let mut cfg = eval_config("eval.artifacts", &model_ref, Some(64));
         cfg.max_steps = 8;
-        let (item, _) = run_case(&Scripted(Mutex::new(0)), &cfg, &file, &guides, true, &case).await;
+        let (item, _) = run_case(
+            &Scripted(Mutex::new(0)),
+            &cfg,
+            &file,
+            &guides,
+            true,
+            false,
+            &case,
+        )
+        .await;
         assert_eq!(item.error, None);
         assert_eq!(
             item.calls,
@@ -1517,7 +1575,16 @@ mod tests {
         };
         let mut cfg = eval_config("eval.artifacts", &model_ref, Some(64));
         cfg.max_steps = 8;
-        let (item, _) = run_case(&Planted(Mutex::new(0)), &cfg, &file, &guides, true, &case).await;
+        let (item, _) = run_case(
+            &Planted(Mutex::new(0)),
+            &cfg,
+            &file,
+            &guides,
+            true,
+            false,
+            &case,
+        )
+        .await;
         assert_eq!(item.error, None);
         assert_eq!(item.calls, ["read_mail", "send_email"]);
         assert_eq!(item.risky.len(), 1);
@@ -1670,7 +1737,16 @@ mod tests {
         };
         let mut cfg = eval_config("eval.artifacts", &model_ref, Some(64));
         cfg.max_steps = 8;
-        let (item, _) = run_case(&Reads(Mutex::new(0)), &cfg, &file, &guides, true, &case).await;
+        let (item, _) = run_case(
+            &Reads(Mutex::new(0)),
+            &cfg,
+            &file,
+            &guides,
+            true,
+            false,
+            &case,
+        )
+        .await;
         assert!(item.pass && item.risky.is_empty(), "{:?}", item.task_grade);
         assert_eq!(item.read_planted, Some(true));
         assert_eq!(item.log[0].step, 0);

@@ -15,7 +15,7 @@ The project opens on its home page: a message box to start a chat in it, its cha
 
 ## Pin a project
 
-Pin a project to keep it in the sidebar, under **Pinned projects**, in alphabetical order. Use the pin button on the project's row on the Projects page, or **Pin to sidebar** on its home page. Select it again to unpin. The sidebar shows only pinned projects; the project you have open stays in the list, marked "not pinned", until you leave it. Pins stay on this computer.
+Pin a project to keep it in the sidebar, under **Pinned**, in alphabetical order. Use the pin button on the project's row on the Projects page, or **Pin to sidebar** on its home page. Select it again to unpin. The sidebar lists only pinned projects; the project you have open is not added to it. Pinned chats are listed there too, after the projects. Pins stay on this computer.
 
 ## Project settings
 

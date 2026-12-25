@@ -908,6 +908,14 @@ fn apply_thinking(rendered: &mut String, thinks: bool, thinking: bool) -> bool {
     false
 }
 
+/// Whether a model whose template has only a thinking switch (Qwen3 and the like) thinks at
+/// `effort`. It can't think a little: `Low`, which the chat asks for on a turn that is writing
+/// the next version of an artifact, switches thinking off. (Harmony models have a level of
+/// their own and don't come through here.)
+fn thinks_at(effort: Effort) -> bool {
+    !matches!(effort, Effort::Off | Effort::Low)
+}
+
 /// The prompt for `req`, tokenized: harmony's own form for a harmony model, else the GGUF's
 /// chat template over the request's turns.
 fn request_tokens(
@@ -916,7 +924,7 @@ fn request_tokens(
     effort: Effort,
 ) -> Result<(Vec<LlamaToken>, bool)> {
     if !l.harmony {
-        return prompt_tokens(l, &prompt::turns(req), effort.on());
+        return prompt_tokens(l, &prompt::turns(req), thinks_at(effort));
     }
     let segments = crate::harmony::render(req, effort).map_err(InferenceError::ChatTemplate)?;
     let vocab = l.model.vocab();
@@ -1107,7 +1115,7 @@ fn sampler(l: &Loaded, req: &ChatRequest, effort: Effort) -> Result<LlamaSampler
     }
     let s = sampling(
         l.opts.sampling,
-        l.thinks && effort != Effort::Off,
+        l.thinks && thinks_at(effort),
         req.temperature,
     );
     if s.temperature <= 0.0 {
@@ -1310,6 +1318,14 @@ fn panic_message(p: &(dyn std::any::Any + Send)) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_model_with_only_a_thinking_switch_thinks_at_medium_and_not_below() {
+        use super::{Effort, thinks_at};
+        assert!(thinks_at(Effort::Medium));
+        assert!(!thinks_at(Effort::Low), "Low is writing, not deciding");
+        assert!(!thinks_at(Effort::Off));
+    }
+
     use super::*;
 
     #[test]
@@ -1604,6 +1620,7 @@ mod tests {
             let mut result = msg(Role::Tool, evil);
             result.tool_call_id = Some("c1".into());
             ChatRequest {
+                thinking: None,
                 model: "local:x".parse().unwrap(),
                 messages: vec![msg(Role::System, evil), msg(Role::User, evil), call, result],
                 tools: vec![ToolSpec {
@@ -1668,6 +1685,7 @@ mod tests {
             input_schema: serde_json::json!({"type": "object"}),
         };
         let req = ChatRequest {
+            thinking: None,
             model: "local:x".parse().unwrap(),
             messages: vec![ChatMessage::text(Role::User, "w?"), call, res],
             tools: vec![tool],

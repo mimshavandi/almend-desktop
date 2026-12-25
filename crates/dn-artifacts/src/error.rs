@@ -90,6 +90,10 @@ pub enum ArtifactError {
     #[error("title is {actual} characters; use a short title (at most {max})")]
     TitleTooLong { max: usize, actual: usize },
 
+    /// A title that is empty once trimmed.
+    #[error("a title can't be empty")]
+    EmptyTitle,
+
     /// A Document breaks a rule (ADR-0024 Amendment A), phrased for the model: finding paths
     /// and fixed rule texts, never the document's own text.
     #[error("{0}")]

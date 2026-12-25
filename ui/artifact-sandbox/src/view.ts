@@ -10,6 +10,7 @@
 import { buildFixPrompt, type FixMeta } from "./fix";
 import { ArtifactFrame, type ArtifactFrameOptions, type BridgeSession, type FrameLike } from "./frame";
 import type { KeyPress } from "./protocol";
+import { checkDesign, designIssue } from "./design-check";
 import { latest, type Artifact, type ArtifactVersion, type SandboxIssue } from "./types";
 
 export interface FixRequest {
@@ -66,6 +67,11 @@ export interface ArtifactViewOptions {
    * `window.almend` requests. Without it, artifacts get no `window.almend` at all.
    */
   bridge?: (artifact: Artifact, v: ArtifactVersion) => Promise<BridgeSession>;
+  /**
+   * Run the design check (ADR-0040 §5.2) on html and react source before it is shown; its findings
+   * join the issues the repair message carries. Off unless the host turns it on.
+   */
+  designCheck?: boolean;
   /** A version is about to be shown (the host's permissions follow the version on screen). */
   onShow?: (artifact: Artifact, v: ArtifactVersion) => void;
 }
@@ -356,6 +362,10 @@ export class ArtifactView {
     this.networkBlocked = false;
     this.confirming = false;
     this.renderIssues();
+    if (this.opts.designCheck && (t.kind === "html" || t.kind === "react")) {
+      const found = designIssue(checkDesign(v.files?.length ? v.files : [{ path: "index", content: v.content }]));
+      if (found) this.addIssue(found);
+    }
     this.ui.skeleton.hidden = false;
     this.ui.skeleton.parentElement?.setAttribute("aria-busy", "true");
     const bridge = await this.opts.bridge?.(a, v);

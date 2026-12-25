@@ -259,7 +259,7 @@ pub struct ArtifactView {
     pub versions: Vec<VersionView>,
 }
 
-fn store_error(e: ArtifactError) -> IpcError {
+pub(crate) fn store_error(e: ArtifactError) -> IpcError {
     match e {
         ArtifactError::NotFound { .. }
         | ArtifactError::NotInChat { .. }
@@ -441,6 +441,13 @@ pub fn list(state: &AppState, conversation_id: Id) -> IpcResult<Vec<ArtifactSumm
 pub fn get(state: &AppState, conversation_id: Id, artifact_id: Id) -> IpcResult<ArtifactView> {
     let db = state.db()?;
     let store = ArtifactStore::new(&db);
+    // A deleted artifact (in its Undo period) is told apart, so the chat's card can say so.
+    if store.is_removed(artifact_id).map_err(store_error)? {
+        return Err(IpcError::new(
+            "artifact_deleted",
+            "This artifact was deleted.",
+        ));
+    }
     if !store
         .exists_in(artifact_id, conversation_id)
         .map_err(store_error)?
@@ -495,6 +502,35 @@ pub fn rollback(
             .map_err(store_error)?;
     }
     get(state, conversation_id, artifact_id)
+}
+
+/// The person's own name for an artifact (the library's Rename). Blocking.
+pub fn rename(
+    state: &AppState,
+    conversation_id: Id,
+    artifact_id: Id,
+    title: &str,
+) -> IpcResult<ArtifactSummary> {
+    let db = state.db()?;
+    ArtifactStore::new(&db)
+        .rename(conversation_id, artifact_id, title)
+        .map_err(store_error)
+}
+
+/// Hides an artifact until the next start (the library's Delete, with Undo). Blocking.
+pub fn delete(state: &AppState, conversation_id: Id, artifact_id: Id) -> IpcResult<()> {
+    let db = state.db()?;
+    ArtifactStore::new(&db)
+        .remove(conversation_id, artifact_id)
+        .map_err(store_error)
+}
+
+/// Undo for [`delete`]. Blocking.
+pub fn restore(state: &AppState, conversation_id: Id, artifact_id: Id) -> IpcResult<()> {
+    let db = state.db()?;
+    ArtifactStore::new(&db)
+        .restore(conversation_id, artifact_id)
+        .map_err(store_error)
 }
 
 // ---- the model side
@@ -688,6 +724,25 @@ fn guide_output(
     }
 }
 
+/// The guide a model that runs on this computer gets in its turn, chosen by the rules in
+/// `dn_artifacts::guidance` from the person's request: such a model skips `artifact_guide`,
+/// so the short guide it needs is read for it. `None` when the request needs none, or the
+/// guide isn't in the library (the model can still ask `artifact_guide` for what there is).
+pub fn preloaded_guide(
+    skills: &crate::skills::Library,
+    request: &str,
+    chat_has_artifact: bool,
+) -> Option<String> {
+    use dn_artifacts::guidance;
+    let name = guidance::guide_for(guidance::classify(request, chat_has_artifact))?;
+    let text = if name == dn_artifacts::protocol::GUIDE_DOC {
+        dn_artifacts::protocol::DOC_GUIDE.to_owned()
+    } else {
+        skills.guide(name, true).ok()?
+    };
+    Some(guidance::preload_text(name, &text))
+}
+
 impl ArtifactTools {
     fn specs(&self) -> Vec<ToolSpec> {
         let guides = self.state.skills.guides();
@@ -737,6 +792,20 @@ impl ToolExecutor for RunTools {
 
     fn is_own_tool(&self, name: &str) -> bool {
         self.own_specs().iter().any(|s| s.name == name)
+    }
+
+    /// Only the connected tools: the app's own tools (artifacts, data, chat search) keep
+    /// their order.
+    fn is_read_only(&self, name: &str) -> bool {
+        !self.is_own_tool(name) && self.base.is_read_only(name)
+    }
+
+    fn may_ask(&self, call: &ToolCall, ctx: &ToolContext) -> bool {
+        self.base.may_ask(call, ctx)
+    }
+
+    fn server_of(&self, name: &str) -> Option<String> {
+        self.base.server_of(name)
     }
 
     fn tools(&self) -> Vec<ToolSpec> {
@@ -1018,6 +1087,27 @@ mod tests {
         ] {
             assert!(guide_output(&lib, &args, false).is_error, "{args}");
         }
+    }
+
+    #[test]
+    fn a_local_models_turn_gets_the_short_guide_its_request_needs() {
+        let dir = crate::agent::skills_dir(None).expect("repo skills/");
+        let lib = crate::skills::Library::load(Some(&dir), None);
+        let design = preloaded_guide(&lib, "Make me a pomodoro timer.", false).unwrap();
+        assert!(design.starts_with("The `artifact-design` guide, already read for you"));
+        // The short text, not the full one.
+        let short = lib.guide("artifact-design", true).unwrap();
+        let full = lib.guide("artifact-design", false).unwrap();
+        assert!(short.len() < full.len() && design.contains(short.trim()));
+        // The case Qwen3 8B never read the guide for.
+        let doc = preloaded_guide(&lib, "Write a one-page formal report on sales.", false).unwrap();
+        assert!(doc.contains("almend.doc/1"), "{doc}");
+        assert_eq!(preloaded_guide(&lib, "What is 2 + 2?", false), None);
+        // No such guide in the library: nothing is made up.
+        assert_eq!(
+            preloaded_guide(&crate::skills::Library::default(), "Make a timer.", false),
+            None
+        );
     }
 
     fn req(uri: &str) -> Request<Vec<u8>> {

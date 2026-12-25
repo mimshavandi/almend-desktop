@@ -1107,6 +1107,26 @@ fn start(
             cfg.reasoning = lowered(cfg.reasoning);
         }
     }
+    // A model that runs on this computer skips `artifact_guide`: the short guide its request
+    // needs goes in the turn, after the person's message, where it counts against the
+    // context budget like the rest of the request.
+    if mode == ArtifactMode::Tools
+        && state
+            .settings()
+            .is_ok_and(|s| crate::origins::locality(&s, &model) != dn_core::origin::Locality::Cloud)
+    {
+        let request = request_text(&history.history);
+        let has_artifact = state
+            .db()
+            .ok()
+            .is_some_and(|db| chat_has_artifact(&db, conversation_id));
+        if let Some(guide) =
+            crate::artifacts::preloaded_guide(&state.skills, &request, has_artifact)
+        {
+            let recap = history.parts.recap.take().unwrap_or_default();
+            history.parts.recap = Some(format!("{recap}\n\n{guide}"));
+        }
+    }
     // Artifacts only through tool calls (ADR-0004): a model without tool calling gets none.
     let contrast = crate::artifacts::contrast_offered(&state, mode, skill.as_deref());
     let blocks = crate::blocks::offered(&state, mode, &model, skill.as_deref());
@@ -1325,6 +1345,28 @@ fn native_web_search(state: &AppState, model: &ModelRef) -> Option<dn_core::chat
     on.then_some(dn_core::chat::NativeWebSearch {
         max_uses: NATIVE_SEARCH_MAX_USES,
     })
+}
+
+/// The text parts of a message, one per line.
+fn message_text(m: &ChatMessage) -> String {
+    m.content
+        .iter()
+        .filter_map(|p| match p {
+            dn_core::chat::ContentPart::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// What the person last asked: the text of the newest user message.
+fn request_text(history: &[ChatMessage]) -> String {
+    history
+        .iter()
+        .rev()
+        .find(|m| m.role == Role::User)
+        .map(message_text)
+        .unwrap_or_default()
 }
 
 /// How long one chat request may run before it stops, saying so (#513).
@@ -3838,6 +3880,69 @@ mod tests {
             .expect("the run is stored");
         let c = run.context.expect("the assembler's context use is stored");
         assert!(c.used_tokens > 0 && c.used_tokens <= c.budget_tokens);
+    }
+
+    /// The text of the last user message of `req`, its parts joined as a provider joins them.
+    fn input_text(req: &dn_core::chat::ChatRequest) -> String {
+        req.messages
+            .last()
+            .unwrap()
+            .content
+            .iter()
+            .filter_map(|p| match p {
+                dn_core::chat::ContentPart::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn state_with_guides(model: &str, rec: Arc<Recorder>) -> Arc<AppState> {
+        let mut models = crate::models::ModelRegistry::default();
+        models.register(model.parse().unwrap(), rec);
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        let dir = crate::agent::skills_dir(None);
+        s.agent = crate::agent::Agent::load(dir.as_deref());
+        s.skills = crate::skills::Library::load(dir.as_deref(), None);
+        let st = Arc::new(s);
+        let mut settings = crate::settings::Settings::default();
+        settings.slots.insert("chat".into(), model.into());
+        st.save_settings(&settings).unwrap();
+        st
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_local_model_gets_the_guide_for_its_request_in_the_turn_and_a_cloud_model_does_not() {
+        let rec = Arc::new(Recorder::default());
+        let st = state_with_guides("local:scripted", rec.clone());
+        let conv = st.create_conversation().unwrap();
+        turn(&st, conv.id, "Make me a pomodoro timer.").await;
+        turn(&st, conv.id, "Write a one-page formal report on our sales.").await;
+        turn(&st, conv.id, "What is the capital of Portugal?").await;
+        {
+            let reqs = rec.requests.lock().unwrap();
+            let first = input_text(&reqs[0]);
+            assert!(
+                first.contains("`artifact-design` guide, already read for you"),
+                "{first}"
+            );
+            assert!(first.contains("Today is "), "{first}");
+            let doc = input_text(&reqs[1]);
+            assert!(doc.contains("`artifact-doc` guide, already read"), "{doc}");
+            assert!(doc.contains("almend.doc/1"), "{doc}");
+            // The question needs none; and the guide of an earlier turn is not repeated.
+            let plain = input_text(&reqs[2]);
+            assert!(!plain.contains("already read for you"), "{plain}");
+        }
+        let cloud = Arc::new(Recorder::default());
+        let st = state_with_guides("byok:openai:gpt-5-mini", cloud.clone());
+        let conv = st.create_conversation().unwrap();
+        turn(&st, conv.id, "Make me a pomodoro timer.").await;
+        let reqs = cloud.requests.lock().unwrap();
+        assert!(
+            !input_text(&reqs[0]).contains("already read for you"),
+            "a cloud model reads the guide itself"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

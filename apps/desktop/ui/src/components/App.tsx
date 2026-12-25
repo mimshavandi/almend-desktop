@@ -50,6 +50,7 @@ import { AddonView } from "./AddonView";
 import { resetAt, type RateLimit } from "./RateLimited";
 import { ChatView, type ArtifactCardInfo } from "./ChatView";
 import { ChatModelPicker } from "./ChatModelPicker";
+import { INCOGNITO_NO_PIN } from "./chatMenu";
 import { ChatTitle } from "./ChatTitle";
 import { usePresets } from "./FreePlans";
 import { ProjectHome, type SettingsTarget } from "./ProjectHome";
@@ -87,6 +88,9 @@ type View =
 
 /** Errors that mean the chat's model can't answer now; they offer "Choose another model". */
 const MODEL_GONE = ["model_unavailable", "model_source_required"];
+
+/** Reasoning held back for a frame is shown after this long at the latest. */
+const REASONING_WAIT_MS = 100;
 
 export function App({
   api = realApi,
@@ -258,7 +262,7 @@ function Shell({
         // ref yet (it updates on the next render); an empty new chat is never reopened.
         const stillHere = openIdRef.current === id || (created && openIdRef.current === null);
         if (stillHere && messages.some((m) => m.status === "streaming")) {
-          dispatch({ kind: "open", conversationId: id, messages, summary: chat.summary });
+          dispatch({ kind: "open", conversationId: id, messages, summary: chat.summary, at: Date.now() });
           return;
         }
       } catch {
@@ -627,7 +631,7 @@ function Shell({
             api.listBlockSends(id),
           ]);
           setSentBlocks(sends);
-          dispatch({ kind: "open", conversationId: id, messages, summary });
+          dispatch({ kind: "open", conversationId: id, messages, summary, at: Date.now() });
         } catch (e) {
           setError(errorMessage(e));
         } finally {
@@ -717,8 +721,43 @@ function Shell({
   }, []);
   announceRef.current = say;
 
+  // Reasoning can arrive in very many small pieces; they are joined and shown once a frame (or
+  // within REASONING_WAIT_MS, whichever comes first: frames don't run while the window is hidden),
+  // and always before whatever arrives next, so nothing is reordered (#1544).
+  const heldReasoning = useRef<{ event: Extract<ChatEvent, { type: "reasoning_delta" }>; at: number } | null>(null);
+  const reasoningFrame = useRef<number | null>(null);
+  const reasoningTimer = useRef<number | null>(null);
+  const cancelReasoningWait = useCallback(() => {
+    if (reasoningFrame.current !== null) window.cancelAnimationFrame(reasoningFrame.current);
+    if (reasoningTimer.current !== null) window.clearTimeout(reasoningTimer.current);
+    reasoningFrame.current = null;
+    reasoningTimer.current = null;
+  }, []);
+  const flushReasoning = useCallback(() => {
+    cancelReasoningWait();
+    const held = heldReasoning.current;
+    heldReasoning.current = null;
+    if (held !== null) dispatch({ kind: "event", event: held.event, at: held.at });
+  }, [cancelReasoningWait]);
+  useEffect(() => cancelReasoningWait, [cancelReasoningWait]);
+
   const onEvent = useCallback(
     (event: ChatEvent) => {
+      if (event.type === "reasoning_delta") {
+        const held = heldReasoning.current;
+        if (held !== null && held.event.message_id !== event.message_id) flushReasoning();
+        const now = heldReasoning.current;
+        heldReasoning.current = {
+          event: now === null ? event : { ...now.event, text: now.event.text + event.text },
+          at: Date.now(),
+        };
+        if (reasoningFrame.current === null) {
+          reasoningFrame.current = window.requestAnimationFrame(flushReasoning);
+          reasoningTimer.current = window.setTimeout(flushReasoning, REASONING_WAIT_MS);
+        }
+        return;
+      }
+      flushReasoning();
       if (event.type === "artifact_changed") {
         liveVersions.note(event.artifact_id, event.version);
         if (event.conversation_id === openIdRef.current) {
@@ -762,7 +801,7 @@ function Shell({
             .listMessages(id)
             .then((messages) => {
               if (openIdRef.current === id && messages.some((m) => m.id === event.message_id)) {
-                dispatch({ kind: "open", conversationId: id, messages });
+                dispatch({ kind: "saved", conversationId: id, forId: event.message_id, messages });
               }
             })
             .catch((e: unknown) => {
@@ -774,7 +813,7 @@ function Shell({
         }
       }
     },
-    [api, refreshConversations, refreshUnknowns, refreshArtifacts, toast],
+    [api, refreshConversations, refreshUnknowns, refreshArtifacts, toast, flushReasoning],
   );
 
   const decide = useCallback(
@@ -921,6 +960,11 @@ function Shell({
     [api, toast],
   );
 
+  const togglePinChat = useCallback(
+    (c: Conversation) => togglePin("chat", c.id, !pins.chats.includes(c.id), `“${c.title}”`),
+    [togglePin, pins.chats],
+  );
+
   const chooseSkill = useCallback(
     async (name: string | null) => {
       const id = chat.conversationId;
@@ -992,7 +1036,7 @@ function Shell({
       try {
         await api.chooseVersion(id, messageId);
         const messages = await api.listMessages(id);
-        dispatch({ kind: "open", conversationId: id, messages, summary: chat.summary });
+        dispatch({ kind: "open", conversationId: id, messages, summary: chat.summary, at: Date.now() });
         return messages.find((m) => m.id === messageId)?.versions ?? null;
       } catch (e) {
         toast({ tone: "error", title: errorMessage(e) });
@@ -1265,6 +1309,25 @@ function Shell({
     [chat.conversationId, openTabs, openArtifact],
   );
 
+  // ⌘W on a Mac comes from the menu (menu.rs), because the menu takes the key before the page:
+  // it closes the artifact tab that has the focus, as a browser does, and otherwise the window.
+  const closeRequest = () => {
+    const inPane = document.activeElement?.closest("aside.artifacts") != null;
+    if (showArtifacts && inPane && openArtifact !== null) {
+      closeArtifactTab(openArtifact);
+    } else {
+      api.closeWindow().catch((e: unknown) => toast({ tone: "error", title: errorMessage(e) }));
+    }
+  };
+  const closeRequestRef = useRef(closeRequest);
+  closeRequestRef.current = closeRequest;
+  useEffect(() => {
+    api.closeWindowWatch(() => closeRequestRef.current()).catch((e: unknown) => {
+      // Without it the menu closes the window itself, so an artifact tab isn't closed by ⌘W.
+      console.error("couldn't watch the Close Window menu item", e);
+    });
+  }, [api]);
+
   const restoreArtifact = useCallback(
     async (aid: Id, n: number) => {
       const id = openIdRef.current;
@@ -1471,6 +1534,11 @@ function Shell({
               onDelete={() => {
                 if (activeConversation !== undefined) void remove(activeConversation);
               }}
+              pinned={chat.conversationId !== null && pins.chats.includes(chat.conversationId)}
+              onTogglePin={() => {
+                if (activeConversation !== undefined) void togglePinChat(activeConversation);
+              }}
+              pinUnavailable={activeConversation?.incognito === true ? INCOGNITO_NO_PIN : undefined}
             />
           ) : (
             <div className="titlebar-title" data-tauri-drag-region>
@@ -1522,6 +1590,8 @@ function Shell({
           projects={projects}
           projectsState={projectsState}
           pinnedProjects={pins.projects}
+          pinnedChats={pins.chats}
+          onTogglePinChat={togglePinChat}
           activeProject={view.kind === "project" ? view.id : null}
           projectsOpen={view.kind === "projects"}
           onOpenProjects={() => setView({ kind: "projects" })}
@@ -1870,7 +1940,7 @@ function Shell({
           mark={(type, v) => markArtifact(type, v.content, v.model, v.created_at)}
           onClose={toggleArtifacts}
           onStale={(aid) => void refreshArtifacts(openIdRef.current, aid)}
-          notice={catalog?.chat_model_tools === false ? NO_ARTIFACT_TOOLS : null}
+          notice={chatModelRef !== null && catalog?.models_without_tools.includes(chatModelRef) ? NO_ARTIFACT_TOOLS : null}
         />
       )}
       {consents[0] !== undefined && (
