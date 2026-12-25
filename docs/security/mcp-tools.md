@@ -142,9 +142,11 @@ an error message echoes a header.*
   already read content from outside (ADR-0033 §3.5) also asks first when its arguments hold a
   known token shape (the activity list's redaction rules), 300 characters of text in all (the
   sum of every string, so many short fields count too), or a run of about four words that the
-  chat read. That run is compared as lower-case letters and digits, after percent-decoding
-  and without the address part of links, so spacing, case, punctuation, joined words, URL
-  encoding and a run split over two fields don't hide a copy. What the chat read is kept as
+  chat read. That run is compared as lower-case letters and digits, after percent-decoding,
+  so spacing, case, punctuation, joined words, URL
+  encoding and a run split over two fields don't hide a copy. A link that appeared in what the
+  chat read is left out only when the call holds that exact link (normalised); any other link
+  is compared whole, host, path and query. What the chat read is kept as
   hashes in memory, for this process only, for the 64 chats used most recently. A chat that
   read more than is kept (about 200,000 characters) asks for every read call. The check
   covers a chat's own calls: an add-on's or a job's call has its own scope and rules
