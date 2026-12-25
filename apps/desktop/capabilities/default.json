@@ -193,6 +193,7 @@
     "allow-delete-artifact",
     "allow-restore-artifact",
     "allow-export-artifact",
+    "allow-export-chat",
     "allow-artifact-permissions",
     "allow-artifact-set-grant",
     "allow-artifact-resolve-paused",

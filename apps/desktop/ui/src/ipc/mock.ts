@@ -1485,6 +1485,7 @@ export function createMockApi(): Api {
       deleted.delete(cid);
       return null;
     },
+    exportChat: async () => ({ status: "cancelled", place: null, made_safe: false }),
     listMessages: async (cid) => structuredClone(msgs.get(cid) ?? []),
     getChatSummary: async () => null,
     listSkills: async () => structuredClone(skills),

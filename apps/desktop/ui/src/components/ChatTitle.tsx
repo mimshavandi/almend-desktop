@@ -21,6 +21,7 @@ export interface ChatTitleProps {
   onRename: (title: string) => Promise<void>;
   onMove: (projectId: Id | null) => void | Promise<void>;
   onNewProject: () => void;
+  onExport: () => void | Promise<void>;
   onDelete: () => void;
 }
 
@@ -166,6 +167,7 @@ export function ChatTitle(p: ChatTitleProps) {
             renameField: () => inputRef.current,
             onMove: p.onMove,
             onNewProject: p.onNewProject,
+            onExport: p.onExport,
             onDelete: p.onDelete,
             afterDelete: () => document.querySelector<HTMLElement>('[data-testid="new-chat"]'),
             unsaved: p.saved ? undefined : "Send a message first",

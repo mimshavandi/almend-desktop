@@ -1,7 +1,7 @@
 // The chat's actions (design: ChatMenu): one list of entries, opened from
 // the sidebar row's "…" and from the chat title in the top bar, so both always offer the same.
 
-import { FolderInput, FolderPlus, Pencil, Trash2 } from "lucide-react";
+import { FileDown, FolderInput, FolderPlus, Pencil, Trash2 } from "lucide-react";
 import type { Id, ProjectSummary } from "../ipc/types";
 import type { MenuEntry } from "./DropdownMenu";
 import { ICON } from "./primitives";
@@ -32,6 +32,8 @@ export interface ChatMenuOptions {
   onMove: (projectId: Id | null) => void | Promise<void>;
   /** Opens a new project; the chat moves into it once it is created. Absent: no entry. */
   onNewProject?: (() => void) | undefined;
+  /** Saves the chat as a folder (Markdown and its artifacts). */
+  onExport: () => void | Promise<void>;
   onDelete: () => void;
   /** Where focus goes after Delete (the trigger may be gone). */
   afterDelete?: (() => HTMLElement | null) | undefined;
@@ -39,7 +41,7 @@ export interface ChatMenuOptions {
   unsaved?: string | undefined;
 }
 
-/** Rename, Move to project ▸ (No project, the projects, New project…), Delete. */
+/** Rename, Move to project ▸ (No project, the projects, New project…), Export chat…, Delete. */
 export function chatMenuEntries(o: ChatMenuOptions): MenuEntry[] {
   return [
     {
@@ -72,6 +74,14 @@ export function chatMenuEntries(o: ChatMenuOptions): MenuEntry[] {
               failure: "Couldn't open a new project",
               run: o.onNewProject,
             },
+    },
+    {
+      kind: "item",
+      label: "Export chat…",
+      icon: <FileDown {...ICON} aria-hidden="true" />,
+      disabled: o.unsaved,
+      failure: "Couldn't export the chat",
+      run: o.onExport,
     },
     { kind: "separator" },
     {

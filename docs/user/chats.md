@@ -39,6 +39,7 @@ Chats are listed in the sidebar under **Recent**, the most recently used first, 
 - **Chat menu:** select the chat's name in the top bar, or point at a chat in the sidebar (or move to it with Tab) and select **More actions** (the … button). Both have the same entries:
   - **Rename**: type the new name in place and press **Enter**. **Esc** keeps the old name. A name can be up to 200 characters. In the top bar, **F2** on the chat's name starts renaming.
   - **Move to project**: pick a project, **No project**, or **New project…**, which moves the chat into the project once you create it. A message lets you **Undo** for 10 seconds. See [Projects](projects.md).
+  - **Export chat…**: pick a place, and Almend makes a new folder there named after the chat (an existing folder is never written into; a second export is `name 2`). It holds `chat.md`, with the title and each message and who wrote it, the model and the web pages an answer cited, and an `artifacts/` folder with the chat's artifacts (the latest version of each). Only what the chat shows is exported: the version of an answer you see, not earlier ones. Pictures are noted in `chat.md` but not copied. You can export while no answer is being written; a message says so when one is.
   - **Delete**: the chat goes at once, and a message lets you **Undo** for 10 seconds. After that it is removed for good the next time the app starts.
   - A new chat with nothing sent yet can be moved, but not renamed or deleted.
 - **Hide or show the sidebar:** select the sidebar button at the top left, or press ⌘\ (Ctrl+\).

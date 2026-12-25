@@ -51,6 +51,15 @@ export interface Conversation {
   updated_at: number;
 }
 
+/** What Export chat… did: `cancelled` when the folder dialog was closed. */
+export interface ChatExportResult {
+  status: "saved" | "cancelled";
+  /** The name of the folder the chat's own folder was made in. */
+  place: string | null;
+  /** A file name was changed to be safe (`.txt` added to a script's). */
+  made_safe: boolean;
+}
+
 /** A project: chats, files and standing instructions grouped together (T-PRJ-01). */
 export interface Project {
   id: Id;

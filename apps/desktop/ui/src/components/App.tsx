@@ -1025,6 +1025,21 @@ function Shell({
     if (chat.conversationId !== null) await api.stopGeneration(chat.conversationId);
   }, [api, chat.conversationId]);
 
+  // Export chat…: the host asks where, so the page never holds a path. A refusal (an answer
+  // still being written) is thrown to the menu, which says "Couldn't export the chat" with the
+  // reason; closing the folder dialog says nothing.
+  const exportChat = useCallback(
+    async (c: Conversation) => {
+      const r = await api.exportChat(c.id);
+      if (r.status === "cancelled") return;
+      toast({
+        tone: "success",
+        title: `Saved “${c.title}” in ${r.place ?? "the folder you chose"}${r.made_safe ? ". A file name was changed to be safe" : ""}`,
+      });
+    },
+    [api, toast],
+  );
+
   // Delete acts at once (soft delete in the store) and offers Undo for 10 s; the store
   // purges deleted chats on the next start.
   const remove = useCallback(
@@ -1465,6 +1480,7 @@ function Shell({
               onRename={(t) => (activeConversation === undefined ? Promise.resolve() : renameChat(activeConversation, t))}
               onMove={(pid) => moveChat(pid)}
               onNewProject={() => newProjectFor(chat.conversationId)}
+              onExport={() => (activeConversation === undefined ? Promise.resolve() : exportChat(activeConversation))}
               onDelete={() => {
                 if (activeConversation !== undefined) void remove(activeConversation);
               }}
@@ -1531,6 +1547,7 @@ function Shell({
           onNew={newChat}
           onOpen={(id) => void open(id)}
           onDelete={(c) => void remove(c)}
+          onExport={exportChat}
           onMove={(c, pid) => moveChat(pid, c.id)}
           onRename={renameChat}
           onNewProject={(c) => newProjectFor(c.id)}
