@@ -861,6 +861,7 @@ fn chat<B: InferenceBackend>(
 ) -> dn_core::chat::EventStream {
     use dn_core::chat::ChatModel;
     m.chat(ChatRequest {
+        thinking: None,
         model,
         messages,
         tools,

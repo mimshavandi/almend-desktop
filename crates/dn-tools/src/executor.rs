@@ -383,6 +383,23 @@ enum Target {
     InProcess(Arc<dyn InProcessTool>),
 }
 
+/// The `server_id` of the app's own tools in the activity list.
+pub const BUILTIN_SERVER: &str = "built-in";
+
+/// A call of one of the app's own tools, to list ([`Executor::record_builtin_activity`]).
+pub struct BuiltinCall {
+    pub conversation_id: Option<String>,
+    /// The tool's name, as the model calls it.
+    pub tool: String,
+    /// What the list shows.
+    pub title: String,
+    pub sensitive: bool,
+    pub arguments: serde_json::Value,
+    pub failed: bool,
+    pub origins: dn_core::origin::Origins,
+    pub epoch: u64,
+}
+
 /// How many times a retryable ledger write is tried when SQLite says busy.
 const LEDGER_BUSY_TRIES: u32 = 4;
 
@@ -1667,6 +1684,59 @@ impl Executor {
         let conversation = ctx.conversation_id.clone();
         self.activity
             .queue(&id, conversation, epoch, activity_write(entry, tag, key));
+    }
+
+    /// The epoch a call starts in, for [`Self::record_builtin_activity`]: a delete since then
+    /// drops the row.
+    pub fn activity_epoch(&self) -> u64 {
+        self.activity.epoch()
+    }
+
+    /// Adds a call of one of the app's own tools (an artifact, a chart, a contrast check,
+    /// a data file, a chat search) to the activity list, as a tool server's call is listed.
+    /// Like [`Self::record_activity`] it never fails the call. A tool that handles the
+    /// person's own content is `sensitive`: its row keeps only a fingerprint of the arguments
+    /// unless the person keeps full text.
+    pub fn record_builtin_activity(&self, call: BuiltinCall) {
+        let key = if call.sensitive {
+            self.activity_key(true)
+        } else {
+            None
+        };
+        let (outcome, reason) = if call.failed {
+            (
+                activity::Outcome::Failed,
+                Some("The tool reported an error".to_owned()),
+            )
+        } else {
+            (activity::Outcome::Done, None)
+        };
+        let entry = activity::NewEntry {
+            capability_id: call.tool.clone(),
+            title: call.title,
+            server_id: BUILTIN_SERVER.to_owned(),
+            risk: Some(if call.sensitive {
+                RiskTier::Sensitive
+            } else {
+                RiskTier::Read
+            }),
+            who: activity::Who::Chat {
+                id: call.conversation_id.clone(),
+            },
+            approval: None,
+            outcome,
+            reason,
+            arguments: call.arguments,
+            origins: call.origins,
+            via_device: None,
+            ledger_key: None,
+        };
+        self.activity.queue(
+            &call.tool,
+            call.conversation_id,
+            call.epoch,
+            activity_write(entry, None, key),
+        );
     }
 
     /// Where activity rows are written: a connection of its own, which never waits inside
@@ -3438,6 +3508,49 @@ mod busy_retry_tests {
         assert!(holder.join().unwrap(), "the lock was never let go");
         assert_eq!(exec.activity_unrecorded(), 0);
         assert_eq!(activity_rows(&reader), ["late"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The app's own tools are listed under "built-in"; one that handles the person's own
+    /// content keeps no text of what it was given (the fingerprint rule of a sensitive tool).
+    #[test]
+    fn a_built_in_tool_call_is_listed_and_a_sensitive_one_keeps_no_text() {
+        let (exec, _other, dir) = setup_with_writer();
+        let call = |tool: &str, sensitive, failed| BuiltinCall {
+            conversation_id: Some("chat-1".into()),
+            tool: tool.into(),
+            title: tool.into(),
+            sensitive,
+            arguments: serde_json::json!({"text": "private words"}),
+            failed,
+            origins: dn_core::origin::Origins::new(),
+            epoch: exec.activity_epoch(),
+        };
+        exec.record_builtin_activity(call("contrast_check", false, false));
+        exec.record_builtin_activity(call("artifact_create", true, true));
+        assert!(exec.flush_activity(SCRIPT_WAIT));
+        let reader = dn_store::open_connection(&dir.join("db.sqlite3")).unwrap();
+        let rows: Vec<(String, String, String, String, Option<String>)> = reader
+            .prepare(
+                "SELECT capability_id, server_id, risk, result, arguments
+                 FROM tool_activity ORDER BY id",
+            )
+            .unwrap()
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].1, BUILTIN_SERVER);
+        assert_eq!(rows[0].3, "done");
+        assert!(rows[0].4.as_deref().unwrap().contains("private words"));
+        assert_eq!(
+            (rows[1].2.as_str(), rows[1].3.as_str()),
+            ("Sensitive", "failed")
+        );
+        assert_eq!(rows[1].4, None, "no text of a sensitive call's arguments");
         let _ = std::fs::remove_dir_all(dir);
     }
 

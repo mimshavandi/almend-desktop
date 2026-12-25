@@ -191,6 +191,12 @@ const COMMANDS: &[&str] = &[
     "list_artifacts",
     "get_artifact",
     "rollback_artifact",
+    // The Artifacts library page (D-335): main webview only.
+    "list_all_artifacts",
+    "rename_artifact",
+    "delete_artifact",
+    "restore_artifact",
+    "export_artifact",
     // The artifact pane's permissions (ADR-0024 §4).
     "artifact_permissions",
     "artifact_set_grant",

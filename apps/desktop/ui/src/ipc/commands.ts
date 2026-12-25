@@ -240,7 +240,7 @@ interface Commands {
   delete_definition: { args: { projectId: Id; id: Id }; ret: { undo: Id } };
   restore_definition: { args: { projectId: Id; undo: Id }; ret: DefinitionView };
   get_memory: { args: Record<string, never>; ret: MemoryOverview };
-  set_memory_settings: { args: { enabled: boolean; rememberAutomatically: boolean }; ret: MemoryOverview };
+  set_memory_settings: { args: { enabled: boolean; rememberAutomatically: boolean; fromPaidModels: boolean }; ret: MemoryOverview };
   list_memories: { args: { filter: MemoryFilter }; ret: MemoryList };
   list_pending_memories: { args: Record<string, never>; ret: MemoryItem[] };
   memory_why: { args: { id: string }; ret: MemoryWhy };
@@ -593,8 +593,8 @@ export const api = {
   restoreDefinition: (projectId: Id, undo: Id) => call("restore_definition", { projectId, undo }),
   /** Settings › Memory: the switches and the places memories apply. */
   getMemory: () => call("get_memory", {}),
-  setMemorySettings: (enabled: boolean, rememberAutomatically: boolean) =>
-    call("set_memory_settings", { enabled, rememberAutomatically }),
+  setMemorySettings: (enabled: boolean, rememberAutomatically: boolean, fromPaidModels: boolean) =>
+    call("set_memory_settings", { enabled, rememberAutomatically, fromPaidModels }),
   listMemories: (filter: MemoryFilter) => call("list_memories", { filter }),
   listPendingMemories: () => call("list_pending_memories", {}),
   memoryWhy: (id: string) => call("memory_why", { id }),

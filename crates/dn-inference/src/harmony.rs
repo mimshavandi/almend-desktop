@@ -1141,6 +1141,7 @@ mod tests {
 
     fn request(messages: Vec<dn_core::chat::ChatMessage>, tools: Vec<ToolSpec>) -> ChatRequest {
         ChatRequest {
+            thinking: None,
             model: "local:x".parse().unwrap(),
             messages,
             tools,
