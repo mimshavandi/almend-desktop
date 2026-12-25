@@ -2,6 +2,9 @@
 
 **Status:** Accepted (owner, 2026-11-26), amended (§9, owner 2026-11-26; §10, owner 2026-11-29; §11, owner 2026-12-24) · **Date:** 2026-11-25 (amended 2026-11-25 for [ADR-0014](0014-almend-node.md); amended 2026-11-26: missed-run rules; amended 2026-11-26: §9; 2026-11-29: §10; 2026-12-24: §11) · **Deciders:** project owner, lead · **Extends:** [ADR-0001](0001-repo-and-crate-layout.md), [ADR-0005](0005-agent-skill-manifests.md), [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0009](0009-security-baseline.md)
 
+
+> **Amended by [ADR-0042](0042-two-licences-one-repository.md) (2026-12-25):** paid code moves into this repository under `commercial/`, licensed under the Elastic License 2.0 and switched on by the licence key.
+
 ## Context
 ADR-0001 reserves `dn-plugin-api` as the "stable trait surface that add-ons plug into". Add-ons, including proprietary ones in a separate repository, build on it. ADR-0001 also sets two constraints:
 - **A build with add-ons is a different build target.** It is not a runtime unlock that hides code in the open-source binary.

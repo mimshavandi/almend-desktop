@@ -267,7 +267,7 @@ function fakeApi() {
     keychain: { state: "ok" },
     settings,
     chat_model: null,
-    chat_model_tools: true,
+    models_without_tools: [],
     compute: null,
   });
   let tourState: TourState = { status: "new", done: [], hidden: false, collapsed: false };
@@ -708,6 +708,8 @@ function fakeApi() {
     }),
     stopEverythingRunning: async () => ({ answers: 0, jobs: 0, model_calls: 0 }),
     stopEverythingWatch: async () => null,
+    closeWindowWatch: async () => null,
+    closeWindow: async () => null,
     getSettings: async () => settings,
     getTour: async () => tourState,
     setTour: async (t) => {
@@ -966,6 +968,56 @@ describe("App", () => {
     expect(screen.getByTestId("artifact-more").textContent).toContain("Open an artifact");
   });
 
+  it("⌘W from the Mac menu closes the artifact tab that has the focus, and otherwise the window", async () => {
+    const { api, emit, artifacts } = fakeApi();
+    let menu: () => void = () => {};
+    api.closeWindowWatch = async (f) => {
+      menu = f;
+      return null;
+    };
+    const closeWindow = vi.fn(async () => null);
+    api.closeWindow = closeWindow;
+    render(<App api={api} />);
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "Make an HTML artifact" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByRole("button", { name: "Stop answer" })).toBeTruthy();
+    for (const [id, title] of [["art-1", "Snake Game"], ["art-2", "Airport Dashboard"]] as const) {
+      artifacts.push({
+        id,
+        conversation_id: "id-1",
+        artifact_type: { kind: "html" },
+        title,
+        versions: [{ n: 1, content: `<h1>${title}</h1>`, author: "model", parent_n: null, message_id: "id-3", created_at: "2026-11-24T10:00:00Z", model: "local:dev-fake" }],
+      });
+      act(() => {
+        emit({ type: "artifact_changed", message_id: "id-3", conversation_id: "id-1", artifact_id: id, title, version: 1 });
+      });
+      await waitFor(() => expect(screen.getByRole("button", { name: `Close ${title}` })).toBeTruthy());
+    }
+    const titles = () => screen.queryAllByTestId("artifact-tab").map((t) => t.textContent);
+    expect(titles()).toEqual(["Snake Game", "Airport Dashboard"]);
+
+    // Focus in the message box: ⌘W closes the window and leaves the tabs.
+    box.focus();
+    await act(async () => menu());
+    expect(closeWindow).toHaveBeenCalledTimes(1);
+    expect(titles()).toEqual(["Snake Game", "Airport Dashboard"]);
+
+    // Focus on a tab (or anything in the pane): it closes the shown tab, not the window.
+    screen.getAllByTestId("artifact-tab")[0]!.focus();
+    await act(async () => menu());
+    expect(titles()).toEqual(["Snake Game"]);
+    expect(closeWindow).toHaveBeenCalledTimes(1);
+
+    // The last tab closes the pane; the next ⌘W, with the pane gone, closes the window.
+    screen.getAllByTestId("artifact-tab")[0]!.focus();
+    await act(async () => menu());
+    expect(screen.queryByTestId("artifact-pane")).toBeNull();
+    await act(async () => menu());
+    expect(closeWindow).toHaveBeenCalledTimes(2);
+  });
+
   it("starts with the artifact pane closed when the window is too narrow to show it beside the chat", async () => {
     const matchMedia = vi.fn((q: string) => ({ matches: q === "(max-width: 1023px)" }) as MediaQueryList);
     vi.stubGlobal("matchMedia", matchMedia);
@@ -979,6 +1031,21 @@ describe("App", () => {
       expect(screen.getByTestId("artifact-pane")).toBeTruthy();
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  it("says a model can't make artifacts only for the chat's own model", async () => {
+    for (const [without, shown] of [
+      [["local:dev-fake"], true],
+      [["byok:anthropic:other"], false],
+    ] as const) {
+      const { api } = fakeApi();
+      const base = await api.listModels();
+      api.listModels = async () => ({ ...base, chat_model: "local:dev-fake", models_without_tools: [...without] });
+      const { unmount } = render(<App api={api} />);
+      expect(await screen.findByText("What can I help with?")).toBeTruthy();
+      await waitFor(() => expect(screen.queryByTestId("artifacts-notice") !== null).toBe(shown));
+      unmount();
     }
   });
 
@@ -1681,7 +1748,7 @@ describe("App", () => {
       expect(screen.getByTestId("stream-note").textContent).toContain("Waiting for the model…");
       // A call that is being written is named with its size, at once.
       act(() => emit({ type: "tool_call_progress", message_id: "id-3", name: "artifact_update", bytes: 5120 }));
-      expect(screen.getByTestId("stream-note").textContent).toContain("Writing a call to artifact_update…");
+      expect(screen.getByTestId("stream-note").textContent).toContain("Editing the artifact…");
       expect(screen.getByTestId("stream-note").textContent).toContain("5.0 KB so far");
       fireEvent.click(screen.getByTestId("run-stop"));
       await waitFor(() => expect(stopped).toEqual([[...msgs.keys()][0]]));
@@ -1704,8 +1771,65 @@ describe("App", () => {
     fireEvent.keyDown(box, { key: "Enter" });
     await screen.findByTestId("run-progress");
     act(() => emit({ type: "tool_call_progress", message_id: "id-3", name: "artifact_create", bytes: 700 }));
-    expect((await screen.findByTestId("stream-note")).textContent).toContain("Writing a call to artifact_create…");
+    expect((await screen.findByTestId("stream-note")).textContent).toContain("Writing the artifact…");
     expect(screen.queryByTestId("run-progress")).toBeNull();
+  });
+
+  it("reasoning the model sends is shown collapsed under the answer, and a finished answer says what it did (#1544)", async () => {
+    const { api, emit, msgs } = fakeApi();
+    render(<App api={api} />);
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "look it up" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await screen.findByTestId("run-progress");
+    // The model thinks: the line says so and the notes are there, closed.
+    act(() => emit({ type: "reasoning_delta", message_id: "id-3", text: "The user wants a lookup. " }));
+    act(() => emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "Looking." }));
+    act(() => emit({ type: "reasoning_delta", message_id: "id-3", text: "Now the second thought." }));
+    expect((await screen.findByTestId("stream-note")).textContent).toContain("Thinking…");
+    const notes = screen.getByTestId("reasoning") as HTMLDetailsElement;
+    expect(notes.open).toBe(false);
+    expect(screen.getByText("The model's notes, not checked")).toBeTruthy();
+    fireEvent.click(screen.getByText("Reasoning"));
+    await waitFor(() =>
+      expect(screen.getByTestId("reasoning-text").textContent).toBe("The user wants a lookup. \n\nNow the second thought."),
+    );
+    // One tool call, then the answer ends: what it did is a closed line under it.
+    act(() => emit({ type: "tool_call_started", message_id: "id-3", call_id: "c1", name: "search_chats", arguments: {} }));
+    act(() => emit({ type: "tool_call_finished", message_id: "id-3", call_id: "c1", is_error: false, summary: "Found 2 chats", failure: null }));
+    expect(screen.queryByTestId("what-it-did")).toBeNull();
+    const answer = [...msgs.values()][0]!.at(-1)!;
+    answer.content = [{ type: "text", text: "Looking." }];
+    answer.status = "complete";
+    answer.tool_calls = [{ id: "c1", name: "search_chats", arguments: {} }];
+    act(() => emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: doneUsage }));
+    const did = await screen.findByTestId("what-it-did");
+    expect((did as HTMLDetailsElement).open).toBe(false);
+    expect(screen.getByTestId("what-it-did-summary").textContent).toMatch(/^Used 1 tool/);
+    // The notes are still there, still open, after the saved messages were read again.
+    await waitFor(() => expect(screen.getByTestId("reasoning-text").textContent).toContain("second thought"));
+    expect((screen.getByTestId("reasoning") as HTMLDetailsElement).open).toBe(true);
+  });
+
+  it("reasoning is shown even when animation frames don't run, as in a hidden window (#1544)", async () => {
+    // A hidden or minimised window never calls frame callbacks: the reasoning must not wait for one.
+    const frame = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 1);
+    try {
+      const { api, emit } = fakeApi();
+      render(<App api={api} />);
+      const box = await screen.findByLabelText("Message");
+      fireEvent.change(box, { target: { value: "think" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      await screen.findByTestId("run-progress");
+      act(() => emit({ type: "reasoning_delta", message_id: "id-3", text: "First. " }));
+      act(() => emit({ type: "reasoning_delta", message_id: "id-3", text: "Second." }));
+      expect(screen.queryByTestId("reasoning")).toBeNull();
+      expect(frame).toHaveBeenCalled();
+      fireEvent.click(await screen.findByText("Reasoning", {}, { timeout: 2000 }));
+      expect((await screen.findByTestId("reasoning-text")).textContent).toBe("First. Second.");
+    } finally {
+      frame.mockRestore();
+    }
   });
 
   it("a retry shows its answer's progress at once, and a second press meanwhile does nothing", async () => {
@@ -1745,6 +1869,51 @@ describe("App", () => {
     expect(screen.getByTestId("run-progress").getAttribute("data-stage")).toBe("loading");
     act(() => emit({ type: "model_loaded", message_id: "id-9" }));
     expect(screen.getByTestId("run-progress").getAttribute("data-stage")).toBe("waiting");
+  });
+
+  it("a late refresh of the failed answer doesn't wipe the retry that has started since (#1562)", async () => {
+    const { api, emit, msgs } = fakeApi();
+    api.regenerate = async (cid) => {
+      const list = msgs.get(cid) ?? [];
+      const old = list[list.length - 1]!;
+      const next = { ...old, id: "id-9", content: [{ type: "text" as const, text: "" }], status: "streaming" as const };
+      return structuredClone({ user_message: null, assistant_message: next, title: null, skill: null, grants_reset: false });
+    };
+    render(<App api={api} />);
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "hi" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await screen.findByTestId("run-progress");
+    const answer = [...msgs.values()][0]!.at(-1)!;
+    answer.content = [{ type: "text", text: "Hello" }];
+    answer.status = "complete";
+    // The read of the saved answer after it ends is slow: it takes the store as it is now and
+    // answers only when told to.
+    const read = api.listMessages;
+    let release: () => void = () => {};
+    const slow = new Promise<void>((r) => {
+      release = r;
+    });
+    api.listMessages = async (cid) => {
+      const snapshot = structuredClone(await read(cid));
+      await slow;
+      return snapshot;
+    };
+    act(() => emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "Hello" }));
+    act(() => emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage: doneUsage }));
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    expect(await screen.findByTestId("run-progress")).toBeTruthy();
+    act(() => emit({ type: "model_loading", message_id: "id-9", model: "local:dev-fake" }));
+    expect(screen.getByTestId("run-progress").getAttribute("data-stage")).toBe("loading");
+    // The old read now arrives: it is about an answer that has been replaced.
+    await act(async () => {
+      release();
+      await slow;
+    });
+    await act(async () => {});
+    expect(screen.getByTestId("run-progress").getAttribute("data-stage")).toBe("loading");
+    expect(screen.getAllByTestId("message-assistant")).toHaveLength(1);
+    expect(screen.getByTestId("message-assistant").getAttribute("data-status")).toBe("streaming");
   });
 
   it("a retry refused as busy loads and shows the answer that is running, with Stop, not an error", async () => {
