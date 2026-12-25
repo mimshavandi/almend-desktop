@@ -153,6 +153,8 @@ describe("the artifact pane's header", () => {
   const paneProps = (d: ArtifactDetail) => ({
     api: {} as Api,
     artifacts: [{ id: d.id, conversation_id: d.conversation_id, artifact_type: d.artifact_type, title: d.title }] as never,
+    openTabs: [d.id],
+    onCloseTab: () => {},
     detail: d,
     frameUrl: "http://localhost:4175/frame/",
     onOpen: () => {},
