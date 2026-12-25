@@ -85,7 +85,7 @@ function ago(ms: number, nowMs: number): string {
 const LASTING = new Set(["node_refused", "node_version", "activity"]);
 
 function service(r: ActivityRow): string {
-  return r.server_id.replace(/^plugin:/, "");
+  return r.server_id === "built-in" ? "Almend" : r.server_id.replace(/^plugin:/, "");
 }
 
 function dayLabel(ms: number, now: Date): string {
@@ -411,7 +411,10 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
         </p>
       )}
       {empty && !filtered && (
-        <EmptyState title="Nothing yet">When a tool runs, it shows up here.</EmptyState>
+        <EmptyState title="Nothing yet">
+          Each time a chat or an add-on uses a tool, it shows up here: tool servers you've connected, and Almend's own tools for
+          artifacts, charts, data files and searching your chats.
+        </EmptyState>
       )}
       {empty && filtered && (
         <div>

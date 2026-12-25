@@ -1,4 +1,4 @@
-import { Plus, RefreshCw, Trash2, Wrench } from "lucide-react";
+import { List, Plus, RefreshCw, Settings2, Trash2, Wrench } from "lucide-react";
 import { type RefObject, useCallback, useEffect, useId, useRef, useState } from "react";
 import type { Api } from "../ipc/commands";
 import {
@@ -12,7 +12,7 @@ import {
   type ServerAddress,
 } from "../ipc/types";
 import { Dialog } from "./Dialog";
-import { Badge, Button, EmptyState, ICON, InlineMessage, Switch, TextField } from "./primitives";
+import { Badge, Button, EmptyState, ICON, IconButton, InlineMessage, Switch, TextField } from "./primitives";
 import { ContextSize } from "./ContextSize";
 import { SetDefault } from "./SetDefault";
 import { useToast } from "./toast";
@@ -28,6 +28,8 @@ const UNDO_MS = 10_000;
  * - Each model shows whether it makes tool calls, as the server reports it. When the server
  *   doesn't say, the user can turn tool calls on; nothing is assumed.
  * - Remove takes effect at once, with Undo for 10 seconds.
+ * - A compact list: adding a server and each server's models open in a dialog (design
+ *   ModelServersList).
  * - A server on this computer or the local network is asked whether it passes requests on
  *   to another service (design ModelServerForwarding, ADR-0022 §4a). Until it's answered,
  *   it counts as cloud.
@@ -45,7 +47,8 @@ export function RemoteServersCard({
   const [busy, setBusy] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [status, setStatus] = useState<Record<string, RemoteServerStatus | "checking">>({});
-  const formId = useId();
+  const [modelsOf, setModelsOf] = useState<string | null>(null);
+  const [addBusy, setAddBusy] = useState(false);
   const addRef = useRef<HTMLButtonElement>(null);
   const servers = catalog.remote_servers;
   const presets = usePresets(api);
@@ -130,113 +133,142 @@ export function RemoteServersCard({
       ref={addRef}
       variant="primary"
       icon={<Plus {...ICON} aria-hidden="true" />}
-      aria-expanded={adding}
-      aria-controls={formId}
       data-testid="add-model-server"
-      onClick={() => setAdding((a) => !a)}
+      onClick={() => setAdding(true)}
     >
       Add model server
     </Button>
   );
+  const shownModels = servers.find((s) => s.id === modelsOf) ?? null;
 
   return (
     <section className="card" aria-labelledby="remote-h" data-testid="remote-servers">
-      <h2 id="remote-h">Model servers</h2>
+      <div className="card-head">
+        <h2 id="remote-h">Model servers</h2>
+        {servers.length > 0 && addButton}
+      </div>
       <p className="dn-help">
         Ollama, LM Studio, llama.cpp, vLLM or any server with an OpenAI-compatible API. Servers on this computer or your
         local network can use http://; any other server needs https://. Messages in chats that use a server's models are sent
         to that server.
       </p>
-      {servers.length === 0 && !adding ? (
+      {servers.length === 0 ? (
         <EmptyState title="No model servers yet" action={addButton}>
           Add the address of a server you run, such as http://localhost:11434 for Ollama.
         </EmptyState>
       ) : (
-        <div className="row-actions">{addButton}</div>
-      )}
-      {adding && (
-        <AddServerForm
-          id={formId}
-          api={api}
-          onCatalog={onCatalog}
-          onDone={() => {
-            setAdding(false);
-            addRef.current?.focus();
-          }}
-        />
-      )}
-      {servers.map((s) => (
-        <div key={s.id} data-testid="remote-server">
-          <div className="row">
-            <div className="row-main">
-              <span className="row-title">{s.name}</span>
-              <span className="dn-help">
-                {s.base_url} · {s.models.length === 1 ? "1 model" : `${s.models.length} models`}
-              </span>
-              <PresetLine preset={presets?.find((p) => p.id === s.preset) ?? null} />
-              <PlaceHelp
-                server={s}
-                onAnswer={(el) => {
-                  returnTo.current = el;
-                  setAnswering(s);
-                }}
-              />
-            </div>
-            <StatusBadge status={status[s.id]} keyState={s.key} onRetry={() => void check(s.id)} />
-            <PlaceBadge server={s} />
-            <div className="row-actions">
-              {s.address.place !== "cloud" && s.forwards !== null && (
-                <Button
-                  variant="ghost"
-                  ref={(el) => {
-                    changeRefs.current[s.id] = el;
-                  }}
-                  aria-label={`Change where ${s.name} answers`}
-                  onClick={(e) => {
-                    returnTo.current = e.currentTarget;
+        <ul className="compact-list">
+          {servers.map((s) => (
+            <li key={s.id} className="compact-item" data-testid="remote-server">
+              <div className="row-main">
+                <span className="row-title">
+                  {s.name} <StatusBadge status={status[s.id]} keyState={s.key} onRetry={() => void check(s.id)} />{" "}
+                  <PlaceBadge server={s} />
+                </span>
+                <span className="dn-help">
+                  {s.base_url} · {s.models.length === 1 ? "1 model" : `${s.models.length} models`}
+                </span>
+                <PresetLine preset={presets?.find((p) => p.id === s.preset) ?? null} />
+                <PlaceHelp
+                  server={s}
+                  onAnswer={(el) => {
+                    returnTo.current = el;
                     setAnswering(s);
                   }}
+                />
+              </div>
+              <div className="compact-icons">
+                <IconButton
+                  size="sm"
+                  label={`Models of ${s.name}`}
+                  onClick={(e) => {
+                    returnTo.current = e.currentTarget;
+                    setModelsOf(s.id);
+                  }}
                 >
-                  Change
-                </Button>
-              )}
-              <Button
-                variant="secondary"
-                loading={busy === `refresh:${s.id}`}
-                icon={<RefreshCw {...ICON} aria-hidden="true" />}
-                aria-label={`Refresh ${s.name}`}
-                onClick={() => void refresh(s)}
-              >
-                Refresh
-              </Button>
-              <Button
-                variant="ghost"
-                loading={busy === `remove:${s.id}`}
-                icon={<Trash2 {...ICON} aria-hidden="true" />}
-                aria-label={`Remove ${s.name}`}
-                onClick={() => void remove(s)}
-              >
-                Remove
-              </Button>
-            </div>
-          </div>
-          {s.models.length === 0 && (
+                  <List {...ICON} aria-hidden="true" />
+                </IconButton>
+                {s.address.place !== "cloud" && s.forwards !== null && (
+                  <IconButton
+                    size="sm"
+                    label={`Change where ${s.name} answers`}
+                    ref={(el) => {
+                      changeRefs.current[s.id] = el;
+                    }}
+                    onClick={(e) => {
+                      returnTo.current = e.currentTarget;
+                      setAnswering(s);
+                    }}
+                  >
+                    <Settings2 {...ICON} aria-hidden="true" />
+                  </IconButton>
+                )}
+                <IconButton
+                  size="sm"
+                  label={`Refresh ${s.name}`}
+                  aria-busy={busy === `refresh:${s.id}`}
+                  onClick={() => {
+                    if (busy === null) void refresh(s);
+                  }}
+                >
+                  <RefreshCw {...ICON} className={busy === `refresh:${s.id}` ? "dn-spin" : undefined} aria-hidden="true" />
+                </IconButton>
+                <IconButton
+                  size="sm"
+                  label={`Remove ${s.name}`}
+                  aria-busy={busy === `remove:${s.id}`}
+                  onClick={() => {
+                    if (busy === null) void remove(s);
+                  }}
+                >
+                  <Trash2 {...ICON} aria-hidden="true" />
+                </IconButton>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      <Dialog
+        open={adding}
+        onOpenChange={(o) => {
+          // While Add is running the dialog stays: closing it then could add the server twice.
+          if (o || !addBusy) setAdding(o);
+        }}
+        title="Add model server"
+        size="medium"
+        returnFocusTo={addRef}
+        testId="add-server-dialog"
+      >
+        <AddServerForm api={api} onCatalog={onCatalog} onBusy={setAddBusy} onDone={() => setAdding(false)} />
+      </Dialog>
+      {shownModels !== null && (
+        <Dialog
+          open
+          onOpenChange={(o) => {
+            if (!o) setModelsOf(null);
+          }}
+          title={`Models of ${shownModels.name}`}
+          description={shownModels.models.length === 1 ? "1 model" : `${shownModels.models.length} models`}
+          returnFocusTo={returnTo}
+          testId="server-models-dialog"
+        >
+          {shownModels.models.length === 0 && (
             <InlineMessage tone="info">
               The server has no models yet. Load or download one there, then choose Refresh.
             </InlineMessage>
           )}
-          {s.models.map((m) => (
+          {shownModels.models.map((m) => (
             <ModelRow
               key={m.id}
               api={api}
-              server={s.name}
+              server={shownModels.name}
               model={m}
-              freeModel={s.preset === "openrouter-free"}
-              onTools={(on) => void setTools(s, m, on)}
+              freeModel={shownModels.preset === "openrouter-free"}
+              onTools={(on) => void setTools(shownModels, m, on)}
             />
           ))}
-        </div>
-      ))}
+        </Dialog>
+      )}
       <div className="dn-visually-hidden" role="status" aria-live="polite" data-testid="forwarding-announce">
         {announce}
       </div>
@@ -533,14 +565,14 @@ function ModelRow({
 }
 
 function AddServerForm({
-  id,
   api,
   onCatalog,
+  onBusy,
   onDone,
 }: {
-  id: string;
   api: Api;
   onCatalog: (c: ModelCatalog) => void;
+  onBusy: (busy: boolean) => void;
   onDone: () => void;
 }) {
   const toast = useToast();
@@ -586,6 +618,7 @@ function AddServerForm({
       return;
     }
     setBusy(true);
+    onBusy(true);
     setError(null);
     try {
       const c = await api.addRemoteServer(name, url, key.trim() === "" ? null : key, local ? forwards : null);
@@ -596,19 +629,19 @@ function AddServerForm({
         tone: "success",
         title: `${added?.name ?? "Server"} added: ${n === 0 ? "no models yet" : n === 1 ? "1 model" : `${n} models`}`,
       });
+      onBusy(false);
       onDone();
     } catch (e) {
       setError(errorMessage(e));
     } finally {
       setBusy(false);
+      onBusy(false);
     }
   };
 
   return (
     <form
-      id={id}
       className="mcp-form"
-      aria-label="Add model server"
       data-testid="add-server-form"
       onSubmit={(e) => {
         e.preventDefault();
@@ -658,7 +691,7 @@ function AddServerForm({
         onChange={(e) => setKey(e.target.value)}
       />
       <div className="mcp-form-actions">
-        <Button variant="ghost" onClick={onDone}>
+        <Button variant="ghost" disabled={busy} onClick={onDone}>
           Cancel
         </Button>
         <Button type="submit" variant="primary" loading={busy} data-testid="add-server">

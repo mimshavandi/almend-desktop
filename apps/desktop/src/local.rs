@@ -2639,6 +2639,7 @@ mod tests {
             ..Default::default()
         };
         let template = dn_core::chat::ChatRequest {
+            thinking: None,
             model: "local:qwen3-8b-q4_k_m".parse().unwrap(),
             messages: vec![],
             tools: vec![],
