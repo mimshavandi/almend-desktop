@@ -1926,7 +1926,6 @@ impl Executor {
         cap: &McpCapability,
         call: &ToolCall,
         policy: ApprovalPolicy,
-        approval_required: bool,
         read: Vec<ReadSource>,
         cancel: std::pin::Pin<&mut (impl std::future::Future<Output = ()> + Send)>,
     ) -> Result<GateOutcome, ToolError> {
@@ -1942,7 +1941,7 @@ impl Executor {
             policy,
             arguments: call.arguments.clone(),
             requester: ctx.requester(),
-            approval_required,
+            approval_required: cap.spec.approval_required,
             paused: if read.is_empty() {
                 None
             } else if policy == ApprovalPolicy::Auto {
@@ -2185,15 +2184,7 @@ impl Executor {
             (_, required) => {
                 let asked_after_read = !read_before.is_empty();
                 let outcome = self
-                    .ask(
-                        ctx,
-                        &cap,
-                        call,
-                        policy,
-                        required,
-                        read_before,
-                        cancel.as_mut(),
-                    )
+                    .ask(ctx, &cap, call, policy, read_before, cancel.as_mut())
                     .await?;
                 trace.approval = Some(match (policy, outcome) {
                     (_, GateOutcome::Approved) if asked_after_read => activity::Approval::AfterRead,
