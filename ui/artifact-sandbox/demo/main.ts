@@ -90,6 +90,8 @@ const view = new ArtifactView(panel, {
       ? v.content.replace(/<head>/i, '<head><meta name="generator" content="Almend (AI-generated with demo model)">')
       : v.content,
   allowNetwork: (id) => networkAllowed.has(id),
+  // `?designcheck=1` plays the host turning the design check on (ADR-0040 §5.2).
+  designCheck: params.get("designcheck") === "1",
   // The app's theme for the starter tokens: `?theme=light|dark` plays a forced one.
   theme: () => (params.get("theme") === "light" || params.get("theme") === "dark" ? (params.get("theme") as "light" | "dark") : "system"),
   onAllowNetwork: (id) => {

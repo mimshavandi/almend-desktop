@@ -35,6 +35,7 @@ import {
   type UpdateCheck,
 } from "../ipc/types";
 import { markArtifact } from "../artifactMarks";
+import { addTab, closeTab, tabsAfterLoad } from "../artifactTabs";
 import { autoRepairs, liveVersions } from "../autoRepair";
 import { onHubDownloadFinished } from "../hubDownloads";
 import { chatModel, chatModelReady, describeModel, modelName, providerName } from "../models";
@@ -289,6 +290,10 @@ function Shell({
   const [artifacts, setArtifacts] = useState<ArtifactSummary[]>([]);
   const [artifactDetails, setArtifactDetails] = useState<Record<Id, ArtifactDetail>>({});
   const [openArtifact, setOpenArtifact] = useState<Id | null>(null);
+  // The artifact tabs that are open, per chat, in the order they were opened (this session only).
+  const [tabsByChat, setTabsByChat] = useState<Record<Id, Id[]>>({});
+  const tabsByChatRef = useRef(tabsByChat);
+  tabsByChatRef.current = tabsByChat;
   const openIdRef = useRef<Id | null>(null);
   // A retry is starting (set synchronously, unlike chat.awaiting, which a double click outruns).
   const retrying = useRef(false);
@@ -536,17 +541,19 @@ function Shell({
         const ids = focus !== undefined ? [focus] : list.map((a) => a.id);
         const details = await Promise.all(ids.map((aid) => api.getArtifact(id, aid)));
         if (openIdRef.current !== id) return;
+        const tabs = tabsAfterLoad(
+          tabsByChatRef.current[id],
+          list.map((a) => a.id),
+          focus,
+        );
+        setTabsByChat((m) => ({ ...m, [id]: tabs }));
         setArtifacts(list);
         setArtifactDetails((all) => {
           const fresh = Object.fromEntries(details.map((d) => [d.id, d]));
           return focus !== undefined ? { ...all, ...fresh } : fresh;
         });
         setOpenArtifact((cur) =>
-          focus !== undefined
-            ? focus
-            : cur !== null && list.some((a) => a.id === cur)
-              ? cur
-              : (list.at(-1)?.id ?? null),
+          focus !== undefined ? focus : cur !== null && tabs.includes(cur) ? cur : (tabs.at(-1) ?? null),
         );
         if (focus !== undefined) {
           setArtifactsOpen(true);
@@ -1223,12 +1230,37 @@ function Shell({
 
   const frameUrl = useMemo(() => artifactFrameUrl(), []);
 
+  // Opening an artifact adds its tab, or shows the one that is open; the others stay.
   const openArtifactById = useCallback((aid: Id) => {
+    const chatId = openIdRef.current;
+    if (chatId !== null) setTabsByChat((m) => ({ ...m, [chatId]: addTab(m[chatId] ?? [], aid) }));
     setArtifactOpened(true);
     setOpenArtifact(aid);
     setArtifactsOpen(true);
     writePref("dn.artifacts", true);
   }, []);
+
+  const openTabs = useMemo(() => {
+    const tabs = chat.conversationId === null ? undefined : tabsByChat[chat.conversationId];
+    return (tabs ?? []).filter((t) => artifacts.some((a) => a.id === t));
+  }, [chat.conversationId, tabsByChat, artifacts]);
+
+  // Closing the last tab closes the pane.
+  const closeArtifactTab = useCallback(
+    (aid: Id) => {
+      // The chat `openTabs` belongs to: during a switch, the chat being opened has no tabs here yet.
+      const chatId = chat.conversationId;
+      if (chatId === null) return;
+      const r = closeTab(openTabs, openArtifact, aid);
+      setTabsByChat((m) => ({ ...m, [chatId]: r.tabs }));
+      setOpenArtifact(r.active);
+      if (r.tabs.length === 0) {
+        setArtifactsOpen(false);
+        writePref("dn.artifacts", false);
+      }
+    },
+    [chat.conversationId, openTabs, openArtifact],
+  );
 
   const restoreArtifact = useCallback(
     async (aid: Id, n: number) => {
@@ -1817,6 +1849,8 @@ function Shell({
         <ArtifactPane
           api={api}
           artifacts={artifacts}
+          openTabs={openTabs}
+          onCloseTab={closeArtifactTab}
           detail={openArtifact === null ? null : (artifactDetails[openArtifact] ?? null)}
           frameUrl={frameUrl}
           onOpen={openArtifactById}

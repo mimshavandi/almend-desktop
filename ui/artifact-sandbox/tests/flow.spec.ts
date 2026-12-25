@@ -352,3 +352,20 @@ test("a typed document is drawn as a light page and its text never runs", async 
   await page.waitForTimeout(300);
   expect(await page.evaluate(() => (window as unknown as { __probes?: unknown[] }).__probes ?? [])).toEqual([]);
 });
+
+test("the design check is off by default and, when on, reports raw colours to the repair message", async ({ page }) => {
+  await openDemo(page);
+  await page.getByTestId("op-create").click();
+  await expect(frame(page).locator("#greeting")).toBeVisible();
+  await expect(page.getByTestId("artifact-issues")).toBeHidden();
+
+  await page.goto("/demo/index.html?designcheck=1");
+  await page.getByTestId("op-create").click();
+  const issues = page.getByTestId("artifact-issues");
+  await expect(issues).toContainText("design: ");
+  await expect(issues).toContainText("raw colour");
+  await expect.poll(() => page.evaluate(() => window.dnDemo.issueReports.length), { timeout: 5000 }).toBe(1);
+  const prompt = await page.evaluate(() => (window.dnDemo.issueReports[0] as { prompt: string }).prompt);
+  expect(prompt).toContain("[design]");
+  expect(prompt).not.toContain("#1d3557");
+});
