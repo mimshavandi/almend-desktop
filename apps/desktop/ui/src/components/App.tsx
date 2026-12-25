@@ -1032,10 +1032,18 @@ function Shell({
     async (c: Conversation) => {
       const r = await api.exportChat(c.id);
       if (r.status === "cancelled") return;
-      toast({
-        tone: "success",
-        title: `Saved “${c.title}” in ${r.place ?? "the folder you chose"}${r.made_safe ? ". A file name was changed to be safe" : ""}`,
-      });
+      const where = `Saved “${c.title}” in ${r.place ?? "the folder you chose"}`;
+      const safe = r.made_safe ? ". A file name was changed to be safe" : "";
+      // An artifact left out is said, with where to read which: nothing is dropped quietly.
+      if (r.skipped > 0) {
+        toast({
+          tone: "warning",
+          title: `${where}${safe}. ${r.skipped === 1 ? "1 artifact wasn't" : `${r.skipped} artifacts weren't`} saved because a file name can't be: chat.md lists ${r.skipped === 1 ? "it" : "them"}.`,
+          duration: 12_000,
+        });
+        return;
+      }
+      toast({ tone: "success", title: `${where}${safe}` });
     },
     [api, toast],
   );

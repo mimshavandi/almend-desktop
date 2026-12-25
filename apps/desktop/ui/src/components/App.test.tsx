@@ -648,7 +648,7 @@ function fakeApi() {
       if (c) convs.unshift(c);
       return null;
     },
-    exportChat: async () => ({ status: "cancelled", place: null, made_safe: false }),
+    exportChat: async () => ({ status: "cancelled", place: null, made_safe: false, skipped: 0 }),
     listMessages: async (cid) => [...(msgs.get(cid) ?? [])],
     getChatSummary: async (cid) => summaries.get(cid) ?? null,
     listSkills: async () => [
@@ -1817,7 +1817,7 @@ describe("App", () => {
     const { api } = fakeApi();
     const c = await api.createConversation();
     const asked: string[] = [];
-    let answer: ChatExportResult = { status: "saved", place: "Documents", made_safe: false };
+    let answer: ChatExportResult = { status: "saved", place: "Documents", made_safe: false, skipped: 0 };
     api.exportChat = async (id) => {
       asked.push(id);
       return answer;
@@ -1826,7 +1826,7 @@ describe("App", () => {
     await chatMenuItem("New chat", "Export chat…");
     expect(await screen.findByText("Saved “New chat” in Documents")).toBeTruthy();
     expect(asked).toEqual([c.id]);
-    answer = { status: "cancelled", place: null, made_safe: false };
+    answer = { status: "cancelled", place: null, made_safe: false, skipped: 0 };
     await chatMenuItem("New chat", "Export chat…");
     await waitFor(() => expect(asked.length).toBe(2));
     expect(screen.queryByText(/Couldn't export/)).toBeNull();
@@ -1835,7 +1835,7 @@ describe("App", () => {
   it("Export chat… says when a file name was changed, and why an export was refused", async () => {
     const { api } = fakeApi();
     await api.createConversation();
-    let answer: ChatExportResult | Error = { status: "saved", place: "Desktop", made_safe: true };
+    let answer: ChatExportResult | Error = { status: "saved", place: "Desktop", made_safe: true, skipped: 0 };
     api.exportChat = async () => {
       if (answer instanceof Error) throw answer;
       return answer;
@@ -1846,6 +1846,15 @@ describe("App", () => {
     answer = new Error("An answer is still being written. Export the chat when it has finished.");
     await chatMenuItem("New chat", "Export chat…");
     expect(await screen.findByText(/Couldn't export the chat.*still being written/)).toBeTruthy();
+  });
+
+  it("Export chat… says when artifacts were left out, so nothing is dropped quietly", async () => {
+    const { api } = fakeApi();
+    await api.createConversation();
+    api.exportChat = async () => ({ status: "saved", place: "Desktop", made_safe: false, skipped: 2 });
+    render(<App api={api} />);
+    await chatMenuItem("New chat", "Export chat…");
+    expect(await screen.findByText(/Saved “New chat” in Desktop\. 2 artifacts weren't saved.*chat\.md lists them/)).toBeTruthy();
   });
 
   it("deletes a chat at once and restores it with undo", async () => {
