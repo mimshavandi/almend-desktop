@@ -267,6 +267,9 @@ pub struct AppState {
     /// dn-jobs' own connection to the app database (its scheduler and held calls). `None`
     /// in tests that don't use jobs.
     pub jobs_db: Option<Arc<Mutex<Connection>>>,
+    /// The connection of the memory pass that reads a finished answer for things to
+    /// remember: its own, so a model call never holds the main one. `None` in most tests.
+    pub memory_db: Option<Arc<Mutex<Connection>>>,
     /// How the main database was opened (ADR-0038); set by `open`. A state made around an
     /// in-memory connection says what is true of a database that was never encrypted.
     pub(crate) protection: crate::data_key::Protection,
@@ -442,6 +445,7 @@ impl AppState {
             chat_files: None,
             addons: Default::default(),
             jobs_db: None,
+            memory_db: None,
             protection: crate::data_key::Protection::Plain(
                 crate::data_key::PlainWhy::NotYetEncrypted,
             ),
@@ -621,6 +625,10 @@ impl AppState {
         state.chat_files = chat_files;
         state.data_dir = path.parent().map(std::path::Path::to_path_buf);
         state.jobs_db = Some(Arc::new(Mutex::new(crate::data_key::open_more(
+            path,
+            key.as_ref(),
+        )?)));
+        state.memory_db = Some(Arc::new(Mutex::new(crate::data_key::open_more(
             path,
             key.as_ref(),
         )?)));

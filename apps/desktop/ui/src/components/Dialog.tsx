@@ -8,6 +8,7 @@ import { ICON, IconButton } from "./primitives";
  * model. Confirms use ConfirmDialog (alert dialog), never this.
  *
  * - `role="dialog"`, labelled by its title; focus is trapped inside while it is open.
+ * - Focus starts on the body's first control (or the dialog itself), never on Close.
  * - Esc and the close button close it; focus returns to `returnFocusTo` (or the trigger).
  * - `size="large"` is wide and tall; on a narrow window every dialog fills the window.
  */
@@ -40,6 +41,16 @@ export function Dialog({
           className={`dn-dialog dn-dialog-${size}`}
           data-testid={testId}
           {...(description === undefined ? { "aria-describedby": undefined } : {})}
+          onOpenAutoFocus={(e) => {
+            // Start in the body, not on Close: focus opens Close's tooltip, and the first Esc
+            // would then only close the tooltip, not the dialog.
+            e.preventDefault();
+            const content = e.currentTarget as HTMLElement;
+            const first = content.querySelector<HTMLElement>(
+              '.dn-dialog-body :is(input, select, textarea, button, a[href], [tabindex]):not([disabled]):not([tabindex="-1"])',
+            );
+            (first ?? content).focus();
+          }}
           onCloseAutoFocus={(e) => {
             const el = returnFocusTo?.current;
             if (el) {
