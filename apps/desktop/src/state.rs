@@ -340,6 +340,13 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Removes what the app keeps for chats that have no row any more (not even a deleted one):
 /// their artifacts and attached files. Run at start, before sync, so no chat that is still on
 /// its way in is touched. Best effort: what fails is logged and tried again at the next start.
+///
+/// This deletes for good, so it rests on facts that tests hold: an artifact and an attached file
+/// always name a chat (the columns are NOT NULL; nothing is standalone), a chat in the trash
+/// still has its row (and so keeps its data), artifacts and chat files are never written by sync
+/// or an import ahead of their chat's row, and the folder swept holds chat folders only. If any
+/// of those changes (artifacts in a space or a library, children arriving before the chat), limit
+/// this to chats recorded as incognito before it is used again.
 fn forget_orphaned_chats(
     conn: &Connection,
     executor: Option<&dn_tools::Executor>,
@@ -2749,6 +2756,36 @@ mod tests {
             assert!(!root.join(stray.to_string()).exists());
             assert_eq!(crate::chat_files::list(&db, kept).unwrap().len(), 1);
             assert!(root.join(kept.to_string()).exists());
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_sweep_keeps_what_belongs_to_a_chat_in_the_trash_or_in_a_project() {
+        let dir = std::env::temp_dir().join(format!("dn-app-orphan-keep-{}", Id::new()));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+            let root = st.chat_files_root().unwrap().to_path_buf();
+            let trashed = secret_chat_with_an_artifact(&st);
+            let project = dn_store::project::create_project(&st.db().unwrap(), "P")
+                .unwrap()
+                .id;
+            let in_project = st.create_conversation_in(Some(project)).unwrap().id;
+            let csv = dir.join("t.csv");
+            std::fs::write(&csv, b"a\n1\n").unwrap();
+            for chat in [trashed, in_project] {
+                crate::chat_files::add(&st, chat, std::slice::from_ref(&csv)).unwrap();
+            }
+            store::delete_conversation(&st.db().unwrap(), trashed).unwrap();
+            forget_orphaned_chats(&st.db().unwrap(), None, Some(&root));
+            // Deleted chats wait in the trash with everything they have; nothing is touched.
+            assert_eq!(artifacts_of(&st, trashed), 1);
+            let db = st.db().unwrap();
+            assert_eq!(crate::chat_files::list(&db, trashed).unwrap().len(), 1);
+            assert_eq!(crate::chat_files::list(&db, in_project).unwrap().len(), 1);
+            assert!(root.join(trashed.to_string()).exists());
+            assert!(root.join(in_project.to_string()).exists());
         });
         let _ = std::fs::remove_dir_all(dir);
     }
