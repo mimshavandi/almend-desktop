@@ -254,12 +254,18 @@ impl InProcessTool for WebSearch {
                     use dn_web::search::SearchError as E;
                     // Only a network trouble is worth trying again; the rest is the setup.
                     let kind = match e {
-                        E::Network(..) | E::RateLimited(_) | E::Status(..) => {
+                        E::Network(..) | E::RateLimited(_) | E::Status(_, 500..=599) => {
                             ToolErrorKind::Connection
                         }
                         _ => ToolErrorKind::Config,
                     };
-                    let m = format!("The search failed: {e}.");
+                    let hint = match e {
+                        E::Status(_, 301..=308 | 404) => {
+                            " Check the instance's address in the settings."
+                        }
+                        _ => "",
+                    };
+                    let m = format!("The search failed: {e}.{hint}");
                     ToolError::new(SEARCH_ID, kind, e.to_string()).with_model_message(m)
                 })?;
             let mut body = format!(
