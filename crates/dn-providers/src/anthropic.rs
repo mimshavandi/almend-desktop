@@ -124,7 +124,7 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
     let thinking = mode != ClaudeThinking::None && wants && !continuing_tools;
     let budget = match chosen {
         Some(ThinkingLevel::Low) => 1024,
-        Some(ThinkingLevel::High) => inner.cfg.thinking_budget_tokens * 4,
+        Some(ThinkingLevel::High) => inner.cfg.thinking_budget_tokens.saturating_mul(4),
         _ => inner.cfg.thinking_budget_tokens,
     }
     .max(1024);
