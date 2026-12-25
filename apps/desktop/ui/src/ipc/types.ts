@@ -1962,9 +1962,18 @@ export interface NodeActivityStatus {
   failures: number;
 }
 
+/** Counts of everything a filter matches, not only the rows shown. */
+export interface ActivitySummary {
+  total: number;
+  by_result: { outcome: ActivityResult; count: number }[];
+  by_tool: { capability_id: string; title: string; count: number }[];
+}
+
 export interface ActivityView {
+  /** The latest few calls. The whole log is the exported file. */
   entries: ActivityRow[];
   more: boolean;
+  summary: ActivitySummary;
   keep_full_text: boolean;
   /** Calls since Almend started that couldn't be listed. */
   unrecorded: number;

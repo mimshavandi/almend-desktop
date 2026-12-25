@@ -92,7 +92,7 @@ pub enum NodeCmd {
         #[arg(long)]
         data_dir: PathBuf,
     },
-    /// The Node's For teams or trial licence, checked offline. Only `refresh`, and the Node's
+    /// The Node's Almend Mesh or trial licence, checked offline. Only `refresh`, and the Node's
     /// own refresh of a paid licence in its last 30 days, reach the licence service.
     Licence {
         #[command(subcommand)]

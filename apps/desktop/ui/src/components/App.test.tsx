@@ -708,6 +708,8 @@ function fakeApi() {
     }),
     stopEverythingRunning: async () => ({ answers: 0, jobs: 0, model_calls: 0 }),
     stopEverythingWatch: async () => null,
+    closeWindowWatch: async () => null,
+    closeWindow: async () => null,
     getSettings: async () => settings,
     getTour: async () => tourState,
     setTour: async (t) => {
@@ -745,6 +747,7 @@ function fakeApi() {
     setRemoteModelTools: async () => catalog(),
     serverAddress: async () => ({ place: "this_computer", named: false }),
     setRemoteServerForwards: async () => catalog(),
+    updateRemoteServer: async () => catalog(),
     deleteProviderKey: async () => catalog(),
     restoreProviderKey: async () => catalog(),
     freePlanPresets: async () => [],
@@ -805,7 +808,8 @@ function fakeApi() {
       return structuredClone(a);
     },
     listUnknownOutcomes: async () => [...unknowns],
-    listActivity: async () => ({ entries: [], more: false, keep_full_text: false, unrecorded: 0, waiting: 0 }),
+    listActivity: async () => ({ entries: [], more: false, summary: { total: 0, by_result: [], by_tool: [] }, keep_full_text: false, unrecorded: 0, waiting: 0 }),
+    exportActivity: async () => null,
     deleteActivity: async () => null,
     nodeActivityStatus: async () => ({
       paired: false,
@@ -962,6 +966,56 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: "Show artifacts" }));
     expect(tabTitles()).toEqual([]);
     expect(screen.getByTestId("artifact-more").textContent).toContain("Open an artifact");
+  });
+
+  it("⌘W from the Mac menu closes the artifact tab that has the focus, and otherwise the window", async () => {
+    const { api, emit, artifacts } = fakeApi();
+    let menu: () => void = () => {};
+    api.closeWindowWatch = async (f) => {
+      menu = f;
+      return null;
+    };
+    const closeWindow = vi.fn(async () => null);
+    api.closeWindow = closeWindow;
+    render(<App api={api} />);
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "Make an HTML artifact" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByRole("button", { name: "Stop answer" })).toBeTruthy();
+    for (const [id, title] of [["art-1", "Snake Game"], ["art-2", "Airport Dashboard"]] as const) {
+      artifacts.push({
+        id,
+        conversation_id: "id-1",
+        artifact_type: { kind: "html" },
+        title,
+        versions: [{ n: 1, content: `<h1>${title}</h1>`, author: "model", parent_n: null, message_id: "id-3", created_at: "2026-11-24T10:00:00Z", model: "local:dev-fake" }],
+      });
+      act(() => {
+        emit({ type: "artifact_changed", message_id: "id-3", conversation_id: "id-1", artifact_id: id, title, version: 1 });
+      });
+      await waitFor(() => expect(screen.getByRole("button", { name: `Close ${title}` })).toBeTruthy());
+    }
+    const titles = () => screen.queryAllByTestId("artifact-tab").map((t) => t.textContent);
+    expect(titles()).toEqual(["Snake Game", "Airport Dashboard"]);
+
+    // Focus in the message box: ⌘W closes the window and leaves the tabs.
+    box.focus();
+    await act(async () => menu());
+    expect(closeWindow).toHaveBeenCalledTimes(1);
+    expect(titles()).toEqual(["Snake Game", "Airport Dashboard"]);
+
+    // Focus on a tab (or anything in the pane): it closes the shown tab, not the window.
+    screen.getAllByTestId("artifact-tab")[0]!.focus();
+    await act(async () => menu());
+    expect(titles()).toEqual(["Snake Game"]);
+    expect(closeWindow).toHaveBeenCalledTimes(1);
+
+    // The last tab closes the pane; the next ⌘W, with the pane gone, closes the window.
+    screen.getAllByTestId("artifact-tab")[0]!.focus();
+    await act(async () => menu());
+    expect(screen.queryByTestId("artifact-pane")).toBeNull();
+    await act(async () => menu());
+    expect(closeWindow).toHaveBeenCalledTimes(2);
   });
 
   it("starts with the artifact pane closed when the window is too narrow to show it beside the chat", async () => {
@@ -2951,7 +3005,9 @@ describe("Projects", () => {
   it("has no project list in the sidebar: a Projects item opens the page, which asks for a name and opens the new project", async () => {
     const { api, projects } = fakeApi();
     render(<App api={api} />);
-    expect(await screen.findByText(/Nothing pinned/)).toBeTruthy();
+    expect(await screen.findByText("No chats yet")).toBeTruthy();
+    // Nothing is pinned, so there is no Pinned section at all.
+    expect(screen.queryByRole("heading", { level: 2, name: "Pinned" })).toBeNull();
     fireEvent.click(screen.getByTestId("open-projects"));
     expect(await screen.findByRole("heading", { level: 2, name: "No projects yet" })).toBeTruthy();
     fireEvent.click(screen.getAllByRole("button", { name: "New project" })[0]!);
@@ -2971,7 +3027,7 @@ describe("Projects", () => {
     // It isn't pinned, so it is not under Pinned projects (#1477); the page you are on is
     // still in the navigation: Projects is the current entry.
     expect(screen.queryByTestId("project-item")).toBeNull();
-    expect(screen.getByText(/Nothing pinned/)).toBeTruthy();
+    expect(screen.queryByRole("heading", { level: 2, name: "Pinned" })).toBeNull();
     expect(screen.getByTestId("open-projects").getAttribute("aria-current")).toBe("page");
   });
 
@@ -2982,7 +3038,8 @@ describe("Projects", () => {
     expect(await screen.findByText(/Couldn't load projects/)).toBeTruthy();
     project.failList = false;
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByText(/Nothing pinned/)).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText(/Couldn't load projects/)).toBeNull());
+    expect(screen.queryByRole("heading", { level: 2, name: "Pinned" })).toBeNull();
   });
 
   it("keeps unsaved instructions while a chat is open, then saves them", async () => {
@@ -3204,7 +3261,7 @@ describe("Pinned projects and chats (#1141)", () => {
     await waitFor(() =>
       expect(within(sidebar).getAllByTestId("project-item").map((i) => i.textContent)).toEqual(["Thesis", "Work"]),
     );
-    expect(within(sidebar).queryByText(/Nothing pinned/)).toBeNull();
+    expect(within(sidebar).getByRole("heading", { level: 2, name: "Pinned" })).toBeTruthy();
 
     fireEvent.click(screen.getByTestId("open-projects"));
     const page = await screen.findByTestId("projects-page");
@@ -3220,8 +3277,142 @@ describe("Pinned projects and chats (#1141)", () => {
     fireEvent.click(within(page).getByRole("button", { name: "Pin Garden" }));
     fireEvent.click(within(page).getByRole("button", { name: "Pin Thesis" }));
     fireEvent.click(within(page).getByRole("button", { name: "Pin Work" }));
-    expect(await within(sidebar).findByText(/Nothing pinned/)).toBeTruthy();
+    // The section goes away with the last pin: no heading, no empty line.
+    await waitFor(() => expect(within(sidebar).queryByRole("heading", { level: 2, name: "Pinned" })).toBeNull());
     expect(within(sidebar).queryAllByTestId("project-item")).toHaveLength(0);
+    expect(within(sidebar).queryByText(/Nothing pinned/)).toBeNull();
+  });
+
+  it("pins a chat from its menu: Pinned appears after the projects, the chat leaves Recent, and Unpin brings it back (#1489)", async () => {
+    const { api, projects, convs, project } = fakeApi();
+    projects.push(proj("p1", "Thesis"));
+    project.pins.projects.push("p1");
+    convs.push(conv("c1", "Draft", null, 30), conv("c2", "Notes", "p1", 20), conv("c3", "Ideas", null, 10));
+    render(<App api={api} />);
+    const sidebar = await screen.findByRole("navigation", { name: "Chats" });
+    await within(sidebar).findByText("Draft");
+    // A project is pinned, so the section is there; no chat is, so Recent holds all three.
+    const recent = () => within(within(sidebar).getByRole("list", { name: "Recent" })).getAllByTestId("conversation-item").map((i) => i.textContent);
+    expect(recent()).toEqual(["Draft", "Notes· Thesis", "Ideas"]);
+    await chatMenuItem("Ideas", "Pin");
+    await chatMenuItem("Notes", "Pin");
+    await waitFor(() => expect(project.pins.chats).toEqual(["c2", "c3"]));
+    const pinned = within(sidebar).getByRole("list", { name: "Pinned" });
+    // Projects first, then the chats, newest pinned first; none of them is in Recent any more.
+    await waitFor(() =>
+      expect(within(pinned).getAllByRole("listitem").map((i) => i.textContent)).toEqual(["Thesis", "Notes· Thesis", "Ideas"]),
+    );
+    expect(recent()).toEqual(["Draft"]);
+    // The menu of a pinned chat offers Unpin.
+    await chatMenuItem("Notes", "Unpin");
+    await waitFor(() => expect(project.pins.chats).toEqual(["c3"]));
+    await waitFor(() => expect(recent()).toEqual(["Draft", "Notes· Thesis"]));
+  });
+
+  it("the Pinned section is only there while something is pinned, and pinning a chat is enough (#1489)", async () => {
+    const { api, convs, project } = fakeApi();
+    convs.push(conv("c1", "Draft", null, 30));
+    render(<App api={api} />);
+    const sidebar = await screen.findByRole("navigation", { name: "Chats" });
+    await within(sidebar).findByText("Draft");
+    expect(within(sidebar).queryByRole("heading", { level: 2, name: "Pinned" })).toBeNull();
+    expect(within(sidebar).queryByText(/Nothing pinned/)).toBeNull();
+    await chatMenuItem("Draft", "Pin");
+    expect(await within(sidebar).findByRole("heading", { level: 2, name: "Pinned" })).toBeTruthy();
+    expect(project.pins.chats).toEqual(["c1"]);
+    await chatMenuItem("Draft", "Unpin");
+    await waitFor(() => expect(within(sidebar).queryByRole("heading", { level: 2, name: "Pinned" })).toBeNull());
+  });
+
+  it("focus follows a chat to the other list when it is pinned or unpinned, and a polite line says so (#1489)", async () => {
+    const { api, convs } = fakeApi();
+    convs.push(conv("c1", "Draft", null, 30), conv("c2", "Ideas", null, 10));
+    render(<App api={api} />);
+    const sidebar = await screen.findByRole("navigation", { name: "Chats" });
+    await within(sidebar).findByText("Ideas");
+    await chatMenuItem("Ideas", "Pin");
+    await waitFor(() => expect(document.activeElement?.getAttribute("data-conversation-id")).toBe("c2"));
+    expect(within(sidebar).getByRole("status").textContent).toBe("Pinned Ideas");
+    await chatMenuItem("Ideas", "Unpin");
+    await waitFor(() => expect(within(sidebar).getByRole("status").textContent).toBe("Unpinned Ideas"));
+    expect(document.activeElement?.getAttribute("data-conversation-id")).toBe("c2");
+  });
+
+  it("a pin that fails shows the reason and leaves the chat in Recent (#1489)", async () => {
+    const { api, convs, project } = fakeApi();
+    convs.push(conv("c1", "Draft", null, 30));
+    project.failPin = true;
+    render(<App api={api} />);
+    const sidebar = await screen.findByRole("navigation", { name: "Chats" });
+    await within(sidebar).findByText("Draft");
+    await chatMenuItem("Draft", "Pin");
+    expect(await screen.findByText(/Couldn't pin “Draft”/)).toBeTruthy();
+    expect(within(sidebar).queryByRole("heading", { level: 2, name: "Pinned" })).toBeNull();
+    expect(within(sidebar).getAllByTestId("conversation-item")).toHaveLength(1);
+  });
+
+  it("an incognito chat has Pin switched off, with the reason (#1489)", async () => {
+    const { api, convs } = fakeApi();
+    convs.push({ ...conv("c1", "Private", null, 30), incognito: true });
+    render(<App api={api} />);
+    await chatMenu("Private");
+    const item = screen.getByRole("menuitem", { name: /^Pin/ });
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+    expect(item.textContent).toContain("Incognito chats can't be pinned");
+  });
+
+  it("pinned chats stay listed, once, when the projects fail to load (#1489)", async () => {
+    const { api, convs, project } = fakeApi();
+    convs.push(conv("c1", "Draft", null, 30), conv("c2", "Ideas", null, 10));
+    project.pins.chats.push("c2");
+    project.failList = true;
+    render(<App api={api} />);
+    const sidebar = await screen.findByRole("navigation", { name: "Chats" });
+    expect(await within(sidebar).findByText(/Couldn't load projects/)).toBeTruthy();
+    expect(within(sidebar).getByRole("heading", { level: 2, name: "Pinned" })).toBeTruthy();
+    expect(within(sidebar).getAllByText("Ideas")).toHaveLength(1);
+    expect(within(sidebar).getAllByTestId("conversation-item")).toHaveLength(2);
+  });
+
+  it("pins the open chat from the title's menu (#1489)", async () => {
+    const { api, convs, project } = fakeApi();
+    convs.push(conv("c1", "Draft", null, 30));
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByTestId("conversation-item"));
+    const trigger = await screen.findByTestId("titlebar-chat-menu");
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Pin" }));
+    await waitFor(() => expect(project.pins.chats).toEqual(["c1"]));
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    expect(await screen.findByRole("menuitem", { name: "Unpin" })).toBeTruthy();
+  });
+
+  it("never lists a project that isn't pinned, even while its page is open (#1477)", async () => {
+    const { api, projects, project } = fakeApi();
+    projects.push(proj("p1", "Work"), proj("p2", "Thesis"));
+    project.pins.projects.push("p1");
+    render(<App api={api} />);
+    const sidebar = await screen.findByRole("navigation", { name: "Chats" });
+    await waitFor(() => expect(within(sidebar).getAllByTestId("project-item").map((i) => i.textContent)).toEqual(["Work"]));
+    const projectsNav = within(sidebar).getByTestId("open-projects");
+    expect(projectsNav.getAttribute("aria-current")).toBeNull();
+
+    // An unpinned project's page: still one pinned row, and Projects is the current entry.
+    fireEvent.click(projectsNav);
+    const page = await screen.findByTestId("projects-page");
+    fireEvent.click(within(page).getByRole("button", { name: "Thesis" }));
+    await screen.findByRole("heading", { level: 1, name: "Thesis" });
+    expect(within(sidebar).getAllByTestId("project-item").map((i) => i.textContent)).toEqual(["Work"]);
+    expect(within(sidebar).queryByText("not pinned")).toBeNull();
+    expect(projectsNav.getAttribute("aria-current")).toBe("page");
+
+    // A pinned project's page: its own row is current, Projects is not.
+    fireEvent.click(within(sidebar).getByTestId("project-item"));
+    await screen.findByRole("heading", { level: 1, name: "Work" });
+    expect(within(sidebar).getByTestId("project-item").getAttribute("aria-current")).toBe("page");
+    expect(projectsNav.getAttribute("aria-current")).toBeNull();
   });
 
   it("never lists a project that isn't pinned, even while its page is open (#1477)", async () => {
@@ -3306,7 +3497,8 @@ describe("Pinned projects and chats (#1141)", () => {
     expect(screen.queryByRole("heading", { level: 2, name: "Pinned" })).toBeNull();
     await homeChatMenuItem("Oldest", "Pin chat");
     await waitFor(() => expect(titles()).toEqual(["Oldest", "Newest", "Middle"]));
-    expect(screen.getByRole("heading", { level: 2, name: "Pinned" })).toBeTruthy();
+    // The project's home has a Pinned list, and now the sidebar has one too.
+    expect(screen.getAllByRole("heading", { level: 2, name: "Pinned" })).toHaveLength(2);
     expect(project.pins.chats).toEqual(["c3"]);
     await homeChatMenuItem("Oldest", "Unpin chat");
     await waitFor(() => expect(titles()).toEqual(["Newest", "Middle", "Oldest"]));
@@ -3635,7 +3827,7 @@ describe("Move a chat into or out of a project (#136)", () => {
     render(<App api={api} />);
     const trigger = await openTitleMenu();
     expect(trigger.getAttribute("aria-label")).toBe("Loose chat, chat actions");
-    expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["Rename", "Move to projectWork", "Delete"]);
+    expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["Pin", "Rename", "Move to projectWork", "Delete"]);
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
@@ -3659,7 +3851,7 @@ describe("Move a chat into or out of a project (#136)", () => {
     convs.length = 0;
     render(<App api={api} />);
     await openTitleMenu();
-    for (const name of ["Rename", "Delete"]) {
+    for (const name of ["Pin", "Rename", "Delete"]) {
       const item = screen.getByRole("menuitem", { name: new RegExp(`^${name}`) });
       expect(item.getAttribute("aria-disabled")).toBe("true");
       expect(item.textContent).toContain("Send a message first");
@@ -3776,7 +3968,7 @@ describe("Sidebar chat menu (#166)", () => {
     render(<App api={api} />);
     const trigger = await chatMenu("Draft");
     const items = screen.getAllByRole("menuitem").map((i) => i.textContent);
-    expect(items).toEqual(["Rename", "Move to project", "Delete"]);
+    expect(items).toEqual(["Pin", "Rename", "Move to project", "Delete"]);
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(trigger));
@@ -3853,7 +4045,7 @@ describe("Sidebar chat menu (#166)", () => {
     convs.push({ id: "c1", title: "Draft", model: null, project_id: null, incognito: false, created_at: 0, updated_at: 0 });
     render(<App api={api} />);
     await chatMenu("Draft");
-    expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["Rename", "Move to project", "Delete"]);
+    expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["Pin", "Rename", "Move to project", "Delete"]);
   });
 });
 

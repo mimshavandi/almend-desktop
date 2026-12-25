@@ -5,6 +5,12 @@ on:
     branches: [main]
 permissions:
   contents: read
+# A new push to a pull request cancels that PR's older runs, so outdated runs don't hold the
+# shared macOS and Windows runners. Pushes to main each get their own group and are never
+# cancelled (owner's decision, 2026-12-25).
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 # Actions cache budget (T-GOV-13): the repo gets 10 GB. Rust caches are saved from main only;
 # pull requests restore main's entry and never save, so they can't evict it.
 # cache-cleanup.yml removes superseded main entries and closed PRs' entries.
@@ -63,6 +69,12 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+        if: runner.os != 'Windows'
+      # On Windows, every test's own output is printed: some test binaries exit with code 1 and
+      # no panic (#1522, #1569), and only the output shows which test was running (owner's
+      # decision, 2026-12-25).
+      - run: cargo test --workspace -- --nocapture
+        if: runner.os == 'Windows'
       # ADR-0021 Amendment A3 (#515): a sandboxed tool server's own network namespace, end to
       # end. The runner's Ubuntu may restrict user namespaces, where the tests above only check
       # that a run is refused with its reason. Here the restriction is turned off (owner's OK,
