@@ -172,6 +172,7 @@ async function chatMenuItem(title: string, item: string) {
 function fakeApi() {
   const launch = { result: null as UpdateCheck | null, mode: "off" as UpdateMode };
   const convs: Conversation[] = [];
+  const discarded: string[] = [];
   const trash: Conversation[] = [];
   const projects: Project[] = [];
   const deletedProjects: Project[] = [];
@@ -383,9 +384,9 @@ function fakeApi() {
       return null;
     },
     listConversations: async () => [...convs],
-    createConversation: async (projectId = null, model = null) => {
+    createConversation: async (projectId = null, model = null, incognito = false) => {
       created.push(projectId);
-      const c = { id: id(), title: "New chat", model, project_id: projectId, incognito: false, created_at: n, updated_at: n };
+      const c = { id: id(), title: "New chat", model, project_id: projectId, incognito, created_at: n, updated_at: n };
       if (model !== null) modelCalls.push([c.id, model]);
       convs.unshift(c);
       msgs.set(c.id, []);
@@ -647,6 +648,13 @@ function fakeApi() {
       if (c) convs.unshift(c);
       return null;
     },
+    discardIncognitoChat: async (cid) => {
+      const i = convs.findIndex((c) => c.id === cid && c.incognito);
+      if (i < 0) throw { code: "invalid_input", message: "Only an incognito chat is deleted this way." };
+      convs.splice(i, 1);
+      discarded.push(cid);
+      return null;
+    },
     listMessages: async (cid) => [...(msgs.get(cid) ?? [])],
     getChatSummary: async (cid) => summaries.get(cid) ?? null,
     listSkills: async () => [
@@ -843,6 +851,7 @@ function fakeApi() {
     files,
     created,
     convs,
+    discarded,
     emit: (ev: ChatEvent) => listener?.(ev),
     msgs,
     summaries,
@@ -1810,6 +1819,100 @@ describe("App", () => {
     await waitFor(() => expect(screen.queryByRole("button", { name: "Choose local model" })).toBeNull());
     expect(sent).toBe(1);
     expect(box.value).toBe("hi");
+  });
+
+  describe("Incognito chat", () => {
+    it("asks once what incognito means; Cancel starts nothing, and the answer is remembered", async () => {
+      const { api, convs } = fakeApi();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByTestId("new-incognito-chat"));
+      const note = await screen.findByRole("alertdialog", { name: "Start an incognito chat?" });
+      expect(note.textContent).toMatch(/deleted for good/);
+      expect(note.textContent).toMatch(/still receive what you send/);
+      fireEvent.click(within(note).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+      expect(convs).toEqual([]);
+      expect((await api.getSettings()).incognito_intro_seen).not.toBe(true);
+
+      fireEvent.click(screen.getByTestId("new-incognito-chat"));
+      const again = await screen.findByRole("alertdialog", { name: "Start an incognito chat?" });
+      // The confirm button is held for a moment against a double click.
+      const start = within(again).getByRole("button", { name: "Start incognito chat" });
+      await waitFor(() => expect((start as HTMLButtonElement).disabled).toBe(false));
+      fireEvent.click(start);
+      expect(await screen.findByTestId("incognito-banner")).toBeTruthy();
+      expect(convs.map((c) => c.incognito)).toEqual([true]);
+      expect((await api.getSettings()).incognito_intro_seen).toBe(true);
+      // The row says so to everyone, including a screen reader.
+      expect(within(screen.getByTestId("conversation-item")).getByText("Incognito chat:")).toBeTruthy();
+
+      // The next one starts at once.
+      fireEvent.click(screen.getByTestId("new-incognito-chat"));
+      await waitFor(() => expect(convs.length).toBe(2));
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+    });
+
+    it("is deleted for good when another chat is opened, and not when it is opened again", async () => {
+      const { api, convs, discarded } = fakeApi();
+      await api.updateSettings({ ...(await api.getSettings()), incognito_intro_seen: true });
+      const plain = await api.createConversation();
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByTestId("new-incognito-chat"));
+      await screen.findByTestId("incognito-banner");
+      const secret = convs.find((c) => c.incognito);
+      expect(secret).toBeDefined();
+      // Opening the same chat again keeps it.
+      fireEvent.click(screen.getAllByTestId("conversation-item").find((b) => b.textContent?.includes("Incognito chat:"))!);
+      expect(discarded).toEqual([]);
+      // Opening another one deletes it, and the banner goes with it.
+      fireEvent.click(screen.getAllByTestId("conversation-item").find((b) => !b.textContent?.includes("Incognito"))!);
+      await waitFor(() => expect(discarded).toEqual([secret!.id]));
+      await waitFor(() => expect(screen.queryByTestId("incognito-banner")).toBeNull());
+      expect(convs.map((c) => c.id)).toEqual([plain.id]);
+    });
+
+    it("is deleted for good when New chat is chosen, and says so if that fails", async () => {
+      const { api, discarded } = fakeApi();
+      await api.updateSettings({ ...(await api.getSettings()), incognito_intro_seen: true });
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByTestId("new-incognito-chat"));
+      await screen.findByTestId("incognito-banner");
+      fireEvent.click(screen.getByTestId("new-chat"));
+      await waitFor(() => expect(discarded.length).toBe(1));
+      expect(screen.queryByTestId("incognito-banner")).toBeNull();
+
+      api.discardIncognitoChat = async () => {
+        throw new Error("The files couldn't be removed");
+      };
+      fireEvent.click(screen.getByTestId("new-incognito-chat"));
+      await screen.findByTestId("incognito-banner");
+      fireEvent.click(screen.getByTestId("new-chat"));
+      expect(await screen.findByText(/Couldn't delete the incognito chat\. .*files couldn't be removed/)).toBeTruthy();
+    });
+
+    it("has no Move to project in its menu", async () => {
+      const { api } = fakeApi();
+      await api.updateSettings({ ...(await api.getSettings()), incognito_intro_seen: true });
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByTestId("new-incognito-chat"));
+      await screen.findByTestId("incognito-banner");
+      await chatMenu("New chat");
+      const items = (await screen.findAllByRole("menuitem")).map((i) => i.textContent);
+      expect(items).toEqual(["Rename", "Delete"]);
+    });
+
+    it("Delete in its menu deletes it for good, with no Undo", async () => {
+      const { api, convs, discarded } = fakeApi();
+      await api.updateSettings({ ...(await api.getSettings()), incognito_intro_seen: true });
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByTestId("new-incognito-chat"));
+      await screen.findByTestId("incognito-banner");
+      await chatMenuItem("New chat", "Delete");
+      expect(await screen.findByText("Deleted the incognito chat for good")).toBeTruthy();
+      expect(discarded.length).toBe(1);
+      expect(convs).toEqual([]);
+      expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+    });
   });
 
   it("deletes a chat at once and restores it with undo", async () => {

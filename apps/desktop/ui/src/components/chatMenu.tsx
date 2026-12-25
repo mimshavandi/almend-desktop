@@ -37,21 +37,13 @@ export interface ChatMenuOptions {
   afterDelete?: (() => HTMLElement | null) | undefined;
   /** Rename and Delete need a saved chat: the reason they are off for a new one. */
   unsaved?: string | undefined;
+  /** An incognito chat can't be moved into a project: it has no Move entry. */
+  incognito?: boolean | undefined;
 }
 
 /** Rename, Move to project ▸ (No project, the projects, New project…), Delete. */
 export function chatMenuEntries(o: ChatMenuOptions): MenuEntry[] {
-  return [
-    {
-      kind: "item",
-      label: "Rename",
-      icon: <Pencil {...ICON} aria-hidden="true" />,
-      disabled: o.unsaved,
-      failure: "Couldn't rename the chat",
-      run: o.onRename,
-      focusAfter: o.renameField,
-    },
-    {
+  const move: MenuEntry = {
       kind: "choice",
       label: "Move to project",
       icon: <FolderInput {...ICON} aria-hidden="true" />,
@@ -72,7 +64,18 @@ export function chatMenuEntries(o: ChatMenuOptions): MenuEntry[] {
               failure: "Couldn't open a new project",
               run: o.onNewProject,
             },
+  };
+  return [
+    {
+      kind: "item",
+      label: "Rename",
+      icon: <Pencil {...ICON} aria-hidden="true" />,
+      disabled: o.unsaved,
+      failure: "Couldn't rename the chat",
+      run: o.onRename,
+      focusAfter: o.renameField,
     },
+    ...(o.incognito === true ? [] : [move]),
     { kind: "separator" },
     {
       kind: "item",

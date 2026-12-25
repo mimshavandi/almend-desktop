@@ -519,6 +519,15 @@ pub async fn restore_conversation(state: AppStateRef<'_>, conversation_id: Id) -
     .await
 }
 
+/// Deletes an incognito chat for good, with everything it kept: no Undo, nothing left to
+/// restore. Any other chat is refused. Run when the person leaves the chat or deletes it.
+#[tauri::command]
+pub async fn discard_incognito_chat(state: AppStateRef<'_>, conversation_id: Id) -> IpcResult<()> {
+    state.inner().discard_incognito(conversation_id).await?;
+    crate::knowledge::chat_changed(conversation_id);
+    Ok(())
+}
+
 /// The blocks of a chat that were already used, so a reloaded chat still shows them as sent.
 #[tauri::command]
 pub async fn list_block_sends(

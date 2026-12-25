@@ -1350,6 +1350,100 @@ impl AppState {
         }
     }
 
+    /// Deletes one incognito chat for good, with everything the app keeps for it: its messages,
+    /// artifacts, attached files, tool history, sources and grants. A running answer is stopped
+    /// and waited for first, so nothing is written after. Anything but an incognito chat is
+    /// refused and left whole. When a part can't be removed the chat itself stays (the next start
+    /// deletes it again), and the error names the parts. Blocking apart from the wait.
+    pub async fn discard_incognito(self: &Arc<Self>, conversation_id: Id) -> IpcResult<()> {
+        let this = Arc::clone(self);
+        let is_incognito = tauri::async_runtime::spawn_blocking(move || {
+            Ok::<_, IpcError>(store::get_conversation(&*this.db()?, conversation_id)?.incognito)
+        })
+        .await
+        .map_err(|_| IpcError::new("internal", "Something went wrong. Try again."))??;
+        if !is_incognito {
+            return Err(IpcError::invalid(
+                "Only an incognito chat is deleted this way.",
+            ));
+        }
+        if !self
+            .stop_chat_and_wait(conversation_id, Duration::from_secs(10))
+            .await
+        {
+            return Err(IpcError::new(
+                "busy",
+                "The answer is still being stopped. Try again in a moment.",
+            ));
+        }
+        let this = Arc::clone(self);
+        tauri::async_runtime::spawn_blocking(move || {
+            let failed = this.forget_purged_chat(conversation_id);
+            if !failed.is_empty() {
+                return Err(IpcError::new(
+                    "failed",
+                    format!(
+                        "Couldn't delete the chat completely: {}. It is deleted again the next time Almend starts.",
+                        failed.join(", ")
+                    ),
+                ));
+            }
+            store::purge_incognito_chat(&*this.db()?, conversation_id)?;
+            Ok(())
+        })
+        .await
+        .map_err(|_| IpcError::new("internal", "Something went wrong. Try again."))?
+    }
+
+    /// At quit: deletes every incognito chat left, as [`Self::discard_incognito`] does, without
+    /// waiting for answers (the process is ending). A chat that can't be removed completely
+    /// stays, and the next start deletes it again. Blocking.
+    pub fn discard_incognito_at_exit(&self) {
+        let ids: Vec<Id> = match self.db() {
+            Ok(db) => match store::list_conversations(&db) {
+                Ok(all) => all
+                    .into_iter()
+                    .filter(|c| c.incognito)
+                    .map(|c| c.id)
+                    .collect(),
+                Err(e) => {
+                    tracing::warn!("could not list the incognito chats at quit: {e}");
+                    return;
+                }
+            },
+            Err(_) => return,
+        };
+        for id in ids {
+            if !self.forget_purged_chat(id).is_empty() {
+                continue;
+            }
+            match self.db() {
+                Ok(db) => {
+                    if let Err(e) = store::purge_incognito_chat(&db, id) {
+                        tracing::warn!("could not delete an incognito chat at quit: {e}");
+                    }
+                }
+                Err(_) => return,
+            }
+        }
+    }
+
+    /// Cancels the chat's running answer, if any, and waits (up to `timeout`) until it has
+    /// ended and released its slot. Returns false when it hadn't ended by then.
+    async fn stop_chat_and_wait(&self, conversation_id: Id, timeout: Duration) -> bool {
+        if let Some(r) = lock(&self.running).get(&conversation_id) {
+            r.cancel.cancel();
+        }
+        let deadline = Instant::now() + timeout;
+        while lock(&self.running).contains_key(&conversation_id) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        true
+    }
+
     /// The chat's grants end with it: so does the model they were given under (#878).
     pub fn forget_grants_model(&self, conversation_id: Id) {
         lock(&self.grants_model).remove(&conversation_id);
@@ -2229,6 +2323,63 @@ mod tests {
                     .unwrap()
                     .is_empty(),
                 "and its chat-search entry"
+            );
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn leaving_deletes_an_incognito_chat_with_what_it_kept_and_never_another_chat() {
+        let dir = std::env::temp_dir().join(format!("dn-app-discard-{}", Id::new()));
+        let path = dir.join("db.sqlite3");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = AppState::open_for_tests(&path).unwrap();
+            let secret = st.create_conversation_with(None, true).unwrap();
+            let other_secret = st.create_conversation_with(None, true).unwrap();
+            let kept = st.create_conversation_with(None, false).unwrap();
+            {
+                let db = st.db().unwrap();
+                let arts = dn_artifacts::ArtifactStore::new(&db);
+                let ctx = dn_artifacts::OpContext::model(None);
+                let html = dn_core::artifact::ArtifactType::Html;
+                for conv in [secret.id, other_secret.id, kept.id] {
+                    store::add_message(&db, conv, store::NewMessage::user_text("party at Lisbon"))
+                        .unwrap();
+                    arts.create(conv, &html, "Invite", "<p>party</p>", &[], &[], &ctx)
+                        .unwrap();
+                }
+            }
+            // Any other chat is refused and stays whole.
+            let err = st.discard_incognito(kept.id).await.unwrap_err();
+            assert_eq!(err.code, "invalid_input");
+            {
+                let db = st.db().unwrap();
+                assert!(store::get_conversation(&db, kept.id).is_ok());
+                assert_eq!(store::list_messages(&db, kept.id).unwrap().len(), 1);
+            }
+            // An incognito chat goes with its messages and artifacts; the other one stays.
+            st.discard_incognito(secret.id).await.unwrap();
+            {
+                let db = st.db().unwrap();
+                assert!(store::get_conversation(&db, secret.id).is_err());
+                let arts = dn_artifacts::ArtifactStore::new(&db);
+                assert!(arts.list(secret.id).unwrap().is_empty());
+                assert_eq!(arts.list(other_secret.id).unwrap().len(), 1);
+                assert_eq!(arts.list(kept.id).unwrap().len(), 1);
+            }
+            // A chat that is gone can't be discarded again.
+            assert!(st.discard_incognito(secret.id).await.is_err());
+            // At quit every incognito chat left goes, and no other.
+            st.discard_incognito_at_exit();
+            let db = st.db().unwrap();
+            assert!(store::get_conversation(&db, other_secret.id).is_err());
+            assert!(store::get_conversation(&db, kept.id).is_ok());
+            assert!(
+                dn_artifacts::ArtifactStore::new(&db)
+                    .list(other_secret.id)
+                    .unwrap()
+                    .is_empty()
             );
         });
         let _ = std::fs::remove_dir_all(dir);

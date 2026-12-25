@@ -16,6 +16,12 @@ The name of the model that wrote an answer appears under it once it's finished, 
 
 If an answer stops early, a note says why: it hit the length limit, it reached the maximum number of tool steps, or it reached its token limit (see below).
 
+## Incognito chat
+
+**Incognito chat** in the sidebar starts a chat that is deleted for good when you open another chat or close Almend: its messages, artifacts, attached files and tool history. There is no Undo, and deleting it from its menu is the same. The first time, Almend explains this and asks you to confirm.
+
+While it lasts, an incognito chat doesn't read or add memories, isn't found by search and isn't synced to your other devices, and a banner above it says so. A mark in the sidebar shows which chat it is, and its menu has no Move to project. The model and any tool you use still receive what you send, as in any chat. If Almend stops without closing (a crash), the chat is deleted the next time it starts.
+
 ## Stop everything
 
 **Stop everything** ends all the work Almend is doing at once: every answer in every chat, and every background job. Each answer keeps what it wrote so far. Background jobs are then paused, here and on your Node if it answers, and stay paused until you turn **Pause all background jobs** off in **Settings › Add-ons** or choose **Resume jobs** in the message that tells you what was stopped. It deletes nothing, and downloads, tool servers and sync go on.

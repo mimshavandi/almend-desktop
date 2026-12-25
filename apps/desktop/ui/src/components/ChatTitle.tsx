@@ -16,6 +16,8 @@ export interface ChatTitleProps {
   projects: ProjectSummary[];
   /** `false` for a chat with nothing sent yet: it can be moved, not renamed or deleted. */
   saved: boolean;
+  /** An incognito chat can't be moved into a project. */
+  incognito?: boolean | undefined;
   onOpenProject: (id: Id) => void;
   /** Rejects with the reason when the name couldn't be saved. */
   onRename: (title: string) => Promise<void>;
@@ -169,6 +171,7 @@ export function ChatTitle(p: ChatTitleProps) {
             onDelete: p.onDelete,
             afterDelete: () => document.querySelector<HTMLElement>('[data-testid="new-chat"]'),
             unsaved: p.saved ? undefined : "Send a message first",
+            incognito: p.incognito,
           })}
         />
       )}

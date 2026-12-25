@@ -113,6 +113,7 @@
     "allow-set-provider-key",
     "allow-delete-provider-key",
     "allow-restore-conversation",
+    "allow-discard-incognito-chat",
     "allow-list-projects",
     "allow-create-project",
     "allow-update-project",

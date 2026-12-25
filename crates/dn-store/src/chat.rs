@@ -593,6 +593,38 @@ pub fn purge_incognito(conn: &Connection) -> Result<Vec<Id>> {
     Ok(ids)
 }
 
+/// Deletes one incognito chat for good, with its messages and summaries, as [`purge_incognito`]
+/// does for all of them, and leaves no tombstone. Returns false, and deletes nothing, when
+/// `id` is not an incognito chat: no other chat is ever deleted this way.
+pub fn purge_incognito_chat(conn: &Connection, id: Id) -> Result<bool> {
+    let tx = conn.unchecked_transaction()?;
+    let id = id.to_string();
+    let incognito: Option<i64> = tx
+        .query_row(
+            "SELECT incognito FROM store_conversations WHERE id = ?1",
+            [&id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if incognito != Some(1) {
+        return Ok(false);
+    }
+    tx.execute(
+        "DELETE FROM store_messages WHERE conversation_id = ?1",
+        [&id],
+    )?;
+    tx.execute(
+        "DELETE FROM store_summaries WHERE conversation_id = ?1",
+        [&id],
+    )?;
+    tx.execute(
+        "DELETE FROM store_conversations WHERE id = ?1 AND incognito = 1",
+        [&id],
+    )?;
+    tx.commit()?;
+    Ok(true)
+}
+
 /// Ids and deletion times of purged conversations, oldest first.
 pub fn list_tombstones(conn: &Connection) -> Result<Vec<(Id, i64)>> {
     let mut stmt = conn.prepare(
@@ -2281,5 +2313,46 @@ mod tests {
             crate::migrate::applied_version(&c, "store").unwrap(),
             MIGRATIONS.len() as i64
         );
+    }
+
+    #[test]
+    fn one_incognito_chat_is_deleted_for_good_and_no_other_chat_is() {
+        let c = open_in_memory(&[]).unwrap();
+        let incognito = create_conversation_with(&c, "i", None, true).unwrap();
+        let other_incognito = create_conversation_with(&c, "j", None, true).unwrap();
+        let normal = create_conversation(&c, "n").unwrap();
+        for id in [incognito.id, other_incognito.id, normal.id] {
+            add_message(&c, id, NewMessage::user_text("hello")).unwrap();
+        }
+        // A chat that is not incognito is refused and left whole.
+        assert!(!purge_incognito_chat(&c, normal.id).unwrap());
+        assert_eq!(list_messages(&c, normal.id).unwrap().len(), 1);
+        // The incognito one goes with its messages, even after a soft delete; the rest stay.
+        delete_conversation(&c, incognito.id).unwrap();
+        assert!(purge_incognito_chat(&c, incognito.id).unwrap());
+        let left: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM store_messages WHERE conversation_id = ?1",
+                [incognito.id.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
+        assert!(get_conversation(&c, incognito.id).is_err());
+        assert!(
+            c.query_row(
+                "SELECT 1 FROM store_conversations WHERE id = ?1",
+                [incognito.id.to_string()],
+                |r| r.get::<_, i64>(0)
+            )
+            .optional()
+            .unwrap()
+            .is_none()
+        );
+        assert_eq!(list_messages(&c, other_incognito.id).unwrap().len(), 1);
+        // Nothing is left to tell another device.
+        assert!(list_tombstones(&c).unwrap().is_empty());
+        // A chat that isn't there is no incognito chat either.
+        assert!(!purge_incognito_chat(&c, Id::new()).unwrap());
     }
 }

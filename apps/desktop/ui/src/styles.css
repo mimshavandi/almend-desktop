@@ -902,6 +902,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 /* ---------- project home, Projects page, pins (#1141) ---------- */
 .conv-tag { margin-left: var(--dn-space-1); font-size: var(--dn-text-xs); color: var(--dn-color-text-subtle); }
 .conv-open .conv-title { overflow: hidden; text-overflow: ellipsis; }
+.conv-incognito { vertical-align: -0.15em; margin-right: var(--dn-space-1); }
 .group-empty .linklike {
   background: none; border: 0; padding: 0; cursor: pointer; font: inherit;
   color: var(--dn-color-accent-text); text-decoration: underline; text-underline-offset: 2px;
