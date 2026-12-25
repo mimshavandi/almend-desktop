@@ -18,6 +18,7 @@ const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 /// The request: one tool that needs no arguments and a question only it answers.
 pub fn request(model: ModelRef) -> ChatRequest {
     ChatRequest {
+        thinking: None,
         model,
         messages: vec![ChatMessage::text(
             Role::User,
