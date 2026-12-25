@@ -12,7 +12,7 @@
 
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::hash::{BuildHasher, Hash, Hasher};
+use std::hash::BuildHasher;
 use std::sync::Mutex;
 
 /// A string this long isn't a search, a name or a path: it is a passage.
@@ -128,11 +128,7 @@ impl ReadText {
         words
             .windows(WINDOW)
             .filter(|w| w.iter().map(|x| x.chars().count()).sum::<usize>() >= MIN_WINDOW_CHARS)
-            .map(|w| {
-                let mut h = self.state.build_hasher();
-                w.hash(&mut h);
-                h.finish()
-            })
+            .map(|w| self.state.hash_one(w))
             .collect()
     }
 }
