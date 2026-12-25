@@ -22,7 +22,7 @@ use std::time::Duration;
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// The most results asked for.
-pub const MAX_RESULTS: u8 = 20;
+pub const MAX_RESULTS: u8 = 10;
 /// The largest answer read from a backend.
 const MAX_ANSWER_BYTES: usize = 2 * 1024 * 1024;
 /// The longest snippet kept, in characters.
@@ -69,6 +69,10 @@ pub enum SearchError {
         "the SearXNG instance doesn't allow JSON results; turn on `json` under `search.formats` in its settings.yml"
     )]
     SearxngJsonOff,
+    /// For backends that need a key (not SearXNG). Those read the key from the secrets store
+    /// by secret id (`dn-secrets`), never from the settings file.
+    #[error("{0} needs an API key; add it in the settings")]
+    KeyMissing(&'static str),
     #[error("{0} is limiting requests; try again in a little while")]
     RateLimited(&'static str),
     #[error("{0} answered {1}")]
@@ -95,13 +99,13 @@ pub trait SearchProvider: Send + Sync {
 /// The HTTP client the providers share: no redirects, a time limit, an honest user agent.
 pub fn client() -> Result<reqwest::Client, SearchError> {
     reqwest::Client::builder()
-        .user_agent(format!(
-            "Almend/{} (+https://almend.ai/)",
-            env!("CARGO_PKG_VERSION")
-        ))
+        // Just the name: no version or link, so a search instance can't tell installs apart.
+        .user_agent("Almend")
         .timeout(Duration::from_secs(20))
         .connect_timeout(Duration::from_secs(5))
         .redirect(reqwest::redirect::Policy::none())
+        // The system proxy is not used: the instance is reached directly, as the person
+        // addressed it, and a proxy setting (an environment variable) can't reroute a query.
         .no_proxy()
         .build()
         .map_err(|e| SearchError::Network("the search service", e.to_string()))
@@ -179,6 +183,7 @@ impl Searxng {
             200..=299 => {}
             // An instance with the JSON format off answers 403.
             403 => return Err(SearchError::SearxngJsonOff),
+            401 => return Err(SearchError::Status(NAME, 401)),
             429 => return Err(SearchError::RateLimited(NAME)),
             other => return Err(SearchError::Status(NAME, other)),
         }
@@ -378,6 +383,40 @@ mod tests {
         assert_eq!(r[0].snippet, "a b");
         assert_eq!(r[0].published.as_deref(), Some("d d"));
         assert_eq!(r[1].title, "ok");
+    }
+
+    #[tokio::test]
+    async fn an_answer_over_2_mib_is_refused() {
+        let body = format!(
+            r#"{{"results":[],"pad":"{}"}}"#,
+            "p".repeat(2 * 1024 * 1024 + 10)
+        );
+        let (base, _) = server("200 OK", &body).await;
+        let s = Searxng::new(client().unwrap(), &base).unwrap();
+        assert!(matches!(
+            s.search(&q()).await,
+            Err(SearchError::BadAnswer(..))
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_instance_that_never_answers_times_out() {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (_sock, _) = l.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_millis(200))
+            .no_proxy()
+            .build()
+            .unwrap();
+        let s = Searxng::new(http, &base).unwrap();
+        assert!(matches!(
+            s.search(&q()).await,
+            Err(SearchError::Network(..))
+        ));
     }
 
     #[tokio::test]

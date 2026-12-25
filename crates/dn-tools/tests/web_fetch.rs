@@ -315,6 +315,29 @@ async fn a_search_failure_says_why_and_bad_arguments_never_reach_the_backend() {
 }
 
 #[tokio::test]
+async fn a_server_error_is_tried_again_but_a_wrong_address_is_not() {
+    for (err, retried) in [
+        (SearchError::Status("SearXNG", 503), true),
+        (SearchError::Status("SearXNG", 404), false),
+        (SearchError::Network("SearXNG", "x".into()), true),
+        (SearchError::SearxngJsonOff, false),
+    ] {
+        let (ex, _rx) = executor();
+        let b = Arc::new(Backend(Err(err), Default::default()));
+        ex.add_plugin(WEB_PLUGIN, web_tools(fake("", None), Some(b)))
+            .unwrap();
+        let e = ex
+            .execute(
+                &ctx_in("c", Id::new()),
+                &call("1", SEARCH, json!({"query": "x"})),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(format!("{e:?}").contains("retryable: true"), retried, "{e:?}");
+    }
+}
+
+#[tokio::test]
 async fn no_results_says_so() {
     let (ex, _rx) = executor();
     let b = Arc::new(Backend(Ok(vec![]), Default::default()));

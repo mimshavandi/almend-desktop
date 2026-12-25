@@ -570,6 +570,24 @@ mod tests {
         assert!(old.slots_filled.is_empty());
     }
 
+    #[test]
+    fn the_search_address_round_trips_and_is_left_out_when_unset() {
+        let mut s = Settings::default();
+        assert!(
+            !serde_json::to_string(&s)
+                .unwrap()
+                .contains("web_search_url")
+        );
+        s.web_search_url = Some("http://localhost:8080".into());
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(
+            back.web_search_url.as_deref(),
+            Some("http://localhost:8080")
+        );
+        let old: Settings = serde_json::from_str(r#"{"slots":{}}"#).unwrap();
+        assert_eq!(old.web_search_url, None);
+    }
+
     fn db() -> Connection {
         dn_store::open_in_memory(&[dn_store::MigrationSet::new("app", migrations())]).unwrap()
     }
