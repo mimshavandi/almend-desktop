@@ -2,10 +2,12 @@
 
 use crate::adapter::{Inner, ModelInfo, ProviderAdapter, ProviderKind, text_of};
 use crate::http::{self, Call, OptionalParam, bad_response, stream_error};
-use crate::policy::is_reasoning_model;
+use crate::policy::Effort;
+use crate::thinking::{self, level_name};
 use crate::util::{BoxFuture, Emit, event_stream};
 use crate::{emit, finish_tool_args, send_done, web_search};
 use dn_core::CoreError;
+use dn_core::chat::ThinkingLevel;
 use dn_core::chat::{
     ChatModel, ChatRequest, EventStream, FinishReason, Role, StreamEvent, ToolCall, Usage,
 };
@@ -18,13 +20,9 @@ pub(crate) struct Anthropic(pub Arc<Inner>);
 const API_VERSION: &str = "2023-06-01";
 const DEFAULT_MAX_TOKENS: u32 = 8192;
 
-const OPTIONAL: &[OptionalParam] = &[
-    OptionalParam::new("temperature"),
-    OptionalParam {
-        aliases: &["budget_tokens"],
-        ..OptionalParam::new("thinking")
-    },
-];
+/// `thinking` is never dropped and retried: an Off request could then think, and a refused
+/// setting must fail clearly.
+const OPTIONAL: &[OptionalParam] = &[OptionalParam::new("temperature")];
 
 fn headers(inner: &Inner, accept: &str) -> Vec<(&'static str, String)> {
     let mut h = vec![
@@ -113,11 +111,30 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
     // Thinking blocks carry signatures that dn-core messages can't hold yet, so a
     // tool-result continuation runs without thinking (Anthropic accepts that).
     let continuing_tools = req.messages.last().is_some_and(|m| m.role == Role::Tool);
-    let thinking =
-        is_reasoning_model(model) && inner.cfg.reasoning.thinking(req) && !continuing_tools;
-    let budget = inner.cfg.thinking_budget_tokens.max(1024);
+    let mode = claude_thinking(model);
+    let effort = inner.cfg.reasoning.effort(req);
+    // A per-chat level (checked in `run`) is used as it is; without one the caller
+    // policy decides. A model that always thinks keeps its effort on continuations too,
+    // rather than dropping to the lowest mid-turn (which would also break the cache).
+    let chosen = req.thinking;
+    let wants = chosen.map_or(effort.on(), |l| l != ThinkingLevel::Off);
+    let always_thinks = mode
+        == ClaudeThinking::Adaptive {
+            can_turn_off: false,
+        };
+    let thinking = mode != ClaudeThinking::None && wants && (!continuing_tools || always_thinks);
+    let budget = match chosen {
+        Some(ThinkingLevel::Low) => 1024,
+        Some(ThinkingLevel::High) => inner.cfg.thinking_budget_tokens.saturating_mul(4),
+        _ => inner.cfg.thinking_budget_tokens,
+    }
+    .max(1024);
+    let effort_name = match chosen {
+        Some(l) => Some(level_name(l)),
+        None => (effort == Effort::Low).then_some("low"),
+    };
     let mut max_tokens = req.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS);
-    if thinking && max_tokens <= budget {
+    if thinking && mode == ClaudeThinking::Budget && max_tokens <= budget {
         max_tokens = budget + req.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS);
     }
     let mut b = json!({
@@ -156,23 +173,127 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
     if !tools.is_empty() {
         o.insert("tools".into(), json!(tools));
     }
+    let mut output_config = serde_json::Map::new();
     // Native structured output; a model that rejects it fails the call (no prompt-only copy).
     if let Some(schema) = &req.response_schema {
-        o.insert(
-            "output_config".into(),
-            json!({"format": {"type": "json_schema", "schema": schema}}),
+        output_config.insert(
+            "format".into(),
+            json!({"type": "json_schema", "schema": schema}),
         );
     }
-    if thinking {
-        o.insert(
-            "thinking".into(),
-            json!({"type": "enabled", "budget_tokens": budget}),
-        );
-    } else if let Some(t) = req.temperature {
-        // Thinking requires the default temperature.
+    // Sampling settings are only accepted without thinking, and Claude 4.7 and later take
+    // no temperature but the default at all.
+    let mut temperature = !thinking && !fixed_temperature(model);
+    match mode {
+        ClaudeThinking::None => {}
+        ClaudeThinking::Budget => {
+            if thinking {
+                o.insert(
+                    "thinking".into(),
+                    json!({"type": "enabled", "budget_tokens": budget}),
+                );
+            }
+        }
+        ClaudeThinking::Adaptive { can_turn_off } => {
+            if thinking {
+                // Newer models leave the thinking text empty unless a summary is asked for.
+                o.insert(
+                    "thinking".into(),
+                    json!({"type": "adaptive", "display": "summarized"}),
+                );
+                if let Some(e) = effort_name {
+                    output_config.insert("effort".into(), json!(e));
+                }
+            } else if can_turn_off {
+                o.insert("thinking".into(), json!({"type": "disabled"}));
+            } else {
+                // This model always thinks: the least it can do is think briefly. It
+                // takes no sampling settings.
+                o.insert("thinking".into(), json!({"type": "adaptive"}));
+                output_config.insert("effort".into(), json!("low"));
+                temperature = false;
+            }
+        }
+    }
+    if !output_config.is_empty() {
+        o.insert("output_config".into(), Value::Object(output_config));
+    }
+    if temperature && let Some(t) = req.temperature {
         o.insert("temperature".into(), crate::f32_json(t));
     }
     b
+}
+
+/// How a Claude model takes thinking, from its id (Anthropic's thinking configuration
+/// table: 4.7 and later reject `budget_tokens`, 4.6 deprecates it, 4.5 and earlier have
+/// no adaptive thinking).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClaudeThinking {
+    /// Not a thinking model.
+    None,
+    /// `{"type": "enabled", "budget_tokens": n}`: Claude 3.7 to 4.5.
+    Budget,
+    /// `{"type": "adaptive"}` with `output_config.effort`. Some models can't turn
+    /// thinking off (`{"type": "disabled"}` is refused).
+    Adaptive { can_turn_off: bool },
+}
+
+/// A Claude model id's family and version: `claude-opus-4-7` gives `("opus", 4, 7)`, and
+/// Claude 3.7 Sonnet `("sonnet", 3, 7)`. Takes Vertex (`claude-opus-4-7@20260101`) and
+/// Bedrock (`us.anthropic.claude-opus-4-7-v1:0`) ids too. `None`: not a Claude id.
+fn claude_version(model_id: &str) -> Option<(String, u32, u32)> {
+    let m = model_id.to_ascii_lowercase();
+    let m = m.rsplit('/').next().unwrap_or(&m);
+    let m = m.split(['@', ':']).next().unwrap_or(m);
+    let rest = &m[m.find("claude-")? + "claude-".len()..];
+    let parts: Vec<&str> = rest.split('-').collect();
+    let family = parts
+        .iter()
+        .find(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphabetic()))
+        .map_or(String::new(), |f| f.to_string());
+    // Version numbers; a date suffix (`20251001`) is not one.
+    let nums: Vec<u32> = parts
+        .iter()
+        .filter(|p| p.len() <= 2)
+        .filter_map(|p| p.parse().ok())
+        .collect();
+    Some((
+        family,
+        nums.first().copied().unwrap_or(0),
+        nums.get(1).copied().unwrap_or(0),
+    ))
+}
+
+/// Claude 4.7 and later (and Fable, Mythos) accept no temperature but the default.
+fn fixed_temperature(model_id: &str) -> bool {
+    match claude_version(model_id) {
+        Some((f, ..)) if f == "fable" || f == "mythos" => true,
+        Some((_, major, minor)) => major >= 5 || (major == 4 && minor >= 7),
+        None => false,
+    }
+}
+
+pub(crate) fn claude_thinking(model_id: &str) -> ClaudeThinking {
+    let Some((family, major, minor)) = claude_version(model_id) else {
+        return ClaudeThinking::None;
+    };
+    if (major, minor) == (3, 7) {
+        return ClaudeThinking::Budget;
+    }
+    match (family.as_str(), major, minor) {
+        // Always adaptive, and thinking can't be turned off.
+        ("fable" | "mythos", ..) => ClaudeThinking::Adaptive {
+            can_turn_off: false,
+        },
+        (_, 0..=3, _) => ClaudeThinking::None,
+        (_, 4, 0..=5) => ClaudeThinking::Budget,
+        (_, 4, _) => ClaudeThinking::Adaptive { can_turn_off: true },
+        // Opus 5, Sonnet 5 and Haiku 5.5 accept `disabled`; later 5.x and newer don't.
+        (_, 5, 0) | ("haiku", 5, _) => ClaudeThinking::Adaptive { can_turn_off: true },
+        _ => ClaudeThinking::Adaptive {
+            can_turn_off: false,
+        },
+    }
 }
 
 enum Block {
@@ -192,6 +313,7 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
     let id = inner.id().to_string();
     let result: Result<(), CoreError> = async {
         let model = inner.model_id(&req)?;
+        thinking::chosen(ProviderKind::Anthropic, &id, &model, &req)?;
         let resp = http::send(Call {
             client: &inner.client,
             provider_id: &id,
@@ -421,9 +543,73 @@ impl ProviderAdapter for Anthropic {
                         tool_calls: None,
                         embedding: None,
                         runs_remotely: None,
+                        thinking_levels: thinking::thinking_levels(
+                            ProviderKind::Anthropic,
+                            m["id"].as_str()?,
+                        ),
                     })
                 })
                 .collect())
         })
+    }
+}
+
+#[cfg(test)]
+mod thinking_tests {
+    use super::{ClaudeThinking::*, claude_thinking};
+
+    #[test]
+    fn claude_models_by_thinking_mode() {
+        for (id, want) in [
+            ("claude-3-5-sonnet-20241022", None),
+            ("claude-3-7-sonnet-20250219", Budget),
+            ("claude-sonnet-4-5", Budget),
+            ("claude-haiku-4-5-20251001", Budget),
+            ("claude-opus-4-5-20251101", Budget),
+            ("claude-opus-4-6", Adaptive { can_turn_off: true }),
+            ("claude-opus-4-8", Adaptive { can_turn_off: true }),
+            ("claude-opus-5", Adaptive { can_turn_off: true }),
+            ("claude-sonnet-5", Adaptive { can_turn_off: true }),
+            ("claude-haiku-5-5", Adaptive { can_turn_off: true }),
+            (
+                "claude-opus-5-5",
+                Adaptive {
+                    can_turn_off: false,
+                },
+            ),
+            (
+                "claude-sonnet-5-6",
+                Adaptive {
+                    can_turn_off: false,
+                },
+            ),
+            (
+                "claude-fable-5-2",
+                Adaptive {
+                    can_turn_off: false,
+                },
+            ),
+            (
+                "anthropic/claude-opus-6",
+                Adaptive {
+                    can_turn_off: false,
+                },
+            ),
+            ("claude-opus-4-7@20260101", Adaptive { can_turn_off: true }),
+            (
+                "us.anthropic.claude-opus-4-7-v1:0",
+                Adaptive { can_turn_off: true },
+            ),
+            ("anthropic.claude-sonnet-4-5-20250929-v1:0", Budget),
+            (
+                "Claude-Opus-5-5",
+                Adaptive {
+                    can_turn_off: false,
+                },
+            ),
+            ("gpt-5", None),
+        ] {
+            assert_eq!(claude_thinking(id), want, "{id}");
+        }
     }
 }
