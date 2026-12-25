@@ -143,6 +143,7 @@ mod tests {
 
     fn req(caller: &str, reasoning: Reasoning, schema: bool) -> ChatRequest {
         ChatRequest {
+            thinking: None,
             model: ModelRef::Local {
                 model_id: "x".into(),
             },

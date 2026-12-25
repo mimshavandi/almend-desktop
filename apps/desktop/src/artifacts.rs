@@ -259,7 +259,7 @@ pub struct ArtifactView {
     pub versions: Vec<VersionView>,
 }
 
-fn store_error(e: ArtifactError) -> IpcError {
+pub(crate) fn store_error(e: ArtifactError) -> IpcError {
     match e {
         ArtifactError::NotFound { .. }
         | ArtifactError::NotInChat { .. }
@@ -441,6 +441,13 @@ pub fn list(state: &AppState, conversation_id: Id) -> IpcResult<Vec<ArtifactSumm
 pub fn get(state: &AppState, conversation_id: Id, artifact_id: Id) -> IpcResult<ArtifactView> {
     let db = state.db()?;
     let store = ArtifactStore::new(&db);
+    // A deleted artifact (in its Undo period) is told apart, so the chat's card can say so.
+    if store.is_removed(artifact_id).map_err(store_error)? {
+        return Err(IpcError::new(
+            "artifact_deleted",
+            "This artifact was deleted.",
+        ));
+    }
     if !store
         .exists_in(artifact_id, conversation_id)
         .map_err(store_error)?
@@ -495,6 +502,35 @@ pub fn rollback(
             .map_err(store_error)?;
     }
     get(state, conversation_id, artifact_id)
+}
+
+/// The person's own name for an artifact (the library's Rename). Blocking.
+pub fn rename(
+    state: &AppState,
+    conversation_id: Id,
+    artifact_id: Id,
+    title: &str,
+) -> IpcResult<ArtifactSummary> {
+    let db = state.db()?;
+    ArtifactStore::new(&db)
+        .rename(conversation_id, artifact_id, title)
+        .map_err(store_error)
+}
+
+/// Hides an artifact until the next start (the library's Delete, with Undo). Blocking.
+pub fn delete(state: &AppState, conversation_id: Id, artifact_id: Id) -> IpcResult<()> {
+    let db = state.db()?;
+    ArtifactStore::new(&db)
+        .remove(conversation_id, artifact_id)
+        .map_err(store_error)
+}
+
+/// Undo for [`delete`]. Blocking.
+pub fn restore(state: &AppState, conversation_id: Id, artifact_id: Id) -> IpcResult<()> {
+    let db = state.db()?;
+    ArtifactStore::new(&db)
+        .restore(conversation_id, artifact_id)
+        .map_err(store_error)
 }
 
 // ---- the model side

@@ -56,6 +56,9 @@ pub enum ToolFailure {
     Refused,
     /// The server couldn't be reached or didn't answer in time.
     Unreachable,
+    /// It never ran: the model hit its output limit while writing the call, and goes on in
+    /// smaller steps.
+    CutOff,
     /// It ran and failed (or its outcome isn't known).
     Failed,
 }
@@ -69,6 +72,7 @@ impl ToolFailure {
             Self::Declined => "declined",
             Self::Refused => "refused",
             Self::Unreachable => "unreachable",
+            Self::CutOff => "cut_off",
             Self::Failed => "failed",
         }
     }
@@ -85,6 +89,7 @@ impl ToolFailure {
             Some("declined") => Self::Declined,
             Some("refused") => Self::Refused,
             Some("unreachable") => Self::Unreachable,
+            Some("cut_off") => Self::CutOff,
             _ => Self::Failed,
         }
     }
@@ -215,6 +220,7 @@ mod tests {
             ToolFailure::Declined,
             ToolFailure::Refused,
             ToolFailure::Unreachable,
+            ToolFailure::CutOff,
             ToolFailure::Failed,
         ] {
             assert!(f.stored().starts_with("tool_failure:"));

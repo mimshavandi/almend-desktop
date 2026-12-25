@@ -2,7 +2,7 @@
 
 use dn_agent::{
     AgentEvent, BoxFuture, CancelToken, LoopConfig, StopReason, ToolContext, ToolExecutor,
-    ToolOutput, run_loop,
+    ToolFailure, ToolOutput, run_loop,
 };
 use dn_core::CoreError;
 use dn_core::chat::{
@@ -560,31 +560,90 @@ async fn stream_without_done_is_an_error() {
 }
 
 #[tokio::test]
-async fn length_finish_never_runs_tool_calls() {
-    let model = ScriptedModel::new(vec![vec![
-        text("Let me"),
-        call("c1", "search", json!({"q": "gro"})),
-        done(FinishReason::Length, 5, 64),
-    ]]);
+async fn a_call_cut_off_by_the_output_limit_never_runs_and_the_model_goes_on() {
+    let model = ScriptedModel::new(vec![
+        vec![
+            text("Let me"),
+            call("c1", "search", json!({"q": "gro"})),
+            done(FinishReason::Length, 5, 64),
+        ],
+        vec![
+            call("c2", "search", json!({"q": "smaller"})),
+            done(FinishReason::ToolCalls, 5, 8),
+        ],
+        vec![text("Done."), done(FinishReason::Stop, 5, 2)],
+    ]);
     let tools = NotesTools::default();
+    let mut finished = Vec::new();
     let out = run_loop(
         &model,
         &tools,
         &cfg(),
         history(),
         &CancelToken::new(),
+        &mut |e| {
+            if let AgentEvent::ToolCallFinished {
+                call_id, output, ..
+            } = e
+            {
+                finished.push((call_id.clone(), output.failure));
+            }
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.result.stop, StopReason::Completed);
+    // The person's row for the cut-off call says so; the other call ran.
+    assert_eq!(finished[0], ("c1".to_string(), Some(ToolFailure::CutOff)));
+    assert_eq!(finished[1].1, None);
+    // Only the second, whole call ran.
+    assert_eq!(tools.calls.lock().unwrap().len(), 1);
+    // The cut-off call stays in history with emptied arguments, paired with a result that
+    // tells the model what happened.
+    assert_eq!(out.messages[0].tool_calls.len(), 1);
+    assert_eq!(out.messages[0].tool_calls[0].arguments, json!({}));
+    assert_eq!(out.messages[1].role, Role::Tool);
+    let told = format!("{:?}", out.messages[1].content);
+    assert!(
+        told.contains("output limit") && told.contains("smaller calls"),
+        "{told}"
+    );
+    assert_eq!(out.result.usage.output_tokens, 74);
+    assert!(out.stop_note.is_none());
+}
+
+#[tokio::test]
+async fn a_model_that_keeps_hitting_the_output_limit_is_stopped_by_the_step_limit() {
+    let step = || {
+        vec![
+            call("c", "search", json!({"q": "x"})),
+            done(FinishReason::Length, 5, 64),
+        ]
+    };
+    let model = ScriptedModel::new(vec![step(), step(), step()]);
+    let tools = NotesTools::default();
+    let mut c = cfg();
+    c.max_steps = 3;
+    let out = run_loop(
+        &model,
+        &tools,
+        &c,
+        history(),
+        &CancelToken::new(),
         &mut |_| {},
     )
     .await
     .unwrap();
-    assert_eq!(out.result.stop, StopReason::Length);
+    assert_eq!(out.result.stop, StopReason::StepLimit);
     assert!(tools.calls.lock().unwrap().is_empty());
-    assert_eq!(out.messages.len(), 1);
-    assert!(out.messages[0].tool_calls.is_empty());
-    assert_eq!(out.result.usage.output_tokens, 64);
-    // The person is told why, and that the call didn't run.
-    let note = out.stop_note.expect("a note");
-    assert!(note.contains("still writing a tool call") && note.contains("that call didn't run"));
+    // Every cut-off call has its result, so history stays paired.
+    let calls = out
+        .messages
+        .iter()
+        .map(|m| m.tool_calls.len())
+        .sum::<usize>();
+    let results = out.messages.iter().filter(|m| m.role == Role::Tool).count();
+    assert_eq!((calls, results), (3, 3));
 }
 
 #[tokio::test]
@@ -601,10 +660,8 @@ async fn length_finish_in_plain_text_says_the_answer_was_cut_off() {
     .await
     .unwrap();
     let note = out.stop_note.expect("a note");
-    assert!(
-        note.starts_with("The model ran out of room before it finished"),
-        "{note}"
-    );
+    assert!(note.contains("hit its output limit"), "{note}");
+    assert!(!note.contains("Ask for"), "{note}");
 }
 
 #[tokio::test]

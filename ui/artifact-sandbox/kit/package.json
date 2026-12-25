@@ -1,0 +1,7 @@
+{
+  "name": "@almend/ui",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "The artifact kit (ADR-0040 §6): ready-made React parts styled by the starter tokens. Built into the artifact library set by scripts/libs.mjs; not an npm package."
+}

@@ -12,7 +12,7 @@
 //!   the model streams, and between tool calls: a tool that has started is never cut off.
 
 use crate::gen_ai;
-use crate::{BoxFuture, CancelToken, ToolContext, ToolExecutor, ToolOutput};
+use crate::{BoxFuture, CancelToken, ToolContext, ToolExecutor, ToolFailure, ToolOutput};
 use dn_core::chat::{
     ChatMessage, ChatModel, ChatRequest, ContentPart, EventStream, FinishReason, Reasoning, Role,
     StreamEvent, ToolCall, Usage,
@@ -209,17 +209,17 @@ pub struct RunOutcome {
     pub stop_note: Option<String>,
 }
 
-/// Why a step ended on the length limit, in plain words, and what the person can do. A
-/// call the model was still writing never runs (earlier steps may have changed things).
-pub fn length_note(dropped_call: bool) -> String {
-    let what = if dropped_call {
-        "The model ran out of room while it was still writing a tool call (an artifact, for \
-         example), so that call didn't run."
-    } else {
-        "The model ran out of room before it finished its answer."
-    };
-    format!("{what} Ask for a smaller piece (one section or one change at a time) and try again.")
+/// Why a run ended on the length limit, in plain words, for the person.
+pub fn length_note() -> String {
+    "The model hit its output limit before it finished its answer.".into()
 }
+
+/// What the model is told for each tool call it was still writing when it hit its output
+/// limit. The call never runs (its arguments are cut off, and earlier steps may have changed
+/// things), and the model is asked to continue in smaller calls.
+const LENGTH_CALL: &str = "Not run: your reply hit its output limit while this call was being \
+    written, so the call was cut off. Split the work into smaller calls (one section or one \
+    change per call) and continue.";
 
 /// Feeds a progress event into a [`RunMeter`]: a surface that needs a result for a run
 /// that ended in `Err` (where [`run_loop`] returns no outcome) meters its own events and
@@ -450,6 +450,7 @@ async fn run(
         // Read at each step: a tool found by `search_tools` is offered from the next one.
         let specs = tools.tools();
         let base = ChatRequest {
+            thinking: None,
             model: cfg.model.clone(),
             messages: Vec::new(),
             tools: specs,
@@ -637,12 +638,15 @@ async fn run(
                 }],
             });
         }
-        let mut dropped_call = false;
-        if finish == FinishReason::Length {
-            // Out of tokens: tool calls may be half-formed, so they never run (and are not
-            // kept, so history has no calls without results).
-            dropped_call = !calls.is_empty();
-            calls.clear();
+        // Out of tokens in the middle of a tool call: the call is half-formed, so it never
+        // runs. It stays in history with its arguments emptied (the cut-off ones may not even
+        // be valid JSON) and gets a result that tells the model, so the model can go on in
+        // smaller calls; the step limit bounds how often it can do this.
+        let cut_off = finish == FinishReason::Length && !calls.is_empty();
+        if cut_off {
+            for c in &mut calls {
+                c.arguments = serde_json::json!({});
+            }
         }
         // Model-provided ids aren't unique (local models send "" or reuse `call_0`), and
         // tool ledgers key on (run_id, call.id): make them unique within the run. The
@@ -674,6 +678,26 @@ async fn run(
             web_citations,
             search_suggestions,
         });
+        if cut_off {
+            // The model reads LENGTH_CALL; the person's row says it was cut off (CutOff).
+            for call in &calls {
+                let output = ToolOutput {
+                    failure: Some(ToolFailure::CutOff),
+                    ..ToolOutput::error(LENGTH_CALL)
+                };
+                on_event(AgentEvent::ToolCallStarted {
+                    step,
+                    call: call.clone(),
+                });
+                on_event(AgentEvent::ToolCallFinished {
+                    step,
+                    call_id: call.id.clone(),
+                    output: output.clone(),
+                });
+                messages.push(tool_message(call, &output));
+            }
+            continue;
+        }
         if calls.is_empty() {
             let stop = if finish == FinishReason::Length {
                 StopReason::Length
@@ -682,7 +706,7 @@ async fn run(
             };
             let mut o = outcome(messages, meter, stop, final_text, &last);
             if stop == StopReason::Length {
-                o.stop_note = Some(length_note(dropped_call));
+                o.stop_note = Some(length_note());
             }
             return Ok(o);
         }
