@@ -11,6 +11,7 @@ pub mod design;
 pub mod doc;
 pub mod error;
 pub mod files;
+pub mod guidance;
 pub mod model_use;
 pub mod protocol;
 pub mod sites;
