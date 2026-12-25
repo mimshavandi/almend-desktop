@@ -339,6 +339,22 @@ pub struct RegisteredView {
 /// The most views one add-on can register.
 pub const MAX_VIEWS: usize = 10;
 
+/// The most kept time records ([`Registrar::kept_time`]) one add-on can declare.
+pub const MAX_KEPT_TIMES: usize = 4;
+
+/// The latest time a kept time record may hold: the end of the year 9999, Unix seconds.
+pub const MAX_KEPT_TIME: i64 = 253_402_300_799;
+
+/// Whether `value` is something a kept time record may hold: a Unix time in seconds, as
+/// plain decimal digits, from 0 to [`MAX_KEPT_TIME`]. Anything else is deleted like any
+/// other secret.
+pub fn is_kept_time(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 12
+        && value.bytes().all(|b| b.is_ascii_digit())
+        && value.parse::<i64>().is_ok_and(|t| t <= MAX_KEPT_TIME)
+}
+
 /// Everything one add-on registered.
 #[derive(Clone, Default)]
 pub struct Registrations {
@@ -352,6 +368,9 @@ pub struct Registrations {
     pub settings: Option<SettingsPanel>,
     /// Its views (ADR-0013 §9.3).
     pub views: Vec<RegisteredView>,
+    /// Its secrets that hold only a time and that "Delete all local data" keeps
+    /// ([`Registrar::kept_time`]).
+    pub kept_times: Vec<String>,
 }
 
 /// Collects an add-on's registrations, checking each one as it comes.
@@ -513,6 +532,27 @@ impl Registrar {
         Ok(())
     }
 
+    /// Declares the secret `name` as a time record that "Delete all local data" keeps: for a
+    /// licence's latest time seen, so a clock set back after Delete all can't bring an ended
+    /// licence back. It must hold nothing personal: only a Unix time in seconds. The host keeps
+    /// it only while its value passes [`is_kept_time`], and deletes it like any other secret
+    /// otherwise. Refuses a bad or repeated name and more than [`MAX_KEPT_TIMES`].
+    pub fn kept_time(&mut self, name: &str) -> Result<(), PluginError> {
+        check_name("secret name", name)?;
+        if self.out.kept_times.iter().any(|k| k == name) {
+            return Err(PluginError::invalid(format!(
+                "The kept time `{name}` is declared twice"
+            )));
+        }
+        if self.out.kept_times.len() >= MAX_KEPT_TIMES {
+            return Err(PluginError::invalid(format!(
+                "An add-on can keep at most {MAX_KEPT_TIMES} time records through Delete all"
+            )));
+        }
+        self.out.kept_times.push(name.to_owned());
+        Ok(())
+    }
+
     /// What was registered (host side, after `Plugin::register` returned).
     pub fn finish(self) -> Registrations {
         self.out
@@ -526,5 +566,58 @@ fn tier_name(t: RiskTier) -> &'static str {
         RiskTier::ExternalWrite => "external_write",
         RiskTier::Destructive => "destructive",
         RiskTier::Sensitive => "sensitive",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ErrorKind, PluginId};
+
+    fn registrar() -> Registrar {
+        Registrar::new(&PluginManifest::new(
+            PluginId::new("clock").unwrap(),
+            "Clock",
+            "1.0.0",
+        ))
+    }
+
+    #[test]
+    fn kept_times_are_checked_names_once_each_and_few() {
+        let mut r = registrar();
+        r.kept_time("licence_seen").unwrap();
+        for bad in ["", "Seen", "licence.seen", "licence_seen"] {
+            assert_eq!(
+                r.kept_time(bad).unwrap_err().kind,
+                ErrorKind::InvalidInput,
+                "{bad}"
+            );
+        }
+        for n in ["a", "b", "c"] {
+            r.kept_time(n).unwrap();
+        }
+        let e = r.kept_time("d").unwrap_err();
+        assert!(e.message.contains("at most 4"), "{e:?}");
+        assert_eq!(r.finish().kept_times, ["licence_seen", "a", "b", "c"]);
+    }
+
+    #[test]
+    fn a_kept_time_holds_plain_digits_up_to_the_year_9999() {
+        for ok in ["0", "1800000000", "253402300799"] {
+            assert!(is_kept_time(ok), "{ok}");
+        }
+        for not in [
+            "",
+            " 1800000000",
+            "1800000000\n",
+            "+1800000000",
+            "-1",
+            "1.5",
+            "253402300800",
+            "0000000000001",
+            "jo@example.com",
+        ] {
+            assert!(!is_kept_time(not), "{not:?}");
+        }
     }
 }

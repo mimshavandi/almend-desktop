@@ -134,6 +134,15 @@ describe("Why a call failed (declined, refused, unreachable)", () => {
     expect(document.querySelector(".tool-status-error")?.textContent).toBe(" Didn't run");
   });
 
+  it("says Cut off, in plain words and not the model's text, for a call the output limit cut off", () => {
+    render(<ToolCallCard name="artifact_create" args={{}} status="error" result="Not run: your reply hit its output limit" failure="cut_off" onRetry={() => {}} />);
+    expect(document.querySelector(".tool-status-error")?.textContent).toBe(" Cut off");
+    fireEvent.click(screen.getByRole("button"));
+    expect(screen.getByText("Cut off at the model's output limit. It's continuing in smaller steps.")).toBeTruthy();
+    expect(screen.queryByText(/your reply hit/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
   it("offers Reconnect when a connected server couldn't be reached, next to Retry", () => {
     let reconnected = 0;
     render(
