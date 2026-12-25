@@ -242,7 +242,10 @@ fn the_signer_refuses_a_payload_that_makes_no_sense() {
     let mut p = payload();
     p.kind = Kind::Pro;
     p.expires_at = None;
-    assert!(signing_bytes(&p).is_ok(), "a For teams licence may not end");
+    assert!(
+        signing_bytes(&p).is_ok(),
+        "an Almend Mesh licence may not end"
+    );
 }
 
 #[test]

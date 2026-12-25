@@ -64,9 +64,9 @@ pub use licence::LicenceStatus;
 pub use manifest::{Permission, PermissionRequest, PluginManifest, risk_floor};
 pub use plugin::Plugin;
 pub use registrar::{
-    CancelToken, JobContext, JobDecl, JobHandler, JobOutcome, MAX_VIEWS, RegisteredJob,
-    RegisteredTool, RegisteredView, Registrar, Registrations, SkillDecl, ToolDecl, ToolHandler,
-    ToolInput,
+    CancelToken, JobContext, JobDecl, JobHandler, JobOutcome, MAX_KEPT_TIME, MAX_KEPT_TIMES,
+    MAX_VIEWS, RegisteredJob, RegisteredTool, RegisteredView, Registrar, Registrations, SkillDecl,
+    ToolDecl, ToolHandler, ToolInput, is_kept_time,
 };
 pub use schedule::{
     FixedOffset, LocalNow, LocalTime, MissedRunRule, MissedRuns, Schedule, Weekday, missed_runs,
