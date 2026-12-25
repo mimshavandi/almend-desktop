@@ -38,8 +38,8 @@ export interface ArtifactPaneProps {
   /** Frame shell on the artifact origin (see `artifactFrameUrl`). */
   frameUrl: string;
   onOpen: (id: Id) => void;
-  /** Counts deliberate Opens (the card's Open, a tab): each gives the page the keyboard. */
-  focusRequest?: number;
+  /** Counts deliberate Opens (the card's Open, a tab) and names the artifact opened: each gives its page the keyboard. */
+  focusRequest?: { n: number; id: Id | null };
   onRestore: (id: Id, n: number) => void;
   /** "Ask to fix": the prompt is sent as the user's next message. */
   onFix: (prompt: string) => void;
@@ -365,9 +365,9 @@ export function ArtifactPane(p: ArtifactPaneProps) {
   useEffect(() => {
     if (viewRef.current !== null && p.detail !== null) {
       void viewRef.current.setArtifact(p.detail as SandboxArtifact).then(() => {
-        // After a deliberate Open, once the page is there.
-        if (wantFocus.current) {
-          wantFocus.current = false;
+        // After a deliberate Open, once that artifact's page is there.
+        if (wantFocus.current !== null && wantFocus.current === latest.current.detail?.id) {
+          wantFocus.current = null;
           viewRef.current?.focusContent();
         }
       });
@@ -375,19 +375,23 @@ export function ArtifactPane(p: ArtifactPaneProps) {
   }, [p.detail, viewReady]);
 
   // Each deliberate Open gives the content the keyboard; the first value is the pane's own start.
-  const wantFocus = useRef(false);
-  const seenFocusRequest = useRef(p.focusRequest ?? 0);
+  const wantFocus = useRef<Id | null>(null);
+  const seenFocusRequest = useRef(p.focusRequest?.n ?? 0);
   useEffect(() => {
-    const n = p.focusRequest ?? 0;
+    const n = p.focusRequest?.n ?? 0;
     if (n === seenFocusRequest.current) return;
     seenFocusRequest.current = n;
-    if (viewRef.current !== null && p.detail !== null) viewRef.current.focusContent();
-    else wantFocus.current = true;
+    const id = p.focusRequest?.id ?? null;
+    // The artifact asked for may not be the one shown yet: wait for its page.
+    if (id !== null && viewRef.current !== null && p.detail?.id === id) viewRef.current.focusContent();
+    else wantFocus.current = id;
   }, [p.focusRequest, p.detail]);
 
   // A page that listens for keys only hears them once the frame has focus, which a click gives
   // it. Until focus leaves this page for the frame, say so; a new render asks again.
   const [keysHint, setKeysHint] = useState(false);
+  // Another artifact is another page: its hint starts again from what its own frame says.
+  useEffect(() => setKeysHint(false), [p.detail?.id]);
   useEffect(() => {
     if (!keysHint) return;
     const gone = () => setKeysHint(false);

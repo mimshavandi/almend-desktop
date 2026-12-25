@@ -353,7 +353,7 @@ pub fn execute_view(
     store: &ArtifactStore<'_>,
     conversation_id: Id,
     call: &ToolCall,
-) -> Result<String> {
+) -> Result<(String, dn_core::origin::Origins)> {
     let args = &call.arguments;
     let bad = |reason: String| ArtifactError::InvalidToolInput {
         tool: TOOL_VIEW.to_owned(),
@@ -391,7 +391,9 @@ pub fn execute_view(
                 .ok_or_else(|| bad(format!("`{name}` must be a whole number from 1"))),
         }
     };
-    store.view(conversation_id, id, path, line("start")?, line("end")?)
+    let text = store.view(conversation_id, id, path, line("start")?, line("end")?)?;
+    // What the person or a run read into this version (and its title) comes with the text.
+    Ok((text, store.view_origins(id)?))
 }
 
 /// Tool specs to expose to every model.
@@ -2040,7 +2042,7 @@ mod view_and_gate_tests {
             &ctx,
         );
         let id = tool_result(&made)["id"].as_str().unwrap().to_owned();
-        let shown = execute_view(&store, conv, &call(TOOL_VIEW, json!({"id": id}))).unwrap();
+        let (shown, _) = execute_view(&store, conv, &call(TOOL_VIEW, json!({"id": id}))).unwrap();
         assert!(shown.contains("1| <p>a</p>\n2| <p>b</p>\n"), "{shown}");
         // Nothing was written.
         assert_eq!(

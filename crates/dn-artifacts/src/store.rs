@@ -1110,7 +1110,10 @@ impl<'c> ArtifactStore<'c> {
             latest.n
         );
         if cut {
-            out.push_str("One very long line was cut.\n");
+            out.push_str(
+                "One very long line was cut at 12,000 characters and the rest is not shown; \
+                 artifact_update still works on the whole text.\n",
+            );
         }
         if last < total {
             out.push_str(&format!(
@@ -1825,6 +1828,13 @@ impl ArtifactStore<'_> {
 
     pub fn version_origins(&self, id: Id, n: u32) -> Result<Origins> {
         origins_of(self.conn, id, n)
+    }
+
+    /// What reading the latest version (and the title shown with it) puts into a run: the
+    /// version's origins and the title's (ADR-0022).
+    pub fn view_origins(&self, id: Id) -> Result<Origins> {
+        let n = latest_version(self.conn, id)?.n;
+        Ok(origins_of(self.conn, id, n)?.union(&self.title_origins(id)?))
     }
 
     /// The origins of a title the model wrote in a tagged run (ADR-0022): a caller putting
@@ -3147,6 +3157,35 @@ mod origin_tests {
         let m = migrations().join("\n");
         assert!(m.contains(&format!("'{MARKER_EXPIRED}'")));
         assert!(m.contains(&format!("'{MARKER_REVOKED}'")));
+    }
+
+    #[test]
+    fn viewing_a_tagged_version_carries_its_origins() {
+        let conn = db();
+        let s = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let ctx = tagged_run(1, 1_000);
+        let a = s
+            .create(conv, &ArtifactType::Html, "T", "<p>x</p>", &[], &[], &ctx)
+            .unwrap();
+        assert!(
+            s.view_origins(a.artifact_id)
+                .unwrap()
+                .get(&mail())
+                .is_some()
+        );
+        let plain = s
+            .create(
+                conv,
+                &ArtifactType::Html,
+                "U",
+                "<p>y</p>",
+                &[],
+                &[],
+                &OpContext::model(None),
+            )
+            .unwrap();
+        assert!(s.view_origins(plain.artifact_id).unwrap().is_empty());
     }
 
     #[test]

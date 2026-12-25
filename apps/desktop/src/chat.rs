@@ -836,7 +836,7 @@ fn turn_parts(
     // A message sent from a block: the block's own words are quoted as untrusted text, and only
     // what the person typed counts as theirs (ADR-0034 §5 rule 4).
     let from_blocks = dn_store::block_send::for_conversation(db, conversation_id)?;
-    let mut history: Vec<ChatMessage> = kept
+    let history: Vec<ChatMessage> = kept
         .into_iter()
         .map(|m| match from_blocks.get(&m.id) {
             Some(send) if !m.redacted => {
@@ -845,9 +845,6 @@ fn turn_parts(
             _ => m.to_chat_message(),
         })
         .collect();
-    // The model reads the source of an artifact's latest write only; the stored chat and what
-    // the person sees keep all of it (ADR-0024 Amendment).
-    dn_artifacts::context::leave_out_old_sources(&mut history);
     let turns = match history.last() {
         Some(m) if m.role == Role::User => history.len() - 1,
         _ => history.len(),
@@ -1029,6 +1026,14 @@ async fn load_backend(
     Ok(backend)
 }
 
+/// Whether the run offers `artifact_view`: the model calls tools, the agent's manifest allows
+/// `artifact.view`, and the chat's skill (which only narrows) allows it too.
+fn view_offered(state: &AppState, mode: ArtifactMode, skill: Option<&Skill>) -> bool {
+    mode == ArtifactMode::Tools
+        && state.agent.manifest.allows_tool("artifact.view")
+        && skill.is_none_or(|s| s.allows("artifact.view"))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn start(
     state: &Arc<AppState>,
@@ -1037,7 +1042,7 @@ fn start(
     backend: TurnBackend,
     mode: ArtifactMode,
     assistant: &StoredMessage,
-    history: TurnInput,
+    mut history: TurnInput,
     // What the chat's stored content came from (checked for consent by the caller).
     base_origins: dn_core::origin::Origins,
     skill: Option<Arc<Skill>>,
@@ -1045,6 +1050,13 @@ fn start(
 ) {
     let conversation_id = reservation.conversation_id;
     let (token, cancel) = reservation.into_parts();
+    // The model reads the source of an artifact's latest write only; the stored chat and what
+    // the person sees keep all of it (ADR-0024 Amendment). Only a run that can call
+    // `artifact_view` is given the pointer in place of the rest: otherwise the source is all
+    // the model has.
+    if view_offered(state, mode, skill.as_deref()) {
+        dn_artifacts::context::leave_out_old_sources(&mut history.history);
+    }
     // The core profile is read too (ADR-0022 §2): the answer is stored with its origins.
     let base_origins = base_origins.union(&history.profile_origins);
     let profile_labels = history.profile_labels.clone();
@@ -3876,6 +3888,20 @@ mod tests {
         let conv = st.create_conversation().unwrap();
         crate::skills::set_chat_skill(&st.db().unwrap(), conv.id, Some("notes")).unwrap();
         (st, conv.id)
+    }
+
+    /// Old sources are left out of the history only for a run that can call `artifact_view`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn old_sources_are_left_out_only_when_view_is_offered() {
+        let rec = Arc::new(Recorder::default());
+        let (narrow, _) = skill_state(rec.clone(), true, &["artifact.create"]);
+        let skill = narrow.skills.get("notes").unwrap();
+        assert!(!view_offered(&narrow, ArtifactMode::Tools, Some(&skill)));
+        assert!(view_offered(&narrow, ArtifactMode::Tools, None));
+        assert!(!view_offered(&narrow, ArtifactMode::Unavailable, None));
+        let (wide, _) = skill_state(rec, true, &["artifact.create", "artifact.view"]);
+        let skill = wide.skills.get("notes").unwrap();
+        assert!(view_offered(&wide, ArtifactMode::Tools, Some(&skill)));
     }
 
     #[tokio::test(flavor = "multi_thread")]

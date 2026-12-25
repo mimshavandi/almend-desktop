@@ -58,13 +58,17 @@ type Write = (At, Option<(String, u64)>, bool);
 /// a rewrite (its arguments are the artifact's current source); a call that failed or never got
 /// an answer carries nothing the model needs. Returns how many characters were left out.
 pub fn leave_out_old_sources(history: &mut [ChatMessage]) -> usize {
-    // call id → its result
-    let mut results: HashMap<&str, Outcome> = HashMap::new();
-    for m in history.iter() {
+    // call id → its results with the message each is in. Providers reuse ids (`call_0`) from one
+    // turn to the next, so a call's result is the first one after the message that made it.
+    let mut results: HashMap<&str, Vec<(usize, Outcome)>> = HashMap::new();
+    for (i, m) in history.iter().enumerate() {
         if m.role == Role::Tool
             && let Some(id) = &m.tool_call_id
         {
-            results.insert(id.as_str(), outcome(&result_text(m)));
+            results
+                .entry(id.as_str())
+                .or_default()
+                .push((i, outcome(&result_text(m))));
         }
     }
     // Every write call, in order, with what it did.
@@ -74,7 +78,10 @@ pub fn leave_out_old_sources(history: &mut [ChatMessage]) -> usize {
             if !matches!(c.name.as_str(), TOOL_CREATE | TOOL_UPDATE | TOOL_REWRITE) {
                 continue;
             }
-            let saved = results.get(c.id.as_str()).and_then(|o| o.saved.clone());
+            let saved = results
+                .get(c.id.as_str())
+                .and_then(|r| r.iter().find(|(at, _)| *at > mi))
+                .and_then(|(_, o)| o.saved.clone());
             writes.push(((mi, ci), saved, c.name != TOOL_UPDATE));
         }
     }
@@ -88,26 +95,39 @@ pub fn leave_out_old_sources(history: &mut [ChatMessage]) -> usize {
     // A view is stale once its artifact has a later saved write.
     let mut stale_views: Vec<(usize, String, String)> = Vec::new();
     for (mi, m) in history.iter().enumerate() {
-        for c in m.tool_calls.iter().filter(|c| c.name == TOOL_VIEW) {
+        for (ci, c) in m
+            .tool_calls
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.name == TOOL_VIEW)
+        {
             let Some(id) = c.arguments["id"].as_str() else {
                 continue;
             };
-            let changed_since = latest.get(id.trim()).is_some_and(|(wi, _)| *wi > mi);
+            // A write after the view, in a later message or later in the same one.
+            let changed_since = latest.get(id.trim()).is_some_and(|at| *at > (mi, ci));
             if changed_since {
                 stale_views.push((mi, c.id.clone(), id.trim().to_owned()));
             }
         }
     }
     let mut left_out = 0;
-    for (_, call_id, artifact) in &stale_views {
+    for (from, call_id, artifact) in &stale_views {
         let pointer = format!(
             "[artifact {artifact} view left out: it has changed since; call {TOOL_VIEW} for the current version]"
         );
-        for m in history.iter_mut() {
-            if m.role == Role::Tool
-                && m.tool_call_id.as_deref() == Some(call_id.as_str())
-                && result_text(m).chars().count() >= SHRINK_MIN_CHARS
-            {
+        // Only the view's own result: the first with this id after the call.
+        let own = history
+            .iter()
+            .enumerate()
+            .find(|(i, m)| {
+                *i > *from
+                    && m.role == Role::Tool
+                    && m.tool_call_id.as_deref() == Some(call_id.as_str())
+            })
+            .map(|(i, _)| i);
+        for (i, m) in history.iter_mut().enumerate() {
+            if Some(i) == own && result_text(m).chars().count() >= SHRINK_MIN_CHARS {
                 left_out += result_text(m)
                     .chars()
                     .count()
@@ -389,6 +409,50 @@ mod tests {
         assert!(leave_out_old_sources(&mut h) > 0);
         assert!(result_text(&h[3]).contains("view left out"));
         assert_eq!(result_text(&h[7]), big("now"));
+    }
+
+    #[test]
+    fn call_ids_reused_across_turns_are_matched_to_their_own_results() {
+        // A provider that numbers calls call_0 in every turn: the second `call_0` is a failed
+        // update, the first a create that saved. Each result belongs to the call before it.
+        let mut h = vec![
+            assistant(vec![call(
+                "call_0",
+                TOOL_CREATE,
+                json!({"content": big("v1")}),
+            )]),
+            result("call_0", json!({"ok": true, "id": A, "version": 1})),
+            assistant(vec![call(
+                "call_0",
+                TOOL_REWRITE,
+                json!({"id": A, "content": big("v2")}),
+            )]),
+            result("call_0", json!({"ok": true, "id": A, "version": 2})),
+        ];
+        assert!(leave_out_old_sources(&mut h) > 0);
+        assert!(arg(&h, 0, "content").contains("v1 source left out"));
+        assert_eq!(arg(&h, 2, "content"), big("v2"));
+    }
+
+    #[test]
+    fn a_view_and_a_write_in_one_message_leave_the_view_stale() {
+        let mut h = vec![
+            assistant(vec![call("a", TOOL_CREATE, json!({"content": "x"}))]),
+            result("a", json!({"ok": true, "id": A, "version": 1})),
+            assistant(vec![
+                call("v", TOOL_VIEW, json!({"id": A})),
+                call(
+                    "u",
+                    TOOL_UPDATE,
+                    json!({"id": A, "old_str": "a", "new_str": "b"}),
+                ),
+            ]),
+            ChatMessage::text(Role::Tool, big("shown")),
+            result("u", json!({"ok": true, "id": A, "version": 2})),
+        ];
+        h[3].tool_call_id = Some("v".into());
+        leave_out_old_sources(&mut h);
+        assert!(result_text(&h[3]).contains("view left out"));
     }
 
     #[test]

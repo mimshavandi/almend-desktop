@@ -897,8 +897,8 @@ impl RunTools {
             let (conversation_id, message_id) = (a.conversation_id, a.message_id);
             let owned = call.clone();
             if call.name == dn_artifacts::protocol::TOOL_VIEW {
-                // Read-only: the artifact's latest text with line numbers. Its content is the
-                // chat's own, so it carries no origin of its own (the versions carry theirs).
+                // Read-only: the artifact's latest text with line numbers. It carries the
+                // version's origins, so a run that reads what came from outside is tainted.
                 let shown = tauri::async_runtime::spawn_blocking(move || {
                     let db = state.db().map_err(|e| e.message)?;
                     Ok::<_, String>(dn_artifacts::execute_view(
@@ -911,7 +911,12 @@ impl RunTools {
                 .map_err(|e| e.to_string())
                 .and_then(|r| r);
                 return Ok(match shown {
-                    Ok(Ok(text)) => capped(&a.state, call, ctx, ToolOutput::text(text)),
+                    Ok(Ok((text, origins))) => capped(
+                        &a.state,
+                        call,
+                        ctx,
+                        ToolOutput::text(text).with_origins(origins),
+                    ),
                     Ok(Err(e)) => ToolOutput::error(e.to_string()),
                     Err(e) => {
                         tracing::warn!("artifact_view failed: {e}");
@@ -966,11 +971,9 @@ impl RunTools {
                     Ok(_) => {
                         counts.remove(&id);
                     }
-                    Err(
-                        dn_artifacts::ArtifactError::NoMatch { .. }
-                        | dn_artifacts::ArtifactError::AmbiguousMatch { .. }
-                        | dn_artifacts::ArtifactError::NoChange,
-                    ) if call.name == dn_artifacts::protocol::TOOL_UPDATE => {
+                    // Any failed update counts (no match, two matches, no change, a
+                    // too-long `new_str`, a missing file): a large artifact must not stay stuck.
+                    Err(_) if call.name == dn_artifacts::protocol::TOOL_UPDATE => {
                         *counts.entry(id).or_insert(0) += 1;
                     }
                     Err(_) => {}

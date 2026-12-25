@@ -164,6 +164,21 @@ fn reindent(new: &str, said: &str, have: &str) -> String {
     if said == have {
         return new.to_owned();
     }
+    // The page is indented deeper than the model said: every line of the new text goes in by
+    // the same amount, whatever its own indentation is (a block can change depth too).
+    if let Some(extra) = have.strip_prefix(said) {
+        return new
+            .split('\n')
+            .map(|l| {
+                if l.trim().is_empty() {
+                    l.to_owned()
+                } else {
+                    format!("{extra}{l}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
     new.split('\n')
         .map(|l| match l.strip_prefix(said) {
             Some(rest) if !l.trim().is_empty() => format!("{have}{rest}"),
@@ -283,6 +298,65 @@ mod tests {
             )),
             _ => None,
         }
+    }
+
+    #[test]
+    fn a_quote_slip_that_fits_two_places_is_many_not_one() {
+        let text = "say \u{201C}hi\u{201D}\nsay \u{201C}hi\u{201D}\n";
+        assert!(matches!(find(text, "say \"hi\"", "x"), Found::Many(2)));
+    }
+
+    #[test]
+    fn crlf_text_matches_lines_written_with_plain_newlines() {
+        let text = "a\r\n  b();\r\nc\r\n";
+        let (out, how) = applied(text, "b();", "d();").unwrap();
+        assert_eq!(how, Rung::Exact);
+        assert_eq!(out, "a\r\n  d();\r\nc\r\n");
+        let (out, how) = applied(text, "a\nb();", "a\nd();").unwrap();
+        assert_eq!(how, Rung::Lines);
+        assert!(out.contains("d();") && !out.contains("b();"), "{out:?}");
+    }
+
+    #[test]
+    fn tabs_written_as_spaces_match_and_the_new_text_gets_the_page_tabs() {
+        let text = "f() {\n\tif (a) {\n\t\tgo();\n\t}\n}\n";
+        let old = "    if (a) {\n        go();\n    }";
+        let new = "    if (a) {\n        stop();\n    }";
+        let (out, how) = applied(text, old, new).unwrap();
+        assert_eq!(how, Rung::Lines);
+        assert!(out.contains("\tif (a) {"), "{out:?}");
+        assert!(out.contains("stop();") && !out.contains("go();"), "{out:?}");
+    }
+
+    #[test]
+    fn a_block_with_a_blank_line_inside_matches_with_the_blank_line() {
+        let text = "  a();\n\n  b();\n";
+        let (out, _) = applied(text, "a();\n\nb();", "a();\n\nc();").unwrap();
+        assert_eq!(out, "  a();\n\n  c();\n");
+    }
+
+    #[test]
+    fn a_fragment_of_a_line_is_matched_exactly_or_not_at_all() {
+        let text = "color: red; margin: 0;\n";
+        let (out, how) = applied(text, "margin: 0", "margin: 4px").unwrap();
+        assert_eq!(
+            (out.as_str(), how),
+            ("color: red; margin: 4px;\n", Rung::Exact)
+        );
+        // A fragment with a slip does not fall to whole-line matching.
+        assert!(applied(text, "margin:  0", "x").is_none());
+    }
+
+    #[test]
+    fn new_text_at_another_depth_than_old_keeps_the_pages_indentation() {
+        let text = "<ul>\n    <li>a</li>\n</ul>\n";
+        // The model wrote the line flush left and the replacement flush left, two lines.
+        let (out, how) = applied(text, "<li>a</li>", "<li>a</li>\n<li>b</li>").unwrap();
+        assert_eq!(how, Rung::Exact);
+        let _ = out;
+        let (out, how) = applied(text, "<li>a</li> ", "<li>a</li>\n<li>b</li>").unwrap();
+        assert_eq!(how, Rung::Lines);
+        assert_eq!(out, "<ul>\n    <li>a</li>\n    <li>b</li>\n</ul>\n");
     }
 
     #[test]

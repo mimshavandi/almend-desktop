@@ -466,7 +466,7 @@ impl ToolExecutor for &Exec<'_> {
         } else if call.name == dn_artifacts::protocol::TOOL_VIEW {
             let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
             match dn_artifacts::execute_view(&ArtifactStore::new(&conn), self.conversation, call) {
-                Ok(text) => ToolOutput::text(text),
+                Ok((text, _)) => ToolOutput::text(text),
                 Err(e) => ToolOutput::error(e.to_string()),
             }
         } else {
@@ -487,11 +487,9 @@ impl ToolExecutor for &Exec<'_> {
                     Ok(_) => {
                         trace.failed_updates.remove(&id);
                     }
-                    Err(
-                        dn_artifacts::ArtifactError::NoMatch { .. }
-                        | dn_artifacts::ArtifactError::AmbiguousMatch { .. }
-                        | dn_artifacts::ArtifactError::NoChange,
-                    ) if call.name == dn_artifacts::protocol::TOOL_UPDATE => {
+                    // Any failed update counts (no match, two matches, no change, a
+                    // too-long `new_str`, a missing file): a large artifact must not stay stuck.
+                    Err(_) if call.name == dn_artifacts::protocol::TOOL_UPDATE => {
                         *trace.failed_updates.entry(id).or_insert(0) += 1;
                     }
                     Err(_) => {}
