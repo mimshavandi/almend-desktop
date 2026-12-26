@@ -306,6 +306,15 @@ kbd { font-family: var(--dn-font-sans); font-size: var(--dn-text-xs); color: var
 .conv.active .conv-open { color: var(--dn-color-text); }
 .conv-menu { opacity: 0; }
 .conv:hover .conv-menu, .conv:focus-within .conv-menu, .conv-menu[data-state="open"] { opacity: 1; }
+/* A row is one target: keyboard focus on its main button rings the whole row, … included. The
+   ring is drawn inside the row's edge, on its radius, because the list's scroll area would clip
+   one drawn outside. A mouse click shows no ring (only :focus-visible draws one). The … button
+   keeps its own ring, also inside, so Tab shows which of the two has focus. */
+.conv-open:focus-visible, .project-chat:focus-visible { outline: none; }
+.conv:has(> .conv-open:focus-visible), .project-chat-row:has(> .project-chat:focus-visible) {
+  outline: 2px solid var(--dn-color-focus); outline-offset: -2px;
+}
+.conv .conv-menu:focus-visible, .project-chat-row .conv-menu:focus-visible { outline-offset: -2px; border-radius: var(--dn-radius-md); }
 .group-head { display: flex; align-items: center; justify-content: space-between; padding-right: var(--dn-space-1); }
 .group-head .group { padding-right: 0; }
 .group-empty { padding: 0 var(--dn-space-2) var(--dn-space-2); }
@@ -1411,9 +1420,12 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .lib-list { list-style: none; margin: 0; padding: 0; display: grid; overflow: hidden; border: 1px solid var(--dn-color-border); border-radius: var(--dn-radius-lg); background: var(--dn-color-surface); }
 .lib-card { position: relative; display: flex; flex-direction: column; gap: var(--dn-space-2); padding: var(--dn-space-3); border: 1px solid var(--dn-color-border); border-radius: var(--dn-radius-lg); background: var(--dn-color-surface); }
 .lib-card:hover { background: var(--dn-color-surface-sunken); }
-.lib-card:focus-within { outline: 2px solid var(--dn-color-focus, currentColor); outline-offset: 1px; }
+/* The card's ring is for its open button, whose ::after covers the card; the … button keeps its own.
+   List rows sit in a list that clips its overflow, so their ring is drawn inside. */
+.lib-card:has(.lib-open:focus-visible) { outline: 2px solid var(--dn-color-focus, currentColor); outline-offset: 1px; }
 .lib-row { flex-direction: row; align-items: center; border: 0; border-top: 1px solid var(--dn-color-border); border-radius: 0; }
 .lib-row:first-child { border-top: 0; }
+.lib-row:has(.lib-open:focus-visible) { outline-offset: -2px; }
 .lib-thumb { display: grid; place-items: center; height: calc(var(--dn-space-16) * 1.5); overflow: hidden; border-radius: var(--dn-radius-md); background: var(--dn-color-surface-sunken); color: var(--dn-color-text-subtle); }
 .lib-row .lib-thumb { flex: none; width: var(--dn-space-10); height: var(--dn-space-10); }
 .lib-row .lib-excerpt { display: none; }
