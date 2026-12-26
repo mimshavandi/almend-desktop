@@ -143,8 +143,6 @@ If there are several models and none is chosen for new chats (for example after 
 
 **Background jobs without a model:** an add-on that needs one says so, for example "Daily brief is waiting: it needs a background model." with **Choose a model**. That opens a pop-up, **Choose a background model**, listing the models on this device first, then each provider's, with a line on where a provider's model sends what the jobs read. With **Local models only** on for the add-on, provider models are shown but can't be chosen.
 
-**Set as default:** each model you can use, under **On this device**, **Model servers** and **Providers** (once its key is saved), has **Set as default** for the tasks it suits (on a provider's models the menu says **Default for…**). It does the same as the two buttons in the model menu.
-
 The search model that project search uses isn't chosen: see [Projects](projects.md).
 
 **Recommended:** models we recommend have a **Recommended** chip, in the **On this device** list and in **Add a model** results:

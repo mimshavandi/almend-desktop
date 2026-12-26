@@ -282,6 +282,8 @@ export function ChatModelPicker({
     <button
       type="button"
       className="model-picker"
+      // The first-run guide's "Choose it for chat" points here while no model is the default for new chats.
+      {...(defaultModel === null ? { "data-tour": "choose-model" } : {})}
       aria-label={streaming ? `${name} Wait for the reply to finish, or stop it.` : name}
       aria-disabled={streaming || undefined}
       disabled={streaming}

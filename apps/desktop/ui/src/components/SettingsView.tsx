@@ -63,7 +63,6 @@ import { StoredOnThisComputer } from "./StoredOnThisComputer";
 import { LocalModelsCard, formatBytes } from "./LocalModels";
 import { ContextSize, ContextSizeTarget } from "./ContextSize";
 import { NativeSearch, searchNote } from "./NativeSearch";
-import { DefaultsContext, SetDefault, type Defaults } from "./SetDefault";
 import { DATA_FILES_SENT, NODE_TEXT, NODE_TITLE, PROJECT_INSTRUCTIONS_SENT, WEB_SEARCH_SENT } from "./privacyText";
 import { useToast } from "./toast";
 import { useTourText } from "../tour/text";
@@ -442,17 +441,8 @@ function ModelsPage({
   }, [api, onCatalog, toast]);
   // An almend:// add-model link opens On this device, where the add panel is.
   const shown: ModelsTab = addLink !== null ? "device" : tab;
-  const defaults: Defaults = {
-    catalog,
-    setDefault: (slot, modelRef, name) =>
-      onSave(
-        { ...s, slots: { ...s.slots, [slot.slot_id]: modelRef } },
-        `${slot.label} model`,
-        slot.slot_id === "chat" ? `New chats will use ${name}` : `Now used for ${slot.label}`,
-      ),
-  };
   return (
-    <DefaultsContext.Provider value={defaults}>
+    <>
       <ThinkingDefaultRow
         catalog={catalog}
         onChange={(level) => {
@@ -500,7 +490,7 @@ function ModelsPage({
         {shown === "servers" && <RemoteServersCard api={api} catalog={catalog} onCatalog={onCatalog} />}
         {shown === "providers" && <ProvidersCard api={api} catalog={catalog} onCatalog={onCatalog} />}
       </div>
-    </DefaultsContext.Provider>
+    </>
   );
 }
 
@@ -637,8 +627,7 @@ function ThinkingDefaultRow({
 
 /**
  * A provider's models, once its key is saved (#219, #1138). One row each: the name and its context
- * size on the left, the "Default for…" menu on the right, and under them a line for the model's own
- * web search. The search warning is said once, above the models.
+ * size on the left, and under them a line for the model's own web search. The search warning is said once, above the models.
  */
 function ProviderModels({
   api,
@@ -669,9 +658,6 @@ function ProviderModels({
                   {!m.available && <span className="dn-help">{m.note ?? "Not in this build yet"}</span>}
                   {m.available && <ContextSize api={api} modelRef={m.model_ref} name={name} provider={provider.name} />}
                 </div>
-                <span className="row-actions">
-                  <SetDefault modelRef={m.model_ref} name={name} menuLabel="Default for…" />
-                </span>
               </div>
               {m.available && <NativeSearch api={api} modelRef={m.model_ref} name={name} />}
             </li>
