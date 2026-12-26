@@ -11,10 +11,17 @@ The name of the model that wrote an answer appears under it once it's finished, 
 ## Stop, retry and copy
 
 - **Stop an answer:** select the stop button where the send button was, or press ⌘. (Ctrl+. on Windows and Linux). The answer keeps what was written so far and shows "Stopped".
-- **Retry:** select **Retry** under the last answer to get a new one. It also appears when an answer was stopped or failed.
+- **Retry:** select **Retry** under the last answer to get a new one. It also appears when an answer was stopped or failed. The answer before it stays as an earlier version: arrows ("‹ 2 of 2 ›") under the answer switch between the versions, each with the model that wrote it, and the chat goes on from the one you're looking at. Switching versions on an earlier answer also switches the messages after it to the ones that followed that version. A message keeps up to 20 versions. An answer that failed or was stopped before it wrote anything is replaced by Retry, not kept. If one of your devices is too old to show versions, Retry replaces the answer instead.
+- **Retry with another model:** the small arrow beside **Retry** lists the models this chat can use, grouped as in the model picker. Choosing one answers again with that model, this once: the chat keeps its own model, and the answer shows the model that wrote it. If versions are off, the answer replaces the old one and the chat switches to the model you chose.
 - **Copy an answer:** select the copy button under it. ⌘⇧C (Ctrl+Shift+C) copies the last answer.
 
 If an answer stops early, a note says why: it hit the length limit, it reached the maximum number of tool steps, or it reached its token limit (see below).
+
+## Incognito chat
+
+**Incognito chat** in the sidebar starts a chat that is deleted for good when you open another chat or close Almend: its messages, artifacts, attached files and tool history. There is no Undo, and deleting it from its menu is the same. The first time, Almend explains this and asks you to confirm.
+
+While it lasts, an incognito chat doesn't read or add memories, isn't found by search and isn't synced to your other devices, and a banner above it says so. A mark in the sidebar shows which chat it is, and its menu has no Move to project. The model and any tool you use still receive what you send, as in any chat. If Almend stops without closing (a crash), the chat is deleted the next time it starts.
 
 ## Stop everything
 
@@ -45,6 +52,19 @@ Chats are listed in the sidebar under **Recent**, the most recently used first, 
   - **Delete**: the chat goes at once, and a message lets you **Undo** for 10 seconds. After that it is removed for good the next time the app starts.
   - A new chat with nothing sent yet can be moved, but not pinned, renamed or deleted.
 - **Hide or show the sidebar:** select the sidebar button at the top left, or press ⌘\ (Ctrl+\).
+
+## Attach files
+
+Select **+** in the message box, then **Attach files…**, to attach files to the chat. They belong to the chat, not to one message, and stay on this computer.
+
+- **Documents:** PDF and Word (DOCX) files. Almend reads their text and, for each question, gives the model the passages that match it (or the whole text of a short document). An answer shows which passages it was given under **Sources**.
+- **Data files:** CSV, TSV, TXT and Excel files. The model reads their numbers with the data tools.
+
+A document can be up to 25 MB and 500 pages. Almend tells you when it can't attach a file and why: a scanned PDF has no text to read, a password-protected file can't be opened, and an old Word file (.doc) needs saving as .docx first. Pictures inside a document are not read, and right-to-left text in a PDF can come out in the wrong order; Almend says so when it attaches the file.
+
+With a model from a provider, the matching passages of your documents are sent to the provider with your question. A document is text written by someone else. Once a chat has had one attached (even if you remove it later, because its text stays in the chat), the chat counts as having read content from outside, as after a web search. A tool from a connected service or an add-on that sends or changes something outside your computer asks for your approval every time, even if you allowed it for the chat earlier. A tool that only looks something up asks first when its request could carry text from the chat out. The approval card names the document.
+
+Remove a file with the × on its chip; you can undo it for 10 seconds.
 
 ## Skills
 

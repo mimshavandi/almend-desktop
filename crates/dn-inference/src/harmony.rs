@@ -1136,6 +1136,7 @@ mod tests {
             tool_call_id: None,
             web_citations: vec![],
             search_suggestions: None,
+            provider_state: None,
         }
     }
 

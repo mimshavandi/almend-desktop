@@ -1878,6 +1878,18 @@ impl Executor {
         );
     }
 
+    /// A document was attached to the chat: its text is third-party text, so the chat's later
+    /// calls ask like after any outside content, for good (ADR-0033 §3.5).
+    pub fn note_document_read(&self, scope: &str, name: &str) {
+        self.note_read(
+            scope,
+            ReadSource {
+                kind: ReadKind::Document,
+                name: name.into(),
+            },
+        );
+    }
+
     /// Loads what `scope` read before this process started (ADR-0033 §3.5). An unreadable
     /// record is an error: the caller must not run the chat's calls on standing choices.
     pub fn load_reads(&self, scope: &str) -> Result<(), CoreError> {
@@ -1887,6 +1899,23 @@ impl Executor {
             self.gate.note_read(scope, source);
         }
         Ok(())
+    }
+
+    /// `to` has read what `from` read: text found in another chat carries its outside reads
+    /// with it (ADR-0033 §3.5). Returns whether `from` had read any.
+    pub fn carry_reads(&self, from: &str, to: &str) -> Result<bool, CoreError> {
+        self.load_reads(from)?;
+        let sources = self.gate.reads(from);
+        for s in &sources {
+            self.note_read(to, s.clone());
+        }
+        Ok(!sources.is_empty())
+    }
+
+    /// Remembers outside text the chat has, such as a document's (as hashes, in memory
+    /// only), so a call that copies a run of it asks, however short its arguments.
+    pub fn remember_read_text(&self, scope: &str, text: &str) {
+        self.read_text.remember(scope, text);
     }
 
     /// Forgets the text a chat read (kept only as hashes, in memory).
