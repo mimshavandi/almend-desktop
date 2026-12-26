@@ -106,15 +106,7 @@ const RENDERED_CSS = `
 body { margin: 0; background: Canvas; color: CanvasText; font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 `;
 
-const DOC_CSS = `
-body { padding: 16px 20px; max-width: 860px; }
-pre, code { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
-pre { overflow: auto; padding: 12px; border-radius: 6px; background: rgba(127,127,127,.12); }
-table { border-collapse: collapse; } th, td { border: 1px solid rgba(127,127,127,.4); padding: 4px 8px; }
-img { max-width: 100%; }
-`;
-
-// A typed document is always a light paper page, whatever the app's theme (A.3); its look comes
+// A typed document, and Markdown, is always a light paper page, whatever the app's theme (A.3); its look comes
 // from the design tokens (light values), never from the document.
 const PAPER_CSS = `
 body { margin: 0; padding: var(--dn-space-6) var(--dn-space-4); background: var(--dn-color-bg); color: var(--dn-color-text); font: var(--dn-text-md)/1.6 var(--dn-font-sans); }
@@ -129,6 +121,13 @@ pre { overflow: auto; margin: 0 0 1em; padding: var(--dn-space-3); border-radius
 .image { display: flex; align-items: center; justify-content: center; height: 120px; margin: 0 0 .5em; background: var(--dn-color-surface-sunken); color: var(--dn-color-text-subtle); border-radius: var(--dn-radius-md); } figure { margin: 0 0 1em; }
 hr { border: 0; border-top: 1px solid var(--dn-color-border); margin: 1.5em 0; } .page-break { border-top: 1px dashed var(--dn-color-border-strong); margin: 1.5em 0; break-after: page; }
 @media print { body { background: var(--dn-color-surface); padding: 0; } article { box-shadow: none; max-width: none; padding: 0; } }
+`;
+
+// Markdown is drawn on the same paper page as a typed document (the approved document design),
+// plus what only Markdown has: links, images, h5 and h6, and nested lists.
+const MARKDOWN_CSS = `
+a { color: var(--dn-color-accent-text); } img { max-width: 100%; height: auto; } h5, h6 { font-size: var(--dn-text-md); margin: 1em 0 .3em; }
+li > ul, li > ol { margin-bottom: 0; } li { margin-bottom: .25em; }
 `;
 
 const CODE_CSS = `
@@ -207,7 +206,7 @@ export function buildDocument(type: ArtifactType, content: string, rt: Runtimes,
       return `${head}<style>${RENDERED_CSS}${CODE_CSS}</style></head><body><pre class="dn-code" data-language="${escapeHtml(type.language)}">${body}</pre></body></html>`;
     }
     case "markdown":
-      return `${head}<style>${RENDERED_CSS}${DOC_CSS}</style></head><body><article id="root"></article>${data()}${renderer()}</body></html>`;
+      return `${head}<style>${paperTokens}${PAPER_CSS}${MARKDOWN_CSS}</style></head><body><article id="root"></article>${data()}${renderer()}</body></html>`;
     case "mermaid":
       return `${head}<style>${RENDERED_CSS}${CENTER_CSS}</style></head><body><div id="root"></div>${data()}${renderer()}</body></html>`;
     case "react":

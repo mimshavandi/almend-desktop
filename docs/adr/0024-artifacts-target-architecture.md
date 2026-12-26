@@ -970,7 +970,8 @@ Cascade layers need Safari 15.4+ (WKWebView uses the system WebKit), Chromium 99
 |---|---|---|
 | `html` | **Yes** | The case this is for. |
 | `react` | **Yes, at the same lowest priority** | A React page that renders bare `<h1>` and `<button>` is the same problem. Tailwind's preflight lives in Tailwind's own `base` layer, which comes after `dn-base`, so Tailwind's reset and utilities override it. **On a Tailwind page the layer therefore helps little:** preflight zeroes the body's padding and flattens bare buttons and headings, and utilities do the rest. It does no harm, and it covers the elements the page left bare. We do not fight preflight, we sit under it. |
-| `svg`, `mermaid`, `markdown`, `code`, `doc` | No | They have their own sheets (`RENDERED_CSS`, `DOC_CSS`, `PAPER_CSS`); a second would change their output for nothing. |
+| `svg`, `mermaid`, `code`, `doc` | No | They have their own sheets (`RENDERED_CSS`, `PAPER_CSS`); a second would change their output for nothing. |
+| `markdown` | No | It is drawn on the same light paper page as `doc` (`PAPER_CSS` and the light tokens), the approved document design, in light and dark alike (accepted 2026-12-25). |
 
 Injection is the same as for the tokens: one `<style id="dn-base">` in the document head, built by the host from a committed source file at build time, constant text, after `<style id="dn-starter">`. The CSP already allows inline styles for the artifact's own CSS (`style-src 'unsafe-inline'`); there is no nonce or hash path for styles, so none is added, and no script is involved. Nothing from the page or the app's settings reaches the text (the same golden-hash test as the tokens).
 
