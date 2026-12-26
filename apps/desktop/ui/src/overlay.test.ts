@@ -67,6 +67,9 @@ describe("keys from the artifact frame", () => {
     expect(frameKeyAction(k("n", { ctrl: true }), false)).toBe("shortcut");
     expect(frameKeyAction(k("n", { meta: true }), true)).toBe("shortcut");
     expect(frameKeyAction(k("n", { meta: true }), false)).toBeNull();
+    expect(frameKeyAction(k("k", { meta: true }), true)).toBe("shortcut");
+    expect(frameKeyAction(k("k", { ctrl: true }), false)).toBe("shortcut");
+    expect(frameKeyAction(k("k", { ctrl: true, shift: true }), false)).toBeNull();
     expect(frameKeyAction(k("w", { ctrl: true }), false)).toBeNull();
     expect(frameKeyAction(k("n", { ctrl: true, alt: true }), false)).toBeNull();
     expect(frameKeyAction(k("a"), false)).toBeNull();

@@ -124,6 +124,21 @@ impl<'c> ArtifactData<'c> {
             .unwrap_or(false))
     }
 
+    /// Whether the person has yet to answer for `capability`: no answer was given, or a version
+    /// the model wrote paused it and "Keep its permissions?" is open. A call that finds this
+    /// waits for the answer; a "no" is not this.
+    pub fn is_undecided(&self, id: Id, capability: ArtifactCapability) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT paused FROM artifact_grants WHERE artifact_id = ?1 AND capability = ?2",
+                params![id.to_string(), capability_key(capability)],
+                |r| r.get::<_, bool>(0),
+            )
+            .optional()?
+            .unwrap_or(true))
+    }
+
     /// Record the person's answer (Allow, Don't allow, Turn off, or Undo).
     pub fn set_grant(
         &self,

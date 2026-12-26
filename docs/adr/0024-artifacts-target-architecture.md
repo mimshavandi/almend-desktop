@@ -1037,6 +1037,7 @@ The network permission stops meaning "any website". An artifact reaches only the
 - **A site is one host name,** exactly as written. `api.example.com` does not cover `example.com` or `cdn.example.com`. No wildcards. Hosts are shown in punycode, with the readable name beside it when they differ.
 - **The list starts empty** and belongs to one artifact. At most **10 sites** for one artifact.
 - **Never reachable, whatever the list says:** `localhost`, loopback, private and link-local addresses, and names that resolve to them. The egress proxy (§4.4) checks the address after resolving and refuses it, so a name can't be pointed at the local network.
+- **NAT64 stays refused.** The proxy also refuses the NAT64 range (`64:ff9b::/32`, and `64:ff9b:1::/48`), because a name there can wrap a private IPv4 address. On a network that reaches the internet only through NAT64 (IPv6-only with a translator), an allowed site therefore can't be reached. That is a known limit, not a fault of the site or of the list.
 - **Adding a site is always two steps,** the second naming the risk ("the site will receive what this artifact sends, which can include what you type into it"), from the asking line, from **Permissions…** by hand, or from the notice in E.2. The pane asks, never the frame, because a notice drawn in the frame could be faked.
 - **Removing a site** takes effect at once, with Undo for 10 seconds.
 - **A version the model wrote keeps its list but pauses it,** as §4 already says for `network`. The person keeps or turns off the paused permissions on the newest version. A model's call can name sites it wants (`network:<host>`), but never adds one.
@@ -1086,7 +1087,19 @@ The limit is a start value, a constant (`REWRITE_SMALL_LINES`) that the eval can
 
 ### F.4 Measured
 
-`dn eval artifacts` with the cases in `apps/cli/eval/artifacts.edit.json` (a fix to an artifact of 124 lines and one of 160 lines with tab indentation, and a request after five versions), before and after this change. See the numbers in the pull request for this amendment.
+`dn eval artifacts` with the cases in `apps/cli/eval/artifacts.edit.json` (four cases, three runs each), Qwen3-8B Q4_K_M, the model's own sampling, on one Mac. The "before" is the build from before this amendment run with the guides of today, because that build's guide folder no longer existed; it is not a pure before.
+
+| Case | Before | After |
+|---|---|---|
+| `fix-arrows` (124 lines) | 3/3 | 3/3 |
+| `fix-tab-indented` (160 lines, tabs) | 0/3 | 3/3 |
+| `context-five-versions` ("Change the title to Quarterly Plan." after five versions) | 3/3 | 0/3 |
+| `change-not-create` | 3/3 | 3/3 |
+| Total | 9/12 | 9/12 |
+
+What moved: the model now views the large page before it patches it, and so finds the line it wants (`fix-tab-indented`). On `context-five-versions` the page is under `REWRITE_SMALL_LINES`, so neither the limit nor the guides kept it from rewriting. It chose `artifact_update` and then either patched only `<title>` (the case wants the visible `<h1>` changed too) or sent `old_str` "Weekly plan", which matches in both places, got the "matches 2 times" error and ended its turn with a reply instead of calling again. Before the amendment it rewrote the whole page, which changes both places by construction.
+
+The match error now lists the matching lines, so a call that fails on ambiguity shows where each match is. With that, the model no longer stops on the error, but in three of three runs it patches `<title>` only, so the case still fails (0/3, and the other three cases unchanged). An added guide sentence about changing every place a title appears did not change that and is not kept. The limit of 150 lines is not moved by this measure: it would need cases that differ in size to tell.
 
 ### F.5 Not changed
 

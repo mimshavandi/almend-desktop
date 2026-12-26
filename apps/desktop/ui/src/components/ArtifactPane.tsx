@@ -115,12 +115,18 @@ export function TypeIcon({ type }: { type: ArtifactType }): ReactElement {
 
 /**
  * App shortcuts (App.tsx, design-system §7) that still work while the artifact has focus: new
- * chat, settings, sidebar. Artifact code can post a "key" report without any key being pressed,
+ * chat, search, settings, sidebar. Artifact code can post a "key" report without any key being pressed,
  * so only shortcuts that just move around the app are passed on. Stop (⌘/Ctrl+.) and copy last
  * answer (⌘/Ctrl+Shift+C) are not: a forged report could cancel every answer or overwrite the
  * clipboard.
  */
-export const FRAME_SHORTCUTS: ReadonlySet<string> = new Set(["n", ",", "\\"]);
+export const FRAME_SHORTCUTS: ReadonlySet<string> = new Set(["n", "k", ",", "\\"]);
+
+/**
+ * The key events made from a frame's report, not from a key the person pressed. A shortcut that
+ * toggles something only opens it for these: a frame can't close what the person is typing in.
+ */
+export const frameKeyEvents = new WeakSet<Event>();
 
 /** Forwarded shortcuts closer together than this are dropped (a forged report can't loop one). */
 export const FRAME_SHORTCUT_GAP_MS = 500;
@@ -179,6 +185,31 @@ export function askedCapabilities(caps: readonly string[], webview: boolean): Ar
   );
 }
 
+/**
+ * One request from the artifact. While the person has not answered the permission prompt the
+ * host says `awaiting_answer`; the call then waits for the answer and asks again, so it does not
+ * fail under an open prompt. A "no" comes back as the host's own refusal.
+ */
+/** Calls one artifact may hold at a time; more are refused at once. */
+export const MAX_HELD_CALLS = 16;
+
+export async function callUntilAnswered<R extends { Ok: unknown } | { Err: { code: string; message: string } }>(
+  once: () => Promise<R>,
+  nextAnswer: () => Promise<void>,
+  /** Counts the answers given so far: one that came while the call was in flight is not missed. */
+  answers: () => number,
+  /** Whether a prompt is open to answer; without one the call is refused instead of held. */
+  canWait: () => boolean,
+): Promise<R> {
+  for (;;) {
+    const seen = answers();
+    const r = await once();
+    if (!("Err" in r) || r.Err.code !== "awaiting_answer") return r;
+    if (!canWait()) return { Err: { code: "not_allowed", message: "This isn't allowed for this artifact" } } as R;
+    if (answers() === seen) await nextAnswer();
+  }
+}
+
 /** The theme the app forces (`data-theme` on the root), or the system's (ADR-0010 Amendment A). */
 export function appTheme(root: HTMLElement = document.documentElement): "system" | "light" | "dark" {
   const t = root.dataset["theme"];
@@ -200,6 +231,28 @@ export function ArtifactPane(p: ArtifactPaneProps) {
   const [permSummary, setPermSummary] = useState<PermissionSummary | null>(null);
   const [permRequest, setPermRequest] = useState(0);
   const menuTrigger = useRef<HTMLButtonElement | null>(null);
+  // Calls held for the person's answer to a permission prompt, woken when one is given.
+  const answered = useRef(new Set<() => void>());
+  const answerCount = useRef(0);
+  // An answerable notice is on screen.
+  const canPrompt = useRef(false);
+  const wake = useCallback(() => {
+    answerCount.current += 1;
+    const held = [...answered.current];
+    answered.current.clear();
+    for (const resolve of held) resolve();
+  }, []);
+  // Stable, because the permissions component runs it from an effect and again on cleanup: a new
+  // function on each render would wake every held call each time the pane re-rendered.
+  const onAnswerable = useCallback(
+    (open: boolean) => {
+      // An answerable notice is on screen. When it goes (Not now, a newer version), held calls
+      // are let go: they ask again and are refused.
+      canPrompt.current = open;
+      if (!open) wake();
+    },
+    [wake],
+  );
   const [announce, setAnnounce] = useState("");
   const versionLabel = useRef<((v: ArtifactVersionView) => string) | null>(null);
   // The view keeps the callbacks it was built with; route them through a ref.
@@ -297,9 +350,9 @@ export function ArtifactPane(p: ArtifactPaneProps) {
             if (action === "close") latest.current.onClose();
             else if (action === "prev" || action === "next") step.current(action, "frame");
             else if (action === "shortcut") {
-              window.dispatchEvent(
-                new KeyboardEvent("keydown", { key: k.key, ctrlKey: k.ctrl, metaKey: k.meta, altKey: k.alt, shiftKey: k.shift, bubbles: true, cancelable: true }),
-              );
+              const forwarded = new KeyboardEvent("keydown", { key: k.key, ctrlKey: k.ctrl, metaKey: k.meta, altKey: k.alt, shiftKey: k.shift, bubbles: true, cancelable: true });
+              frameKeyEvents.add(forwarded);
+              window.dispatchEvent(forwarded);
             }
           },
           // The bridge (ADR-0024 §4): a render per frame, every request checked in Rust. On
@@ -317,10 +370,22 @@ export function ArtifactPane(p: ArtifactPaneProps) {
             return {
               ticket,
               call: async (method, params) => {
-                const r = await latest.current.api.artifactBridgeCall(ticket.render, ticket.token, method, params);
+                const r = await callUntilAnswered(
+                  () => latest.current.api.artifactBridgeCall(ticket.render, ticket.token, method, params),
+                  () => new Promise<void>((resolve) => answered.current.add(resolve)),
+                  () => answerCount.current,
+                  () => canPrompt.current && answered.current.size < MAX_HELD_CALLS,
+                );
                 return "Ok" in r ? { ok: true, value: r.Ok } : { ok: false, error: r.Err };
               },
-              close: () => void latest.current.api.artifactRenderClose(ticket.render, ticket.token, usesArtifactWebview).catch(() => {}),
+              close: () => {
+                // Calls held for this render ask once more and end ("ended"): wake them only
+                // once the render is closed, or they would still find it live and run.
+                void latest.current.api
+                  .artifactRenderClose(ticket.render, ticket.token, usesArtifactWebview)
+                  .catch(() => {})
+                  .finally(wake);
+              },
             };
           },
           // Windows: the frame is in a separate webview (ADR-0012).
@@ -598,6 +663,8 @@ export function ArtifactPane(p: ArtifactPaneProps) {
                 const id = p.detail?.id;
                 if (id !== undefined) setNotNow((s) => new Set(s).add(id));
               }}
+              onAnswered={wake}
+              onAnswerable={onAnswerable}
               onReload={() => void viewRef.current?.reload()}
             />
           )}

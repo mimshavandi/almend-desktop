@@ -74,6 +74,28 @@ describe("Providers", () => {
     await waitFor(() => expect(restore).toHaveBeenCalledWith("openai"));
   });
 
+  it("shows why listing a provider's models failed, with a retry that lists them again", async () => {
+    const api = createMockApi();
+    await api.setProviderKey("openai", "sk-test");
+    const base = await api.listModels();
+    const failed: ModelCatalog = {
+      ...base,
+      providers: base.providers.map((p) =>
+        p.id === "openai" ? { ...p, models_error: "Couldn't list OpenAI's models: OpenAI didn't answer in time." } : p,
+      ),
+    };
+    const refresh = vi.spyOn(api, "refreshProviderModels").mockResolvedValue(base);
+    render(<Harness api={api} initial={failed} />);
+    const row = (await screen.findAllByTestId("provider")).find((r) => r.textContent?.includes("OpenAI"))!;
+    expect(within(row).getByText(/Couldn't list OpenAI's models/)).toBeTruthy();
+    fireEvent.click(within(row).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(refresh).toHaveBeenCalledWith("openai"));
+    await waitFor(() => expect(screen.queryByText(/Couldn't list OpenAI's models/)).toBeNull());
+    // A manual refresh is there too.
+    fireEvent.click(screen.getByRole("button", { name: "Refresh OpenAI's models" }));
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(2));
+  });
+
   it("Gemini shows its data use in the row and in its terms dialog, with its region and terms", async () => {
     const { api, gemini } = await setup();
     expect(gemini).toBeTruthy();

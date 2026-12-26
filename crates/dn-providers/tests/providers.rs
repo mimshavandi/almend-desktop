@@ -579,6 +579,18 @@ async fn anthropic_streams_text_and_thinking() {
     assert!(r.body.get("temperature").is_none());
 }
 
+/// Without a limit from the caller, a Claude model may write up to its own maximum: a
+/// whole artifact in one tool call isn't cut at 8K.
+#[tokio::test]
+async fn anthropic_uses_the_models_output_limit_when_none_is_set() {
+    let srv = serve(vec![Reply::sse("anthropic/text.sse")]).await;
+    let p = build(cfg("anthropic", ProviderKind::Anthropic, &srv.base)).unwrap();
+    let mut req = request("byok:anthropic:claude-sonnet-5-5", "chat.reply");
+    req.max_tokens = None;
+    collect(&*p, req).await.unwrap();
+    assert_eq!(srv.requests()[0].body["max_tokens"], 128_000);
+}
+
 /// Claude 4.7 and later reject `budget_tokens`: they get adaptive thinking, with a summary
 /// so the thinking text isn't empty, and `effort` for the lowest level.
 #[tokio::test]
@@ -1095,6 +1107,9 @@ async fn anthropic_list_models() {
     let p = build(cfg("anthropic", ProviderKind::Anthropic, &srv.base)).unwrap();
     let m = p.list_models().await.unwrap();
     assert_eq!(m[0].display_name.as_deref(), Some("Claude Sonnet 4.5"));
+    assert_eq!(m[0].context_window, Some(1_000_000));
+    // The retired model isn't listed.
+    assert!(m.iter().all(|m| m.id != "claude-2.1"));
     assert_eq!(srv.requests()[0].path, "/models?limit=1000");
 }
 

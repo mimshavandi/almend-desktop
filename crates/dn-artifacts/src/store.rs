@@ -822,6 +822,7 @@ impl<'c> ArtifactStore<'c> {
                     id,
                     n: latest.n,
                     count,
+                    near: crate::matching::nearest_lines(text, &old_str),
                 });
             }
             crate::matching::Found::One {
@@ -2793,6 +2794,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_ambiguous_update_shows_where_the_matches_are() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let id = create(
+            &store,
+            conv,
+            "<title>Weekly plan</title>\n<h1>Weekly plan</h1>\n",
+        );
+        let msg = update(&store, conv, id, "Weekly plan", "Quarterly plan")
+            .unwrap_err()
+            .to_string();
+        assert!(msg.contains("2 times"), "{msg}");
+        assert!(msg.contains("1: <title>Weekly plan</title>"), "{msg}");
+        assert!(msg.contains("2: <h1>Weekly plan</h1>"), "{msg}");
+    }
+
+    #[test]
     fn update_handles_multibyte_text() {
         let conn = db();
         let store = ArtifactStore::new(&conn);
@@ -3063,6 +3082,58 @@ pub(crate) mod tests {
             .create(conv, &ArtifactType::React, "T", "", &[file], &[], &m)
             .unwrap_err();
         assert!(matches!(e, ArtifactError::BrowserStorage { .. }), "{e}");
+    }
+
+    #[test]
+    fn an_old_str_that_differs_only_in_indentation_is_found_once_and_said_so() {
+        let c = db();
+        let s = ArtifactStore::new(&c);
+        let conv = Id::new();
+        let m = OpContext::model(None);
+        let file = "export default function A() {\n  const [a, setA] = useState(1);\n  const [b, setB] = useState(2);\n  return <p>{a}</p>;\n}\n";
+        let id = make(&s, conv, &ArtifactType::React, file, &m)
+            .unwrap()
+            .artifact_id;
+        // The model wrote four spaces; the file has two.
+        let r = s
+            .update(
+                conv,
+                id,
+                None,
+                "    const [a, setA] = useState(1);",
+                "    const [a, setA] = useState(5);\n    const [c, setC] = useState(3);",
+                &m,
+            )
+            .unwrap();
+        assert!(
+            r.notes[0].contains("matched once the indentation and trailing spaces were ignored"),
+            "{:?}",
+            r.notes
+        );
+        assert_eq!(
+            r.version.content,
+            "export default function A() {\n  const [a, setA] = useState(5);\n  const [c, setC] = useState(3);\n  const [b, setB] = useState(2);\n  return <p>{a}</p>;\n}\n"
+        );
+        // Text that is not there at all is still an error, and so is a loose match found twice.
+        assert!(matches!(
+            s.update(conv, id, None, "const [zz] = 1;", "x", &m),
+            Err(ArtifactError::NoMatch { .. })
+        ));
+        // Found loosely twice (and not at all exactly): ambiguous, and nothing is written.
+        let two = make(
+            &s,
+            conv,
+            &ArtifactType::React,
+            "  a(1);\nb();\n  a(1);\n",
+            &m,
+        )
+        .unwrap()
+        .artifact_id;
+        assert!(matches!(
+            s.update(conv, two, None, "    a(1);", "    a(2);", &m),
+            Err(ArtifactError::AmbiguousMatch { count: 2, .. })
+        ));
+        assert_eq!(s.get(two).unwrap().versions.len(), 1);
     }
 
     #[test]

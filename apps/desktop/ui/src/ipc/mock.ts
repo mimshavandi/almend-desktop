@@ -25,12 +25,15 @@ import type {
   ApprovalDecision,
   ApprovalPrompt,
   ArtifactDetail,
+  LibraryRow,
   ArtifactGrant,
+  ArtifactSite,
   ChatEvent,
   AnswerSkill,
   Conversation,
   SkillInfo,
   ModelCatalog,
+  ThinkingLevel,
   RemoteServerView,
   Settings,
   TourState,
@@ -329,6 +332,7 @@ export function createMockApi(): Api {
   };
   const msgs = new Map<string, StoredMessage[]>();
   const chatSkills = new Map<string, string>();
+  const chatThinking = new Map<string, ThinkingLevel>();
   const answerSkills: AnswerSkill[] = [];
   const skills: SkillInfo[] = [
     {
@@ -360,6 +364,7 @@ export function createMockApi(): Api {
     {
       id: "qwen2.5-0.5b-instruct-q4_k_m",
       origin: "catalog",
+      on_list: true,
       location: null,
       model_ref: "local:qwen2.5-0.5b-instruct-q4_k_m",
       name: "Qwen2.5 0.5B Instruct",
@@ -380,6 +385,7 @@ export function createMockApi(): Api {
     {
       id: "nomic-embed-text-v2-moe-q5_k_m",
       origin: "catalog",
+      on_list: true,
       location: null,
       model_ref: "local:nomic-embed-text-v2-moe-q5_k_m",
       name: "Nomic Embed Text v2 MoE",
@@ -401,6 +407,7 @@ export function createMockApi(): Api {
     {
       id: "llama-3.2-3b-instruct-q4_k_m",
       origin: "catalog",
+      on_list: true,
       location: null,
       model_ref: "local:llama-3.2-3b-instruct-q4_k_m",
       name: "Llama 3.2 3B Instruct",
@@ -423,6 +430,7 @@ export function createMockApi(): Api {
     {
       id: "example-70b-nc",
       origin: "catalog",
+      on_list: true,
       location: null,
       model_ref: "local:example-70b-nc",
       name: "Example 70B (research licence)",
@@ -639,7 +647,7 @@ export function createMockApi(): Api {
       { slot_id: "embed", label: "Project search", description: "Finds passages in your project files by meaning. Without a model, it searches by keywords only.", capability: "embedding" },
     ],
     models: [
-      { model_ref: "local:dev-fake", label: "Dev fake model (canned replies)", source: "dev", capabilities: ["chat"], available: true, note: null, thinking_levels: [], thinking_always_on: false },
+      { model_ref: "local:dev-fake", label: "Dev fake model (canned replies)", source: "dev", capabilities: ["chat"], available: true, note: null, thinking_levels: ["off", "low", "medium", "high"], thinking_always_on: false },
       // Downloaded models are choosable, as in the app.
       ...localRows
         .filter((r) => r.state.state === "ready" && r.removing !== true)
@@ -679,9 +687,9 @@ export function createMockApi(): Api {
       ),
     ],
     providers: [
-      { id: "anthropic", name: "Anthropic", key: keys.has("anthropic") ? "saved" : "none" },
-      { id: "openai", name: "OpenAI", key: keys.has("openai") ? "saved" : "none" },
-      { id: "gemini", name: "Google Gemini", key: keys.has("gemini") ? "saved" : "none" },
+      { id: "anthropic", name: "Anthropic", key: keys.has("anthropic") ? "saved" : "none", models_error: null, models_listing: false },
+      { id: "openai", name: "OpenAI", key: keys.has("openai") ? "saved" : "none", models_error: null, models_listing: false },
+      { id: "gemini", name: "Google Gemini", key: keys.has("gemini") ? "saved" : "none", models_error: null, models_listing: false },
     ],
     remote_servers: remotes,
     local_models: localRows.map((r) => ({ ...r })),
@@ -846,6 +854,7 @@ export function createMockApi(): Api {
   const iso = () => new Date().toISOString();
   // The person's answers per artifact (ADR-0024 §4).
   let artifactGrants: (ArtifactGrant & { id: Id })[] = [];
+  let artifactSites: (ArtifactSite & { id: Id })[] = [];
   const artifactTurn = (cid: string, a: StoredMessage, q: string, onEvent: (ev: ChatEvent) => void) => {
     const existing = artifacts.filter((x) => x.conversation_id === cid).at(-1);
     let text = "Done. The artifact is open next to the chat.";
@@ -885,10 +894,32 @@ export function createMockApi(): Api {
       onEvent({ type: "done", message_id: a.id, finish_reason: "stop", usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 }, stop: "completed" });
     }, 200);
   };
+  // Deleted with Undo: hidden at once, like the real store (it purges them at the next start).
+  const deletedArtifacts = new Set<string>();
   const findArtifact = (cid: string, aid: string): ArtifactDetail => {
     const x = artifacts.find((y) => y.id === aid && y.conversation_id === cid);
     if (x === undefined) throw { code: "not_found", message: "That artifact isn't in this chat." };
+    if (deletedArtifacts.has(aid)) throw { code: "artifact_deleted", message: "This artifact was deleted." };
     return x;
+  };
+  const libraryRow = (x: ArtifactDetail): LibraryRow => {
+    const chat = convs.find((c) => c.id === x.conversation_id);
+    const project = projects.find((p) => p.id === chat?.project_id);
+    const last = x.versions.at(-1);
+    return {
+      id: x.id,
+      conversation_id: x.conversation_id,
+      chat_title: chat?.title ?? "Chat",
+      project_id: project?.id ?? null,
+      project_name: project?.name ?? null,
+      artifact_type: x.artifact_type,
+      title: x.title,
+      latest_n: last?.n ?? 0,
+      file_count: 0,
+      created_at: x.versions[0]?.created_at ?? iso(),
+      updated_at: last?.created_at ?? iso(),
+      excerpt: ["markdown", "code", "mermaid"].includes(x.artifact_type.kind) ? (last?.content.slice(0, 160) ?? null) : null,
+    };
   };
 
   const knowledge: { offer: KnowledgeStatus["offer"]; started: number | null; state: DownloadState } = {
@@ -1505,6 +1536,7 @@ export function createMockApi(): Api {
       deleted.delete(cid);
       return null;
     },
+    exportChat: async () => ({ status: "cancelled", place: null, made_safe: false, skipped: 0 }),
     discardIncognitoChat: async (cid) => {
       const c = convs.find((x) => x.id === cid);
       if (c === undefined) throw { code: "not_found", message: `conversation ${cid}` };
@@ -1537,6 +1569,12 @@ export function createMockApi(): Api {
       if (skill === null) chatSkills.delete(cid);
       else if (skills.some((s) => s.name === skill)) chatSkills.set(cid, skill);
       else throw { code: "invalid_input", message: `There is no skill called "${skill}".`, recovery: [] };
+      return null;
+    },
+    getChatThinking: async (cid) => chatThinking.get(cid) ?? null,
+    setChatThinking: async (cid, level) => {
+      if (level === null) chatThinking.delete(cid);
+      else chatThinking.set(cid, level);
       return null;
     },
     setChatModel: async (cid, model) => {
@@ -1816,6 +1854,7 @@ export function createMockApi(): Api {
       settings = { ...settings, gemini_region: region };
       return catalog();
     },
+    refreshProviderModels: async () => catalog(),
     checkProviderKey: async (p) => {
       if (!keys.has(p)) throw { code: "invalid", message: "Save a key first." };
       return 12;
@@ -1947,6 +1986,7 @@ export function createMockApi(): Api {
         repo,
         quant: variant,
         origin: "hub",
+        on_list: false,
         location: `~/Library/Application Support/almend/models/hf/${repo.replace("/", "--")}/${variant}.gguf`,
         notes: "Downloaded from Hugging Face.",
         state: { state: "ready" },
@@ -2146,6 +2186,50 @@ export function createMockApi(): Api {
         .filter((x) => x.conversation_id === cid)
         .map((x) => ({ id: x.id, conversation_id: cid, artifact_type: x.artifact_type, title: x.title, latest_n: x.versions.at(-1)?.n ?? 0, created_at: x.versions[0]?.created_at ?? iso(), updated_at: x.versions.at(-1)?.created_at ?? iso() })),
     getArtifact: async (cid, aid) => structuredClone(findArtifact(cid, aid)),
+    listAllArtifacts: async (query = null) => {
+      const q = query ?? {};
+      const live = artifacts
+        .filter((x) => !deletedArtifacts.has(x.id) && !deleted.has(x.conversation_id))
+        .filter((x) => convs.find((c) => c.id === x.conversation_id)?.incognito !== true)
+        .map(libraryRow)
+        .filter((r) => q.project_id === undefined || (q.project_id === "none" ? r.project_id === null : r.project_id === q.project_id));
+      const words = (q.search ?? "").toLowerCase().split(/\s+/).filter((w) => w !== "");
+      const rows = live
+        .filter((r) => (q.kinds === undefined || q.kinds.length === 0 || q.kinds.includes(r.artifact_type.kind)))
+        .filter((r) => words.every((w) => r.title.toLowerCase().includes(w)))
+        .sort((a, b) =>
+          q.sort === "name"
+            ? a.title.localeCompare(b.title)
+            : q.sort === "created"
+              ? b.created_at.localeCompare(a.created_at)
+              : b.updated_at.localeCompare(a.updated_at),
+        );
+      const from = q.cursor === undefined ? 0 : Number(q.cursor);
+      const limit = q.limit ?? 50;
+      const items = rows.slice(from, from + limit);
+      return { items, next_cursor: from + limit < rows.length ? String(from + limit) : null, total: rows.length, total_unfiltered: live.length };
+    },
+    renameArtifact: async (cid, aid, title) => {
+      const x = findArtifact(cid, aid);
+      const t = title.trim();
+      if (t === "") throw { code: "invalid", message: "An artifact needs a name." };
+      x.title = t;
+      return { id: x.id, conversation_id: cid, artifact_type: x.artifact_type, title: x.title, latest_n: x.versions.at(-1)?.n ?? 0, created_at: x.versions[0]?.created_at ?? iso(), updated_at: iso() };
+    },
+    deleteArtifact: async (cid, aid) => {
+      findArtifact(cid, aid);
+      deletedArtifacts.add(aid);
+      return null;
+    },
+    restoreArtifact: async (_cid, aid) => {
+      deletedArtifacts.delete(aid);
+      return null;
+    },
+    // The browser mock has no save dialog: it behaves as if the person closed it.
+    exportArtifact: async (cid, aid) => {
+      findArtifact(cid, aid);
+      return { status: "cancelled", made_safe: false };
+    },
     // The browser mock has no bridge: every request is refused, as with no grant.
     artifactPermissions: async (_cid, aid) => ({
       grants: artifactGrants.filter((g) => g.id === aid).map(({ id: _, ...g }) => g),
@@ -2168,6 +2252,22 @@ export function createMockApi(): Api {
       artifactGrants = artifactGrants.map((g) => (g.id === aid && g.paused ? { ...g, paused: false, allowed: keep } : g));
       return paused.map((g) => g.capability);
     },
+    artifactSites: async (_cid, aid) => artifactSites.filter((x) => x.id === aid).map(({ id: _, ...x }) => x),
+    artifactAddSite: async (_cid, aid, site, understood) => {
+      if (!understood) throw new Error("Say what this site is for first.");
+      const host = site.trim().replace(/^https:\/\//, "").replace(/[/:].*$/, "").toLowerCase();
+      if (host === "") throw new Error("Type a site name, such as api.example.com.");
+      if (artifactSites.some((x) => x.id === aid && x.host === host)) throw new Error("That site is already on the list.");
+      const added = { id: aid, host, added_at: new Date().toISOString() };
+      artifactSites = [...artifactSites, added];
+      return { host, added_at: added.added_at };
+    },
+    artifactRemoveSite: async (_cid, aid, host) => {
+      const had = artifactSites.some((x) => x.id === aid && x.host === host);
+      artifactSites = artifactSites.filter((x) => !(x.id === aid && x.host === host));
+      return had;
+    },
+    artifactBlockedSites: async () => [],
     artifactClearStorage: async () => 0,
     artifactRenderOpen: async () => ({ render: "mock-render", token: "mock-token" }),
     artifactRenderClose: async () => null,

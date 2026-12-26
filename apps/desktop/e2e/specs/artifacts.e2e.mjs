@@ -30,6 +30,26 @@ function childState() {
   });
 }
 
+/** The slot's box in the main page. */
+function slotRect(slot) {
+  return browser.execute((e) => e.getBoundingClientRect().toJSON(), slot);
+}
+
+/** What sits above and around the slot, level by level, to read a wrong position by. */
+function layoutAbove(slot) {
+  return browser.execute((e) => {
+    const out = [`window scroll ${window.scrollX},${window.scrollY}`];
+    for (let n = e; n !== null; n = n.parentElement) {
+      const r = n.getBoundingClientRect();
+      const around = [...(n.parentElement?.children ?? [])]
+        .map((c) => `${c === n ? "*" : ""}${c.tagName.toLowerCase()}.${String(c.className).slice(0, 28)} ${Math.round(c.getBoundingClientRect().height)}`)
+        .join(" | ");
+      out.push(`${n.tagName.toLowerCase()}.${String(n.className).slice(0, 40)} top ${r.top} height ${r.height} scrollTop ${n.scrollTop} :: ${around}`);
+    }
+    return out;
+  }, slot);
+}
+
 /** Waits until the pane's frame has rendered (the frame's "ready" got through and was accepted). */
 async function frameReady() {
   await browser.waitUntil(
@@ -170,10 +190,27 @@ describe("artifacts", () => {
       timeout: 20_000,
       timeoutMsg: "the artifact webview was never shown",
     });
-    const st = await childState();
-    console.log("artifact webview:", JSON.stringify(st));
+    // The webview follows the slot a frame after the page's layout settles, so read both until
+    // they agree (the 2 px tolerance is unchanged). If they never do, say what the layout above
+    // the slot looks like, then let the checks below fail with the numbers.
+    let st = await childState();
+    let r = await slotRect(slot);
+    const t0 = Date.now();
+    try {
+      await browser.waitUntil(
+        async () => {
+          st = await childState();
+          r = await slotRect(slot);
+          return st.shown != null && Math.abs(st.shown.x - r.x) < 2 && Math.abs(st.shown.y - r.y) < 2;
+        },
+        { timeout: 10_000, interval: 200 },
+      );
+    } catch {
+      console.log("the webview never reached the slot:", JSON.stringify({ shown: st.shown, slot: r }));
+      console.log("layout from the slot up:", JSON.stringify(await layoutAbove(slot), null, 1));
+    }
+    console.log(`artifact webview (agreed after ${Date.now() - t0} ms):`, JSON.stringify(st));
     expect(st.url).toMatch(/^http:\/\/artifact\.localhost\/host\//);
-    const r = await browser.execute((e) => e.getBoundingClientRect().toJSON(), slot);
     expect(Math.abs(st.shown.x - r.x)).toBeLessThan(2);
     expect(Math.abs(st.shown.y - r.y)).toBeLessThan(2);
 
@@ -427,7 +464,7 @@ describe("artifacts", () => {
 
   // ADR-0024 §4: an artifact that asks for storage gets window.almend over its render's port,
   // and every call goes through the app's checks in Rust (on Windows, through the artifact
-  // webview's relay). There's no way to allow it yet, so every call is refused.
+  // webview's relay). A call waits for the person's answer in the pane.
   it("window.almend is there, refuses storage until the person allows it in the pane, then works", async () => {
     await (await byTestId("new-chat")).click();
     await send("Make a storage artifact");
@@ -435,16 +472,11 @@ describe("artifacts", () => {
     await setPane(true);
     const issues = await byTestId("artifact-issues");
     const issueText = () => browser.execute((e) => e.textContent ?? "", issues);
-    await browser
-      .waitUntil(async () => (await issueText()).includes("dn-bridge "), { timeout: 60_000 })
-      .catch(async () => {
-        throw new Error(`the storage artifact never reported; the pane's issues: ${JSON.stringify(await issueText())}`);
-      });
-    const text = await issueText();
-    const json = text.slice(text.indexOf("dn-bridge ") + "dn-bridge ".length);
-    const r = JSON.parse(json.slice(0, json.indexOf("}") + 1));
-    console.log("storage artifact:", JSON.stringify(r));
-    expect(r).toEqual({ almend: "object", port: "undefined", set: "not_allowed", keys: "not_allowed" });
+    // Until the person answers, the page's storage calls are held (or told "awaiting_answer"):
+    // nothing is stored and nothing reports "ok".
+    const allow = await byTestId("artifact-permission-allow-storage");
+    await allow.waitForExist({ timeout: 60_000 });
+    expect(await issueText()).not.toContain('"set":"ok"');
 
     // The pane asks (outside the frame); Allow shows the artifact again, and storage works.
     await (await byTestId("artifact-permission-allow-storage")).click();
@@ -481,8 +513,9 @@ describe("artifacts", () => {
         .catch(async () => {
           throw new Error(`${what}: wanted ${JSON.stringify(want)}; the pane's issues: ${JSON.stringify(await issueText())}`);
         });
-    // No consent yet: refused before any model is asked.
-    await reports({ ask: "not_allowed", ping: false }, "before Allow");
+    // No consent yet: the call is held, or told "awaiting_answer"; never answered by a model.
+    await (await byTestId("artifact-permission-allow-model")).waitForExist({ timeout: 60_000 });
+    expect(JSON.stringify(await last())).not.toContain('"ok"');
     // Allowed: the model answers (the dev fake model quotes the question back).
     await (await byTestId("artifact-permission-allow-model")).click();
     await reports({ ask: "ok", ping: true }, "after Allow");
@@ -491,7 +524,7 @@ describe("artifacts", () => {
     await finalAnswer(2, DONE);
     await setPane(true);
     await (await byTestId("artifact-permissions-changed")).waitForExist({ timeout: 30_000 });
-    await reports({ ask: "not_allowed", ping: false }, "on the model-written version");
+    expect(JSON.stringify(await last())).not.toContain('"ping":true');
     await (await byTestId("artifact-permissions-keep")).click();
     await reports({ ask: "ok", ping: true }, "after Keep");
   });

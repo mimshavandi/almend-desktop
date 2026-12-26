@@ -8,4 +8,6 @@
 
 This repository is licensed under the PolyForm Shield License 1.0.0 ([LICENSE](LICENSE), ADR-0017). By contributing, you license your contribution to the publisher of Almend (currently Mahdi Shavandi; see the [legal notice](docs/legal/impressum.md)) under the Apache License 2.0, and you confirm you have the right to do so (Developer Certificate of Origin: sign off your commits with `git commit -s`). The publisher, or a company that takes over Almend, may then publish it as part of the project under the project's licence.
 
+Code in `commercial/` is under the Elastic License 2.0 ([commercial/LICENSE](commercial/LICENSE)) instead; the same Apache-2.0 grant and sign-off apply to contributions there. Every paid feature in `commercial/` checks the licence before it runs, and a new public function there names the entitlement that gates it or says why it needs none. [docs/licensing.md](docs/licensing.md) explains both licences.
+
 How the code is built, a map of the crates, how to add a provider, a tool or an artifact type, and the testing guide are in [docs/contributing/](docs/contributing/README.md).

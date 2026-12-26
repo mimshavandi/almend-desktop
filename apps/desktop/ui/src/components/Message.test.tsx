@@ -380,12 +380,13 @@ describe("an answer that hit the length limit", () => {
 });
 
 describe("an answer that stopped at its token limit (#1252)", () => {
-  const NOTE = "This answer stopped at its limit of 200,000 tokens.";
+  const ENGLISH = "This answer stopped at its limit of 200,000 tokens.";
+  const NOTE = `stop:token_limit?limit=200000|${ENGLISH}`;
 
   it("says so, as information, with Change limit", () => {
     const open = vi.fn();
     show(msg({ finish_reason: "length", error: NOTE }), [], [], true, open);
-    const note = screen.getByText(NOTE);
+    const note = screen.getByText(ENGLISH);
     // Information, not an error: nothing is announced as an alert.
     expect(note.closest("[role=alert]")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Change limit" }));

@@ -1,4 +1,4 @@
-import { Activity, BadgeCheck, BookMarked, Blocks, Boxes, Cpu, ExternalLink, Info, KeyRound, List, Mic, MonitorSmartphone, Plus, SlidersHorizontal, Sparkles, Trash2, Wrench } from "lucide-react";
+import { Activity, BadgeCheck, BookMarked, Blocks, Boxes, Cpu, ExternalLink, Info, KeyRound, List, Mic, RefreshCw, MonitorSmartphone, Plus, SlidersHorizontal, Sparkles, Trash2, Wrench } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { Api } from "../ipc/commands";
 import { AlmendLockup } from "./AlmendLogo";
@@ -27,8 +27,10 @@ import {
   type ProviderInfo,
   type Settings,
   type SlotInfo,
+  type ThinkingLevel,
   type UpdateCheck,
 } from "../ipc/types";
+import { effectiveLevel, levelsFor, wordFor } from "../thinking";
 import {
   Badge,
   Button,
@@ -477,6 +479,15 @@ function ModelsPage({
             }}
           />
         ))}
+        <ThinkingDefaultRow
+          catalog={catalog}
+          onChange={(level) => {
+            const next = { ...s };
+            if (level === null) delete next.default_thinking;
+            else next.default_thinking = level;
+            onSave(next, "Thinking level for new chats");
+          }}
+        />
       </section>
 
       <Tabs label="Where models come from" idBase="models" items={MODEL_TABS} value={shown} onChange={onTab} />
@@ -623,6 +634,43 @@ function backgroundNote(catalog: ModelCatalog, current: string): ReactNode {
     <InlineMessage tone="warning">
       {name} isn&rsquo;t available any more. Choose another; background jobs wait until then.
     </InlineMessage>
+  );
+}
+
+/**
+ * The thinking level a new chat starts with (#1548). It lists the levels the New chats model has;
+ * a model without any has no row. A chat on another model keeps Auto if that model lacks the level.
+ */
+function ThinkingDefaultRow({
+  catalog,
+  onChange,
+}: {
+  catalog: ModelCatalog;
+  onChange: (level: ThinkingLevel | null) => void;
+}) {
+  const levels = levelsFor(catalog, catalog.settings.slots["chat"] ?? null);
+  if (levels.length === 0) return null;
+  const current = effectiveLevel(catalog.settings.default_thinking ?? null, null, levels);
+  return (
+    <div className="row">
+      <div className="row-main">
+        <label htmlFor="thinking-default" className="row-title">
+          Thinking level for new chats
+        </label>
+        <span id="thinking-default-d" className="dn-help">
+          How much the model thinks before it answers. Each chat can change it. A chat on a model without the level uses Auto.
+        </span>
+      </div>
+      <Select
+        id="thinking-default"
+        value={current ?? ""}
+        groups={[{ label: "", options: levels.map((l) => ({ value: l, label: wordFor(l, levels) })) }]}
+        placeholder="Auto"
+        emptyText=""
+        aria-describedby="thinking-default-d"
+        onValueChange={(v) => onChange(v === "" ? null : (v as ThinkingLevel))}
+      />
+    </div>
   );
 }
 
@@ -798,6 +846,20 @@ export function ProvidersCard({
     }
   };
 
+  const refresh = async (p: ProviderInfo) => {
+    setBusy(`refresh:${p.id}`);
+    try {
+      const c = await api.refreshProviderModels(p.id);
+      onCatalog(c);
+      const failed = c.providers.find((x) => x.id === p.id)?.models_error ?? null;
+      if (failed === null) toast({ tone: "success", title: `${p.name}'s models are up to date.` });
+    } catch (e) {
+      toast({ tone: "error", title: `${p.name}: ${errorMessage(e)}` });
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const removeKey = async (p: ProviderInfo) => {
     setBusy(`remove:${p.id}`);
     try {
@@ -879,6 +941,29 @@ export function ProvidersCard({
                       <span className="dn-help">{use.detail}</span>
                     </span>
                   )}
+                  {p.key === "saved" && p.models_error !== null && (
+                    <InlineMessage
+                      tone="error"
+                      action={
+                        <Button
+                          size="sm"
+                          aria-busy={busy === `refresh:${p.id}`}
+                          onClick={() => {
+                            if (busy === null) void refresh(p);
+                          }}
+                        >
+                          Retry
+                        </Button>
+                      }
+                    >
+                      {p.models_error}
+                    </InlineMessage>
+                  )}
+                  {p.models_listing && (
+                    <span className="dn-help" role="status">
+                      Listing {p.name}'s models…
+                    </span>
+                  )}
                 </div>
                 <div className="compact-icons">
                   <IconButton
@@ -898,6 +983,18 @@ export function ProvidersCard({
                       }}
                     >
                       <Activity {...ICON} aria-hidden="true" />
+                    </IconButton>
+                  )}
+                  {p.key === "saved" && (
+                    <IconButton
+                      size="sm"
+                      label={`Refresh ${p.name}'s models`}
+                      aria-busy={busy === `refresh:${p.id}`}
+                      onClick={() => {
+                        if (busy === null) void refresh(p);
+                      }}
+                    >
+                      <RefreshCw {...ICON} aria-hidden="true" />
                     </IconButton>
                   )}
                   {models > 0 && (

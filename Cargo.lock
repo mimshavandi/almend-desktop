@@ -1687,9 +1687,15 @@ dependencies = [
 name = "dn-docs"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
+ "dn-sandbox",
  "flate2",
  "pdf-extract",
  "quick-xml",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sysinfo",
  "thiserror 2.0.21",
  "unicode-normalization",
  "zip",
@@ -1803,6 +1809,7 @@ dependencies = [
  "dn-secrets",
  "reqwest",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.11.1",
