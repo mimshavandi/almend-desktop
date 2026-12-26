@@ -1691,6 +1691,22 @@ describe("App", () => {
       await waitFor(() => expect(chatThinking.get("id-1")).toBe("off"));
     });
 
+    it("Auto picked for a new chat beats the default, on screen and when the chat is made", async () => {
+      const { api, chatThinking } = fakeApi();
+      withLevels(api);
+      await withDefault(api, "high");
+      render(<App api={api} />);
+      await screen.findByRole("button", { name: "Thinking level, High" });
+      const menu = await openThinking();
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /^Auto/ }));
+      expect(await screen.findByRole("button", { name: "Thinking level, Auto" })).toBeTruthy();
+      const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+      fireEvent.change(box, { target: { value: "hi" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      await screen.findByTestId("run-progress");
+      expect(chatThinking.has("id-1")).toBe(false);
+    });
+
     it("the button still shows the default after the chat is made with it", async () => {
       const { api, chatThinking } = fakeApi();
       withLevels(api);

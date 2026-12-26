@@ -190,6 +190,9 @@ function Shell({
   // The thinking level chosen for the open chat (#1548); null = none chosen (Auto, or the default
   // for a chat that isn't made yet).
   const [thinking, setThinking] = useState<ThinkingLevel | null>(null);
+  // A chat that isn't made yet, where the person picked Auto on purpose: the default for new chats
+  // doesn't apply to it.
+  const [autoPicked, setAutoPicked] = useState(false);
   // Counts the person's picks in the open chat: a slower read of the saved level doesn't undo one.
   const thinkingPicks = useRef(0);
   // Which answers of the open chat were written with a skill (message id → label).
@@ -613,6 +616,7 @@ function Shell({
       void refreshArtifacts(id);
       setSkill(null);
       setThinking(null);
+      setAutoPicked(false);
       setThinkingStuck(false);
       thinkingPicks.current = 0;
       setAnswerSkills({});
@@ -909,9 +913,10 @@ function Shell({
           const c = await api.createConversation(newChatProject, pendingModel);
           id = c.id;
           if (skill !== null) await api.setChatSkill(id, skill);
-          const level = startingLevel(thinking, catalog, pendingModel ?? chatModel(catalog, devFake));
+          const level = autoPicked ? null : startingLevel(thinking, catalog, pendingModel ?? chatModel(catalog, devFake));
           if (level !== null) await api.setChatThinking(id, level);
           setThinking(level);
+          setAutoPicked(false);
           dispatch({ kind: "open", conversationId: id, messages: [] });
           dispatch({ kind: "sending" });
         }
@@ -937,6 +942,7 @@ function Shell({
       noteAnswerSkill,
       pendingModel,
       thinking,
+      autoPicked,
       catalog,
       devFake,
     ],
@@ -1509,7 +1515,7 @@ function Shell({
   const modelLevels = levelsFor(catalog, chatModelRef);
   const shownLevel = effectiveLevel(
     thinking,
-    chat.conversationId === null ? (catalog?.settings.default_thinking ?? null) : null,
+    chat.conversationId === null && !autoPicked ? (catalog?.settings.default_thinking ?? null) : null,
     modelLevels,
   );
   const chooseThinking = async (level: ThinkingLevel | null) => {
@@ -1520,7 +1526,10 @@ function Shell({
     setAnnounce(
       `Thinking level: ${level === null ? "Auto" : wordFor(level, modelLevels)}. It applies from the next answer.`,
     );
-    if (id === null) return;
+    if (id === null) {
+      setAutoPicked(level === null);
+      return;
+    }
     try {
       await api.setChatThinking(id, level);
     } catch (e) {
@@ -1574,15 +1583,16 @@ function Shell({
   const adoptAttachedChat = useCallback(
     async (id: Id) => {
       if (skill !== null) await api.setChatSkill(id, skill);
-      const level = startingLevel(thinking, catalog, pendingModel ?? chatModel(catalog, devFake));
+      const level = autoPicked ? null : startingLevel(thinking, catalog, pendingModel ?? chatModel(catalog, devFake));
       if (level !== null) await api.setChatThinking(id, level);
       setThinking(level);
+      setAutoPicked(false);
       // Set when add_chat_files created the chat (#944).
       setPendingModel(null);
       dispatch({ kind: "open", conversationId: id, messages: [] });
       void refreshConversations();
     },
-    [api, skill, thinking, catalog, devFake, pendingModel, refreshConversations],
+    [api, skill, thinking, autoPicked, catalog, devFake, pendingModel, refreshConversations],
   );
   const attachments = useChatFiles({
     api,

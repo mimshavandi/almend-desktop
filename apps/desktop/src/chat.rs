@@ -488,7 +488,7 @@ fn send_turn(
     // The project search's embedding model runs here, before the database is taken (#1083).
     let search = crate::knowledge::prepare_search(state, conversation_id, Some(&text))?;
     // Before any write, like the skill: a level that can't be read stops the turn with a message.
-    let (thinking, thinking_dropped) = turn_thinking(state, conversation_id, &model)?;
+    let (thinking, thinking_dropped) = turn_thinking(state, conversation_id, &model, false)?;
     let (user, assistant, title, history, skill, read, grants_reset, outcome) = {
         let db = state.db()?;
         let conv = store::get_conversation(&db, conversation_id)?;
@@ -630,7 +630,13 @@ pub fn regenerate(
     let (model, backend) = model_for_turn(state, conversation_id, only_for_this_turn.clone())?;
     let mode = ArtifactMode::for_model(state, &model);
     let search = crate::knowledge::prepare_search(state, conversation_id, None)?;
-    let (thinking, thinking_dropped) = turn_thinking(state, conversation_id, &model)?;
+    // With versions on, a retry with another model leaves the chat on its own model.
+    let chat_keeps_its_model = only_for_this_turn.is_some() && {
+        let db = state.db()?;
+        store::versions_on(&db)?
+    };
+    let (thinking, thinking_dropped) =
+        turn_thinking(state, conversation_id, &model, chat_keeps_its_model)?;
     let (assistant, history, skill, read, grants_reset) = {
         let db = state.db()?;
         let msgs = store::list_messages(&db, conversation_id)?;
@@ -773,16 +779,24 @@ fn turn_skill(
 /// The thinking level for the next answer: the chat's own choice, else `None` (Auto: the
 /// reasoning policy decides). A level `model` doesn't have is never sent: it is forgotten and
 /// returned second, so the turn says so. A saved level that can't be read refuses the turn.
+/// `chat_keeps_its_model`: a one-off retry with another model, which changes nothing stored.
 fn turn_thinking(
     state: &AppState,
     conversation_id: Id,
     model: &ModelRef,
+    chat_keeps_its_model: bool,
 ) -> IpcResult<(
     Option<dn_core::chat::ThinkingLevel>,
     Option<dn_core::chat::ThinkingLevel>,
 )> {
     let db = state.db()?;
     let level = crate::chat_thinking::read(&db, conversation_id)?;
+    if chat_keeps_its_model {
+        // A retry with another model, for that answer only: the chat's level stays as it is, and
+        // this answer goes out without it when its model has no such level.
+        let sent = level.filter(|l| crate::models::thinking_levels_of(model).contains(l));
+        return Ok((sent, None));
+    }
     let dropped = crate::chat_thinking::drop_unlisted(&db, conversation_id, model)?;
     Ok(if dropped.is_some() {
         (None, dropped)
@@ -4841,6 +4855,29 @@ mod tests {
         wait_idle(&st, conv).await;
         drop(events);
         assert_eq!(sent(&rec), [None, Some(High), Some(Low), Some(High)]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_retry_with_a_model_that_lacks_the_level_sends_none_and_keeps_the_chats_level() {
+        use dn_core::chat::ThinkingLevel::High;
+        let (st, conv, rec) = thinking_state();
+        force_versions(&st, true);
+        crate::chat_thinking::set_chat_thinking(&st.db().unwrap(), conv, Some(High)).unwrap();
+        turn(&st, conv, "hi").await;
+        let (events, s) = sink();
+        let retried = regenerate(&st, conv, Some(PLAIN), s).unwrap();
+        wait_idle(&st, conv).await;
+        drop(events);
+        // That one answer goes out without a level; nothing is said, and the chat is unchanged.
+        assert_eq!(sent(&rec), [Some(High), None]);
+        assert_eq!(retried.thinking_dropped, None);
+        assert_eq!(
+            crate::chat_thinking::chat_thinking(&st.db().unwrap(), conv).unwrap(),
+            Some(High)
+        );
+        // The next answer on the chat's own model is High again.
+        turn(&st, conv, "again").await;
+        assert_eq!(sent(&rec), [Some(High), None, Some(High)]);
     }
 
     #[tokio::test(flavor = "multi_thread")]
