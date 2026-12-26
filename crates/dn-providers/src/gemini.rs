@@ -168,6 +168,8 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
     let result: Result<(), CoreError> = async {
         let model = inner.model_id(&req)?;
         thinking::chosen(ProviderKind::Gemini, &id, &model, &req)?;
+        let sent = body(&inner, &model, &req);
+        let level = thinking::gemini_sent(&model, &sent);
         let resp = http::send(Call {
             client: &inner.client,
             provider_id: &id,
@@ -177,8 +179,18 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
                 inner.base
             ),
             headers: headers(&inner, "text/event-stream"),
-            body: Some(body(&inner, &model, &req)),
-            optional: OPTIONAL.to_vec(),
+            body: Some(sent),
+            // A model with levels takes thinkingConfig, so a refusal of it is an error, never a
+            // silent retry without it (the level sent is the one `Usage.thinking` reports).
+            optional: if thinking::thinking_levels(ProviderKind::Gemini, &model).is_empty() {
+                OPTIONAL.to_vec()
+            } else {
+                OPTIONAL
+                    .iter()
+                    .filter(|p| p.path != "generationConfig.thinkingConfig")
+                    .cloned()
+                    .collect()
+            },
             first_byte: inner.cfg.first_byte_timeout,
         })
         .await?;
@@ -271,6 +283,7 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
         {
             emit(&tx, StreamEvent::SearchSuggestions { html: html.into() }).await?;
         }
+        usage.thinking = level;
         send_done(&tx, finish, usage).await;
         Ok(())
     }

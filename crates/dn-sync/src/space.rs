@@ -15,11 +15,15 @@
 //!
 //! - [`change`]: space changes, which name the chain head they were made under (§5.1).
 //! - [`verdict`]: how every member device judges every change against the chain (§7, §8).
-//!
-//! Requests to the steward and removal (§6) build on this.
+//! - [`request`]: requests to the steward, its checks, answers and refusals (§3).
+//! - [`removal`]: removing a member or device, and leaving (§6).
+//! - [`marks`]: urgent removal, before the steward confirms (Amendment A2).
 
 pub mod chain;
 pub mod change;
+pub mod marks;
+pub mod removal;
+pub mod request;
 pub mod verdict;
 
 pub use chain::{Chain, CutoffAt, Device, Entry, Event, Member, StewardChain};

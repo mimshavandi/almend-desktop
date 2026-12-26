@@ -127,6 +127,8 @@ pub fn for_message(conn: &Connection, message_id: Id) -> Result<Option<RunResult
                     draft_tokens: row.get(9)?,
                     draft_accepted_tokens: row.get(10)?,
                     reasoning_tokens: row.get(15)?,
+                    // Not stored in run_results yet.
+                    thinking: None,
                 },
                 wall_ms: row.get::<_, i64>(11)?.max(0) as u64,
                 first_token_ms: row.get::<_, Option<i64>>(12)?.map(|t| t.max(0) as u64),
@@ -213,6 +215,7 @@ mod tests {
             draft_tokens: 0,
             draft_accepted_tokens: 0,
             reasoning_tokens: 25,
+            thinking: None,
         };
         r.first_token_ms = Some(120);
         r.dropped = vec![Dropped {

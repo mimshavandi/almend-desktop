@@ -343,6 +343,7 @@ kbd { font-family: var(--dn-font-sans); font-size: var(--dn-text-xs); color: var
 .msg-user:hover .msg-user-actions, .msg-user-actions:focus-within, .msg-user.is-pinned .msg-user-actions { opacity: 1; }
 .msg-versions { display: inline-flex; align-items: center; gap: var(--dn-space-1); margin-right: var(--dn-space-2); }
 .msg-versions-count { font-variant-numeric: tabular-nums; }
+.retry-split { display: inline-flex; align-items: center; }
 .msg-fork { color: var(--dn-color-text-muted); font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); margin-left: var(--dn-space-1); }
 .msg-time { margin-right: var(--dn-space-1); font-variant-numeric: tabular-nums; }
 .msg-time:focus-visible, .msg-fork:focus-visible { outline: 2px solid var(--dn-color-focus); outline-offset: 2px; border-radius: var(--dn-radius-sm); }
@@ -366,7 +367,9 @@ kbd { font-family: var(--dn-font-sans); font-size: var(--dn-text-xs); color: var
 .fixrow-line { display: flex; align-items: center; gap: var(--dn-space-2); }
 .fixrow-details summary { cursor: pointer; width: fit-content; }
 .fixrow-details pre { margin: var(--dn-space-2) 0 0; max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--dn-font-mono); font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); }
-.msg-assistant { display: grid; gap: var(--dn-space-2); }
+/* One column that may shrink to the chat column: an `auto` column grew to the widest code line
+   in the answer and made the message list scroll sideways (#1537). */
+.msg-assistant { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--dn-space-2); }
 /* A step with nothing to show (its artifact cards sit on another step) leaves no gap. */
 .msg-assistant:empty { display: none; }
 .msg-body { overflow-wrap: anywhere; }
@@ -385,6 +388,19 @@ kbd { font-family: var(--dn-font-sans); font-size: var(--dn-text-xs); color: var
 /* The slot for the line under an answer that is being written: its height stays, so the line coming and going moves nothing. */
 .run-note { display: block; min-height: var(--dn-hit-target); }
 .run-quiet { color: var(--dn-color-text); font-weight: var(--dn-weight-medium); }
+/* Under an answer: Reasoning and What it did (#1544). Closed by default; nothing moves. */
+.answer-detail { margin-top: var(--dn-space-2); font-size: var(--dn-text-sm); }
+.answer-detail > summary { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-1) var(--dn-space-2); min-height: var(--dn-hit-target); cursor: pointer; list-style: none; }
+.answer-detail > summary::-webkit-details-marker { display: none; }
+.answer-detail > summary:focus-visible { outline: 2px solid var(--dn-color-focus); outline-offset: 2px; border-radius: var(--dn-radius-sm); }
+.answer-detail-title { color: var(--dn-color-text); font-weight: var(--dn-weight-medium); }
+.answer-detail:dir(rtl) > summary .answer-chevron { transform: scaleX(-1); }
+.answer-detail[open] > summary .answer-chevron { transform: rotate(90deg); }
+.answer-notes:focus-visible { outline: 2px solid var(--dn-color-focus); outline-offset: 2px; }
+.answer-notes { margin: 0 0 var(--dn-space-2); padding: var(--dn-space-2) var(--dn-space-3); max-height: calc(var(--dn-space-16) * 5); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--dn-color-text-muted); border-inline-start: 2px solid var(--dn-color-border); }
+.answer-steps { margin: 0 0 var(--dn-space-2); padding-inline-start: var(--dn-space-6); display: grid; gap: var(--dn-space-1); }
+.answer-steps .dn-help { display: block; overflow-wrap: anywhere; }
+.answer-step-name { font-family: var(--dn-font-mono); color: var(--dn-color-text); overflow-wrap: anywhere; }
 /* SummaryMarker (ADR-0020 §3): a full-width divider where the model reads a summary. */
 .summary-marker { display: grid; gap: var(--dn-space-2); }
 .summary-divider { display: flex; align-items: center; gap: var(--dn-space-2); font-size: var(--dn-text-xs); color: var(--dn-color-text-muted); }
@@ -400,17 +416,20 @@ kbd { font-family: var(--dn-font-sans); font-size: var(--dn-text-xs); color: var
   animation: dn-blink 1s steps(2) infinite;
 }
 @keyframes dn-blink { 50% { opacity: 0; } }
-.msg-footer { display: flex; align-items: center; gap: var(--dn-space-1); opacity: 0; transition: opacity var(--dn-motion-fast) var(--dn-motion-ease); }
+.msg-footer { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-1); opacity: 0; transition: opacity var(--dn-motion-fast) var(--dn-motion-ease); }
 .msg-assistant:hover .msg-footer, .msg-footer:focus-within, .msg-assistant:last-child .msg-footer { opacity: 1; }
-.msg-footer .dn-badge { margin-left: var(--dn-space-1); }
+/* A long model name wraps inside a narrow chat column instead of widening it. */
+.msg-footer .dn-badge { margin-left: var(--dn-space-1); max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 
 .md > :first-child { margin-top: 0; }
-.md > :last-child { margin-bottom: 0; }
-.md p, .md ul, .md ol, .md blockquote, .md pre, .md table { margin: 0 0 var(--dn-space-3); }
+.md > :last-child, .md > .md-table:last-child { margin-bottom: 0; }
+.md p, .md ul, .md ol, .md blockquote, .md pre, .md .md-table { margin: 0 0 var(--dn-space-3); }
 .md h1, .md h2, .md h3 { font-size: var(--dn-text-lg); line-height: var(--dn-leading-lg); font-weight: var(--dn-weight-semibold); margin: var(--dn-space-4) 0 var(--dn-space-2); }
 .md blockquote { border-left: 2px solid var(--dn-color-border-strong); padding-left: var(--dn-space-3); color: var(--dn-color-text-muted); }
 .md a { color: var(--dn-color-accent-text); }
-.md table { border-collapse: collapse; }
+/* A table wider than the column scrolls in its own box (markdown.ts wraps it). */
+.md-table { max-width: 100%; overflow-x: auto; }
+.md table { border-collapse: collapse; overflow-wrap: normal; }
 .md th, .md td { border: 1px solid var(--dn-color-border); padding: var(--dn-space-1) var(--dn-space-2); }
 .md :not(pre) > code { background: var(--dn-color-code-bg); border-radius: var(--dn-radius-sm); padding: 0 var(--dn-space-1); }
 pre.code {
@@ -619,6 +638,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .artifact-tab span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .artifact-tab:focus-visible, .artifact-tab-close:focus-visible { outline: 2px solid var(--dn-color-focus); outline-offset: -2px; }
 .artifact-host { min-width: 0; }
+.artifact-keys-hint { margin: 0; padding: var(--dn-space-1) var(--dn-space-3); font-size: var(--dn-text-sm); color: var(--dn-color-text-muted); }
 
 /* ArtifactPermissions (ADR-0024 §4): drawn by the app in the view's slots, outside the frame. */
 .ap-notice { display: grid; gap: var(--dn-space-2); padding: var(--dn-space-3); border-bottom: 1px solid var(--dn-color-border); background: var(--dn-color-surface-sunken); }
@@ -702,9 +722,11 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .row-note-offer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--dn-space-2) var(--dn-space-4); }
 .row-note-offer > .dn-help { flex: 1 1 calc(var(--dn-space-16) * 4); }
 /* A provider's models under its key, each with "Set as default" (#219). */
-.provider-models { list-style: none; margin: 0; padding: 0 0 0 var(--dn-space-4); }
+.provider-models, .dn-dialog-body .provider-models { list-style: none; margin: 0; padding: 0; }
 /* One model of a provider (#1138): name and size, the Default for… menu at the end, then its web search line. */
 .provider-models > .model-row { display: grid; gap: var(--dn-space-2); padding: var(--dn-space-3) 0; border-top: 1px solid var(--dn-color-border); }
+/* Dividers go between models only: the note above the first one already sets it apart. */
+.provider-models > .model-row:first-child { border-top: 0; padding-top: 0; }
 .model-row-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--dn-space-2) var(--dn-space-4); }
 .model-row-name { flex: 1 1 calc(var(--dn-space-16) * 4); min-width: 0; display: grid; gap: calc(var(--dn-space-1) / 2); overflow-wrap: anywhere; }
 .model-row-head > .row-actions { padding-top: 0; }
@@ -722,8 +744,16 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .free-plan-region { border: 0; padding: 0; margin: 0; display: grid; gap: var(--dn-space-1); }
 /* A model's context size (design ContextSize). */
 .context-size { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-2); }
-.context-size-form { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--dn-space-2); }
-.context-size-unit { color: var(--dn-color-text-muted); font-size: var(--dn-text-sm); padding-top: var(--dn-space-8); }
+.context-size { flex-direction: column; align-items: flex-start; }
+.context-size:not(:has(.context-size-form)) { flex-direction: row; align-items: center; }
+/* The label above, then the field, "tokens" and Save on one line, then the help under them (design ContextSize). */
+.context-size-form { display: grid; grid-template-columns: minmax(0, calc(var(--dn-space-16) * 4)) auto 1fr; align-items: center; gap: var(--dn-space-1) var(--dn-space-2); width: 100%; }
+.context-size-form > .dn-field { display: contents; }
+.context-size-form > .dn-field > label { grid-column: 1 / -1; grid-row: 1; }
+.context-size-form > .dn-field > input { grid-column: 1; grid-row: 2; min-width: 0; }
+.context-size-form > .dn-field > .dn-field-help, .context-size-form > .dn-field > .dn-field-error { grid-column: 1 / -1; grid-row: 3; }
+.context-size-unit { grid-column: 2; grid-row: 2; color: var(--dn-color-text-muted); font-size: var(--dn-text-sm); }
+.context-size-form > .dn-btn { grid-column: 3; grid-row: 2; justify-self: start; }
 .card-subhead { font-size: var(--dn-text-sm); line-height: var(--dn-leading-sm); font-weight: var(--dn-weight-semibold); margin-top: var(--dn-space-2); }
 .data-flow { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--dn-space-3); }
 .data-flow li { display: grid; gap: calc(var(--dn-space-1) / 2); }
@@ -1048,6 +1078,9 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .dn-dialog-medium { width: min(calc(var(--dn-space-16) * 9), calc(100vw - var(--dn-space-8))); max-width: none; }
 .dn-dialog-head { display: flex; align-items: center; justify-content: space-between; gap: var(--dn-space-3); }
 .dn-dialog-large .dn-dialog-body { overflow-y: auto; min-height: 0; color: var(--dn-color-text); align-content: start; }
+/* The scroll bar gets its own lane, so it never covers the controls at the right edge, and the first
+   and last lines (a note's border, a focus ring) aren't cut by the scroll area's edge. */
+.dn-dialog-large .dn-dialog-body { scrollbar-gutter: stable; padding: var(--dn-space-1) var(--dn-space-2) var(--dn-space-1) 0; }
 @media (max-width: 720px) {
   .dn-dialog-large, .dn-dialog-medium { inset: 0; transform: none; width: 100vw; height: 100vh; max-height: none; border-radius: 0; }
 }
@@ -1060,6 +1093,16 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .node-devices { list-style: none; margin: 0; padding: 0; }
 .node-device { display: flex; flex-direction: row; gap: var(--dn-space-3); align-items: center; }
 .node-actions { display: flex; flex-wrap: wrap; gap: var(--dn-space-2); }
+/* Settings › Plan (#1486, design PlanSettings) */
+.plan-card h2 { display: flex; align-items: center; gap: var(--dn-space-2); }
+.plan-card .pl-lead { margin: 0; }
+.plan-facts { display: grid; grid-template-columns: max-content 1fr; gap: var(--dn-space-2) var(--dn-space-4); margin: var(--dn-space-2) 0 0; }
+.plan-facts dt { color: var(--dn-color-text-muted); }
+.plan-facts dd { margin: 0; }
+.plan-adds { margin: 0; padding-inline-start: var(--dn-space-5); display: grid; gap: var(--dn-space-2); }
+.plan-actions, .plan-code-links { display: flex; flex-wrap: wrap; gap: var(--dn-space-2); }
+.plan-licence-text { padding: var(--dn-space-2) var(--dn-space-3); border: 1px solid var(--dn-color-border-strong); border-radius: var(--dn-radius-md); background: var(--dn-color-surface); color: var(--dn-color-text); font-family: var(--dn-font-mono); font-size: var(--dn-text-sm); resize: vertical; }
+.plan-file { align-self: flex-start; cursor: pointer; }
 .node-device > svg { color: var(--dn-color-text-muted); flex: none; }
 .pd-numbers { font-family: var(--dn-font-mono); font-size: var(--dn-text-xl); line-height: var(--dn-leading-xl); letter-spacing: 0.08em; text-align: center; padding: var(--dn-space-4); border-radius: var(--dn-radius-lg); background: var(--dn-color-surface-sunken); margin: 0; }
 .pd-live { color: var(--dn-color-text-muted); }
@@ -1119,7 +1162,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 
 /* Settings › Memory (MemorySettings) */
 .memory-text { white-space: pre-wrap; overflow-wrap: anywhere; }
-.memory-clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.memory-oneline { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .memory-form { display: grid; gap: var(--dn-space-3); }
 .memory-form textarea { width: 100%; resize: vertical; }
 .memory-form-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--dn-space-3); }
@@ -1185,7 +1228,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .tour-item-label { font-size: var(--dn-text-sm); line-height: var(--dn-leading-sm); }
 .tour-done .tour-item-label { color: var(--dn-color-text-muted); }
 .tour-item.is-active .tour-item-label { font-weight: var(--dn-weight-semibold); }
-.tour-teams { font-size: var(--dn-text-xs); color: var(--dn-color-accent-text); }
+.tour-plan { font-size: var(--dn-text-xs); color: var(--dn-color-accent-text); }
 
 /* driver.js draws the coachmark; it wears the app's tokens and keeps its own placement. */
 .driver-popover.tour-coachmark {

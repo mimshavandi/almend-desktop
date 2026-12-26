@@ -11,7 +11,9 @@ export type FrameMessage =
   | { type: "ready" }
   | { type: "size"; width: number; height: number }
   | { type: "issue"; issue: SandboxIssue }
-  | { type: "key"; key: KeyPress };
+  | { type: "key"; key: KeyPress }
+  /** The page asked to hear key presses (it added a keydown, keyup or keypress listener). */
+  | { type: "keys" };
 
 /**
  * A key pressed inside the frame that the app may act on: Escape, or a combination with Ctrl or
@@ -69,6 +71,8 @@ export function parseFrameMessage(data: unknown, nonce: string): FrameMessage | 
       if (detail) issue.detail = detail;
       return { type: "issue", issue };
     }
+    case "keys":
+      return { type: "keys" };
     case "key": {
       const k = d["key"];
       if (typeof k !== "object" || k === null) return null;

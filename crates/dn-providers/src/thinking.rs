@@ -1,6 +1,8 @@
 //! The thinking levels each hosted model really accepts, for the per-chat thinking level
-//! (`ChatRequest::thinking`). Lists come from each vendor's published per-model tables; a
-//! level not in a model's list is refused before anything is sent, never changed quietly.
+//! (`ChatRequest::thinking`). Anthropic's and Google's lists follow their per-model tables;
+//! OpenAI publishes none for every model, so its lists keep to the efforts its reasoning
+//! guide documents. A level not in a model's list is refused before anything is sent,
+//! never changed quietly.
 
 use crate::adapter::ProviderKind;
 use crate::anthropic::{ClaudeThinking, claude_thinking};
@@ -8,6 +10,7 @@ use crate::http::unavailable;
 use crate::policy::is_reasoning_model;
 use dn_core::CoreError;
 use dn_core::chat::{ChatRequest, ThinkingLevel};
+use serde_json::Value;
 
 use ThinkingLevel::*;
 
@@ -27,7 +30,7 @@ pub fn thinking_levels(kind: ProviderKind, model_id: &str) -> Vec<ThinkingLevel>
         },
         // `none` and `minimal` aren't confirmed per model by OpenAI's current pages, so
         // they aren't offered (see `policy::OPENAI_LOWEST_EFFORT`).
-        ProviderKind::OpenAi if is_reasoning_model(&m) => vec![Low, Medium, High],
+        ProviderKind::OpenAi => openai_efforts(&m).to_vec(),
         ProviderKind::Gemini if is_reasoning_model(&m) => {
             let rest = m.strip_prefix("gemini-").unwrap_or(&m);
             if gemini_major(rest) >= 3 {
@@ -48,6 +51,81 @@ pub fn thinking_levels(kind: ProviderKind, model_id: &str) -> Vec<ThinkingLevel>
             }
         }
         _ => vec![],
+    }
+}
+
+fn named(s: &str) -> Option<ThinkingLevel> {
+    Some(match s {
+        "minimal" => Minimal,
+        "low" => Low,
+        "medium" => Medium,
+        "high" => High,
+        "max" => Max,
+        _ => return None,
+    })
+}
+
+/// The level an Anthropic request body was sent with (`Usage.thinking`). Adaptive thinking
+/// without an effort runs at Anthropic's default, high; a budget without a chosen level is
+/// the configured budget, medium.
+pub(crate) fn anthropic_sent(
+    model: &str,
+    body: &Value,
+    chosen: Option<ThinkingLevel>,
+) -> Option<ThinkingLevel> {
+    if claude_thinking(model) == ClaudeThinking::None {
+        return None;
+    }
+    match body["thinking"]["type"].as_str() {
+        None | Some("disabled") => Some(Off),
+        Some("enabled") => Some(chosen.unwrap_or(Medium)),
+        Some(_) => match body["output_config"]["effort"].as_str() {
+            None => Some(High),
+            Some(e) => named(e),
+        },
+    }
+}
+
+/// The level an OpenAI Responses body was sent with.
+pub(crate) fn responses_sent(body: &Value) -> Option<ThinkingLevel> {
+    body["reasoning"]["effort"].as_str().and_then(named)
+}
+
+/// The level a Gemini body was sent with. Gemini 3 without a level runs at its default,
+/// high; 2.5 budgets map back to the levels they were sent for (128 is 2.5 Pro's lowest).
+pub(crate) fn gemini_sent(model: &str, body: &Value) -> Option<ThinkingLevel> {
+    if thinking_levels(ProviderKind::Gemini, model).is_empty() {
+        return None;
+    }
+    let c = &body["generationConfig"]["thinkingConfig"];
+    if let Some(l) = c["thinkingLevel"].as_str() {
+        return named(l);
+    }
+    match c["thinkingBudget"].as_i64() {
+        None if c["includeThoughts"] == true => Some(High),
+        None => None,
+        Some(0) => Some(Off),
+        Some(-1) => Some(Medium),
+        Some(n) if n <= 1024 => Some(Low),
+        Some(_) => Some(High),
+    }
+}
+
+/// The reasoning efforts an OpenAI model takes, lowest first. o1-mini, o1-preview and the
+/// gpt-5 chat models take none; gpt-5-pro takes only high.
+pub(crate) fn openai_efforts(model_id: &str) -> &'static [ThinkingLevel] {
+    let m = model_id.to_ascii_lowercase();
+    let m = m.rsplit('/').next().unwrap_or(&m);
+    if !is_reasoning_model(m)
+        || m.starts_with("o1-mini")
+        || m.starts_with("o1-preview")
+        || m.starts_with("gpt-5-chat")
+    {
+        &[]
+    } else if m.starts_with("gpt-5-pro") {
+        &[High]
+    } else {
+        &[Low, Medium, High]
     }
 }
 
@@ -85,11 +163,23 @@ pub(crate) fn chosen(
         return Ok(None);
     };
     let name = level_name(level);
-    if !thinking_levels(kind, model_id).contains(&level) {
-        return Err(unavailable(
+    let levels = thinking_levels(kind, model_id);
+    if !levels.contains(&level) {
+        let message = if levels.is_empty() {
             format!(
-                "{model_id} can't think at the level \"{name}\". Choose another thinking level for this chat."
-            ),
+                "{model_id} has no thinking control, so it can't take the level \"{name}\". \
+                 Turn the thinking level off for this chat (Auto)."
+            )
+        } else {
+            let names: Vec<&str> = levels.iter().map(|&l| level_name(l)).collect();
+            format!(
+                "{model_id} can't think at the level \"{name}\"; it takes {}. Choose one of \
+                 those for this chat.",
+                names.join(", ")
+            )
+        };
+        return Err(unavailable(
+            message,
             format!("{provider_id}: thinking level {name} not accepted by {model_id}"),
             vec![],
         ));
@@ -119,6 +209,79 @@ pub(crate) fn gemini_major(rest: &str) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_level_sent_is_read_back_from_the_body() {
+        use serde_json::json;
+        let a = |m, b| anthropic_sent(m, &b, None);
+        assert_eq!(a("claude-3-5-haiku", json!({})), None);
+        assert_eq!(a("claude-sonnet-4-5", json!({})), Some(Off));
+        assert_eq!(
+            a(
+                "claude-sonnet-4-5",
+                json!({"thinking": {"type": "enabled"}})
+            ),
+            Some(Medium)
+        );
+        assert_eq!(
+            a("claude-opus-4-7", json!({"thinking": {"type": "disabled"}})),
+            Some(Off)
+        );
+        assert_eq!(
+            a(
+                "claude-sonnet-5-5",
+                json!({"thinking": {"type": "adaptive"}})
+            ),
+            Some(High)
+        );
+        assert_eq!(
+            a(
+                "claude-sonnet-5-5",
+                json!({"thinking": {"type": "adaptive"}, "output_config": {"effort": "low"}})
+            ),
+            Some(Low)
+        );
+        assert_eq!(
+            responses_sent(&json!({"reasoning": {"effort": "low"}})),
+            Some(Low)
+        );
+        assert_eq!(responses_sent(&json!({})), None);
+        let g = |m, c| gemini_sent(m, &json!({"generationConfig": {"thinkingConfig": c}}));
+        assert_eq!(
+            g(
+                "gemini-3-flash-preview",
+                json!({"thinkingLevel": "minimal"})
+            ),
+            Some(Minimal)
+        );
+        assert_eq!(
+            g("gemini-3-pro-preview", json!({"includeThoughts": true})),
+            Some(High)
+        );
+        assert_eq!(
+            g("gemini-2.5-flash", json!({"thinkingBudget": 0})),
+            Some(Off)
+        );
+        assert_eq!(
+            g("gemini-2.5-pro", json!({"thinkingBudget": 128})),
+            Some(Low)
+        );
+        assert_eq!(
+            g(
+                "gemini-2.5-flash",
+                json!({"includeThoughts": true, "thinkingBudget": -1})
+            ),
+            Some(Medium)
+        );
+        assert_eq!(
+            g(
+                "gemini-2.5-pro",
+                json!({"includeThoughts": true, "thinkingBudget": 32768})
+            ),
+            Some(High)
+        );
+        assert_eq!(g("gemini-1.5-pro", json!({})), None);
+    }
 
     #[test]
     fn always_on_is_a_list_without_off() {

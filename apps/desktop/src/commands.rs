@@ -626,10 +626,14 @@ pub async fn send_block_action(
 pub async fn regenerate(
     state: AppStateRef<'_>,
     conversation_id: Id,
+    model: Option<String>,
     on_event: Channel<ChatEvent>,
 ) -> IpcResult<TurnStarted> {
     let sink = channel_sink(on_event);
-    blocking(&state, move |s| chat::regenerate(s, conversation_id, sink)).await
+    blocking(&state, move |s| {
+        chat::regenerate(s, conversation_id, model.as_deref(), sink)
+    })
+    .await
 }
 
 /// Edits a sent message and answers it again (ADR-0007 Amendment A).
@@ -701,6 +705,26 @@ pub async fn stop_everything_watch(
     Ok(())
 }
 
+/// The page's subscription to the menu's **Close Window** (macOS, ⌘W): each message asks what
+/// ⌘W does now. A new subscription replaces the old one.
+#[tauri::command]
+pub async fn close_window_watch(
+    requests: State<'_, crate::menu::CloseRequests>,
+    on_request: tauri::ipc::Channel<()>,
+) -> IpcResult<()> {
+    requests.set(on_request);
+    Ok(())
+}
+
+/// Closes the window the page is in: what ⌘W does when no artifact tab has the focus.
+#[tauri::command]
+pub async fn close_window(window: tauri::WebviewWindow) -> IpcResult<()> {
+    window.close().map_err(|e| {
+        tracing::warn!("closing the window failed: {e}");
+        IpcError::new("window", "Couldn't close the window.")
+    })
+}
+
 /// What Stop everything would stop now, for its button.
 #[tauri::command]
 pub async fn stop_everything_running(
@@ -764,11 +788,11 @@ pub(crate) fn fill_empty_slots(
 fn catalog_with(s: &AppState, settings: &Settings, check: &KeyCheck) -> IpcResult<ModelCatalog> {
     let settings = fill_empty_slots(s, settings.clone(), check)?;
     let mut c = models::catalog(&s.models, s.keys.description, check, &settings);
-    let resolved = s.agent.resolve_model(&settings, &s.models, check).ok();
-    c.chat_model_tools = resolved
-        .as_ref()
-        .is_some_and(|m| s.models.supports_tools(m));
-    c.chat_model = resolved.map(|m| m.to_string());
+    c.chat_model = s
+        .agent
+        .resolve_model(&settings, &s.models, check)
+        .ok()
+        .map(|m| m.to_string());
     Ok(c)
 }
 
@@ -988,6 +1012,8 @@ pub struct ActivityView {
     pub unrecorded: u64,
     /// Calls whose outcome is unknown, waiting for the person's answer.
     pub waiting: u32,
+    /// Counts of everything the filter matches, not only the rows shown.
+    pub summary: crate::activity_export::Summary,
 }
 
 #[derive(Serialize)]
@@ -1002,24 +1028,50 @@ fn activity_error(e: dn_tools::error::ToolError) -> IpcError {
     crate::agent::model_error(dn_core::CoreError::from(e))
 }
 
-const ACTIVITY_PAGE: usize = 50;
+/// The latest calls shown on screen; the rest is in the exported file.
+const ACTIVITY_PAGE: usize = 10;
+
+/// `filter` with the chats whose title matches its search: the search also matches the
+/// title, which only the app knows.
+fn with_chat_ids(
+    s: &AppState,
+    mut filter: dn_tools::activity::Filter,
+) -> IpcResult<dn_tools::activity::Filter> {
+    filter.chat_ids = match filter.text.as_deref().map(str::to_lowercase) {
+        Some(t) if !t.is_empty() => store::list_conversations(&*s.db()?)?
+            .into_iter()
+            .filter(|c| c.title.to_lowercase().contains(&t))
+            .map(|c| c.id.to_string())
+            .collect(),
+        _ => Vec::new(),
+    };
+    Ok(filter)
+}
+
+/// The chat's title when the caller was a chat that still exists.
+fn chat_title_of(db: &rusqlite::Connection, who: &dn_tools::activity::Who) -> Option<String> {
+    match who {
+        dn_tools::activity::Who::Chat { id: Some(id) } => {
+            serde_json::from_value::<Id>(serde_json::Value::String(id.clone()))
+                .ok()
+                .and_then(|id| store::get_conversation(db, id).ok())
+                .map(|c| c.title)
+        }
+        _ => None,
+    }
+}
 
 #[tauri::command]
 pub async fn list_activity(
     state: AppStateRef<'_>,
-    mut filter: dn_tools::activity::Filter,
+    filter: dn_tools::activity::Filter,
 ) -> IpcResult<ActivityView> {
     blocking(&state, move |s| {
         let exec = tools_executor(s)?;
-        // The search also matches the chat's title, which only the app knows.
-        filter.chat_ids = match filter.text.as_deref().map(str::to_lowercase) {
-            Some(t) if !t.is_empty() => store::list_conversations(&*s.db()?)?
-                .into_iter()
-                .filter(|c| c.title.to_lowercase().contains(&t))
-                .map(|c| c.id.to_string())
-                .collect(),
-            _ => Vec::new(),
-        };
+        let filter = with_chat_ids(s, filter)?;
+        let mut summary = crate::activity_export::Summary::default();
+        exec.activity_for_each(&filter, |e| summary.add(e))
+            .map_err(activity_error)?;
         let mut entries = exec
             .activity_list(&filter, ACTIVITY_PAGE + 1)
             .map_err(activity_error)?;
@@ -1029,15 +1081,7 @@ pub async fn list_activity(
         let entries = entries
             .into_iter()
             .map(|entry| {
-                let chat_title = match &entry.who {
-                    dn_tools::activity::Who::Chat { id: Some(id) } => {
-                        serde_json::from_value::<Id>(serde_json::Value::String(id.clone()))
-                            .ok()
-                            .and_then(|id| store::get_conversation(&db, id).ok())
-                            .map(|c| c.title)
-                    }
-                    _ => None,
-                };
+                let chat_title = chat_title_of(&db, &entry.who);
                 ActivityRow { entry, chat_title }
             })
             .collect();
@@ -1047,9 +1091,59 @@ pub async fn list_activity(
             keep_full_text: exec.activity_keep_full_text().map_err(activity_error)?,
             unrecorded: exec.activity_unrecorded(),
             waiting: exec.waiting_count().map_err(activity_error)?,
+            summary: summary.finish(),
         })
     })
     .await
+}
+
+/// "Export activity log": every call the filter matches, as a file the person places
+/// (JSON Lines). `None` when they cancelled.
+#[tauri::command]
+pub async fn export_activity(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+    state: AppStateRef<'_>,
+    filter: dn_tools::activity::Filter,
+) -> IpcResult<Option<String>> {
+    let text = blocking(&state, move |s| {
+        let exec = tools_executor(s)?;
+        let filter = with_chat_ids(s, filter)?;
+        let mut rows = Vec::new();
+        exec.activity_for_each(&filter, |e| rows.push(e.clone()))
+            .map_err(activity_error)?;
+        let db = s.db()?;
+        let mut text = String::new();
+        for e in &rows {
+            text.push_str(&crate::activity_export::line(
+                e,
+                chat_title_of(&db, &e.who).as_deref(),
+            ));
+            text.push('\n');
+        }
+        Ok(text)
+    })
+    .await?;
+    let Some(path) = crate::export_file::ask_save_path(
+        &app,
+        &window,
+        "Export activity log",
+        "almend-activity.jsonl",
+        "JSON Lines",
+        &["jsonl"],
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    crate::export_file::write_private(&path, text.as_bytes()).map_err(|e| {
+        tracing::warn!("activity export: {e}");
+        IpcError::new(
+            "io",
+            "Couldn't save the file. Choose another place and try again.",
+        )
+    })?;
+    Ok(Some(path.to_string_lossy().into_owned()))
 }
 
 /// "Delete activity": every row and the fingerprint key. A paired Node is told to drop its
@@ -2351,7 +2445,7 @@ pub async fn node_role(state: AppStateRef<'_>) -> IpcResult<crate::node_role::Ro
     crate::node_role::status(state.inner()).await
 }
 
-/// Makes this computer the Node, if the licence file's text is a For teams or trial licence in
+/// Makes this computer the Node, if the licence file's text is an Almend Mesh or trial licence in
 /// force. Nothing is created otherwise.
 #[tauri::command]
 pub async fn node_role_activate(

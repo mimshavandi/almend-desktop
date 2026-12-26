@@ -25,6 +25,19 @@ const OWN_TOOL_LABELS: Record<string, string> = {
   artifact_guide: "Read the artifact guide",
 };
 
+/** What the status line says while the model writes a call to one of the app's own tools. */
+const OWN_TOOL_DOING: Record<string, string> = {
+  artifact_create: "Writing the artifact",
+  artifact_rewrite: "Rewriting the artifact",
+  artifact_update: "Editing the artifact",
+  artifact_guide: "Reading the artifact guide",
+};
+
+/** "Writing the artifact" for a tool the app knows; for any other, the tool as it is named. */
+export function toolDoing(name: string): string {
+  return OWN_TOOL_DOING[name] ?? `Writing a call to ${toolLabel(name).tool}`;
+}
+
 /** What a card's head says: a plain label for the app's own tools, else the tool as it is. */
 export function toolHead(name: string): { label: string; raw: string | null; server: string | null } {
   const own = OWN_TOOL_LABELS[name];
@@ -378,7 +391,13 @@ export function ApprovalCard({
           <ul className="dn-help">
             {read.map((r) => (
               <li key={`${r.kind}/${r.name}`}>
-                {r.kind === "web_search" ? "Web search" : r.kind === "addon" ? "Add-on" : "Tool server"}
+                {r.kind === "web_search"
+                  ? "Web search"
+                  : r.kind === "addon"
+                    ? "Add-on"
+                    : r.kind === "document"
+                      ? "Attached document"
+                      : "Tool server"}
                 {r.kind === "web_search" ? "" : ` · ${r.name}`}
               </li>
             ))}

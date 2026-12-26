@@ -65,7 +65,8 @@ pub(crate) fn body(model: &str, inner: &Inner, req: &ChatRequest) -> Value {
             json!({"format": {"type": "json_schema", "name": "response", "schema": schema}}),
         );
     }
-    if reasoning {
+    let efforts = thinking::openai_efforts(model);
+    if let Some(&lowest) = efforts.first() {
         let on = inner.cfg.reasoning.thinking(req);
         let effort = if let Some(l) = req.thinking {
             // Checked against the model's list in `run`.
@@ -76,6 +77,13 @@ pub(crate) fn body(model: &str, inner: &Inner, req: &ChatRequest) -> Value {
             "medium"
         } else {
             OPENAI_LOWEST_EFFORT
+        };
+        // Without a chosen level, a model that doesn't take the policy's effort gets its
+        // own lowest (gpt-5-pro: high). A chosen level was checked in `run`.
+        let effort = if efforts.iter().any(|&l| level_name(l) == effort) {
+            effort
+        } else {
+            level_name(lowest)
         };
         o.insert("reasoning".into(), json!({ "effort": effort }));
     }
@@ -128,6 +136,8 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
     let result = async {
         let model = inner.model_id(&req)?;
         thinking::chosen(ProviderKind::OpenAi, &id, &model, &req)?;
+        let sent = body(&model, &inner, &req);
+        let level = thinking::responses_sent(&sent);
         let mut headers = vec![("accept", "text/event-stream".to_string())];
         if let Some(k) = inner.key() {
             headers.push(("authorization", format!("Bearer {k}")));
@@ -138,7 +148,7 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
             method: reqwest::Method::POST,
             url: format!("{}/responses", inner.base),
             headers,
-            body: Some(body(&model, &inner, &req)),
+            body: Some(sent),
             optional: OPTIONAL.to_vec(),
             first_byte: inner.cfg.first_byte_timeout,
         })
@@ -242,6 +252,7 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
         let Some(finish) = finish else {
             return Err(http::truncated(&id, "`response.completed`"));
         };
+        usage.thinking = level;
         // Hitting the token limit can cut tool-call arguments off mid-JSON: keep `Length`
         // and drop the calls instead of running half-formed ones.
         if finish != FinishReason::Stop {

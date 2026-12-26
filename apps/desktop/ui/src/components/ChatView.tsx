@@ -25,11 +25,12 @@ import { StartCard } from "../tour/StartCard";
 import { useTour } from "../tour/TourProvider";
 import { chatModelsAvailable, describeModel } from "../models";
 import { mod } from "../platform";
-import { canRegenerate, type ChatState, type LiveToolCall, type RunActivity } from "../state/chat";
+import { canRegenerate, type ChatState, type LiveToolCall, type Notes, type RunActivity } from "../state/chat";
 import { AlmendMark } from "./AlmendLogo";
 import { ArtifactCard } from "./ArtifactPane";
-import { FileChips, NotAttached } from "./ChatAttachments";
+import { AttachNotes, FileChips, NotAttached } from "./ChatAttachments";
 import { DropdownMenu, type MenuEntry, type MenuOption } from "./DropdownMenu";
+import { Reasoning, WhatItDid, type DidStep } from "./AnswerSteps";
 import { RunProgress, StreamNote } from "./RunProgress";
 import { Dictation } from "./Dictation";
 import type { Api } from "../ipc/commands";
@@ -44,6 +45,9 @@ import { Badge, Button, ICON, IconButton, InlineMessage, Skeleton } from "./prim
 import { ApprovalCard, ToolCallCard, UnknownOutcomeCard } from "./ToolCards";
 import { useToast } from "./toast";
 import { UserMessage, type MessageFocus } from "./UserMessage";
+import { AnswerVersions } from "./AnswerVersions";
+import type { PickerGroup } from "./ChatModelPicker";
+import { RetryButton } from "./RetryButton";
 
 type UserActions = Omit<Parameters<typeof UserMessage>[0], "m" | "text">;
 
@@ -71,12 +75,16 @@ interface Props {
   onSend: (text: string) => Promise<boolean>;
   onStop: () => void;
   onRegenerate: () => void;
+  /** The models Retry can use instead (the picker's list); none: Retry has no arrow. */
+  retryGroups?: PickerGroup[] | undefined;
+  /** Answers again with `ref`, which the chat keeps. */
+  onRetryWith?: (ref: string) => void;
   /** Message versions in this chat: on or off, the devices to update, forks made on two devices. */
   versions?: ChatVersions | null;
   /** Edits a sent message; resolves to null once the answer started, or to why it couldn't be saved. */
   onEditMessage?: (id: Id, text: string) => Promise<string | null>;
   /** Shows another version; resolves to its place ("1 of 2") once shown, or null if it wasn't. */
-  onChooseVersion?: (id: Id) => Promise<MessageVersions | null>;
+  onChooseVersion?: (id: Id) => Promise<(MessageVersions & { model?: string | null }) | null>;
   /** Opens the Remove device confirmation for a device that holds versions back. */
   onRemoveDevice?: (d: BehindDevice) => void;
   /** Opens Settings at the device list. */
@@ -150,6 +158,8 @@ export interface Attachments {
   files: ChatFile[];
   /** Files the last attach turned away, with the engine's reasons. */
   skipped: { name: string; reason: string }[];
+  /** What was left out of an attached document's text. */
+  notes: { name: string; note: string }[];
   /** The picker is open or the copies are being made. */
   busy: boolean;
   /** Names picked and still being copied, each shown as a chip until it's attached. */
@@ -161,6 +171,7 @@ export interface Attachments {
   onAttach: () => void;
   onRemove: (f: ChatFile) => void;
   onDismissSkipped: () => void;
+  onDismissNotes: () => void;
 }
 
 /** One artifact a message created or changed: its latest version from that message. */
@@ -201,6 +212,24 @@ export function groupTries<C extends { name: string; status: string; failure?: T
     } else {
       out.push({ call: c, tries: [] });
     }
+  }
+  return out;
+}
+
+/** What a finished answer did, from its cards: the tools it used and the artifacts it made. */
+function didSteps(cards: Array<MessageCard<LiveToolCall>>): DidStep[] {
+  const out: DidStep[] = [];
+  for (const c of cards) {
+    if (c.kind === "artifact") out.push({ kind: "artifact", title: c.artifact.title, version: c.artifact.version });
+    else if (c.call.status !== "running")
+      out.push({
+        kind: "tool",
+        name: c.call.name,
+        failure: c.call.failure,
+        failed: c.call.status === "error",
+        tries: c.tries.length,
+        result: c.call.summary,
+      });
   }
   return out;
 }
@@ -308,6 +337,34 @@ export function ChatView(p: Props) {
   // Where focus goes once a message is shown: the arrow used on the version switched to, or
   // Edit on the message an edit just sent.
   const [focusOn, setFocusOn] = useState<{ id: Id | "last-user"; what: MessageFocus } | null>(null);
+  // The versions of an answer: those of the first message after the question it answers, shown
+  // under the turn's last message (a run's steps are one answer).
+  const answerVersionsOf = (m: StoredMessage, shown: StoredMessage[], i: number) => {
+    if (m.role !== "assistant" || p.versions?.on !== true) return undefined;
+    if (shown[i + 1] !== undefined && shown[i + 1]?.role !== "user") return undefined;
+    let first = i;
+    while (first > 0 && shown[first - 1]?.role !== "user") first -= 1;
+    const root = shown[first];
+    return root?.versions != null && root.versions.count > 1 ? { root: root.id, versions: root.versions } : undefined;
+  };
+  const answerActions = (m: StoredMessage, shown: StoredMessage[], i: number): AnswerActions | undefined => {
+    const own = answerVersionsOf(m, shown, i);
+    if (own === undefined) return undefined;
+    return {
+      versions: own.versions,
+      busy: streaming || p.state.awaiting,
+      focus: focusOn !== null && focusOn.id === own.root && focusOn.what !== "edit" ? focusOn.what : undefined,
+      onFocused: () => setFocusOn(null),
+      onChoose: (id, via) => {
+        void p.onChooseVersion?.(id).then((v) => {
+          if (v === null) return;
+          setFocusOn({ id, what: via });
+          const model = v.model != null ? describeModel(v.model, p.catalog)?.text : undefined;
+          say(`Answer ${v.index} of ${v.count}${model !== undefined ? `, ${model}` : ""}`);
+        });
+      },
+    };
+  };
   const forkOf = (id: Id) => p.versions?.forks.find((f) => f.messages.includes(id))?.devices;
   const userActions = (m: StoredMessage): UserActions => {
     const target = focusOn !== null && (focusOn.id === m.id || (focusOn.id === "last-user" && m.id === lastUserId));
@@ -378,7 +435,7 @@ export function ChatView(p: Props) {
 
   return (
     <section className="chat" aria-label="Conversation">
-      <div className="messages" ref={listRef}>
+      <div className="messages" ref={listRef} data-testid="messages">
         <div className="column">
           {!empty && <h1 className="dn-visually-hidden">{p.title}</h1>}
           {startCard && (
@@ -496,7 +553,7 @@ export function ChatView(p: Props) {
               .filter((m) => m.role !== "tool" && m.role !== "system")
               .map((m, i, shown) => (
                 <Fragment key={m.id}>
-                {switchedBefore(shown, i) && <SwitchLine model={m.model} catalog={p.catalog} />}
+                {switchedBefore(shown, i, p.model) && <SwitchLine model={m.model} catalog={p.catalog} />}
                 {p.state.summary?.first_verbatim === m.id && <SummaryMarker text={p.state.summary.text} />}
                 <Message
                   m={m}
@@ -505,6 +562,12 @@ export function ChatView(p: Props) {
                   isLast={m.id === lastId}
                   canRetry={canRegenerate(p.state)}
                   onRetry={p.onRegenerate}
+                  retryWith={
+                    p.onRetryWith !== undefined && p.retryGroups !== undefined
+                      ? { groups: p.retryGroups, keepsOld: p.versions == null ? null : p.versions.on, onPick: p.onRetryWith }
+                      : undefined
+                  }
+                  answerVersions={answerActions(m, shown, i)}
                   needsSize={p.contextNeeded?.[m.id]}
                   sizeSaved={p.contextSaved ?? []}
                   onSetContextSize={p.onSetContextSize}
@@ -518,8 +581,11 @@ export function ChatView(p: Props) {
                   onOpenArtifact={p.onOpenArtifact}
                   onOpenToolSettings={p.onOpenToolSettings}
                   onChangeLimit={p.onChangeLimit}
+                  awaitingApproval={m.id === p.state.streamingId && p.approvals.length > 0}
                   summarising={p.state.summarising === m.id}
                   activity={m.id === p.state.streamingId ? p.state.activity : null}
+                  notes={p.state.notes[m.id]}
+                  tookMs={p.state.took[m.id]}
                   onStop={p.onStop}
                   newChat={p.newChatFor?.includes(m.id) ? p.onNewChat : undefined}
                   rateLimited={p.rateLimited?.[m.id]}
@@ -684,6 +750,9 @@ export function ChatView(p: Props) {
       {p.attachments !== undefined && (
         <NotAttached skipped={p.attachments.skipped} onDismiss={p.attachments.onDismissSkipped} />
       )}
+      {p.attachments !== undefined && (
+        <AttachNotes notes={p.attachments.notes} onDismiss={p.attachments.onDismissNotes} />
+      )}
       <p id="composer-disclosure" className="composer-disclosure">
         {AI_DISCLOSURE}
       </p>
@@ -841,6 +910,15 @@ function modelOnly(ref: string, catalog: ModelCatalog | null): string | undefine
   return text?.split(" · ").slice(1).join(" · ") || text;
 }
 
+/** What an answer needs to switch between its versions. */
+interface AnswerActions {
+  versions: MessageVersions;
+  busy: boolean;
+  focus: "previous" | "next" | undefined;
+  onFocused: () => void;
+  onChoose: (id: Id, via: "previous" | "next") => void;
+}
+
 export function Message({
   m,
   catalog,
@@ -848,8 +926,12 @@ export function Message({
   isLast,
   canRetry,
   onRetry,
+  retryWith,
+  answerVersions,
   summarising,
   activity = null,
+  notes,
+  tookMs,
   onStop,
   newChat,
   needsSize,
@@ -864,6 +946,7 @@ export function Message({
   chatArtifactIds,
   onOpenToolSettings,
   onChangeLimit,
+  awaitingApproval = false,
   skill,
   rateLimited,
   onChooseModel,
@@ -882,10 +965,18 @@ export function Message({
   isLast: boolean;
   canRetry: boolean;
   onRetry: () => void;
+  /** The models Retry can use instead, in the picker's grouping. */
+  retryWith?: { groups: PickerGroup[]; keepsOld: boolean | null; onPick: (ref: string) => void } | undefined;
+  /** This answer has other versions (an earlier Retry): the arrows between them. */
+  answerVersions?: AnswerActions | undefined;
   /** The earlier messages are being summarised before this answer. */
   summarising: boolean;
   /** What the stream has shown so far for this answer, while it is being written. */
   activity?: RunActivity | null;
+  /** The reasoning the model wrote for this answer, kept only while the chat is open here. */
+  notes?: Notes | undefined;
+  /** How long this answer took, when it finished while this window was watching. */
+  tookMs?: number | undefined;
   /** Stops this answer (offered beside the time while it hasn't started writing). */
   onStop?: (() => void) | undefined;
   /** Offered with the error when the chat is too long: start a new chat. */
@@ -911,6 +1002,8 @@ export function Message({
   /** Opens Settings → Tools, where a connected server can be reconnected. */
   onOpenToolSettings?: (() => void) | undefined;
   onChangeLimit?: (() => void) | undefined;
+  /** A call of this answer waits for the person to allow or deny it. */
+  awaitingApproval?: boolean;
 }) {
   const toast = useToast();
   const raw = messageText(m);
@@ -978,9 +1071,10 @@ export function Message({
       {/* The answer has started (or a call is under way) and nothing shows what is happening. */}
       {streaming &&
         (text !== "" || calls.length > 0 || activity?.writing != null) &&
-        !calls.some((c) => c.status === "running") && (
-          <StreamNote activity={activity ?? null} summarising={summarising} onStop={onStop} />
+        (awaitingApproval || !calls.some((c) => c.status === "running")) && (
+          <StreamNote activity={activity ?? null} summarising={summarising} approval={awaitingApproval} onStop={onStop} />
         )}
+      {notes !== undefined && notes.text !== "" && <Reasoning notes={notes} />}
       {blocks.map((c) => (
         <InlineBlock
           key={c.call_id}
@@ -1021,6 +1115,7 @@ export function Message({
           />
         ),
       )}
+      {!streaming && <WhatItDid steps={didSteps(cards)} tookMs={tookMs} />}
       {m.status === "complete" && m.finish_reason === "length" && isLast && (
         <InlineMessage
           tone="info"
@@ -1124,23 +1219,38 @@ export function Message({
           {m.error ?? "The answer failed."}
         </InlineMessage>
       )}
-      {!streaming && text !== "" && (
+      {!streaming && (text !== "" || answerVersions !== undefined) && (
         <footer className="msg-footer">
-          <IconButton
-            size="sm"
-            label="Copy answer"
-            onClick={() =>
-              void navigator.clipboard
-                ?.writeText(text)
-                .then(() => toast({ tone: "success", title: "Answer copied" }))
-            }
-          >
-            <Copy {...ICON} aria-hidden="true" />
-          </IconButton>
-          {retry && m.status === "complete" && (
-            <IconButton size="sm" label="Retry" onClick={onRetry}>
-              <RotateCcw {...ICON} aria-hidden="true" />
+          {answerVersions !== undefined && (
+            <AnswerVersions {...answerVersions} modelName={describeModel(m.model, catalog)?.text} />
+          )}
+          {text !== "" && (
+            <IconButton
+              size="sm"
+              label="Copy answer"
+              onClick={() =>
+                void navigator.clipboard
+                  ?.writeText(text)
+                  .then(() => toast({ tone: "success", title: "Answer copied" }))
+              }
+            >
+              <Copy {...ICON} aria-hidden="true" />
             </IconButton>
+          )}
+          {retry && m.status === "complete" && (
+            retryWith !== undefined ? (
+              <RetryButton
+                groups={retryWith.groups}
+                model={m.model}
+                keepsOld={retryWith.keepsOld}
+                onRetry={onRetry}
+                onRetryWith={retryWith.onPick}
+              />
+            ) : (
+              <IconButton size="sm" label="Retry" onClick={onRetry}>
+                <RotateCcw {...ICON} aria-hidden="true" />
+              </IconButton>
+            )
           )}
           {onReport !== undefined && (
             <IconButton size="sm" label="Report this answer" onClick={() => onReport(m.id)}>
@@ -1253,17 +1363,37 @@ function SummaryMarker({ text }: { text: string }) {
 }
 
 /** An answer written with another model than the answer before it: the chat was switched there (#878). */
-function switchedBefore(shown: StoredMessage[], i: number): boolean {
+function switchedBefore(shown: StoredMessage[], i: number, chatModel: string | null): boolean {
   const m = shown[i];
-  if (m === undefined || m.role !== "assistant" || m.model == null) return false;
-  const prev = shown.slice(0, i).reverse().find((x) => x.role === "assistant");
-  return prev?.model != null && prev.model !== m.model;
+  if (m === undefined || m.role !== "assistant" || m.model == null || retriedWith(shown, i, chatModel)) return false;
+  const prev = shown
+    .slice(0, i)
+    .map((x, k) => ({ x, k }))
+    .reverse()
+    .find(({ x, k }) => x.role === "assistant" && !retriedWith(shown, k, chatModel));
+  return prev?.x.model != null && prev.x.model !== m.model;
+}
+
+/**
+ * An answer that has other versions (a Retry kept the one before it) may have been written with
+ * another model for that answer only: it says nothing about which model the chat has. The last
+ * answer is the exception when it was written with the chat's own model: the chat's model is
+ * known, so a plain Retry after a switch still shows the switch.
+ */
+function retriedWith(shown: StoredMessage[], i: number, chatModel: string | null): boolean {
+  let first = i;
+  while (first > 0 && shown[first - 1]?.role !== "user") first -= 1;
+  if ((shown[first]?.versions?.count ?? 1) <= 1) return false;
+  const last = !shown.slice(i + 1).some((x) => x.role === "assistant");
+  return !(last && chatModel !== null && shown[i]?.model === chatModel);
 }
 
 /** The chat's model differs from its last answer's: switched since, nothing answered yet. */
 function switchedSince(messages: StoredMessage[], model: string | null): boolean {
-  const last = [...messages].reverse().find((x) => x.role === "assistant");
-  return model !== null && last?.model != null && last.model !== model;
+  const shown = messages.filter((x) => x.role !== "tool" && x.role !== "system");
+  const at = shown.map((x) => x.role).lastIndexOf("assistant");
+  const last = shown[at];
+  return model !== null && last?.model != null && last.model !== model && !retriedWith(shown, at, model);
 }
 
 function SwitchLine({ model, catalog }: { model: string | null; catalog: ModelCatalog | null }) {
