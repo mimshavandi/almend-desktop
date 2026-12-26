@@ -457,6 +457,31 @@ pub async fn get_chat_skill(
     .await
 }
 
+/// The thinking level chosen for a chat, or `null` (Auto, or the default for new chats).
+#[tauri::command]
+pub async fn get_chat_thinking(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+) -> IpcResult<Option<dn_core::chat::ThinkingLevel>> {
+    blocking(&state, move |s| {
+        crate::chat_thinking::read(&*s.db()?, conversation_id)
+    })
+    .await
+}
+
+/// Picks the thinking level for a chat (`null` = none chosen). It applies from the next answer.
+#[tauri::command]
+pub async fn set_chat_thinking(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    level: Option<dn_core::chat::ThinkingLevel>,
+) -> IpcResult<()> {
+    blocking(&state, move |s| {
+        crate::chat_thinking::choose(s, conversation_id, level)
+    })
+    .await
+}
+
 /// Gives a chat another model (#878); the Chat slot stays as it is.
 #[tauri::command]
 pub async fn set_chat_model(
