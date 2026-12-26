@@ -12,8 +12,8 @@ const groups: PickerGroup[] = [
     name: "OpenRouter",
     use: { tone: "warning", label: "Used for training", detail: "The provider may train on what you send." },
     options: [
-      { ref: "remote:or:free", label: "Free model", available: true, use: { tone: "warning", label: "Free tier", detail: "" }, note: "Hosted by Acme", source: null, unlisted: false },
-      { ref: "remote:or:odd", label: "Odd model", available: true, use: null, note: null, source: "Uploaded by someone", unlisted: true },
+      { ref: "remote:or:free", label: "Free model", available: true, use: { tone: "warning", label: "Free tier", detail: "" }, note: "Hosted by Acme", source: null, unlisted: false, offNote: null },
+      { ref: "remote:or:odd", label: "Odd model", available: true, use: null, note: null, source: "Uploaded by someone", unlisted: true, offNote: null },
     ],
   },
 ];

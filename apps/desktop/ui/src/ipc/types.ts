@@ -52,6 +52,17 @@ export interface Conversation {
   updated_at: number;
 }
 
+/** What Export chat… did: `cancelled` when the folder dialog was closed. */
+export interface ChatExportResult {
+  status: "saved" | "cancelled";
+  /** The name of the folder the chat's own folder was made in. */
+  place: string | null;
+  /** A file name was changed to be safe (`.txt` added to a script's). */
+  made_safe: boolean;
+  /** How many artifacts were left out because a file name couldn't be saved (listed in `chat.md`). */
+  skipped: number;
+}
+
 /** A project: chats, files and standing instructions grouped together (T-PRJ-01). */
 export interface Project {
   id: Id;
@@ -370,6 +381,8 @@ export interface ChatSummary {
 export interface ModelSwitched {
   /** "Allow for this chat" answers ended: the UI says so. */
   grants_reset: boolean;
+  /** The chat's thinking level, dropped because the new model doesn't have it (#1578). */
+  thinking_dropped?: ThinkingLevel;
 }
 
 export interface TurnStarted {
@@ -380,6 +393,8 @@ export interface TurnStarted {
   skill: string | null;
   /** "Allow for this chat" answers were dropped: this turn uses another model or provider. */
   grants_reset: boolean;
+  /** The chat's thinking level, dropped because this turn's model doesn't have it (#1578). */
+  thinking_dropped?: ThinkingLevel;
   /** For an edit: a new version, or (versions off) the message and what followed were replaced. */
   edit?: "version" | "replaced";
 }
@@ -485,7 +500,11 @@ export interface Settings {
   gemini_region?: Region;
   /** The most tokens one answer may add to the chat: what it writes plus what its tools return (#1252); missing = 200,000. */
   answer_token_limit?: number;
+  /** The thinking level a new chat starts with (#1548); missing = Auto. */
+  default_thinking?: ThinkingLevel;
 }
+
+export type { ThinkingLevel };
 
 /** The default of `Settings.answer_token_limit`. */
 export const DEFAULT_ANSWER_TOKEN_LIMIT = 200_000;
@@ -595,6 +614,10 @@ export interface ProviderInfo {
   key: KeyState;
   /** The provider's own terms. */
   terms_url?: string;
+  /** Why listing this provider's models failed, if it did (shown with a retry). */
+  models_error: string | null;
+  /** The key is saved but its models haven't been listed yet. */
+  models_listing: boolean;
 }
 
 /** Where a catalogue model is (design-system §4, Download row). */
@@ -1404,6 +1427,14 @@ export interface ArtifactGrant {
   paused: boolean;
   /** RFC 3339. */
   decided_at: string;
+}
+
+/** One site on an artifact's list (`dn_artifacts::sites::AllowedSite`, ADR-0024 Amendment E). */
+export interface ArtifactSite {
+  /** ASCII (punycode) host name, lower case. */
+  host: string;
+  /** RFC 3339. */
+  added_at: string;
 }
 
 /** `artifacts::PermissionsView`: the person's answers and the artifact's storage. */

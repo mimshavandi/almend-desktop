@@ -654,6 +654,11 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .ap-row { display: flex; gap: var(--dn-space-3); align-items: center; justify-content: space-between; padding: var(--dn-space-3) 0; border-top: 1px solid var(--dn-color-border); }
 .ap-row:first-child { border-top: 0; }
 .ap-row-main { display: grid; gap: var(--dn-space-1); }
+.ap-sites { display: grid; gap: var(--dn-space-3); padding-top: var(--dn-space-3); border-top: 1px solid var(--dn-color-border); }
+.ap-sites-title { display: flex; gap: var(--dn-space-2); align-items: baseline; margin: 0; font-size: var(--dn-text-md); font-weight: var(--dn-weight-medium); }
+.ap-add { display: flex; gap: var(--dn-space-2); align-items: flex-start; }
+.ap-add .dn-field { flex: 1 1 auto; }
+.ap-line.is-paused { opacity: 0.6; }
 /* Windows (ADR-0012): the frame is a separate webview drawn over .dn-artifact-webview, so the
    frame area fills the pane instead of growing with the artifact (the artifact scrolls inside). */
 .artifact-pane-body:has(.artifact-host--webview:not([hidden])) { overflow: hidden; }
@@ -1278,6 +1283,10 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 }
 .model-picker:disabled { cursor: default; opacity: 0.6; }
 .model-picker-menu { min-width: 300px; max-width: 380px; }
+/* The thinking level beside it (#1548): the same button, with the level in words so the icon is not alone. */
+.thinking-picker { gap: var(--dn-space-1); }
+.thinking-menu { min-width: 240px; max-width: 340px; }
+.thinking-note { padding: var(--dn-space-1) var(--dn-space-2); }
 .model-picker-group { display: grid; gap: var(--dn-space-1); padding: var(--dn-space-2) var(--dn-space-2) var(--dn-space-1); }
 .model-picker-name { font-size: var(--dn-text-sm); font-weight: 600; }
 .model-picker-use { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-2); }

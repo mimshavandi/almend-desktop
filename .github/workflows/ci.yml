@@ -134,10 +134,16 @@ jobs:
           key: moe-model-${{ env.MOE_MODEL_SHA256 }}
       - name: Download the test MoE model
         if: runner.os != 'Windows' && steps.moe-model-cache.outputs.cache-hit != 'true'
+        # The Mac runners share one home folder, so parallel jobs may fetch this at once: download
+        # into this job's own temporary folder, check it there, and move only a whole, correct
+        # file into place (#1622).
         run: |
           mkdir -p ~/dn-test-models
-          curl -sSfL -o ~/dn-test-models/stories15M_MOE-Q8_0.gguf \
+          tmp="$RUNNER_TEMP/stories15M_MOE-Q8_0.gguf"
+          curl -sSfL -o "$tmp" \
             "https://huggingface.co/ggml-org/stories15M_MOE/resolve/$MOE_MODEL_REV/stories15M_MOE-Q8_0.gguf"
+          echo "$MOE_MODEL_SHA256  $tmp" | shasum -a 256 -c -
+          mv -f "$tmp" ~/dn-test-models/stories15M_MOE-Q8_0.gguf
       - name: MoE offload test
         if: runner.os != 'Windows'
         run: |

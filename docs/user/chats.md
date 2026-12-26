@@ -31,6 +31,12 @@ While it lasts, an incognito chat doesn't read or add memories, isn't found by s
 - On a Mac it is also in the menu bar, **Chat › Stop everything** (⇧⌘.). On Windows and Linux press Ctrl+Shift+.
 - If an answer, or your Node, didn't stop in time, the message says which. With nothing running, it says "Nothing was running." and changes nothing.
 
+## Thinking level
+
+Some models can think before they answer. When the model of a chat can, a **Thinking level** button sits beside the model picker. **Auto** is the default: Almend thinks on questions and not on small edits to an artifact. The other entries are the levels that model has (for example Off, Low, Medium, High); only those are listed. A higher level is slower and, for a model from a provider, uses more tokens.
+
+The level belongs to the chat and applies from the next answer. If you switch the chat to a model that doesn't have the level, the chat goes back to Auto and says so. **Settings › Models › Thinking level for new chats** sets the level a new chat starts with.
+
 ## The limit for one answer
 
 An answer may add up to **200,000 tokens** to the chat: what it writes plus what its tools return, over all its steps. The chat it started from is not counted. An answer that reaches the limit stops, keeps what it wrote, and says "This answer stopped at its limit of 200,000 tokens." with **Change limit**. Change it in **Settings › General › Limits**: type a whole number of tokens from 1,024 to 10,000,000 (the line under the field says about how many words that is) or choose **Reset to default**. A new limit applies from the next answer. An answer also stops after 10 minutes, or after 8 steps of using tools.
@@ -47,6 +53,8 @@ Chats are listed in the sidebar under **Recent**, the most recently used first, 
   - **Pin** (or **Unpin**): a pinned chat is listed in the sidebar under **Pinned**, after any pinned projects and with the newest pin first, instead of under **Recent**. The **Pinned** section is only there while something is pinned.
   - **Rename**: type the new name in place and press **Enter**. **Esc** keeps the old name. A name can be up to 200 characters. In the top bar, **F2** on the chat's name starts renaming.
   - **Move to project**: pick a project, **No project**, or **New project…**, which moves the chat into the project once you create it. A message lets you **Undo** for 10 seconds. See [Projects](projects.md).
+  - **Export chat…**: pick a place, and Almend makes a new folder there named after the chat (an existing folder is never written into; a second export is `name 2`). It holds `chat.md`, with the title and each message and who wrote it, the model and the web pages an answer cited, and an `artifacts/` folder with the chat's artifacts (the latest version of each). Only what the chat shows is exported: the version of an answer you see, not earlier ones. Pictures are noted in `chat.md` but not copied. An artifact is exported as the newest version an answer you see made (one made only in an answer you don't see is left out). An artifact with a file that can't be saved or read is left out and named in `chat.md` under "Artifacts not exported", with the reason, and a message says how many. Images in a message become links, so opening `chat.md` never loads anything; HTML in a message shows as text, and a heading in a message is escaped so it can't pass for a new turn. If content came from a connected service, `chat.md` says so under the message. An incognito chat has no Export. A path that would be too long for this computer is refused before anything is written. You can export while no answer is being written; a message says so when one is.
+  - **Open the folder with care:** artifacts are exported as they are, so an `.html` file in it runs its own scripts when you open it in a browser, as it does in Almend's artifact pane but without Almend's limits. Open one only if you'd open the chat's artifacts anyway; `chat.md` and the other files are plain text.
   - **Delete**: the chat goes at once, and a message lets you **Undo** for 10 seconds. After that it is removed for good the next time the app starts.
   - A new chat with nothing sent yet can be moved, but not pinned, renamed or deleted.
 - **Hide or show the sidebar:** select the sidebar button at the top left, or press ⌘\ (Ctrl+\).
