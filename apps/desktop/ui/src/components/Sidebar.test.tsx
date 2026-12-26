@@ -153,8 +153,12 @@ describe("sidebar row focus styles", () => {
     ]) {
       expect(declarations(s)).not.toMatch(/outline/);
     }
-    expect(declarations(".lib-card:has(:focus-visible)")).toMatch(
+    expect(declarations(".lib-card:has(.lib-open:focus-visible)")).toMatch(
       /outline:\s*2px solid var\(--dn-color-focus/,
+    );
+    // In list view the rows sit in a list that clips its overflow: the ring is drawn inside.
+    expect(declarations(".lib-row:has(.lib-open:focus-visible)")).toMatch(
+      /outline-offset:\s*-2px/,
     );
   });
 });
