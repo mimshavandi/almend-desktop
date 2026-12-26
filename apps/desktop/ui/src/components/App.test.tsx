@@ -265,7 +265,7 @@ function fakeApi() {
     models: [
       { model_ref: "local:dev-fake", label: "Dev fake", source: "dev", capabilities: ["chat"], available: true, note: null, thinking_levels: [], thinking_always_on: false },
     ],
-    providers: [{ id: "openai", name: "OpenAI", key: "none" }],
+    providers: [{ id: "openai", name: "OpenAI", key: "none", models_error: null, models_listing: false }],
     remote_servers: [],
     local_models: localRows,
     key_store: "memory",
@@ -784,6 +784,7 @@ function fakeApi() {
     addFreePlanServer: async () => catalog(),
     setGeminiRegion: async () => catalog(),
     checkProviderKey: async () => 0,
+    refreshProviderModels: async () => catalog(),
     modelCheckResult: async () => null,
     modelCheckStart: async () => null,
     modelCheckStop: async () => null,
@@ -2905,7 +2906,7 @@ describe("App", () => {
       const c = await list();
       const tiny = { model_ref: "local:m1", label: "Tiny Model · Q4_K_M", source: "local" as const, capabilities: ["chat" as const], available: true, note: null, thinking_levels: [], thinking_always_on: false };
       const claude = { model_ref: "byok:openai:gpt-5", label: "OpenAI · gpt-5", source: "byok" as const, capabilities: ["chat" as const], available: true, note: null, thinking_levels: [], thinking_always_on: false };
-      return { ...c, models: [...c.models, tiny, claude], providers: [{ id: "openai", name: "OpenAI", key: "saved" as const }] };
+      return { ...c, models: [...c.models, tiny, claude], providers: [{ id: "openai", name: "OpenAI", key: "saved" as const, models_error: null, models_listing: false }] };
     };
     render(<App api={api} />);
     await openSettings("Models");
@@ -2934,7 +2935,7 @@ describe("App", () => {
       const c = await list();
       const claude = { model_ref: "byok:openai:gpt-5", label: "OpenAI · gpt-5", source: "byok" as const, capabilities: ["chat" as const], available: true, note: null, thinking_levels: [], thinking_always_on: false };
       const fast = { slot_id: "fast", label: "Background", description: "Background jobs", capability: "chat" as const };
-      return { ...c, slots: [...c.slots, fast], models: [...c.models, claude], providers: [{ id: "openai", name: "OpenAI", key: "saved" as const }] };
+      return { ...c, slots: [...c.slots, fast], models: [...c.models, claude], providers: [{ id: "openai", name: "OpenAI", key: "saved" as const, models_error: null, models_listing: false }] };
     };
     render(<App api={api} />);
     await openSettings("Models");
@@ -2976,7 +2977,7 @@ describe("App", () => {
         // Chat and Background both open, so each usable model has the menu.
         slots: [...c.slots, { slot_id: "fast", label: "Background", description: "Background jobs", capability: "chat" as const }],
         models: [...c.models, claude("a", "Claude A"), claude("b", "Claude B"), claude("c", "Claude C", false)],
-        providers: [{ id: "anthropic", name: "Anthropic", key: "saved" as const }],
+        providers: [{ id: "anthropic", name: "Anthropic", key: "saved" as const, models_error: null, models_listing: false }],
       };
     };
     render(<App api={api} />);

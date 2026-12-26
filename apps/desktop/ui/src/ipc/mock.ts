@@ -682,9 +682,9 @@ export function createMockApi(): Api {
       ),
     ],
     providers: [
-      { id: "anthropic", name: "Anthropic", key: keys.has("anthropic") ? "saved" : "none" },
-      { id: "openai", name: "OpenAI", key: keys.has("openai") ? "saved" : "none" },
-      { id: "gemini", name: "Google Gemini", key: keys.has("gemini") ? "saved" : "none" },
+      { id: "anthropic", name: "Anthropic", key: keys.has("anthropic") ? "saved" : "none", models_error: null, models_listing: false },
+      { id: "openai", name: "OpenAI", key: keys.has("openai") ? "saved" : "none", models_error: null, models_listing: false },
+      { id: "gemini", name: "Google Gemini", key: keys.has("gemini") ? "saved" : "none", models_error: null, models_listing: false },
     ],
     remote_servers: remotes,
     local_models: localRows.map((r) => ({ ...r })),
@@ -1827,6 +1827,7 @@ export function createMockApi(): Api {
       settings = { ...settings, gemini_region: region };
       return catalog();
     },
+    refreshProviderModels: async () => catalog(),
     checkProviderKey: async (p) => {
       if (!keys.has(p)) throw { code: "invalid", message: "Save a key first." };
       return 12;

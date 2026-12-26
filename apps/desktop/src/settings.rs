@@ -201,6 +201,10 @@ pub struct Settings {
     /// ([`RemoteServer::key_id`]). Managed by the server commands.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub remote_servers: Vec<RemoteServer>,
+    /// The chat models each provider's own API listed for the person's key (provider id →
+    /// model ids), kept so the list is there offline. Set only by `refresh_provider_models`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub provider_models: BTreeMap<String, Vec<String>>,
     /// Context sizes the person set (model ref → tokens) for models whose provider doesn't
     /// report one and that aren't in the published table (ADR-0020 §2.1, design ContextSize).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -359,6 +363,7 @@ impl Settings {
         self.reviewed_tools = stored.reviewed_tools;
         self.reviewed_destinations = stored.reviewed_destinations;
         self.remote_servers = stored.remote_servers;
+        self.provider_models = stored.provider_models;
         self.context_sizes = stored.context_sizes;
         self.native_web_search = stored.native_web_search;
         // Connect's tool rules and the data rules and consent (ADR-0022) are set by their

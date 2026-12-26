@@ -6384,6 +6384,10 @@ mod tests {
                 delay: Duration::ZERO,
             }),
         );
+        models.set_provider_models(&std::collections::BTreeMap::from([(
+            "openai".to_string(),
+            vec!["gpt-5.2".to_string(), "gpt-5-mini".to_string()],
+        )]));
         let mut s = AppState::in_memory().unwrap();
         s.models = models;
         s.keys = crate::secrets::Keys::over(counting.clone(), "counting");
