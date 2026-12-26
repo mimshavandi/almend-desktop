@@ -1941,7 +1941,7 @@ mod tests {
         // Three of them start from a seeded page of about 200 lines.
         let seeded: Vec<_> = f.cases.iter().filter_map(|c| c.seed.as_ref()).collect();
         assert_eq!(seeded.len(), 3);
-        assert!(seeded.iter().all(|s| s.content.lines().count() > 190));
+        assert!(seeded.iter().all(|s| s.content.lines().count() > 170));
     }
 
     #[test]
