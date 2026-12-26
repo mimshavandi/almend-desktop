@@ -720,9 +720,11 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .row-note-offer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--dn-space-2) var(--dn-space-4); }
 .row-note-offer > .dn-help { flex: 1 1 calc(var(--dn-space-16) * 4); }
 /* A provider's models under its key, each with "Set as default" (#219). */
-.provider-models { list-style: none; margin: 0; padding: 0 0 0 var(--dn-space-4); }
+.provider-models, .dn-dialog-body .provider-models { list-style: none; margin: 0; padding: 0; }
 /* One model of a provider (#1138): name and size, the Default for… menu at the end, then its web search line. */
 .provider-models > .model-row { display: grid; gap: var(--dn-space-2); padding: var(--dn-space-3) 0; border-top: 1px solid var(--dn-color-border); }
+/* Dividers go between models only: the note above the first one already sets it apart. */
+.provider-models > .model-row:first-child { border-top: 0; padding-top: 0; }
 .model-row-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--dn-space-2) var(--dn-space-4); }
 .model-row-name { flex: 1 1 calc(var(--dn-space-16) * 4); min-width: 0; display: grid; gap: calc(var(--dn-space-1) / 2); overflow-wrap: anywhere; }
 .model-row-head > .row-actions { padding-top: 0; }
@@ -740,8 +742,16 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .free-plan-region { border: 0; padding: 0; margin: 0; display: grid; gap: var(--dn-space-1); }
 /* A model's context size (design ContextSize). */
 .context-size { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-2); }
-.context-size-form { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--dn-space-2); }
-.context-size-unit { color: var(--dn-color-text-muted); font-size: var(--dn-text-sm); padding-top: var(--dn-space-8); }
+.context-size { flex-direction: column; align-items: flex-start; }
+.context-size:not(:has(.context-size-form)) { flex-direction: row; align-items: center; }
+/* The label above, then the field, "tokens" and Save on one line, then the help under them (design ContextSize). */
+.context-size-form { display: grid; grid-template-columns: minmax(0, calc(var(--dn-space-16) * 4)) auto 1fr; align-items: center; gap: var(--dn-space-1) var(--dn-space-2); width: 100%; }
+.context-size-form > .dn-field { display: contents; }
+.context-size-form > .dn-field > label { grid-column: 1 / -1; grid-row: 1; }
+.context-size-form > .dn-field > input { grid-column: 1; grid-row: 2; min-width: 0; }
+.context-size-form > .dn-field > .dn-field-help, .context-size-form > .dn-field > .dn-field-error { grid-column: 1 / -1; grid-row: 3; }
+.context-size-unit { grid-column: 2; grid-row: 2; color: var(--dn-color-text-muted); font-size: var(--dn-text-sm); }
+.context-size-form > .dn-btn { grid-column: 3; grid-row: 2; justify-self: start; }
 .card-subhead { font-size: var(--dn-text-sm); line-height: var(--dn-leading-sm); font-weight: var(--dn-weight-semibold); margin-top: var(--dn-space-2); }
 .data-flow { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--dn-space-3); }
 .data-flow li { display: grid; gap: calc(var(--dn-space-1) / 2); }
@@ -1066,6 +1076,9 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .dn-dialog-medium { width: min(calc(var(--dn-space-16) * 9), calc(100vw - var(--dn-space-8))); max-width: none; }
 .dn-dialog-head { display: flex; align-items: center; justify-content: space-between; gap: var(--dn-space-3); }
 .dn-dialog-large .dn-dialog-body { overflow-y: auto; min-height: 0; color: var(--dn-color-text); align-content: start; }
+/* The scroll bar gets its own lane, so it never covers the controls at the right edge, and the first
+   and last lines (a note's border, a focus ring) aren't cut by the scroll area's edge. */
+.dn-dialog-large .dn-dialog-body { scrollbar-gutter: stable; padding: var(--dn-space-1) var(--dn-space-2) var(--dn-space-1) 0; }
 @media (max-width: 720px) {
   .dn-dialog-large, .dn-dialog-medium { inset: 0; transform: none; width: 100vw; height: 100vh; max-height: none; border-radius: 0; }
 }
