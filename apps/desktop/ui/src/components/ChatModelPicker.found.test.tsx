@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ModelCatalog } from "../ipc/types";
-import { cachedName, cachedOwner, uploadLine } from "../models";
+import { cachedName, cachedOwner, describeModel, uploadLine } from "../models";
 import { pickerGroups } from "./ChatModelPicker";
 
 const m = (ref: string, label: string) => ({ model_ref: ref, label, source: "local", capabilities: ["chat"], available: true, note: null });
@@ -37,7 +37,8 @@ describe("models found on this computer (#1049)", () => {
     expect(groups.map((g) => g.name)).toEqual(["On this device", "Found on this computer"]);
     expect(groups[0]!.options.map((o) => o.ref)).toEqual(["local:qwen3-8b"]);
     const found = groups[1]!.options;
-    expect(found.map((o) => o.label)).toEqual(["Qwen3-30B-A3B · Q4_K_M", "Qwen_Qwen3-30B-A3B · Q4_K_M"]);
+    // bartowski's "Qwen_" prefix is dropped; whose upload it is stays on the second line.
+    expect(found.map((o) => o.label)).toEqual(["Qwen3-30B-A3B · Q4_K_M", "Qwen3-30B-A3B · Q4_K_M"]);
     expect(found.map((o) => o.source)).toEqual(["From Qwen on Hugging Face", "From bartowski on Hugging Face"]);
     expect(groups[0]!.options.every((o) => o.source === null)).toBe(true);
     // Only the files that aren't in Almend's list carry the label (#1248).
@@ -54,6 +55,9 @@ describe("models found on this computer (#1049)", () => {
     const listed = groups[0]!.options.find((o) => o.ref === "local:qwen3-8b-q4_k_m")!;
     expect(listed.unlisted).toBe(false);
     expect(listed.source).toBeNull();
+    // It keeps its catalogue name, not the cache repository's, everywhere the model is named.
+    expect(listed.label).toBe("Qwen3 8B");
+    expect(describeModel("local:qwen3-8b-q4_k_m", c)?.text).toBe("On this device · Qwen3 8B");
     expect(groups[1]!.options.map((o) => o.ref)).not.toContain("local:qwen3-8b-q4_k_m");
   });
 });
