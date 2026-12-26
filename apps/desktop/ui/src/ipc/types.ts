@@ -245,11 +245,31 @@ export interface SkillsOverview {
   folder: string | null;
 }
 
-/** A folder picked for Import: the skill's name, and whether the person already has one (skill_import.rs). */
-export interface PickedSkill {
+/** What the person reads before a skill is saved (skill_import.rs `Review`). */
+export interface SkillReview {
   name: string;
+  description: string;
+  tools: { id: string; label: string }[];
+  /** SKILL.md first, then the rest by path. */
+  files: { path: string; bytes: number }[];
+  /** The text after SKILL.md's header: what the assistant would be told. */
+  instructions: string;
+  /** The person already has a skill of this name. */
   exists: boolean;
 }
+
+/** Why a skill can't be imported (skill_import.rs `Refusal`). */
+export type SkillRefusal =
+  | { kind: "bad_format"; message: string }
+  | { kind: "programs"; files: { path: string; what: "script" | "program" }[] }
+  | { kind: "not_text"; path: string }
+  | { kind: "too_large"; files: number; bytes: number; max_files: number; max_bytes: number }
+  | { kind: "builtin_name"; name: string };
+
+/** A folder picked for Import and checked: the review, or the refusal. */
+export type PickedSkill =
+  | ({ status: "review" } & { review: SkillReview })
+  | { status: "refused"; refusal: SkillRefusal };
 
 export interface ImportedSkill {
   name: string;

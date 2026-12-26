@@ -311,7 +311,19 @@ pub async fn reload_skills(state: AppStateRef<'_>) -> IpcResult<crate::skills::S
     .map_err(|_| IpcError::new("internal", "Couldn't reload the skills."))
 }
 
-/// Settings › Skills › Add skill › Import: opens the folder picker and checks the pick. The
+/// What checking a picked skill gave: what to read, or why it can't be imported.
+#[derive(serde::Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum PickOutcome {
+    Review {
+        review: crate::skill_import::Review,
+    },
+    Refused {
+        refusal: crate::skill_import::Refusal,
+    },
+}
+
+/// Settings › Skills › Add skill › Import: opens the folder picker and checks the pick: the review the person reads before anything is saved, or why the skill can't be imported. The
 /// app keeps the chosen path; the page never sends one, so it can't make the app copy a
 /// folder the person didn't choose. `None` when the picker is closed.
 #[tauri::command]
@@ -319,7 +331,7 @@ pub async fn pick_skill_folder(
     app: tauri::AppHandle,
     window: tauri::Window,
     state: AppStateRef<'_>,
-) -> IpcResult<Option<crate::skill_import::PickedSkill>> {
+) -> IpcResult<Option<PickOutcome>> {
     use tauri_plugin_dialog::DialogExt;
     state.skills.set_pending_import(None);
     let user = state
@@ -350,13 +362,78 @@ pub async fn pick_skill_folder(
         .map_err(|_| IpcError::invalid("That isn't a folder on this computer."))?;
     let st = Arc::clone(&*state);
     let checked = tauri::async_runtime::spawn_blocking(move || {
-        let r = crate::skill_import::pick(&path, &user);
-        st.skills.set_pending_import(r.is_ok().then_some(path));
+        let root = crate::skill_import::stage_folder(&path, &user)?;
+        let r = crate::skill_import::review(&root, &user, |n| st.skills.is_builtin_name(n));
+        if r.is_ok() {
+            st.skills.set_pending_import(Some(root));
+        } else {
+            crate::skill_import::discard_extracted(&root, &user);
+        }
         r
     })
     .await
     .map_err(|_| IpcError::new("internal", "Couldn't check the folder."))?;
-    checked.map(Some).map_err(IpcError::invalid)
+    Ok(Some(match checked {
+        Ok(review) => PickOutcome::Review { review },
+        Err(refusal) => PickOutcome::Refused { refusal },
+    }))
+}
+
+/// Settings › Skills › Add skill › Import a .zip: the same as `pick_skill_folder` for a zip
+/// file. The zip is unpacked into a hidden folder next to the skills folder, with its entries
+/// checked as they are read, and the unpacked folder is what the review shows and Add skill
+/// copies. The app keeps it until the person adds the skill or cancels.
+#[tauri::command]
+pub async fn pick_skill_zip(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+    state: AppStateRef<'_>,
+) -> IpcResult<Option<PickOutcome>> {
+    use tauri_plugin_dialog::DialogExt;
+    state.skills.set_pending_import(None);
+    let user = state
+        .skills
+        .user_dir()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| IpcError::new("unavailable", "There is no skills folder in this build."))?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title("Choose a skill .zip file to import")
+        .add_filter("Zip file", &["zip"])
+        .set_parent(&window)
+        .pick_file(move |picked| {
+            let _ = tx.send(picked);
+        });
+    let picked = rx.await.map_err(|_| {
+        IpcError::new(
+            "internal",
+            "The file picker closed unexpectedly. Try again.",
+        )
+    })?;
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let path = picked
+        .into_path()
+        .map_err(|_| IpcError::invalid("That isn't a file on this computer."))?;
+    let st = Arc::clone(&*state);
+    let checked = tauri::async_runtime::spawn_blocking(move || {
+        let root = crate::skill_import::extract_zip(&path, &user)?;
+        let r = crate::skill_import::review(&root, &user, |n| st.skills.is_builtin_name(n));
+        if r.is_ok() {
+            st.skills.set_pending_import(Some(root));
+        } else {
+            crate::skill_import::discard_extracted(&root, &user);
+        }
+        r
+    })
+    .await
+    .map_err(|_| IpcError::new("internal", "Couldn't check the zip."))?;
+    Ok(Some(match checked {
+        Ok(review) => PickOutcome::Review { review },
+        Err(refusal) => PickOutcome::Refused { refusal },
+    }))
 }
 
 /// The person cancelled the replace question: forget the pick.
@@ -394,6 +471,7 @@ pub async fn import_picked_skill(
             crate::skills::check_staged(&st.skills, p)
         }) {
             Ok(name) => {
+                crate::skill_import::discard_extracted(&src, &user);
                 st.skills.reload();
                 Ok(ImportedSkill {
                     name,
@@ -408,10 +486,16 @@ pub async fn import_picked_skill(
                     format!("You already have a skill called \"{name}\"."),
                 ))
             }
-            Err(crate::skill_import::Refused::Blocked(m)) => Err(IpcError::invalid(format!(
-                "{m} Nothing in your skills folder changed."
-            ))),
-            Err(crate::skill_import::Refused::Other(m)) => Err(IpcError::invalid(m)),
+            Err(crate::skill_import::Refused::Blocked(m)) => {
+                crate::skill_import::discard_extracted(&src, &user);
+                Err(IpcError::invalid(format!(
+                    "{m} Nothing in your skills folder changed."
+                )))
+            }
+            Err(crate::skill_import::Refused::Other(m)) => {
+                crate::skill_import::discard_extracted(&src, &user);
+                Err(IpcError::invalid(m))
+            }
         }
     })
     .await

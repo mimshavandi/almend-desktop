@@ -65,6 +65,7 @@ const COMMANDS: &[&str] = &[
     "reload_skills",
     "open_skills_folder",
     "pick_skill_folder",
+    "pick_skill_zip",
     "import_picked_skill",
     "cancel_skill_import",
     "get_chat_skill",

@@ -670,6 +670,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::reload_skills,
             commands::open_skills_folder,
             commands::pick_skill_folder,
+            commands::pick_skill_zip,
             commands::import_picked_skill,
             commands::cancel_skill_import,
             commands::get_chat_skill,
