@@ -410,9 +410,9 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: TOOL_UPDATE.into(),
             description: "Change an existing artifact by replacing one piece of text. This is \
-                how you change an artifact: call artifact_view first to read it, then replace \
-                the smallest part that does the job. `old_str` is copied from the lines \
-                artifact_view shows (without the line numbers) and must match one place only; \
+                how you change an artifact: use the lines you were already shown, or call \
+                artifact_view for lines you have not seen, then replace the smallest part \
+                that does the job. `old_str` is copied from those lines (without the line numbers) and must match one place only; \
                 add a line or two around it if it would match twice. `new_str` is at most \
                 24,000 characters. If the text is not found, the answer lists the nearest real \
                 lines: copy them exactly. For an artifact of several files, give the `path` of \
@@ -812,11 +812,19 @@ pub fn execute_tool_call_in_run(
             capabilities: (!capabilities.is_empty()).then(|| capabilities.clone()),
             design: design.clone(),
         };
+        // The create became a rewrite, so the rewrite's size rule applies to it as well.
+        store.check_rewrite(
+            conversation_id,
+            id,
+            None,
+            (!capabilities.is_empty()).then_some(capabilities.as_slice()),
+            failed_updates,
+        )?;
         let mut applied = store.apply(conversation_id, &rewrite, ctx)?;
         applied.notes.push(format!(
             "This chat already has the artifact \"{}\" ({id}), so this was saved as its \
-             version {}, not as a new artifact. To change it again, call artifact_view \
-             with that id, then artifact_update.",
+             version {}, not as a new artifact. To change it again, use artifact_update \
+             with that id (call artifact_view for lines you have not seen).",
             applied.title, applied.version.n
         ));
         return Ok(applied);

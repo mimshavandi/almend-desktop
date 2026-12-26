@@ -1109,8 +1109,9 @@ fn repeat_steer(tool: &str, can_view: bool) -> String {
     if tool == "artifact_view" {
         view_steer()
     } else if tool.starts_with("artifact_") && can_view {
-        "Not run: an identical call was already made and its result is unchanged. Read the \
-         artifact with artifact_view and make a smaller change."
+        "Not run: an identical call was already made and its result is unchanged. Make a \
+         smaller change from the lines you were already shown; call artifact_view only for lines \
+         you have not seen."
             .into()
     } else {
         "Not run: an identical call was already made. Don't repeat it: use its result, or try a \
