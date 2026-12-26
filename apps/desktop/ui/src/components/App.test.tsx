@@ -2086,7 +2086,7 @@ describe("App", () => {
 
   const doneUsage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 };
 
-  it("shows the turn at once and says Loading <model>, then Thinking, with Stop in the row", async () => {
+  it("shows the turn at once and says Loading <model>, then Thinking; the message box's stop works at each stage", async () => {
     const { api, emit } = fakeApi();
     let stops = 0;
     api.stopGeneration = async () => {
@@ -2099,15 +2099,20 @@ describe("App", () => {
     fireEvent.keyDown(box, { key: "Enter" });
     expect(await screen.findByTestId("run-progress")).toBeTruthy();
     expect(screen.getByText("Thinking…")).toBeTruthy();
+    // Stop is the message box's button, from the moment the turn is shown; the row has none.
+    expect(screen.getByTestId("stop-button")).toBeTruthy();
+    expect(screen.queryByTestId("run-stop")).toBeNull();
     act(() => emit({ type: "model_loading", message_id: "id-3", model: "local:m1" }));
     expect(await screen.findByText(/^Loading .+…$/)).toBeTruthy();
     expect(screen.getByTestId("run-progress").getAttribute("data-stage")).toBe("loading");
     expect(screen.getByText(/seconds? so far/)).toBeTruthy();
+    expect(screen.getByTestId("stop-button")).toBeTruthy();
+    expect(screen.queryByTestId("run-stop")).toBeNull();
     act(() => emit({ type: "model_loaded", message_id: "id-3" }));
     expect(await screen.findByText("Thinking…")).toBeTruthy();
     expect(screen.queryByText(/^Loading /)).toBeNull();
-    // Stop is in the row, beside the time, as well as in the message box.
-    fireEvent.click(screen.getByTestId("run-stop"));
+    expect(screen.queryByTestId("run-stop")).toBeNull();
+    fireEvent.click(screen.getByTestId("stop-button"));
     await waitFor(() => expect(stops).toBe(1));
   });
 
@@ -2137,7 +2142,9 @@ describe("App", () => {
       act(() => emit({ type: "tool_call_progress", message_id: "id-3", name: "artifact_update", bytes: 5120 }));
       expect(screen.getByTestId("stream-note").textContent).toContain("Editing the artifact…");
       expect(screen.getByTestId("stream-note").textContent).toContain("5.0 KB so far");
-      fireEvent.click(screen.getByTestId("run-stop"));
+      // The line has no Stop of its own; the message box's stop ends the answer.
+      expect(screen.queryByTestId("run-stop")).toBeNull();
+      fireEvent.click(screen.getByTestId("stop-button"));
       await waitFor(() => expect(stopped).toEqual([[...msgs.keys()][0]]));
       // When the call is complete the note goes and stays away while the tool runs, longer than
       // the quiet time (the tool card says it is running).
@@ -2222,6 +2229,11 @@ describe("App", () => {
   it("a retry shows its answer's progress at once, and a second press meanwhile does nothing", async () => {
     const { api, emit, msgs } = fakeApi();
     let started = 0;
+    let stops = 0;
+    api.stopGeneration = async () => {
+      stops += 1;
+      return true;
+    };
     api.regenerate = async (cid) => {
       started += 1;
       const list = msgs.get(cid) ?? [];
@@ -2256,6 +2268,10 @@ describe("App", () => {
     expect(screen.getByTestId("run-progress").getAttribute("data-stage")).toBe("loading");
     act(() => emit({ type: "model_loaded", message_id: "id-9" }));
     expect(screen.getByTestId("run-progress").getAttribute("data-stage")).toBe("waiting");
+    // The message box's stop is there from the first moment of the retry and ends it; the row has none.
+    expect(screen.queryByTestId("run-stop")).toBeNull();
+    fireEvent.click(screen.getByTestId("stop-button"));
+    await waitFor(() => expect(stops).toBe(1));
   });
 
   it("a late refresh of the failed answer doesn't wipe the retry that has started since (#1562)", async () => {

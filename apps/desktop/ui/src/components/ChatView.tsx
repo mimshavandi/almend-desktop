@@ -579,7 +579,6 @@ export function ChatView(p: Props) {
                   activity={m.id === p.state.streamingId ? p.state.activity : null}
                   notes={p.state.notes[m.id]}
                   tookMs={p.state.took[m.id]}
-                  onStop={p.onStop}
                   newChat={p.newChatFor?.includes(m.id) ? p.onNewChat : undefined}
                   rateLimited={p.rateLimited?.[m.id]}
                   onChooseModel={p.onChooseModel}
@@ -925,7 +924,6 @@ export function Message({
   activity = null,
   notes,
   tookMs,
-  onStop,
   newChat,
   needsSize,
   sizeSaved,
@@ -970,8 +968,6 @@ export function Message({
   notes?: Notes | undefined;
   /** How long this answer took, when it finished while this window was watching. */
   tookMs?: number | undefined;
-  /** Stops this answer (offered beside the time while it hasn't started writing). */
-  onStop?: (() => void) | undefined;
   /** Offered with the error when the chat is too long: start a new chat. */
   newChat: (() => void) | undefined;
   rateLimited?: { limit: RateLimit; at: number } | undefined;
@@ -1059,7 +1055,6 @@ export function Message({
           summarising={summarising}
           activity={activity}
           modelName={activity?.loading != null ? modelOnly(activity.loading, catalog) : undefined}
-          onStop={streaming ? onStop : undefined}
         />
       ) : (
         text !== "" && (
@@ -1073,7 +1068,7 @@ export function Message({
       {streaming &&
         (text !== "" || calls.length > 0 || activity?.writing != null) &&
         (awaitingApproval || !calls.some((c) => c.status === "running")) && (
-          <StreamNote activity={activity ?? null} summarising={summarising} approval={awaitingApproval} onStop={onStop} />
+          <StreamNote activity={activity ?? null} summarising={summarising} approval={awaitingApproval} />
         )}
       {notes !== undefined && notes.text !== "" && <Reasoning notes={notes} />}
       {blocks.map((c) => (
