@@ -1400,6 +1400,48 @@ pub async fn artifact_set_grant(
     .await
 }
 
+/// An artifact's allowed sites (ADR-0024 Amendment E).
+#[tauri::command]
+pub async fn artifact_sites(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+) -> IpcResult<Vec<dn_artifacts::sites::AllowedSite>> {
+    blocking(&state, move |s| {
+        crate::artifacts::sites(s, conversation_id, artifact_id)
+    })
+    .await
+}
+
+/// Adds a site, after the pane's second step (`understood`). Main webview only.
+#[tauri::command]
+pub async fn artifact_add_site(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+    site: String,
+    understood: bool,
+) -> IpcResult<dn_artifacts::sites::AllowedSite> {
+    blocking(&state, move |s| {
+        crate::artifacts::add_site(s, conversation_id, artifact_id, &site, understood)
+    })
+    .await
+}
+
+/// Removes a site; it stops at once.
+#[tauri::command]
+pub async fn artifact_remove_site(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+    host: String,
+) -> IpcResult<bool> {
+    blocking(&state, move |s| {
+        crate::artifacts::remove_site(s, conversation_id, artifact_id, &host)
+    })
+    .await
+}
+
 /// "Keep its permissions?": restore (`keep`) or turn off what a model's version paused.
 #[tauri::command]
 pub async fn artifact_resolve_paused(

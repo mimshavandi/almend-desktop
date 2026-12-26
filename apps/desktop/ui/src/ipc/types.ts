@@ -1425,6 +1425,14 @@ export interface ArtifactGrant {
   decided_at: string;
 }
 
+/** One site on an artifact's list (`dn_artifacts::sites::AllowedSite`, ADR-0024 Amendment E). */
+export interface ArtifactSite {
+  /** ASCII (punycode) host name, lower case. */
+  host: string;
+  /** RFC 3339. */
+  added_at: string;
+}
+
 /** `artifacts::PermissionsView`: the person's answers and the artifact's storage. */
 export interface ArtifactPermissionsView {
   grants: ArtifactGrant[];
