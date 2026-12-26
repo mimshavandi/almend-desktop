@@ -307,7 +307,7 @@ interface Commands {
     args: { conversationId: Id; text: string; onEvent: Channel<ChatEvent> };
     ret: TurnStarted;
   };
-  regenerate: { args: { conversationId: Id; onEvent: Channel<ChatEvent> }; ret: TurnStarted };
+  regenerate: { args: { conversationId: Id; model: string | null; onEvent: Channel<ChatEvent> }; ret: TurnStarted };
   edit_message: { args: { conversationId: Id; messageId: Id; text: string; onEvent: Channel<ChatEvent> }; ret: TurnStarted };
   choose_version: { args: { conversationId: Id; messageId: Id }; ret: null };
   chat_versions: { args: { conversationId: Id }; ret: ChatVersions };
@@ -703,8 +703,9 @@ export const api = {
     call("set_chat_model", { conversationId, model }),
   sendMessage: (conversationId: Id, text: string, onEvent: (ev: ChatEvent) => void) =>
     call("send_message", { conversationId, text, onEvent: channel(onEvent) }),
-  regenerate: (conversationId: Id, onEvent: (ev: ChatEvent) => void) =>
-    call("regenerate", { conversationId, onEvent: channel(onEvent) }),
+  // `model`: answer with it for this answer only; the chat keeps its own.
+  regenerate: (conversationId: Id, onEvent: (ev: ChatEvent) => void, model?: string) =>
+    call("regenerate", { conversationId, model: model ?? null, onEvent: channel(onEvent) }),
   /** Edits a sent message and answers it again: a new version with versions on, a replacement with them off. */
   editMessage: (conversationId: Id, messageId: Id, text: string, onEvent: (ev: ChatEvent) => void) =>
     call("edit_message", { conversationId, messageId, text, onEvent: channel(onEvent) }),

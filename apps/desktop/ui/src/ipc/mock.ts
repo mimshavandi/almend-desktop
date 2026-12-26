@@ -1572,11 +1572,17 @@ export function createMockApi(): Api {
       stops.set(cid, stream(cid, a, text, onEvent));
       return structuredClone({ user_message: u, assistant_message: a, title: null, skill: null, grants_reset: false });
     },
-    regenerate: async (cid, onEvent) => {
+    // Versions are off in the dev mock, so a model chosen for the retry becomes the chat's.
+    regenerate: async (cid, onEvent, model) => {
       const list = msgs.get(cid) ?? [];
       const lastUser = list.map((m) => m.role).lastIndexOf("user");
       list.splice(lastUser + 1);
       const a = message(cid, "assistant", "", "streaming");
+      if (model != null) {
+        a.model = model;
+        const c = convs.find((x) => x.id === cid);
+        if (c !== undefined) c.model = model;
+      }
       list.push(a);
       stops.set(cid, stream(cid, a, list[lastUser] ? (list[lastUser].content[0] as { text: string }).text : "", onEvent));
       return structuredClone({ user_message: null, assistant_message: a, title: null, skill: null, grants_reset: false });
