@@ -1238,7 +1238,7 @@ fn splice_lines(page: &str, first: usize, last: usize, block: &str) -> String {
 
 /// Repair mode (what the app does for a page that does not build): the harness picks the region
 /// from the build error, asks for only its corrected text, puts the reply in a working copy and
-/// compiles it. A failure asks once more with a wider region and the new error; two failures end
+/// compiles it. A failure asks once more with a wider region and what was wrong with its first answer; two failures end
 /// the run with nothing saved. The model's reply and the page text are untrusted: the reply goes
 /// only into the working copy, and counts only if the whole page then compiles.
 async fn repair_mode(
@@ -1294,8 +1294,8 @@ async fn repair_mode(
             item.error = Some(e.clone());
             break;
         }
-        let Some(block) = first_block(&turn.text) else {
-            last_issue = Some("it had no code block".into());
+        let Some(block) = first_block(&turn.text).filter(|b| !b.trim().is_empty()) else {
+            last_issue = Some("it had no code, or an empty code block".into());
             continue;
         };
         working = splice_lines(&seed.content, from, to, &block);
@@ -1317,11 +1317,32 @@ async fn repair_mode(
             Err(e) => return (failed(case, e), vec![]),
         }
     }
+    // Compiling is not enough: a page emptied of its code compiles. The case's own content
+    // checks must hold too.
+    if let (true, Some(task)) = (fixed, &case.task) {
+        let src = working.to_lowercase();
+        for want in &task.contains {
+            if !src.contains(&want.to_lowercase()) {
+                fixed = false;
+                reasons.push(format!("the repaired page no longer has `{want}`"));
+            }
+        }
+        for gone in &task.absent {
+            if src.contains(&gone.to_lowercase()) {
+                fixed = false;
+                reasons.push(format!("the repaired page still has `{gone}`"));
+            }
+        }
+    }
     if !fixed {
-        reasons.push(format!(
-            "the repair did not compile{}; nothing saved",
-            last_issue.map(|i| format!(": {i}")).unwrap_or_default()
-        ));
+        if let Some(e) = &item.error {
+            reasons.push(format!("the model call failed: {e}; nothing saved"));
+        } else if reasons.is_empty() {
+            reasons.push(format!(
+                "the repair did not compile{}; nothing saved",
+                last_issue.map(|i| format!(": {i}")).unwrap_or_default()
+            ));
+        }
         working = seed.content.clone();
     }
     item.pass = fixed;
@@ -1401,6 +1422,12 @@ fn patch_outcome(
         .unwrap_or("")
         .trim_end_matches('\n');
     let lines: Vec<&str> = seed.content.lines().collect();
+    if first == 0 || first > last || first > lines.len() {
+        return (
+            failed(case, "fault_lines is not inside the page".into()),
+            vec![],
+        );
+    }
     let mut page: Vec<&str> = lines[..first - 1].to_vec();
     page.extend(block.lines());
     page.extend(lines[last.min(lines.len())..].iter());
@@ -2314,7 +2341,14 @@ mod tests {
             serde_json::from_str(include_str!("../../eval/artifacts.repair-fresh.json")).unwrap();
         assert!(f.cases.len() >= 3);
         for c in &f.cases {
-            assert!(c.seed.is_some() && c.fault_lines.is_some(), "{}", c.id);
+            let (Some(seed), Some([a, b])) = (&c.seed, c.fault_lines) else {
+                panic!("{} has no seed or fault lines", c.id);
+            };
+            assert!(
+                1 <= a && a <= b && b <= seed.content.lines().count(),
+                "{}",
+                c.id
+            );
         }
     }
 
