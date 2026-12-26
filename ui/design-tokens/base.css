@@ -2,6 +2,8 @@
    Import after tokens.css. Artifact *content* never gets this file unless it opts in. */
 *, *::before, *::after { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
+/* One colour for every scroll bar in the app (token color.scrollbar), inherited by all scrolling areas. */
+:root { scrollbar-color: var(--dn-color-scrollbar) transparent; }
 body {
   margin: 0;
   background: var(--dn-color-bg);

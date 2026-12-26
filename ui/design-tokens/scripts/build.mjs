@@ -131,10 +131,21 @@ if (!sameSet([...new Set(declared(systemLight))], allowlist) || declared(artifac
 if (allowlist.length !== 64) { console.error(`artifact-tokens.allowlist has ${allowlist.length} names; the accepted set is 64 (ADR-0010 Amendment A): change the ADR first`); process.exit(1); }
 
 const artifactCss = `/* GENERATED from tokens.json and artifact-tokens.allowlist by scripts/build.mjs — do not edit. ADR-0010 Amendment A. The style an html or react artifact gets when the app follows the system theme. */\n${artifact.system}\n`;
+// The scroll bar's colour (token color.scrollbar) for every artifact document, as one plain rule on
+// :where(:root) (no specificity: any page rule wins) and not as an exposed variable (the exposed set is fixed by ADR-0010 Amendment A). The
+// artifact's own CSS comes later and may override it.
+const bar = (m) => `${t.color[m].scrollbar} transparent`;
+const scrollbar = {
+  system: `:where(:root){scrollbar-color:${bar("light")}}@media (prefers-color-scheme:dark){:where(:root){scrollbar-color:${bar("dark")}}}`,
+  light: `:where(:root){scrollbar-color:${bar("light")}}`,
+  dark: `:where(:root){scrollbar-color:${bar("dark")}}`,
+};
 const artifactTs = `// GENERATED from tokens.json and artifact-tokens.allowlist by scripts/build.mjs — do not edit. ADR-0010 Amendment A.
 /** The style text an html or react artifact document gets, by the app's theme: following the system, or forced. */
 export const ARTIFACT_STYLE = ${JSON.stringify(artifact, null, 2)} as const;
 export type ArtifactTheme = keyof typeof ARTIFACT_STYLE;
+/** The scroll bar colour of every artifact document (token color.scrollbar), by theme. */
+export const SCROLLBAR_STYLE = ${JSON.stringify(scrollbar, null, 2)} as const;
 `;
 
 // The base layer (ADR-0024 Amendment D, D.8 item 1): one @layer dn-base block, :where() selectors only,
