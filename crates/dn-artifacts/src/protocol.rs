@@ -348,6 +348,77 @@ pub fn call_artifact_id(call: &ToolCall) -> Option<Id> {
     uuid::Uuid::parse_str(raw.trim()).ok().map(Id)
 }
 
+/// What the model has been shown by `artifact_view` in one turn, by artifact, file and version:
+/// a view of lines it already has, of a version that has not changed since, is answered with a
+/// pointer to those lines instead of the same text again. A view of lines it has not seen, or of
+/// a later version, is always answered (a re-read after an edit is not a repeat). Kept per turn
+/// (a new turn starts empty: older text may have been left out of the model's history).
+#[derive(Debug, Default)]
+pub struct ViewLedger {
+    turn: Option<Id>,
+    seen: std::collections::HashMap<(Id, Option<String>), (u32, Vec<(usize, usize)>)>,
+}
+
+impl ViewLedger {
+    /// Whether `first..=last` of this version is inside what was shown; records it when not.
+    fn covered(&mut self, turn: Option<Id>, id: Id, span: &crate::store::ViewSpan) -> bool {
+        if self.turn != turn {
+            self.turn = turn;
+            self.seen.clear();
+        }
+        let entry = self
+            .seen
+            .entry((id, span.path.clone()))
+            .or_insert((span.version, Vec::new()));
+        if entry.0 != span.version {
+            *entry = (span.version, Vec::new());
+        }
+        let mut next = span.first;
+        let mut ranges = entry.1.clone();
+        ranges.sort_unstable();
+        for (a, b) in &ranges {
+            if *a <= next && *b >= next {
+                next = b + 1;
+            }
+        }
+        if next > span.last {
+            return true;
+        }
+        entry.1.push((span.first, span.last));
+        false
+    }
+}
+
+/// [`execute_view`] that does not send the same lines of the same version twice in a turn:
+/// the answer says the model already has them and to make the change.
+pub fn execute_view_tracked(
+    store: &ArtifactStore<'_>,
+    conversation_id: Id,
+    call: &ToolCall,
+    turn: Option<Id>,
+    ledger: &mut ViewLedger,
+) -> Result<(String, dn_core::origin::Origins)> {
+    let (text, origins, span) = view_with_span(store, conversation_id, call)?;
+    if let Some(span) = span {
+        let id = call_artifact_id(call).ok_or_else(|| ArtifactError::InvalidToolInput {
+            tool: TOOL_VIEW.to_owned(),
+            reason: "missing `id`".into(),
+        })?;
+        if ledger.covered(turn, id, &span) {
+            return Ok((
+                format!(
+                    "You already have lines {}-{} of version {} above, and it has not changed \
+                     since. Make the change now with artifact_update, copying `old_str` from \
+                     those lines, or view lines you have not seen.",
+                    span.first, span.last, span.version
+                ),
+                origins,
+            ));
+        }
+    }
+    Ok((text, origins))
+}
+
 /// What `artifact_view` answers for `call`: the text with line numbers. Errors are phrased for
 /// the model.
 pub fn execute_view(
@@ -355,6 +426,18 @@ pub fn execute_view(
     conversation_id: Id,
     call: &ToolCall,
 ) -> Result<(String, dn_core::origin::Origins)> {
+    view_with_span(store, conversation_id, call).map(|(text, origins, _)| (text, origins))
+}
+
+fn view_with_span(
+    store: &ArtifactStore<'_>,
+    conversation_id: Id,
+    call: &ToolCall,
+) -> Result<(
+    String,
+    dn_core::origin::Origins,
+    Option<crate::store::ViewSpan>,
+)> {
     let args = &call.arguments;
     let bad = |reason: String| ArtifactError::InvalidToolInput {
         tool: TOOL_VIEW.to_owned(),
@@ -392,9 +475,9 @@ pub fn execute_view(
                 .ok_or_else(|| bad(format!("`{name}` must be a whole number from 1"))),
         }
     };
-    let text = store.view(conversation_id, id, path, line("start")?, line("end")?)?;
+    let (text, span) = store.view_span(conversation_id, id, path, line("start")?, line("end")?)?;
     // What the person or a run read into this version (and its title) comes with the text.
-    Ok((text, store.view_origins(id)?))
+    Ok((text, store.view_origins(id)?, span))
 }
 
 /// Tool specs to expose to every model.
@@ -2139,5 +2222,69 @@ mod view_and_gate_tests {
             1
         );
         assert!(execute_tool_call_in_run(&store, conv, &rewrite, &ctx, 2).is_ok());
+    }
+
+    #[test]
+    fn a_view_of_lines_already_shown_is_not_sent_again_until_the_artifact_changes() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let ctx = OpContext::model(None);
+        let page: String = (1..=30).map(|i| format!("line {i}\n")).collect();
+        let made = execute_tool_call(
+            &store,
+            conv,
+            &call(
+                TOOL_CREATE,
+                json!({"type": "html", "title": "T", "content": page}),
+            ),
+            &ctx,
+        );
+        let id = tool_result(&made)["id"].as_str().unwrap().to_owned();
+        let mut ledger = ViewLedger::default();
+        let mut view = |args: Value, ledger: &mut ViewLedger| {
+            let mut a = json!({"id": id});
+            a.as_object_mut()
+                .unwrap()
+                .extend(args.as_object().unwrap().clone());
+            execute_view_tracked(&store, conv, &call(TOOL_VIEW, a), None, ledger)
+                .unwrap()
+                .0
+        };
+        assert!(view(json!({"start": 10, "end": 20}), &mut ledger).contains("10| line 10"));
+        // The same lines again, and lines inside them: a pointer, not the text.
+        let again = view(json!({"start": 10, "end": 20}), &mut ledger);
+        assert!(
+            again.contains("already have lines 10-20 of version 1"),
+            "{again}"
+        );
+        assert!(!again.contains("10| line 10"));
+        assert!(view(json!({"start": 12, "end": 15}), &mut ledger).contains("already have"));
+        // Lines the model has not seen are answered, and then they are covered too.
+        assert!(view(json!({"start": 5, "end": 12}), &mut ledger).contains("5| line 5"));
+        assert!(view(json!({"start": 5, "end": 20}), &mut ledger).contains("already have"));
+        // An edit makes a new version: the same lines are answered again.
+        execute_tool_call(
+            &store,
+            conv,
+            &call(
+                TOOL_UPDATE,
+                json!({"id": id, "old_str": "line 15", "new_str": "line fifteen"}),
+            ),
+            &ctx,
+        )
+        .unwrap();
+        assert!(view(json!({"start": 10, "end": 20}), &mut ledger).contains("15| line fifteen"));
+        // Another turn starts with nothing shown.
+        let first = execute_view_tracked(
+            &store,
+            conv,
+            &call(TOOL_VIEW, json!({"id": id})),
+            Some(Id::new()),
+            &mut ledger,
+        )
+        .unwrap()
+        .0;
+        assert!(first.contains("1| line 1"), "{first}");
     }
 }

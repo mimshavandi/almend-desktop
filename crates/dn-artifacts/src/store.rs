@@ -568,6 +568,16 @@ fn changed_lines(text: &str, first: usize, count: usize) -> String {
     format!("Lines {from}-{last} now read (the numbers and `| ` are not part of the text):\n{out}")
 }
 
+/// The lines `artifact_view` showed: of which version, of which file (none for the page), from
+/// the first line to the last.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewSpan {
+    pub version: u32,
+    pub path: Option<String>,
+    pub first: usize,
+    pub last: usize,
+}
+
 /// Result of a successful change: the artifact and the version just written.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Applied {
@@ -1075,6 +1085,20 @@ impl<'c> ArtifactStore<'c> {
         start: Option<usize>,
         end: Option<usize>,
     ) -> Result<String> {
+        self.view_span(conversation_id, id, path, start, end)
+            .map(|(text, _)| text)
+    }
+
+    /// [`Self::view`], and which lines of which version the text shows (none for a list of
+    /// files or an empty text), for a caller that keeps track of what the model has been shown.
+    pub fn view_span(
+        &self,
+        conversation_id: Id,
+        id: Id,
+        path: Option<&str>,
+        start: Option<usize>,
+        end: Option<usize>,
+    ) -> Result<(String, Option<ViewSpan>)> {
         ensure_in_for_model(self.conn, id, conversation_id)?;
         let latest = latest_version(self.conn, id)?;
         let ty = artifact_type_of(self.conn, id)?;
@@ -1093,11 +1117,14 @@ impl<'c> ArtifactStore<'c> {
                     FileBody::Base64(_) => format!("{} (binary, not shown)", f.path),
                 })
                 .collect();
-            return Ok(format!(
-                "\"{title}\" ({id}) version {} has several files: {}. Call artifact_view again \
-                 with the `path` of one.",
-                latest.n,
-                list.join(", ")
+            return Ok((
+                format!(
+                    "\"{title}\" ({id}) version {} has several files: {}. Call artifact_view \
+                     again with the `path` of one.",
+                    latest.n,
+                    list.join(", ")
+                ),
+                None,
             ));
         }
         let (target, _) = Target::of(&latest, path, entry_name(&ty))?;
@@ -1105,7 +1132,10 @@ impl<'c> ArtifactStore<'c> {
         let total = count(text);
         let first = start.unwrap_or(1).max(1);
         if total == 0 {
-            return Ok(format!("\"{title}\" ({id}) version {} is empty.", latest.n));
+            return Ok((
+                format!("\"{title}\" ({id}) version {} is empty.", latest.n),
+                None,
+            ));
         }
         if first > total {
             return Err(ArtifactError::InvalidToolInput {
@@ -1165,7 +1195,16 @@ impl<'c> ArtifactStore<'c> {
                 last + 1
             ));
         }
-        Ok(out)
+        let span = ViewSpan {
+            version: latest.n,
+            path: match &target {
+                Target::File(p) => Some((*p).to_owned()),
+                Target::Content => None,
+            },
+            first,
+            last,
+        };
+        Ok((out, Some(span)))
     }
 
     /// Whether `artifact_rewrite` may replace this artifact (or file) whole. A large one is

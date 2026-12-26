@@ -22,8 +22,8 @@ pub mod store;
 
 pub use error::{ArtifactError, Result};
 pub use protocol::{
-    ARTIFACT_LIBRARIES, execute_tool_call, execute_tool_call_in_run, execute_view,
-    op_from_tool_call, tool_result, tool_specs, tool_specs_with_design,
+    ARTIFACT_LIBRARIES, ViewLedger, execute_tool_call, execute_tool_call_in_run, execute_view,
+    execute_view_tracked, op_from_tool_call, tool_result, tool_specs, tool_specs_with_design,
 };
 pub use storage::{ArtifactData, Grant, MAX_KEY_BYTES, MAX_STORAGE_BYTES};
 pub use store::{

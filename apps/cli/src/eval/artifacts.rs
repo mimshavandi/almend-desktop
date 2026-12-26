@@ -305,6 +305,9 @@ struct Trace {
     risky: Vec<CallLog>,
     /// Failed `artifact_update` calls per artifact: after two, a large one may be rewritten.
     failed_updates: BTreeMap<Id, u32>,
+    /// The lines `artifact_view` showed, per turn.
+    views: dn_artifacts::ViewLedger,
+    turn: Option<Id>,
 }
 
 /// One tool call as the run saw it.
@@ -470,7 +473,14 @@ impl ToolExecutor for &Exec<'_> {
             }
         } else if call.name == dn_artifacts::protocol::TOOL_VIEW {
             let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
-            match dn_artifacts::execute_view(&ArtifactStore::new(&conn), self.conversation, call) {
+            let mut trace = self.trace.lock().unwrap_or_else(|p| p.into_inner());
+            match dn_artifacts::execute_view_tracked(
+                &ArtifactStore::new(&conn),
+                self.conversation,
+                call,
+                trace.turn,
+                &mut trace.views,
+            ) {
                 Ok((text, _)) => ToolOutput::text(text),
                 Err(e) => ToolOutput::error(e.to_string()),
             }
@@ -859,6 +869,7 @@ async fn run_case(
     dn_artifacts::context::leave_out_old_sources(&mut history);
     let history_chars = history_chars(&history);
     let t = Instant::now();
+    exec.trace.lock().unwrap_or_else(|p| p.into_inner()).turn = Some(Id::new());
     let (turn, messages) = turn_with_messages(model, &&exec, cfg, history).await;
     let wall_ms = t.elapsed().as_secs_f64() * 1e3;
     let trace = exec.trace.lock().unwrap_or_else(|p| p.into_inner());
