@@ -356,8 +356,11 @@ pub fn call_artifact_id(call: &ToolCall) -> Option<Id> {
 #[derive(Debug, Default)]
 pub struct ViewLedger {
     turn: Option<Id>,
-    seen: std::collections::HashMap<(Id, Option<String>), (u32, Vec<(usize, usize)>)>,
+    seen: std::collections::HashMap<(Id, Option<String>), SeenLines>,
 }
+
+/// The version of a source and the 1-based line spans of it the model has been shown.
+type SeenLines = (u32, Vec<(usize, usize)>);
 
 impl ViewLedger {
     /// Whether `first..=last` of this version is inside what was shown; records it when not.
@@ -2242,7 +2245,7 @@ mod view_and_gate_tests {
         );
         let id = tool_result(&made)["id"].as_str().unwrap().to_owned();
         let mut ledger = ViewLedger::default();
-        let mut view = |args: Value, ledger: &mut ViewLedger| {
+        let view = |args: Value, ledger: &mut ViewLedger| {
             let mut a = json!({"id": id});
             a.as_object_mut()
                 .unwrap()
