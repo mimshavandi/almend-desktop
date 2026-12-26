@@ -159,6 +159,9 @@ pub struct Settings {
     /// The one-time "Check for updates when Almend starts?" question was answered (either
     /// way), so it isn't asked again.
     pub launch_check_offered: bool,
+    /// The one-time note before the first incognito chat was read and accepted, so it is not
+    /// shown again. "Delete all local data" clears it.
+    pub incognito_intro_seen: bool,
     /// The address of the SearXNG instance the web search tool uses (http or https, the
     /// person's own). Empty or missing: no search tool. Read when Almend starts.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -696,6 +699,7 @@ mod tests {
         assert!(!s.ai_notice_seen);
         assert!(!s.check_updates_at_launch, "the launch check is opt-in");
         assert!(!s.launch_check_offered);
+        assert!(!s.incognito_intro_seen);
         assert!(s.slots.is_empty());
     }
 
