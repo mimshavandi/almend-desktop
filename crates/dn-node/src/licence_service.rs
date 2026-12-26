@@ -223,7 +223,7 @@ impl LicenceService {
         }
     }
 
-    /// Sends a 6-digit code to `email`.
+    /// Sends an 8-digit code to `email`.
     pub async fn send_code(&self, email: &str, purpose: CodePurpose) -> Result<(), ServiceError> {
         let purpose = match purpose {
             CodePurpose::Trial => "trial",

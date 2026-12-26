@@ -55,6 +55,7 @@ pub mod node_role;
 pub mod node_sync;
 pub mod old_install;
 pub mod origins;
+pub mod plan;
 pub mod projects;
 pub mod recovery_key;
 pub mod remote;
@@ -762,6 +763,17 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::set_tour,
             commands::node_role,
             commands::node_role_activate,
+            plan::plan_view,
+            plan::plan_send_code,
+            plan::plan_start_trial,
+            plan::plan_buy,
+            plan::plan_check_payment,
+            plan::plan_cancel_payment,
+            plan::plan_enter_licence,
+            plan::plan_restore,
+            plan::plan_refresh,
+            plan::plan_subscription_page,
+            plan::plan_reminder_shown,
             commands::set_provider_key,
             remote::add_remote_server,
             remote::add_free_plan_server,

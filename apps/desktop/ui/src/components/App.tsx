@@ -49,7 +49,7 @@ import { CloudConsentDialog } from "./CloudConsentDialog";
 import { AddonView } from "./AddonView";
 import { resetAt, type RateLimit } from "./RateLimited";
 import { ChatView, type ArtifactCardInfo } from "./ChatView";
-import { ChatModelPicker } from "./ChatModelPicker";
+import { ChatModelPicker, pickerGroups } from "./ChatModelPicker";
 import { INCOGNITO_NO_PIN } from "./chatMenu";
 import { ChatTitle } from "./ChatTitle";
 import { usePresets } from "./FreePlans";
@@ -59,6 +59,7 @@ import { NewProjectView, ProjectSettings, type ProjectDraft } from "./ProjectVie
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Badge, Button, ICON, IconButton, InlineMessage, TooltipProvider } from "./primitives";
 import { SettingsView, lastSettingsRoute, useKeychainAnswer, type SettingsRoute } from "./SettingsView";
+import { usePlanReminder } from "./PlanSettings";
 import { Sidebar, type ListState } from "./Sidebar";
 import { ToastProvider, useToast } from "./toast";
 import { useChatFiles } from "./useChatFiles";
@@ -253,6 +254,8 @@ function Shell({
   const [pendingSwitch, setPendingSwitch] = useState<{ ref: string; id: Id | null } | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const pickModelRef = useRef<(ref: string, id: Id | null) => Promise<void>>(async () => undefined);
+  // "Retry with another model" waiting for the consent dialog: the model, and the chat it is for.
+  const [pendingRetry, setPendingRetry] = useState<{ model: string; id: Id } | null>(null);
   // The chat's own model can't answer (gone, or no key): the error offers the picker (#878).
   const [modelGone, setModelGone] = useState(false);
   const failed = (e: unknown) => {
@@ -1093,7 +1096,8 @@ function Shell({
     [api, chat.conversationId, skill],
   );
 
-  const regenerate = useCallback(async () => {
+  /** Answers again; with `model`, with that one for this answer only (the chat keeps its own). */
+  const regenerate = useCallback(async (model?: string) => {
     const id = chat.conversationId;
     // One retry at a time: a second press while the first is starting does nothing. The ref
     // is set at once, so two presses inside one render (a double click) can't both pass.
@@ -1102,16 +1106,37 @@ function Shell({
     setError(null);
     dispatch({ kind: "sending" });
     try {
-      const turn = await api.regenerate(id, onEvent);
+      const turn = await api.regenerate(id, onEvent, model);
       dispatch({ kind: "turn_started", conversationId: id, turn, at: Date.now() });
       noteAnswerSkill(turn);
+      // With versions off a model chosen for the retry becomes the chat's: the picker follows.
+      if (model !== undefined) void refreshConversations();
+      // With versions on the new answer is one more version: its "n of m" comes from the store.
+      refreshVersions();
+      void api.listMessages(id).then(
+        (messages) => {
+          dispatch({ kind: "versions", conversationId: id, messages });
+          // The new answer is one more version: say which one is shown, as a switch does.
+          const root = messages[messages.map((x) => x.role).lastIndexOf("user") + 1];
+          if (openIdRef.current === id && root?.versions != null && root.versions.count > 1) {
+            const name = root.model != null ? describeModel(root.model, catalog)?.text : undefined;
+            say(`Answer ${root.versions.index} of ${root.versions.count}${name !== undefined ? `, ${name}` : ""}`);
+          }
+        },
+        () => undefined, // The reload after the answer shows them too.
+      );
     } catch (e) {
       dispatch({ kind: "turn_failed" });
       await showRunningOrFail(id, e);
+      // A cloud model this chat's content has no consent for: once it is given, the retry runs.
+      if (model !== undefined && isIpcError(e) && e.consent?.server_id != null) {
+        setPendingRetry({ model, id });
+        setConsentOpen(true);
+      }
     } finally {
       retrying.current = false;
     }
-  }, [api, chat.conversationId, chat.awaiting, chat.streamingId, onEvent, noteAnswerSkill]);
+  }, [api, chat.conversationId, chat.awaiting, chat.streamingId, onEvent, noteAnswerSkill, refreshVersions, refreshConversations, say, catalog]);
 
   /** Edits a sent message and answers it; null once started, or why it couldn't be saved. */
   const editMessage = useCallback(
@@ -1142,14 +1167,15 @@ function Shell({
 
   /** Shows another version with its answers; its place once shown, or null. */
   const chooseVersion = useCallback(
-    async (messageId: Id): Promise<MessageVersions | null> => {
+    async (messageId: Id): Promise<(MessageVersions & { model: string | null }) | null> => {
       const id = chat.conversationId;
       if (id === null) return null;
       try {
         await api.chooseVersion(id, messageId);
         const messages = await api.listMessages(id);
         dispatch({ kind: "open", conversationId: id, messages, summary: chat.summary, at: Date.now() });
-        return messages.find((m) => m.id === messageId)?.versions ?? null;
+        const shown = messages.find((m) => m.id === messageId);
+        return shown?.versions != null ? { ...shown.versions, model: shown.model } : null;
       } catch (e) {
         toast({ tone: "error", title: errorMessage(e) });
         return null;
@@ -1160,6 +1186,8 @@ function Shell({
 
   // Stop everything (#1252): the toolbar button, ⇧⌘. / Ctrl+Shift+. and the Mac menu item.
   const stopAll = useStopEverything(api, chat.streamingId, stoppingAll);
+  const openPlan = useCallback(() => setView({ kind: "settings", route: { section: "plan" } }), []);
+  usePlanReminder(api, openPlan, chat.streamingId !== null);
   // After Stop everything the button is gone: focus goes back to the message box when it
   // was on the button.
   const stopAllAndFocus = useCallback(async () => {
@@ -1396,7 +1424,10 @@ function Shell({
   const frameUrl = useMemo(() => artifactFrameUrl(), []);
 
   // Opening an artifact adds its tab, or shows the one that is open; the others stay.
+  // A deliberate Open (the card, a tab) also gives the page the keyboard; the model's own changes never do.
+  const [focusRequest, setFocusRequest] = useState<{ n: number; id: Id | null }>({ n: 0, id: null });
   const openArtifactById = useCallback((aid: Id) => {
+    setFocusRequest((r) => ({ n: r.n + 1, id: aid }));
     const chatId = openIdRef.current;
     if (chatId !== null) setTabsByChat((m) => ({ ...m, [chatId]: addTab(m[chatId] ?? [], aid) }));
     setArtifactOpened(true);
@@ -1829,7 +1860,18 @@ function Shell({
             onOpenChange={setConsentOpen}
             onAnswered={(allowed) => {
               const switching = pendingSwitch;
+              const retrying = pendingRetry;
               setPendingSwitch(null);
+              setPendingRetry(null);
+              if (allowed && retrying !== null) {
+                // Only in the chat it was asked for: another one may be open by now.
+                if (retrying.id === chat.conversationId) {
+                  setConsent(null);
+                  setError(null);
+                  void regenerate(retrying.model);
+                }
+                return;
+              }
               if (allowed && switching !== null) {
                 void pickModelRef.current(switching.ref, switching.id);
                 return;
@@ -1891,6 +1933,8 @@ function Shell({
             sentBlocks={sentBlocks}
             onStop={() => void stop()}
             onRegenerate={() => void regenerate()}
+            retryGroups={catalog === null ? undefined : pickerGroups(catalog, presets)}
+            onRetryWith={(ref) => void regenerate(ref)}
             versions={chatVersions}
             onEditMessage={editMessage}
             onChooseVersion={chooseVersion}
@@ -2073,6 +2117,7 @@ function Shell({
           detail={openArtifact === null ? null : (artifactDetails[openArtifact] ?? null)}
           frameUrl={frameUrl}
           onOpen={openArtifactById}
+          focusRequest={focusRequest}
           onRestore={(aid, n) => void restoreArtifact(aid, n)}
           onFix={(prompt) => void send(prompt)}
           busy={chat.awaiting || chat.streamingId !== null}

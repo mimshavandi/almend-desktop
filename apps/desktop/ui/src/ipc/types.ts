@@ -163,7 +163,7 @@ export interface AddedFiles {
   skipped: { name: string; reason: string }[];
 }
 
-/** A data file attached to a chat (#370): a copy kept with the chat, on this computer only. */
+/** A data file or document (PDF, Word) attached to a chat (#370): a copy kept with the chat, on this computer only. */
 export interface ChatFile {
   id: Id;
   conversation_id: Id;
@@ -194,6 +194,8 @@ export interface AddedChatFiles {
   added: ChatFile[];
   /** Each with the engine's reason, shown as is. */
   skipped: { name: string; reason: string }[];
+  /** What was left out of an attached document's text (pictures, pages), shown as is. */
+  notes: { name: string; note: string }[];
   /** The chat the files are in: a new one when none was open and something was picked. */
   conversation_id: Id | null;
 }
@@ -392,7 +394,7 @@ export interface AnswerSkill {
 
 /** `dn_tools::ReadSource`: what kind of outside content a chat read, by our own name for it. */
 export interface ReadSource {
-  kind: "tool_server" | "addon" | "web_search";
+  kind: "tool_server" | "addon" | "web_search" | "document";
   /** The name the person gave the server, the add-on's id, or "web search". */
   name: string;
 }
@@ -1128,6 +1130,32 @@ export type NodeLicence =
   | { state: "missing" }
   | { state: "unusable"; reason: string };
 
+// ---- Settings › Plan (ADR-0041, design PlanSettings)
+
+/** This computer's Node role and its licence (`node_role::RoleView`). */
+export type RoleView = { role: "not_active" } | { role: "active"; licence: NodeLicence };
+
+/** What the licence service last said about the subscription (not signed: shown only). */
+export interface Subscription {
+  state: "active" | "cancelled" | "past_due" | "ended";
+  renews_at?: number;
+  ends_at?: number;
+  grace_until?: number;
+  /** Unix seconds of the service's last answer. */
+  checked_at: number;
+}
+
+export interface PlanView {
+  node: RoleView;
+  subscription: Subscription | null;
+  /** Bought through Almend: it can be refreshed and its subscription managed. */
+  from_service: boolean;
+  /** A purchase was started and its licence hasn't arrived. */
+  waiting_for_payment: boolean;
+  /** End-of-trial reminders already shown ("<trial end>:ending" or "<trial end>:ended"). */
+  reminders_shown: string[];
+}
+
 export interface NodeDevice {
   id: string;
   name: string;
@@ -1317,6 +1345,8 @@ export interface Citation {
   display_path: string;
   start_line: number;
   end_line: number;
+  /** From a document attached to the chat, not from the project's files. */
+  document?: boolean;
 }
 
 /** A search model in the offer (knowledge.rs `OfferedModel`). */
@@ -1347,6 +1377,8 @@ export interface KnowledgeStatus {
 export interface MessageSources {
   mode: SearchMode;
   citations: Citation[];
+  /** Passages of the attached documents the model's context had no room for (not listed). */
+  documents_left_out?: number;
 }
 
 export interface ArtifactSummary {

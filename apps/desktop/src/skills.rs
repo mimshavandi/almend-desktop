@@ -689,7 +689,7 @@ mod tests {
             lib.overview().problems
         );
         let names: Vec<String> = lib.guides().into_iter().map(|g| g.0).collect();
-        for want in ["artifact-design", "artifact-checklist"] {
+        for want in ["artifact-design", "artifact-checklist", "artifact-fix"] {
             assert!(names.iter().any(|n| n == want), "{names:?}");
             let full = lib.guide(want, false).unwrap();
             let short = lib.guide(want, true).unwrap();
@@ -697,6 +697,10 @@ mod tests {
         }
         let checklist = lib.guide("artifact-checklist", true).unwrap();
         assert!(checklist.contains("type=\"checkbox\"") && checklist.contains("storage"));
+        // The fix guide is the view, update, check path; it turns a rewrite of a fix down.
+        let fix = lib.guide("artifact-fix", true).unwrap();
+        assert!(fix.contains("artifact_view") && fix.contains("artifact_update"));
+        assert!(fix.contains("artifact_rewrite") && fix.contains("150"));
     }
 
     /// A skill with `allowed-tools: []` leaves the chat with no tools at all, the artifact tools
@@ -844,6 +848,7 @@ mod tests {
         for (skill, at_least) in [
             ("artifact-design", 1),
             ("artifact-checklist", 1),
+            ("artifact-fix", 3),
             ("design-review", 2),
             ("analyze-data-file", 2),
         ] {

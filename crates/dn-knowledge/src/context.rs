@@ -24,6 +24,10 @@ pub struct Citation {
     pub display_path: String,
     pub start_line: u32,
     pub end_line: u32,
+    /// From a document attached to the chat, not from the project's files. Older stored
+    /// answers are all from the project.
+    #[serde(default)]
+    pub document: bool,
 }
 
 /// The prompt section for `hits` (best first), and what each label cites. Empty when there are
@@ -59,6 +63,7 @@ pub fn context_block(hits: &[Hit]) -> (String, Vec<Citation>) {
             display_path: h.display_path.clone(),
             start_line: h.start_line,
             end_line: h.end_line,
+            document: false,
         });
     }
     (out, citations)

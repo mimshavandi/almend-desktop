@@ -104,6 +104,7 @@ vi.mock("@dn-artifacts", () => ({
       shown.madeBy.push(last ? (this.opts.madeBy?.(last) ?? null) : null);
       return Promise.resolve();
     }
+    focusContent() {}
     destroy() {}
   },
   versionLabel: (v: { n: number }) => `v${v.n}`,
@@ -596,7 +597,7 @@ function fakeApi() {
     addChatFiles: async (cid, projectId, model, onProgress) => {
       chat.addCalls.push([cid, projectId]);
       if (chat.pick.length === 0 && chat.skipped.length === 0) {
-        return { cancelled: true, added: [], skipped: [], conversation_id: null };
+        return { cancelled: true, added: [], skipped: [], notes: [], conversation_id: null };
       }
       let conversationId = cid;
       if (conversationId === null) {
@@ -624,7 +625,7 @@ function fakeApi() {
         missing: false,
       }));
       chat.files.push(...added.map((f) => ({ ...f, removed: false })));
-      return { cancelled: false, added, skipped: chat.skipped, conversation_id: conversationId };
+      return { cancelled: false, added, skipped: chat.skipped, notes: [], conversation_id: conversationId };
     },
     removeChatFile: async (_cid, fid) => {
       const f = chat.files.find((x) => x.id === fid);
@@ -742,6 +743,17 @@ function fakeApi() {
     nodePairProgress: async () => ({ state: "none" as const }),
     nodePairAnswer: async () => ({ state: "declined" as const }),
     nodePairCancel: async () => null,
+    planView: async () => ({ node: { role: "not_active" }, subscription: null, from_service: false, waiting_for_payment: false, reminders_shown: [] }),
+    planSendCode: async () => null,
+    planStartTrial: async () => { throw new Error("not in this test"); },
+    planBuy: async () => { throw new Error("not in this test"); },
+    planCheckPayment: async () => false,
+    planCancelPayment: async () => null,
+    planEnterLicence: async () => { throw new Error("not in this test"); },
+    planRestore: async () => { throw new Error("not in this test"); },
+    planRefresh: async () => { throw new Error("not in this test"); },
+    planSubscriptionPage: async () => { throw new Error("not in this test"); },
+    planReminderShown: async () => null,
     nodeForget: async () => ({ paired: null, this_computer: "MacBook Pro", online: false, status: null, devices: [], problem: null, sync: { state: "off", last_synced_at: null, failures: 0, error: null, applied: 0 } }),
     setProviderKey: async () => catalog(),
     addRemoteServer: async () => catalog(),
@@ -1952,6 +1964,166 @@ describe("App", () => {
     expect(screen.queryByText("An answer is already streaming in this chat.")).toBeNull();
   });
 
+  describe("Retry keeps the answer before it, and Retry with another model", () => {
+    const usage = { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0, cache_write_tokens: 0, draft_tokens: 0, draft_accepted_tokens: 0, reasoning_tokens: 0 };
+
+    /** Opens the arrow's menu the way a keyboard does. */
+    async function openRetryMenu() {
+      const arrow = await screen.findByRole("button", { name: "Retry with another model" });
+      arrow.focus();
+      fireEvent.keyDown(arrow, { key: "Enter" });
+      return screen.findByRole("menu");
+    }
+
+    /** A chat with one finished answer ("Hello") and a second model to retry with. */
+    async function answered(tweak?: (api: Api) => void) {
+      const f = fakeApi();
+      tweak?.(f.api);
+      const list = f.api.listModels;
+      f.api.listModels = async () => {
+        const c = await list();
+        return {
+          ...c,
+          models: [
+            ...c.models,
+            { model_ref: "byok:openai:gpt-5", label: "gpt-5", source: "byok", capabilities: ["chat"], available: true, note: null },
+          ],
+        };
+      };
+      render(<App api={f.api} />);
+      const box = await screen.findByLabelText("Message");
+      fireEvent.change(box, { target: { value: "hi" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      await screen.findByTestId("run-progress");
+      const answer = [...f.msgs.values()][0]!.at(-1)!;
+      answer.content = [{ type: "text", text: "Hello" }];
+      answer.status = "complete";
+      answer.model = "local:dev-fake";
+      act(() => f.emit({ type: "text_delta", message_id: "id-3", offset: 0, text: "Hello" }));
+      act(() => f.emit({ type: "done", message_id: "id-3", finish_reason: "stop", usage }));
+      await screen.findByRole("button", { name: "Retry" });
+      return { ...f, answer };
+    }
+
+    it("shows the new answer as version 2 of 2, and the arrows go back to the first", async () => {
+      const { api, msgs, emit, answer } = await answered();
+      const [q] = [...msgs.values()][0]!;
+      const second: StoredMessage = { ...answer, id: "a2", status: "streaming", content: [], versions: { index: 2, count: 2, previous: answer.id, next: null } };
+      api.regenerate = async (cid) => {
+        const list = msgs.get(cid) ?? [];
+        list.splice(1, 1, { ...second });
+        return { user_message: null, assistant_message: second, title: null, skill: null, grants_reset: false };
+      };
+      let chosen: string | null = null;
+      api.chooseVersion = async (_c, id) => {
+        chosen = id;
+        const list = msgs.get(q!.conversation_id) ?? [];
+        list.splice(1, 1, { ...answer, versions: { index: 1, count: 2, previous: null, next: "a2" } });
+        return null;
+      };
+      fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+      await screen.findByTestId("run-progress");
+      // The new version is said politely, as a switch is.
+      await waitFor(() => expect(screen.getAllByRole("status").some((el) => /^Answer 2 of 2/.test(el.textContent ?? ""))).toBe(true));
+      const second2 = [...msgs.values()][0]!.at(-1)!;
+      second2.content = [{ type: "text", text: "Hi again" }];
+      second2.status = "complete";
+      act(() => emit({ type: "text_delta", message_id: "a2", offset: 0, text: "Hi again" }));
+      act(() => emit({ type: "done", message_id: "a2", finish_reason: "stop", usage }));
+      expect(await screen.findByText("2 of 2")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Previous answer" }));
+      await waitFor(() => expect(chosen).toBe(answer.id));
+      expect(await screen.findByText("1 of 2")).toBeTruthy();
+      expect(screen.getByText("Hello")).toBeTruthy();
+      // Focus stays on the arrow used, though there is no earlier version to go to now.
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Previous answer" })));
+      await waitFor(() => expect(screen.getAllByRole("status").some((el) => /^Answer 1 of 2/.test(el.textContent ?? ""))).toBe(true));
+    });
+
+    it("says nothing about replacing or keeping the answer until it is known whether versions are on", async () => {
+      await answered((api) => {
+        api.chatVersions = () => new Promise(() => undefined);
+      });
+      const menu = await openRetryMenu();
+      expect(within(menu).getByText("Retry with")).toBeTruthy();
+      expect(within(menu).queryByText(/Replaces the answer/)).toBeNull();
+      expect(within(menu).queryByText(/stays as an earlier version/)).toBeNull();
+    });
+
+    it("has no arrows while an answer has one version", async () => {
+      await answered();
+      expect(screen.queryByRole("button", { name: "Previous answer" })).toBeNull();
+      expect(screen.queryByText(/ of \d/)).toBeNull();
+    });
+
+    it("Retry with another model answers once with it, and the chat keeps its model", async () => {
+      const { api, modelCalls } = await answered();
+      const asked: (string | undefined)[] = [];
+      api.regenerate = async (_cid, _on, model) => {
+        asked.push(model);
+        throw { code: "busy", message: "An answer is already streaming in this chat." };
+      };
+      const menu = await openRetryMenu();
+      // Versions on: the old answer is kept, and the menu says so.
+      expect(within(menu).getByText(/stays as an earlier version/)).toBeTruthy();
+      expect(within(menu).getByText(/The chat keeps its own model/)).toBeTruthy();
+      expect(within(menu).getByText(/This answer's model/)).toBeTruthy();
+      fireEvent.click(within(menu).getByRole("menuitem", { name: /gpt-5/ }));
+      await waitFor(() => expect(asked).toEqual(["byok:openai:gpt-5"]));
+      expect(modelCalls.filter(([, ref]) => ref === "byok:openai:gpt-5")).toEqual([]);
+    });
+
+    it("a cloud model that needs consent asks, and the retry runs once it is given", async () => {
+      const { api } = await answered();
+      const asked: (string | undefined)[] = [];
+      api.regenerate = async (_cid, _on, model) => {
+        asked.push(model);
+        if (asked.length === 1) {
+          throw { code: "consent_needed", message: "This chat has content from Gmail.", consent: { server_id: "gmail", name: "Gmail" } };
+        }
+        throw { code: "busy", message: "An answer is already streaming in this chat." };
+      };
+      api.setCloudConsent = async (_id, allowed) => ({ allowed, asked: true });
+      fireEvent.click(within(await openRetryMenu()).getByRole("menuitem", { name: /gpt-5/ }));
+      expect(await screen.findByText("Can Gmail's content go to your cloud chat model?")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Allow cloud models" }));
+      await waitFor(() => expect(asked).toEqual(["byok:openai:gpt-5", "byok:openai:gpt-5"]));
+    });
+
+    it("a refused retry says why", async () => {
+      const { api } = await answered();
+      api.regenerate = async () => {
+        throw { code: "missing_key", message: "Add your OpenAI key first.", recovery: [] };
+      };
+      fireEvent.click(within(await openRetryMenu()).getByRole("menuitem", { name: /gpt-5/ }));
+      expect(await screen.findByText("Add your OpenAI key first.")).toBeTruthy();
+    });
+
+    it("keeps the arrows when the shown answer has no text", async () => {
+      const { api, msgs, emit, answer } = await answered();
+      const empty: StoredMessage = { ...answer, id: "a2", status: "error", content: [], error: "The model failed.", versions: { index: 2, count: 2, previous: answer.id, next: null } };
+      api.regenerate = async (cid) => {
+        const list = msgs.get(cid) ?? [];
+        list.splice(1, 1, { ...empty });
+        return { user_message: null, assistant_message: { ...empty, status: "streaming" }, title: null, skill: null, grants_reset: false };
+      };
+      fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+      await screen.findByTestId("run-progress");
+      act(() => emit({ type: "error", message_id: "a2", message: "The model failed.", recovery: [] }));
+      expect(await screen.findByText("2 of 2")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Previous answer" })).toBeTruthy();
+    });
+
+    it("with versions off the menu says it replaces the answer", async () => {
+      const { api } = await answered();
+      api.chatVersions = async () => ({ on: false, max: 20, behind: [], forks: [] });
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await waitFor(async () => expect(within(await openRetryMenu()).getByText(/Replaces the answer. This chat switches to the model you choose/)).toBeTruthy());
+    });
+  });
+
   it("keeps the prompt when sending fails", async () => {
     const { api } = fakeApi();
     api.sendMessage = async () => {
@@ -2734,7 +2906,10 @@ describe("App", () => {
           description: "",
           risk: "external_write",
           policy: "ask_once_per_conversation",
-          read: [{ kind: "tool_server", name: "Work mail" }],
+          read: [
+            { kind: "tool_server", name: "Work mail" },
+            { kind: "document", name: "contract.pdf" },
+          ],
           paused: "chat_grant",
           arguments: { text: "hi" },
           requester: { kind: "model" },
@@ -2750,6 +2925,7 @@ describe("App", () => {
     expect(card.getAttribute("aria-describedby")).toBe(why.id);
     // The sources by name; nothing of what they said.
     expect(screen.getByTestId("approval-read").textContent).toContain("Tool server · Work mail");
+    expect(screen.getByTestId("approval-read").textContent).toContain("Attached document · contract.pdf");
     expect(why.textContent).toContain("“Allow 8 hours” for this tool is paused");
   });
 
@@ -3096,7 +3272,7 @@ describe("Data files attached to a chat (#370)", () => {
       { name: "budget.xlsx", size: 2_458 },
     ];
     // A refused file's chip goes as soon as it's skipped; its reason comes with the result.
-    chat.skipped = [{ name: "notes.pdf", reason: "only tables (CSV, TSV, TXT) and spreadsheets can be attached for now." }];
+    chat.skipped = [{ name: "notes.pdf", reason: "only PDF, Word (DOCX), CSV, TSV, TXT and Excel files can be attached." }];
     await attachFiles();
     const copying = await screen.findByText("orders.csv");
     expect(screen.queryByText("notes.pdf")).toBeNull();
@@ -3113,13 +3289,13 @@ describe("Data files attached to a chat (#370)", () => {
   it("says why files weren't attached: one sentence, or a list for several", async () => {
     const { api, chat } = fakeApi();
     render(<App api={api} />);
-    chat.skipped = [{ name: "notes.pdf", reason: "only tables (CSV, TSV, TXT) and spreadsheets can be attached for now." }];
+    chat.skipped = [{ name: "notes.pdf", reason: "only PDF, Word (DOCX), CSV, TSV, TXT and Excel files can be attached." }];
     await attachFiles();
     expect(
-      await screen.findByText("notes.pdf wasn't attached: only tables (CSV, TSV, TXT) and spreadsheets can be attached for now."),
+      await screen.findByText("notes.pdf wasn't attached: only PDF, Word (DOCX), CSV, TSV, TXT and Excel files can be attached."),
     ).toBeTruthy();
     chat.skipped = [
-      { name: "notes.pdf", reason: "only tables (CSV, TSV, TXT) and spreadsheets can be attached for now." },
+      { name: "notes.pdf", reason: "only PDF, Word (DOCX), CSV, TSV, TXT and Excel files can be attached." },
       { name: "big.xlsx", reason: "it's larger than 50 MB." },
     ];
     await attachFiles();
@@ -4512,10 +4688,10 @@ describe("Settings sections (#174)", () => {
     await openSettings("General");
     const nav = screen.getByRole("navigation", { name: "Settings sections" });
     const items = within(nav).getAllByRole("button");
-    expect(items.map((b) => b.textContent)).toEqual(["General", "Models", "Voice", "Tools", "Skills", "Memory", "Devices", "About"]);
+    expect(items.map((b) => b.textContent)).toEqual(["General", "Models", "Voice", "Tools", "Skills", "Memory", "Devices", "Plan", "About"]);
     expect(items[0]!.getAttribute("aria-current")).toBe("page");
     // Roving focus: only the open section is in the Tab order.
-    expect(items.map((b) => b.tabIndex)).toEqual([0, -1, -1, -1, -1, -1, -1, -1]);
+    expect(items.map((b) => b.tabIndex)).toEqual([0, -1, -1, -1, -1, -1, -1, -1, -1]);
     items[0]!.focus();
     fireEvent.keyDown(items[0]!, { key: "ArrowDown" });
     expect(await screen.findByRole("heading", { level: 1, name: "Models" })).toBeTruthy();
@@ -4555,6 +4731,7 @@ describe("Settings sections (#174)", () => {
         "Skills",
         "Memory",
         "Devices",
+        "Plan",
         "Add-ons",
         "About",
       ]),
