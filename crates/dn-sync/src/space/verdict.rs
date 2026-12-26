@@ -103,15 +103,17 @@ pub fn judge(chain: &Chain, opened: &Opened) -> Result<Verdict> {
     device
         .keys
         .verify_strict(&opened.bytes, &opened.signature)?;
-    if c.head_pos > chain.head_pos() {
-        return Ok(Verdict::Hold);
-    }
-    if chain.hash_at(c.head_pos) != Some(c.head) {
-        return Ok(Verdict::HeadMismatch);
-    }
+    // A change made on a branch this device voided is judged at the last entry the
+    // branches share (A1.4).
+    let head_pos = match chain.voided_base(&c.head) {
+        Some(base) => base,
+        None if c.head_pos > chain.head_pos() => return Ok(Verdict::Hold),
+        None if chain.hash_at(c.head_pos) != Some(c.head) => return Ok(Verdict::HeadMismatch),
+        None => c.head_pos,
+    };
     // The role comes from the chain's cutoffs, never from `change.epoch`: the epoch only says
     // which key sealed it, and a removed device can still seal under the old key.
-    let Some(role) = author_role(chain, change.author, c.head_pos, change.seq) else {
+    let Some(role) = author_role(chain, change.author, head_pos, change.seq) else {
         return Ok(Verdict::Refuse(Refused::NotAMember));
     };
     let marks = change
@@ -127,7 +129,7 @@ pub fn judge(chain: &Chain, opened: &Opened) -> Result<Verdict> {
     for op in &change.ops {
         let needed = match super::marks::read(op) {
             Some(Ok(mark)) => {
-                super::marks::needs(chain, &mark, c.head_pos, change.author, device.member)
+                super::marks::needs(chain, &mark, head_pos, change.author, device.member)
             }
             Some(Err(why)) => Err(why),
             None => needs(op, device.member, change.author),
