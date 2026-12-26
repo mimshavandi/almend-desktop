@@ -10,7 +10,7 @@ import * as RTooltip from "@radix-ui/react-tooltip";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Search, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { DataUse, FreePlanPreset, ModelCatalog } from "../ipc/types";
-import { OTHER_MAKER, chatModelNotFound, describeModel, displayName, modelMaker, providerName, uploadLine } from "../models";
+import { OTHER_MAKER, chatModelNotFound, describeModel, displayName, goneModelName, modelMaker, providerName, uploadLine } from "../models";
 import { DataUseBadge, OPENROUTER_MODEL_USE, dataUseFor, hostsLine } from "./FreePlans";
 import { ModelBadge } from "./ModelBadge";
 import { NotOnListBadge } from "./NotOnList";
@@ -604,7 +604,12 @@ export function ChatModelPicker({
           </span>
           {notFound && (
             <InlineMessage tone="warning">
-              {`This chat's model, ${info?.text.replace(/^On this device · /, "") ?? "its model"}, isn't available. Choose another to continue.`}
+              {"This chat's model, "}
+              {model !== null && (
+                <span title={model}>{goneModelName(model, catalog)}</span>
+              )}
+              {model === null && "its model"}
+              {", isn't available. Choose another to continue."}
             </InlineMessage>
           )}
           <div id={listId} role="menu" aria-label="Model for this chat" onKeyDown={rowKeys}>

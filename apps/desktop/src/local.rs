@@ -207,6 +207,9 @@ pub struct LocalModelRow {
     pub remove_blocked: Option<String>,
     /// One of the models we recommend (#219): a "Recommended" chip on its row.
     pub recommended: bool,
+    /// The search model for project files (#1667): built in, not something to choose, so its row
+    /// has no "Recommended" chip and says what it is used for.
+    pub built_in: bool,
     /// Removed, with Undo still possible (#176): the file goes when the undo window ends.
     /// Meanwhile the model isn't offered or loaded.
     pub removing: bool,
@@ -1216,7 +1219,8 @@ impl<B: InferenceBackend> LocalModels<B> {
             .get(&e.id)
             .cloned()
             .unwrap_or_else(|| self.estimated_fit(e));
-        let recommended = ext.is_none() && self.recommended_here(e, &fit);
+        let built_in = e.id == crate::knowledge::DEFAULT_EMBED_MODEL;
+        let recommended = ext.is_none() && !built_in && self.recommended_here(e, &fit);
         LocalModelRow {
             id: e.id.clone(),
             origin: ext.as_ref().map_or(ModelOrigin::Catalog, |x| x.origin),
@@ -1251,6 +1255,7 @@ impl<B: InferenceBackend> LocalModels<B> {
                 .map(Into::into),
             remove_blocked: self.remove_blocked(&e.id),
             recommended,
+            built_in,
             removing: lock(&self.removing).contains_key(&e.id),
             remove_error: lock(&self.remove_errors).get(&e.id).cloned(),
             blocked: self.blocked(e),
@@ -2560,10 +2565,10 @@ mod tests {
             .map(|r| r.id)
             .collect()
         };
-        let search = "nomic-embed-text-v2-moe-q5_k_m";
-        assert_eq!(chips(4), [search]);
-        assert_eq!(chips(8), ["llama-3.2-3b-instruct-q4_k_m", search]);
-        assert_eq!(chips(16), ["qwen3-8b-q4_k_m", search]);
+        // The built-in search model is never recommended: it isn't something to choose.
+        assert!(chips(4).is_empty());
+        assert_eq!(chips(8), ["llama-3.2-3b-instruct-q4_k_m"]);
+        assert_eq!(chips(16), ["qwen3-8b-q4_k_m"]);
     }
 
     #[test]
@@ -3266,6 +3271,21 @@ mod tests {
             "resume hit the old run's file lock"
         );
         assert_eq!(state_of(&lm), DownloadState::Ready);
+    }
+
+    /// The search model's row says it is built in and is never marked Recommended (#1667).
+    #[test]
+    fn the_search_model_row_is_built_in_and_not_recommended() {
+        let dir = std::env::temp_dir().join(format!("dn-local-builtin-{}", dn_core::Id::new()));
+        let lm = LocalModels::new(dir.clone(), Catalog::builtin(), Machine::cpu_only(64 << 30));
+        let rows = lm.rows();
+        let search = rows
+            .iter()
+            .find(|r| r.id == crate::knowledge::DEFAULT_EMBED_MODEL)
+            .unwrap();
+        assert!(search.built_in && !search.recommended);
+        assert!(rows.iter().filter(|r| r.built_in).count() == 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The app embeds the search model's backlog from this hook (#1667): it runs once a

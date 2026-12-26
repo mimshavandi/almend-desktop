@@ -236,6 +236,24 @@ describe("On this device: the download controls are icon buttons on the progress
     expect(screen.queryByTestId("dl-strip")).toBeNull();
   });
 
+  it("the built-in search model is a plain row: what it is for, no Recommended chip, Download only while it is missing", async () => {
+    const r = row({ state: "not_downloaded" }, { built_in: true, recommended: false });
+    const { api } = fake(r);
+    ui(api, r);
+    expect(await screen.findByText("Built in · used for project search")).toBeTruthy();
+    expect(screen.queryByText("Recommended")).toBeNull();
+    expect(screen.getByRole("button", { name: "Download" }).textContent).toBe("Download");
+    expect(screen.queryByRole("button", { name: "Download model" })).toBeNull();
+  });
+
+  it("the built-in search model after the download has no Download or Retry", async () => {
+    const r = row({ state: "ready" }, { built_in: true });
+    const { api } = fake(r);
+    ui(api, r);
+    expect(await screen.findByText("Built in · used for project search")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^(Download|Retry)/ })).toBeNull();
+  });
+
   it("the model card address keeps the copy button after it, with the full address as its tooltip", async () => {
     const r = row({ state: "not_downloaded" });
     const { api } = fake(r);

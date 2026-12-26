@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ModelCatalog } from "./ipc/types";
 import {
   chatModelNotFound,
+  goneModelName,
   describeModel,
   modelName,
   providerName,
@@ -79,5 +80,24 @@ describe("chatModelNotFound for a model server's model", () => {
     );
     expect(chatModelNotFound(c, "remote:s1:qwen3:8b")).toBe(false);
     expect(chatModelNotFound(null, "remote:s1:qwen3:8b")).toBe(false);
+  });
+});
+
+describe("goneModelName", () => {
+  it("is the file name without folders and extension for a local model", () => {
+    expect(
+      goneModelName("local:/Users/me/models/Qwen3-8B-Q4_K_M.gguf", null),
+    ).toBe("Qwen3-8B-Q4_K_M");
+    expect(goneModelName("local:C:\\models\\phi-4.GGUF", null)).toBe("phi-4");
+    expect(goneModelName("local:qwen3-8b-q4_k_m", null)).toBe(
+      "qwen3-8b-q4_k_m",
+    );
+  });
+
+  it("is the server's name and the model for a server's model", () => {
+    const c = catalog([server("s1", "Home server", [])]);
+    expect(goneModelName("remote:s1:qwen3:8b", c)).toBe(
+      "Home server · qwen3:8b",
+    );
   });
 });

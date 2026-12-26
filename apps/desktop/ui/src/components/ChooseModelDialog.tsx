@@ -168,23 +168,26 @@ export function ChooseModelDialog({
       ) : (
         <>
           {localOnly && local.length === 0 && (
-            <InlineMessage tone="warning">
+            <InlineMessage
+              tone="warning"
+              {...(onSettings !== undefined
+                ? {
+                    action: (
+                      <Button
+                        size="sm"
+                        onClick={() => {
+                          onClose(false);
+                          onSettings({ section: "models", tab: "device" });
+                        }}
+                      >
+                        Download a model
+                      </Button>
+                    ),
+                  }
+                : {})}
+            >
               This add-on is set to Local models only, and no model is on this
               device yet, so none of these can be chosen.
-              {onSettings !== undefined && (
-                <>
-                  {" "}
-                  <Button
-                    size="sm"
-                    onClick={() => {
-                      onClose(false);
-                      onSettings({ section: "models", tab: "device" });
-                    }}
-                  >
-                    Download a model
-                  </Button>
-                </>
-              )}
             </InlineMessage>
           )}
           <fieldset className="choose-model-list">

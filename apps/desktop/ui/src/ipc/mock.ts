@@ -401,7 +401,7 @@ export function createMockApi(): Api {
       fit: fit("ready", "Fits this computer with room to spare.", true),
       traits: null,
       remove_blocked: null,
-      recommended: true,
+      built_in: true,
     },
     {
       id: "llama-3.2-3b-instruct-q4_k_m",

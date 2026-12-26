@@ -153,6 +153,12 @@ describe("ChatModelPicker: the chat's model is gone", () => {
     ).toBeTruthy();
   });
 
+  it("names the model readably from its id, with the full id as the tooltip", async () => {
+    picker("local:/Users/me/models/Qwen3-8B-Q4_K_M.gguf");
+    const name = await screen.findByText("Qwen3-8B-Q4_K_M");
+    expect(name.getAttribute("title")).toBe("local:/Users/me/models/Qwen3-8B-Q4_K_M.gguf");
+  });
+
   it("is not said for a model that is there", async () => {
     picker("local:phi");
     await screen.findByRole("menu");

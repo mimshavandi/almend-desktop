@@ -468,6 +468,7 @@ function LocalModelRowView({
             </>
           )}
         </span>
+        {row.built_in === true && <span className="dn-help">Built in · used for project search</span>}
         {blocked && (
           <span className="dn-help" data-testid="blocked-note">
             Almend blocked this model on {day(blocked.listed)}: {blocked.reason} It can't be used or downloaded.
@@ -550,7 +551,7 @@ function LocalModelRowView({
             aria-describedby={nameId}
             {...(row.recommended === true ? { "data-tour": "get-model" } : {})}
           >
-            Download model
+            {row.built_in === true ? "Download" : "Download model"}
           </Button>
         )}
         {s.state === "failed" && !blocked && (

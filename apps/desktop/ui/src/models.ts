@@ -33,6 +33,19 @@ export function providerName(ref: string | null, catalog: ModelCatalog | null): 
   return info.text.split(" · ")[0] ?? null;
 }
 
+/**
+ * A readable name for a model that is gone, made from its id (the chat keeps only the id): the file name without its
+ * folders and extension for a local model ("local:/models/Qwen3-8B-Q4_K_M.gguf" is "Qwen3-8B-Q4_K_M"), the server's or
+ * provider's name and the model for the others. The full id is for a tooltip.
+ */
+export function goneModelName(ref: string, catalog: ModelCatalog | null): string {
+  const [scheme = ""] = ref.split(":");
+  if (scheme !== "local") return describeModel(ref, catalog)?.text ?? ref;
+  const id = ref.slice(scheme.length + 1);
+  const file = id.split(/[\\/]/).pop() ?? id;
+  return file.replace(/\.gguf$/i, "") || id;
+}
+
 /** The model chat will use: the Chat slot's model, and only that (#219: an empty slot is
  * never filled by an automatic pick; the first suitable model fills it once). */
 export function chatModel(catalog: ModelCatalog | null, _devFake: boolean): string | null {

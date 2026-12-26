@@ -675,6 +675,8 @@ export interface LocalModelRow {
   id: string;
   /** One of the models we recommend, from the catalogue (#219): a "Recommended" chip. */
   recommended?: boolean;
+  /** The search model for project files (#1667): built in, not something to choose. */
+  built_in?: boolean;
   origin: ModelOrigin;
   /** On Almend's list: a catalogue model, also when its file was found on this computer (#1641). */
   on_list: boolean;
