@@ -209,7 +209,9 @@ async fn cancel_or_timeout_mid_write_is_unknown_not_failed() {
     let (ex, rx, db) = executor_with_ledger();
     let _prompts = auto_approve(rx);
     let mut cfg = stdio_cfg();
-    cfg.request_timeout_ms = 300;
+    // The same limit holds the connect and the tool listing, so it stays well above what a
+    // loaded machine needs to start the process; `slow_write` takes 5 s, so it still times out.
+    cfg.request_timeout_ms = 3_000;
     ex.add_server(client(cfg)).await.unwrap();
     let ctx = ctx_in("c", Id::new());
     let cap = ex.resolve("mcp.fixture.slow_write").unwrap();
@@ -235,10 +237,11 @@ async fn cancel_or_timeout_mid_write_is_unknown_not_failed() {
         })
         .await
     });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    let key = dn_tools::Executor::idempotency_key(&cap, &ctx, &w, "");
+    // Cancel once the call's row exists, not after a guessed pause.
+    until_status(&db, &key, RunStatus::Running).await;
     stop_tx.send(()).unwrap();
     assert_eq!(task.await.unwrap().unwrap_err(), CoreError::Cancelled);
-    let key = dn_tools::Executor::idempotency_key(&cap, &ctx, &w, "");
     let entry = ledger::get(&db.lock().unwrap(), &key).unwrap().unwrap();
     assert_eq!(entry.status, RunStatus::Unknown);
 }
