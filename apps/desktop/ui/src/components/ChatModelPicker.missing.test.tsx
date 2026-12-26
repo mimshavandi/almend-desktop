@@ -54,6 +54,8 @@ describe("a chat's provider model missing from the provider's list", () => {
           onOpenChange={() => {}}
           onPick={onPick}
           onSetDefault={() => {}}
+          backgroundModel={null}
+          onSetBackground={() => {}}
           onSetUp={onSetUp}
         />
       </TooltipProvider>,
@@ -84,6 +86,8 @@ describe("a chat's provider model missing from the provider's list", () => {
           onOpenChange={() => {}}
           onPick={() => {}}
           onSetDefault={() => {}}
+          backgroundModel={null}
+          onSetBackground={() => {}}
           onSetUp={() => {}}
         />
       </TooltipProvider>,

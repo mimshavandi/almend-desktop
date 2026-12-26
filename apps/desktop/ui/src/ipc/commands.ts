@@ -451,7 +451,8 @@ interface Commands {
   // Knowledge search (knowledge.rs, #116).
   message_sources: { args: { messageId: Id }; ret: MessageSources | null };
   knowledge_status: { args: Record<string, never>; ret: KnowledgeStatus };
-  knowledge_offer: { args: { accept: boolean }; ret: null };
+  knowledge_download: { args: Record<string, never>; ret: null };
+  knowledge_skip_setup: { args: Record<string, never>; ret: null };
 }
 
 /** Where the artifact webview goes, in this webview's CSS pixels. */
@@ -494,7 +495,8 @@ export const api = {
   /** The embedding-model offer and the progress of improving search (#171). */
   knowledgeStatus: () => call("knowledge_status", {}),
   /** "Download" (true) or "Not now" (false); remembered. */
-  knowledgeOffer: (accept: boolean) => call("knowledge_offer", { accept }),
+  knowledgeDownload: () => call("knowledge_download", {}),
+  knowledgeSkipSetup: () => call("knowledge_skip_setup", {}),
   appInfo: () => call("app_info", {}),
   /** The engine's verdict on one `show_block` call's argument (ADR-0034). */
   blockCheck: (args: unknown) => call("block_check", { arguments: args }),

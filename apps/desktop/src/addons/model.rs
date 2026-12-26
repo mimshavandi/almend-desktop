@@ -2,10 +2,10 @@
 //! the person's own model, through the same model resolution and context assembler as a
 //! chat.
 //!
-//! - **Which model.** `ModelSlot::Chat` is the model chosen in Settings › Models › Chat,
+//! - **Which model.** `ModelSlot::Chat` is the model chosen for new chats (a chat's model menu),
 //!   resolved like a chat's. Never another model in its place: an empty slot or a model that
 //!   can't run here is an `Unavailable` error naming it. `ModelSlot::Background` is the model
-//!   chosen in Settings › Models › Background, resolved the same way and never standing in
+//!   chosen for background jobs (a chat's model menu), resolved the same way and never standing in
 //!   for Chat (or the other way round): with none chosen, the call fails and says so.
 //! - **Local models only** (per add-on, on until the person turns it off): a model that
 //!   doesn't run on this computer is refused, naming the switch.
@@ -17,7 +17,7 @@
 //!   calls (runs and embeds) are refused, not only its next start.
 //! - The add-on gets the answer's text only (no reasoning) and, through `is_local`, whether
 //!   the model runs on this computer. Nothing else about the model.
-//! - **Embeddings** ([`embed`]): only from the local Project search model, the one the
+//! - **Embeddings** ([`embed`]): only from the built-in search model, the one the
 //!   knowledge index uses, run in this process, and only while the add-on's "Local models
 //!   only" is on (its model runs could otherwise pass the vectors to a cloud model). No model
 //!   set up there is an `Unavailable` error, never another model. `dn-plugin-api` limits the
@@ -59,7 +59,7 @@ fn resolve(app: &AppState, caller: &Caller, slot: ModelSlot) -> Result<ModelRef,
             .ok_or_else(|| {
                 PluginError::unavailable(format!(
                     "{name} asked for your Background model, and none is chosen. Choose one in \
-                     Settings › Models."
+                     a chat's model menu."
                 ))
             })?,
         // A slot this version doesn't know: refused, never another slot's model.
@@ -74,12 +74,12 @@ fn resolve(app: &AppState, caller: &Caller, slot: ModelSlot) -> Result<ModelRef,
         tracing::info!(addon = %caller.plugin_id.as_str(), "add-on model: {}", e.message);
         PluginError::unavailable(format!(
             "{name} can't use your {label} model right now: choose one that works in \
-             Settings › Models"
+             a chat's model menu"
         ))
     })
 }
 
-/// The slot's name as Settings › Models shows it.
+/// The slot's name in the model menu's buttons.
 fn slot_label(slot: ModelSlot) -> &'static str {
     match slot {
         ModelSlot::Chat => "Chat",
@@ -245,7 +245,7 @@ pub async fn run(
     run_with(app, caller, slot, prompt, job, taint).await
 }
 
-/// Embeds `texts` (as documents) with the local Project search model, the knowledge index's.
+/// Embeds `texts` (as documents) with the built-in search model, the knowledge index's.
 /// `Host::model().embed` has checked the permission, the network rule and the limits.
 pub async fn embed(
     app: Arc<AppState>,
@@ -283,14 +283,14 @@ async fn embed_with(
             .map_err(|e| {
                 tracing::info!(addon = %caller.plugin_id.as_str(), "add-on embed: {e}");
                 PluginError::unavailable(format!(
-                    "{name} can't embed text right now: your Project search model couldn't be \
+                    "{name} can't embed text right now: the search model couldn't be \
                      loaded"
                 ))
             })?
             .ok_or_else(|| {
                 PluginError::unavailable(format!(
-                    "{name} can't embed text: no local Project search model is set up. Choose \
-                     one in Settings › Models"
+                    "{name} can't embed text: the search model isn't downloaded yet. Download it \
+                     from a project that has files"
                 ))
             })?;
         let lengths = emb
@@ -298,7 +298,7 @@ async fn embed_with(
             .map_err(|e| {
                 tracing::info!(addon = %caller.plugin_id.as_str(), "add-on embed: {e}");
                 PluginError::unavailable(format!(
-                    "{name} can't embed text right now: your Project search model failed"
+                    "{name} can't embed text right now: the search model failed"
                 ))
             })?;
         // The tokens the model will read, capped at what one embedding reads: text the add-on
@@ -310,13 +310,13 @@ async fn embed_with(
             .map_err(|e| {
                 tracing::info!(addon = %caller.plugin_id.as_str(), "add-on embed: {e}");
                 PluginError::unavailable(format!(
-                    "{name} can't embed text right now: your Project search model failed"
+                    "{name} can't embed text right now: the search model failed"
                 ))
             })?;
         let truncated: Vec<bool> = lengths.iter().map(|&(_, cut)| cut).collect();
         if vectors.len() != texts.len() || truncated.len() != texts.len() {
             return Err(PluginError::failed(format!(
-                "the Project search model returned {} vectors for {} texts",
+                "the search model returned {} vectors for {} texts",
                 vectors.len(),
                 texts.len()
             )));
@@ -492,7 +492,7 @@ async fn run_model_of(
                 );
                 PluginError::unavailable(format!(
                     "{} can't use your {} model right now: choose one that works in \
-                     Settings › Models",
+                     a chat's model menu",
                     caller.plugin_name,
                     slot_label(slot)
                 ))
@@ -1067,7 +1067,7 @@ mod tests {
         assert_eq!(
             e.message,
             "Mailer asked for your Background model, and none is chosen. Choose one in \
-             Settings › Models."
+             a chat's model menu."
         );
         assert!(
             rec.0.lock().unwrap().is_empty(),
@@ -1347,24 +1347,15 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn embed_without_a_local_search_model_is_refused_never_another_model() {
         let st = state("local:qwen3-8b-q4_k_m", Arc::new(Rec::default()));
-        // A Project search slot set to a model on a server isn't local: refused the same way.
-        for slot in [None, Some("remote:box:nomic-embed-text")] {
-            let mut s = st.settings().unwrap();
-            match slot {
-                Some(m) => s.slots.insert("embed".into(), m.into()),
-                None => s.slots.remove("embed"),
-            };
-            st.save_settings(&s).unwrap();
-            let e = embed(Arc::clone(&st), caller(), vec!["a".into()])
-                .await
-                .unwrap_err();
-            assert_eq!(e.kind, ErrorKind::Unavailable, "{e:?}");
-            assert!(
-                e.message.contains("no local Project search model"),
-                "{slot:?}: {}",
-                e.message
-            );
-        }
+        let e = embed(Arc::clone(&st), caller(), vec!["a".into()])
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Unavailable, "{e:?}");
+        assert!(
+            e.message.contains("search model isn't downloaded"),
+            "{}",
+            e.message
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1460,7 +1451,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            e.message.contains("no local Project search model"),
+            e.message.contains("search model isn't downloaded"),
             "{}",
             e.message
         );
@@ -1494,7 +1485,7 @@ mod tests {
         .await
         .unwrap_err();
         assert!(
-            e.message.contains("no local Project search model"),
+            e.message.contains("search model isn't downloaded"),
             "{}",
             e.message
         );

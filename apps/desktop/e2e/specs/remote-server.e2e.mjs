@@ -173,12 +173,16 @@ describe("OpenAI-compatible server", () => {
       timeoutMsg: "the server never showed Connected",
     });
 
-    // Model for each task › Chat: the server's model.
-    await (await $("#slot-chat")).click();
+    // The server's model is chosen in the chat's own model menu (Settings has no task pickers).
+    await (await byTestId("new-chat")).click();
+    await (await $('button[aria-label^="Model for this chat"]')).click();
+    const search = await $('input[aria-label="Search models"]');
+    await search.waitForExist({ timeout: 10_000, timeoutMsg: "the chat's model menu didn't open" });
+    await search.setValue("mock-chat");
     let option;
     await browser.waitUntil(
       async () => {
-        for (const o of await $$('[role="option"]')) {
+        for (const o of await $$('[role="menuitemradio"]')) {
           if ((await textOf(o)).includes("mock-chat")) {
             option = o;
             return true;
@@ -186,16 +190,15 @@ describe("OpenAI-compatible server", () => {
         }
         return false;
       },
-      { timeout: 10_000, timeoutMsg: "the server's model is not in the Chat picker" },
+      { timeout: 10_000, timeoutMsg: "the server's model is not in the chat's model menu" },
     );
     await option.click();
-    await browser.waitUntil(async () => (await textOf(await $("#slot-chat"))).includes("mock-chat"), {
-      timeout: 10_000,
-      timeoutMsg: "the chat slot did not change to the server's model",
-    });
+    await browser.waitUntil(
+      async () => (await $('button[aria-label^="Model for this chat"]').getAttribute("aria-label")).includes("mock-chat"),
+      { timeout: 10_000, timeoutMsg: "the chat did not change to the server's model" },
+    );
 
     // Chat streams from the server.
-    await (await byTestId("new-chat")).click();
     await send("Hello there");
     await finalAnswer(1, "Hello from the mock server.");
     const first = mock.chats[0];

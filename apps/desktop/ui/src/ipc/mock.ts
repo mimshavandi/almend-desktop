@@ -21,7 +21,6 @@ import type {
   ConnectEntryView,
   ConnectView,
   DownloadState,
-  KnowledgeStatus,
   ApprovalDecision,
   ApprovalPrompt,
   ArtifactDetail,
@@ -644,7 +643,6 @@ export function createMockApi(): Api {
     slots: [
       { slot_id: "chat", label: "New chats", description: "The model a new chat starts with. You can change it in any chat's model picker.", capability: "chat" },
       { slot_id: "fast", label: "Background", description: "Background jobs, such as an add-on's morning brief. Choose a model on this computer to keep them private.", capability: "chat" },
-      { slot_id: "embed", label: "Project search", description: "Finds passages in your project files by meaning. Without a model, it searches by keywords only.", capability: "embedding" },
     ],
     models: [
       { model_ref: "local:dev-fake", label: "Dev fake model (canned replies)", source: "dev", capabilities: ["chat"], available: true, note: null, thinking_levels: ["off", "low", "medium", "high"], thinking_always_on: false },
@@ -922,8 +920,8 @@ export function createMockApi(): Api {
     };
   };
 
-  const knowledge: { offer: KnowledgeStatus["offer"]; started: number | null; state: DownloadState } = {
-    offer: "ask",
+  const knowledge: { skipped: boolean; started: number | null; state: DownloadState } = {
+    skipped: false,
     started: null,
     state: { state: "not_downloaded" },
   };
@@ -937,7 +935,7 @@ export function createMockApi(): Api {
     artifactChildFocus: async () => null,
     artifactChildClose: async () => null,
     messageSources: async () => null,
-    // The embedding-model offer: a simulated download, then "improving search".
+    // The search model: a simulated download, then "improving search".
     knowledgeStatus: async () => {
       const k = knowledge;
       if (k.started !== null) {
@@ -949,13 +947,16 @@ export function createMockApi(): Api {
       }
       const t = k.started === null ? 0 : Date.now() - k.started - 3000;
       const embedding = k.state.state === "ready" && t < 3000 ? { done: Math.max(0, Math.round((48 * t) / 3000)), total: 48 } : null;
-      const model = { id: "nomic-embed-text-v2-moe-q5_k_m", name: "Nomic Embed Text v2 MoE", size: 370_828_256, license: "apache-2.0", state: k.state };
-      return { offer: k.offer, model, embedding };
+      const model = { id: "nomic-embed-text-v2-moe-q5_k_m", name: "Nomic Embed Text v2 MoE", size: 370_828_256, state: k.state };
+      return { setup: k.state.state !== "ready" && !k.skipped, model, embedding };
     },
     titlebarDoubleClick: async () => null,
-    knowledgeOffer: async (accept) => {
-      knowledge.offer = accept ? "accepted" : "declined";
-      if (accept && knowledge.started === null) knowledge.started = Date.now();
+    knowledgeDownload: async () => {
+      if (knowledge.started === null) knowledge.started = Date.now();
+      return null;
+    },
+    knowledgeSkipSetup: async () => {
+      knowledge.skipped = true;
       return null;
     },
     // Browser preview only: the real check is Rust (dn-blocks). This accepts what has the right

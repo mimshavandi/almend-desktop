@@ -94,7 +94,7 @@ describe("On this device: Remove and Cancel download (#176)", () => {
     await screen.findByText("Qwen3 8B removed (5.0 GB)");
     expect(calls).toEqual(["remove qwen3-8b"]);
     expect(changed).toBe(1);
-    // The row says so and offers Undo too; Remove and Set as default are gone meanwhile.
+    // The row says so and offers Undo too; Remove is gone meanwhile.
     expect(await screen.findByText("Removed. The file is deleted in a few seconds.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Remove Qwen3 8B/ })).toBeNull();
     // The toast's Undo (the row's is "Undo removing Qwen3 8B").

@@ -35,6 +35,22 @@ export function chatModel(catalog: ModelCatalog | null, _devFake: boolean): stri
   return chosen !== undefined && chosen !== "" ? chosen : null;
 }
 
+/**
+ * This chat's own model can't be found: it isn't in the catalog any more (its file was removed,
+ * its server or provider no longer lists it). Not said while the catalog is still loading or a
+ * provider is still listing its models. A model that is listed but not usable is another state.
+ */
+export function chatModelNotFound(catalog: ModelCatalog | null, ref: string | null): boolean {
+  if (catalog === null || ref === null || ref === "") return false;
+  if (catalog.models.some((m) => m.model_ref === ref)) return false;
+  const [scheme, id = ""] = ref.split(":");
+  if (scheme === "byok") {
+    const p = catalog.providers.find((x) => x.id === id);
+    if (p === undefined || p.key !== "saved" || p.models_listing || p.models_error !== null) return false;
+  }
+  return true;
+}
+
 /** Chat models that could answer, for "Choose a model for Chat" (several and none chosen). */
 export function chatModelsAvailable(catalog: ModelCatalog | null): boolean {
   return catalog?.models.some((m) => m.available && m.capabilities.includes("chat")) ?? false;

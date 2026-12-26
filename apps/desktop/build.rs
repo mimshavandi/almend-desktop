@@ -294,9 +294,10 @@ const COMMANDS: &[&str] = &[
     "voice_download",
     "voice_cancel",
     "voice_transcribe",
-    // The embedding-model offer (#171).
+    // The search model: Getting ready, and a project's Files card (#171, #1667).
     "knowledge_status",
-    "knowledge_offer",
+    "knowledge_download",
+    "knowledge_skip_setup",
     // Windows artifact webview (artifact_child.rs, ADR-0012); main webview only.
     "artifact_child_open",
     "artifact_child_render",

@@ -34,6 +34,8 @@ describe("the model picker with many models (owner report: the list ran off the 
         onOpenChange={() => {}}
         onPick={() => {}}
         onSetDefault={() => {}}
+        backgroundModel={null}
+        onSetBackground={() => {}}
         onSetUp={() => {}}
       />,
     );

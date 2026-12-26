@@ -11,7 +11,6 @@ import { errorMessage, type AddModelLink, type DenylistStatus, type FitStatus, t
 import { cachedName, uploadLine } from "../models";
 import { NotOnListBadge, notOnListNote } from "./NotOnList";
 import { Badge, Button, ICON, IconButton, InlineMessage } from "./primitives";
-import { SetDefault } from "./SetDefault";
 import { useToast } from "./toast";
 import { AddFromHub } from "./AddFromHub";
 import { Dialog } from "./Dialog";
@@ -566,7 +565,6 @@ function LocalModelRowView({
         )}
         {s.state === "ready" && !removing && (
           <>
-            {!blocked && <SetDefault modelRef={row.model_ref} name={row.name} />}
             <IconButton
               size="sm"
               label="Remove model"

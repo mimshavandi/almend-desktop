@@ -16,6 +16,7 @@ import {
   type VerbTarget,
 } from "../ipc/types";
 import type { ModelBadgeInfo } from "../models";
+import { ChooseModelDialog } from "./ChooseModelDialog";
 import { ModelBadge } from "./ModelBadge";
 import {
   Badge,
@@ -60,6 +61,12 @@ export function AddonView(p: Props) {
     previous: null,
   });
   const toast = useToast();
+  // The pop-up that chooses the model a notice asks for (ModelTasks, #1667), and whether the add-on is on
+  // "Local models only" (cloud models can't be chosen for it).
+  const [choose, setChoose] = useState<{
+    task: "background" | "chat";
+    localOnly: boolean;
+  } | null>(null);
   const seq = useRef(0);
   const mounted = useRef(true);
   useEffect(() => {
@@ -100,9 +107,15 @@ export function AddonView(p: Props) {
         .then((t: VerbTarget) => {
           // Left this view meanwhile: the answer is no longer wanted.
           if (!mounted.current) return;
-          if (t.open === "model_choice")
-            p.onSettings({ section: "models", tab: "device" });
-          else if (t.open === "addon_setting")
+          if (t.open === "model_choice") {
+            const task = t.slot;
+            // The dialog opens once the add-on's rule is known, so it never offers a cloud model it forbids.
+            return api.addonDetail(addon).then((d) => {
+              if (mounted.current)
+                setChoose({ task, localOnly: d.models_local_only });
+            });
+          }
+          if (t.open === "addon_setting")
             p.onSettings({ section: "addons", addon: t.addon, setting: t.key });
           else p.onOpenLink(t.url);
         })
@@ -153,6 +166,19 @@ export function AddonView(p: Props) {
             describe: p.describe,
             press,
             openView: (v) => p.onOpenView(addon, v),
+          }}
+        />
+      )}
+      {choose !== null && (
+        <ChooseModelDialog
+          api={api}
+          task={choose.task}
+          localOnly={choose.localOnly}
+          open
+          onClose={(chosen) => {
+            setChoose(null);
+            // The notice that asked for a model goes away once there is one.
+            if (chosen) draw();
           }}
         />
       )}

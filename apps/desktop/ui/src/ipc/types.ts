@@ -1399,26 +1399,20 @@ export interface Citation {
   document?: boolean;
 }
 
-/** A search model in the offer (knowledge.rs `OfferedModel`). */
-export interface OfferedModel {
+/** The built-in search model (knowledge.rs `SearchModel`). */
+export interface SearchModel {
   id: string;
   name: string;
   size: number;
-  /** Licence id from the model card, shown with the offer. */
-  license: string;
   state: DownloadState;
 }
 
-/** The embedding-model offer (knowledge.rs, #171, #201). */
+/** The search model: Getting ready, a project's Files card, "improving search" (knowledge.rs, #1667). */
 export interface KnowledgeStatus {
-  /**
-   * `ask`: not answered yet (the project view may ask once); `declined`: "Not now";
-   * `upgrade`: accepted for the earlier search model, and the new default isn't downloaded yet
-   * (asked once more; search is keyword only until then).
-   */
-  offer: "ask" | "declined" | "accepted" | "upgrade";
-  /** The offered model; null when this build has no local models. */
-  model: OfferedModel | null;
+  /** The Getting ready screen is due: the model isn't there and "Skip for now" wasn't pressed. */
+  setup: boolean;
+  /** The search model; null when this build has no local models. */
+  model: SearchModel | null;
   /** While the installed model hasn't embedded every passage yet. */
   embedding: { done: number; total: number } | null;
 }
@@ -1429,6 +1423,8 @@ export interface MessageSources {
   citations: Citation[];
   /** Passages of the attached documents the model's context had no room for (not listed). */
   documents_left_out?: number;
+  /** In a project chat, and the project's files weren't searched: the search model wasn't there. */
+  project_unsearched?: boolean;
 }
 
 export interface ArtifactSummary {

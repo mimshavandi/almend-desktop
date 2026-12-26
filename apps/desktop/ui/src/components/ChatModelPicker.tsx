@@ -2,18 +2,19 @@
 // "ModelPickerByMaker": a search field, then one row per model maker with its models in a submenu). Each
 // model shows what its provider does with prompts (#873). Picking one changes this chat
 // only; the New chats slot in Settings › Models stays the default for new chats, and "Use for
-// new chats" sets it to this chat's model.
+// new chats" sets it to this chat's model, and "Use for background jobs" sets the model that
+// jobs without a chat use (ModelTasks, #1667). A chat whose own model is gone says "Model not found".
 
 import * as RMenu from "@radix-ui/react-dropdown-menu";
 import * as RTooltip from "@radix-ui/react-tooltip";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Search, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { DataUse, FreePlanPreset, ModelCatalog } from "../ipc/types";
-import { OTHER_MAKER, describeModel, displayName, modelMaker, uploadLine } from "../models";
+import { OTHER_MAKER, chatModelNotFound, describeModel, displayName, modelMaker, providerName, uploadLine } from "../models";
 import { DataUseBadge, OPENROUTER_MODEL_USE, dataUseFor, hostsLine } from "./FreePlans";
 import { ModelBadge } from "./ModelBadge";
 import { NotOnListBadge } from "./NotOnList";
-import { ICON } from "./primitives";
+import { Badge, ICON, InlineMessage } from "./primitives";
 
 export interface PickerGroup {
   key: string;
@@ -172,12 +173,14 @@ export function ChatModelPicker({
   presets,
   model,
   defaultModel,
+  backgroundModel,
   streaming,
   limited,
   open,
   onOpenChange,
   onPick,
   onSetDefault,
+  onSetBackground,
   onSetUp,
 }: {
   catalog: ModelCatalog | null;
@@ -186,6 +189,8 @@ export function ChatModelPicker({
   model: string | null;
   /** The New chats slot's model: the default for new chats. */
   defaultModel: string | null;
+  /** The Background slot's model: what jobs without a chat use. */
+  backgroundModel: string | null;
   /** A reply is streaming: no switch until it ends. */
   streaming: boolean;
   /** Models at a provider's limit, with when it resets ("17:05"), from this chat's answers. */
@@ -195,6 +200,8 @@ export function ChatModelPicker({
   onPick: (ref: string) => void;
   /** Makes `ref` (named `label` in the picker) the New chats slot's model. */
   onSetDefault: (ref: string, label: string) => void;
+  /** Makes `ref` the Background slot's model. */
+  onSetBackground: (ref: string, label: string) => void;
   onSetUp: () => void;
 }) {
   const [query, setQuery] = useState("");
@@ -208,7 +215,11 @@ export function ChatModelPicker({
   const makers = makersOf(rows);
   const current = rows.find((r) => r.o.ref === model);
   const use = current?.o.use ?? current?.g.use ?? null;
-  const name = `Model for this chat: ${info?.text ?? "No model"}.${use !== null ? ` ${use.label}.` : ""}`;
+  // This chat's own model is gone (removed, renamed, or its provider no longer offers it).
+  const notFound = chatModelNotFound(catalog, model);
+  const name = notFound
+    ? "Model for this chat: not found."
+    : `Model for this chat: ${info?.text ?? "No model"}.${use !== null ? ` ${use.label}.` : ""}`;
   const matches = searchModels(rows, query);
   const searching = query.trim() !== "";
   // A maker that's no longer there (its last model removed) shows the makers again, not an empty list.
@@ -271,11 +282,13 @@ export function ChatModelPicker({
     <button
       type="button"
       className="model-picker"
+      // The first-run guide's "Choose it for chat" points here while no model is the default for new chats.
+      {...(defaultModel === null ? { "data-tour": "choose-model" } : {})}
       aria-label={streaming ? `${name} Wait for the reply to finish, or stop it.` : name}
       aria-disabled={streaming || undefined}
       disabled={streaming}
     >
-      <ModelBadge info={info} />
+      {notFound ? <Badge tone="warning">Model not found</Badge> : <ModelBadge info={info} />}
       <ChevronDown {...ICON} aria-hidden="true" />
     </button>
   );
@@ -356,6 +369,12 @@ export function ChatModelPicker({
         <span className="model-picker-label">
           {o.label}
           {o.ref === defaultModel && <span className="dn-menu-hint"> · Default for new chats</span>}
+          {o.ref === backgroundModel && (
+            <span className="dn-menu-hint">
+              {" · Used for background jobs"}
+              {providerName(o.ref, catalog) !== null && ` · sends data to ${providerName(o.ref, catalog)}`}
+            </span>
+          )}
           <span className="dn-help model-picker-source">{where}</span>
           {o.unlisted && <NotOnListBadge short />}
           {shownUse !== null && (
@@ -484,6 +503,33 @@ export function ChatModelPicker({
     ));
   }
 
+  const cloudProvider = model === null ? null : providerName(model, catalog);
+  const cloudId = `${listId}-cloud`;
+  /** "Use for <task>", or, when this chat's model already has it, a disabled-looking row that is still focusable. */
+  const taskItem = (task: "new chats" | "background jobs", already: boolean, set: () => void, label: string) =>
+    already ? (
+      <RMenu.Item
+        className="dn-menu-item"
+        aria-disabled="true"
+        aria-label={`This chat's model is already used for ${task}.`}
+        onSelect={(e) => e.preventDefault()}
+      >
+        <span className="dn-menu-check-slot" aria-hidden="true">
+          <Check {...ICON} />
+        </span>
+        Used for {task}
+      </RMenu.Item>
+    ) : (
+      <RMenu.Item
+        className="dn-menu-item"
+        aria-label={`Use ${label} for ${task}`}
+        {...(task === "background jobs" && cloudProvider !== null ? { "aria-describedby": cloudId } : {})}
+        onSelect={set}
+      >
+        Use for {task}
+      </RMenu.Item>
+    );
+
   return (
     <RMenu.Root open={open} onOpenChange={onOpenChange}>
       <RMenu.Trigger asChild>{trigger}</RMenu.Trigger>
@@ -556,19 +602,26 @@ export function ChatModelPicker({
           <span className="sr-only" role="status">
             {searching ? (matches.length === 1 ? "1 model" : `${matches.length} models`) : ""}
           </span>
+          {notFound && (
+            <InlineMessage tone="warning">
+              {`This chat's model, ${info?.text.replace(/^On this device · /, "") ?? "its model"}, isn't available. Choose another to continue.`}
+            </InlineMessage>
+          )}
           <div id={listId} role="menu" aria-label="Model for this chat" onKeyDown={rowKeys}>
             <RMenu.RadioGroup value={model ?? ""} onValueChange={(ref) => ref !== model && onPick(ref)}>
               {body}
             </RMenu.RadioGroup>
             <RMenu.Separator className="dn-menu-sep" />
-            {model !== null && model !== defaultModel && current?.o.available === true && !(searching && matches.length === 0) && (
-              <RMenu.Item
-                className="dn-menu-item"
-                aria-label={`Use ${current.o.label} for new chats`}
-                onSelect={() => onSetDefault(model, current.o.label)}
-              >
-                Use for new chats
-              </RMenu.Item>
+            {model !== null && current?.o.available === true && !(searching && matches.length === 0) && (
+              <>
+                {taskItem("new chats", model === defaultModel, () => onSetDefault(model, current.o.label), current.o.label)}
+                {taskItem("background jobs", model === backgroundModel, () => onSetBackground(model, current.o.label), current.o.label)}
+                {cloudProvider !== null && model !== backgroundModel && (
+                  <p id={cloudId} className="dn-help model-picker-note">
+                    Background jobs would send what they read to {cloudProvider}.
+                  </p>
+                )}
+              </>
             )}
             <RMenu.Item className="dn-menu-item" onSelect={onSetUp}>
               Manage models…
