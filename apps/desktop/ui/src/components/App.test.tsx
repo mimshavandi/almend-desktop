@@ -932,6 +932,46 @@ describe("App", () => {
     expect(shown.opts?.allowNetwork?.("art-1")).toBe(false);
   });
 
+  // An answer whose create call worked, then the artifact as the store reports it.
+  async function madeArtifact(version: Record<string, unknown>, getFails: boolean) {
+    const { api, emit, artifacts } = fakeApi();
+    if (getFails) api.getArtifact = async () => { throw { code: "corrupt", message: "Its stored text can't be read." }; };
+    render(<App api={api} />);
+    const box = await screen.findByLabelText("Message");
+    fireEvent.change(box, { target: { value: "Make an HTML artifact" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByRole("button", { name: "Stop answer" })).toBeTruthy();
+    const conv = "id-1";
+    const assistantId = "id-3";
+    artifacts.push({
+      id: "art-1",
+      conversation_id: conv,
+      artifact_type: { kind: "html" },
+      title: "Fake artifact",
+      versions: [
+        { n: 1, content: "<h1>One</h1>", author: "model", parent_n: null, message_id: assistantId, created_at: "2026-11-24T10:00:00Z", model: "local:dev-fake", ...version },
+      ],
+    } as never);
+    act(() => {
+      emit({ type: "tool_call_started", message_id: assistantId, call_id: "c1", name: "artifact_create", arguments: {} });
+      emit({ type: "tool_call_finished", message_id: assistantId, call_id: "c1", is_error: false, summary: JSON.stringify({ ok: true, id: "art-1", title: "Fake artifact", version: 1 }), failure: null });
+      emit({ type: "artifact_changed", message_id: assistantId, conversation_id: conv, artifact_id: "art-1", title: "Fake artifact", version: 1 });
+    });
+  }
+
+  it("shows the card of a created artifact whose version names no message (saved by an older build or after a restart)", async () => {
+    await madeArtifact({ message_id: null }, false);
+    const card = await screen.findByTestId("artifact-card");
+    expect(card.textContent).toContain("Fake artifact");
+  });
+
+  it("says so, next to the call, when the artifact cannot be loaded, instead of showing nothing", async () => {
+    await madeArtifact({}, true);
+    await new Promise((r) => setTimeout(r, 300)); console.log("TXT", document.body.textContent);
+    expect(await screen.findByText(/“Fake artifact” couldn't be loaded\. Its stored text can't be read\./)).toBeTruthy();
+    expect(screen.queryByTestId("artifact-card")).toBeNull();
+  });
+
   it("adds a tab for each artifact, keeps the others when one is opened again, and closes tabs with their ×", async () => {
     const { api, emit, artifacts } = fakeApi();
     render(<App api={api} />);
