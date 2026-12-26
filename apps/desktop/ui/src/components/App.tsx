@@ -44,7 +44,7 @@ import { chatModel, chatModelReady, describeModel, modelName, providerName } fro
 import { artifactFrameUrl, isMac, mod } from "../platform";
 import { chatReducer, initialChat } from "../state/chat";
 import { AddonConsent } from "./AddonConsent";
-import { ArtifactPane, NO_ARTIFACT_TOOLS } from "./ArtifactPane";
+import { ArtifactPane, NO_ARTIFACT_TOOLS, frameKeyEvents } from "./ArtifactPane";
 import { configureBlocks } from "./InlineBlock";
 import { configureSources } from "./Sources";
 import { CloudConsentDialog } from "./CloudConsentDialog";
@@ -54,6 +54,7 @@ import { ChatView, type ArtifactCardInfo } from "./ChatView";
 import { ChatModelPicker, pickerGroups } from "./ChatModelPicker";
 import { ThinkingPicker } from "./ThinkingPicker";
 import { INCOGNITO_NO_PIN } from "./chatMenu";
+import { SearchDialog } from "./SearchDialog";
 import { ChatTitle } from "./ChatTitle";
 import { usePresets } from "./FreePlans";
 import { ProjectHome, type SettingsTarget } from "./ProjectHome";
@@ -203,6 +204,11 @@ function Shell({
   const [projectsState, setProjectsState] = useState<ListState>({ kind: "loading" });
   // Pinned projects (the sidebar) and chats (the top of a project's chat list), #1141.
   const [pins, setPins] = useState<Pins>({ projects: [], chats: [] });
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchOpenRef = useRef(false);
+  searchOpenRef.current = searchOpen;
+  // What had focus when Search opened: it gets it back if nothing is chosen.
+  const searchReturn = useRef<HTMLElement | null>(null);
   // The project a chat that isn't created yet (no message sent) will belong to.
   const [newChatProject, setNewChatProject] = useState<Id | null>(null);
   // The note before the first incognito chat is open; the open incognito chat is deleted when
@@ -1584,7 +1590,21 @@ function Shell({
     });
   }, []);
 
-  // Global shortcuts (design-system §7). ⌘K search arrives with the command palette.
+  // Opens Search (the row or ⌘K), not on top of another dialog, and remembers where focus was.
+  const openSearch = useCallback(() => {
+    if (document.querySelector('[role="dialog"], [role="alertdialog"]') !== null) return;
+    searchReturn.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setSearchOpen(true);
+  }, []);
+
+  // Closes Search. If what had focus before has left the page meanwhile (the sidebar was
+  // collapsed), focus goes to the message field instead of being lost.
+  const closeSearch = useCallback(() => {
+    if (searchReturn.current?.isConnected === false) searchReturn.current = composerRef.current;
+    setSearchOpen(false);
+  }, []);
+
+  // Global shortcuts (design-system §7).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const m = isMac ? e.metaKey : e.ctrlKey;
@@ -1596,6 +1616,12 @@ function Shell({
       } else if (k === "n" && !e.shiftKey) {
         e.preventDefault();
         newChat();
+      } else if (k === "k" && !e.shiftKey) {
+        e.preventDefault();
+        if (e.repeat) return;
+        if (!searchOpenRef.current) openSearch();
+        // A key reported by an artifact frame only opens Search; it can't close it under the person.
+        else if (!frameKeyEvents.has(e)) closeSearch();
       } else if (k === ",") {
         e.preventDefault();
         setView({ kind: "settings", route: lastSettingsRoute() });
@@ -1612,7 +1638,7 @@ function Shell({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [copyLastAnswer, newChat, stop, toggleSidebar]);
+  }, [copyLastAnswer, newChat, openSearch, closeSearch, stop, toggleSidebar]);
 
   // Opens a Settings page; with no route, the one the user had open last (#174).
   const goSettings = (route: SettingsRoute = lastSettingsRoute()) => setView({ kind: "settings", route });
@@ -1892,6 +1918,7 @@ function Shell({
           onTogglePinChat={togglePinChat}
           activeProject={view.kind === "project" ? view.id : null}
           projectsOpen={view.kind === "projects"}
+          onSearch={openSearch}
           onOpenProjects={() => setView({ kind: "projects" })}
           onOpenProject={(id) => setView({ kind: "project", id })}
           onRetryProjects={() => void refreshProjects()}
@@ -1911,6 +1938,16 @@ function Shell({
           onSettings={goSettings}
         />
       )}
+      <SearchDialog
+        open={searchOpen}
+        onOpenChange={(o) => (o ? setSearchOpen(true) : closeSearch())}
+        conversations={conversations}
+        projects={projects}
+        returnFocusTo={searchReturn}
+        // A chosen result moves to a new view, which takes the focus itself (the dialog gives none back).
+        onOpenChat={(id) => void open(id)}
+        onOpenProject={(id) => setView({ kind: "project", id })}
+      />
       <main className="main">
         {startNotice?.kind === "not_encrypted" && noticeOpen && (
           <div className="approval-elsewhere" data-testid="start-notice">

@@ -115,12 +115,18 @@ export function TypeIcon({ type }: { type: ArtifactType }): ReactElement {
 
 /**
  * App shortcuts (App.tsx, design-system §7) that still work while the artifact has focus: new
- * chat, settings, sidebar. Artifact code can post a "key" report without any key being pressed,
+ * chat, search, settings, sidebar. Artifact code can post a "key" report without any key being pressed,
  * so only shortcuts that just move around the app are passed on. Stop (⌘/Ctrl+.) and copy last
  * answer (⌘/Ctrl+Shift+C) are not: a forged report could cancel every answer or overwrite the
  * clipboard.
  */
-export const FRAME_SHORTCUTS: ReadonlySet<string> = new Set(["n", ",", "\\"]);
+export const FRAME_SHORTCUTS: ReadonlySet<string> = new Set(["n", "k", ",", "\\"]);
+
+/**
+ * The key events made from a frame's report, not from a key the person pressed. A shortcut that
+ * toggles something only opens it for these: a frame can't close what the person is typing in.
+ */
+export const frameKeyEvents = new WeakSet<Event>();
 
 /** Forwarded shortcuts closer together than this are dropped (a forged report can't loop one). */
 export const FRAME_SHORTCUT_GAP_MS = 500;
@@ -344,9 +350,9 @@ export function ArtifactPane(p: ArtifactPaneProps) {
             if (action === "close") latest.current.onClose();
             else if (action === "prev" || action === "next") step.current(action, "frame");
             else if (action === "shortcut") {
-              window.dispatchEvent(
-                new KeyboardEvent("keydown", { key: k.key, ctrlKey: k.ctrl, metaKey: k.meta, altKey: k.alt, shiftKey: k.shift, bubbles: true, cancelable: true }),
-              );
+              const forwarded = new KeyboardEvent("keydown", { key: k.key, ctrlKey: k.ctrl, metaKey: k.meta, altKey: k.alt, shiftKey: k.shift, bubbles: true, cancelable: true });
+              frameKeyEvents.add(forwarded);
+              window.dispatchEvent(forwarded);
             }
           },
           // The bridge (ADR-0024 §4): a render per frame, every request checked in Rust. On

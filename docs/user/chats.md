@@ -46,7 +46,7 @@ An answer may add up to **200,000 tokens** to the chat: what it writes plus what
 Chats are listed in the sidebar under **Recent**, the most recently used first, and stay on your computer between launches. A chat is named after the start of its first message.
 
 - **New chat:** select **New chat** in the sidebar or press ⌘N (Ctrl+N).
-- **Open a chat:** select it in the sidebar.
+- **Open a chat:** select it in the sidebar, or select **Search** (⌘K, Ctrl+K) and type part of its name.
 - **Chats in a project** get the project's instructions. See [Projects](projects.md).
 - **The top bar** shows the open chat's project (if it's in one), then its name. Select the project to open its home page.
 - **Chat menu:** select the chat's name in the top bar, or point at a chat in the sidebar (or move to it with Tab) and select **More actions** (the … button). Both have the same entries:
