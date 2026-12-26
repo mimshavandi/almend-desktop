@@ -713,6 +713,13 @@ function SlotRow({
         })),
     })),
   ];
+  // A saved choice the list doesn't have (a model that went away, or an id that changed) is said, not shown as empty.
+  if (current !== "" && !usable.some((m) => m.model_ref === current)) {
+    groups.unshift({
+      label: "Saved choice",
+      options: [{ value: current, label: "Model not found", disabled: true }],
+    });
+  }
   const id = `slot-${slot.slot_id}`;
   return (
     <div className="row">

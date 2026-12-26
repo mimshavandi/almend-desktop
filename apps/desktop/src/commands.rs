@@ -250,7 +250,23 @@ pub async fn delete_all_local_data(
 
 #[tauri::command]
 pub async fn list_conversations(state: AppStateRef<'_>) -> IpcResult<Vec<Conversation>> {
-    blocking(&state, |s| Ok(store::list_conversations(&*s.db()?)?)).await
+    after_first_scan(&state).await;
+    blocking(&state, |s| {
+        // A chat kept under an id that has changed is on its current id before it is listed (#1664).
+        follow_renamed_models(s, s.settings()?)?;
+        Ok(store::list_conversations(&*s.db()?)?)
+    })
+    .await
+}
+
+/// How long the lists wait for the scan for found files that starts with the app (see
+/// [`follow_renamed_models`]); a scan that is slower is picked up by the next listing.
+const SCAN_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+async fn after_first_scan(s: &AppState) {
+    if let Some(local) = &s.models.local {
+        local.first_scan(SCAN_WAIT).await;
+    }
 }
 
 #[tauri::command]
@@ -867,9 +883,10 @@ pub(crate) fn catalog(s: &AppState) -> IpcResult<ModelCatalog> {
 /// returns the settings when they changed.
 pub(crate) fn fill_empty_slots(
     s: &AppState,
-    mut settings: Settings,
+    settings: Settings,
     check: &KeyCheck,
 ) -> IpcResult<Settings> {
+    let mut settings = follow_renamed_models(s, settings)?;
     let models = models::catalog(&s.models, s.keys.description, check, &settings).models;
     let chat = crate::settings::only_one(
         models
@@ -884,6 +901,69 @@ pub(crate) fn fill_empty_slots(
         s.save_settings(&settings)?;
     }
     Ok(settings)
+}
+
+/// A found file that is now the catalogue model it matches (#1641) has that model's id. A model chosen under the
+/// id an earlier version listed it by (the Chat slot's, or a chat's) is that model now: the slots and the chats
+/// move to the new id, so nothing is left pointing at a model that isn't in the list. Saves the settings when a
+/// slot changed.
+pub(crate) fn follow_renamed_models(s: &AppState, mut settings: Settings) -> IpcResult<Settings> {
+    let renamed = s
+        .models
+        .local
+        .as_ref()
+        .map(|l| l.renamed_ids())
+        .unwrap_or_default();
+    if renamed.is_empty() {
+        return Ok(settings);
+    }
+    // The saved settings are read again, so a change made since `settings` was read isn't saved over.
+    let mut saved = s.settings()?;
+    if apply_renamed_models(&*s.db()?, &mut saved, &renamed)? {
+        s.save_settings(&saved)?;
+    }
+    apply_renamed_models(&*s.db()?, &mut settings, &renamed)?;
+    Ok(settings)
+}
+
+/// `model` under its current id: a local model an earlier version listed under another id (see
+/// [`follow_renamed_models`]) is the model that id became.
+pub(crate) fn follow_renamed_ref(
+    s: &AppState,
+    model: dn_core::model::ModelRef,
+) -> dn_core::model::ModelRef {
+    use dn_core::model::ModelRef;
+    let ModelRef::Local { model_id } = &model else {
+        return model;
+    };
+    let current = s.models.local.as_ref().and_then(|l| {
+        l.renamed_ids()
+            .into_iter()
+            .find_map(|(old, new)| (old == *model_id).then_some(new))
+    });
+    match current {
+        Some(model_id) => ModelRef::Local { model_id },
+        None => model,
+    }
+}
+
+/// Moves the slots in `settings` and the chats from each old model id to its new one (ids without `local:`).
+/// Returns whether a slot changed (the settings then need saving).
+fn apply_renamed_models(
+    conn: &rusqlite::Connection,
+    settings: &mut Settings,
+    renamed: &[(String, String)],
+) -> IpcResult<bool> {
+    let mut changed = false;
+    for (old, new) in renamed {
+        let (old, new) = (format!("local:{old}"), format!("local:{new}"));
+        for slot in settings.slots.values_mut().filter(|m| **m == old) {
+            *slot = new.clone();
+            changed = true;
+        }
+        store::rename_conversation_model(conn, &old, &new)?;
+    }
+    Ok(changed)
 }
 
 fn catalog_with(s: &AppState, settings: &Settings, check: &KeyCheck) -> IpcResult<ModelCatalog> {
@@ -918,6 +998,7 @@ pub async fn list_models(state: AppStateRef<'_>) -> IpcResult<ModelCatalog> {
         Err(_) => Arc::new(KeyCheck::checking()),
     };
     first_listings(state.inner(), &check).await;
+    after_first_scan(state.inner()).await;
     blocking(&state, move |s| catalog_with(s, &settings, &check)).await
 }
 
@@ -2757,6 +2838,42 @@ mod tests {
         assert_eq!(err.code, "model_choice_required", "{}", err.message);
         assert_eq!(chat(&st), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1664: a file in the Hugging Face cache that is one of Almend's models got that model's id, so what an
+    /// earlier version saved under the old id (the Chat slot, a chat's model) was left pointing at nothing.
+    #[test]
+    fn a_model_chosen_under_its_old_id_follows_it_to_the_new_one() {
+        let st = AppState::in_memory().unwrap();
+        let old = "hfcache/Qwen/Qwen3-30B-A3B-GGUF/Qwen3-30B-A3B-Q4_K_M";
+        let new = "qwen3-30b-a3b-q4_k_m";
+        let conn = st.db().unwrap();
+        let mine = store::create_conversation(&conn, "mine").unwrap();
+        let other = store::create_conversation(&conn, "other").unwrap();
+        store::set_conversation_model(&conn, mine.id, &format!("local:{old}")).unwrap();
+        store::set_conversation_model(&conn, other.id, "byok:anthropic:claude-haiku-5-5").unwrap();
+        let mut settings = Settings::default();
+        settings.slots.insert("chat".into(), format!("local:{old}"));
+        settings
+            .slots
+            .insert("fast".into(), "local:something-else".into());
+
+        let renamed = [(old.to_string(), new.to_string())];
+        assert!(apply_renamed_models(&conn, &mut settings, &renamed).unwrap());
+
+        assert_eq!(settings.slots["chat"], format!("local:{new}"));
+        assert_eq!(settings.slots["fast"], "local:something-else");
+        let model = |id| store::get_conversation(&conn, id).unwrap().model;
+        assert_eq!(
+            model(mine.id).as_deref(),
+            Some(format!("local:{new}").as_str())
+        );
+        assert_eq!(
+            model(other.id).as_deref(),
+            Some("byok:anthropic:claude-haiku-5-5")
+        );
+        // Nothing left to move: the settings aren't saved again.
+        assert!(!apply_renamed_models(&conn, &mut settings, &renamed).unwrap());
     }
 }
 
