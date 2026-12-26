@@ -76,7 +76,7 @@ impl<'c> ArtifactData<'c> {
     fn ensure_exists(&self, id: Id) -> Result<()> {
         self.conn
             .query_row(
-                "SELECT 1 FROM artifact_artifacts WHERE id = ?1",
+                "SELECT 1 FROM artifact_artifacts WHERE id = ?1 AND deleted_at IS NULL",
                 [id.to_string()],
                 |_| Ok(()),
             )
@@ -679,9 +679,15 @@ mod tests {
     fn the_migration_backfills_the_stores_origins() {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-        // The backfill is the migration before the model-use table, the paused flag, the images and the sites.
-        let all = &crate::store::migrations()[..crate::store::migrations().len() - 4];
-        for m in &all[..all.len() - 1] {
+        // The backfill is the migration before the model-use table, the paused flag, the images, the
+        // sites, the design column and the library's delete column. The last two are applied too:
+        // creating a version needs them.
+        let migrations = crate::store::migrations();
+        let all = &migrations[..migrations.len() - 6];
+        for m in all[..all.len() - 1]
+            .iter()
+            .chain(&migrations[migrations.len() - 2..])
+        {
             c.execute_batch(m).unwrap();
         }
         let id = artifact(&c, Id::new(), &[]);

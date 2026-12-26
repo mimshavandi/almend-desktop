@@ -21,6 +21,7 @@ test-key = []
 
 [dependencies]
 zeroize.workspace = true
+tracing.workspace = true
 dn-core.workspace = true
 dn-models.workspace = true
 dn-agent.workspace = true
@@ -31,12 +32,15 @@ dn-secrets.workspace = true
 dn-jobs.workspace = true
 # Stdio servers in the OS sandbox with the egress proxy (ADR-0021 Amendment A, #515).
 dn-sandbox = { path = "../dn-sandbox", version = "0.1.0" }
+dn-web = { path = "../dn-web", version = "0.1.0" }
 # Ed25519 check of the Connect catalogue's signature (`catalogue::verify`).
 aws-lc-rs.workspace = true
 # The token patterns of the activity list's redaction (`redact.rs`); already approved for dn-skillscan.
 fancy-regex = "0.20.2"
 serde.workspace = true
 serde_json.workspace = true
+# A tool call is checked against the schemas its server declared (#1245).
+jsonschema.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "sync", "time", "process", "net", "io-util"] }
 rusqlite.workspace = true

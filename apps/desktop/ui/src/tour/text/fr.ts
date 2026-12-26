@@ -1,3 +1,4 @@
+import { PLAN_NAME } from "../../plan";
 import { en } from "./en";
 import type { TourText } from "./types";
 
@@ -75,7 +76,7 @@ export const fr: TourText = {
     node: {
       label: "Votre Node",
       title: "Votre Node",
-      text: "Un Node est Almend qui s'exécute sur une machine qui vous appartient. Il synchronise vos conversations entre vos appareils et exécute des tâches pendant que l'application est fermée. Il fait partie de « Pour les équipes », avec un essai de 14 jours. Almend fonctionne pleinement sans lui.",
+      text: `Un Node est Almend qui s'exécute sur une machine qui vous appartient. Il synchronise vos conversations entre vos appareils et exécute des tâches pendant que l'application est fermée. Il fait partie d'${PLAN_NAME}, avec un essai de 14 jours. Almend fonctionne pleinement sans lui.`,
       where: "Afficher les réglages des appareils",
     },
   },
@@ -106,7 +107,6 @@ export const fr: TourText = {
     later: (reason) => `Plus tard : ${reason}`,
     downloading: "Téléchargement",
     downloadingPercent: (percent) => `Téléchargement · ${percent} %`,
-    forTeams: "Pour les équipes",
     reasons: { needsModel: "nécessite un modèle", needsArtifact: "nécessite un artefact", whenToolAsks: "quand un outil demande" },
   },
   coach: {

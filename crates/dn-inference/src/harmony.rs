@@ -1136,11 +1136,13 @@ mod tests {
             tool_call_id: None,
             web_citations: vec![],
             search_suggestions: None,
+            provider_state: None,
         }
     }
 
     fn request(messages: Vec<dn_core::chat::ChatMessage>, tools: Vec<ToolSpec>) -> ChatRequest {
         ChatRequest {
+            thinking: None,
             model: "local:x".parse().unwrap(),
             messages,
             tools,

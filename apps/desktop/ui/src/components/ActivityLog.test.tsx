@@ -6,6 +6,7 @@ import { ActivityLog } from "./ActivityLog";
 
 afterEach(cleanup);
 
+const NONE = { total: 0, by_result: [], by_tool: [] };
 const NOW = new Date(2026, 11, 15, 15, 0);
 const at = (h: number, day = 15) => new Date(2026, 11, day, h, 0).getTime();
 
@@ -49,7 +50,7 @@ const NODE: NodeActivityStatus = { ...NO_NODE, paired: true, name: "Home server"
 
 function api(view: Partial<ActivityView>, extra: Partial<Api> = {}): Api {
   return {
-    listActivity: vi.fn(async () => ({ entries: [], more: false, keep_full_text: false, unrecorded: 0, waiting: 0, ...view })),
+    listActivity: vi.fn(async () => ({ entries: [], more: false, summary: NONE, keep_full_text: false, unrecorded: 0, waiting: 0, ...view })),
     deleteActivity: vi.fn(async () => null),
     setActivityFullText: vi.fn(async () => null),
     nodeActivityStatus: vi.fn(async () => NO_NODE),
@@ -59,6 +60,45 @@ function api(view: Partial<ActivityView>, extra: Partial<Api> = {}): Api {
 }
 
 describe("ActivityLog", () => {
+  it("shows counts per result and per tool, the latest rows, and says the rest is in the export", async () => {
+    render(
+      <ActivityLog
+        now={() => NOW}
+        api={api({
+          entries: [row({ id: 3 })],
+          summary: {
+            total: 12,
+            by_result: [
+              { outcome: "done", count: 10 },
+              { outcome: "failed", count: 2 },
+            ],
+            by_tool: [{ capability_id: "mcp.issues.create", title: "Create issue", count: 12 }],
+          },
+        })}
+      />,
+    );
+    const summary = await screen.findByTestId("activity-summary");
+    expect(summary.textContent).toContain("12 calls: 10 done, 2 failed");
+    expect(summary.textContent).toContain("Create issue12");
+    expect(summary.textContent).toContain("Latest 1");
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+  });
+
+  it("exports the log with the filters that are on, and is off when there is nothing to export", async () => {
+    const exportActivity = vi.fn(async () => "/tmp/almend-activity.jsonl");
+    const full = { total: 1, by_result: [{ outcome: "done" as const, count: 1 }], by_tool: [{ capability_id: "c", title: "T", count: 1 }] };
+    const { unmount } = render(<ActivityLog now={() => NOW} api={api({ entries: [row({})], summary: full }, { exportActivity } as Partial<Api>)} />);
+    const button = await screen.findByRole("button", { name: "Export activity log" });
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(button);
+    await waitFor(() => expect(exportActivity).toHaveBeenCalledWith({ who_kind: null, outcome: null, text: null, before_id: null }));
+    expect(await screen.findByText("Activity log exported")).toBeTruthy();
+    unmount();
+    render(<ActivityLog now={() => NOW} api={api({})} />);
+    await screen.findByText("Nothing yet");
+    expect((screen.getByRole("button", { name: "Export activity log" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("lists rows by day with who asked, who allowed it and the result", async () => {
     render(
       <ActivityLog
@@ -90,9 +130,9 @@ describe("ActivityLog", () => {
   });
 
   it("waits for a pause in typing before it searches", async () => {
-    const list = vi.fn(async () => ({ entries: [], more: false, keep_full_text: false, unrecorded: 0, waiting: 0 }));
+    const list = vi.fn(async () => ({ entries: [], more: false, summary: NONE, keep_full_text: false, unrecorded: 0, waiting: 0 }));
     render(<ActivityLog api={api({}, { listActivity: list } as Partial<Api>)} />);
-    await screen.findByText("When a tool runs, it shows up here.");
+    await screen.findByText(/Almend.s own tools for/);
     const box = screen.getByLabelText("Search tools and chats");
     fireEvent.change(box, { target: { value: "z" } });
     fireEvent.change(box, { target: { value: "zz" } });
@@ -102,7 +142,7 @@ describe("ActivityLog", () => {
   });
 
   it("drops a late answer to an older filter", async () => {
-    const view = (title: string) => ({ entries: [row({ id: 1, title })], more: false, keep_full_text: false, unrecorded: 0, waiting: 0 });
+    const view = (title: string) => ({ entries: [row({ id: 1, title })], more: false, summary: NONE, keep_full_text: false, unrecorded: 0, waiting: 0 });
     let release: (v: ReturnType<typeof view>) => void = () => {};
     const list = vi
       .fn()
@@ -121,9 +161,9 @@ describe("ActivityLog", () => {
   });
 
   it("says when nothing was recorded, and when a filter matches nothing", async () => {
-    const list = vi.fn(async () => ({ entries: [], more: false, keep_full_text: false, unrecorded: 0, waiting: 0 }));
+    const list = vi.fn(async () => ({ entries: [], more: false, summary: NONE, keep_full_text: false, unrecorded: 0, waiting: 0 }));
     render(<ActivityLog api={api({}, { listActivity: list } as Partial<Api>)} />);
-    expect(await screen.findByText("When a tool runs, it shows up here.")).toBeTruthy();
+    expect(await screen.findByText(/Almend's own tools for/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Search tools and chats"), { target: { value: "zzz" } });
     expect(await screen.findByText("No activity matches.")).toBeTruthy();
     // The filter is sent after a short delay; the empty text can show before it is.
@@ -134,7 +174,7 @@ describe("ActivityLog", () => {
 
   it("the three filters share one pattern, a label above the control, and Delete sits in the header", async () => {
     const { container } = render(<ActivityLog api={api({})} />);
-    await screen.findByText("When a tool runs, it shows up here.");
+    await screen.findByText(/Almend.s own tools for/);
     const filters = container.querySelector(".filter-bar")!;
     const fields = [...filters.children];
     expect(fields).toHaveLength(3);
@@ -158,7 +198,7 @@ describe("ActivityLog", () => {
     ).toBeTruthy();
     unmount();
     render(<ActivityLog api={api({ unrecorded: 0 })} />);
-    await screen.findByText("When a tool runs, it shows up here.");
+    await screen.findByText(/Almend.s own tools for/);
     expect(screen.queryByText(/couldn't be recorded/)).toBeNull();
   });
 
@@ -179,11 +219,11 @@ describe("ActivityLog", () => {
   });
 
   it("shows a load error with Retry", async () => {
-    const list = vi.fn().mockRejectedValueOnce({ code: "x", message: "Couldn't read activity." }).mockResolvedValue({ entries: [], more: false, keep_full_text: false, unrecorded: 0, waiting: 0 });
+    const list = vi.fn().mockRejectedValueOnce({ code: "x", message: "Couldn't read activity." }).mockResolvedValue({ entries: [], more: false, summary: NONE, keep_full_text: false, unrecorded: 0, waiting: 0 });
     render(<ActivityLog api={api({}, { listActivity: list } as Partial<Api>)} />);
     expect(await screen.findByText("Couldn't read activity.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByText("When a tool runs, it shows up here.")).toBeTruthy();
+    expect(await screen.findByText(/Almend's own tools for/)).toBeTruthy();
   });
 
   const withNode = (status: NodeActivityStatus, extra: Partial<Api> = {}) =>
@@ -205,7 +245,7 @@ describe("ActivityLog", () => {
   it("says a Node isn't reachable, that it is tried again, and that a Delete is still to be heard; Retry asks again", async () => {
     const down = { ...NODE, failures: 1, delete_pending: true, last_copied_ms: NOW.getTime() - 2 * 3_600_000, problem: { code: "node_unreachable", message: "x" } };
     const retry = vi.fn(async () => NODE);
-    const list = vi.fn(async () => ({ entries: [], more: false, keep_full_text: false, unrecorded: 0, waiting: 0 }));
+    const list = vi.fn(async () => ({ entries: [], more: false, summary: NONE, keep_full_text: false, unrecorded: 0, waiting: 0 }));
     render(<ActivityLog now={() => NOW} api={withNode(down, { retryNodeActivity: retry, listActivity: list } as Partial<Api>)} />);
     expect(
       await screen.findByText(whole(/Home server isn't reachable, so its latest activity isn't shown \(last copied 2 hours ago\)\. We keep\s+trying\./)),
@@ -240,7 +280,7 @@ describe("ActivityLog", () => {
       via_device: "Work laptop",
     });
     Element.prototype.scrollIntoView = vi.fn();
-    const list = vi.fn(async () => ({ entries: [copied], more: false, keep_full_text: false, unrecorded: 0, waiting: 0 }));
+    const list = vi.fn(async () => ({ entries: [copied], more: false, summary: NONE, keep_full_text: false, unrecorded: 0, waiting: 0 }));
     render(<ActivityLog now={() => NOW} api={withNode(NODE, { listActivity: list } as Partial<Api>)} />);
     expect(await screen.findByText(whole(/Node · Home server · Digest · Morning · A held answer from Work laptop/))).toBeTruthy();
     fireEvent.click(screen.getByRole("combobox", { name: /Who asked/ }));
@@ -256,7 +296,7 @@ describe("ActivityLog", () => {
       fireEvent.click(screen.getByRole("button", { name: "Delete activity" }));
       await screen.findByText("Delete all activity?");
     };
-    await open(withNode(NODE, { listActivity: vi.fn(async () => ({ entries: [row({})], more: false, keep_full_text: false, unrecorded: 0, waiting: 0 })) } as Partial<Api>));
+    await open(withNode(NODE, { listActivity: vi.fn(async () => ({ entries: [row({})], more: false, summary: NONE, keep_full_text: false, unrecorded: 0, waiting: 0 })) } as Partial<Api>));
     expect(screen.getByText(/A paired Node keeps its own entries; Delete activity asks it to drop them too/)).toBeTruthy();
     expect(screen.getByText("If you unpair the Node before then, it keeps its entries until you delete them on it.")).toBeTruthy();
     expect(screen.getByText("A Node you pair later is also asked to drop its entries from before this Delete.")).toBeTruthy();
@@ -270,7 +310,7 @@ describe("ActivityLog", () => {
   it("isolates what the Node sent, so a right-to-left override can't reorder our words, and shows a long message whole", async () => {
     const evil = { ...NODE, name: "\u202Efdp.exe", failures: 1, problem: { code: "node_refused", message: "\u202Eboom ".repeat(10) + "y".repeat(10_000) } };
     const copied = row({ id: 5, source: "n1", who: { kind: "addon", id: "d", name: "\u202EDigest", job: "\u202EJob" }, approval: "held", via_device: "\u202EPhone" });
-    const list = vi.fn(async () => ({ entries: [copied], more: false, keep_full_text: false, unrecorded: 0, waiting: 0 }));
+    const list = vi.fn(async () => ({ entries: [copied], more: false, summary: NONE, keep_full_text: false, unrecorded: 0, waiting: 0 }));
     const { container } = render(<ActivityLog now={() => NOW} api={withNode(evil, { listActivity: list } as Partial<Api>)} />);
     await screen.findByText(whole(/Node · .*Digest/));
     const bdis = [...container.querySelectorAll("bdi")].map((b) => b.textContent);
@@ -293,7 +333,7 @@ describe("ActivityLog", () => {
 
   it("labels a Node's row with a single Node when its name isn't known", async () => {
     const copied = row({ id: 5, source: "n1", who: { kind: "addon", id: "d", name: "Digest", job: null } });
-    const list = vi.fn(async () => ({ entries: [copied], more: false, keep_full_text: false, unrecorded: 0, waiting: 0 }));
+    const list = vi.fn(async () => ({ entries: [copied], more: false, summary: NONE, keep_full_text: false, unrecorded: 0, waiting: 0 }));
     render(<ActivityLog now={() => NOW} api={api({}, { listActivity: list } as Partial<Api>)} />);
     expect(await screen.findByText(whole(/ · Node · Digest · You \(this call\)/))).toBeTruthy();
   });
@@ -310,7 +350,7 @@ describe("ActivityLog", () => {
       current = waiting;
       return null;
     });
-    const list = vi.fn(async () => ({ entries: [current], more: false, keep_full_text: false, unrecorded: 0, waiting: current === waiting ? 1 : 0 }));
+    const list = vi.fn(async () => ({ entries: [current], more: false, summary: NONE, keep_full_text: false, unrecorded: 0, waiting: current === waiting ? 1 : 0 }));
     render(<ActivityLog api={api({}, { listActivity: list, resolveUnknownOutcome: resolve, reopenUnknownOutcome: reopen } as Partial<Api>)} now={() => NOW} />);
     expect(await screen.findByText(/1 call needs your answer/)).toBeTruthy();
     expect(screen.getByText("Almend won't run it again by itself.")).toBeTruthy();

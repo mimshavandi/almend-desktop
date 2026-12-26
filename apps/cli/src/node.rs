@@ -92,7 +92,8 @@ pub enum NodeCmd {
         #[arg(long)]
         data_dir: PathBuf,
     },
-    /// The Node's For teams or trial licence (checked offline; nothing is sent anywhere).
+    /// The Node's Almend Mesh or trial licence, checked offline. Only `refresh`, and the Node's
+    /// own refresh of a paid licence in its last 30 days, reach the licence service.
     Licence {
         #[command(subcommand)]
         cmd: LicenceCmd,
@@ -116,6 +117,12 @@ pub enum LicenceCmd {
         data_dir: PathBuf,
         /// The licence file you got.
         file: PathBuf,
+    },
+    /// Fetch a paid licence's renewal from the licence service now. The Node also does this
+    /// by itself once a day in the licence's last 30 days, sending only its refresh token.
+    Refresh {
+        #[arg(long)]
+        data_dir: PathBuf,
     },
 }
 
@@ -198,6 +205,9 @@ pub async fn command(cmd: NodeCmd, addons: Vec<Arc<dyn Plugin>>) -> Result<(), S
         NodeCmd::Licence {
             cmd: LicenceCmd::Add { data_dir, file },
         } => dn_node::licence_add_command(&data_dir, &file).await,
+        NodeCmd::Licence {
+            cmd: LicenceCmd::Refresh { data_dir },
+        } => dn_node::licence_refresh_command(&data_dir).await,
         NodeCmd::Model {
             data_dir,
             slot:

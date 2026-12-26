@@ -78,3 +78,50 @@ and the UI showed only a fixed line.
 - **Observed:** not measured on a real model in the PR. The worker's reasoning-token count was
   left for the gpt-oss run that re-sets the output limit.
 - **Result:** accepted · #1178
+
+### Every local model sampled with the same settings, not its publisher's
+Seen on: every local catalogue model · First logged: 2026-12-23
+
+A chat request sets no temperature, so the in-process engine used 0.7 with top-k 40, top-p 0.95
+and min-p 0.05 for every model (#1364). Publishers recommend other settings. The table is in
+#1364: Mistral Small 0.15; Gemma 4 1.0 / 0.95 / 64; gpt-oss 1.0 / 1.0; Llama 3.x 0.6 / 0.9; Qwen3
+0.7 / 0.8 / 20 / 0 without thinking and 0.6 / 0.95 / 20 / 0 with it; Qwen2.5 0.7 / 0.8 / 20.
+
+#### 2026-12-23 · all local catalogue chat models · publisher sampling from the catalogue
+- **Change:** an optional `sampling` per entry in `crates/dn-models/catalog.json`, used by
+  dn-inference when a request sets no temperature. Phi-4 mini has none, because its publisher
+  gives none.
+- **Why:** these are the settings the publishers tuned and evaluated with. A request that sets its
+  own temperature (extraction, the evals) is unchanged.
+- **How it's measured:** `dn eval artifacts --cases evals/artifact-tools/cases.json --repeats 3`
+  (20 prompts) with reasoning off, before (`--temperature 0.7`, the old settings exactly) and
+  after (`--model-sampling`). Scores: prompts that made an artifact, and artifact calls accepted.
+  A model *regresses* when its mean made-an-artifact count after is below its lowest single
+  repeat before. It ships only if it doesn't regress. (The first try used the built-in set: one
+  prompt, which no run of Llama 3.2 3B or gpt-oss 20B passed, before or after, so it couldn't
+  tell the settings apart. Changed before any comparison was made.)
+- **Predicted (before the run):**
+  - Llama 3.2 3B, Llama 3.1 8B, Qwen2.5 0.5B, and the Qwen3 models without thinking: no change
+    beyond noise (within ±1 case).
+  - Mistral Small 24B (0.15): as good or better, steadier across repeats.
+  - Gemma 4 (1.0, top-k 64) and gpt-oss 20B (1.0, top-p 1.0, no min-p): more varied output;
+    pass rate the same or slightly lower, a drop of up to 1–2 cases. These are the most likely
+    to regress.
+- **Observed:** prompts that made an artifact, per repeat (of 20), before → after:
+  | Model | Before | After | Verdict |
+  |---|---|---|---|
+  | Qwen2.5 0.5B | 13, 9, 13 | 9, 10, 14 | ships |
+  | Llama 3.2 3B | 19, 19, 19 | 18, 18, 19 | **regresses** (mean 18.3 < 19) |
+  | Qwen3 4B | 19, 20, 20 | 19, 19, 19 | ships (mean 19 = lowest before) |
+  | Gemma 4 E2B | 9, 14, 9 | 14, 9, 9 | ships |
+  | Llama 3.1 8B | 20, 20, 19 | 19, 20, 19 | ships |
+  | Qwen3 8B | 19, 20, 20 | 19, 20, 20 | ships |
+  | Gemma 4 12B QAT | 6, 8, 6 | 5, 8, 8 | ships |
+  | gpt-oss 20B | 19, 20, 20 | 19, 18, 20 | ships (mean 19 = lowest before) |
+  | Mistral Small 24B | 20, 20, 20 | 20, 20, 20 | ships |
+  | Gemma 4 26B A4B | 0, 0, 0 | 0, 0, 0 | ships, unmeasured: no tool calls under either setting |
+  | Qwen3 30B A3B (Q4_K_M, IQ4_XS) | 20, 20, 20 | 20, 20, 20 | ships |
+  The predictions held except Llama 3.2 3B, which lost about one case; Gemma 4 and gpt-oss did
+  not drop. Gemma 4 26B makes no artifact calls at all here, a separate problem.
+- **Result:** accepted for every model but Llama 3.2 3B, which keeps the general settings.
+

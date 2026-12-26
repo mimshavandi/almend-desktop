@@ -70,6 +70,8 @@ DELETE FROM store_conversations WHERE purged_at IS NOT NULL;
     "ALTER TABLE store_messages ADD COLUMN search_suggestions TEXT;",
     // #1141: pinned projects and chats, kept on this computer.
     crate::pin::MIGRATION,
+    // ADR-0034: messages sent from an inline block, and what in them the model wrote.
+    crate::block_send::MIGRATION,
     // Message versions (ADR-0007 Amendment A).
     VERSIONS_MIGRATION,
 ];
@@ -232,6 +234,8 @@ impl StoredMessage {
             // Citations and suggestions are for showing the answer, not model input.
             web_citations: vec![],
             search_suggestions: None,
+            // Stored messages carry no provider state (it is in memory only).
+            provider_state: None,
         }
     }
 }
@@ -466,6 +470,31 @@ pub fn get_conversation(conn: &Connection, id: Id) -> Result<Conversation> {
     }
 }
 
+/// Whether the chat is an incognito one, found even when it was deleted and is waiting for its
+/// purge (unlike [`get_conversation`]). `NotFound` when there is no such row at all.
+pub fn is_incognito_chat(conn: &Connection, id: Id) -> Result<bool> {
+    conn.query_row(
+        "SELECT incognito FROM store_conversations WHERE id = ?1",
+        [id.to_string()],
+        |r| r.get::<_, i64>(0),
+    )
+    .optional()?
+    .map(|v| v == 1)
+    .ok_or_else(|| StoreError::NotFound(format!("conversation {id}")))
+}
+
+/// Whether a conversation row exists, deleted or not.
+pub fn conversation_exists(conn: &Connection, id: Id) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM store_conversations WHERE id = ?1",
+            [id.to_string()],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
 /// The person's own title: it is theirs, so removal never resets it (ADR-0022).
 pub fn rename_conversation(conn: &Connection, id: Id, title: &str) -> Result<()> {
     touch(conn, id, "title = ?2, title_origins = NULL", title)
@@ -591,6 +620,52 @@ pub fn purge_incognito(conn: &Connection) -> Result<Vec<Id>> {
     Ok(ids)
 }
 
+/// The ids of every incognito chat, including one that was deleted and is waiting for its
+/// purge: for the sweep at quit.
+pub fn incognito_chat_ids(conn: &Connection) -> Result<Vec<Id>> {
+    let mut stmt = conn.prepare("SELECT id FROM store_conversations WHERE incognito = 1")?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    let mut ids = Vec::new();
+    for row in rows {
+        ids.push(parse_id(&row?)?);
+    }
+    Ok(ids)
+}
+
+/// Deletes one incognito chat for good, with its messages and summaries, as [`purge_incognito`]
+/// does for all of them, and leaves no tombstone. Returns false, and deletes nothing, when
+/// `id` is not an incognito chat: no other chat is ever deleted this way. The caller runs
+/// [`crate::checkpoint`] afterwards, when it can afford the wait (it may wait for readers), so
+/// the deleted text doesn't linger in old WAL frames.
+pub fn purge_incognito_chat(conn: &Connection, id: Id) -> Result<bool> {
+    let tx = conn.unchecked_transaction()?;
+    let id = id.to_string();
+    let incognito: Option<i64> = tx
+        .query_row(
+            "SELECT incognito FROM store_conversations WHERE id = ?1",
+            [&id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if incognito != Some(1) {
+        return Ok(false);
+    }
+    tx.execute(
+        "DELETE FROM store_messages WHERE conversation_id = ?1",
+        [&id],
+    )?;
+    tx.execute(
+        "DELETE FROM store_summaries WHERE conversation_id = ?1",
+        [&id],
+    )?;
+    tx.execute(
+        "DELETE FROM store_conversations WHERE id = ?1 AND incognito = 1",
+        [&id],
+    )?;
+    tx.commit()?;
+    Ok(true)
+}
+
 /// Ids and deletion times of purged conversations, oldest first.
 pub fn list_tombstones(conn: &Connection) -> Result<Vec<(Id, i64)>> {
     let mut stmt = conn.prepare(
@@ -691,6 +766,13 @@ pub fn choose_version(conn: &Connection, conversation_id: Id, id: Id) -> Result<
     drop_summary_off_path(&tx, conversation_id)?;
     tx.commit()?;
     Ok(())
+}
+
+/// Whether message `id` is on the path shown now (every message, with versions off).
+pub fn is_shown(conn: &Connection, conversation_id: Id, id: Id) -> Result<bool> {
+    let view = View::load(conn, conversation_id)?;
+    let id = id.to_string();
+    Ok(view.path().contains(&id.as_str()))
 }
 
 /// Whether Edit keeps versions on this device (ADR-0007 Amendment A, point 3).
@@ -854,7 +936,7 @@ fn writer_time(conn: &Connection, now: i64, parent_at: Option<i64>) -> Result<i6
 }
 
 /// Where a new message goes.
-enum Place {
+pub(crate) enum Place {
     /// After the end of the shown path.
     End,
     /// Right after this message (#484).
@@ -1012,11 +1094,23 @@ fn insert_message(
     place: Place,
 ) -> Result<StoredMessage> {
     let tx = conn.unchecked_transaction()?;
+    let msg = insert_message_in(&tx, conversation_id, m, place)?;
+    tx.commit()?;
+    Ok(msg)
+}
+
+/// [`insert_message`] inside a transaction the caller owns and commits.
+pub(crate) fn insert_message_in(
+    tx: &Connection,
+    conversation_id: Id,
+    m: NewMessage,
+    place: Place,
+) -> Result<StoredMessage> {
     // Fail with NotFound rather than a foreign-key error.
-    get_conversation(&tx, conversation_id)?;
-    crate::retention::check_writable(&tx, &m.origins)?;
+    get_conversation(tx, conversation_id)?;
+    crate::retention::check_writable(tx, &m.origins)?;
     let now = now_ms();
-    let on = versions_on(&tx)?;
+    let on = versions_on(tx)?;
     // The new row's id, the message it follows ('' for the first; None derives it), and
     // its time. With versions off no tree is built: the end is the last row, as before.
     let (id, parent, created): (Id, Option<String>, i64) = match place {
@@ -1031,27 +1125,25 @@ fn insert_message(
                 .optional()?;
             let parent_at = last.as_ref().map(|(_, at)| *at);
             let parent = last.map_or(String::new(), |(id, _)| id);
-            (Id::new(), Some(parent), writer_time(&tx, now, parent_at)?)
+            (Id::new(), Some(parent), writer_time(tx, now, parent_at)?)
         }
         Place::End => {
-            let view = View::load(&tx, conversation_id)?;
+            let view = View::load(tx, conversation_id)?;
             let parent = view
                 .path()
                 .last()
                 .map_or(String::new(), |p| (*p).to_owned());
             let parent_at = (!parent.is_empty())
-                .then(|| created_at_of(&tx, &parent))
+                .then(|| created_at_of(tx, &parent))
                 .transpose()?;
-            (Id::new(), Some(parent), writer_time(&tx, now, parent_at)?)
+            (Id::new(), Some(parent), writer_time(tx, now, parent_at)?)
         }
         // As before: right after `after` in time, with a new id. Its parent is derived; the
         // adjacent-id put-back that keeps a tree in place comes with versions.
-        Place::After(after) if !on => {
-            (Id::new(), None, created_at_of(&tx, &after.to_string())? + 1)
-        }
+        Place::After(after) if !on => (Id::new(), None, created_at_of(tx, &after.to_string())? + 1),
         Place::After(after) => {
             let key = after.to_string();
-            let at = created_at_of(&tx, &key)?;
+            let at = created_at_of(tx, &key)?;
             let id = next_id(after)?;
             let taken: Option<i64> = tx
                 .query_row(
@@ -1076,13 +1168,13 @@ fn insert_message(
         }
         Place::VersionOf(of) => {
             let key = of.to_string();
-            let view = View::load(&tx, conversation_id)?;
+            let view = View::load(tx, conversation_id)?;
             if !view.path().contains(&key.as_str()) {
                 return Err(StoreError::Invalid(
                     "only a message that is shown can be edited".into(),
                 ));
             }
-            refuse_while_streaming(&tx, conversation_id)?;
+            refuse_while_streaming(tx, conversation_id)?;
             if view.tree.siblings(&key).len() >= MAX_VERSIONS {
                 return Err(StoreError::Invalid(format!(
                     "this message has {MAX_VERSIONS} versions, the most it can keep"
@@ -1090,9 +1182,9 @@ fn insert_message(
             }
             let parent = view.tree.parent_of(&key).unwrap_or(ROOT).to_owned();
             let parent_at = (!parent.is_empty())
-                .then(|| created_at_of(&tx, &parent))
+                .then(|| created_at_of(tx, &parent))
                 .transpose()?;
-            (Id::new(), Some(parent), writer_time(&tx, now, parent_at)?)
+            (Id::new(), Some(parent), writer_time(tx, now, parent_at)?)
         }
     };
     let msg = StoredMessage {
@@ -1159,8 +1251,8 @@ fn insert_message(
         }
         Place::VersionOf(_) => {
             let key = parent.as_deref().unwrap_or(ROOT);
-            set_choice(&tx, conversation_id, key, &msg.id.to_string())?;
-            drop_summary_off_path(&tx, conversation_id)?;
+            set_choice(tx, conversation_id, key, &msg.id.to_string())?;
+            drop_summary_off_path(tx, conversation_id)?;
         }
         Place::End => {
             // A version chosen here earlier must not hide what is written now.
@@ -1171,8 +1263,7 @@ fn insert_message(
             )?;
         }
     }
-    bump_conversation(&tx, conversation_id, now)?;
-    tx.commit()?;
+    bump_conversation(tx, conversation_id, now)?;
     Ok(msg)
 }
 
@@ -2263,5 +2354,52 @@ mod tests {
             crate::migrate::applied_version(&c, "store").unwrap(),
             MIGRATIONS.len() as i64
         );
+    }
+
+    #[test]
+    fn one_incognito_chat_is_deleted_for_good_and_no_other_chat_is() {
+        let c = open_in_memory(&[]).unwrap();
+        let incognito = create_conversation_with(&c, "i", None, true).unwrap();
+        let other_incognito = create_conversation_with(&c, "j", None, true).unwrap();
+        let normal = create_conversation(&c, "n").unwrap();
+        for id in [incognito.id, other_incognito.id, normal.id] {
+            add_message(&c, id, NewMessage::user_text("hello")).unwrap();
+        }
+        // A chat that is not incognito is refused and left whole.
+        assert!(!purge_incognito_chat(&c, normal.id).unwrap());
+        assert_eq!(list_messages(&c, normal.id).unwrap().len(), 1);
+        // The incognito one goes with its messages, even after a soft delete; the rest stay.
+        delete_conversation(&c, incognito.id).unwrap();
+        // The quit sweep lists it still, and never the normal chat.
+        let mut ids = incognito_chat_ids(&c).unwrap();
+        ids.sort();
+        let mut want = vec![incognito.id, other_incognito.id];
+        want.sort();
+        assert_eq!(ids, want);
+        assert!(purge_incognito_chat(&c, incognito.id).unwrap());
+        let left: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM store_messages WHERE conversation_id = ?1",
+                [incognito.id.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
+        assert!(get_conversation(&c, incognito.id).is_err());
+        assert!(
+            c.query_row(
+                "SELECT 1 FROM store_conversations WHERE id = ?1",
+                [incognito.id.to_string()],
+                |r| r.get::<_, i64>(0)
+            )
+            .optional()
+            .unwrap()
+            .is_none()
+        );
+        assert_eq!(list_messages(&c, other_incognito.id).unwrap().len(), 1);
+        // Nothing is left to tell another device.
+        assert!(list_tombstones(&c).unwrap().is_empty());
+        // A chat that isn't there is no incognito chat either.
+        assert!(!purge_incognito_chat(&c, Id::new()).unwrap());
     }
 }

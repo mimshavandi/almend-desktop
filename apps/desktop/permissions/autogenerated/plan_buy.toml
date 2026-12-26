@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-plan-buy"
+description = "Enables the plan_buy command without any pre-configured scope."
+commands.allow = ["plan_buy"]
+
+[[permission]]
+identifier = "deny-plan-buy"
+description = "Denies the plan_buy command without any pre-configured scope."
+commands.deny = ["plan_buy"]

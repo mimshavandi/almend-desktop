@@ -38,6 +38,7 @@ fn export_all(dir: &Path) {
         ChatMessage,
         ToolSpec,
         Reasoning,
+        ThinkingLevel,
         ChatRequest,
         FinishReason,
         Usage,

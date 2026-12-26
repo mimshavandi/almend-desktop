@@ -1,5 +1,7 @@
-// Artifact pane chrome (docs/design/design-system.md §4 "Artifact pane chrome"): title, type,
-// version switcher with author and time, restore, the sandboxed frame, and the states
+// Artifact pane chrome (docs/design/design-system.md §4 "Artifact pane chrome"): one bar with the
+// title, the "AI-generated" badge and the host's slot (where the app draws its "…" menu with the
+// type, the versions and the permissions: Design System ArtifactHeader); the
+// older-version banner with Back to latest and Restore; the sandboxed frame, and the states
 // loading (render skeleton) · ready · runtime error (error bar + "Ask to fix") · network blocked
 // (inline notice + per-artifact toggle). Framework-agnostic DOM; styled only with `--dn-*`
 // tokens from ui/design-tokens (the host loads tokens.css). Styles go in through a constructable
@@ -8,6 +10,7 @@
 import { buildFixPrompt, type FixMeta } from "./fix";
 import { ArtifactFrame, type ArtifactFrameOptions, type BridgeSession, type FrameLike } from "./frame";
 import type { KeyPress } from "./protocol";
+import { checkDesign, designIssue } from "./design-check";
 import { latest, type Artifact, type ArtifactVersion, type SandboxIssue } from "./types";
 
 export interface FixRequest {
@@ -25,7 +28,7 @@ export interface FixRequest {
 export interface ArtifactViewOptions {
   /** Frame shell URL on the artifact origin (see ArtifactFrameOptions.frameUrl). */
   frameUrl: string;
-  /** "Restore this version": the host calls the store's rollback, then `setArtifact`. */
+  /** "Restore vN" on the older-version banner: the host calls the store's rollback, then `setArtifact`. */
   onRestore?: (artifactId: string, n: number) => void;
   /** "Ask to fix": send the problems to the model. */
   onFix?: (req: FixRequest) => void;
@@ -36,12 +39,16 @@ export interface ArtifactViewOptions {
   onIssues?: (req: FixRequest) => void;
   /** Per-artifact network toggle (ADR-0004); off by default. */
   allowNetwork?: (artifactId: string) => boolean;
+  /** The app's theme for the starter tokens (ADR-0010 Amendment A): `system` unless the person forced one. Read when each render starts. */
+  theme?: () => "system" | "light" | "dark";
+  /** The CSS compiled from a version's DESIGN.md (ADR-0040), or nothing for a version with no design. Read when each render starts. */
+  designCss?: (artifact: Artifact, version: ArtifactVersion) => string | undefined;
   /** "Allow network for this artifact" in the blocked-network notice. The view re-renders after. */
   onAllowNetwork?: (artifactId: string) => void;
   maxHeight?: number;
   /**
-   * Who made a version, shown in the bar as "AI-generated · Made by <name>" (AI disclosure, T-STORE-09);
-   * `null` hides the line (for example the user's own restore).
+   * Who made a version (AI disclosure, T-STORE-09): the bar shows an "AI-generated" badge whose
+   * tooltip says "AI-generated · Made by <name>"; `null` hides it (for example the user's own restore).
    */
   madeBy?: (v: ArtifactVersion) => string | null;
   /**
@@ -51,6 +58,8 @@ export interface ArtifactViewOptions {
   mark?: (artifact: Artifact, v: ArtifactVersion) => string;
   /** Escape or an app shortcut pressed inside the frame (untrusted: act only on an allowlist). */
   onKey?: (key: KeyPress) => void;
+  /** The page listens for key presses; they reach it once the frame has focus. */
+  onKeys?: () => void;
   /** Makes the frame (default: an `ArtifactFrame` iframe in this document). */
   createFrame?: (container: HTMLElement, opts: ArtifactFrameOptions) => FrameLike;
   /**
@@ -58,6 +67,11 @@ export interface ArtifactViewOptions {
    * `window.almend` requests. Without it, artifacts get no `window.almend` at all.
    */
   bridge?: (artifact: Artifact, v: ArtifactVersion) => Promise<BridgeSession>;
+  /**
+   * Run the design check (ADR-0040 §5.2) on html and react source before it is shown; its findings
+   * join the issues the repair message carries. Off unless the host turns it on.
+   */
+  designCheck?: boolean;
   /** A version is about to be shown (the host's permissions follow the version on screen). */
   onShow?: (artifact: Artifact, v: ArtifactVersion) => void;
 }
@@ -67,23 +81,24 @@ const ISSUES_QUIET_MS = 600;
 
 const CSS = `
 .dn-av { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--dn-color-border); border-radius: var(--dn-radius-lg); overflow: hidden; background: var(--dn-color-surface); color: var(--dn-color-text); font-family: var(--dn-font-sans); font-size: var(--dn-text-base); line-height: var(--dn-leading-base); box-shadow: var(--dn-shadow-1); }
-.dn-av-bar { display: flex; align-items: center; gap: var(--dn-space-2); padding: var(--dn-space-2) var(--dn-space-3); border-bottom: 1px solid var(--dn-color-border); flex-wrap: wrap; }
-.dn-av-title { margin: 0; font-size: inherit; font-weight: var(--dn-weight-semibold); flex: 1 1 auto; min-width: 8em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dn-av-kind { font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); color: var(--dn-color-text-muted); background: var(--dn-color-surface-sunken); border-radius: var(--dn-radius-full); padding: 0 var(--dn-space-2); }
-.dn-av-by { flex-basis: 100%; order: 9; font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); color: var(--dn-color-text-muted); }
-.dn-av-versions { display: flex; align-items: center; gap: var(--dn-space-1); }
+.dn-av-bar { display: flex; align-items: center; gap: var(--dn-space-2); padding: var(--dn-space-2) var(--dn-space-3); border-bottom: 1px solid var(--dn-color-border); flex-wrap: nowrap; min-width: 0; }
+.dn-av-title { margin: 0; font-size: inherit; font-weight: var(--dn-weight-semibold); flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dn-av-ai { flex: none; display: inline-flex; align-items: center; gap: var(--dn-space-1); font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); color: var(--dn-color-text-muted); background: var(--dn-color-surface-sunken); border-radius: var(--dn-radius-full); padding: 0 var(--dn-space-2); white-space: nowrap; }
+.dn-av-ai svg { width: 12px; height: 12px; flex: none; }
+.dn-av-gap { flex: 1 1 0; min-width: 0; }
+.dn-av-bar > .dn-av-slot { flex: none; display: flex; align-items: center; gap: var(--dn-space-1); }
 .dn-av-slot:empty { display: none; }
 /* The host's slots (barSlot, noticeSlot) are drawn with the app's own buttons, not these. */
-.dn-av button:not(.dn-av-slot *), .dn-av select { font: inherit; font-size: var(--dn-text-sm); min-height: var(--dn-hit-target); padding: 0 var(--dn-space-3); border-radius: var(--dn-radius-md); border: 1px solid var(--dn-color-border-strong); background: var(--dn-color-surface); color: var(--dn-color-text); cursor: pointer; transition: background var(--dn-motion-fast) var(--dn-motion-ease); }
-.dn-av button:not(.dn-av-slot *):hover:not(:disabled), .dn-av select:hover { background: var(--dn-color-surface-sunken); }
+.dn-av button:not(.dn-av-slot *) { font: inherit; font-size: var(--dn-text-sm); min-height: var(--dn-hit-target); padding: 0 var(--dn-space-3); border-radius: var(--dn-radius-md); border: 1px solid var(--dn-color-border-strong); background: var(--dn-color-surface); color: var(--dn-color-text); cursor: pointer; transition: background var(--dn-motion-fast) var(--dn-motion-ease); }
+.dn-av button:not(.dn-av-slot *):hover:not(:disabled) { background: var(--dn-color-surface-sunken); }
 .dn-av button:not(.dn-av-slot *):disabled { color: var(--dn-color-text-subtle); cursor: default; }
-.dn-av button:not(.dn-av-slot *):focus-visible, .dn-av select:focus-visible { outline: 2px solid var(--dn-color-focus); outline-offset: 2px; }
-.dn-av-icon { min-width: var(--dn-hit-target); padding: 0 !important; }
+.dn-av button:not(.dn-av-slot *):focus-visible { outline: 2px solid var(--dn-color-focus); outline-offset: 2px; }
 .dn-av button.dn-av-primary { background: var(--dn-color-accent); border-color: var(--dn-color-accent); color: var(--dn-color-text-on-accent); }
 .dn-av button.dn-av-primary:hover:not(:disabled) { background: var(--dn-color-accent-hover); }
 .dn-av button.dn-av-danger { background: var(--dn-color-surface); border-color: var(--dn-color-danger); color: var(--dn-color-danger); font-weight: var(--dn-weight-semibold); }
 .dn-av-notice { display: flex; gap: var(--dn-space-3); align-items: center; justify-content: space-between; flex-wrap: wrap; padding: var(--dn-space-2) var(--dn-space-3); font-size: var(--dn-text-sm); line-height: var(--dn-leading-sm); border-bottom: 1px solid var(--dn-color-border); }
 .dn-av-old { background: var(--dn-color-accent-soft); color: var(--dn-color-accent-text); }
+.dn-av-old-actions { display: flex; gap: var(--dn-space-2); flex-wrap: wrap; }
 .dn-av-net { background: var(--dn-color-warning-soft); color: var(--dn-color-text); }
 .dn-av-error { background: var(--dn-color-danger-soft); color: var(--dn-color-text); border-top: 1px solid var(--dn-color-border); border-bottom: 0; }
 .dn-av-error-text { flex: 1 1 16em; min-width: 0; }
@@ -117,7 +132,18 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string,
   return e;
 }
 
-const TYPE_LABEL: Record<string, string> = { html: "HTML", react: "React", svg: "SVG", mermaid: "Diagram", markdown: "Document", doc: "Document" };
+const SVG_NS = "http://www.w3.org/2000/svg";
+/** The sparkles mark of the AI-generated badge (drawn here: the view has no icon library). */
+function sparkles(): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  for (const [k, v] of Object.entries({ viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "1.5", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" })) svg.setAttribute(k, v);
+  for (const d of ["M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z", "M19 3v4", "M21 5h-4"]) {
+    const path = document.createElementNS(SVG_NS, "path");
+    path.setAttribute("d", d);
+    svg.append(path);
+  }
+  return svg;
+}
 
 function timeOf(rfc3339: string): string {
   const d = new Date(rfc3339);
@@ -151,13 +177,10 @@ export class ArtifactView {
   private readonly opts: ArtifactViewOptions;
   private readonly ui: {
     title: HTMLElement;
-    kind: HTMLElement;
     by: HTMLElement;
-    prev: HTMLButtonElement;
-    next: HTMLButtonElement;
-    select: HTMLSelectElement;
     old: HTMLElement;
     oldText: HTMLElement;
+    backToLatest: HTMLButtonElement;
     restore: HTMLButtonElement;
     net: HTMLElement;
     allowNet: HTMLButtonElement;
@@ -177,24 +200,24 @@ export class ArtifactView {
     this.opts = opts;
     this.element = el("section", { class: "dn-av", "aria-label": "Artifact" });
 
+    // One row at every width: the title, the AI-generated badge, then the host's "…" menu.
     const bar = el("div", { class: "dn-av-bar" });
     const title = el("h2", { class: "dn-av-title", "data-testid": "artifact-title" });
-    const kind = el("span", { class: "dn-av-kind", "data-testid": "artifact-kind" });
-    const versions = el("div", { class: "dn-av-versions" });
-    const prev = el("button", { type: "button", class: "dn-av-icon", "aria-label": "Previous version", title: "Previous version", "data-testid": "version-prev" }, "‹");
-    const select = el("select", { "aria-label": "Version", "data-testid": "version-select" });
-    const next = el("button", { type: "button", class: "dn-av-icon", "aria-label": "Next version", title: "Next version", "data-testid": "version-next" }, "›");
-    versions.append(prev, select, next);
-    const by = el("span", { class: "dn-av-by", "data-testid": "artifact-made-by" });
+    // The badge keeps the fact in view; the model's name is in its tooltip (and the host's menu).
+    const by = el("span", { class: "dn-av-ai", "data-testid": "artifact-made-by" });
+    by.append(sparkles(), el("span", { class: "dn-av-ai-text" }, "AI-generated"));
     by.hidden = true;
     this.barSlot = el("div", { class: "dn-av-slot", "data-testid": "artifact-bar-slot" });
     this.noticeSlot = el("div", { class: "dn-av-slot", "data-testid": "artifact-notice-slot" });
-    bar.append(title, kind, versions, this.barSlot, by);
+    bar.append(title, by, el("span", { class: "dn-av-gap" }), this.barSlot);
 
     const old = el("div", { class: "dn-av-notice dn-av-old", "data-testid": "old-version-banner" });
     const oldText = el("span");
-    const restore = el("button", { type: "button", "data-testid": "version-restore" }, "Restore this version");
-    old.append(oldText, restore);
+    const oldActions = el("span", { class: "dn-av-old-actions" });
+    const backToLatest = el("button", { type: "button", "data-testid": "version-latest" }, "Back to latest");
+    const restore = el("button", { type: "button", "data-testid": "version-restore" }, "Restore");
+    oldActions.append(backToLatest, restore);
+    old.append(oldText, oldActions);
     old.hidden = true;
 
     const net = el("div", { class: "dn-av-notice dn-av-net", role: "status", "data-testid": "network-blocked" });
@@ -236,14 +259,15 @@ export class ArtifactView {
         body.removeAttribute("aria-busy");
       },
       onKey: (k) => this.opts.onKey?.(k),
+      onKeys: () => this.opts.onKeys?.(),
     };
     this.frame = opts.createFrame ? opts.createFrame(body, frameOpts) : new ArtifactFrame(body, frameOpts);
     body.appendChild(skeleton);
-    this.ui = { title, kind, by, prev, next, select, old, oldText, restore, net, allowNet, netText, confirmNet, cancelNet, skeleton, error, errorFirst, errorMore, issueList, fix };
+    this.ui = { title, by, old, oldText, backToLatest, restore, net, allowNet, netText, confirmNet, cancelNet, skeleton, error, errorFirst, errorMore, issueList, fix };
 
-    prev.addEventListener("click", () => void this.show(this.shown - 1));
-    next.addEventListener("click", () => void this.show(this.shown + 1));
-    select.addEventListener("change", () => void this.show(Number(select.value)));
+    backToLatest.addEventListener("click", () => {
+      if (this.artifact) void this.show(latest(this.artifact).n);
+    });
     restore.addEventListener("click", () => {
       if (this.artifact) this.opts.onRestore?.(this.artifact.id, this.shown);
     });
@@ -277,9 +301,19 @@ export class ArtifactView {
   }
 
   /** Show an artifact (or a newer copy of the same one); jumps to its latest version. */
+  /** Gives the artifact's content the keyboard focus, so keys reach a page that listens for them. */
+  focusContent(): void {
+    this.frame.focus?.();
+  }
+
   setArtifact(a: Artifact): Promise<void> {
     this.artifact = a;
     return this.show(latest(a).n);
+  }
+
+  /** Shows version `n` of the current artifact (the host's version menu and shortcuts). */
+  showVersion(n: number): Promise<void> {
+    return this.show(n);
   }
 
   /** Shows the same version again, with a new render (after the person changed a permission). */
@@ -315,28 +349,23 @@ export class ArtifactView {
     const newest = latest(a).n;
     const t = a.artifact_type;
     this.ui.title.textContent = a.title;
-    this.ui.kind.textContent = t.kind === "code" ? t.language : (TYPE_LABEL[t.kind] ?? t.kind);
+    this.ui.title.title = a.title;
     const by = this.opts.madeBy?.(v) ?? null;
-    this.ui.by.textContent = by === null ? "" : `AI-generated · Made by ${by}`;
+    this.ui.by.title = by === null ? "" : `AI-generated · Made by ${by}`;
     this.ui.by.hidden = by === null;
-    this.ui.select.replaceChildren(
-      ...[...a.versions].reverse().map((x) => {
-        const o = el("option", { value: String(x.n) }, versionLabel(x));
-        o.selected = x.n === n;
-        return o;
-      }),
-    );
-    const first = a.versions[0]?.n ?? 1;
-    this.ui.prev.disabled = n <= first;
-    this.ui.next.disabled = n >= newest;
     this.ui.old.hidden = n === newest;
     this.ui.oldText.textContent = `Viewing v${n}. The latest is v${newest}.`;
+    this.ui.restore.textContent = `Restore v${n}`;
     this.ui.restore.hidden = !this.opts.onRestore;
     this.issues = [];
     window.clearTimeout(this.issuesTimer);
     this.networkBlocked = false;
     this.confirming = false;
     this.renderIssues();
+    if (this.opts.designCheck && (t.kind === "html" || t.kind === "react")) {
+      const found = designIssue(checkDesign(v.files?.length ? v.files : [{ path: "index", content: v.content }]));
+      if (found) this.addIssue(found);
+    }
     this.ui.skeleton.hidden = false;
     this.ui.skeleton.parentElement?.setAttribute("aria-busy", "true");
     const bridge = await this.opts.bridge?.(a, v);
@@ -344,6 +373,8 @@ export class ArtifactView {
       title: a.title,
       allowNetwork: this.opts.allowNetwork?.(a.id) ?? false,
       files: v.files,
+      theme: this.opts.theme?.() ?? "system",
+      designCss: this.opts.designCss?.(a, v),
       bridge,
     });
   }

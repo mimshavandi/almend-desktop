@@ -4,9 +4,11 @@
 //! Nothing is kept on OpenAI's side (`store: false`): every request carries the whole
 //! conversation, as with Chat Completions.
 
+use crate::adapter::ProviderKind;
 use crate::adapter::{Inner, text_of};
 use crate::http::{self, Call, OptionalParam, bad_response, stream_error};
-use crate::policy::is_reasoning_model;
+use crate::policy::{OPENAI_LOWEST_EFFORT, is_reasoning_model};
+use crate::thinking::{self, level_name};
 use crate::util::Emit;
 use crate::{emit, finish_tool_args, new_call_id, send_done};
 use dn_core::CoreError;
@@ -63,17 +65,25 @@ pub(crate) fn body(model: &str, inner: &Inner, req: &ChatRequest) -> Value {
             json!({"format": {"type": "json_schema", "name": "response", "schema": schema}}),
         );
     }
-    if reasoning {
+    let efforts = thinking::openai_efforts(model);
+    if let Some(&lowest) = efforts.first() {
         let on = inner.cfg.reasoning.thinking(req);
-        // gpt-5 can't search at `minimal` effort.
-        let effort = if on && inner.cfg.reasoning.low(req) {
+        let effort = if let Some(l) = req.thinking {
+            // Checked against the model's list in `run`.
+            level_name(l)
+        } else if on && inner.cfg.reasoning.low(req) {
             "low"
         } else if on {
             "medium"
-        } else if model.starts_with("gpt-5") && req.native_web_search.is_none() {
-            "minimal"
         } else {
-            "low"
+            OPENAI_LOWEST_EFFORT
+        };
+        // Without a chosen level, a model that doesn't take the policy's effort gets its
+        // own lowest (gpt-5-pro: high). A chosen level was checked in `run`.
+        let effort = if efforts.iter().any(|&l| level_name(l) == effort) {
+            effort
+        } else {
+            level_name(lowest)
         };
         o.insert("reasoning".into(), json!({ "effort": effort }));
     }
@@ -125,6 +135,9 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
     let id = inner.id().to_string();
     let result = async {
         let model = inner.model_id(&req)?;
+        thinking::chosen(ProviderKind::OpenAi, &id, &model, &req)?;
+        let sent = body(&model, &inner, &req);
+        let level = thinking::responses_sent(&sent);
         let mut headers = vec![("accept", "text/event-stream".to_string())];
         if let Some(k) = inner.key() {
             headers.push(("authorization", format!("Bearer {k}")));
@@ -135,7 +148,7 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
             method: reqwest::Method::POST,
             url: format!("{}/responses", inner.base),
             headers,
-            body: Some(body(&model, &inner, &req)),
+            body: Some(sent),
             optional: OPTIONAL.to_vec(),
             first_byte: inner.cfg.first_byte_timeout,
         })
@@ -239,6 +252,7 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
         let Some(finish) = finish else {
             return Err(http::truncated(&id, "`response.completed`"));
         };
+        usage.thinking = level;
         // Hitting the token limit can cut tool-call arguments off mid-JSON: keep `Length`
         // and drop the calls instead of running half-formed ones.
         if finish != FinishReason::Stop {

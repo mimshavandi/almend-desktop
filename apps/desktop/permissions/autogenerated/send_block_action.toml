@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-send-block-action"
+description = "Enables the send_block_action command without any pre-configured scope."
+commands.allow = ["send_block_action"]
+
+[[permission]]
+identifier = "deny-send-block-action"
+description = "Denies the send_block_action command without any pre-configured scope."
+commands.deny = ["send_block_action"]

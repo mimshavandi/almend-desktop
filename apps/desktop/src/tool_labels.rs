@@ -10,6 +10,8 @@ pub const LABELS: &[(&str, &str)] = &[
     ("artifact.create", "Create artifacts"),
     ("artifact.rewrite", "Rewrite artifacts"),
     ("artifact.update", "Update artifacts"),
+    ("artifact.view", "View artifacts"),
+    ("blocks.show", "Show blocks"),
     ("contrast.check", "Contrast check"),
     ("data.aggregate", "Data figures"),
     ("data.profile", "Data profile"),

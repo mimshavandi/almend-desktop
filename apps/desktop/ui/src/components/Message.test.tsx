@@ -1,7 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { StoredMessage, ToolFailure } from "../ipc/types";
+import type { BlockAction, StoredMessage, ToolFailure } from "../ipc/types";
 import { type ArtifactCardInfo, Message } from "./ChatView";
+import { configureBlocks } from "./InlineBlock";
 import { TooltipProvider } from "./primitives";
 import { ToastProvider } from "./toast";
 
@@ -295,6 +296,42 @@ describe("tries of one call (ToolCallAttempts)", () => {
   });
 });
 
+describe("an answer whose call waits for approval (#1544)", () => {
+  const running = [{ call_id: "c1", name: "web_search", arguments: {}, status: "running" as const, summary: "" }];
+  const view = (awaitingApproval: boolean) => (
+    <ToastProvider>
+      <TooltipProvider>
+        <Message
+          m={msg({ status: "streaming", finish_reason: null, content: [{ type: "text", text: "Let me look." }] })}
+          catalog={null as never}
+          streaming
+          isLast
+          canRetry={false}
+          onRetry={() => {}}
+          summarising={false}
+          activity={{ id: "m1", since: 0, lastAt: Date.now(), reasoning: 0, loading: null, writing: null, thinking: false, startKnown: true }}
+          sizeSaved={[]}
+          live={running}
+          results={new Map()}
+          artifacts={[]}
+          onOpenArtifact={() => {}}
+          newChat={undefined}
+          awaitingApproval={awaitingApproval}
+        />
+      </TooltipProvider>
+    </ToastProvider>
+  );
+
+  it("says so in the line, which a running call alone would hide", () => {
+    const { rerender } = render(view(false));
+    expect(screen.queryByTestId("stream-note")).toBeNull();
+    rerender(view(true));
+    expect(screen.getByTestId("stream-note").textContent).toContain("Waiting for your approval…");
+    rerender(view(false));
+    expect(screen.queryByTestId("stream-note")).toBeNull();
+  });
+});
+
 describe("an answer that hit the length limit", () => {
   it("tells the person why and what to do, from the run's own note", () => {
     show(
@@ -386,5 +423,71 @@ describe("a repair the app asked for", () => {
     showRow(`Artifact zz (version 2, a diagram) reported problems while running. ${TAIL}`);
     expect(screen.queryByTestId("fix-row")).toBeNull();
     expect(screen.getByText(/reported problems while running/)).toBeTruthy();
+  });
+});
+
+describe("inline blocks in an answer (ADR-0034)", () => {
+  const button = {
+    id: "root",
+    component: "ActionButton",
+    label: "Summarise",
+    action: { event: { name: "send_message" } },
+  } as const;
+  const showBlock = (id: string) =>
+    ({ id, name: "show_block", arguments: { version: "1.0", createSurface: { components: [button] } } }) as StoredMessage["tool_calls"][number];
+
+  function draw(m: StoredMessage, results: [string, { text: string; isError: boolean }][], onBlockAction?: (messageId: string, callId: string, action: BlockAction) => Promise<boolean>, sentBlocks?: { holder_id: string; call_id: string; values: Record<string, string> }[]) {
+    configureBlocks(async () => ({ component: button, problems: [] }));
+    return render(
+      <ToastProvider>
+        <TooltipProvider>
+          <Message
+            m={m}
+            catalog={null as never}
+            streaming={false}
+            isLast={false}
+            canRetry={false}
+            onRetry={() => {}}
+            summarising={false}
+            sizeSaved={[]}
+            live={[]}
+            results={new Map(results)}
+            artifacts={[]}
+            onOpenArtifact={() => {}}
+            newChat={undefined}
+            {...(onBlockAction !== undefined ? { onBlockAction } : {})}
+            {...(sentBlocks !== undefined ? { sentBlocks } : {})}
+          />
+        </TooltipProvider>
+      </ToastProvider>,
+    );
+  }
+
+  it("an accepted show_block call is drawn as its block, not as a tool card, and a click names the message and call", async () => {
+    const onBlockAction = vi.fn(async () => true);
+    const { container } = draw(msg({}, [showBlock("b1")]), [["b1", { text: "The block is shown.", isError: false }]], onBlockAction);
+    fireEvent.click(await screen.findByRole("button", { name: "Summarise" }));
+    expect(onBlockAction).toHaveBeenCalledWith("m1", "b1", { kind: "click" });
+    expect(container.textContent).not.toContain("show_block");
+  });
+
+  it("a block the engine recorded as used shows Sent after a reload and cannot be clicked", async () => {
+    const onBlockAction = vi.fn(async () => true);
+    draw(msg({}, [showBlock("b1")]), [["b1", { text: "The block is shown.", isError: false }]], onBlockAction, [{ holder_id: "m1", call_id: "b1", values: {} }]);
+    await screen.findByText("Sent");
+    fireEvent.click(screen.getByRole("button", { name: "Summarise" }));
+    expect(onBlockAction).not.toHaveBeenCalled();
+  });
+
+  it("a refused show_block call stays a tool card with its error, and draws no block", async () => {
+    const { container } = draw(msg({}, [showBlock("b1")]), [["b1", { text: "The block was not shown.", isError: true }]]);
+    await waitFor(() => expect(container.textContent).toContain("show_block"));
+    expect(screen.queryByRole("button", { name: "Summarise" })).toBeNull();
+  });
+
+  it("an a2ui fence in the answer's text is only text", () => {
+    const fence = "```a2ui\n" + JSON.stringify({ version: "1.0", createSurface: { components: [button] } }) + "\n```";
+    draw(msg({ content: [{ type: "text", text: fence }] as StoredMessage["content"] }), []);
+    expect(screen.queryByRole("button", { name: "Summarise" })).toBeNull();
   });
 });

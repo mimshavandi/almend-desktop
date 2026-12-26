@@ -29,6 +29,7 @@ import { PairDeviceDialog } from "./PairDeviceDialog";
 import { Dialog } from "./Dialog";
 import { DropdownMenu } from "./DropdownMenu";
 import { Badge, Button, EmptyState, ICON, InlineMessage, Skeleton, TextField } from "./primitives";
+import { PLAN_NAME } from "../plan";
 import { useToast } from "./toast";
 
 export { isolate };
@@ -79,8 +80,8 @@ const KIND_ICON = { desktop: Laptop, node: Server, phone: Smartphone } as const;
 export const LOST_COMPUTER_URL =
   "https://github.com/mimshavandi/almend-desktop/blob/main/docs/user/node.md#lost-or-broken-computer";
 
-/** Where to read about For teams; opened in the browser only when the person asks. */
-export const FOR_TEAMS_URL = "https://almend.ai";
+/** Where to read about the Mesh plan; opened in the browser only when the person asks. */
+export const PLAN_URL = "https://almend.ai";
 
 const DAY_MS = 86_400_000;
 
@@ -95,7 +96,7 @@ export function daysLeft(unixSeconds: number, now = Date.now()): number {
 }
 
 function kindName(kind: LicenceKind): string {
-  return kind === "pro" ? "For teams" : kind === "founding" ? "Founding" : kind === "alpha" ? "Alpha" : "Trial";
+  return kind === "pro" ? PLAN_NAME : kind === "founding" ? "Founding" : kind === "alpha" ? "Alpha" : "Trial";
 }
 
 /** True when the licence stops sync, jobs and pairing on the Node. */
@@ -118,9 +119,9 @@ function licenceStoppedText(licence: NodeLicence): string {
 }
 
 /** Settings › Devices › Licence (#377; design: NodeSettings › Licence). */
-function LicenceFact({ licence, onSeeTeams }: { licence: NodeLicence; onSeeTeams: () => void }) {
-  const seeTeams = (
-    <Button variant="ghost" size="sm" icon={<ExternalLink {...ICON} aria-hidden="true" />} onClick={onSeeTeams}>
+function LicenceFact({ licence, onSeePlan }: { licence: NodeLicence; onSeePlan: () => void }) {
+  const seePlan = (
+    <Button variant="ghost" size="sm" icon={<ExternalLink {...ICON} aria-hidden="true" />} onClick={onSeePlan}>
       See licences
     </Button>
   );
@@ -137,7 +138,7 @@ function LicenceFact({ licence, onSeeTeams }: { licence: NodeLicence; onSeeTeams
           `Trial, ${left} days left`
         )}
         <div className="dn-help">{help}</div>
-        {seeTeams}
+        {seePlan}
       </dd>
     );
   }
@@ -178,10 +179,10 @@ type Load = { kind: "loading" } | { kind: "error"; message: string } | { kind: "
 export function NodeSettings({ api, remove }: { api: Api; remove?: string | undefined }) {
   const toast = useToast();
   const [load, setLoad] = useState<Load>({ kind: "loading" });
-  // Through the same native "Open link?" confirm as other links; nothing is sent by Demios.
-  const openTeams = async () => {
+  // Through the same native "Open link?" confirm as other links; nothing is sent by Almend.
+  const openPlan = async () => {
     try {
-      await api.openLink(FOR_TEAMS_URL);
+      await api.openLink(PLAN_URL);
     } catch (e) {
       toast({ tone: "error", title: `Couldn't open the page. ${errorMessage(e)}` });
     }
@@ -412,7 +413,7 @@ export function NodeSettings({ api, remove }: { api: Api; remove?: string | unde
           <InlineMessage
             tone="error"
             action={
-              <Button size="sm" onClick={() => void openTeams()}>
+              <Button size="sm" onClick={() => void openPlan()}>
                 See licences
               </Button>
             }
@@ -488,7 +489,7 @@ export function NodeSettings({ api, remove }: { api: Api; remove?: string | unde
           {licence !== undefined && (
             <>
               <dt>Licence</dt>
-              <LicenceFact licence={licence} onSeeTeams={() => void openTeams()} />
+              <LicenceFact licence={licence} onSeePlan={() => void openPlan()} />
             </>
           )}
           <dt>Reached through</dt>

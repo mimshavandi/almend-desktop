@@ -14,6 +14,7 @@ pub const TOOL_CREATE: &str = "artifact_create";
 pub const TOOL_UPDATE: &str = "artifact_update";
 pub const TOOL_REWRITE: &str = "artifact_rewrite";
 pub const TOOL_GUIDE: &str = "artifact_guide";
+pub const TOOL_VIEW: &str = "artifact_view";
 
 /// The guide `artifact_guide` serves from this crate: the shape of a `doc` artifact. Other
 /// guides are skills, `artifact-*` (ADR-0024 Amendment C); this name is reserved.
@@ -70,7 +71,7 @@ pub const TYPE_NAMES: [&str; 7] = ["html", "react", "svg", "mermaid", "markdown"
 
 /// The libraries a React artifact may import (ADR-0024 §3): the bare names of the sandbox's
 /// library set, `LIBS` in ui/artifact-sandbox/scripts/libs.mjs. Change both together.
-pub const ARTIFACT_LIBRARIES: [&str; 13] = [
+pub const ARTIFACT_LIBRARIES: [&str; 14] = [
     "react",
     "react/jsx-runtime",
     "react-dom",
@@ -84,6 +85,7 @@ pub const ARTIFACT_LIBRARIES: [&str; 13] = [
     "mathjs",
     "date-fns",
     "tailwindcss",
+    "@almend/ui",
 ];
 
 const ARTIFACT_CREATE_DESCRIPTION: &str = "Create an artifact: a self-contained document shown \
@@ -93,12 +95,14 @@ const ARTIFACT_CREATE_DESCRIPTION: &str = "Create an artifact: a self-contained 
     file that `export default`s a component. Use `html` only for a simple, mostly static page. \
     A page is interactive and remembers by default: a list has real checkboxes and a tracker keeps \
     its entries, so ask for `storage` and save what the person changes (a page that only looks like a \
-    list is not finished). \
+    list is not finished). A page that only shows something to read or print (a plan, a report, a \
+    list for the person to copy) asks for no `capabilities`, and only `html` and `react` artifacts \
+    can ask for any. \
     Artifacts run in a sandbox without network access, so inline all data, CSS and other code. \
     A React artifact may import only these libraries, which are bundled offline: react, \
     react-dom, recharts (charts), lucide-react (icons), d3, three (3D), papaparse (CSV), xlsx \
     (SheetJS spreadsheets), mathjs and date-fns. For Tailwind CSS classes, add `import \"tailwindcss\";`. \
-    Any other import fails. A larger React app can be several files: give `files` instead of \
+    Import only these; any other import is not supported. A larger React app can be several files: give `files` instead of \
     `content`, with `index.tsx` (the entry) plus other modules, imported by relative path \
     (`./chart`), `.css`, data files (`.json`, `.csv` or `.txt`, or any text file with `?raw`) \
     and images or fonts in Base64. A React artifact that should remember things between visits \
@@ -118,7 +122,9 @@ const ARTIFACT_CREATE_DESCRIPTION: &str = "Create an artifact: a self-contained 
     where; the answer is `{ saved: true }` or `{ saved: false }` when they cancel). \
     The person decides whether to allow each capability, and each call can fail (`error.code` \
     `not_allowed`, `budget`, `unavailable`, `cancelled`), so the artifact must still work without it. \
-    Returns the artifact id.";
+    Use this only for a new, separate artifact. When the person asks for a change to one that \
+    exists (a fix, a new feature, a second version), never create it again, not even under a \
+    new name: call artifact_view with its id, then artifact_update. Returns the artifact id.";
 
 /// The `capabilities` the tools accept (ADR-0024 §4); later rollout steps add more.
 pub const CAPABILITY_NAMES: [&str; 5] = ["storage", "model", "files.open", "files.save", "network"];
@@ -279,6 +285,118 @@ fn rewrite_schema() -> Value {
     })
 }
 
+const DESIGN_DESCRIPTION: &str = "For `html` and `react`: the page's design, as a short DESIGN.md (ADR-0040): `---`, then name, colors (primary, on-primary, background, surface, text, muted, border, danger, success, warning as #rrggbb), typography (headline and body fontFamily: sans, serif or mono), rounded (sm, md, lg), spacing (density: compact, default or roomy), then `---`, then a short `## Overview`. At most 4,096 characters. Colours must be readable (4.5:1). Or start from a preset: calm, warm, forest or graphite.";
+
+/// Put a `design` property next to every `capabilities` one, in the schema's own forms.
+fn add_design(v: &mut Value) {
+    match v {
+        Value::Object(m) => {
+            if let Some(Value::Object(props)) = m.get_mut("properties")
+                && props.contains_key("capabilities")
+            {
+                props.insert(
+                    "design".into(),
+                    json!({ "type": "string", "minLength": 1, "description": DESIGN_DESCRIPTION }),
+                );
+            }
+            m.values_mut().for_each(add_design);
+        }
+        Value::Array(a) => a.iter_mut().for_each(add_design),
+        _ => {}
+    }
+}
+
+/// [`tool_specs`] with the `design` argument on `artifact_create` and `artifact_rewrite`
+/// (ADR-0040). Off by default: the app calls [`tool_specs`] until the design flow is turned on.
+pub fn tool_specs_with_design() -> Vec<ToolSpec> {
+    let mut specs = tool_specs();
+    for s in &mut specs {
+        if s.name == TOOL_CREATE || s.name == TOOL_REWRITE {
+            add_design(&mut s.input_schema);
+        }
+    }
+    specs
+}
+
+/// `artifact_view`: read the latest version with line numbers, so an edit can copy what is
+/// there. Read-only; the capability is `artifact.view`.
+pub fn view_spec() -> ToolSpec {
+    ToolSpec {
+        name: TOOL_VIEW.into(),
+        description: "Read an artifact's latest version with line numbers, before changing it. \
+            Shows up to 200 lines at a time; the answer says where to continue (`start`). For an \
+            artifact of several files, it lists them until you give the `path` of one. Changes \
+            nothing."
+            .into(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "id": { "type": "string", "pattern": ARTIFACT_ID_PATTERN, "description": "Artifact id returned by artifact_create." },
+                "path": { "type": "string", "description": "The file to read, for an artifact of several files." },
+                "start": { "type": "integer", "minimum": 1, "description": "First line to show (default 1)." },
+                "end": { "type": "integer", "minimum": 1, "description": "Last line to show (at most 200 lines from start)." }
+            },
+            "required": ["id"],
+            "additionalProperties": false
+        }),
+    }
+}
+
+/// The artifact id a call names, if it is one (for the host's own bookkeeping).
+pub fn call_artifact_id(call: &ToolCall) -> Option<Id> {
+    let raw = call.arguments.get("id")?.as_str()?;
+    uuid::Uuid::parse_str(raw.trim()).ok().map(Id)
+}
+
+/// What `artifact_view` answers for `call`: the text with line numbers. Errors are phrased for
+/// the model.
+pub fn execute_view(
+    store: &ArtifactStore<'_>,
+    conversation_id: Id,
+    call: &ToolCall,
+) -> Result<(String, dn_core::origin::Origins)> {
+    let args = &call.arguments;
+    let bad = |reason: String| ArtifactError::InvalidToolInput {
+        tool: TOOL_VIEW.to_owned(),
+        reason,
+    };
+    if !args.is_object() {
+        return Err(bad("arguments must be a JSON object".into()));
+    }
+    let raw = match args.get("id") {
+        Some(Value::String(s)) => s,
+        Some(_) => return Err(bad("`id` must be a string".into())),
+        None => {
+            return Err(bad(format!(
+                "missing `id`. Call {TOOL_VIEW} with {{\"id\": \"<artifact id>\"}}"
+            )));
+        }
+    };
+    let id = uuid::Uuid::parse_str(raw.trim()).map(Id).map_err(|_| {
+        bad(format!(
+            "`id` `{raw}` is not an artifact id returned by {TOOL_CREATE}"
+        ))
+    })?;
+    let path = match args.get("path") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(p)) => Some(p.as_str()),
+        Some(_) => return Err(bad("`path` must be a string".into())),
+    };
+    let line = |name: &str| -> Result<Option<usize>> {
+        match args.get(name) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v
+                .as_u64()
+                .filter(|n| *n >= 1)
+                .map(|n| Some(n as usize))
+                .ok_or_else(|| bad(format!("`{name}` must be a whole number from 1"))),
+        }
+    };
+    let text = store.view(conversation_id, id, path, line("start")?, line("end")?)?;
+    // What the person or a run read into this version (and its title) comes with the text.
+    Ok((text, store.view_origins(id)?))
+}
+
 /// Tool specs to expose to every model.
 pub fn tool_specs() -> Vec<ToolSpec> {
     vec![
@@ -288,13 +406,16 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             input_schema: create_schema(),
         },
         guide_spec(&[]),
+        view_spec(),
         ToolSpec {
             name: TOOL_UPDATE.into(),
-            description: "Edit an existing artifact by replacing one exact piece of text. \
-                `old_str` must appear exactly once in the latest version, character for \
-                character including whitespace; include enough surrounding text to make it \
-                unique. Prefer this for small changes (`new_str` at most 24,000 characters); use \
-                artifact_rewrite for large ones or when an update fails twice. For an artifact of several files, give the `path` of \
+            description: "Change an existing artifact by replacing one piece of text. This is \
+                how you change an artifact: call artifact_view first to read it, then replace \
+                the smallest part that does the job. `old_str` is copied from the lines \
+                artifact_view shows (without the line numbers) and must match one place only; \
+                add a line or two around it if it would match twice. `new_str` is at most \
+                24,000 characters. If the text is not found, the answer lists the nearest real \
+                lines: copy them exactly. For an artifact of several files, give the `path` of \
                 the file to edit."
                 .into(),
             input_schema: json!({
@@ -311,10 +432,12 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: TOOL_REWRITE.into(),
-            description: "Replace the whole content of an existing artifact with a new version, at \
-                most 24,000 characters per call. For an artifact of several files, give the \
-                `path` of one text file to replace (a new path adds the file); a larger page is \
-                written one file per call."
+            description: "Replace the whole content of an existing artifact with a new \
+                version, at most 24,000 characters per call. Only for an artifact of up to 150 \
+                lines, or after two artifact_update calls on it failed; a larger artifact is \
+                changed with artifact_view and artifact_update. For an artifact of several \
+                files, give the `path` of one text file to replace (a new path adds the file); \
+                a larger page is written one file per call."
                 .into(),
             input_schema: rewrite_schema(),
         },
@@ -322,7 +445,10 @@ pub fn tool_specs() -> Vec<ToolSpec> {
 }
 
 pub fn is_artifact_tool(name: &str) -> bool {
-    matches!(name, TOOL_CREATE | TOOL_UPDATE | TOOL_REWRITE | TOOL_GUIDE)
+    matches!(
+        name,
+        TOOL_CREATE | TOOL_UPDATE | TOOL_REWRITE | TOOL_GUIDE | TOOL_VIEW
+    )
 }
 
 /// Map a `type` value (ours, a MIME type, or Claude's `application/vnd.ant.*`) to a type.
@@ -388,6 +514,16 @@ pub fn op_from_tool_call(call: &ToolCall) -> Result<ArtifactOp> {
                 .collect::<Result<Vec<_>>>()
                 .map(Some),
             Some(_) => Err(bad("`capabilities` must be an array of names".into())),
+        }
+    };
+    let design = || -> Result<Option<String>> {
+        match args.get("design") {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(t)) => {
+                check_content("design", t)?;
+                Ok(Some(t.clone()))
+            }
+            Some(_) => Err(bad("`design` must be a string".into())),
         }
     };
     let path = || -> Result<Option<String>> {
@@ -461,6 +597,7 @@ pub fn op_from_tool_call(call: &ToolCall) -> Result<ArtifactOp> {
                 content,
                 files,
                 capabilities: capabilities()?.unwrap_or_default(),
+                design: design()?,
             })
         }
         TOOL_UPDATE => Ok(ArtifactOp::Update {
@@ -478,6 +615,7 @@ pub fn op_from_tool_call(call: &ToolCall) -> Result<ArtifactOp> {
                 field("content")?
             },
             capabilities: capabilities()?,
+            design: design()?,
         }),
         other => Err(ArtifactError::UnknownTool(other.to_owned())),
     }
@@ -642,6 +780,65 @@ pub fn execute_tool_call(
     store.apply(conversation_id, &op, ctx)
 }
 
+/// [`execute_tool_call`] for a model's run, which knows how many `artifact_update` calls on
+/// this artifact have failed: a rewrite of a large artifact is refused until two have (the
+/// rule is enforced here, not only in the tool's description).
+pub fn execute_tool_call_in_run(
+    store: &ArtifactStore<'_>,
+    conversation_id: Id,
+    call: &ToolCall,
+    ctx: &OpContext,
+    failed_updates: u32,
+) -> Result<Applied> {
+    let op = op_from_tool_call(call)?;
+    check_write_size(&op)?;
+    // A create of a page that this chat already has (same type, same name bar "v2" or
+    // "(updated)") is a new version of it: a follow-up change must not pile up copies.
+    if let ArtifactOp::Create {
+        artifact_type,
+        title,
+        content,
+        files,
+        capabilities,
+        design,
+    } = &op
+        && files.is_empty()
+        && let Some(id) = store.same_artifact(conversation_id, artifact_type, title)?
+    {
+        let rewrite = ArtifactOp::Rewrite {
+            id,
+            path: None,
+            content: content.clone(),
+            capabilities: (!capabilities.is_empty()).then(|| capabilities.clone()),
+            design: design.clone(),
+        };
+        let mut applied = store.apply(conversation_id, &rewrite, ctx)?;
+        applied.notes.push(format!(
+            "This chat already has the artifact \"{}\" ({id}), so this was saved as its \
+             version {}, not as a new artifact. To change it again, call artifact_view \
+             with that id, then artifact_update.",
+            applied.title, applied.version.n
+        ));
+        return Ok(applied);
+    }
+    if let ArtifactOp::Rewrite {
+        id,
+        path,
+        capabilities,
+        ..
+    } = &op
+    {
+        store.check_rewrite(
+            conversation_id,
+            *id,
+            path.as_deref(),
+            capabilities.as_deref(),
+            failed_updates,
+        )?;
+    }
+    store.apply(conversation_id, &op, ctx)
+}
+
 /// The most text a model may send in one artifact call (characters). Real artifacts written by
 /// local models run 0.1 to 6 KB, so this is four times the largest, and a runaway (one turn
 /// wrote 25,975 tokens, about 100 KB, before the context filled) is refused at the call, with
@@ -785,7 +982,16 @@ mod tests {
     fn specs_are_valid_and_named() {
         let specs = tool_specs();
         let names: Vec<_> = specs.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, [TOOL_CREATE, TOOL_GUIDE, TOOL_UPDATE, TOOL_REWRITE]);
+        assert_eq!(
+            names,
+            [
+                TOOL_CREATE,
+                TOOL_GUIDE,
+                TOOL_VIEW,
+                TOOL_UPDATE,
+                TOOL_REWRITE
+            ]
+        );
         for s in &specs {
             assert_eq!(s.input_schema["type"], "object");
             assert!(s.input_schema["required"].is_array());
@@ -1529,6 +1735,7 @@ mod unused_capability_tests {
 
     fn version(content: &str, caps: Vec<ArtifactCapability>) -> ArtifactVersion {
         ArtifactVersion {
+            design: None,
             n: 1,
             content: content.into(),
             files: vec![],
@@ -1698,5 +1905,225 @@ mod unused_capability_tests {
         };
         let e = op_from_tool_call(&call(json!({"type":"html","title":"T"}))).unwrap_err();
         assert!(e.to_string().contains("content"), "{e}");
+    }
+}
+
+#[cfg(test)]
+mod design_arg_tests {
+    use super::*;
+
+    fn accepts(specs: &[ToolSpec], tool: &str, args: &Value) -> bool {
+        let spec = specs.iter().find(|t| t.name == tool).unwrap();
+        jsonschema::validator_for(&spec.input_schema)
+            .unwrap()
+            .is_valid(args)
+    }
+
+    fn call(name: &str, args: Value) -> ToolCall {
+        ToolCall {
+            id: "c1".into(),
+            name: name.into(),
+            arguments: args,
+        }
+    }
+
+    #[test]
+    fn the_design_argument_is_not_offered_until_the_flow_is_on() {
+        let page =
+            json!({"type":"html","title":"T","content":"<p>x</p>","design":"---\nname: T\n---\n"});
+        let rewrite = json!({"id":"00000000-0000-0000-0000-000000000000","content":"x","design":"---\nname: T\n---\n"});
+        let off = tool_specs();
+        let on = tool_specs_with_design();
+        assert!(!accepts(&off, TOOL_CREATE, &page), "off by default");
+        assert!(!accepts(&off, TOOL_REWRITE, &rewrite));
+        assert!(accepts(&on, TOOL_CREATE, &page));
+        assert!(accepts(&on, TOOL_REWRITE, &rewrite));
+        // Everything that was valid stays valid, and the update tool is unchanged.
+        let plain = json!({"type":"react","title":"T","content":"x"});
+        assert!(accepts(&on, TOOL_CREATE, &plain));
+        let schema = |specs: &[ToolSpec]| {
+            specs
+                .iter()
+                .find(|s| s.name == TOOL_UPDATE)
+                .unwrap()
+                .input_schema
+                .to_string()
+        };
+        assert_eq!(schema(&off), schema(&on));
+    }
+
+    #[test]
+    fn a_design_in_a_call_reaches_the_operation() {
+        let design = "---\nname: T\n---\n";
+        let op = op_from_tool_call(&call(
+            TOOL_CREATE,
+            json!({"type":"html","title":"T","content":"<p>x</p>","design":design}),
+        ))
+        .unwrap();
+        assert!(matches!(op, ArtifactOp::Create { design: Some(ref d), .. } if d == design));
+        let op = op_from_tool_call(&call(
+            TOOL_REWRITE,
+            json!({"id":"00000000-0000-0000-0000-000000000001","content":"x","design":design}),
+        ))
+        .unwrap();
+        assert!(matches!(op, ArtifactOp::Rewrite { design: Some(ref d), .. } if d == design));
+        let op = op_from_tool_call(&call(
+            TOOL_CREATE,
+            json!({"type":"html","title":"T","content":"<p>x</p>"}),
+        ))
+        .unwrap();
+        assert!(matches!(op, ArtifactOp::Create { design: None, .. }));
+        let e = op_from_tool_call(&call(
+            TOOL_CREATE,
+            json!({"type":"html","title":"T","content":"x","design":5}),
+        ))
+        .unwrap_err();
+        assert!(e.to_string().contains("`design` must be a string"), "{e}");
+    }
+}
+
+#[cfg(test)]
+mod view_and_gate_tests {
+    use super::*;
+    use crate::store::tests::db;
+
+    fn call(name: &str, args: Value) -> ToolCall {
+        ToolCall {
+            id: "c".into(),
+            name: name.into(),
+            arguments: args,
+        }
+    }
+
+    fn make(store: &ArtifactStore<'_>, conv: Id, ty: &str, title: &str, run: bool) -> Applied {
+        let c = call(
+            TOOL_CREATE,
+            json!({"type": ty, "title": title, "content": "<p>x</p>"}),
+        );
+        let ctx = OpContext::model(None);
+        if run {
+            execute_tool_call_in_run(store, conv, &c, &ctx, 0).unwrap()
+        } else {
+            execute_tool_call(store, conv, &c, &ctx).unwrap()
+        }
+    }
+
+    #[test]
+    fn a_create_of_the_same_page_in_a_run_is_a_new_version() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let first = make(&store, conv, "html", "Snake Game", false);
+        for (title, n) in [
+            ("Snake game v2", 2),
+            ("Snake Game (updated)", 3),
+            ("Snake Game with Difficulty & Records", 4),
+        ] {
+            let again = make(&store, conv, "html", title, true);
+            assert_eq!(again.artifact_id, first.artifact_id, "{title}");
+            assert_eq!(again.version.n, n, "{title}");
+            assert!(again.notes.iter().any(|m| m.contains("artifact_update")));
+        }
+        assert_eq!(store.list(conv).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_different_page_is_still_a_new_artifact() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let first = make(&store, conv, "html", "Snake Game", false);
+        // Another type, another name, and the unguarded call (a seed, the person's own call).
+        for (ty, title, run) in [
+            ("markdown", "Snake Game", true),
+            ("html", "Tetris", true),
+            ("html", "Snake Game v2", false),
+        ] {
+            let made = make(&store, conv, ty, title, run);
+            assert_ne!(made.artifact_id, first.artifact_id, "{ty} {title}");
+        }
+        // Two artifacts that only share a beginning: no guess.
+        make(&store, conv, "html", "Budget Tracker", false);
+        make(&store, conv, "html", "Budget Planner", false);
+        let third = make(&store, conv, "html", "Budget", true);
+        assert_eq!(third.version.n, 1);
+    }
+
+    #[test]
+    fn view_is_a_read_only_tool_with_its_own_capability() {
+        let names: Vec<_> = tool_specs().into_iter().map(|s| s.name).collect();
+        assert!(names.iter().any(|n| n == TOOL_VIEW));
+        assert!(is_artifact_tool(TOOL_VIEW));
+        let spec = view_spec();
+        assert_eq!(spec.input_schema["required"], json!(["id"]));
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let ctx = OpContext::model(None);
+        let made = execute_tool_call(
+            &store,
+            conv,
+            &call(
+                TOOL_CREATE,
+                json!({"type": "html", "title": "T", "content": "<p>a</p>\n<p>b</p>\n"}),
+            ),
+            &ctx,
+        );
+        let id = tool_result(&made)["id"].as_str().unwrap().to_owned();
+        let (shown, _) = execute_view(&store, conv, &call(TOOL_VIEW, json!({"id": id}))).unwrap();
+        assert!(shown.contains("1| <p>a</p>\n2| <p>b</p>\n"), "{shown}");
+        // Nothing was written.
+        assert_eq!(
+            store
+                .latest(call_artifact_id(&call(TOOL_VIEW, json!({"id": id}))).unwrap())
+                .unwrap()
+                .n,
+            1
+        );
+        for bad in [
+            json!({}),
+            json!({"id": "x"}),
+            json!({"id": id, "start": 0}),
+            json!({"id": id, "end": "9"}),
+        ] {
+            assert!(execute_view(&store, conv, &call(TOOL_VIEW, bad)).is_err());
+        }
+    }
+
+    #[test]
+    fn a_rewrite_of_a_large_artifact_is_refused_by_the_executor_until_two_updates_failed() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let ctx = OpContext::model(None);
+        let body: String = (1..=200).map(|i| format!("<p>{i}</p>\n")).collect();
+        let made = execute_tool_call(
+            &store,
+            conv,
+            &call(
+                TOOL_CREATE,
+                json!({"type": "html", "title": "T", "content": body}),
+            ),
+            &ctx,
+        );
+        let id = tool_result(&made)["id"].as_str().unwrap().to_owned();
+        let rewrite = call(TOOL_REWRITE, json!({"id": id, "content": "<p>new</p>"}));
+        let err = execute_tool_call_in_run(&store, conv, &rewrite, &ctx, 0).unwrap_err();
+        assert!(
+            matches!(err, ArtifactError::RewriteTooLarge { .. }),
+            "{err:?}"
+        );
+        assert!(
+            tool_result(&Err(err))["error"]
+                .as_str()
+                .unwrap()
+                .contains("artifact_update")
+        );
+        // Nothing was stored by the refusal.
+        assert_eq!(
+            store.latest(call_artifact_id(&rewrite).unwrap()).unwrap().n,
+            1
+        );
+        assert!(execute_tool_call_in_run(&store, conv, &rewrite, &ctx, 2).is_ok());
     }
 }

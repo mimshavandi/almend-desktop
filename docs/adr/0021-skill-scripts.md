@@ -1,6 +1,6 @@
 # ADR-0021: Running skill scripts: an OS sandbox per run, managed runtimes, no silent fallback
 
-**Status:** Accepted (owner, 2026-11-28; amended 2026-11-28: Windows `registryRead`, §2; Amendment A on stdio MCP servers accepted by the owner 2026-11-29, #515; Amendment B on Ubuntu's user-namespace restriction accepted by the owner 2026-11-29, Option 1) · **Date:** 2026-11-28 · **Deciders:** project owner, lead · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md), [ADR-0014](0014-demios-node.md), [ADR-0020](0020-agent-runtime.md) (§7, R4) · **Issue:** #367
+**Status:** Accepted (owner, 2026-11-28; amended 2026-11-28: Windows `registryRead`, §2; Amendment A on stdio MCP servers accepted by the owner 2026-11-29, #515; Amendment B on Ubuntu's user-namespace restriction accepted by the owner 2026-11-29, Option 1) · **Date:** 2026-11-28 · **Deciders:** project owner, lead · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md), [ADR-0014](0014-almend-node.md), [ADR-0020](0020-agent-runtime.md) (§7, R4) · **Issue:** #367
 
 ## Context
 
@@ -10,13 +10,13 @@ Chat skills move to the open Agent Skills format (ADR-0020 §7): a `SKILL.md` an
 - slide decks with PPTX export (Python with python-pptx, Node for HTML-to-slide layout, LibreOffice to render previews);
 - spreadsheet and PDF skills (Python; LibreOffice for recalculation and conversion).
 
-The owner decided (2026-11-28) that the built-in skills reuse these open Python and Node skills, run in the sandbox this ADR describes, rather than being rewritten now. Rust tools for them come later, with a bigger team; that is the point to revisit this decision ([#405](https://github.com/mimshavandi/demios-desktop/issues/405)).
+The owner decided (2026-11-28) that the built-in skills reuse these open Python and Node skills, run in the sandbox this ADR describes, rather than being rewritten now. Rust tools for them come later, with a bigger team; that is the point to revisit this decision ([#405](https://github.com/mimshavandi/almend-desktop/issues/405)).
 
-Today nothing in Demios runs code from a skill. The only programs the app starts are local MCP tool servers, which the person adds and approves at launch (ADR-0006), and which run with the person's own rights. That's acceptable for a server the person chose to install. It isn't for a script that a model decides to run with arguments a prompt injection may have shaped, on files that may come from anyone.
+Today nothing in Almend runs code from a skill. The only programs the app starts are local MCP tool servers, which the person adds and approves at launch (ADR-0006), and which run with the person's own rights. That's acceptable for a server the person chose to install. It isn't for a script that a model decides to run with arguments a prompt injection may have shaped, on files that may come from anyone.
 
 Running skill scripts needs four decisions:
 1. Where a script runs and what it can reach.
-2. Which runtimes (Python, Node, LibreOffice) Demios ships, downloads or expects.
+2. Which runtimes (Python, Node, LibreOffice) Almend ships, downloads or expects.
 3. How a run is approved.
 4. What happens when a runtime or the sandbox isn't there.
 
@@ -108,7 +108,7 @@ A small, separately reviewed launcher (Rust, in a new crate `dn-sandbox`) does a
 - **stdout and stderr** go to the model as untrusted tool output (ADR-0020 §2.4), cut to the limit.
 - **Cleanup:** the run folder is deleted after collection, on cancel and on quit, and leftovers are swept at start, because after a crash they hold copies of the person's files.
 
-### 4. Runtimes: managed by Demios, pinned in the signed app, downloaded on first use; never a silent switch
+### 4. Runtimes: managed by Almend, pinned in the signed app, downloaded on first use; never a silent switch
 - **Python and Node are managed runtimes,** not whatever is on the computer:
   - **Builds:** pinned python-build-standalone CPython and official Node binaries.
   - **Pins:** each runtime's and each skill package bundle's hash is **compiled into the signed app**.
@@ -336,7 +336,7 @@ The skill-script sandbox (§2) isn't affected: it uses Landlock and seccomp, cre
 
 - **Keep the opt-out.** "Run without sandbox" stays (A, Q-A1). It now needs more than a radio choice.
 - **Stronger confirmation.** Choosing it shows the full command line that will run and a tick, "I trust this program". The app's save command refuses full access without the tick, each time it is saved, and again when a full-access server's program, arguments or environment change. The tick is the form's: the native launch dialog, not the tick, is what stops a program from starting unapproved. The launch dialog still names the exact command and asks again if it changes.
-- **Memory limit for a local server, sandboxed or not.** 1 GB by default, the person can change it (1 MB to 64 GB). The server starts as its own process group's leader. Checking starts with the program: the server, its descendants and the rest of its group (read with `/bin/ps`, or `/usr/bin/ps`, never through `PATH`, within 5 s) are measured together once a second (on Windows, descendants only; a program that detaches into its own session isn't counted anywhere). A program whose id has been reused by a later one is not touched. If the memory can't be measured, or the program has no process id, it is stopped or not started, and says so;  past the limit they are stopped and the server's details say so, naming the limit and that it is raised in Edit. A server stopped this way is not started again until the person edits it. Resident memory is polled, so a program can pass the limit briefly between checks. It is the same method the skill runner uses.
+- **Memory limit for a local server, sandboxed or not.** 1 GB by default, the person can change it (1 MB to 64 GB). The server starts as its own process group's leader. Checking starts with the program: the server, its descendants and the rest of its group (read with `/bin/ps`, or `/usr/bin/ps`, never through `PATH`, within 5 s) are measured together once a second (on Windows, the server is put in a Job Object with the same limit as `JOB_OBJECT_LIMIT_JOB_MEMORY`, committed memory of the whole job, which the OS enforces itself by refusing the job's allocations past it, so a program that commits more than it uses may fail before the watch reports its message; the job (made at the first check, which runs as the program starts) and the program's descendants are measured and ended together, and a job that reached its limit is reported with the approved message even after the program has failed; elsewhere a program that detaches into its own session isn't counted). A program whose id has been reused by a later one is not touched. If the memory can't be measured, or the program has no process id, it is stopped or not started, and says so;  past the limit they are stopped and the server's details say so, naming the limit and that it is raised in Edit. A server stopped this way is not started again until the person edits it. Resident memory is polled, so a program can pass the limit briefly between checks. It is the same method the skill runner uses.
 - **Wall time for a call.** The most one call to a local server may take is 2 minutes by default (1 ms to 1 hour; the form takes whole seconds); past it the call stops waiting, the server is sent a cancellation (which it may ignore), and the call is not tried again. This replaces the 60 s default of the per-request timeout; a server added earlier keeps what it had saved.
 - **Add-on tools.** An in-process tool call is stopped after 2 minutes. A write that is stopped is recorded as outcome unknown, not failed, because it may have gone through.
 - **What this doesn't do.** It doesn't limit the CPU, the disk, or the number of programs a server starts, and it doesn't make a full-access program safe: it still reads and changes the person's files.

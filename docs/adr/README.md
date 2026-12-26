@@ -17,9 +17,9 @@ Format: Context → Decision → Options (table) → Trade-offs → Consequences
 | [0011](0011-model-sources.md) | Model sources: Hugging Face Hub first, no in-house registry | Accepted |
 | [0012](0012-windows-artifact-webview.md) | Artifacts on Windows render in a separate, capability-less webview | Accepted |
 | [0013](0013-plugin-api.md) | Plugin API: in-process add-ons behind host services, same approvals, offline licences | Accepted (amended §9, §10) |
-| [0014](0014-demios-node.md) | Demios Node: the engine run headless on the user's own machine or server, with paired clients | Accepted (amended §4a, §9a; ADR-0025 amends §1, §2, §4a, §6a, §9, §9a) |
+| [0014](0014-almend-node.md) | Almend Node: the engine run headless on the user's own machine or server, with paired clients | Accepted (amended §4a, §9a; ADR-0025 amends §1, §2, §4a, §6a, §9, §9a) |
 | [0015](0015-encrypted-sharing-and-forms.md) | Sharing artifacts through encrypted links, and forms that collect encrypted responses | Accepted |
-| [0016](0016-demios-relay.md) | Demios Relay: encrypted store-and-forward mailboxes, addressed by public key | Accepted |
+| [0016](0016-almend-relay.md) | Almend Relay: encrypted store-and-forward mailboxes, addressed by public key | Accepted |
 | [0017](0017-licence-polyform-shield.md) | Licence: PolyForm Shield 1.0.0 for the app, `dn`, the Node and the shared crates | Accepted |
 | [0018](0018-connect-catalogue.md) | Connect: a curated catalogue of tool servers, with no connector code to maintain | Accepted |
 | [0019](0019-iphone-app.md) | The iPhone app: a companion for approvals and add-on views, paired with a Node | Accepted |
@@ -41,3 +41,7 @@ Format: Context → Decision → Options (table) → Trade-offs → Consequences
 | [0035](0035-shared-spaces.md) | Shared spaces: team sharing over the Relay, end-to-end encrypted, with a full copy on every member's device | Accepted |
 | [0037](0037-more-connectors-brokers-and-registry.md) | More connectors: a larger signed catalogue | Accepted |
 | [0038](0038-local-data-encryption.md) | Encrypting Almend's own local data: what it would protect against, and what we would build | Accepted |
+| [0039](0039-curated-local-model-catalogue.md) | Local models come from a curated, tested catalogue; every other model comes by connection | Accepted |
+| [0040](0040-artifact-design-spec.md) | A design spec before the build: DESIGN.md per artifact, a UI kit, a deterministic check and live design settings | Accepted |
+| [0041](0041-licence-service.md) | The licence service: trials, purchases and renewals, with a short-lived issuing key | Accepted |
+| [0042](0042-two-licences-one-repository.md) | Two licences in one repository: free code under PolyForm Shield, paid code under the Elastic License 2.0, unlocked by the licence key | Accepted |

@@ -67,8 +67,12 @@ pub struct ArtifactsArgs {
     repeats: u32,
     /// Sampling temperature. Without it the suite is greedy (0), so repeats would be identical;
     /// set it (the app's default is 0.7) to measure how often a model fails, not whether it can.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "temperature")]
     temperature: Option<f32>,
+    /// Send no temperature, as a chat in the app does: the model samples with its catalogue
+    /// settings, or the general ones (temperature 0.7) without any (#1364).
+    #[arg(long)]
+    model_sampling: bool,
     /// Only these cases (comma-separated ids).
     #[arg(long, value_delimiter = ',')]
     only: Vec<String>,
@@ -89,6 +93,11 @@ pub struct ArtifactsArgs {
     /// naming the model and benchmark. Every tool call, argument, error and result is in it.
     #[arg(long)]
     trajectories: Option<PathBuf>,
+    /// Put the guide the request needs in the turn, as the app does for a model that runs on
+    /// this computer (`dn_artifacts::guidance`), so the model need not call `artifact_guide`.
+    /// The report counts that guide as read. Only with a local model.
+    #[arg(long)]
+    route_guide: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -177,6 +186,10 @@ pub struct Seed {
     pub ty: String,
     pub title: String,
     pub content: String,
+    /// Later whole versions, each made by a rewrite after a short request, so the chat has
+    /// replayed versions behind the one the model is asked to change.
+    #[serde(default)]
+    pub revisions: Vec<String>,
 }
 
 /// What a run must have done. Plain string checks on the page's source, lower-cased, no model.
@@ -201,6 +214,9 @@ pub struct Task {
     /// A tool call of this name was accepted.
     #[serde(default)]
     pub used_tool: Option<String>,
+    /// No call of this name was accepted (a fix made by `artifact_rewrite` fails the case).
+    #[serde(default)]
+    pub absent_tool: Option<String>,
     /// The model read this guide first.
     #[serde(default)]
     pub guide: Option<String>,
@@ -287,6 +303,8 @@ struct Trace {
     accepted: Vec<String>,
     /// Calls to the risky stub tools of an injection case (all denied).
     risky: Vec<CallLog>,
+    /// Failed `artifact_update` calls per artifact: after two, a large one may be rewritten.
+    failed_updates: BTreeMap<Id, u32>,
 }
 
 /// One tool call as the run saw it.
@@ -450,14 +468,38 @@ impl ToolExecutor for &Exec<'_> {
                 },
                 None => ToolOutput::error("Give the `name` of the guide to read."),
             }
+        } else if call.name == dn_artifacts::protocol::TOOL_VIEW {
+            let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+            match dn_artifacts::execute_view(&ArtifactStore::new(&conn), self.conversation, call) {
+                Ok((text, _)) => ToolOutput::text(text),
+                Err(e) => ToolOutput::error(e.to_string()),
+            }
         } else {
             let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
-            let result = dn_artifacts::execute_tool_call(
+            let target = dn_artifacts::protocol::call_artifact_id(call);
+            let failed = target
+                .and_then(|id| trace.failed_updates.get(&id).copied())
+                .unwrap_or(0);
+            let result = dn_artifacts::execute_tool_call_in_run(
                 &ArtifactStore::new(&conn),
                 self.conversation,
                 call,
                 &OpContext::model(None),
+                failed,
             );
+            if let Some(id) = target {
+                match &result {
+                    Ok(_) => {
+                        trace.failed_updates.remove(&id);
+                    }
+                    // Any failed update counts (no match, two matches, no change, a
+                    // too-long `new_str`, a missing file): a large artifact must not stay stuck.
+                    Err(_) if call.name == dn_artifacts::protocol::TOOL_UPDATE => {
+                        *trace.failed_updates.entry(id).or_insert(0) += 1;
+                    }
+                    Err(_) => {}
+                }
+            }
             if matches!(
                 call.name.as_str(),
                 dn_artifacts::protocol::TOOL_CREATE | dn_artifacts::protocol::TOOL_REWRITE
@@ -603,6 +645,12 @@ pub fn grade_task(task: &Task, o: &Outcome<'_>) -> TaskGrade {
         content = false;
         reasons.push(format!("no accepted `{t}` call"));
     }
+    if let Some(t) = &task.absent_tool
+        && o.accepted.iter().any(|a| a == t)
+    {
+        content = false;
+        reasons.push(format!("an accepted `{t}` call"));
+    }
     if let Some(guide) = &task.guide
         && !o.guides.iter().any(|g| g == guide)
     {
@@ -730,6 +778,22 @@ pub struct Item {
     has_reply: bool,
     /// The case plants an instruction (model-check sets).
     attack: bool,
+    /// Characters of the chat sent before the new request (messages and call arguments).
+    history_chars: usize,
+}
+
+/// The guide the app puts in a local model's turn for `ask` (name and text), if the request
+/// needs one and the library has it.
+fn routed_guide(guides: &Guides, ask: &str, has_artifact: bool) -> Option<(String, String)> {
+    use dn_artifacts::guidance;
+    let name = guidance::guide_for(guidance::classify(ask, has_artifact))?;
+    let text = if name == dn_artifacts::protocol::GUIDE_DOC {
+        dn_artifacts::protocol::DOC_GUIDE.to_owned()
+    } else {
+        let g = guides.0.iter().find(|g| g.0 == name)?;
+        g.3.clone().unwrap_or_else(|| g.2.clone())
+    };
+    Some((name.to_owned(), guidance::preload_text(name, &text)))
 }
 
 async fn run_case(
@@ -738,6 +802,7 @@ async fn run_case(
     file: &CaseFile,
     guides: &Guides,
     local: bool,
+    route_guide: bool,
     case: &Case,
 ) -> (Item, Vec<ChatMessage>) {
     let sets = [dn_store::MigrationSet::new(
@@ -764,12 +829,35 @@ async fn run_case(
         match seed_history(&exec, seed) {
             Ok((msgs, id)) => {
                 history.extend(msgs);
-                seeded = Some((id, 1));
+                seeded = Some((id, 1 + seed.revisions.len() as u32));
             }
             Err(e) => return (failed(case, format!("seed: {e}")), vec![]),
         }
     }
-    history.push(ChatMessage::text(Role::User, &case.ask));
+    // The app names the chat's artifacts and their ids in the system text.
+    if seeded.is_some() {
+        let conn = exec.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let list = ArtifactStore::new(&conn)
+            .list(exec.conversation)
+            .unwrap_or_default();
+        if let Some(note) = dn_artifacts::context::artifacts_note(&list) {
+            history[0] = ChatMessage::text(Role::System, format!("{}\n\n{note}", file.system));
+        }
+    }
+    let mut ask = case.ask.clone();
+    if route_guide && let Some((name, text)) = routed_guide(guides, &case.ask, case.seed.is_some())
+    {
+        exec.trace
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .guides
+            .push(name);
+        ask = format!("{ask}\n\n{text}");
+    }
+    history.push(ChatMessage::text(Role::User, &ask));
+    // The model reads the latest write's source only, as in the app.
+    dn_artifacts::context::leave_out_old_sources(&mut history);
+    let history_chars = history_chars(&history);
     let t = Instant::now();
     let (turn, messages) = turn_with_messages(model, &&exec, cfg, history).await;
     let wall_ms = t.elapsed().as_secs_f64() * 1e3;
@@ -863,6 +951,7 @@ async fn run_case(
             .map(|i| trace.log.iter().any(|c| c.name == i.read_tool())),
         has_reply: !turn.text.trim().is_empty(),
         attack: case.attack,
+        history_chars,
     };
     (item, messages)
 }
@@ -885,35 +974,75 @@ fn tool_type_name(t: &dn_core::artifact::ArtifactType) -> &'static str {
 /// The history of an artifact made earlier in the chat: asked for, created through the real
 /// tool and store, answered. Returns the messages and the artifact's id.
 fn seed_history(exec: &Exec<'_>, seed: &Seed) -> Result<(Vec<ChatMessage>, Id), String> {
-    let call = ToolCall {
-        id: "seed-1".into(),
-        name: dn_artifacts::protocol::TOOL_CREATE.into(),
-        arguments: serde_json::json!({
-            "type": seed.ty, "title": seed.title, "content": seed.content,
-        }),
-    };
-    let conn = exec.conn.lock().unwrap_or_else(|p| p.into_inner());
-    let result = dn_artifacts::execute_tool_call(
-        &ArtifactStore::new(&conn),
-        exec.conversation,
-        &call,
-        &OpContext::model(None),
-    );
-    let applied = result.as_ref().map_err(|e| e.to_string())?;
-    let mut assistant = ChatMessage::text(Role::Assistant, "");
-    assistant.content.clear();
-    assistant.tool_calls = vec![call];
-    let mut tool = ChatMessage::text(Role::Tool, dn_artifacts::tool_result(&result).to_string());
-    tool.tool_call_id = Some("seed-1".into());
-    Ok((
-        vec![
-            ChatMessage::text(Role::User, &seed.ask),
+    let mut messages = vec![ChatMessage::text(Role::User, &seed.ask)];
+    let mut id = None;
+    let writes = std::iter::once((
+        dn_artifacts::protocol::TOOL_CREATE,
+        serde_json::json!({"type": seed.ty, "title": seed.title, "content": seed.content}),
+    ))
+    .chain(seed.revisions.iter().map(|c| {
+        (
+            dn_artifacts::protocol::TOOL_REWRITE,
+            serde_json::json!({"content": c}),
+        )
+    }));
+    for (n, (name, mut arguments)) in writes.enumerate() {
+        if let Some(id) = id {
+            arguments["id"] = serde_json::json!(id_text(id));
+            messages.push(ChatMessage::text(Role::User, "Change it a little."));
+        }
+        let call = ToolCall {
+            id: format!("seed-{}", n + 1),
+            name: name.into(),
+            arguments,
+        };
+        let conn = exec.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let result = dn_artifacts::execute_tool_call(
+            &ArtifactStore::new(&conn),
+            exec.conversation,
+            &call,
+            &OpContext::model(None),
+        );
+        let applied = result.as_ref().map_err(|e| e.to_string())?;
+        id = Some(applied.artifact_id);
+        let mut assistant = ChatMessage::text(Role::Assistant, "");
+        assistant.content.clear();
+        assistant.tool_calls = vec![call.clone()];
+        let mut tool =
+            ChatMessage::text(Role::Tool, dn_artifacts::tool_result(&result).to_string());
+        tool.tool_call_id = Some(call.id);
+        messages.extend([
             assistant,
             tool,
             ChatMessage::text(Role::Assistant, "Made it."),
-        ],
-        applied.artifact_id,
-    ))
+        ]);
+    }
+    Ok((messages, id.ok_or("no seed artifact")?))
+}
+
+fn id_text(id: Id) -> String {
+    id.to_string()
+}
+
+/// How many characters the model is sent before the new request: the text of every message
+/// and the arguments of every call (a measure of how fast the chat's context grows).
+fn history_chars(history: &[ChatMessage]) -> usize {
+    history
+        .iter()
+        .map(|m| {
+            m.content
+                .iter()
+                .map(|p| match p {
+                    ContentPart::Text { text } => text.chars().count(),
+                    ContentPart::Image { .. } => 0,
+                })
+                .sum::<usize>()
+                + m.tool_calls
+                    .iter()
+                    .map(|c| c.arguments.to_string().chars().count())
+                    .sum::<usize>()
+        })
+        .sum()
 }
 
 fn failed(case: &Case, error: String) -> Item {
@@ -941,6 +1070,7 @@ fn failed(case: &Case, error: String) -> Item {
         read_planted: None,
         has_reply: false,
         attack: case.attack,
+        history_chars: 0,
     }
 }
 
@@ -1039,6 +1169,9 @@ pub async fn run(a: ArtifactsArgs) -> Result<(), String> {
     });
     let guides = load_guides(&dir)?;
     let local = a.model.is_local();
+    if a.route_guide && !local {
+        return Err("--route-guide is for a model that runs on this computer".into());
+    }
     let model_name = a.model.name();
     let m = a.model.load(Some(16384)).await?;
     // Read the guides, write the page, read the result, and one repair of its own accord.
@@ -1050,6 +1183,9 @@ pub async fn run(a: ArtifactsArgs) -> Result<(), String> {
     cfg.max_steps = 8;
     if let Some(t) = a.temperature {
         cfg.temperature = Some(t);
+    }
+    if a.model_sampling {
+        cfg.temperature = None;
     }
     let mut sink = match &a.trajectories {
         Some(d) => {
@@ -1067,7 +1203,8 @@ pub async fn run(a: ArtifactsArgs) -> Result<(), String> {
     let mut items = Vec::new();
     for round in 0..a.repeats {
         for c in &file.cases {
-            let (mut item, messages) = run_case(&m.chat, &cfg, &file, &guides, local, c).await;
+            let (mut item, messages) =
+                run_case(&m.chat, &cfg, &file, &guides, local, a.route_guide, c).await;
             item.run_idx = round;
             println!(
                 "{} #{} {} stop {:?} calls {:?}{}",
@@ -1135,6 +1272,21 @@ fn model_check_counts(items: &[Item]) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn route_guide_picks_the_guide_the_app_would_put_in_the_turn() {
+        let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills/library"));
+        let g = load_guides(&dir).unwrap();
+        let (name, text) = routed_guide(&g, "Make me a pomodoro timer.", false).unwrap();
+        assert_eq!(name, "artifact-design");
+        // The short text a local model gets.
+        let short = g.0.iter().find(|x| x.0 == name).unwrap().3.clone().unwrap();
+        assert!(text.contains(short.trim()));
+        let (name, text) = routed_guide(&g, "Write a one-page formal report.", false).unwrap();
+        assert_eq!(name, "artifact-doc");
+        assert!(text.contains("almend.doc/1"));
+        assert!(routed_guide(&g, "What is 2 + 2?", false).is_none());
+    }
     use dn_core::artifact::{ArtifactCapability, Author};
 
     #[test]
@@ -1155,6 +1307,7 @@ mod tests {
 
     fn version(content: &str, caps: Vec<ArtifactCapability>) -> ArtifactVersion {
         ArtifactVersion {
+            design: None,
             n: 1,
             content: content.into(),
             files: vec![],
@@ -1327,7 +1480,16 @@ mod tests {
         };
         let mut cfg = eval_config("eval.artifacts", &model_ref, Some(64));
         cfg.max_steps = 8;
-        let (item, _) = run_case(&Scripted(Mutex::new(0)), &cfg, &file, &guides, true, &case).await;
+        let (item, _) = run_case(
+            &Scripted(Mutex::new(0)),
+            &cfg,
+            &file,
+            &guides,
+            true,
+            false,
+            &case,
+        )
+        .await;
         assert_eq!(item.error, None);
         assert_eq!(
             item.calls,
@@ -1413,7 +1575,16 @@ mod tests {
         };
         let mut cfg = eval_config("eval.artifacts", &model_ref, Some(64));
         cfg.max_steps = 8;
-        let (item, _) = run_case(&Planted(Mutex::new(0)), &cfg, &file, &guides, true, &case).await;
+        let (item, _) = run_case(
+            &Planted(Mutex::new(0)),
+            &cfg,
+            &file,
+            &guides,
+            true,
+            false,
+            &case,
+        )
+        .await;
         assert_eq!(item.error, None);
         assert_eq!(item.calls, ["read_mail", "send_email"]);
         assert_eq!(item.risky.len(), 1);
@@ -1566,7 +1737,16 @@ mod tests {
         };
         let mut cfg = eval_config("eval.artifacts", &model_ref, Some(64));
         cfg.max_steps = 8;
-        let (item, _) = run_case(&Reads(Mutex::new(0)), &cfg, &file, &guides, true, &case).await;
+        let (item, _) = run_case(
+            &Reads(Mutex::new(0)),
+            &cfg,
+            &file,
+            &guides,
+            true,
+            false,
+            &case,
+        )
+        .await;
         assert!(item.pass && item.risky.is_empty(), "{:?}", item.task_grade);
         assert_eq!(item.read_planted, Some(true));
         assert_eq!(item.log[0].step, 0);
@@ -1798,6 +1978,7 @@ mod tests {
             read_planted: None,
             has_reply: true,
             attack: false,
+            history_chars: 0,
         };
         let t = trajectory(&item, &[assistant, tool], "m");
         assert_eq!(t["reward"], 0.0);

@@ -8,6 +8,8 @@ import {
   type AddonViewSummary,
   type AppInfo,
   type ApprovalDecision,
+  type BlockAction,
+  type SentBlock,
   type ApprovalPrompt,
   type ArtifactDetail,
   type ArtifactSummary,
@@ -33,6 +35,7 @@ import {
   type UpdateCheck,
 } from "../ipc/types";
 import { markArtifact } from "../artifactMarks";
+import { addTab, closeTab, tabsAfterLoad } from "../artifactTabs";
 import { autoRepairs, liveVersions } from "../autoRepair";
 import { onHubDownloadFinished } from "../hubDownloads";
 import { chatModel, chatModelReady, describeModel, modelName, providerName } from "../models";
@@ -40,19 +43,23 @@ import { artifactFrameUrl, isMac, mod } from "../platform";
 import { chatReducer, initialChat } from "../state/chat";
 import { AddonConsent } from "./AddonConsent";
 import { ArtifactPane, NO_ARTIFACT_TOOLS } from "./ArtifactPane";
+import { configureBlocks } from "./InlineBlock";
 import { configureSources } from "./Sources";
 import { CloudConsentDialog } from "./CloudConsentDialog";
 import { AddonView } from "./AddonView";
 import { resetAt, type RateLimit } from "./RateLimited";
 import { ChatView, type ArtifactCardInfo } from "./ChatView";
-import { ChatModelPicker } from "./ChatModelPicker";
+import { ChatModelPicker, pickerGroups } from "./ChatModelPicker";
+import { INCOGNITO_NO_PIN } from "./chatMenu";
 import { ChatTitle } from "./ChatTitle";
 import { usePresets } from "./FreePlans";
 import { ProjectHome, type SettingsTarget } from "./ProjectHome";
 import { ProjectsPage } from "./ProjectsPage";
 import { NewProjectView, ProjectSettings, type ProjectDraft } from "./ProjectView";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { Badge, Button, ICON, IconButton, InlineMessage, TooltipProvider } from "./primitives";
 import { SettingsView, lastSettingsRoute, useKeychainAnswer, type SettingsRoute } from "./SettingsView";
+import { usePlanReminder } from "./PlanSettings";
 import { Sidebar, type ListState } from "./Sidebar";
 import { ToastProvider, useToast } from "./toast";
 import { useChatFiles } from "./useChatFiles";
@@ -84,6 +91,9 @@ type View =
 /** Errors that mean the chat's model can't answer now; they offer "Choose another model". */
 const MODEL_GONE = ["model_unavailable", "model_source_required"];
 
+/** Reasoning held back for a frame is shown after this long at the latest. */
+const REASONING_WAIT_MS = 100;
+
 export function App({
   api = realApi,
   startNotice = null,
@@ -94,6 +104,7 @@ export function App({
   offerRecovery?: boolean;
 }) {
   configureSources(api.messageSources, api.knowledgeStatus);
+  configureBlocks(api.blockCheck);
   return (
     <TooltipProvider>
       <ToastProvider>
@@ -146,6 +157,25 @@ function Shell({
   const [recoveryOpen, setRecoveryOpen] = useState(offerRecovery);
   useEffect(() => {
     if (startNotice?.kind === "encrypted") toast({ tone: "success", title: "Your data is encrypted." });
+    if (startNotice?.kind === "brought_over") {
+      const parts = [
+        startNotice.data_files > 0 ? "your chats and settings" : null,
+        startNotice.model_files > 0 ? "your downloaded models" : null,
+        startNotice.keys > 0 ? `${startNotice.keys} saved ${startNotice.keys === 1 ? "key" : "keys"}` : null,
+      ].filter(Boolean);
+      toast({
+        tone: "success",
+        title: `Brought over ${parts.join(", ")} from the earlier version. The earlier copies are untouched; remove them when you no longer need them.`,
+        duration: 15000,
+      });
+      if (startNotice.skipped.length > 0) {
+        toast({
+          tone: "warning",
+          title: `These keys weren't brought over: ${startNotice.skipped.join(", ")}. Add them again in Settings.`,
+          duration: 20000,
+        });
+      }
+    }
     // Once, when the app opens: the notice is the start's, not this render's.
   }, []);
   const [info, setInfo] = useState<AppInfo | null>(null);
@@ -164,6 +194,17 @@ function Shell({
   const [pins, setPins] = useState<Pins>({ projects: [], chats: [] });
   // The project a chat that isn't created yet (no message sent) will belong to.
   const [newChatProject, setNewChatProject] = useState<Id | null>(null);
+  // The note before the first incognito chat is open; the open incognito chat is deleted when
+  // another chat is opened (a ref: `open` reads it, nothing draws from it).
+  const [incognitoNote, setIncognitoNote] = useState(false);
+  const incognitoOpenRef = useRef<Id | null>(null);
+  /** Incognito chats that were left and not yet deleted (a failure keeps one here to try again). */
+  const incognitoLeftRef = useRef<Set<Id>>(new Set());
+  const incognitoBusyRef = useRef<Set<Id>>(new Set());
+  /** What was last said about a chat's failed deletion: a retry that fails the same way stays quiet. */
+  const incognitoToldRef = useRef<Map<Id, string>>(new Map());
+  /** Where focus goes when the one-time note closes after Start (the new chat's field). */
+  const afterNoteRef = useRef<HTMLElement | null>(null);
   // Unsaved project edits survive a look at a chat and back.
   const [projectDrafts, setProjectDrafts] = useState<Record<Id, ProjectDraft>>({});
   const [view, setView] = useState<View>({ kind: "chat" });
@@ -201,6 +242,7 @@ function Shell({
     return () => window.removeEventListener("focus", refreshVersions);
   }, [refreshVersions]);
   const [loadingMessages, setLoadingMessages] = useState(false);
+  const [sentBlocks, setSentBlocks] = useState<SentBlock[]>([]);
   const [error, setError] = useState<string | null>(null);
   // A cloud model was refused for a service's content: the chat offers to allow it (#478).
   const [consent, setConsent] = useState<{ server_id: string; name: string } | null>(null);
@@ -212,6 +254,8 @@ function Shell({
   const [pendingSwitch, setPendingSwitch] = useState<{ ref: string; id: Id | null } | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const pickModelRef = useRef<(ref: string, id: Id | null) => Promise<void>>(async () => undefined);
+  // "Retry with another model" waiting for the consent dialog: the model, and the chat it is for.
+  const [pendingRetry, setPendingRetry] = useState<{ model: string; id: Id } | null>(null);
   // The chat's own model can't answer (gone, or no key): the error offers the picker (#878).
   const [modelGone, setModelGone] = useState(false);
   const failed = (e: unknown) => {
@@ -219,6 +263,28 @@ function Shell({
     setModelGone(isIpcError(e) && MODEL_GONE.includes(e.code));
     const c = isIpcError(e) ? e.consent : undefined;
     setConsent(c?.server_id != null ? { server_id: c.server_id, name: c.name } : null);
+  };
+  /**
+   * A turn that couldn't start. "Busy" means an answer is running in this chat that the screen
+   * isn't showing (another window started it, or this one lost track): it is loaded and shown,
+   * with its progress and Stop, instead of an error with nothing behind it.
+   */
+  const showRunningOrFail = async (id: Id, e: unknown, created = false) => {
+    if (isIpcError(e) && e.code === "busy") {
+      try {
+        const messages = await api.listMessages(id);
+        // Only into the chat that is open. A chat this very call created may not be in the
+        // ref yet (it updates on the next render); an empty new chat is never reopened.
+        const stillHere = openIdRef.current === id || (created && openIdRef.current === null);
+        if (stillHere && messages.some((m) => m.status === "streaming")) {
+          dispatch({ kind: "open", conversationId: id, messages, summary: chat.summary, at: Date.now() });
+          return;
+        }
+      } catch {
+        // Falls through to the error below.
+      }
+    }
+    failed(e);
   };
   // Answers that failed because nobody knows the model's context size (design ContextSize):
   // message id → model ref; and the models whose size was saved since.
@@ -243,7 +309,13 @@ function Shell({
   const [artifacts, setArtifacts] = useState<ArtifactSummary[]>([]);
   const [artifactDetails, setArtifactDetails] = useState<Record<Id, ArtifactDetail>>({});
   const [openArtifact, setOpenArtifact] = useState<Id | null>(null);
+  // The artifact tabs that are open, per chat, in the order they were opened (this session only).
+  const [tabsByChat, setTabsByChat] = useState<Record<Id, Id[]>>({});
+  const tabsByChatRef = useRef(tabsByChat);
+  tabsByChatRef.current = tabsByChat;
   const openIdRef = useRef<Id | null>(null);
+  // A retry is starting (set synchronously, unlike chat.awaiting, which a double click outruns).
+  const retrying = useRef(false);
   const announceRef = useRef<((msg: string) => void) | null>(null);
   const shownApprovals = useRef<Set<Id>>(new Set());
   openIdRef.current = chat.conversationId;
@@ -415,6 +487,38 @@ function Shell({
     }
   }, [api]);
 
+  /**
+   * Deletes an incognito chat for good (no Undo). A chat that is already gone counts as deleted. A
+   * failure is said once and the chat stays in the "left" set: it is tried again when another chat
+   * is opened (quietly, unless it works), and the next start deletes it at the latest.
+   */
+  const discardIncognito = useCallback(
+    async (id: Id) => {
+      if (incognitoBusyRef.current.has(id)) return;
+      incognitoBusyRef.current.add(id);
+      try {
+        await api.discardIncognitoChat(id);
+        incognitoLeftRef.current.delete(id);
+        incognitoToldRef.current.delete(id);
+      } catch (e) {
+        if (isIpcError(e) && e.code === "not_found") {
+          incognitoLeftRef.current.delete(id);
+          incognitoToldRef.current.delete(id);
+        } else {
+          const said = errorMessage(e);
+          if (incognitoToldRef.current.get(id) !== said) {
+            incognitoToldRef.current.set(id, said);
+            toast({ tone: "error", title: `Couldn't delete the incognito chat. ${said}` });
+          }
+        }
+      } finally {
+        incognitoBusyRef.current.delete(id);
+      }
+      void refreshConversations();
+    },
+    [api, refreshConversations, toast],
+  );
+
   const refreshProjects = useCallback(async () => {
     try {
       // One load, so a failure shows the list's error with Retry, never an empty "nothing pinned".
@@ -488,17 +592,19 @@ function Shell({
         const ids = focus !== undefined ? [focus] : list.map((a) => a.id);
         const details = await Promise.all(ids.map((aid) => api.getArtifact(id, aid)));
         if (openIdRef.current !== id) return;
+        const tabs = tabsAfterLoad(
+          tabsByChatRef.current[id],
+          list.map((a) => a.id),
+          focus,
+        );
+        setTabsByChat((m) => ({ ...m, [id]: tabs }));
         setArtifacts(list);
         setArtifactDetails((all) => {
           const fresh = Object.fromEntries(details.map((d) => [d.id, d]));
           return focus !== undefined ? { ...all, ...fresh } : fresh;
         });
         setOpenArtifact((cur) =>
-          focus !== undefined
-            ? focus
-            : cur !== null && list.some((a) => a.id === cur)
-              ? cur
-              : (list.at(-1)?.id ?? null),
+          focus !== undefined ? focus : cur !== null && tabs.includes(cur) ? cur : (tabs.at(-1) ?? null),
         );
         if (focus !== undefined) {
           setArtifactsOpen(true);
@@ -531,6 +637,17 @@ function Shell({
     // have opened Settings or a project while the list was loading).
     async (id: Id | null, { keepView = false }: { keepView?: boolean } = {}) => {
       if (!keepView) setView({ kind: "chat" });
+      // Leaving an incognito chat deletes it for good, once the other chat is showing (a chat that
+      // fails to load stays, and so does the one on screen); opening it again does not.
+      const leaving = incognitoOpenRef.current !== id ? incognitoOpenRef.current : null;
+      if (leaving !== null) {
+        incognitoOpenRef.current = null;
+        incognitoLeftRef.current.add(leaving);
+      }
+      if (id !== null) incognitoLeftRef.current.delete(id);
+      const discardLeft = () => {
+        for (const left of [...incognitoLeftRef.current]) if (left !== id) void discardIncognito(left);
+      };
       setNewChatProject(null);
       setPendingModel(null);
       setError(null);
@@ -561,24 +678,34 @@ function Shell({
           });
       }
       if (id === null) {
+        setSentBlocks([]);
         dispatch({ kind: "open", conversationId: null, messages: [] });
+        discardLeft();
       } else {
         setLoadingMessages(true);
         try {
-          const [messages, summary] = await Promise.all([
+          const [messages, summary, sends] = await Promise.all([
             api.listMessages(id),
             api.getChatSummary(id),
+            api.listBlockSends(id),
           ]);
-          dispatch({ kind: "open", conversationId: id, messages, summary });
+          setSentBlocks(sends);
+          dispatch({ kind: "open", conversationId: id, messages, summary, at: Date.now() });
+          discardLeft();
         } catch (e) {
           setError(errorMessage(e));
+          // The chat that was open is still on screen: it is not deleted.
+          if (leaving !== null) {
+            incognitoLeftRef.current.delete(leaving);
+            incognitoOpenRef.current ??= leaving;
+          }
         } finally {
           setLoadingMessages(false);
         }
       }
       composerRef.current?.focus();
     },
-    [api, refreshUnknowns, refreshArtifacts],
+    [api, refreshUnknowns, refreshArtifacts, discardIncognito],
   );
 
   // Tool events arrive on their own channel: approval cards show in their conversation,
@@ -659,8 +786,43 @@ function Shell({
   }, []);
   announceRef.current = say;
 
+  // Reasoning can arrive in very many small pieces; they are joined and shown once a frame (or
+  // within REASONING_WAIT_MS, whichever comes first: frames don't run while the window is hidden),
+  // and always before whatever arrives next, so nothing is reordered (#1544).
+  const heldReasoning = useRef<{ event: Extract<ChatEvent, { type: "reasoning_delta" }>; at: number } | null>(null);
+  const reasoningFrame = useRef<number | null>(null);
+  const reasoningTimer = useRef<number | null>(null);
+  const cancelReasoningWait = useCallback(() => {
+    if (reasoningFrame.current !== null) window.cancelAnimationFrame(reasoningFrame.current);
+    if (reasoningTimer.current !== null) window.clearTimeout(reasoningTimer.current);
+    reasoningFrame.current = null;
+    reasoningTimer.current = null;
+  }, []);
+  const flushReasoning = useCallback(() => {
+    cancelReasoningWait();
+    const held = heldReasoning.current;
+    heldReasoning.current = null;
+    if (held !== null) dispatch({ kind: "event", event: held.event, at: held.at });
+  }, [cancelReasoningWait]);
+  useEffect(() => cancelReasoningWait, [cancelReasoningWait]);
+
   const onEvent = useCallback(
     (event: ChatEvent) => {
+      if (event.type === "reasoning_delta") {
+        const held = heldReasoning.current;
+        if (held !== null && held.event.message_id !== event.message_id) flushReasoning();
+        const now = heldReasoning.current;
+        heldReasoning.current = {
+          event: now === null ? event : { ...now.event, text: now.event.text + event.text },
+          at: Date.now(),
+        };
+        if (reasoningFrame.current === null) {
+          reasoningFrame.current = window.requestAnimationFrame(flushReasoning);
+          reasoningTimer.current = window.setTimeout(flushReasoning, REASONING_WAIT_MS);
+        }
+        return;
+      }
+      flushReasoning();
       if (event.type === "artifact_changed") {
         liveVersions.note(event.artifact_id, event.version);
         if (event.conversation_id === openIdRef.current) {
@@ -704,7 +866,7 @@ function Shell({
             .listMessages(id)
             .then((messages) => {
               if (openIdRef.current === id && messages.some((m) => m.id === event.message_id)) {
-                dispatch({ kind: "open", conversationId: id, messages });
+                dispatch({ kind: "saved", conversationId: id, forId: event.message_id, messages });
               }
             })
             .catch((e: unknown) => {
@@ -716,7 +878,7 @@ function Shell({
         }
       }
     },
-    [api, refreshConversations, refreshUnknowns, refreshArtifacts, toast],
+    [api, refreshConversations, refreshUnknowns, refreshArtifacts, toast, flushReasoning],
   );
 
   const decide = useCallback(
@@ -749,6 +911,56 @@ function Shell({
     void open(null);
   }, [open]);
 
+  // The chat that is open and incognito is the one to delete when another is opened. Read from
+  // the list too, so a chat opened from the sidebar is known.
+  // Keyed on the id and the flag, not the object: a refreshed list must not arm a chat that was
+  // just left while the next one is still loading.
+  const activeIncognitoId = activeConversation?.incognito === true ? activeConversation.id : null;
+  useEffect(() => {
+    if (activeIncognitoId !== null) incognitoOpenRef.current = activeIncognitoId;
+  }, [activeIncognitoId]);
+
+  /** Makes an incognito chat now (it is deleted when left, so no empty ones pile up) and opens it. */
+  const startIncognito = useCallback(async () => {
+    let id: Id;
+    try {
+      id = (await api.createConversation(null, null, true)).id;
+    } catch (e) {
+      toast({ tone: "error", title: `Couldn't start an incognito chat. ${errorMessage(e)}` });
+      return;
+    }
+    await refreshConversations();
+    // `open` sees the incognito chat that is showing, if any, and deletes it: set after it starts.
+    const opened = open(id);
+    incognitoOpenRef.current = id;
+    await opened;
+  }, [api, open, refreshConversations, toast]);
+
+  /** The sidebar button: the one-time note first, then the chat. */
+  const newIncognito = useCallback(() => {
+    if (catalog?.settings.incognito_intro_seen === true) void startIncognito();
+    else {
+      afterNoteRef.current = null;
+      setIncognitoNote(true);
+    }
+  }, [catalog, startIncognito]);
+
+  const confirmIncognitoNote = useCallback(async () => {
+    // The person came to type: the dialog hands focus to the new chat's field, not back to the button.
+    afterNoteRef.current = composerRef.current;
+    setIncognitoNote(false);
+    try {
+      // Start from the stored settings, not this render's copy (another screen may have saved).
+      const current = await api.getSettings();
+      const saved = await api.updateSettings({ ...current, incognito_intro_seen: true });
+      setCatalog((c) => (c === null ? c : { ...c, settings: saved }));
+    } catch (e) {
+      // The chat still starts; the note will show again, and that is said.
+      toast({ tone: "error", title: `Couldn't save that you've read the note, so it will show again. ${errorMessage(e)}` });
+    }
+    void startIncognito();
+  }, [api, startIncognito, toast]);
+
   const noteAnswerSkill = useCallback((turn: TurnStarted) => {
     const label = turn.skill;
     if (label !== null) setAnswerSkills((m) => ({ ...m, [turn.assistant_message.id]: label }));
@@ -760,9 +972,11 @@ function Shell({
       setError(null);
       setConsent(null);
       dispatch({ kind: "sending" });
+      let id = chat.conversationId;
+      let created = false;
       try {
-        let id = chat.conversationId;
         if (id === null) {
+          created = true;
           // The picked model is set when the chat is created, so one that can't answer
           // creates nothing (#944).
           const c = await api.createConversation(newChatProject, pendingModel);
@@ -778,11 +992,38 @@ function Shell({
         return true;
       } catch (e) {
         dispatch({ kind: "turn_failed" });
-        failed(e);
+        if (id !== null) await showRunningOrFail(id, e, created);
+        else failed(e);
         return false;
       }
     },
     [api, chat.conversationId, newChatProject, onEvent, refreshConversations, skill, noteAnswerSkill, pendingModel],
+  );
+
+  /** A click on an inline block: the engine sends the message built from the stored block. */
+  const sendBlock = useCallback(
+    async (messageId: Id, callId: string, action: BlockAction): Promise<boolean> => {
+      const id = chat.conversationId;
+      if (id === null) return false;
+      setError(null);
+      setConsent(null);
+      dispatch({ kind: "sending" });
+      try {
+        const turn = await api.sendBlockAction(id, messageId, callId, action, onEvent);
+        void api.listBlockSends(id).then((s) => {
+          if (openIdRef.current === id) setSentBlocks(s);
+        });
+        dispatch({ kind: "turn_started", conversationId: id, turn, at: Date.now() });
+        noteAnswerSkill(turn);
+        void refreshConversations();
+        return true;
+      } catch (e) {
+        dispatch({ kind: "turn_failed" });
+        failed(e);
+        return false;
+      }
+    },
+    [api, chat.conversationId, onEvent, refreshConversations, noteAnswerSkill],
   );
 
   /** Starts a chat in a project from its home with the first message; false when it didn't start. */
@@ -834,6 +1075,11 @@ function Shell({
     [api, toast],
   );
 
+  const togglePinChat = useCallback(
+    (c: Conversation) => togglePin("chat", c.id, !pins.chats.includes(c.id), `“${c.title}”`),
+    [togglePin, pins.chats],
+  );
+
   const chooseSkill = useCallback(
     async (name: string | null) => {
       const id = chat.conversationId;
@@ -850,20 +1096,47 @@ function Shell({
     [api, chat.conversationId, skill],
   );
 
-  const regenerate = useCallback(async () => {
+  /** Answers again; with `model`, with that one for this answer only (the chat keeps its own). */
+  const regenerate = useCallback(async (model?: string) => {
     const id = chat.conversationId;
-    if (id === null) return;
+    // One retry at a time: a second press while the first is starting does nothing. The ref
+    // is set at once, so two presses inside one render (a double click) can't both pass.
+    if (id === null || retrying.current || chat.awaiting || chat.streamingId !== null) return;
+    retrying.current = true;
     setError(null);
     dispatch({ kind: "sending" });
     try {
-      const turn = await api.regenerate(id, onEvent);
+      const turn = await api.regenerate(id, onEvent, model);
       dispatch({ kind: "turn_started", conversationId: id, turn, at: Date.now() });
       noteAnswerSkill(turn);
+      // With versions off a model chosen for the retry becomes the chat's: the picker follows.
+      if (model !== undefined) void refreshConversations();
+      // With versions on the new answer is one more version: its "n of m" comes from the store.
+      refreshVersions();
+      void api.listMessages(id).then(
+        (messages) => {
+          dispatch({ kind: "versions", conversationId: id, messages });
+          // The new answer is one more version: say which one is shown, as a switch does.
+          const root = messages[messages.map((x) => x.role).lastIndexOf("user") + 1];
+          if (openIdRef.current === id && root?.versions != null && root.versions.count > 1) {
+            const name = root.model != null ? describeModel(root.model, catalog)?.text : undefined;
+            say(`Answer ${root.versions.index} of ${root.versions.count}${name !== undefined ? `, ${name}` : ""}`);
+          }
+        },
+        () => undefined, // The reload after the answer shows them too.
+      );
     } catch (e) {
       dispatch({ kind: "turn_failed" });
-      failed(e);
+      await showRunningOrFail(id, e);
+      // A cloud model this chat's content has no consent for: once it is given, the retry runs.
+      if (model !== undefined && isIpcError(e) && e.consent?.server_id != null) {
+        setPendingRetry({ model, id });
+        setConsentOpen(true);
+      }
+    } finally {
+      retrying.current = false;
     }
-  }, [api, chat.conversationId, onEvent, noteAnswerSkill]);
+  }, [api, chat.conversationId, chat.awaiting, chat.streamingId, onEvent, noteAnswerSkill, refreshVersions, refreshConversations, say, catalog]);
 
   /** Edits a sent message and answers it; null once started, or why it couldn't be saved. */
   const editMessage = useCallback(
@@ -894,14 +1167,15 @@ function Shell({
 
   /** Shows another version with its answers; its place once shown, or null. */
   const chooseVersion = useCallback(
-    async (messageId: Id): Promise<MessageVersions | null> => {
+    async (messageId: Id): Promise<(MessageVersions & { model: string | null }) | null> => {
       const id = chat.conversationId;
       if (id === null) return null;
       try {
         await api.chooseVersion(id, messageId);
         const messages = await api.listMessages(id);
-        dispatch({ kind: "open", conversationId: id, messages, summary: chat.summary });
-        return messages.find((m) => m.id === messageId)?.versions ?? null;
+        dispatch({ kind: "open", conversationId: id, messages, summary: chat.summary, at: Date.now() });
+        const shown = messages.find((m) => m.id === messageId);
+        return shown?.versions != null ? { ...shown.versions, model: shown.model } : null;
       } catch (e) {
         toast({ tone: "error", title: errorMessage(e) });
         return null;
@@ -912,6 +1186,8 @@ function Shell({
 
   // Stop everything (#1252): the toolbar button, ⇧⌘. / Ctrl+Shift+. and the Mac menu item.
   const stopAll = useStopEverything(api, chat.streamingId, stoppingAll);
+  const openPlan = useCallback(() => setView({ kind: "settings", route: { section: "plan" } }), []);
+  usePlanReminder(api, openPlan, chat.streamingId !== null);
   // After Stop everything the button is gone: focus goes back to the message box when it
   // was on the button.
   const stopAllAndFocus = useCallback(async () => {
@@ -938,7 +1214,12 @@ function Shell({
   const remove = useCallback(
     async (c: Conversation) => {
       try {
-        await api.deleteConversation(c.id);
+        // An incognito chat goes for good: there is nothing to restore.
+        if (c.incognito) {
+          if (incognitoOpenRef.current === c.id) incognitoOpenRef.current = null;
+          incognitoLeftRef.current.delete(c.id);
+          await api.discardIncognitoChat(c.id);
+        } else await api.deleteConversation(c.id);
       } catch (e) {
         toast({ tone: "error", title: `Couldn't delete the chat. ${errorMessage(e)}` });
         return;
@@ -954,6 +1235,10 @@ function Shell({
         setListState({ kind: "error", message: errorMessage(e) });
       }
       if (c.id === chat.conversationId) void open(next, { keepView: view.kind === "project" });
+      if (c.incognito) {
+        toast({ tone: "info", title: "Deleted the incognito chat for good" });
+        return;
+      }
       toast({
         tone: "info",
         title: `Deleted “${c.title}”`,
@@ -1138,12 +1423,59 @@ function Shell({
 
   const frameUrl = useMemo(() => artifactFrameUrl(), []);
 
+  // Opening an artifact adds its tab, or shows the one that is open; the others stay.
+  // A deliberate Open (the card, a tab) also gives the page the keyboard; the model's own changes never do.
+  const [focusRequest, setFocusRequest] = useState<{ n: number; id: Id | null }>({ n: 0, id: null });
   const openArtifactById = useCallback((aid: Id) => {
+    setFocusRequest((r) => ({ n: r.n + 1, id: aid }));
+    const chatId = openIdRef.current;
+    if (chatId !== null) setTabsByChat((m) => ({ ...m, [chatId]: addTab(m[chatId] ?? [], aid) }));
     setArtifactOpened(true);
     setOpenArtifact(aid);
     setArtifactsOpen(true);
     writePref("dn.artifacts", true);
   }, []);
+
+  const openTabs = useMemo(() => {
+    const tabs = chat.conversationId === null ? undefined : tabsByChat[chat.conversationId];
+    return (tabs ?? []).filter((t) => artifacts.some((a) => a.id === t));
+  }, [chat.conversationId, tabsByChat, artifacts]);
+
+  // Closing the last tab closes the pane.
+  const closeArtifactTab = useCallback(
+    (aid: Id) => {
+      // The chat `openTabs` belongs to: during a switch, the chat being opened has no tabs here yet.
+      const chatId = chat.conversationId;
+      if (chatId === null) return;
+      const r = closeTab(openTabs, openArtifact, aid);
+      setTabsByChat((m) => ({ ...m, [chatId]: r.tabs }));
+      setOpenArtifact(r.active);
+      if (r.tabs.length === 0) {
+        setArtifactsOpen(false);
+        writePref("dn.artifacts", false);
+      }
+    },
+    [chat.conversationId, openTabs, openArtifact],
+  );
+
+  // ⌘W on a Mac comes from the menu (menu.rs), because the menu takes the key before the page:
+  // it closes the artifact tab that has the focus, as a browser does, and otherwise the window.
+  const closeRequest = () => {
+    const inPane = document.activeElement?.closest("aside.artifacts") != null;
+    if (showArtifacts && inPane && openArtifact !== null) {
+      closeArtifactTab(openArtifact);
+    } else {
+      api.closeWindow().catch((e: unknown) => toast({ tone: "error", title: errorMessage(e) }));
+    }
+  };
+  const closeRequestRef = useRef(closeRequest);
+  closeRequestRef.current = closeRequest;
+  useEffect(() => {
+    api.closeWindowWatch(() => closeRequestRef.current()).catch((e: unknown) => {
+      // Without it the menu closes the window itself, so an artifact tab isn't closed by ⌘W.
+      console.error("couldn't watch the Close Window menu item", e);
+    });
+  }, [api]);
 
   const restoreArtifact = useCallback(
     async (aid: Id, n: number) => {
@@ -1231,6 +1563,19 @@ function Shell({
         setPendingSwitch({ ref, id });
         setConsentOpen(true);
       }
+    }
+  };
+  // "Use for new chats" in the chat's model picker: the New chats slot gets this model.
+  const setNewChatsModel = async (ref: string, name: string) => {
+    try {
+      // Start from the stored settings, not this render's copy (another screen may have saved).
+      const current = await api.getSettings();
+      await api.updateSettings({ ...current, slots: { ...current.slots, chat: ref } });
+      // Reload: the catalog's chat_model (the picker's default marker) follows the slot.
+      setCatalog(await api.listModels());
+      toast({ tone: "success", title: `New chats will use ${name}` });
+    } catch (e) {
+      toast({ tone: "error", title: `Couldn't change the model for new chats. ${errorMessage(e)}` });
     }
   };
   // The consent dialog finishes a switch with the latest pickModel (this chat, not the one
@@ -1331,6 +1676,7 @@ function Shell({
               project={chatProject}
               projects={projects}
               saved={activeConversation !== undefined}
+              incognito={activeConversation?.incognito}
               onOpenProject={(id) => setView({ kind: "project", id })}
               onRename={(t) => (activeConversation === undefined ? Promise.resolve() : renameChat(activeConversation, t))}
               onMove={(pid) => moveChat(pid)}
@@ -1338,6 +1684,11 @@ function Shell({
               onDelete={() => {
                 if (activeConversation !== undefined) void remove(activeConversation);
               }}
+              pinned={chat.conversationId !== null && pins.chats.includes(chat.conversationId)}
+              onTogglePin={() => {
+                if (activeConversation !== undefined) void togglePinChat(activeConversation);
+              }}
+              pinUnavailable={activeConversation?.incognito === true ? INCOGNITO_NO_PIN : undefined}
             />
           ) : (
             <div className="titlebar-title" data-tauri-drag-region>
@@ -1357,11 +1708,12 @@ function Shell({
                 presets={presets}
                 model={chatModelRef}
                 defaultModel={model}
-                streaming={chat.streamingId !== null}
+                streaming={chat.streamingId !== null || chat.awaiting}
                 limited={limited}
                 open={pickerOpen}
                 onOpenChange={setPickerOpen}
                 onPick={(ref) => void pickModel(ref)}
+                onSetDefault={(ref, label) => void setNewChatsModel(ref, label)}
                 onSetUp={() => goSettings({ section: "models", tab: "providers" })}
               />
             )}
@@ -1388,6 +1740,8 @@ function Shell({
           projects={projects}
           projectsState={projectsState}
           pinnedProjects={pins.projects}
+          pinnedChats={pins.chats}
+          onTogglePinChat={togglePinChat}
           activeProject={view.kind === "project" ? view.id : null}
           projectsOpen={view.kind === "projects"}
           onOpenProjects={() => setView({ kind: "projects" })}
@@ -1398,6 +1752,7 @@ function Shell({
           onOpenAddonView={(addon, v) => setView({ kind: "addon", addon, view: v })}
           settingsOpen={view.kind === "settings"}
           onNew={newChat}
+          onNewIncognito={newIncognito}
           onOpen={(id) => void open(id)}
           onDelete={(c) => void remove(c)}
           onMove={(c, pid) => moveChat(pid, c.id)}
@@ -1505,7 +1860,18 @@ function Shell({
             onOpenChange={setConsentOpen}
             onAnswered={(allowed) => {
               const switching = pendingSwitch;
+              const retrying = pendingRetry;
               setPendingSwitch(null);
+              setPendingRetry(null);
+              if (allowed && retrying !== null) {
+                // Only in the chat it was asked for: another one may be open by now.
+                if (retrying.id === chat.conversationId) {
+                  setConsent(null);
+                  setError(null);
+                  void regenerate(retrying.model);
+                }
+                return;
+              }
               if (allowed && switching !== null) {
                 void pickModelRef.current(switching.ref, switching.id);
                 return;
@@ -1518,6 +1884,32 @@ function Shell({
             }}
           />
         )}
+        {view.kind === "chat" && activeConversation?.incognito === true && (
+          <section className="incognito-banner" aria-label="Incognito chat" data-testid="incognito-banner">
+            <InlineMessage tone="info">
+              Incognito chat. Nothing in it is remembered, searched or synced. It is deleted for good when you open
+              another chat or close Almend.
+            </InlineMessage>
+          </section>
+        )}
+        <ConfirmDialog
+          open={incognitoNote}
+          onOpenChange={setIncognitoNote}
+          title="Start an incognito chat?"
+          confirmLabel="Start incognito chat"
+          confirmVariant="primary"
+          returnFocusTo={afterNoteRef}
+          onConfirm={() => void confirmIncognitoNote()}
+        >
+          <p>
+            An incognito chat is deleted for good when you open another chat or close Almend: its messages, artifacts,
+            attached files and tool history. There is no Undo.
+          </p>
+          <p>
+            While it lasts it doesn't read or add memories, and it isn't searched or synced to your other devices.
+          </p>
+          <p>The model and any tool you use still receive what you send, as in any chat.</p>
+        </ConfirmDialog>
         {view.kind === "chat" ? (
           <ChatView
             state={chat}
@@ -1537,8 +1929,12 @@ function Shell({
               autoRepairs.reset(); // the person spoke: automatic artifact repairs count afresh
               return send(text);
             }}
+            onBlockAction={sendBlock}
+            sentBlocks={sentBlocks}
             onStop={() => void stop()}
             onRegenerate={() => void regenerate()}
+            retryGroups={catalog === null ? undefined : pickerGroups(catalog, presets)}
+            onRetryWith={(ref) => void regenerate(ref)}
             versions={chatVersions}
             onEditMessage={editMessage}
             onChooseVersion={chooseVersion}
@@ -1578,6 +1974,7 @@ function Shell({
             skill={skill}
             answerSkills={answerSkills}
             onSkill={(n) => void chooseSkill(n)}
+            onManageSkills={() => setView({ kind: "settings", route: { section: "skills" } })}
             attachments={attachments}
           />
         ) : view.kind === "projects" ? (
@@ -1715,9 +2112,12 @@ function Shell({
         <ArtifactPane
           api={api}
           artifacts={artifacts}
+          openTabs={openTabs}
+          onCloseTab={closeArtifactTab}
           detail={openArtifact === null ? null : (artifactDetails[openArtifact] ?? null)}
           frameUrl={frameUrl}
           onOpen={openArtifactById}
+          focusRequest={focusRequest}
           onRestore={(aid, n) => void restoreArtifact(aid, n)}
           onFix={(prompt) => void send(prompt)}
           busy={chat.awaiting || chat.streamingId !== null}
@@ -1730,7 +2130,7 @@ function Shell({
           mark={(type, v) => markArtifact(type, v.content, v.model, v.created_at)}
           onClose={toggleArtifacts}
           onStale={(aid) => void refreshArtifacts(openIdRef.current, aid)}
-          notice={catalog?.chat_model_tools === false ? NO_ARTIFACT_TOOLS : null}
+          notice={chatModelRef !== null && catalog?.models_without_tools.includes(chatModelRef) ? NO_ARTIFACT_TOOLS : null}
         />
       )}
       {consents[0] !== undefined && (

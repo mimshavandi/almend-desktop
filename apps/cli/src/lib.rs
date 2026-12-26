@@ -827,7 +827,8 @@ async fn run(a: RunArgs) -> Result<(), String> {
             StreamEvent::ToolCallProgress { .. }
             | StreamEvent::WebCitations { .. }
             | StreamEvent::WebSearchRan
-            | StreamEvent::SearchSuggestions { .. } => {}
+            | StreamEvent::SearchSuggestions { .. }
+            | StreamEvent::ProviderState { .. } => {}
             StreamEvent::Done {
                 finish_reason,
                 usage,
@@ -861,6 +862,7 @@ fn chat<B: InferenceBackend>(
 ) -> dn_core::chat::EventStream {
     use dn_core::chat::ChatModel;
     m.chat(ChatRequest {
+        thinking: None,
         model,
         messages,
         tools,

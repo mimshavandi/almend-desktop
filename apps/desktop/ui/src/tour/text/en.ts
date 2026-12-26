@@ -1,3 +1,4 @@
+import { PLAN_NAME } from "../../plan";
 import { AI_FIRST_RUN_NOTICE } from "../../ai";
 import type { TourText } from "./types";
 
@@ -6,10 +7,10 @@ export const en: TourText = {
   controls: {
     downloadModel: "Download model",
     open: "Open",
-    useForChat: "Use for Chat",
+    useForChat: "Use for new chats",
     setAsDefault: "Set as default",
-    chat: "Chat",
-    settingsPath: "Settings › General › Help and legal",
+    chat: "New chats",
+    settingsPath: "Settings › About › Help and legal",
     skillSummarize: "Summarize",
     skillWriteEmail: "Write email",
   },
@@ -82,7 +83,7 @@ export const en: TourText = {
     node: {
       label: "Your Node",
       title: "Your Node",
-      text: "A Node is Almend running on a machine you own. It keeps your chats in sync across your devices and runs jobs while the app is closed. It's part of For teams, with a 14-day trial. Almend works fully without it.",
+      text: `A Node is Almend running on a machine you own. It keeps your chats in sync across your devices and runs jobs while the app is closed. It's part of ${PLAN_NAME}, with a 14-day trial. Almend works fully without it.`,
       where: "Show device settings",
     },
   },
@@ -113,7 +114,6 @@ export const en: TourText = {
     later: (reason) => `Later: ${reason}`,
     downloading: "Downloading",
     downloadingPercent: (percent) => `Downloading · ${percent}%`,
-    forTeams: "For teams",
     reasons: { needsModel: "needs a model", needsArtifact: "needs an artifact", whenToolAsks: "when a tool asks" },
   },
   coach: {
