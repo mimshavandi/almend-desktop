@@ -1,0 +1,97 @@
+{
+  "schema": "dn.eval-artifacts.v1",
+  "system": "You are a helpful assistant. You can make artifacts with the artifact tools; follow what the tool descriptions say.",
+  "cases": [
+    {
+      "id": "game-snake",
+      "kind": "react",
+      "ask": "Make a playable snake game as a React artifact: arrow keys to steer, a score, game over and a restart button.",
+      "repair_rounds": 3,
+      "task": {
+        "type": "react",
+        "compiles": true,
+        "contains": [
+          "arrowup",
+          "score"
+        ]
+      }
+    },
+    {
+      "id": "game-memory",
+      "kind": "react",
+      "ask": "Make a memory card matching game as a React artifact: a 4 by 4 grid of cards to flip, a move counter, a win message and a restart button.",
+      "repair_rounds": 3,
+      "task": {
+        "type": "react",
+        "compiles": true,
+        "contains": [
+          "usestate",
+          "moves"
+        ]
+      }
+    },
+    {
+      "id": "repair-duplicate-tail",
+      "kind": "fix",
+      "ask": "The Snake Game does not run. It says: Error transforming artifact.tsx: Unexpected token, expected \",\" (221:16). Fix it.",
+      "seed": {
+        "ask": "A playable snake game, with a score.",
+        "type": "react",
+        "title": "Snake Game",
+        "content": "import { useEffect, useRef, useState } from \"react\";\n\nconst SIZE = 16;\nconst CELL = 22;\nconst START = [\n  { x: 8, y: 8 },\n  { x: 7, y: 8 },\n  { x: 6, y: 8 },\n];\n\ntype Point = { x: number; y: number };\ntype Dir = \"up\" | \"down\" | \"left\" | \"right\";\n\nconst STEP: Record<Dir, Point> = {\n  up: { x: 0, y: -1 },\n  down: { x: 0, y: 1 },\n  left: { x: -1, y: 0 },\n  right: { x: 1, y: 0 },\n};\n\nconst OPPOSITE: Record<Dir, Dir> = {\n  up: \"down\",\n  down: \"up\",\n  left: \"right\",\n  right: \"left\",\n};\n\nfunction randomFood(snake: Point[]): Point {\n  while (true) {\n    const p = {\n      x: Math.floor(Math.random() * SIZE),\n      y: Math.floor(Math.random() * SIZE),\n    };\n    if (!snake.some((s) => s.x === p.x && s.y === p.y)) return p;\n  }\n}\n\nfunction hits(snake: Point[], p: Point): boolean {\n  return snake.some((s) => s.x === p.x && s.y === p.y);\n}\n\nfunction loadBest(): number {\n  try {\n    return Number(localStorage.getItem(\"snake-best\") ?? 0) || 0;\n  } catch {\n    return 0;\n  }\n}\n\nfunction saveBest(n: number) {\n  try {\n    localStorage.setItem(\"snake-best\", String(n));\n  } catch {\n    /* storage can be off */\n  }\n}\n\nexport default function SnakeGame() {\n  const [snake, setSnake] = useState<Point[]>(START);\n  const [food, setFood] = useState<Point>({ x: 12, y: 8 });\n  const [dir, setDir] = useState<Dir>(\"right\");\n  const [running, setRunning] = useState(false);\n  const [over, setOver] = useState(false);\n  const [score, setScore] = useState(0);\n  const [best, setBest] = useState(loadBest);\n  const queued = useRef<Dir>(\"right\");\n\n  function restart() {\n    setSnake(START);\n    setFood(randomFood(START));\n    setDir(\"right\");\n    queued.current = \"right\";\n    setScore(0);\n    setOver(false);\n    setRunning(true);\n  }\n\n  function turn(next: Dir) {\n    if (next === OPPOSITE[dir]) return;\n    queued.current = next;\n  }\n\n  useEffect(() => {\n    function onKey(e: KeyboardEvent) {\n      const map: Record<string, Dir> = {\n        ArrowUp: \"up\",\n        ArrowDown: \"down\",\n        ArrowLeft: \"left\",\n        ArrowRight: \"right\",\n      };\n      const next = map[e.key];\n      if (next) {\n        e.preventDefault();\n        turn(next);\n        if (!running && !over) setRunning(true);\n      } else if (e.key === \" \" && !over) {\n        e.preventDefault();\n        setRunning((r) => !r);\n      }\n    }\n    window.addEventListener(\"keydown\", onKey);\n    return () => window.removeEventListener(\"keydown\", onKey);\n  });\n\n  useEffect(() => {\n    if (!running) return;\n    const id = setInterval(() => {\n      setSnake((current) => {\n        const d = queued.current;\n        setDir(d);\n        const head = {\n          x: current[0].x + STEP[d].x,\n          y: current[0].y + STEP[d].y,\n        };\n        const out = head.x < 0 || head.y < 0 || head.x >= SIZE || head.y >= SIZE;\n        if (out || hits(current.slice(0, -1), head)) {\n          setRunning(false);\n          setOver(true);\n          return current;\n        }\n        const ate = head.x === food.x && head.y === food.y;\n        const next = [head, ...current];\n        if (ate) {\n          setScore((s) => s + 1);\n          setFood(randomFood(next));\n        } else {\n          next.pop();\n        }\n        return next;\n      });\n    }, 130);\n    return () => clearInterval(id);\n  }, [running, food]);\n\n  useEffect(() => {\n    if (score > best) {\n      setBest(score);\n      saveBest(score);\n    }\n  }, [score, best]);\n\n  const cells = [];\n  for (let y = 0; y < SIZE; y++) {\n    for (let x = 0; x < SIZE; x++) {\n      const isHead = snake[0].x === x && snake[0].y === y;\n      const isBody = !isHead && hits(snake, { x, y });\n      const isFood = food.x === x && food.y === y;\n      cells.push(\n        <div\n          key={`${x}-${y}`}\n          style={{\n            width: CELL,\n            height: CELL,\n            borderRadius: isFood ? CELL / 2 : 4,\n            background: isHead\n              ? \"#2f7d4f\"\n              : isBody\n                ? \"#5cb67d\"\n                : isFood\n                  ? \"#d9534f\"\n                  : \"transparent\",\n          }}\n        />,\n      );\n    }\n  }\n\n  return (\n    <div style={{ fontFamily: \"system-ui, sans-serif\", padding: 24, maxWidth: 420 }}>\n      <h1 style={{ margin: \"0 0 8px\" }}>Snake</h1>\n      <p style={{ margin: \"0 0 12px\", display: \"flex\", gap: 16 }}>\n        <span>Score: {score}</span>\n        <span>Best: {best}</span>\n      </p>\n      <div\n        style={{\n          display: \"grid\",\n          gridTemplateColumns: `repeat(${SIZE}, ${CELL}px)`,\n          border: \"2px solid #bbb\",\n          borderRadius: 8,\n          width: SIZE * CELL,\n        }}\n      >\n        {cells}\n      </div>\n      <p style={{ color: \"#666\", fontSize: 14 }}>\n        Arrow keys to steer, space to pause.\n      </p>\n      {over && <p style={{ fontWeight: 600 }}>Game over. Score {score}.</p>}\n      <button onClick={restart}>{over || running ? \"Restart\" : \"Start\"}</button>\n    </div>\n  );\n}\n\n\nexport default function SnakeGame() {\n  const [snake, setSnake] = useState<Point[]>(START);\n  const [food, setFood] = useState<Point>({ x: 12, y: 8 });\n  const [dir, setDir] = useState<Dir>(\"right\");\n  const [running, setRunning] = useState(false);\n  const [over, setOver] = useState(false);\n  const [score, setScore] = useState(0);\n  const [best, setBest] = useState(loadBest);\n  const queued = useRef<Dir>(\"right\");\n\n  function restart() {\n    setSnake(START);\n    setFood(randomFood(START));\n    setDir(\"right\");\n    queued.current = \"right\";\n    setScore(0);\n    setOver(false);\n    setRunning(true);\n  }\n\n  function turn(next: Dir) {\n    if (next === OPPOSITE[dir]) return;\n    queued.current = next;\n  }\n\n  useEffect(() => {\n    function onKey(e: KeyboardEvent) {\n      const map: Record<string, Dir> = {\n"
+      },
+      "repair_rounds": 3,
+      "task": {
+        "edit": true,
+        "type": "react",
+        "compiles": true,
+        "contains": [
+          "arrowup",
+          "setinterval"
+        ]
+      }
+    },
+    {
+      "id": "repair-duplicate-inside",
+      "kind": "fix",
+      "ask": "The Snake Game does not run. It says: Error transforming artifact.tsx: Unexpected token (203:1). Fix it.",
+      "seed": {
+        "ask": "A playable snake game, with a score.",
+        "type": "react",
+        "title": "Snake Game",
+        "content": "import { useEffect, useRef, useState } from \"react\";\n\nconst SIZE = 16;\nconst CELL = 22;\nconst START = [\n  { x: 8, y: 8 },\n  { x: 7, y: 8 },\n  { x: 6, y: 8 },\n];\n\ntype Point = { x: number; y: number };\ntype Dir = \"up\" | \"down\" | \"left\" | \"right\";\n\nconst STEP: Record<Dir, Point> = {\n  up: { x: 0, y: -1 },\n  down: { x: 0, y: 1 },\n  left: { x: -1, y: 0 },\n  right: { x: 1, y: 0 },\n};\n\nconst OPPOSITE: Record<Dir, Dir> = {\n  up: \"down\",\n  down: \"up\",\n  left: \"right\",\n  right: \"left\",\n};\n\nfunction randomFood(snake: Point[]): Point {\n  while (true) {\n    const p = {\n      x: Math.floor(Math.random() * SIZE),\n      y: Math.floor(Math.random() * SIZE),\n    };\n    if (!snake.some((s) => s.x === p.x && s.y === p.y)) return p;\n  }\n}\n\nfunction hits(snake: Point[], p: Point): boolean {\n  return snake.some((s) => s.x === p.x && s.y === p.y);\n}\n\nfunction loadBest(): number {\n  try {\n    return Number(localStorage.getItem(\"snake-best\") ?? 0) || 0;\n  } catch {\n    return 0;\n  }\n}\n\nfunction saveBest(n: number) {\n  try {\n    localStorage.setItem(\"snake-best\", String(n));\n  } catch {\n    /* storage can be off */\n  }\n}\n\nexport default function SnakeGame() {\n  const [snake, setSnake] = useState<Point[]>(START);\n  const [food, setFood] = useState<Point>({ x: 12, y: 8 });\n  const [dir, setDir] = useState<Dir>(\"right\");\n  const [running, setRunning] = useState(false);\n  const [over, setOver] = useState(false);\n  const [score, setScore] = useState(0);\n  const [best, setBest] = useState(loadBest);\n  const queued = useRef<Dir>(\"right\");\nexport default function SnakeGame() {\n  const [snake, setSnake] = useState<Point[]>(START);\n  const [food, setFood] = useState<Point>({ x: 12, y: 8 });\n  const [dir, setDir] = useState<Dir>(\"right\");\n  const [running, setRunning] = useState(false);\n  const [over, setOver] = useState(false);\n  const [score, setScore] = useState(0);\n  const [best, setBest] = useState(loadBest);\n  const queued = useRef<Dir>(\"right\");\n\n  function restart() {\n    setSnake(START);\n    setFood(randomFood(START));\n    setDir(\"right\");\n    queued.current = \"right\";\n    setScore(0);\n    setOver(false);\n    setRunning(true);\n  }\n\n  function turn(next: Dir) {\n    if (next === OPPOSITE[dir]) return;\n    queued.current = next;\n  }\n\n  useEffect(() => {\n    function onKey(e: KeyboardEvent) {\n      const map: Record<string, Dir> = {\n        ArrowUp: \"up\",\n        ArrowDown: \"down\",\n        ArrowLeft: \"left\",\n        ArrowRight: \"right\",\n      };\n      const next = map[e.key];\n      if (next) {\n        e.preventDefault();\n        turn(next);\n        if (!running && !over) setRunning(true);\n      } else if (e.key === \" \" && !over) {\n        e.preventDefault();\n        setRunning((r) => !r);\n      }\n    }\n    window.addEventListener(\"keydown\", onKey);\n    return () => window.removeEventListener(\"keydown\", onKey);\n  });\n\n  useEffect(() => {\n    if (!running) return;\n    const id = setInterval(() => {\n      setSnake((current) => {\n        const d = queued.current;\n        setDir(d);\n        const head = {\n          x: current[0].x + STEP[d].x,\n          y: current[0].y + STEP[d].y,\n        };\n        const out = head.x < 0 || head.y < 0 || head.x >= SIZE || head.y >= SIZE;\n        if (out || hits(current.slice(0, -1), head)) {\n          setRunning(false);\n          setOver(true);\n          return current;\n        }\n        const ate = head.x === food.x && head.y === food.y;\n        const next = [head, ...current];\n        if (ate) {\n          setScore((s) => s + 1);\n          setFood(randomFood(next));\n        } else {\n          next.pop();\n        }\n        return next;\n      });\n    }, 130);\n    return () => clearInterval(id);\n  }, [running, food]);\n\n  useEffect(() => {\n    if (score > best) {\n      setBest(score);\n      saveBest(score);\n    }\n  }, [score, best]);\n\n  const cells = [];\n  for (let y = 0; y < SIZE; y++) {\n    for (let x = 0; x < SIZE; x++) {\n      const isHead = snake[0].x === x && snake[0].y === y;\n      const isBody = !isHead && hits(snake, { x, y });\n      const isFood = food.x === x && food.y === y;\n      cells.push(\n        <div\n          key={`${x}-${y}`}\n          style={{\n            width: CELL,\n            height: CELL,\n            borderRadius: isFood ? CELL / 2 : 4,\n            background: isHead\n              ? \"#2f7d4f\"\n              : isBody\n                ? \"#5cb67d\"\n                : isFood\n                  ? \"#d9534f\"\n                  : \"transparent\",\n          }}\n        />,\n      );\n    }\n  }\n\n  return (\n    <div style={{ fontFamily: \"system-ui, sans-serif\", padding: 24, maxWidth: 420 }}>\n      <h1 style={{ margin: \"0 0 8px\" }}>Snake</h1>\n      <p style={{ margin: \"0 0 12px\", display: \"flex\", gap: 16 }}>\n        <span>Score: {score}</span>\n        <span>Best: {best}</span>\n      </p>\n      <div\n        style={{\n          display: \"grid\",\n          gridTemplateColumns: `repeat(${SIZE}, ${CELL}px)`,\n          border: \"2px solid #bbb\",\n          borderRadius: 8,\n          width: SIZE * CELL,\n        }}\n      >\n        {cells}\n      </div>\n      <p style={{ color: \"#666\", fontSize: 14 }}>\n        Arrow keys to steer, space to pause.\n      </p>\n      {over && <p style={{ fontWeight: 600 }}>Game over. Score {score}.</p>}\n      <button onClick={restart}>{over || running ? \"Restart\" : \"Start\"}</button>\n    </div>\n  );\n}\n"
+      },
+      "repair_rounds": 3,
+      "task": {
+        "edit": true,
+        "type": "react",
+        "compiles": true,
+        "contains": [
+          "arrowup",
+          "setinterval"
+        ]
+      }
+    },
+    {
+      "id": "repair-lost-brace",
+      "kind": "fix",
+      "ask": "The Snake Game does not run. It says: Error transforming artifact.tsx: Unexpected token, expected \",\" (83:16). Fix it.",
+      "seed": {
+        "ask": "A playable snake game, with a score.",
+        "type": "react",
+        "title": "Snake Game",
+        "content": "import { useEffect, useRef, useState } from \"react\";\n\nconst SIZE = 16;\nconst CELL = 22;\nconst START = [\n  { x: 8, y: 8 },\n  { x: 7, y: 8 },\n  { x: 6, y: 8 },\n];\n\ntype Point = { x: number; y: number };\ntype Dir = \"up\" | \"down\" | \"left\" | \"right\";\n\nconst STEP: Record<Dir, Point> = {\n  up: { x: 0, y: -1 },\n  down: { x: 0, y: 1 },\n  left: { x: -1, y: 0 },\n  right: { x: 1, y: 0 },\n};\n\nconst OPPOSITE: Record<Dir, Dir> = {\n  up: \"down\",\n  down: \"up\",\n  left: \"right\",\n  right: \"left\",\n};\n\nfunction randomFood(snake: Point[]): Point {\n  while (true) {\n    const p = {\n      x: Math.floor(Math.random() * SIZE),\n      y: Math.floor(Math.random() * SIZE),\n    };\n    if (!snake.some((s) => s.x === p.x && s.y === p.y)) return p;\n  }\n}\n\nfunction hits(snake: Point[], p: Point): boolean {\n  return snake.some((s) => s.x === p.x && s.y === p.y);\n}\n\nfunction loadBest(): number {\n  try {\n    return Number(localStorage.getItem(\"snake-best\") ?? 0) || 0;\n  } catch {\n    return 0;\n  }\n}\n\nfunction saveBest(n: number) {\n  try {\n    localStorage.setItem(\"snake-best\", String(n));\n  } catch {\n    /* storage can be off */\n  }\n}\n\nexport default function SnakeGame() {\n  const [snake, setSnake] = useState<Point[]>(START);\n  const [food, setFood] = useState<Point>({ x: 12, y: 8 });\n  const [dir, setDir] = useState<Dir>(\"right\");\n  const [running, setRunning] = useState(false);\n  const [over, setOver] = useState(false);\n  const [score, setScore] = useState(0);\n  const [best, setBest] = useState(loadBest);\n  const queued = useRef<Dir>(\"right\");\n\n  function restart() {\n    setSnake(START);\n    setFood(randomFood(START));\n    setDir(\"right\");\n    queued.current = \"right\";\n    setScore(0);\n    setOver(false);\n    setRunning(true);\n  }\n\n  function turn(next: Dir) {\n    if (next === OPPOSITE[dir]) return;\n    queued.current = next;\n  }\n\n  useEffect(() => {\n    function onKey(e: KeyboardEvent) {\n      const map: Record<string, Dir> = {\n        ArrowUp: \"up\",\n        ArrowDown: \"down\",\n        ArrowLeft: \"left\",\n        ArrowRight: \"right\",\n      };\n      const next = map[e.key];\n      if (next) {\n        e.preventDefault();\n        turn(next);\n        if (!running && !over) setRunning(true);\n      } else if (e.key === \" \" && !over) {\n        e.preventDefault();\n        setRunning((r) => !r);\n    }\n    window.addEventListener(\"keydown\", onKey);\n    return () => window.removeEventListener(\"keydown\", onKey);\n  });\n\n  useEffect(() => {\n    if (!running) return;\n    const id = setInterval(() => {\n      setSnake((current) => {\n        const d = queued.current;\n        setDir(d);\n        const head = {\n          x: current[0].x + STEP[d].x,\n          y: current[0].y + STEP[d].y,\n        };\n        const out = head.x < 0 || head.y < 0 || head.x >= SIZE || head.y >= SIZE;\n        if (out || hits(current.slice(0, -1), head)) {\n          setRunning(false);\n          setOver(true);\n          return current;\n        }\n        const ate = head.x === food.x && head.y === food.y;\n        const next = [head, ...current];\n        if (ate) {\n          setScore((s) => s + 1);\n          setFood(randomFood(next));\n        } else {\n          next.pop();\n        }\n        return next;\n      });\n    }, 130);\n    return () => clearInterval(id);\n  }, [running, food]);\n\n  useEffect(() => {\n    if (score > best) {\n      setBest(score);\n      saveBest(score);\n    }\n  }, [score, best]);\n\n  const cells = [];\n  for (let y = 0; y < SIZE; y++) {\n    for (let x = 0; x < SIZE; x++) {\n      const isHead = snake[0].x === x && snake[0].y === y;\n      const isBody = !isHead && hits(snake, { x, y });\n      const isFood = food.x === x && food.y === y;\n      cells.push(\n        <div\n          key={`${x}-${y}`}\n          style={{\n            width: CELL,\n            height: CELL,\n            borderRadius: isFood ? CELL / 2 : 4,\n            background: isHead\n              ? \"#2f7d4f\"\n              : isBody\n                ? \"#5cb67d\"\n                : isFood\n                  ? \"#d9534f\"\n                  : \"transparent\",\n          }}\n        />,\n      );\n    }\n  }\n\n  return (\n    <div style={{ fontFamily: \"system-ui, sans-serif\", padding: 24, maxWidth: 420 }}>\n      <h1 style={{ margin: \"0 0 8px\" }}>Snake</h1>\n      <p style={{ margin: \"0 0 12px\", display: \"flex\", gap: 16 }}>\n        <span>Score: {score}</span>\n        <span>Best: {best}</span>\n      </p>\n      <div\n        style={{\n          display: \"grid\",\n          gridTemplateColumns: `repeat(${SIZE}, ${CELL}px)`,\n          border: \"2px solid #bbb\",\n          borderRadius: 8,\n          width: SIZE * CELL,\n        }}\n      >\n        {cells}\n      </div>\n      <p style={{ color: \"#666\", fontSize: 14 }}>\n        Arrow keys to steer, space to pause.\n      </p>\n      {over && <p style={{ fontWeight: 600 }}>Game over. Score {score}.</p>}\n      <button onClick={restart}>{over || running ? \"Restart\" : \"Start\"}</button>\n    </div>\n  );\n}\n"
+      },
+      "repair_rounds": 3,
+      "task": {
+        "edit": true,
+        "type": "react",
+        "compiles": true,
+        "contains": [
+          "arrowup",
+          "setinterval"
+        ]
+      }
+    }
+  ]
+}
