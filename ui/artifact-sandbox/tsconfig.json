@@ -15,6 +15,7 @@
     "useUnknownInCatchVariables": true,
     "verbatimModuleSyntax": true,
     "allowImportingTsExtensions": true,
+    "noEmit": true,
     "isolatedModules": true,
     "skipLibCheck": true,
     "resolveJsonModule": true,

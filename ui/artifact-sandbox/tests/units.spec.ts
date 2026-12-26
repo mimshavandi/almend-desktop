@@ -370,6 +370,9 @@ test.describe("repair mode picks the region of a build error", () => {
     const s = scanBrackets(healthy);
     expect(s.open).toEqual([]);
     expect(s.stray).toEqual([]);
+    // A quote after a keyword that takes a value is a quote.
+    expect(scanBrackets(["function f() {", "  return '(';", "}"]).open).toEqual([]);
+    expect(scanBrackets(["switch (x) {", "  case '(': break;", "}", "import a from '(';"]).open).toEqual([]);
     const bad = scanBrackets(["function f() {", "  if (x) {", "  }"]);
     expect(bad.open.map((b) => b.line)).toEqual([1]);
     expect(scanBrackets(["}"]).stray.length).toBe(1);

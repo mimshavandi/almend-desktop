@@ -39,7 +39,9 @@ export function scanBrackets(lines: string[], firstLine = 1): BracketScan {
       if (c === "/" && text[k + 1] === "/") break;
       if (c === "/" && text[k + 1] === "*") { block = true; k++; continue; }
       if (c === "`") { template = true; continue; }
-      if (c === '"' || (c === "'" && !/[A-Za-z0-9]/.test(prev))) { quote = c; continue; }
+      // A `'` is a quote unless it follows a word character (an apostrophe in text), except after
+      // a keyword that takes a value (`return '('`, `case 'a'`, `from 'x'`).
+      if (c === '"' || (c === "'" && (!/[A-Za-z0-9]/.test(prev) || /(?:return|case|from|typeof|in|of)\s*$/.test(text.slice(0, k))))) { quote = c; continue; }
       if (c === "/" && (prev === "" || REGEX_AFTER.includes(prev))) {
         let j = k + 1;
         let closed = false;
