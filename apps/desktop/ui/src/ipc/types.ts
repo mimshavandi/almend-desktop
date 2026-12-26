@@ -475,6 +475,8 @@ export interface Settings {
   check_updates_at_launch?: boolean;
   /** The one-time question about the launch check was answered. */
   launch_check_offered?: boolean;
+  /** The note before the first incognito chat was accepted (once). */
+  incognito_intro_seen?: boolean;
   /** Passed through untouched (no screen edits MCP servers yet). */
   mcp_servers?: unknown[];
   /** Managed by the server commands; passed through untouched. */

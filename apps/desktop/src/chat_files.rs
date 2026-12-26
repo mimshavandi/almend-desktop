@@ -587,6 +587,40 @@ pub fn restore(state: &AppState, conversation_id: Id, file_id: Id) -> IpcResult<
     Ok(f)
 }
 
+/// Every chat that has files: by a row, or by a folder of copies (one a failed deletion left
+/// without its rows). For the start-up sweep of what a chat that no longer exists left behind.
+pub fn conversation_ids(conn: &Connection, root: Option<&Path>) -> dn_store::Result<Vec<Id>> {
+    let mut stmt = conn.prepare("SELECT DISTINCT conversation_id FROM app_chat_files")?;
+    // A row whose id doesn't read as one can't be matched to a chat: left alone, not fatal.
+    let mut out: Vec<Id> = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .filter_map(|id| parse_id(id.ok()?).ok())
+        .collect();
+    if let Some(root) = root {
+        let dirs = match std::fs::read_dir(root) {
+            Ok(dirs) => dirs,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+            Err(e) => {
+                return Err(dn_store::StoreError::Invalid(format!(
+                    "the chat files folder couldn't be read: {e}"
+                )));
+            }
+        };
+        for entry in dirs.flatten() {
+            if entry.file_type().is_ok_and(|t| t.is_dir())
+                && let Some(id) = entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|n| parse_id(n.to_string()).ok())
+                && !out.contains(&id)
+            {
+                out.push(id);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Forgets a purged chat's files: rows and the folder of copies. Idempotent.
 pub fn forget_chat(
     conn: &Connection,
@@ -963,6 +997,27 @@ pub(crate) mod tests {
         );
         expire_removed(&st.db().unwrap(), &root, dn_store::now_ms() + UNDO_MS + 1).unwrap();
         assert!(!text_path(&root, &f).exists() && !file_path(&root, &f).exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_sweep_lists_chat_folders_only_and_skips_a_row_it_cannot_read() {
+        let (st, dir) = state();
+        let root = st.chat_files_root().unwrap().to_path_buf();
+        let by_folder = Id::new();
+        std::fs::create_dir_all(root.join(by_folder.to_string())).unwrap();
+        // A plain file named like a chat is not a chat's folder; a row with a bad id is skipped.
+        let by_file = Id::new();
+        std::fs::write(root.join(by_file.to_string()), b"x").unwrap();
+        let db = st.db().unwrap();
+        db.execute(
+            "INSERT INTO app_chat_files (id, conversation_id, name, media_type, size, sha256, created_at)
+             VALUES ('f', 'not-an-id', 'a.csv', 'text/csv', 1, 'x', 0)",
+            [],
+        )
+        .unwrap();
+        let ids = conversation_ids(&db, Some(&root)).unwrap();
+        assert_eq!(ids, vec![by_folder]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
