@@ -1250,6 +1250,20 @@ impl<'c> ArtifactStore<'c> {
         self.purge(Some(conversation_id))
     }
 
+    /// The conversations that have artifacts, deleted artifacts included: for the start-up sweep
+    /// of what a conversation that no longer exists left behind.
+    pub fn conversation_ids(&self) -> Result<Vec<Id>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT DISTINCT conversation_id FROM artifact_artifacts")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(parse_id(&row?)?);
+        }
+        Ok(out)
+    }
+
     /// Permanently deletes every artifact and version ("Delete all local data"). Returns how
     /// many artifacts went.
     pub fn delete_all(&self) -> Result<usize> {
@@ -3837,6 +3851,39 @@ mod multi_file_tests {
             )
             .is_err()
         );
+    }
+
+    /// The start-up sweep of what a chat that no longer exists left behind relies on this: an
+    /// artifact always names its chat, so none is standalone (library, project or space). If one
+    /// ever may, the sweep must be limited before this test is changed.
+    #[test]
+    fn an_artifact_always_names_its_conversation() {
+        let c = db();
+        let err = c.execute(
+            "INSERT INTO artifact_artifacts (id, conversation_id, artifact_type, title, created_at, updated_at)
+             VALUES ('a', NULL, '{\"kind\":\"react\"}', 'A', 't', 't')",
+            [],
+        );
+        assert!(err.is_err(), "a null conversation_id must be refused");
+        let s = ArtifactStore::new(&c);
+        let (a, b) = (Id::new(), Id::new());
+        for chat in [a, a, b] {
+            s.create(
+                chat,
+                &dn_core::artifact::ArtifactType::Html,
+                "T",
+                "<p>x</p>",
+                &[],
+                &[],
+                &OpContext::model(None),
+            )
+            .unwrap();
+        }
+        let mut ids = s.conversation_ids().unwrap();
+        ids.sort_by_key(|i| i.to_string());
+        let mut want = vec![a, b];
+        want.sort_by_key(|i| i.to_string());
+        assert_eq!(ids, want);
     }
 
     /// The new column is additive: a database from before it keeps its rows, which read back
