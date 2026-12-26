@@ -1074,9 +1074,14 @@ fn not_run(messages: &mut Vec<ChatMessage>, calls: &[ToolCall], why: &str) {
 /// unchanged): steers the model to something different. An artifact tool points at reading
 /// the artifact and making a smaller change, when `artifact_view` is one of the run's tools.
 fn repeat_steer(tool: &str, can_view: bool) -> String {
-    if tool.starts_with("artifact_") && can_view {
-        "Not run: an identical call was already made and its result is unchanged. Read the \
-         artifact with artifact_view and make a smaller change."
+    if tool == "artifact_view" {
+        "Not run: an identical call was already made, and its text is above and unchanged. \
+         Make the change now with artifact_update."
+            .into()
+    } else if tool.starts_with("artifact_") && can_view {
+        "Not run: an identical call was already made and its result is unchanged. Make a \
+         smaller change from the lines you were already shown; call artifact_view only for lines \
+         you have not seen."
             .into()
     } else {
         "Not run: an identical call was already made. Don't repeat it: use its result, or try a \

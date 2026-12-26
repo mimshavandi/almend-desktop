@@ -385,12 +385,16 @@ export class ArtifactView {
     if (!a || !v || this.issues.length === 0) return null;
     const issues = [...this.issues];
     const kind = a.artifact_type.kind;
+    // The text the report's positions refer to: the page, or each text file of the artifact.
+    const sources = v.files?.length
+      ? v.files.flatMap((f) => (f.encoding === "text" ? [{ path: f.path, content: f.content }] : []))
+      : [{ path: "the page", content: v.content }];
     return {
       artifactId: a.id,
       version: this.shown,
       issues,
-      prompt: buildFixPrompt(a.id, a.title, this.shown, issues, { kind }),
-      promptFor: (meta) => buildFixPrompt(a.id, a.title, this.shown, issues, { kind, ...meta }),
+      prompt: buildFixPrompt(a.id, a.title, this.shown, issues, { kind, sources }),
+      promptFor: (meta) => buildFixPrompt(a.id, a.title, this.shown, issues, { kind, sources, ...meta }),
       content: v.content,
     };
   }

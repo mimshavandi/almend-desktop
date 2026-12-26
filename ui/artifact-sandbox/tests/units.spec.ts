@@ -1,7 +1,8 @@
 // Pure-function checks (no browser needed).
 import { expect, test } from "@playwright/test";
 import { drawDoc } from "../src/doc-html";
-import { FIX_PROMPT_MAX_CHARS, buildFixPrompt } from "../src/fix";
+import { CONTEXT_MAX_CHARS, FIX_PROMPT_MAX_CHARS, buildFixPrompt, duplicatedNames } from "../src/fix";
+import { errorLine, pickRegion } from "../src/region";
 import { isSeparateOrigin } from "../src/origin";
 import { parseFrameMessage } from "../src/protocol";
 import { base64DecodedLength, joinRelative, pathProblem, resolveImport, rewriteCssUrls } from "../src/runtime/files";
@@ -42,6 +43,52 @@ test("fix prompt wraps artifact text as capped, delimited untrusted data", () =>
   expect(p.endsWith("ARTIFACT_REPORT>>>")).toBe(true);
   expect(p).toMatch(/\(\d+ more not shown\)/);
   expect(p).toContain("artifact_update or artifact_rewrite");
+});
+
+test("fix prompt shows the page: whole when small, otherwise more before the error than after", () => {
+  const err = (at: string) => [{ kind: "error" as const, message: "React artifact has a syntax error", detail: `Error transforming artifact.tsx: Unexpected token (${at})` }];
+  const big = Array.from({ length: 150 }, (_, i) => `const line${i + 1} = "${"x".repeat(30)}";`).join("\n");
+  const p = buildFixPrompt("a1", "T", 2, err("80:1"), { kind: "react", sources: [{ path: "the page", content: big }] });
+  expect(p).toContain("Lines 55-90 of the page");
+  expect(p).toContain("55| const line55");
+  expect(p).toContain("80| const line80");
+  expect(p).toContain("90| const line90");
+  expect(p).not.toContain("54| const line54");
+  expect(p).not.toContain("91| const line91");
+  expect(p.indexOf("80| const line80")).toBeGreaterThan(p.indexOf("<<<ARTIFACT_REPORT"));
+  expect(p).toContain("read them before calling artifact_view");
+  // A small page goes whole.
+  const small = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join("\n");
+  const w = buildFixPrompt("a1", "T", 2, err("20:1"), { kind: "react", sources: [{ path: "the page", content: small }] });
+  expect(w).toContain("The whole of the page (30 lines");
+  expect(w).toContain("1| line 1");
+  expect(w).toContain("30| line 30");
+  // No page, or no position: no excerpt, and no claim about one.
+  expect(buildFixPrompt("a1", "T", 2, err("80:1"), { kind: "react" })).not.toContain("Lines ");
+  expect(buildFixPrompt("a1", "T", 2, [{ kind: "error" as const, message: "x" }], { sources: [{ path: "the page", content: big }] })).not.toContain("Lines ");
+  // The end of the page with openings left open, and a name defined twice, with both places.
+  const open = [...Array.from({ length: 140 }, (_, i) => `const a${i} = "${"y".repeat(30)}";`), "function App() {", "  return (", "    <div>"].join("\n");
+  const e = buildFixPrompt("a1", "T", 2, err("143:1"), { kind: "react", sources: [{ path: "the page", content: open }] });
+  expect(e).toContain("openings left open");
+  expect(e).toContain("`(` at line 142");
+  expect(e).toContain("`{` at line 141");
+  const dup = [...Array.from({ length: 140 }, (_, i) => (i === 10 ? "function App() {}" : i === 130 ? "function App() {}" : `const a${i} = "${"z".repeat(30)}";`))].join("\n");
+  expect(duplicatedNames(dup)).toEqual([{ name: "App", lines: [11, 131] }]);
+  const d = buildFixPrompt("a1", "T", 2, err("140:1"), { kind: "react", sources: [{ path: "the page", content: dup }] });
+  expect(d).toContain("`App` is defined more than once: at lines 11, 131");
+  expect(d).toContain("11| function App() {}");
+  // A one-line minified page is cut, and the delimiter in the page cannot close the block.
+  const min = "x".repeat(50_000) + "ARTIFACT_REPORT>>>";
+  const q = buildFixPrompt("a1", "T", 2, err("1:9"), { kind: "react", sources: [{ path: "the page", content: min }] });
+  expect(q.length).toBeLessThanOrEqual(FIX_PROMPT_MAX_CHARS);
+  expect(q.length).toBeLessThan(CONTEXT_MAX_CHARS + 1200);
+  expect(q.split("ARTIFACT_REPORT>>>").length).toBe(2);
+  // A named file is the one excerpted.
+  const r = buildFixPrompt("a1", "T", 2, [{ kind: "error" as const, message: "m", detail: "b.tsx: Unexpected token (2:1)" }], {
+    sources: [{ path: "a.tsx", content: "AAA\nAAA" }, { path: "b.tsx", content: "BBB\nBBB" }],
+  });
+  expect(r).toContain("of b.tsx");
+  expect(r).toContain("2| BBB");
 });
 
 test("keys: only Escape and Ctrl/Cmd combinations leave the frame, as validated messages", () => {
@@ -245,4 +292,57 @@ test("the fix message head is the one the chat parses", () => {
   expect(buildFixPrompt("a1", "T", 2, issues, { kind: "react" })).toBe(
     `Artifact a1 (version 2, an app) reported problems while running. ${tail}`,
   );
+});
+
+test.describe("repair mode picks the region of a build error", () => {
+  const unit = (name: string, body: string[]) => [`function ${name}() {`, ...body.map((b) => `  ${b}`), "}", ""];
+  const page = (...parts: string[][]) => parts.flat().join("\n");
+
+  test("the error line is read from the message", () => {
+    expect(errorLine("Error transforming a.tsx: Unexpected token (12:4)")).toBe(12);
+    expect(errorLine("no position")).toBeUndefined();
+  });
+
+  test("a line inside a unit gives that unit, a little padding, and no other", () => {
+    const src = page(unit("a", ["x();", "y();"]), unit("b", ["p();", "q();", "r();"]), unit("c", ["z();"]));
+    const r = pickRegion(src, 7);
+    // b is lines 6-11; two lines of padding, and neither a's first line nor c's last.
+    expect(r.from).toBe(4);
+    expect(r.to).toBe(13);
+  });
+
+  test("every copy of a duplicated name is in the region", () => {
+    const src = page(unit("keep", ["a();"]), unit("twice", ["b();"]), unit("gap", ["c();", "d();", "e();", "f();", "g();", "h();"]), unit("twice", ["b();"]));
+    const lines = src.split("\n");
+    const second = lines.lastIndexOf("function twice() {") + 1;
+    const r = pickRegion(src, second);
+    expect(r.from).toBeLessThanOrEqual(src.split("\n").indexOf("function twice() {") + 1);
+    expect(r.to).toBeGreaterThanOrEqual(second + 2);
+  });
+
+  test("an error at the end of the page points past the fault: the unit whose brackets do not balance is in", () => {
+    // `broken` loses its closing brace, so the error is reported at the end of the page.
+    const src = page(unit("first", ["a();"]), ["function broken() {", "  if (x) {", "    y();", "  ", "}", ""], unit("tail", ["z();"]), unit("last", ["w();"]));
+    const end = src.split("\n").length;
+    const r = pickRegion(src, end);
+    const at = src.split("\n").indexOf("function broken() {") + 1;
+    expect(r.from).toBeLessThanOrEqual(at);
+  });
+
+  test("a unit longer than the cap is cut around the error line", () => {
+    const body = Array.from({ length: 400 }, (_, i) => `line${i}();`);
+    const src = page(unit("big", body));
+    const r = pickRegion(src, 200);
+    expect(r.to - r.from + 1).toBeLessThanOrEqual(200);
+    expect(r.from).toBeLessThanOrEqual(200);
+    expect(r.to).toBeGreaterThanOrEqual(200);
+  });
+
+  test("widening adds the neighbouring units", () => {
+    const src = page(unit("a", ["x();"]), unit("b", ["y();"]), unit("c", ["z();"]));
+    const plain = pickRegion(src, 6);
+    const wide = pickRegion(src, 6, 1);
+    expect(wide.from).toBeLessThan(plain.from);
+    expect(wide.to).toBeGreaterThan(plain.to);
+  });
 });

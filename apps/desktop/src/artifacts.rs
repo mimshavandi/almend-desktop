@@ -765,6 +765,9 @@ pub struct ArtifactTools {
     /// [`dn_artifacts::store::REWRITE_AFTER_FAILED_UPDATES`] a large artifact may be rewritten.
     /// A saved write of the artifact starts the count again.
     pub failed_updates: std::sync::Mutex<std::collections::HashMap<Id, u32>>,
+    /// The lines `artifact_view` showed in this run: the same lines of the same version are not
+    /// sent twice.
+    pub views: Arc<std::sync::Mutex<dn_artifacts::ViewLedger>>,
 }
 
 /// What `artifact_guide` returns for `args`: the named guide, or an error that lists them.
@@ -1029,14 +1032,18 @@ impl RunTools {
             let (conversation_id, message_id) = (a.conversation_id, a.message_id);
             let owned = call.clone();
             if call.name == dn_artifacts::protocol::TOOL_VIEW {
+                let views = Arc::clone(&a.views);
                 // Read-only: the artifact's latest text with line numbers. It carries the
                 // version's origins, so a run that reads what came from outside is tainted.
                 let shown = tauri::async_runtime::spawn_blocking(move || {
                     let db = state.db().map_err(|e| e.message)?;
-                    Ok::<_, String>(dn_artifacts::execute_view(
+                    let mut ledger = views.lock().unwrap_or_else(|p| p.into_inner());
+                    Ok::<_, String>(dn_artifacts::execute_view_tracked(
                         &ArtifactStore::new(&db),
                         conversation_id,
                         &owned,
+                        None,
+                        &mut ledger,
                     ))
                 })
                 .await

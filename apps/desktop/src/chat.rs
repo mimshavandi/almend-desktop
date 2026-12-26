@@ -1319,6 +1319,7 @@ fn start(
             message_id,
             sink: Arc::clone(&sink),
             failed_updates: Default::default(),
+            views: Default::default(),
         }),
         // In a project chat, or a chat with attached data files (#370).
         data: (mode == ArtifactMode::Tools && (project_id.is_some() || has_chat_files)).then(

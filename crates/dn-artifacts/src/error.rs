@@ -71,6 +71,15 @@ pub enum ArtifactError {
         near: String,
     },
 
+    /// `new_str` would put page text in twice (the usual mistake: the whole corrected page as
+    /// `new_str`, or a second copy of a function).
+    #[error(
+        "new_str {why}, so page text would be there twice and nothing was changed. \
+         artifact_update puts new_str in the place of old_str only: give old_str the part you \
+         replace and new_str only its replacement"
+    )]
+    RepeatsPage { id: Id, why: String },
+
     #[error(
         "{what} is {actual} bytes; artifacts are limited to {max} bytes. Make it smaller or split \
          it into several artifacts"

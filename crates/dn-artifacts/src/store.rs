@@ -546,6 +546,38 @@ impl OpContext {
     }
 }
 
+/// Lines around a saved edit, numbered as `artifact_view` numbers them: the lines now at
+/// `first..first + count`, three before and three after, at most 40 lines and 2,500 characters.
+fn changed_lines(text: &str, first: usize, count: usize) -> String {
+    const AROUND: usize = 3;
+    const MAX_LINES: usize = 40;
+    const MAX_CHARS: usize = 2_500;
+    let from = first.saturating_sub(AROUND).max(1);
+    let to = (first + count - 1 + AROUND).min(from + MAX_LINES - 1);
+    let mut out = String::new();
+    let mut last = from - 1;
+    for (i, line) in text.lines().enumerate().skip(from - 1).take(to + 1 - from) {
+        let line: String = line.chars().take(300).collect();
+        let row = format!("{}| {line}\n", i + 1);
+        if out.len() + row.len() > MAX_CHARS {
+            break;
+        }
+        out.push_str(&row);
+        last = i + 1;
+    }
+    format!("Lines {from}-{last} now read (the numbers and `| ` are not part of the text):\n{out}")
+}
+
+/// The lines `artifact_view` showed: of which version, of which file (none for the page), from
+/// the first line to the last.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewSpan {
+    pub version: u32,
+    pub path: Option<String>,
+    pub first: usize,
+    pub last: usize,
+}
+
 /// Result of a successful change: the artifact and the version just written.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Applied {
@@ -555,6 +587,10 @@ pub struct Applied {
     /// What the host did with the call that the model should know (an argument it left out).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+    /// For an update: the changed lines as they now read, numbered, with a few around them, so
+    /// the model need not view the artifact again to check its edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<String>,
 }
 
 /// One row of [`ArtifactStore::list`] (no contents).
@@ -770,6 +806,7 @@ impl<'c> ArtifactStore<'c> {
             title: title.to_owned(),
             version,
             notes,
+            changed: None,
         })
     }
 
@@ -832,7 +869,12 @@ impl<'c> ArtifactStore<'c> {
                 how,
             } => (start, end, new_str, how),
         };
+        if let Some(why) = crate::matching::repeats_page(text, start, end, &new_str) {
+            return Err(ArtifactError::RepeatsPage { id, why });
+        }
         notes.extend(how.note().map(str::to_owned));
+        let first_line = text[..start].matches('\n').count() + 1;
+        let new_line_count = new_str.lines().count().max(1);
         let mut content = String::with_capacity(text.len() - (end - start) + new_str.len());
         content.push_str(&text[..start]);
         content.push_str(&new_str);
@@ -844,6 +886,7 @@ impl<'c> ArtifactStore<'c> {
             check_markdown_is_not_json(&ty, &content)?;
         }
         let content = unfence(&ty, std::borrow::Cow::Owned(content), &mut notes).into_owned();
+        let content_after = content.clone();
         let (content, files) = target.replace(&latest, content)?;
         let from = origins_of(tx.conn, id, latest.n)?;
         let version = insert_version(
@@ -867,6 +910,7 @@ impl<'c> ArtifactStore<'c> {
             title,
             version,
             notes,
+            changed: Some(changed_lines(&content_after, first_line, new_line_count)),
         })
     }
 
@@ -947,6 +991,7 @@ impl<'c> ArtifactStore<'c> {
             title,
             version,
             notes,
+            changed: None,
         })
     }
 
@@ -984,6 +1029,7 @@ impl<'c> ArtifactStore<'c> {
             title,
             version,
             notes: Vec::new(),
+            changed: None,
         })
     }
 
@@ -1037,6 +1083,20 @@ impl<'c> ArtifactStore<'c> {
         start: Option<usize>,
         end: Option<usize>,
     ) -> Result<String> {
+        self.view_span(conversation_id, id, path, start, end)
+            .map(|(text, _)| text)
+    }
+
+    /// [`Self::view`], and which lines of which version the text shows (none for a list of
+    /// files or an empty text), for a caller that keeps track of what the model has been shown.
+    pub fn view_span(
+        &self,
+        conversation_id: Id,
+        id: Id,
+        path: Option<&str>,
+        start: Option<usize>,
+        end: Option<usize>,
+    ) -> Result<(String, Option<ViewSpan>)> {
         ensure_in_for_model(self.conn, id, conversation_id)?;
         let latest = latest_version(self.conn, id)?;
         let ty = artifact_type_of(self.conn, id)?;
@@ -1055,11 +1115,14 @@ impl<'c> ArtifactStore<'c> {
                     FileBody::Base64(_) => format!("{} (binary, not shown)", f.path),
                 })
                 .collect();
-            return Ok(format!(
-                "\"{title}\" ({id}) version {} has several files: {}. Call artifact_view again \
-                 with the `path` of one.",
-                latest.n,
-                list.join(", ")
+            return Ok((
+                format!(
+                    "\"{title}\" ({id}) version {} has several files: {}. Call artifact_view \
+                     again with the `path` of one.",
+                    latest.n,
+                    list.join(", ")
+                ),
+                None,
             ));
         }
         let (target, _) = Target::of(&latest, path, entry_name(&ty))?;
@@ -1067,7 +1130,10 @@ impl<'c> ArtifactStore<'c> {
         let total = count(text);
         let first = start.unwrap_or(1).max(1);
         if total == 0 {
-            return Ok(format!("\"{title}\" ({id}) version {} is empty.", latest.n));
+            return Ok((
+                format!("\"{title}\" ({id}) version {} is empty.", latest.n),
+                None,
+            ));
         }
         if first > total {
             return Err(ArtifactError::InvalidToolInput {
@@ -1127,7 +1193,16 @@ impl<'c> ArtifactStore<'c> {
                 last + 1
             ));
         }
-        Ok(out)
+        let span = ViewSpan {
+            version: latest.n,
+            path: match &target {
+                Target::File(p) => Some((*p).to_owned()),
+                Target::Content => None,
+            },
+            first,
+            last,
+        };
+        Ok((out, Some(span)))
     }
 
     /// Whether `artifact_rewrite` may replace this artifact (or file) whole. A large one is
@@ -2809,6 +2884,87 @@ pub(crate) mod tests {
         assert!(msg.contains("2 times"), "{msg}");
         assert!(msg.contains("1: <title>Weekly plan</title>"), "{msg}");
         assert!(msg.contains("2: <h1>Weekly plan</h1>"), "{msg}");
+    }
+
+    fn page_of(lines: usize) -> String {
+        (0..lines)
+            .map(|i| format!("  const value{i} = compute({i}) + offset;"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n"
+    }
+
+    #[test]
+    fn an_update_that_carries_the_whole_page_is_refused_and_changes_nothing() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let page = page_of(40);
+        let id = create(&store, conv, &page);
+        // old_str is one small piece; new_str is the whole corrected page.
+        let err = update(
+            &store,
+            conv,
+            id,
+            "  const value3 = compute(3) + offset;",
+            &page,
+        )
+        .unwrap_err();
+        assert!(matches!(err, ArtifactError::RepeatsPage { .. }), "{err:?}");
+        assert!(err.to_string().contains("only its replacement"), "{err}");
+        assert_eq!(store.get(id).unwrap().versions.len(), 1);
+    }
+
+    #[test]
+    fn an_update_that_reuses_common_lines_is_not_refused() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let page = format!("{}\nfunction old() {{\n  return null;\n}}\n", page_of(30));
+        let id = create(&store, conv, &page);
+        // A new function made of lines the page already has in a few places (braces, a return,
+        // two real lines) and of new ones: seven of ten distinct lines are new.
+        let new = "function added() {\n  const value1 = compute(1) + offset;\n  const value2 = compute(2) + offset;\n  const fresh = load(\"data\");\n  const second = parse(fresh, offset);\n  const third = merge(second, fresh);\n  const total = sum(third, second);\n  return null;\n}\n";
+        let ok = update(
+            &store,
+            conv,
+            id,
+            "function old() {\n  return null;\n}\n",
+            new,
+        )
+        .unwrap();
+        assert_eq!(ok.version.n, 2);
+        assert!(ok.version.content.contains("function added()"));
+        // Replacing a block with a slightly changed copy of itself is an edit, not a repeat.
+        let block = "  const value10 = compute(10) + offset;\n";
+        update(
+            &store,
+            conv,
+            id,
+            block,
+            "  const value10 = compute(10) * offset;\n",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_saved_update_returns_its_changed_lines_numbered() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let text = (1..=20)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let id = create(&store, conv, &text);
+        let ap = update(&store, conv, id, "line 10", "line ten\nline ten and a half").unwrap();
+        let changed = ap.changed.unwrap();
+        assert!(changed.starts_with("Lines 7-14 now read"), "{changed}");
+        assert!(
+            changed.contains("10| line ten\n11| line ten and a half\n12| line 11\n"),
+            "{changed}"
+        );
+        assert!(!changed.contains("6| line 6"), "{changed}");
     }
 
     #[test]
