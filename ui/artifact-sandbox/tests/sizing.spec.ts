@@ -8,7 +8,10 @@ const FULL = `<!doctype html><html><head><style>
   body { display: grid; place-items: center; background: #223; color: #eee; }
 </style></head><body><canvas id="c" width="200" height="120"></canvas></body></html>`;
 const FULL_MIN = `<!doctype html><html><head><style>body{min-height:100vh;display:flex;align-items:center;justify-content:center}</style></head><body><p>centered</p></body></html>`;
-const CANVAS = `<!doctype html><html><body><canvas style="display:block;width:100%;height:100vh;background:#123"></canvas></body></html>`;
+// Follows the guide's rule for a page that fills the window (artifact-design).
+const CANVAS = `<!doctype html><html><head><style>html,body{margin:0;padding:0;height:100%}canvas{display:block;width:100%;height:100%;background:#123}</style></head><body><canvas></canvas></body></html>`;
+// What happens when the rule is not followed: a block at 100vh inside the base layer's padding.
+const CANVAS_VH = `<!doctype html><html><body><canvas style="display:block;width:100%;height:100vh;background:#123"></canvas></body></html>`;
 // Built the way a canvas game usually is: the canvas is sized from the window in script, on every
 // frame and on resize, and the page sets no height of its own.
 const GAME = `<!doctype html><html><head><style>html,body{margin:0;padding:0;overflow:hidden;background:#000}canvas{display:block}</style></head><body><canvas id="c"></canvas><script>
@@ -34,15 +37,15 @@ async function open(page: Page, html: string): Promise<{ frameHeight: number; in
 for (const width of [420, 1000]) {
   test.describe(`at ${width}px wide`, () => {
     test.use({ viewport: { width, height: 800 } });
-    for (const [name, html] of [["height:100vh", FULL], ["min-height:100vh", FULL_MIN], ["a canvas at 100vh", CANVAS], ["a game that sizes its canvas to the window", GAME]] as const) {
+    for (const [name, html] of [["height:100vh", FULL], ["min-height:100vh", FULL_MIN], ["a canvas at 100% (the guide's rule)", CANVAS], ["a canvas at 100vh (the rule not followed)", CANVAS_VH], ["a game that sizes its canvas to the window", GAME]] as const) {
       test(`a ${name} page has the pane's height and does not scroll`, async ({ page }) => {
         const { frameHeight, inner } = await open(page, html);
         expect(frameHeight).toBeGreaterThan(300);
         expect(frameHeight).toBeLessThanOrEqual(600);
         // The page's content fits its viewport. A block sized to 100vh inside the base layer's
-        // body padding (2 x 16px, `artifact-base.css`) is the one case that overflows, by exactly
-        // that padding and no more.
-        expect(inner[0]! - inner[1]!).toBeLessThanOrEqual(name === "a canvas at 100vh" ? 32 : 2);
+        // body padding (2 x 16px, `artifact-base.css`) overflows by exactly that padding: what
+        // happens when a page does not follow the guide's rule for pages that fill the window.
+        expect(inner[0]! - inner[1]!).toBeLessThanOrEqual(name.endsWith("(the rule not followed)") ? 32 : 2);
       });
     }
     test("a short page keeps the pane's height too", async ({ page }) => {
