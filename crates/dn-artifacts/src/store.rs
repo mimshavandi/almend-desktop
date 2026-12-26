@@ -546,6 +546,28 @@ impl OpContext {
     }
 }
 
+/// Lines around a saved edit, numbered as `artifact_view` numbers them: the lines now at
+/// `first..first + count`, three before and three after, at most 40 lines and 2,500 characters.
+fn changed_lines(text: &str, first: usize, count: usize) -> String {
+    const AROUND: usize = 3;
+    const MAX_LINES: usize = 40;
+    const MAX_CHARS: usize = 2_500;
+    let from = first.saturating_sub(AROUND).max(1);
+    let to = (first + count - 1 + AROUND).min(from + MAX_LINES - 1);
+    let mut out = String::new();
+    let mut last = from - 1;
+    for (i, line) in text.lines().enumerate().skip(from - 1).take(to + 1 - from) {
+        let line: String = line.chars().take(300).collect();
+        let row = format!("{}| {line}\n", i + 1);
+        if out.len() + row.len() > MAX_CHARS {
+            break;
+        }
+        out.push_str(&row);
+        last = i + 1;
+    }
+    format!("Lines {from}-{last} now read (the numbers and `| ` are not part of the text):\n{out}")
+}
+
 /// Result of a successful change: the artifact and the version just written.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Applied {
@@ -555,6 +577,10 @@ pub struct Applied {
     /// What the host did with the call that the model should know (an argument it left out).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+    /// For an update: the changed lines as they now read, numbered, with a few around them, so
+    /// the model need not view the artifact again to check its edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<String>,
 }
 
 /// One row of [`ArtifactStore::list`] (no contents).
@@ -770,6 +796,7 @@ impl<'c> ArtifactStore<'c> {
             title: title.to_owned(),
             version,
             notes,
+            changed: None,
         })
     }
 
@@ -838,6 +865,8 @@ impl<'c> ArtifactStore<'c> {
             return Err(ArtifactError::RepeatsPage { id, count, of });
         }
         notes.extend(how.note().map(str::to_owned));
+        let first_line = text[..start].matches('\n').count() + 1;
+        let new_line_count = new_str.lines().count().max(1);
         let mut content = String::with_capacity(text.len() - (end - start) + new_str.len());
         content.push_str(&text[..start]);
         content.push_str(&new_str);
@@ -849,6 +878,7 @@ impl<'c> ArtifactStore<'c> {
             check_markdown_is_not_json(&ty, &content)?;
         }
         let content = unfence(&ty, std::borrow::Cow::Owned(content), &mut notes).into_owned();
+        let content_after = content.clone();
         let (content, files) = target.replace(&latest, content)?;
         let from = origins_of(tx.conn, id, latest.n)?;
         let version = insert_version(
@@ -872,6 +902,7 @@ impl<'c> ArtifactStore<'c> {
             title,
             version,
             notes,
+            changed: Some(changed_lines(&content_after, first_line, new_line_count)),
         })
     }
 
@@ -952,6 +983,7 @@ impl<'c> ArtifactStore<'c> {
             title,
             version,
             notes,
+            changed: None,
         })
     }
 
@@ -989,6 +1021,7 @@ impl<'c> ArtifactStore<'c> {
             title,
             version,
             notes: Vec::new(),
+            changed: None,
         })
     }
 
@@ -2844,6 +2877,26 @@ pub(crate) mod tests {
             "  const value10 = compute(10) * offset;\n",
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_saved_update_returns_its_changed_lines_numbered() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let text = (1..=20)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let id = create(&store, conv, &text);
+        let ap = update(&store, conv, id, "line 10", "line ten\nline ten and a half").unwrap();
+        let changed = ap.changed.unwrap();
+        assert!(changed.starts_with("Lines 7-14 now read"), "{changed}");
+        assert!(
+            changed.contains("10| line ten\n11| line ten and a half\n12| line 11\n"),
+            "{changed}"
+        );
+        assert!(!changed.contains("6| line 6"), "{changed}");
     }
 
     #[test]

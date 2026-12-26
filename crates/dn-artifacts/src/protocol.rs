@@ -939,6 +939,9 @@ pub fn tool_result(result: &Result<Applied>) -> Value {
         Err(e) => return json!({ "ok": false, "error": e.to_string() }),
     };
     if let Ok(a) = result {
+        if let Some(changed) = &a.changed {
+            out["changed"] = json!(changed);
+        }
         let notes: Vec<String> = a
             .notes
             .iter()
@@ -1797,6 +1800,7 @@ mod unused_capability_tests {
             title: "t".into(),
             version: version("<p>x</p>", vec![]),
             notes: vec!["`path` `a.tsx` was not needed".into()],
+            changed: None,
         };
         let r = tool_result(&Ok(applied));
         assert_eq!(r["notes"][0], "`path` `a.tsx` was not needed");
@@ -1809,6 +1813,7 @@ mod unused_capability_tests {
             title: "Lisbon <script>x</script>".into(),
             version: version("SECRET-PAGE-TEXT", vec![ArtifactCapability::Storage]),
             notes: Vec::new(),
+            changed: None,
         };
         let r = tool_result(&Ok(applied));
         let notes = r["notes"].as_array().unwrap();
@@ -1823,6 +1828,7 @@ mod unused_capability_tests {
                 vec![ArtifactCapability::Storage],
             ),
             notes: Vec::new(),
+            changed: None,
         };
         assert!(tool_result(&Ok(ok)).get("notes").is_none());
     }
