@@ -51,9 +51,11 @@ export function ThinkingPicker({
             onValueChange={(v) => onPick(v === AUTO ? null : (v as ThinkingLevel))}
           >
             <RMenu.RadioItem value={AUTO} className="dn-menu-item model-picker-item">
-              <RMenu.ItemIndicator className="dn-menu-check">
+              <span className="dn-menu-check-slot">
+                <RMenu.ItemIndicator className="dn-menu-check">
                 <Check {...ICON} aria-hidden="true" />
-              </RMenu.ItemIndicator>
+                </RMenu.ItemIndicator>
+              </span>
               <span className="model-picker-label">
                 Auto
                 <span className="dn-help model-picker-source">{AUTO_HELP}</span>
@@ -61,9 +63,11 @@ export function ThinkingPicker({
             </RMenu.RadioItem>
             {levels.map((l) => (
               <RMenu.RadioItem key={l} value={l} className="dn-menu-item model-picker-item">
-                <RMenu.ItemIndicator className="dn-menu-check">
+                <span className="dn-menu-check-slot">
+                  <RMenu.ItemIndicator className="dn-menu-check">
                   <Check {...ICON} aria-hidden="true" />
-                </RMenu.ItemIndicator>
+                  </RMenu.ItemIndicator>
+                </span>
                 <span className="model-picker-label">
                   {wordFor(l, levels)}
                   <span className="dn-help model-picker-source">{levelHelp(l, levels)}</span>

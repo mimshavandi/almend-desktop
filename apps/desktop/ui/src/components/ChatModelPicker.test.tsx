@@ -52,6 +52,39 @@ describe("ChatModelPicker long names (#1049)", () => {
     fireEvent.keyDown(menu, { key: "Escape" });
   });
 
+  it("gives every row the same fixed check column, selected or not, so the labels line up (#1641)", async () => {
+    render(
+      <TooltipProvider>
+        <ChatModelPicker
+          catalog={catalog()}
+          presets={null}
+          model="local:short"
+          defaultModel={null}
+          streaming={false}
+          limited={{}}
+          open
+          onOpenChange={() => {}}
+          onPick={() => {}}
+          onSetDefault={() => {}}
+          onSetUp={() => {}}
+        />
+      </TooltipProvider>,
+    );
+    const menu = await screen.findByRole("menu");
+    const items = within(menu).getAllByRole("menuitemradio");
+    expect(items.length).toBe(2);
+    for (const item of items) {
+      const first = item.firstElementChild as HTMLElement;
+      expect(first.className).toBe("dn-menu-check-slot");
+      expect(item.querySelector(".model-picker-label")?.previousElementSibling).toBe(first);
+    }
+    // Only the selected row has the check inside its slot.
+    expect(items.map((i) => i.querySelector(".dn-menu-check") !== null)).toEqual([false, true]);
+    const css = readFileSync(join(__dirname, "../styles.css"), "utf8");
+    expect(/\.dn-menu-check-slot\s*\{([^}]*)\}/.exec(css)?.[1]).toMatch(/width:\s*var\(--dn-space-4\)/);
+    fireEvent.keyDown(menu, { key: "Escape" });
+  });
+
   it("styles that label with min-width 0 and a wrap anywhere, so the row grows instead of overlapping", () => {
     const css = readFileSync(join(__dirname, "../styles.css"), "utf8");
     const rule = /\.model-picker-label\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
@@ -105,8 +138,8 @@ describe("ChatModelPicker: models not in Almend's list (#1248)", () => {
   it("labels the one that isn't in the catalogue, with the full text as its name, and not the other", async () => {
     const c = catalog() as unknown as { local_models: unknown[] };
     c.local_models = [
-      { id: "short", origin: "catalog", model_ref: "local:short", repo: "", quant: "Q4_K_M" },
-      { id: "long", origin: "hub", model_ref: "local:long", repo: "org/long-GGUF", quant: "IQ4_NL" },
+      { id: "short", origin: "catalog", on_list: true, model_ref: "local:short", repo: "", quant: "Q4_K_M" },
+      { id: "long", origin: "hub", on_list: false, model_ref: "local:long", repo: "org/long-GGUF", quant: "IQ4_NL" },
     ];
     render(
       <TooltipProvider>

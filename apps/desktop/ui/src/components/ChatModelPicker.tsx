@@ -69,9 +69,9 @@ export function pickerGroups(
     let note: string | null = null;
     let source: string | null = null;
     const local = catalog.local_models.find((r) => r.model_ref === m.model_ref);
-    const unlisted = local !== undefined && local.origin !== "catalog";
+    const unlisted = local !== undefined && !local.on_list;
     let label = describeModel(m.model_ref, catalog)?.text.split(" · ").slice(1).join(" · ") ?? m.label;
-    const found = catalog.local_models.find((r) => r.origin === "hf_cache" && r.model_ref === m.model_ref);
+    const found = catalog.local_models.find((r) => r.origin === "hf_cache" && !r.on_list && r.model_ref === m.model_ref);
     if (found !== undefined) {
       // A file from the Hugging Face cache: named like the catalog's models, with whose upload it is (#1049).
       key = "found";
@@ -189,9 +189,11 @@ export function ChatModelPicker({
                   const reset = limited[o.ref];
                   return o.available ? (
                     <RMenu.RadioItem key={o.ref} value={o.ref} className="dn-menu-item model-picker-item">
-                      <RMenu.ItemIndicator className="dn-menu-check">
+                      <span className="dn-menu-check-slot">
+                        <RMenu.ItemIndicator className="dn-menu-check">
                         <Check {...ICON} aria-hidden="true" />
-                      </RMenu.ItemIndicator>
+                        </RMenu.ItemIndicator>
+                      </span>
                       <span className="model-picker-label">
                         {o.label}
                         {o.ref === defaultModel && <span className="dn-menu-hint"> · Default for new chats</span>}

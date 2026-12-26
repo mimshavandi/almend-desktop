@@ -364,6 +364,7 @@ export function createMockApi(): Api {
     {
       id: "qwen2.5-0.5b-instruct-q4_k_m",
       origin: "catalog",
+      on_list: true,
       location: null,
       model_ref: "local:qwen2.5-0.5b-instruct-q4_k_m",
       name: "Qwen2.5 0.5B Instruct",
@@ -384,6 +385,7 @@ export function createMockApi(): Api {
     {
       id: "nomic-embed-text-v2-moe-q5_k_m",
       origin: "catalog",
+      on_list: true,
       location: null,
       model_ref: "local:nomic-embed-text-v2-moe-q5_k_m",
       name: "Nomic Embed Text v2 MoE",
@@ -405,6 +407,7 @@ export function createMockApi(): Api {
     {
       id: "llama-3.2-3b-instruct-q4_k_m",
       origin: "catalog",
+      on_list: true,
       location: null,
       model_ref: "local:llama-3.2-3b-instruct-q4_k_m",
       name: "Llama 3.2 3B Instruct",
@@ -427,6 +430,7 @@ export function createMockApi(): Api {
     {
       id: "example-70b-nc",
       origin: "catalog",
+      on_list: true,
       location: null,
       model_ref: "local:example-70b-nc",
       name: "Example 70B (research licence)",
@@ -1982,6 +1986,7 @@ export function createMockApi(): Api {
         repo,
         quant: variant,
         origin: "hub",
+        on_list: false,
         location: `~/Library/Application Support/almend/models/hf/${repo.replace("/", "--")}/${variant}.gguf`,
         notes: "Downloaded from Hugging Face.",
         state: { state: "ready" },

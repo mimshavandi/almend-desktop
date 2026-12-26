@@ -97,6 +97,7 @@ Only changes people using the app or the `dn` command-line tool can notice are l
 
 ### Fixed
 
+- **Models found on this computer:** a file in your Hugging Face cache or downloaded through the Hub that is exactly one of Almend's models (same repository and file name, and the same checksum once it is known) is now listed as that model, with its name and settings and no "Not on list" label, and is used where it is. A file with the same name but a different checksum stays unlisted and says why ([#1641](https://github.com/mimshavandi/almend-desktop/issues/1641)).
 - **Chat:** a long line of code, a wide table or a long link in an answer no longer makes the chat scroll sideways. The code block and the table scroll inside their own boxes; the link wraps ([#1539](https://github.com/mimshavandi/almend-desktop/pull/1539)).
 - **Retry:** pressing **Retry** soon after an answer failed could lose the new answer's "Loading…" line and show the failed answer again while the retry ran; the chat now ignores the late read of the old answer ([#1563](https://github.com/mimshavandi/almend-desktop/pull/1563)).
 - **Chat:** an answer that has started no longer shows only a blinking caret while the model is busy. When a model writes a long tool call (an artifact, say) the answer names it and its size so far; when nothing has arrived for 3 seconds it says **Waiting for the model…** with how long, and offers **Stop** ([#1542](https://github.com/mimshavandi/almend-desktop/pull/1542)).
