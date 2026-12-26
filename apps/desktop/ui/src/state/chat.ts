@@ -298,8 +298,9 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "turn_started": {
       if (action.conversationId !== state.conversationId) return state.awaiting ? { ...state, awaiting: false } : state;
       const { user_message, assistant_message } = action.turn;
-      // Regenerate replaces everything after the last user message; an edit, the edited
-      // message and everything after it (kept behind the arrows with versions on).
+      // Regenerate shows its new answer in place of the one after the last user message (with
+      // versions on, the old one stays behind the arrows); an edit, the edited message and
+      // everything after it (kept behind the arrows with versions on).
       let base = state.messages;
       const editedAt = action.edited === undefined ? -1 : base.findIndex((m) => m.id === action.edited);
       if (editedAt !== -1 && user_message !== null) {

@@ -569,6 +569,18 @@ pub struct ArtifactSummary {
     pub updated_at: String,
 }
 
+/// The most lines one `artifact_view` call shows, and the most characters.
+pub const VIEW_MAX_LINES: usize = 200;
+pub const VIEW_MAX_CHARS: usize = 12_000;
+
+/// An artifact of at most this many lines may be rewritten whole; a larger one is changed with
+/// `artifact_update` (ADR-0004 Amendment). A start value, not yet tuned by measurement; the
+/// `fix-*` cases of `dn eval artifacts` are what should move it.
+pub const REWRITE_SMALL_LINES: usize = 150;
+
+/// Failed `artifact_update` calls on one artifact in a run after which a rewrite is allowed.
+pub const REWRITE_AFTER_FAILED_UPDATES: u32 = 2;
+
 /// Artifact store over a connection the app owns. Migrations must have run.
 pub struct ArtifactStore<'c> {
     conn: &'c Connection,
@@ -794,21 +806,39 @@ impl<'c> ArtifactStore<'c> {
             check_no_browser_storage(&ty, &new_str)?;
         }
         let text = target.text(&latest)?;
-        let at = match find_unique(text, &old_str) {
-            Matches::None => return Err(ArtifactError::NoMatch { id, n: latest.n }),
-            Matches::Many(count) => {
+        if old_str == new_str {
+            return Err(ArtifactError::NoChange);
+        }
+        let (start, end, new_str, how) = match crate::matching::find(text, &old_str, &new_str) {
+            crate::matching::Found::None => {
+                return Err(ArtifactError::NoMatch {
+                    id,
+                    n: latest.n,
+                    near: crate::matching::nearest_lines(text, &old_str),
+                });
+            }
+            crate::matching::Found::Many(count) => {
                 return Err(ArtifactError::AmbiguousMatch {
                     id,
                     n: latest.n,
                     count,
                 });
             }
-            Matches::One(at) => at,
+            crate::matching::Found::One {
+                start,
+                end,
+                new_str,
+                how,
+            } => (start, end, new_str, how),
         };
-        let mut content = String::with_capacity(text.len() - old_str.len() + new_str.len());
-        content.push_str(&text[..at]);
+        notes.extend(how.note().map(str::to_owned));
+        let mut content = String::with_capacity(text.len() - (end - start) + new_str.len());
+        content.push_str(&text[..start]);
         content.push_str(&new_str);
-        content.push_str(&text[at + old_str.len()..]);
+        content.push_str(&text[end..]);
+        if content == text {
+            return Err(ArtifactError::NoChange);
+        }
         if ctx.author == Author::Model {
             check_markdown_is_not_json(&ty, &content)?;
         }
@@ -995,8 +1025,187 @@ impl<'c> ArtifactStore<'c> {
         version(self.conn, id, n)
     }
 
+    /// The latest version's text with line numbers, for the model (`artifact_view`). Read-only.
+    /// At most [`VIEW_MAX_LINES`] lines and [`VIEW_MAX_CHARS`] characters come back; the answer
+    /// says where to continue. An artifact of several files lists them until a `path` is given.
+    pub fn view(
+        &self,
+        conversation_id: Id,
+        id: Id,
+        path: Option<&str>,
+        start: Option<usize>,
+        end: Option<usize>,
+    ) -> Result<String> {
+        ensure_in_for_model(self.conn, id, conversation_id)?;
+        let latest = latest_version(self.conn, id)?;
+        let ty = artifact_type_of(self.conn, id)?;
+        let title: String = self.conn.query_row(
+            "SELECT title FROM artifact_artifacts WHERE id = ?1",
+            [id.to_string()],
+            |r| r.get(0),
+        )?;
+        let count = |t: &str| t.lines().count();
+        if path.is_none_or(|p| p.trim().is_empty()) && !latest.files.is_empty() {
+            let list: Vec<String> = latest
+                .files
+                .iter()
+                .map(|f| match &f.body {
+                    FileBody::Text(t) => format!("{} ({} lines)", f.path, count(t)),
+                    FileBody::Base64(_) => format!("{} (binary, not shown)", f.path),
+                })
+                .collect();
+            return Ok(format!(
+                "\"{title}\" ({id}) version {} has several files: {}. Call artifact_view again \
+                 with the `path` of one.",
+                latest.n,
+                list.join(", ")
+            ));
+        }
+        let (target, _) = Target::of(&latest, path, entry_name(&ty))?;
+        let text = target.text(&latest)?;
+        let total = count(text);
+        let first = start.unwrap_or(1).max(1);
+        if total == 0 {
+            return Ok(format!("\"{title}\" ({id}) version {} is empty.", latest.n));
+        }
+        if first > total {
+            return Err(ArtifactError::InvalidToolInput {
+                tool: crate::protocol::TOOL_VIEW.into(),
+                reason: format!("`start` is {first}, but the text has only {total} lines"),
+            });
+        }
+        let last_wanted = end
+            .unwrap_or(first.saturating_add(VIEW_MAX_LINES - 1))
+            .min(first.saturating_add(VIEW_MAX_LINES - 1))
+            .min(total);
+        if last_wanted < first {
+            return Err(ArtifactError::InvalidToolInput {
+                tool: crate::protocol::TOOL_VIEW.into(),
+                reason: format!("`end` {} is before `start` {first}", end.unwrap_or(0)),
+            });
+        }
+        let (mut body, mut last, mut chars, mut cut) = (String::new(), first - 1, 0, false);
+        for (i, line) in text
+            .lines()
+            .enumerate()
+            .skip(first - 1)
+            .take(last_wanted - first + 1)
+        {
+            let n = line.chars().count();
+            if chars > 0 && chars + n > VIEW_MAX_CHARS {
+                break;
+            }
+            let shown: String = if n > VIEW_MAX_CHARS {
+                cut = true;
+                line.chars().take(VIEW_MAX_CHARS).collect()
+            } else {
+                line.to_owned()
+            };
+            chars += n.min(VIEW_MAX_CHARS);
+            body.push_str(&format!("{}| {shown}\n", i + 1));
+            last = i + 1;
+        }
+        let file = match &target {
+            Target::File(p) => format!(", file {p}"),
+            Target::Content => String::new(),
+        };
+        let mut out = format!(
+            "\"{title}\" ({id}) version {}{file}, lines {first}-{last} of {total}. The numbers \
+             and `| ` are not part of the text.\n{body}",
+            latest.n
+        );
+        if cut {
+            out.push_str(
+                "One very long line was cut at 12,000 characters and the rest is not shown; \
+                 artifact_update still works on the whole text.\n",
+            );
+        }
+        if last < total {
+            out.push_str(&format!(
+                "More: call artifact_view with start={}.\n",
+                last + 1
+            ));
+        }
+        Ok(out)
+    }
+
+    /// Whether `artifact_rewrite` may replace this artifact (or file) whole. A large one is
+    /// changed with `artifact_update` instead; a rewrite is allowed for a small one, after
+    /// `failed_updates` reaches two, for a document (it has no update), for a new file, and
+    /// when it changes the capabilities (an update can't).
+    pub fn check_rewrite(
+        &self,
+        conversation_id: Id,
+        id: Id,
+        path: Option<&str>,
+        capabilities: Option<&[ArtifactCapability]>,
+        failed_updates: u32,
+    ) -> Result<()> {
+        ensure_in_for_model(self.conn, id, conversation_id)?;
+        let latest = latest_version(self.conn, id)?;
+        let ty = artifact_type_of(self.conn, id)?;
+        if ty == ArtifactType::Doc || failed_updates >= REWRITE_AFTER_FAILED_UPDATES {
+            return Ok(());
+        }
+        if capabilities.is_some_and(|c| c != latest.capabilities.as_slice()) {
+            return Ok(());
+        }
+        // Any problem with the target is the write's own error to report.
+        let Ok((target, _)) = Target::of(&latest, path, entry_name(&ty)) else {
+            return Ok(());
+        };
+        let Ok(text) = target.text(&latest) else {
+            return Ok(());
+        };
+        let lines = text.lines().count();
+        if lines <= REWRITE_SMALL_LINES {
+            return Ok(());
+        }
+        Err(ArtifactError::RewriteTooLarge {
+            lines,
+            limit: REWRITE_SMALL_LINES,
+        })
+    }
+
     pub fn latest(&self, id: Id) -> Result<ArtifactVersion> {
         latest_version(self.conn, id)
+    }
+
+    /// The artifact of this chat that a create of `title` is most likely a change to: one of the
+    /// same type, a single page (no files), whose name is the same after case, punctuation and a
+    /// trailing "v2", "(updated)" or "fixed" are left out, or one name begins with the other
+    /// ("Snake Game" and "Snake Game with Records"). Two equal candidates, or two that only
+    /// share a beginning, are not a match: the model gets a new artifact then.
+    pub fn same_artifact(
+        &self,
+        conversation_id: Id,
+        artifact_type: &ArtifactType,
+        title: &str,
+    ) -> Result<Option<Id>> {
+        let new = name_words(title);
+        if new.is_empty() {
+            return Ok(None);
+        }
+        let mut exact = Vec::new();
+        let mut shared = Vec::new();
+        for a in self.list(conversation_id)? {
+            if a.artifact_type != *artifact_type
+                || !latest_version(self.conn, a.id)?.files.is_empty()
+            {
+                continue;
+            }
+            let old = name_words(&a.title);
+            if old == new {
+                exact.push(a.id);
+            } else if !old.is_empty() && (old.starts_with(&new) || new.starts_with(&old)) {
+                shared.push(a.id);
+            }
+        }
+        Ok(match (exact.as_slice(), shared.as_slice()) {
+            ([one], _) => Some(*one),
+            ([], [one]) => Some(*one),
+            _ => None,
+        })
     }
 
     /// Artifacts of a conversation, oldest first.
@@ -1039,6 +1248,20 @@ impl<'c> ArtifactStore<'c> {
     /// conversation is purged). Returns how many artifacts went.
     pub fn delete_conversation(&self, conversation_id: Id) -> Result<usize> {
         self.purge(Some(conversation_id))
+    }
+
+    /// The conversations that have artifacts, deleted artifacts included: for the start-up sweep
+    /// of what a conversation that no longer exists left behind.
+    pub fn conversation_ids(&self) -> Result<Vec<Id>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT DISTINCT conversation_id FROM artifact_artifacts")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(parse_id(&row?)?);
+        }
+        Ok(out)
     }
 
     /// Permanently deletes every artifact and version ("Delete all local data"). Returns how
@@ -1378,34 +1601,6 @@ fn ensure_in_for_model(conn: &Connection, id: Id, conversation_id: Id) -> Result
     }
 }
 
-enum Matches {
-    None,
-    One(usize),
-    Many(usize),
-}
-
-/// Count occurrences of `needle` (overlapping) and return the byte offset if there is exactly one.
-fn find_unique(hay: &str, needle: &str) -> Matches {
-    let mut first = None;
-    let mut count = 0;
-    let mut start = 0;
-    while let Some(i) = hay[start..].find(needle) {
-        let at = start + i;
-        first.get_or_insert(at);
-        count += 1;
-        // Advance one char so overlapping occurrences are counted too.
-        start = at + hay[at..].chars().next().map_or(1, char::len_utf8);
-        if start > hay.len() {
-            break;
-        }
-    }
-    match (count, first) {
-        (0, _) => Matches::None,
-        (1, Some(at)) => Matches::One(at),
-        _ => Matches::Many(count),
-    }
-}
-
 /// Text files with `\n` line endings, like single-file content.
 fn normalise_files(files: &[ArtifactFile]) -> Vec<ArtifactFile> {
     files
@@ -1650,6 +1845,48 @@ fn latest_n(conn: &Connection, id: Id) -> Result<u32> {
     .ok_or(ArtifactError::NotFound { id })
 }
 
+/// The words of an artifact's name for comparing two names: lower case, no punctuation, and
+/// without a trailing "v2", "version 2", "updated", "fixed", "new", "revised" or "final".
+fn name_words(title: &str) -> Vec<String> {
+    let lower = title.to_lowercase();
+    let mut words: Vec<String> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_owned)
+        .collect();
+    loop {
+        let drop = match words.as_slice() {
+            [.., w]
+                if matches!(
+                    w.as_str(),
+                    "updated" | "fixed" | "new" | "revised" | "final"
+                ) =>
+            {
+                1
+            }
+            [.., v, n]
+                if matches!(v.as_str(), "v" | "ver" | "version")
+                    && n.chars().all(|c| c.is_ascii_digit()) =>
+            {
+                2
+            }
+            [.., w]
+                if w.len() > 1
+                    && w.starts_with('v')
+                    && w[1..].chars().all(|c| c.is_ascii_digit()) =>
+            {
+                1
+            }
+            _ => 0,
+        };
+        if drop == 0 || drop >= words.len() {
+            break;
+        }
+        words.truncate(words.len() - drop);
+    }
+    words
+}
+
 fn latest_version(conn: &Connection, id: Id) -> Result<ArtifactVersion> {
     conn.query_row(
         "SELECT n, content, author, parent_n, message_id, created_at, files, capabilities, design
@@ -1806,6 +2043,13 @@ impl ArtifactStore<'_> {
 
     pub fn version_origins(&self, id: Id, n: u32) -> Result<Origins> {
         origins_of(self.conn, id, n)
+    }
+
+    /// What reading the latest version (and the title shown with it) puts into a run: the
+    /// version's origins and the title's (ADR-0022).
+    pub fn view_origins(&self, id: Id) -> Result<Origins> {
+        let n = latest_version(self.conn, id)?.n;
+        Ok(origins_of(self.conn, id, n)?.union(&self.title_origins(id)?))
     }
 
     /// The origins of a title the model wrote in a tagged run (ADR-0022): a caller putting
@@ -2475,7 +2719,7 @@ pub(crate) mod tests {
             matches!(err, ArtifactError::NoMatch { n: 1, .. }),
             "{err:?}"
         );
-        assert!(err.to_string().contains("artifact_rewrite"));
+        assert!(err.to_string().contains("artifact_view"));
         assert_eq!(store.get(id).unwrap().versions.len(), 1);
     }
 
@@ -3131,6 +3375,35 @@ mod origin_tests {
     }
 
     #[test]
+    fn viewing_a_tagged_version_carries_its_origins() {
+        let conn = db();
+        let s = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let ctx = tagged_run(1, 1_000);
+        let a = s
+            .create(conv, &ArtifactType::Html, "T", "<p>x</p>", &[], &[], &ctx)
+            .unwrap();
+        assert!(
+            s.view_origins(a.artifact_id)
+                .unwrap()
+                .get(&mail())
+                .is_some()
+        );
+        let plain = s
+            .create(
+                conv,
+                &ArtifactType::Html,
+                "U",
+                "<p>y</p>",
+                &[],
+                &[],
+                &OpContext::model(None),
+            )
+            .unwrap();
+        assert!(s.view_origins(plain.artifact_id).unwrap().is_empty());
+    }
+
+    #[test]
     fn removal_redacts_tagged_versions_in_place_and_resets_a_generated_title() {
         let c = db();
         let s = ArtifactStore::new(&c);
@@ -3578,6 +3851,39 @@ mod multi_file_tests {
             )
             .is_err()
         );
+    }
+
+    /// The start-up sweep of what a chat that no longer exists left behind relies on this: an
+    /// artifact always names its chat, so none is standalone (library, project or space). If one
+    /// ever may, the sweep must be limited before this test is changed.
+    #[test]
+    fn an_artifact_always_names_its_conversation() {
+        let c = db();
+        let err = c.execute(
+            "INSERT INTO artifact_artifacts (id, conversation_id, artifact_type, title, created_at, updated_at)
+             VALUES ('a', NULL, '{\"kind\":\"react\"}', 'A', 't', 't')",
+            [],
+        );
+        assert!(err.is_err(), "a null conversation_id must be refused");
+        let s = ArtifactStore::new(&c);
+        let (a, b) = (Id::new(), Id::new());
+        for chat in [a, a, b] {
+            s.create(
+                chat,
+                &dn_core::artifact::ArtifactType::Html,
+                "T",
+                "<p>x</p>",
+                &[],
+                &[],
+                &OpContext::model(None),
+            )
+            .unwrap();
+        }
+        let mut ids = s.conversation_ids().unwrap();
+        ids.sort_by_key(|i| i.to_string());
+        let mut want = vec![a, b];
+        want.sort_by_key(|i| i.to_string());
+        assert_eq!(ids, want);
     }
 
     /// The new column is additive: a database from before it keeps its rows, which read back
@@ -4228,5 +4534,219 @@ mod design_tests {
             )
             .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod edit_tests {
+    use super::tests::db;
+    use super::*;
+
+    fn make(store: &ArtifactStore<'_>, conv: Id, content: &str) -> Id {
+        store
+            .create(
+                conv,
+                &ArtifactType::Html,
+                "Page",
+                content,
+                &[],
+                &[],
+                &OpContext::model(None),
+            )
+            .unwrap()
+            .artifact_id
+    }
+
+    fn update(
+        store: &ArtifactStore<'_>,
+        conv: Id,
+        id: Id,
+        old: &str,
+        new: &str,
+    ) -> Result<Applied> {
+        store.update(conv, id, None, old, new, &OpContext::model(None))
+    }
+
+    fn lines(n: usize) -> String {
+        (1..=n).map(|i| format!("<p>line {i}</p>\n")).collect()
+    }
+
+    #[test]
+    fn an_update_with_an_indentation_slip_lands_once_and_says_so() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let id = make(
+            &store,
+            conv,
+            "<ul>\n    <li>a</li>\n    <li>b</li>\n</ul>\n",
+        );
+        let a = update(
+            &store,
+            conv,
+            id,
+            "  <li>a</li>\n  <li>b</li>",
+            "  <li>A</li>\n  <li>B</li>",
+        )
+        .unwrap();
+        assert_eq!(
+            a.version.content,
+            "<ul>\n    <li>A</li>\n    <li>B</li>\n</ul>\n"
+        );
+        assert!(
+            a.notes.iter().any(|n| n.contains("indentation")),
+            "{:?}",
+            a.notes
+        );
+    }
+
+    #[test]
+    fn a_slip_that_fits_two_places_is_refused_not_guessed() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let id = make(
+            &store,
+            conv,
+            "<div>\n  <b>x</b>\n</div>\n<div>\n    <b>x</b>\n</div>\n",
+        );
+        let err = update(&store, conv, id, "<b>x</b>\n", "<i>x</i>\n").unwrap_err();
+        assert!(
+            matches!(err, ArtifactError::AmbiguousMatch { count: 2, .. }),
+            "{err:?}"
+        );
+        assert_eq!(store.get(id).unwrap().versions.len(), 1);
+    }
+
+    #[test]
+    fn a_failed_match_names_the_nearest_real_lines() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let id = make(
+            &store,
+            conv,
+            "<script>\nfunction onKey(e) {\n  if (e.key === 'ArrowLeft') prev();\n}\n</script>\n",
+        );
+        let err = update(&store, conv, id, "if (e.key == \"ArrowLeft\") back();", "x").unwrap_err();
+        let text = err.to_string();
+        assert!(matches!(err, ArtifactError::NoMatch { .. }));
+        assert!(
+            text.contains("3:   if (e.key === 'ArrowLeft') prev();"),
+            "{text}"
+        );
+        assert!(text.contains("copy these lines exactly"), "{text}");
+    }
+
+    #[test]
+    fn a_no_op_is_never_a_success() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let id = make(&store, conv, "<p>a</p>\n");
+        let err = update(&store, conv, id, "<p>a</p>", "<p>a</p>").unwrap_err();
+        assert!(matches!(err, ArtifactError::NoChange), "{err:?}");
+        // Also when the slip rung matches and the result is the same text.
+        let err = update(&store, conv, id, "  <p>a</p>", "<p>a</p>").unwrap_err();
+        assert!(matches!(err, ArtifactError::NoChange), "{err:?}");
+        assert_eq!(store.get(id).unwrap().versions.len(), 1);
+    }
+
+    #[test]
+    fn view_numbers_the_lines_pages_a_long_file_and_refuses_what_is_not_there() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let id = make(&store, conv, &lines(450));
+        let first = store.view(conv, id, None, None, None).unwrap();
+        assert!(first.contains("lines 1-200 of 450"), "{}", &first[..120]);
+        assert!(first.contains("\n1| <p>line 1</p>\n"));
+        assert!(first.contains("\n200| <p>line 200</p>\n"));
+        assert!(!first.contains("201|"));
+        assert!(first.contains("start=201"));
+        let last = store.view(conv, id, None, Some(401), None).unwrap();
+        assert!(last.contains("lines 401-450 of 450"));
+        assert!(!last.contains("More:"));
+        let some = store.view(conv, id, None, Some(10), Some(12)).unwrap();
+        assert!(some.contains("lines 10-12 of 450"));
+        assert!(store.view(conv, id, None, Some(451), None).is_err());
+        assert!(store.view(conv, id, None, Some(12), Some(10)).is_err());
+        assert!(matches!(
+            store.view(Id::new(), id, None, None, None).unwrap_err(),
+            ArtifactError::NotInChat { .. } | ArtifactError::NotFound { .. }
+        ));
+    }
+
+    #[test]
+    fn view_is_capped_by_characters_and_lists_files_until_one_is_named() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let wide = format!("{}\n", "x".repeat(3000));
+        let id = make(&store, conv, &wide.repeat(10));
+        let v = store.view(conv, id, None, None, None).unwrap();
+        assert!(v.contains("lines 1-4 of 10"), "{}", &v[..80]);
+        assert!(v.contains("start=5"));
+        let files = store
+            .create(
+                conv,
+                &ArtifactType::React,
+                "Multi",
+                "",
+                &[
+                    ArtifactFile {
+                        path: "index.tsx".into(),
+                        body: FileBody::Text("export default function A() {}\nb\n".into()),
+                    },
+                    ArtifactFile {
+                        path: "data.ts".into(),
+                        body: FileBody::Text("c\n".into()),
+                    },
+                ],
+                &[],
+                &OpContext::model(None),
+            )
+            .unwrap()
+            .artifact_id;
+        let list = store.view(conv, files, None, None, None).unwrap();
+        assert!(
+            list.contains("index.tsx (2 lines)") && list.contains("data.ts (1 lines)"),
+            "{list}"
+        );
+        let one = store
+            .view(conv, files, Some("index.tsx"), None, None)
+            .unwrap();
+        assert!(
+            one.contains("file index.tsx") && one.contains("2| b"),
+            "{one}"
+        );
+    }
+
+    #[test]
+    fn a_large_artifact_is_not_rewritten_until_two_updates_failed() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let small = make(&store, conv, &lines(REWRITE_SMALL_LINES));
+        store.check_rewrite(conv, small, None, None, 0).unwrap();
+        let big = make(&store, conv, &lines(REWRITE_SMALL_LINES + 1));
+        let err = store.check_rewrite(conv, big, None, None, 0).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ArtifactError::RewriteTooLarge {
+                    lines: 151,
+                    limit: 150
+                }
+            ),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("artifact_view"));
+        store.check_rewrite(conv, big, None, None, 1).unwrap_err();
+        store.check_rewrite(conv, big, None, None, 2).unwrap();
+        // A change of capabilities can only be made by a rewrite.
+        store
+            .check_rewrite(conv, big, None, Some(&[ArtifactCapability::Storage]), 0)
+            .unwrap();
     }
 }

@@ -35,6 +35,8 @@ export interface ArtifactFrameOptions {
   onSize?: (size: { width: number; height: number }) => void;
   /** Escape or an app shortcut pressed inside the frame (untrusted: see protocol.ts KeyPress). */
   onKey?: (key: KeyPress) => void;
+  /** The page listens for key presses (they reach it only once the frame has focus). */
+  onKeys?: () => void;
 }
 
 /**
@@ -47,6 +49,8 @@ export interface FrameLike {
   render(type: ArtifactType, content: string, opts?: RenderOptions): Promise<void>;
   /** The iframe, when it is in this document. */
   readonly frame: HTMLIFrameElement | null;
+  /** Gives the content the keyboard focus (a deliberate Open); a frame that can't says nothing. */
+  focus?(): void;
   destroy(): void;
 }
 
@@ -162,6 +166,10 @@ export class ArtifactFrame implements FrameLike {
     await posted;
   }
 
+  focus(): void {
+    this.iframe?.focus();
+  }
+
   /** The current iframe (tests and embedding code; never script into it). */
   get frame(): HTMLIFrameElement | null {
     return this.iframe;
@@ -251,6 +259,9 @@ export class ArtifactFrame implements FrameLike {
         break;
       case "key":
         this.opts.onKey?.(msg.key);
+        break;
+      case "keys":
+        this.opts.onKeys?.();
         break;
     }
   }

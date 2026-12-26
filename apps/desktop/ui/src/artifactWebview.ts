@@ -94,6 +94,10 @@ export class ArtifactWebviewFrame implements FrameLike {
     this.stop = watchLayout(() => this.sync());
   }
 
+  focus(): void {
+    this.element.focus();
+  }
+
   async render(type: ArtifactType, content: string, opts: RenderOptions = {}): Promise<void> {
     const seq = ++this.seq;
     this.bridge?.close();
@@ -145,6 +149,7 @@ export class ArtifactWebviewFrame implements FrameLike {
         else if (msg.type === "size") this.opts.onSize?.({ width: msg.width, height: msg.height });
         else if (msg.type === "issue") this.opts.onIssue?.(msg.issue);
         else if (msg.type === "key") this.opts.onKey?.(msg.key);
+        else if (msg.type === "keys") this.opts.onKeys?.();
         return;
       }
       case "refused":
