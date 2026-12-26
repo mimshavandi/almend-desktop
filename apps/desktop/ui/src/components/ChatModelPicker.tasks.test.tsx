@@ -97,6 +97,18 @@ describe("ChatModelPicker: background jobs", () => {
     expect(item.getAttribute("aria-describedby")).toBe(line.id);
   });
 
+  it("names a model server's model by the server in the line and on its row", async () => {
+    const remote = {
+      ...catalog,
+      models: [...catalog.models, m("remote:s-1f3a:qwen3:8b", "qwen3:8b", "remote")],
+      remote_servers: [{ id: "s-1f3a", name: "Home server", preset: null, models: [] }],
+    } as unknown as ModelCatalog;
+    picker("remote:s-1f3a:qwen3:8b", null, remote);
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).getByText("Background jobs would send what they read to Home server.")).toBeTruthy();
+    expect(menu.textContent).not.toContain("s-1f3a");
+  });
+
   it("shows a used row, not an action, when this chat's model already runs them", async () => {
     const { onSetBackground } = picker("local:phi", "local:phi");
     const menu = await screen.findByRole("menu");

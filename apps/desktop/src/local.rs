@@ -240,6 +240,10 @@ pub enum LocalModelEvent {
 
 type Sink = Arc<dyn Fn(LocalModelEvent) + Send + Sync>;
 
+/// Called with a model's id when its download has finished and it is ready (see
+/// [`LocalModels::on_ready`]).
+type ReadyHook = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// Progress callback handed to a fetch: (bytes done, bytes total).
 pub type ProgressFn = Box<dyn FnMut(u64, u64) + Send>;
 
@@ -404,6 +408,7 @@ pub struct LocalModels<B: InferenceBackend = LlamaCppBackend> {
     next_generation: AtomicU64,
     fetch: FetchFn,
     sink: Mutex<Option<Sink>>,
+    ready_hook: Mutex<Option<ReadyHook>>,
     backend: Arc<B>,
     /// Whether `dir` is the app's own default folder. A folder the user chose
     /// (`$DN_MODELS_DIR`) is never removed: "Delete all" deletes only our files in it.
@@ -948,6 +953,7 @@ impl<B: InferenceBackend> LocalModels<B> {
             next_generation: AtomicU64::new(1),
             fetch,
             sink: Mutex::new(None),
+            ready_hook: Mutex::new(None),
             backend,
             owns_dir: false,
             closed: AtomicBool::new(false),
@@ -1363,6 +1369,12 @@ impl<B: InferenceBackend> LocalModels<B> {
         self.rows()
     }
 
+    /// `hook` runs each time a download finishes and its model becomes ready, whichever screen
+    /// started it (the app uses it to embed the search model's backlog, #1667).
+    pub fn on_ready(&self, hook: ReadyHook) {
+        *lock(&self.ready_hook) = Some(hook);
+    }
+
     fn emit(&self, e: &CatalogEntry) {
         let row = self.row(e);
         let sink = lock(&self.sink).clone();
@@ -1473,6 +1485,10 @@ impl<B: InferenceBackend> LocalModels<B> {
                         lock(&this.fits).insert(e.id.clone(), view);
                     }
                     this.set(&e.id, DownloadState::Ready);
+                    let hook = lock(&this.ready_hook).clone();
+                    if let Some(hook) = hook {
+                        hook(&e.id);
+                    }
                 }
                 Err(err) if current => {
                     tracing::warn!("download of `{}` failed: {err}", e.id);
@@ -3250,6 +3266,25 @@ mod tests {
             "resume hit the old run's file lock"
         );
         assert_eq!(state_of(&lm), DownloadState::Ready);
+    }
+
+    /// The app embeds the search model's backlog from this hook (#1667): it runs once a
+    /// download has finished and the model is ready, whoever started the download.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_ready_hook_runs_when_a_download_finishes() {
+        let (_d, lm) = racing(scripted(Arc::new(|_, e, dir, mut progress| {
+            Box::pin(async move {
+                progress(e.size, e.size);
+                Ok(dir.join(&e.file))
+            })
+        })));
+        let ready = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = Arc::clone(&ready);
+        lm.on_ready(Arc::new(move |id| lock(&seen).push(id.to_owned())));
+        lm.download("m").unwrap();
+        until(|| state_of(&lm) == DownloadState::Ready).await;
+        until(|| !lock(&ready).is_empty()).await;
+        assert_eq!(*lock(&ready), vec!["m".to_owned()]);
     }
 
     /// Fails without the generation check when a finishing run removes its task.

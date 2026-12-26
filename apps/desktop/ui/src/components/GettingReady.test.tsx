@@ -70,6 +70,17 @@ describe("Getting ready", () => {
     await waitFor(() => expect(download).toHaveBeenCalledTimes(1));
   });
 
+  it("Retry moves focus to the progress once it is shown, not to the page", async () => {
+    const { api, download } = fakeApi(status({ state: "failed", message: "no connection.", done: 0, total: SIZE }));
+    render(<SetupGate api={api}>{app}</SetupGate>);
+    const retry = await screen.findByTestId("getting-ready-retry");
+    retry.focus();
+    fireEvent.click(retry);
+    await waitFor(() => expect(download).toHaveBeenCalledTimes(1));
+    const progress = await screen.findByRole("status");
+    await waitFor(() => expect(document.activeElement).toBe(progress));
+  });
+
   it("a download left half done by a quit continues by itself", async () => {
     const { api, download } = fakeApi(status({ state: "paused", done: 100_000_000, total: SIZE }));
     render(<SetupGate api={api}>{app}</SetupGate>);

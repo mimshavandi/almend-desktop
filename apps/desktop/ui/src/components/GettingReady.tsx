@@ -36,7 +36,8 @@ function GettingReady({
 }) {
   const [error, setError] = useState<string | null>(null);
   const progress = useRef<HTMLDivElement>(null);
-  const start = async () => {
+  const [focusProgress, setFocusProgress] = useState(false);
+  const start = async (fromRetry = false) => {
     setError(null);
     try {
       await api.knowledgeDownload();
@@ -45,8 +46,9 @@ function GettingReady({
       setError("The download couldn't start.");
     }
     onChange();
-    // Retry goes away once the download runs: focus goes to the progress, not to the page.
-    progress.current?.focus();
+    // Retry goes away once the download runs: focus goes to the progress, not to the page. The
+    // progress isn't drawn until the status says so, so it's focused when it is there.
+    if (fromRetry) setFocusProgress(true);
   };
   // Starts by itself the first time; a failed download waits for Retry.
   // (Paused: a partial file left by a quit, with nothing running; it continues.)
@@ -65,6 +67,12 @@ function GettingReady({
     onChange();
   };
   const reason = failureText(model) ?? error;
+  useEffect(() => {
+    if (focusProgress && reason === null && progress.current !== null) {
+      progress.current.focus();
+      setFocusProgress(false);
+    }
+  }, [focusProgress, reason]);
   return (
     <main className="getting-ready" data-tauri-drag-region>
       <section className="getting-ready-card" aria-labelledby="getting-ready-h" data-testid="getting-ready">
@@ -84,7 +92,7 @@ function GettingReady({
         )}
         <div className="getting-ready-actions">
           {reason !== null && (
-            <Button variant="primary" onClick={() => void start()} data-testid="getting-ready-retry">
+            <Button variant="primary" onClick={() => void start(true)} data-testid="getting-ready-retry">
               <RotateCcw {...ICON} aria-hidden="true" />
               Retry
             </Button>

@@ -5,6 +5,7 @@
 
 import { useEffect, useId, useState } from "react";
 import type { Api } from "../ipc/commands";
+import type { SettingsRoute } from "./SettingsView";
 import { errorMessage, type ModelCatalog } from "../ipc/types";
 import { providerName } from "../models";
 import { Dialog } from "./Dialog";
@@ -46,6 +47,7 @@ export function ChooseModelDialog({
   localOnly,
   open,
   onClose,
+  onSettings,
 }: {
   api: Api;
   task: Task;
@@ -54,6 +56,8 @@ export function ChooseModelDialog({
   open: boolean;
   /** `chosen`: a model was set (the caller moves focus back to the add-on's row). */
   onClose: (chosen: boolean) => void;
+  /** Opens Settings (to download a model on this device). */
+  onSettings?: (route: SettingsRoute) => void;
 }) {
   const w = WORDS[task];
   const toast = useToast();
@@ -162,23 +166,45 @@ export function ChooseModelDialog({
           Settings › Models.
         </p>
       ) : (
-        <fieldset className="choose-model-list">
-          <legend className="dn-visually-hidden">{w.title}</legend>
-          {local.length > 0 && (
-            <div role="group" aria-label="On this device">
-              <p className="row-title">On this device</p>
-              {local.map((m) => row(m, null))}
-            </div>
+        <>
+          {localOnly && local.length === 0 && (
+            <InlineMessage tone="warning">
+              This add-on is set to Local models only, and no model is on this
+              device yet, so none of these can be chosen.
+              {onSettings !== undefined && (
+                <>
+                  {" "}
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      onClose(false);
+                      onSettings({ section: "models", tab: "device" });
+                    }}
+                  >
+                    Download a model
+                  </Button>
+                </>
+              )}
+            </InlineMessage>
           )}
-          {providers.map((name) => (
-            <div key={name} role="group" aria-label={name}>
-              <p className="row-title">{name}</p>
-              {usable
-                .filter((m) => providerName(m.model_ref, catalog) === name)
-                .map((m) => row(m, name))}
-            </div>
-          ))}
-        </fieldset>
+          <fieldset className="choose-model-list">
+            <legend className="dn-visually-hidden">{w.title}</legend>
+            {local.length > 0 && (
+              <div role="group" aria-label="On this device">
+                <p className="row-title">On this device</p>
+                {local.map((m) => row(m, null))}
+              </div>
+            )}
+            {providers.map((name) => (
+              <div key={name} role="group" aria-label={name}>
+                <p className="row-title">{name}</p>
+                {usable
+                  .filter((m) => providerName(m.model_ref, catalog) === name)
+                  .map((m) => row(m, name))}
+              </div>
+            ))}
+          </fieldset>
+        </>
       )}
       {error !== null && <InlineMessage tone="error">{error}</InlineMessage>}
       <div className="choose-model-actions">

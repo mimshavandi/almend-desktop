@@ -54,12 +54,16 @@ export function useKnowledgeStatus(
   const [status, setStatus] = useState<KnowledgeStatus | null>(null);
   const [failed, setFailed] = useState(false);
   const timer = useRef<number | undefined>(undefined);
+  const alive = useRef(true);
   const refresh = useCallback(async () => {
     window.clearTimeout(timer.current);
     try {
       const s = await load();
+      if (!alive.current) return;
       setStatus(s);
       setFailed(false);
+      // A read that was running while another started (a poll and a click) leaves one timer, not two.
+      window.clearTimeout(timer.current);
       if (again(s)) timer.current = window.setTimeout(() => void refresh(), POLL_MS);
     } catch (e) {
       console.error("knowledge status", e);
@@ -69,8 +73,12 @@ export function useKnowledgeStatus(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [load]);
   useEffect(() => {
+    alive.current = true;
     void refresh();
-    return () => window.clearTimeout(timer.current);
+    return () => {
+      alive.current = false;
+      window.clearTimeout(timer.current);
+    };
   }, [refresh]);
   return { status, failed, refresh };
 }

@@ -97,6 +97,14 @@ pub fn start(state: &Arc<AppState>) {
     }
 }
 
+/// The search model has just become ready: embed what was indexed without it, in the
+/// background (otherwise the backlog waits for the next change or for a status check).
+pub fn model_ready() {
+    if let Some(tx) = WORKER.get() {
+        let _ = tx.send(Job::EmbedAll);
+    }
+}
+
 /// A chat changed (a turn ended, renamed, deleted or restored): bring its entry in the
 /// past-chats index in step, in the background (#346).
 pub fn chat_changed(conversation_id: Id) {
@@ -412,9 +420,16 @@ pub struct SearchPrep {
     /// An embedding model took part: the search is "hybrid", not "keyword".
     hybrid: bool,
     vector: Option<QueryVector>,
-    /// The chat is in a project and the search model isn't downloaded: the project's files are
-    /// not searched, by keywords or otherwise (#1667). The documents attached to the chat still are.
-    project_unsearched: bool,
+    /// The chat is in a project.
+    in_project: bool,
+}
+
+impl SearchPrep {
+    /// The chat is in a project and the search model wasn't used: the project's files are not
+    /// searched, by keywords or otherwise (#1667). The documents attached to the chat still are.
+    fn project_unsearched(&self) -> bool {
+        self.in_project && !self.hybrid
+    }
 }
 
 /// Loads the embedding model (when the chat is in a project and it is downloaded) and embeds
@@ -453,7 +468,7 @@ pub fn prepare_search(
     Ok(SearchPrep {
         hybrid: emb.is_some(),
         vector,
-        project_unsearched: emb.is_none(),
+        in_project: true,
     })
 }
 
@@ -597,7 +612,8 @@ pub fn context_for(
         return Ok(Vec::new());
     }
     let mut hits = document_hits(documents, question)?;
-    let documents_kept = if let Some(project_id) = project_id.filter(|_| !prep.project_unsearched) {
+    let documents_kept = if let Some(project_id) = project_id.filter(|_| !prep.project_unsearched())
+    {
         let query_vector = prep.vector.as_ref();
         let project_hits = Index::new(db)
             .search_with(&[&project_id.to_string()], question, TOP_K, query_vector)
@@ -1021,6 +1037,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// "Skip for now", then the model arrives later (from the project's Files card, or a Hub
+    /// download): the chunks indexed meanwhile are embedded, and the screen stays away.
+    #[test]
+    fn a_download_after_skip_embeds_what_was_indexed_meanwhile() {
+        let dir = std::env::temp_dir().join(format!("dn-knowledge-skip-{}", Id::new()));
+        let mut st = AppState::in_memory().unwrap();
+        with_downloaded(&mut st, &dir, &[]);
+        skip_setup(&st).unwrap();
+        {
+            let db = st.db().unwrap();
+            Index::new(&db)
+                .sync_source(
+                    "p",
+                    &[SourceFile {
+                        file_id: "f".into(),
+                        display_path: "plan.md".into(),
+                        content: b"Der Start ist im Mai.".to_vec(),
+                    }],
+                    None,
+                )
+                .unwrap();
+        }
+        let s = status(&st).unwrap();
+        assert!(
+            !s.setup && s.embedding.is_none(),
+            "nothing to embed with yet"
+        );
+        with_downloaded(&mut st, &dir, &[DEFAULT_EMBED_MODEL]);
+        let s = status(&st).unwrap();
+        assert!(!s.setup);
+        assert_eq!(s.embedding, Some(EmbedProgress { done: 0, total: 1 }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// After the download the stored chunks are embedded with the model (no project-files
     /// folder exists, so no file can be read), and nothing is left to embed after.
     #[test]
@@ -1074,7 +1124,7 @@ mod tests {
             .unwrap();
         // What `prepare_search` makes for a project chat when the model isn't downloaded.
         let prep = SearchPrep {
-            project_unsearched: true,
+            in_project: true,
             ..SearchPrep::default()
         };
         let msg = Id::new();

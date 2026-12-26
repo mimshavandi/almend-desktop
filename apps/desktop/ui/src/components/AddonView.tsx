@@ -175,6 +175,7 @@ export function AddonView(p: Props) {
           task={choose.task}
           localOnly={choose.localOnly}
           open
+          onSettings={p.onSettings}
           onClose={(chosen) => {
             setChoose(null);
             // The notice that asked for a model goes away once there is one.

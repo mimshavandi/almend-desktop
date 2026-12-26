@@ -42,7 +42,7 @@ const catalog = {
   settings: {},
 } as unknown as ModelCatalog;
 
-function open(opts: { localOnly?: boolean; models?: ModelCatalog } = {}) {
+function open(opts: { localOnly?: boolean; models?: ModelCatalog; onSettings?: () => void } = {}) {
   const saved: Record<string, unknown>[] = [];
   const api = {
     listModels: async () => opts.models ?? catalog,
@@ -62,6 +62,7 @@ function open(opts: { localOnly?: boolean; models?: ModelCatalog } = {}) {
           localOnly={opts.localOnly ?? false}
           open
           onClose={onClose}
+          {...(opts.onSettings !== undefined ? { onSettings: opts.onSettings } : {})}
         />
       </ToastProvider>
     </TooltipProvider>,
@@ -131,6 +132,40 @@ describe("ChooseModelDialog (background)", () => {
     expect(
       screen.getByText("Not allowed while Local models only is on"),
     ).toBeTruthy();
+  });
+
+  it("lists a model server's models under the server's name", async () => {
+    const remote = {
+      ...catalog,
+      models: [m("remote:s-1f3a:qwen3:8b", "qwen3:8b")],
+      remote_servers: [{ id: "s-1f3a", name: "Home server", models: [] }],
+    } as unknown as ModelCatalog;
+    open({ models: remote });
+    const dialog = await screen.findByRole("dialog");
+    const groups = (await within(dialog).findAllByRole("group")).filter((g) => g.hasAttribute("aria-label"));
+    expect(groups.map((g) => g.getAttribute("aria-label"))).toEqual(["Home server"]);
+    expect(dialog.textContent).toContain("Sends what the jobs read to Home server.");
+    expect(dialog.textContent).not.toContain("s-1f3a");
+  });
+
+  it("with Local models only on and no model on this device, says why and offers to download one", async () => {
+    const onSettings = vi.fn();
+    const { onClose } = open({
+      localOnly: true,
+      models: { ...catalog, models: [m("byok:anthropic:claude", "Anthropic · claude")] } as ModelCatalog,
+      onSettings,
+    });
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText(/set to Local models only, and no model is on this device yet/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Download a model" }));
+    expect(onSettings).toHaveBeenCalledWith({ section: "models", tab: "device" });
+    expect(onClose).toHaveBeenCalledWith(false);
+  });
+
+  it("doesn't say it with a model on this device, or with Local models only off", async () => {
+    open({ localOnly: true });
+    await screen.findByRole("radio", { name: /Phi-4-mini/ });
+    expect(screen.queryByText(/no model is on this device yet/)).toBeNull();
   });
 
   it("says so when no model is set up, and Cancel closes without choosing", async () => {

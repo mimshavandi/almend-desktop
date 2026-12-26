@@ -409,6 +409,13 @@ fn finish_start(
     // From here on only work that keeps running on its own is started: everything that can
     // fail or panic is above, so a start that fails leaves nothing running behind its window.
     knowledge::start(state);
+    if let Some(local) = state.models.local.as_ref() {
+        local.on_ready(std::sync::Arc::new(|id| {
+            if id == knowledge::DEFAULT_EMBED_MODEL {
+                knowledge::model_ready();
+            }
+        }));
+    }
     if let Err(e) = state
         .db()
         .map_err(|e| e.message)
