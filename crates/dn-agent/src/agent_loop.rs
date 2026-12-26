@@ -745,6 +745,8 @@ async fn run(
         // at call `j` leaves the calls before it to run, as before, and not the rest.
         type Stop = (usize, String, &'static str);
         let mut stop: Option<Stop> = None;
+        // The calls that get a steer in place of a result; each is answered in its turn.
+        let mut steered = vec![false; calls.len()];
         for (i, call) in calls.iter().enumerate() {
             let seen = call_counts
                 .entry((call.name.clone(), canonical(&call.arguments)))
@@ -753,11 +755,7 @@ async fn run(
             // The call before the stopping one: it doesn't run, and the model is told why and
             // what to do instead. Only if it repeats again does the run stop.
             if *seen >= 2 && *seen + 1 == cfg.max_identical_calls {
-                let can_view = tools.tools().iter().any(|t| t.name == "artifact_view");
-                messages.push(tool_message(
-                    call,
-                    &ToolOutput::text(repeat_steer(&call.name, can_view)),
-                ));
+                steered[i] = true;
                 continue;
             }
             if *seen >= cfg.max_identical_calls {
@@ -814,6 +812,15 @@ async fn run(
                 o.stop_note = Some(time_note());
                 return Ok(o);
             }
+            if steered[i] {
+                let can_view = tools.tools().iter().any(|t| t.name == "artifact_view");
+                messages.push(tool_message(
+                    &calls[i],
+                    &ToolOutput::text(repeat_steer(&calls[i].name, can_view)),
+                ));
+                i += 1;
+                continue;
+            }
             // A call that only reads runs at the same time as the read-only calls right after
             // it. Anything else runs alone, in order: a write waits for the calls before it.
             // At most MAX_PARALLEL_READS together, and one call to each server at a time (a
@@ -822,12 +829,15 @@ async fn run(
             let mut k = i + 1;
             // Whether a call asks is judged now, from what the chat had read before this group:
             // what one call of the group reads counts only for the calls after the group.
-            let groupable =
-                |call: &ToolCall| tools.is_read_only(&call.name) && !tools.may_ask(call, &ctx);
-            if groupable(&calls[i]) {
+            let groupable = |at: usize| {
+                !steered[at]
+                    && tools.is_read_only(&calls[at].name)
+                    && !tools.may_ask(&calls[at], &ctx)
+            };
+            if groupable(i) {
                 let mut servers: Vec<String> =
                     tools.server_of(&calls[i].name).into_iter().collect();
-                while k < runnable && k - i < MAX_PARALLEL_READS && groupable(&calls[k]) {
+                while k < runnable && k - i < MAX_PARALLEL_READS && groupable(k) {
                     if let Some(server) = tools.server_of(&calls[k].name) {
                         if servers.contains(&server) {
                             break;
