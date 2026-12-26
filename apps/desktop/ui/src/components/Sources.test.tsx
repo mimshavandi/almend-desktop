@@ -25,6 +25,32 @@ describe("Sources", () => {
     expect(screen.getByTestId("sources-keyword-only").textContent).toBe(KEYWORD_ONLY);
   });
 
+  it("advises the search model only when the project's files were searched", async () => {
+    const doc = { ...cite, label: "S1", display_path: "report.pdf", document: true };
+    configureSources(async () => ({ mode: "keyword", citations: [doc] }));
+    const first = render(<Sources messageId="m5" />);
+    await waitFor(() => expect(screen.getByTestId("source")).toBeTruthy());
+    expect(screen.queryByTestId("sources-keyword-only")).toBeNull();
+    first.unmount();
+    configureSources(async () => ({ mode: "keyword", citations: [doc, { ...cite, label: "S2" }] }));
+    render(<Sources messageId="m6" />);
+    await waitFor(() => expect(screen.getAllByTestId("source")).toHaveLength(2));
+    expect(screen.getByTestId("sources-keyword-only")).toBeTruthy();
+  });
+
+  it("says when passages of the documents didn't fit, and lists a document without line numbers", async () => {
+    const doc = { ...cite, label: "S2", display_path: "terms.pdf", document: true };
+    configureSources(async () => ({ mode: "keyword", citations: [doc], documents_left_out: 2 }));
+    const first = render(<Sources messageId="m7" />);
+    await waitFor(() => expect(screen.getByTestId("source").textContent).toBe("[S2] terms.pdf"));
+    expect(screen.getByTestId("sources-left-out").textContent).toContain("2 passages of your documents didn't fit");
+    first.unmount();
+    configureSources(async () => ({ mode: "keyword", citations: [], documents_left_out: 1 }));
+    render(<Sources messageId="m8" />);
+    await waitFor(() => expect(screen.getByTestId("sources-left-out")).toBeTruthy());
+    expect(screen.queryByTestId("sources-empty")).toBeNull();
+  });
+
   it("shows nothing outside a project chat", async () => {
     configureSources(async () => null);
     const { container } = render(<Sources messageId="m3" />);

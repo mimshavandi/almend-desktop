@@ -441,7 +441,7 @@ fn search_failed(e: String) -> IpcError {
     tracing::warn!("knowledge search: {e}");
     IpcError::new(
         "knowledge",
-        "Searching this project's files failed. Try again, or check the embedding model in Settings › Models.",
+        "Searching the files failed. Try again, or check the embedding model in Settings › Models.",
     )
 }
 
@@ -494,37 +494,186 @@ pub fn prepare_search(
     })
 }
 
-/// For a chat in a project: the question's excerpts, as untrusted items for the turn's
-/// retrieved slot (ADR-0020 §2), best first, with ids `S1`, `S2`, … that the answer cites.
-/// Records what the answer `message_id` was given. Empty for chats outside a project.
-/// `prep` comes from [`prepare_search`] and is made before `db` is taken: this never runs a
-/// model and never asks the state for the database again. Blocking.
+/// Documents shorter than this (all of the chat's together, in characters) are given whole;
+/// longer ones, only the passages that match the question. The same size as the excerpts a
+/// project question gets ([`dn_knowledge::MAX_CONTEXT_CHARS`]).
+const WHOLE_DOCUMENTS_CHARS: usize = dn_knowledge::MAX_CONTEXT_CHARS;
+/// The source the chat's documents are searched as, in a throwaway index.
+const CHAT_DOCUMENTS: &str = "chat-documents";
+
+/// The passages of the chat's attached documents for `question`, best first: all of them in
+/// order when the documents are short, else the best matches by keyword (a throwaway
+/// in-memory index, so nothing is stored and nothing goes stale). A question that matches
+/// little gets the openings of the documents to make up [`TOP_K`], so "summarise this" still
+/// gets something to read.
+fn document_hits(
+    docs: &[crate::chat_files::DocumentText],
+    question: &str,
+) -> IpcResult<Vec<dn_knowledge::Hit>> {
+    if docs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let hit =
+        |next: &mut i64, d: &crate::chat_files::DocumentText, c: dn_knowledge::chunk::Chunk| {
+            *next -= 1;
+            dn_knowledge::Hit {
+                chunk_id: *next,
+                source_id: CHAT_DOCUMENTS.into(),
+                file_id: d.file_id.to_string(),
+                display_path: d.name.clone(),
+                start_line: c.start_line,
+                end_line: c.end_line,
+                text: c.text,
+                score: 0.0,
+                origins: dn_core::origin::Origins::new(),
+            }
+        };
+    let mut next = 0i64;
+    let total: usize = docs.iter().map(|d| d.text.chars().count()).sum();
+    if total <= WHOLE_DOCUMENTS_CHARS {
+        // One excerpt for each document, whole: chunks overlap, so their sizes would add up
+        // to more than the documents' and the budget would cut the last ones off unseen.
+        return Ok(docs
+            .iter()
+            .map(|d| {
+                let lines = u32::try_from(d.text.lines().count()).unwrap_or(u32::MAX);
+                let whole = dn_knowledge::chunk::Chunk {
+                    start_line: 1,
+                    end_line: lines.max(1),
+                    text: d.text.clone(),
+                };
+                hit(&mut next, d, whole)
+            })
+            .collect());
+    }
+    let conn = Connection::open_in_memory().map_err(|e| search_failed(e.to_string()))?;
+    for m in dn_knowledge::migrations() {
+        conn.execute_batch(m)
+            .map_err(|e| search_failed(e.to_string()))?;
+    }
+    let index = Index::new(&conn);
+    let files: Vec<SourceFile> = docs
+        .iter()
+        .map(|d| SourceFile {
+            file_id: d.file_id.to_string(),
+            display_path: d.name.clone(),
+            content: d.text.clone().into_bytes(),
+        })
+        .collect();
+    let report = index
+        .sync_source(CHAT_DOCUMENTS, &files, None)
+        .map_err(|e| search_failed(e.to_string()))?;
+    if !report.skipped.is_empty() {
+        return Err(search_failed(format!(
+            "documents left out of the search: {:?}",
+            report.skipped
+        )));
+    }
+    let mut hits = index
+        .search_with(&[CHAT_DOCUMENTS], question, TOP_K, None)
+        .map_err(|e| search_failed(e.to_string()))?;
+    // The openings, until there are TOP_K passages: one document at a time, each from its start.
+    let mut depth = 0;
+    while hits.len() < TOP_K {
+        let mut added = false;
+        for d in docs {
+            let chunks = dn_knowledge::chunk::chunk(&d.text);
+            let Some(c) = chunks.into_iter().nth(depth) else {
+                continue;
+            };
+            let id = d.file_id.to_string();
+            if hits.len() < TOP_K
+                && !hits
+                    .iter()
+                    .any(|h| h.file_id == id && h.start_line == c.start_line)
+            {
+                hits.push(hit(&mut next, d, c));
+                added = true;
+            }
+        }
+        depth += 1;
+        if !added && depth > TOP_K {
+            break;
+        }
+    }
+    Ok(hits)
+}
+
+/// Keeps the first `budget` characters of the hits' text, in order: later hits are cut short
+/// or dropped.
+fn cap_chars(hits: &mut Vec<dn_knowledge::Hit>, budget: usize) {
+    let mut left = budget;
+    hits.retain_mut(|h| {
+        if left == 0 {
+            return false;
+        }
+        if h.text.chars().count() > left {
+            h.text = h.text.chars().take(left).collect();
+        }
+        left -= h.text.chars().count();
+        true
+    });
+}
+
+/// For a chat in a project, or with attached documents: the question's excerpts, as untrusted
+/// items for the turn's retrieved slot (ADR-0020 §2), best first, with ids `S1`, `S2`, … that
+/// the answer cites. The documents' passages come before the project's. Records what the
+/// answer `message_id` was given. Empty for a chat with neither. `prep` comes from
+/// [`prepare_search`] and is made before `db` is taken: this never runs a model and never asks
+/// the state for the database again. Blocking.
 pub fn context_for(
     db: &Connection,
     conversation_id: Id,
     message_id: Id,
     question: &str,
     prep: &SearchPrep,
+    documents: &[crate::chat_files::DocumentText],
 ) -> IpcResult<Vec<dn_runtime::Item>> {
-    let Some(project_id) = dn_store::chat::get_conversation(db, conversation_id)?.project_id else {
+    let project_id = dn_store::chat::get_conversation(db, conversation_id)?.project_id;
+    if project_id.is_none() && documents.is_empty() {
         return Ok(Vec::new());
+    }
+    let mut hits = document_hits(documents, question)?;
+    let documents_kept = if let Some(project_id) = project_id {
+        let query_vector = prep.vector.as_ref();
+        let project_hits = Index::new(db)
+            .search_with(&[&project_id.to_string()], question, TOP_K, query_vector)
+            .map_err(|e| search_failed(e.to_string()))?;
+        // The documents come first but leave the project's excerpts half the room.
+        if !project_hits.is_empty() {
+            cap_chars(&mut hits, WHOLE_DOCUMENTS_CHARS / 2);
+        }
+        let documents_kept = hits.len();
+        hits.extend(project_hits);
+        documents_kept
+    } else {
+        hits.len()
     };
-    let query_vector = prep.vector.as_ref();
-    let hits = Index::new(db)
-        .search_with(&[&project_id.to_string()], question, TOP_K, query_vector)
-        .map_err(|e| search_failed(e.to_string()))?;
     // The citations, labelled as the items are; the assembler fits the items to the model.
-    let (_, citations) = dn_knowledge::context_block(&hits);
+    let (_, mut citations) = dn_knowledge::context_block(&hits);
+    for c in citations.iter_mut().take(documents_kept) {
+        c.document = true;
+    }
     let items = hits
         .iter()
         .zip(&citations)
-        .map(|(h, c)| dn_runtime::Item {
-            source: dn_core::untrusted::SourceRef::new(c.label.clone())
-                .attr("file", h.display_path.clone())
-                .attr("lines", format!("{}-{}", h.start_line, h.end_line)),
-            text: h.text.clone(),
+        .map(|(h, c)| {
+            let source = dn_core::untrusted::SourceRef::new(c.label.clone())
+                .attr("file", h.display_path.clone());
+            // A document's lines are lines of its extracted text, which the person can't find
+            // in the file: only a project file's are given.
+            dn_runtime::Item {
+                source: if c.document {
+                    source
+                } else {
+                    source.attr("lines", format!("{}-{}", h.start_line, h.end_line))
+                },
+                text: h.text.clone(),
+            }
         })
         .collect();
+    // What the project's files were searched with; the documents' passages are marked in the
+    // citations, so an answer from documents alone doesn't advise a search model.
     let mode = if prep.hybrid {
         SearchMode::Hybrid
     } else {
@@ -713,15 +862,52 @@ pub async fn knowledge_offer(state: AppStateRef<'_>, accept: bool) -> IpcResult<
     .await
 }
 
-/// What the answer `message_id` was given (for the sources under it), or `None` when it
-/// wasn't a project chat.
+/// The sources shown under an answer: what reached the model, and how many of the
+/// documents' passages the model's context had no room for.
+#[derive(serde::Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct ShownSources {
+    #[serde(flatten)]
+    pub sources: Sources,
+    pub documents_left_out: usize,
+}
+
+/// What the answer `message_id` was given, or `None` when it was given no excerpts. Excerpts
+/// the context assembler left out to fit the model (recorded with the answer's run) are not
+/// listed; the documents' ones among them are counted, so the person is told.
+pub fn shown_sources(conn: &Connection, message_id: Id) -> IpcResult<Option<ShownSources>> {
+    let Some(mut sources) = dn_knowledge::sources_for(conn, &message_id.to_string())
+        .map_err(|e| IpcError::new("knowledge", e.to_string()))?
+    else {
+        return Ok(None);
+    };
+    let left_out: Vec<String> = crate::runs::for_message(conn, message_id)?
+        .map(|r| {
+            r.dropped
+                .into_iter()
+                .filter(|d| d.slot == dn_core::run::Slot::Retrieved)
+                .map(|d| d.source)
+                .collect()
+        })
+        .unwrap_or_default();
+    let documents_left_out = sources
+        .citations
+        .iter()
+        .filter(|c| c.document && left_out.contains(&c.label))
+        .count();
+    sources.citations.retain(|c| !left_out.contains(&c.label));
+    Ok(Some(ShownSources {
+        sources,
+        documents_left_out,
+    }))
+}
+
+/// [`shown_sources`] for the sources under an answer.
 #[tauri::command]
-pub async fn message_sources(state: AppStateRef<'_>, message_id: Id) -> IpcResult<Option<Sources>> {
-    crate::commands::blocking(&state, move |s| {
-        dn_knowledge::sources_for(&*s.db()?, &message_id.to_string())
-            .map_err(|e| IpcError::new("knowledge", e.to_string()))
-    })
-    .await
+pub async fn message_sources(
+    state: AppStateRef<'_>,
+    message_id: Id,
+) -> IpcResult<Option<ShownSources>> {
+    crate::commands::blocking(&state, move |s| shown_sources(&*s.db()?, message_id)).await
 }
 
 #[cfg(test)]
@@ -1073,6 +1259,7 @@ mod tests {
             msg,
             "when is the launch?",
             &SearchPrep::default(),
+            &[],
         )
         .unwrap();
         assert_eq!(items.len(), 1, "a project chat gets excerpts");
@@ -1098,7 +1285,8 @@ mod tests {
                 other.id,
                 m2,
                 "when is the launch?",
-                &SearchPrep::default()
+                &SearchPrep::default(),
+                &[]
             )
             .unwrap()
             .is_empty()
@@ -1107,6 +1295,257 @@ mod tests {
             dn_knowledge::sources_for(&db, &m2.to_string())
                 .unwrap()
                 .is_none()
+        );
+    }
+
+    fn doc(name: &str, text: String) -> crate::chat_files::DocumentText {
+        crate::chat_files::DocumentText {
+            file_id: Id::new(),
+            name: name.into(),
+            text,
+        }
+    }
+
+    /// `n` lines of filler, with `needle` as line `at`.
+    fn long_text(n: usize, at: usize, needle: &str) -> String {
+        (1..=n)
+            .map(|i| {
+                if i == at {
+                    needle.to_string()
+                } else {
+                    format!("Filler sentence number {i} says nothing of interest here.")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn a_short_document_is_given_whole_in_a_chat_with_no_project() {
+        let st = AppState::in_memory().unwrap();
+        let db = st.db().unwrap();
+        let conv = dn_store::chat::create_conversation(&db, "New chat").unwrap();
+        let d = doc(
+            "plan.pdf",
+            "[page 1]\nThe launch is on the 14th of May.".into(),
+        );
+        let msg = Id::new();
+        let items = context_for(
+            &db,
+            conv.id,
+            msg,
+            "summarise this",
+            &SearchPrep::default(),
+            &[d],
+        )
+        .unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].source.id, "S1");
+        assert!(
+            items[0]
+                .source
+                .attrs
+                .contains(&("file".into(), "plan.pdf".into()))
+        );
+        assert!(items[0].text.contains("14th of May"));
+        // What the answer was given is recorded for the sources under it.
+        let s = dn_knowledge::sources_for(&db, &msg.to_string())
+            .unwrap()
+            .unwrap();
+        assert_eq!(s.mode, SearchMode::Keyword);
+        assert_eq!(s.citations[0].display_path, "plan.pdf");
+    }
+
+    #[test]
+    fn a_document_just_under_the_limit_is_given_to_its_last_line() {
+        let st = AppState::in_memory().unwrap();
+        let db = st.db().unwrap();
+        let conv = dn_store::chat::create_conversation(&db, "New chat").unwrap();
+        // Many short lines: chunks overlap, so their sizes add up to more than the text's.
+        let text: String = (1..=1600).map(|i| format!("l{i}\n")).collect();
+        assert!(text.chars().count() <= WHOLE_DOCUMENTS_CHARS);
+        let items = context_for(
+            &db,
+            conv.id,
+            Id::new(),
+            "summarise",
+            &SearchPrep::default(),
+            &[doc("list.pdf", text)],
+        )
+        .unwrap();
+        assert_eq!(items.len(), 1);
+        assert!(items[0].text.contains("l1600"), "the last line is there");
+    }
+
+    #[test]
+    fn documents_leave_the_projects_excerpts_half_the_room_and_are_marked_in_the_sources() {
+        let st = AppState::in_memory().unwrap();
+        let db = st.db().unwrap();
+        let p = dn_store::project::create_project(&db, "Thesis").unwrap();
+        let conv = dn_store::chat::create_conversation_in(&db, "New chat", Some(p.id)).unwrap();
+        Index::new(&db)
+            .sync_source(
+                &p.id.to_string(),
+                &[SourceFile {
+                    file_id: "f".into(),
+                    display_path: "plan.md".into(),
+                    content: b"The launch is on the 14th of May.".to_vec(),
+                }],
+                None,
+            )
+            .unwrap();
+        // A document that would fill the whole budget by itself.
+        let text: String = (1..=400)
+            .map(|i| format!("line {i} of the launch memo\n"))
+            .collect();
+        assert!(text.chars().count() <= WHOLE_DOCUMENTS_CHARS);
+        let msg = Id::new();
+        let items = context_for(
+            &db,
+            conv.id,
+            msg,
+            "when is the launch?",
+            &SearchPrep::default(),
+            &[doc("memo.pdf", text)],
+        )
+        .unwrap();
+        let from_doc: usize = items
+            .iter()
+            .filter(|i| i.source.attrs.contains(&("file".into(), "memo.pdf".into())))
+            .map(|i| i.text.chars().count())
+            .sum();
+        assert!(from_doc <= WHOLE_DOCUMENTS_CHARS / 2, "{from_doc}");
+        assert!(
+            items.iter().any(|i| i.text.contains("14th of May")),
+            "the project's excerpt is still there"
+        );
+        let s = dn_knowledge::sources_for(&db, &msg.to_string())
+            .unwrap()
+            .unwrap();
+        let marks: Vec<(&str, bool)> = s
+            .citations
+            .iter()
+            .map(|c| (c.display_path.as_str(), c.document))
+            .collect();
+        assert_eq!(marks, vec![("memo.pdf", true), ("plan.md", false)]);
+    }
+
+    #[test]
+    fn a_long_document_gives_the_passages_that_match_the_question() {
+        let st = AppState::in_memory().unwrap();
+        let db = st.db().unwrap();
+        let conv = dn_store::chat::create_conversation(&db, "New chat").unwrap();
+        let d = doc(
+            "report.pdf",
+            long_text(
+                2000,
+                1400,
+                "The warranty period is twenty-four months from delivery.",
+            ),
+        );
+        let items = context_for(
+            &db,
+            conv.id,
+            Id::new(),
+            "how long is the warranty period?",
+            &SearchPrep::default(),
+            &[d],
+        )
+        .unwrap();
+        assert_eq!(items.len(), TOP_K);
+        assert!(
+            items[0].text.contains("twenty-four months"),
+            "best match first"
+        );
+        // The rest make up the number from the opening of the document.
+        assert!(items[1..].iter().any(|i| i.text.contains("number 1 says")));
+    }
+
+    #[test]
+    fn a_question_that_matches_nothing_still_gets_the_start_of_each_document() {
+        let st = AppState::in_memory().unwrap();
+        let db = st.db().unwrap();
+        let conv = dn_store::chat::create_conversation(&db, "New chat").unwrap();
+        let (a, b) = (
+            doc("a.pdf", long_text(1500, 0, "")),
+            doc("b.docx", long_text(1500, 0, "")),
+        );
+        let items = context_for(
+            &db,
+            conv.id,
+            Id::new(),
+            "zzzz qqqq",
+            &SearchPrep::default(),
+            &[a, b],
+        )
+        .unwrap();
+        assert_eq!(items.len(), TOP_K);
+        let files: Vec<&str> = items
+            .iter()
+            .map(|i| {
+                i.source
+                    .attrs
+                    .iter()
+                    .find(|(k, _)| k == "file")
+                    .unwrap()
+                    .1
+                    .as_str()
+            })
+            .collect();
+        assert!(
+            files.contains(&"a.pdf") && files.contains(&"b.docx"),
+            "{files:?}"
+        );
+    }
+
+    #[test]
+    fn documents_come_before_the_projects_excerpts_and_a_chat_with_neither_gets_nothing() {
+        let st = AppState::in_memory().unwrap();
+        let db = st.db().unwrap();
+        let p = dn_store::project::create_project(&db, "Thesis").unwrap();
+        let conv = dn_store::chat::create_conversation_in(&db, "New chat", Some(p.id)).unwrap();
+        Index::new(&db)
+            .sync_source(
+                &p.id.to_string(),
+                &[SourceFile {
+                    file_id: "f".into(),
+                    display_path: "plan.md".into(),
+                    content: b"The launch is on the 14th of May.".to_vec(),
+                }],
+                None,
+            )
+            .unwrap();
+        let d = doc(
+            "memo.docx",
+            "The launch budget is forty thousand euros.".into(),
+        );
+        let items = context_for(
+            &db,
+            conv.id,
+            Id::new(),
+            "when is the launch?",
+            &SearchPrep::default(),
+            &[d],
+        )
+        .unwrap();
+        assert_eq!(items.len(), 2);
+        assert!(
+            items[0]
+                .source
+                .attrs
+                .contains(&("file".into(), "memo.docx".into()))
+        );
+        assert!(
+            items[1]
+                .source
+                .attrs
+                .contains(&("file".into(), "plan.md".into()))
+        );
+        let none = dn_store::chat::create_conversation(&db, "New chat").unwrap();
+        assert!(
+            context_for(&db, none.id, Id::new(), "x", &SearchPrep::default(), &[])
+                .unwrap()
+                .is_empty()
         );
     }
 }

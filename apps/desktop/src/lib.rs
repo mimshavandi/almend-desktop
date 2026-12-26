@@ -5,6 +5,7 @@
 #[cfg(all(fake_model, not(debug_assertions)))]
 compile_error!("the dev fake model must never be in a release build");
 
+pub mod activity_export;
 pub mod addons;
 pub mod agent;
 pub mod artifact_bridge;
@@ -31,6 +32,7 @@ pub mod denylist;
 pub mod disk_encryption;
 pub mod distribution;
 pub mod error;
+pub mod export_file;
 #[cfg(any(fake_model, test))]
 pub mod fake;
 pub mod hub;
@@ -53,6 +55,7 @@ pub mod node_role;
 pub mod node_sync;
 pub mod old_install;
 pub mod origins;
+pub mod plan;
 pub mod projects;
 pub mod recovery_key;
 pub mod remote;
@@ -552,6 +555,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
         .manage(std::sync::Arc::new(artifact_bridge::Renders::default()))
         .manage(window_state::Tracker::default())
         .manage(menu::StopRequests::default())
+        .manage(menu::CloseRequests::default())
         .on_window_event(window_state::on_event)
         .manage(start::Start::default())
         .setup(move |app| {
@@ -668,6 +672,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::set_chat_skill,
             commands::set_chat_model,
             commands::restore_conversation,
+            commands::discard_incognito_chat,
             projects::list_projects,
             projects::create_project,
             projects::update_project,
@@ -730,6 +735,8 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::stop_everything,
             commands::stop_everything_running,
             commands::stop_everything_watch,
+            commands::close_window_watch,
+            commands::close_window,
             commands::get_settings,
             commands::update_settings,
             commands::model_context,
@@ -756,6 +763,17 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::set_tour,
             commands::node_role,
             commands::node_role_activate,
+            plan::plan_view,
+            plan::plan_send_code,
+            plan::plan_start_trial,
+            plan::plan_buy,
+            plan::plan_check_payment,
+            plan::plan_cancel_payment,
+            plan::plan_enter_licence,
+            plan::plan_restore,
+            plan::plan_refresh,
+            plan::plan_subscription_page,
+            plan::plan_reminder_shown,
             commands::set_provider_key,
             remote::add_remote_server,
             remote::add_free_plan_server,
@@ -769,12 +787,14 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             remote::set_remote_model_tools,
             remote::server_address,
             remote::set_remote_server_forwards,
+            remote::update_remote_server,
             commands::delete_provider_key,
             commands::restore_provider_key,
             commands::watch_tools,
             commands::respond_approval,
             commands::list_unknown_outcomes,
             commands::list_activity,
+            commands::export_activity,
             commands::delete_activity,
             commands::node_activity_status,
             commands::retry_node_activity,
@@ -842,6 +862,11 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             if let tauri::RunEvent::Exit = event {
                 use tauri::Manager;
                 window_state::persist_at_exit(app);
+                // An incognito chat is deleted when Almend closes (a crash is caught at the
+                // next start).
+                if let Some(state) = app.try_state::<std::sync::Arc<state::AppState>>() {
+                    state.discard_incognito_at_exit();
+                }
                 // Downloads stop; their partial files resume next time.
                 if let Some(local) = app
                     .try_state::<std::sync::Arc<state::AppState>>()

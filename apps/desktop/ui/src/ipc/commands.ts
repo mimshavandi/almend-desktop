@@ -17,6 +17,7 @@ import type {
   ChatSummary,
   JoinStarted,
   NodeOverview,
+  PlanView,
   PairOffer,
   PairProgress,
   ConnectView,
@@ -170,6 +171,7 @@ interface Commands {
   launch_update_check: { args: Record<string, never>; ret: UpdateCheck | null };
   delete_all_local_data: { args: Record<string, never>; ret: null };
   list_activity: { args: { filter: ActivityFilter }; ret: ActivityView };
+  export_activity: { args: { filter: ActivityFilter }; ret: string | null };
   delete_activity: { args: Record<string, never>; ret: null };
   node_activity_status: { args: Record<string, never>; ret: NodeActivityStatus };
   retry_node_activity: { args: Record<string, never>; ret: NodeActivityStatus };
@@ -224,7 +226,7 @@ interface Commands {
   set_hf_token: { args: { token: string }; ret: boolean };
   delete_hf_token: { args: Record<string, never>; ret: boolean };
   list_conversations: { args: Record<string, never>; ret: Conversation[] };
-  create_conversation: { args: { projectId: Id | null; model: string | null }; ret: Conversation };
+  create_conversation: { args: { projectId: Id | null; model: string | null; incognito: boolean }; ret: Conversation };
   list_projects: { args: Record<string, never>; ret: ProjectSummary[] };
   create_project: { args: { name: string }; ret: Project };
   update_project: { args: { projectId: Id; name: string; instructions: string }; ret: Project };
@@ -288,6 +290,7 @@ interface Commands {
   rename_conversation: { args: { conversationId: Id; title: string }; ret: null };
   delete_conversation: { args: { conversationId: Id }; ret: null };
   restore_conversation: { args: { conversationId: Id }; ret: null };
+  discard_incognito_chat: { args: { conversationId: Id }; ret: null };
   list_skills: { args: Record<string, never>; ret: SkillInfo[] };
   list_answer_skills: { args: { conversationId: Id }; ret: AnswerSkill[] };
   skills_overview: { args: Record<string, never>; ret: SkillsOverview };
@@ -305,7 +308,7 @@ interface Commands {
     args: { conversationId: Id; text: string; onEvent: Channel<ChatEvent> };
     ret: TurnStarted;
   };
-  regenerate: { args: { conversationId: Id; onEvent: Channel<ChatEvent> }; ret: TurnStarted };
+  regenerate: { args: { conversationId: Id; model: string | null; onEvent: Channel<ChatEvent> }; ret: TurnStarted };
   edit_message: { args: { conversationId: Id; messageId: Id; text: string; onEvent: Channel<ChatEvent> }; ret: TurnStarted };
   choose_version: { args: { conversationId: Id; messageId: Id }; ret: null };
   chat_versions: { args: { conversationId: Id }; ret: ChatVersions };
@@ -313,6 +316,8 @@ interface Commands {
   stop_everything: { args: Record<string, never>; ret: StopSummary };
   stop_everything_running: { args: Record<string, never>; ret: StopRunning };
   stop_everything_watch: { args: { onRequest: Channel<null> }; ret: null };
+  close_window_watch: { args: { onRequest: Channel<null> }; ret: null };
+  close_window: { args: Record<string, never>; ret: null };
   get_settings: { args: Record<string, never>; ret: Settings };
   update_settings: { args: { settings: Settings }; ret: Settings };
   get_tour: { args: Record<string, never>; ret: TourState };
@@ -329,6 +334,17 @@ interface Commands {
   node_remove_device: { args: { id: string }; ret: NodeOverview };
   node_unpair: { args: Record<string, never>; ret: NodeOverview };
   node_forget: { args: Record<string, never>; ret: NodeOverview };
+  plan_view: { args: Record<string, never>; ret: PlanView };
+  plan_send_code: { args: { email: string; restore: boolean }; ret: null };
+  plan_start_trial: { args: { email: string; code: string }; ret: PlanView };
+  plan_buy: { args: Record<string, never>; ret: string };
+  plan_check_payment: { args: Record<string, never>; ret: boolean };
+  plan_cancel_payment: { args: Record<string, never>; ret: null };
+  plan_enter_licence: { args: { licence: string }; ret: PlanView };
+  plan_restore: { args: { email: string; code: string }; ret: PlanView };
+  plan_refresh: { args: Record<string, never>; ret: PlanView };
+  plan_subscription_page: { args: Record<string, never>; ret: string };
+  plan_reminder_shown: { args: { key: string }; ret: null };
   node_sync_now: { args: Record<string, never>; ret: NodeOverview };
   node_pair_start: { args: Record<string, never>; ret: PairOffer };
   node_pair_progress: { args: Record<string, never>; ret: PairProgress };
@@ -346,6 +362,10 @@ interface Commands {
   check_provider_key: { args: { providerId: string }; ret: number };
   server_address: { args: { baseUrl: string }; ret: ServerAddress };
   set_remote_server_forwards: { args: { serverId: string; forwards: boolean }; ret: ModelCatalog };
+  update_remote_server: {
+    args: { serverId: string; name: string; apiKey: string | null; removeKey: boolean };
+    ret: ModelCatalog;
+  };
   refresh_remote_server: { args: { serverId: string }; ret: ModelCatalog };
   remove_remote_server: { args: { serverId: string }; ret: ModelCatalog };
   restore_remote_server: { args: { serverId: string }; ret: ModelCatalog };
@@ -474,6 +494,8 @@ export const api = {
   deleteAllLocalData: () => call("delete_all_local_data", {}),
   localDataSummary: () => call("local_data_summary", {}),
   listActivity: (filter: ActivityFilter) => call("list_activity", { filter }),
+  /** Asks where to save, then writes every matching call there (JSON Lines). `null`: cancelled. */
+  exportActivity: (filter: ActivityFilter) => call("export_activity", { filter }),
   /** "Delete activity": every row, and the fingerprint key. */
   deleteActivity: () => call("delete_activity", {}),
   /** What is known about the paired Node's activity rows (no screen uses it yet). */
@@ -561,8 +583,8 @@ export const api = {
   openLink: (url: string) => call("open_link", { url }),
   listConversations: () => call("list_conversations", {}),
   /** A new chat, in `projectId` when given. */
-  createConversation: (projectId: Id | null = null, model: string | null = null) =>
-    call("create_conversation", { projectId, model }),
+  createConversation: (projectId: Id | null = null, model: string | null = null, incognito = false) =>
+    call("create_conversation", { projectId, model, incognito }),
   listProjects: () => call("list_projects", {}),
   createProject: (name: string) => call("create_project", { name }),
   updateProject: (projectId: Id, name: string, instructions: string) =>
@@ -656,6 +678,8 @@ export const api = {
     call("rename_conversation", { conversationId, title }),
   deleteConversation: (conversationId: Id) => call("delete_conversation", { conversationId }),
   restoreConversation: (conversationId: Id) => call("restore_conversation", { conversationId }),
+  /** Deletes an incognito chat for good, with what it kept: no Undo. Any other chat is refused. */
+  discardIncognitoChat: (conversationId: Id) => call("discard_incognito_chat", { conversationId }),
   listMessages: (conversationId: Id) => call("list_messages", { conversationId }),
   /** The chat's running summary, if its earlier messages were summarised for the model. */
   getChatSummary: (conversationId: Id) => call("get_chat_summary", { conversationId }),
@@ -682,8 +706,9 @@ export const api = {
     call("set_chat_model", { conversationId, model }),
   sendMessage: (conversationId: Id, text: string, onEvent: (ev: ChatEvent) => void) =>
     call("send_message", { conversationId, text, onEvent: channel(onEvent) }),
-  regenerate: (conversationId: Id, onEvent: (ev: ChatEvent) => void) =>
-    call("regenerate", { conversationId, onEvent: channel(onEvent) }),
+  // `model`: answer with it for this answer only; the chat keeps its own.
+  regenerate: (conversationId: Id, onEvent: (ev: ChatEvent) => void, model?: string) =>
+    call("regenerate", { conversationId, model: model ?? null, onEvent: channel(onEvent) }),
   /** Edits a sent message and answers it again: a new version with versions on, a replacement with them off. */
   editMessage: (conversationId: Id, messageId: Id, text: string, onEvent: (ev: ChatEvent) => void) =>
     call("edit_message", { conversationId, messageId, text, onEvent: channel(onEvent) }),
@@ -697,6 +722,11 @@ export const api = {
   /** The Mac menu's Stop everything: `onRequest` runs when it is chosen. */
   stopEverythingWatch: (onRequest: () => void) =>
     call("stop_everything_watch", { onRequest: channel<null>(() => onRequest()) }),
+  /** The Mac menu's Close Window (⌘W): `onRequest` runs when it is chosen, and the page answers. */
+  closeWindowWatch: (onRequest: () => void) =>
+    call("close_window_watch", { onRequest: channel<null>(() => onRequest()) }),
+  /** Closes this window: what ⌘W does when no artifact tab has the focus. */
+  closeWindow: () => call("close_window", {}),
   getSettings: () => call("get_settings", {}),
   updateSettings: (settings: Settings) => call("update_settings", { settings }),
   getTour: () => call("get_tour", {}),
@@ -710,6 +740,22 @@ export const api = {
   checkKeys: () => call("check_keys", {}),
   /** The paired Node's status and devices, asked now. */
   nodeOverview: () => call("node_overview", {}),
+  /** Settings › Plan: the plan's state on this computer. */
+  planView: () => call("plan_view", {}),
+  /** Sends a 6-digit code to the email, for a trial or a restore. */
+  planSendCode: (email: string, restore: boolean) => call("plan_send_code", { email, restore }),
+  planStartTrial: (email: string, code: string) => call("plan_start_trial", { email, code }),
+  /** Starts a purchase; returns the checkout page to open in the browser. */
+  planBuy: () => call("plan_buy", {}),
+  /** Whether the waiting purchase's licence arrived (and was stored). */
+  planCheckPayment: () => call("plan_check_payment", {}),
+  planCancelPayment: () => call("plan_cancel_payment", {}),
+  planEnterLicence: (licence: string) => call("plan_enter_licence", { licence }),
+  planRestore: (email: string, code: string) => call("plan_restore", { email, code }),
+  planRefresh: () => call("plan_refresh", {}),
+  /** The payment provider's subscription page, to open in the browser. */
+  planSubscriptionPage: () => call("plan_subscription_page", {}),
+  planReminderShown: (key: string) => call("plan_reminder_shown", { key }),
   /** Starts joining the Node in a `dn node pair` link; returns the check numbers. */
   nodeJoinBegin: (link: string) => call("node_join_begin", { link }),
   /** Resolves once the person answered on the Node (no time limit). */
@@ -743,6 +789,8 @@ export const api = {
   serverAddress: (baseUrl: string) => call("server_address", { baseUrl }),
   setRemoteServerForwards: (serverId: string, forwards: boolean) =>
     call("set_remote_server_forwards", { serverId, forwards }),
+  updateRemoteServer: (serverId: string, name: string, apiKey: string | null, removeKey: boolean) =>
+    call("update_remote_server", { serverId, name, apiKey, removeKey }),
   refreshRemoteServer: (serverId: string) => call("refresh_remote_server", { serverId }),
   removeRemoteServer: (serverId: string) => call("remove_remote_server", { serverId }),
   restoreRemoteServer: (serverId: string) => call("restore_remote_server", { serverId }),

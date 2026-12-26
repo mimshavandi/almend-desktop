@@ -114,7 +114,7 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
     }
 }
 
-fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
+pub(crate) fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create_new(true);
     #[cfg(unix)]
@@ -371,6 +371,7 @@ pub async fn delete_project(state: AppStateRef<'_>, project_id: Id) -> IpcResult
         if let Some(exec) = &state.executor {
             exec.gate().clear_conversation(&format!("conv:{c}"));
             exec.gate().forget_reads(&format!("conv:{c}"));
+            exec.forget_read_text(&format!("conv:{c}"));
         }
         state.forget_grants_model(*c);
     }
