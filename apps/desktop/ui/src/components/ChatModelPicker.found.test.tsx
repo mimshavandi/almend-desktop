@@ -4,7 +4,7 @@ import { cachedName, cachedOwner, uploadLine } from "../models";
 import { pickerGroups } from "./ChatModelPicker";
 
 const m = (ref: string, label: string) => ({ model_ref: ref, label, source: "local", capabilities: ["chat"], available: true, note: null });
-const cached = (id: string, repo: string, quant: string) => ({ id, origin: "hf_cache", model_ref: `local:${id}`, repo, quant });
+const cached = (id: string, repo: string, quant: string) => ({ id, origin: "hf_cache", on_list: false, model_ref: `local:${id}`, repo, quant });
 
 function catalog(): ModelCatalog {
   return {
@@ -43,5 +43,17 @@ describe("models found on this computer (#1049)", () => {
     // Only the files that aren't in Almend's list carry the label (#1248).
     expect(groups[0]!.options.map((o) => o.unlisted)).toEqual([false]);
     expect(found.map((o) => o.unlisted)).toEqual([true, true]);
+  });
+
+  it("lists a cache file that is a catalogue model as that model, with no label (#1641)", () => {
+    const c = catalog();
+    c.models.push(m("local:qwen3-8b-q4_k_m", "Qwen3 8B (Q4_K_M)") as never);
+    c.local_models.push({ ...cached("qwen3-8b-q4_k_m", "Qwen/Qwen3-8B-GGUF", "Q4_K_M"), on_list: true } as never);
+    const groups = pickerGroups(c, null);
+    expect(groups.map((g) => g.name)).toEqual(["On this device", "Found on this computer"]);
+    const listed = groups[0]!.options.find((o) => o.ref === "local:qwen3-8b-q4_k_m")!;
+    expect(listed.unlisted).toBe(false);
+    expect(listed.source).toBeNull();
+    expect(groups[1]!.options.map((o) => o.ref)).not.toContain("local:qwen3-8b-q4_k_m");
   });
 });

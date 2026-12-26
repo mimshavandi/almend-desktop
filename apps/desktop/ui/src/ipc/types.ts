@@ -656,6 +656,8 @@ export interface LocalModelRow {
   /** One of the models we recommend, from the catalogue (#219): a "Recommended" chip. */
   recommended?: boolean;
   origin: ModelOrigin;
+  /** On Almend's list: a catalogue model, also when its file was found on this computer (#1641). */
+  on_list: boolean;
   /** Hub and cache models: where the file is. */
   location: string | null;
   model_ref: string;

@@ -1034,6 +1034,9 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .dn-menu-item.is-danger[data-highlighted] { background: var(--dn-color-danger-soft); color: var(--dn-color-danger); }
 .dn-menu-item > svg { flex: none; }
 .dn-menu-chevron, .dn-menu-check { margin-left: auto; display: inline-flex; }
+/* The check's own column on the left of a radio item, empty on unselected rows, so every label lines up (#1641). */
+.dn-menu-check-slot { flex: none; display: inline-flex; width: var(--dn-space-4); }
+.dn-menu-check-slot > .dn-menu-check { margin-left: 0; }
 .dn-menu-hint { margin-left: auto; font-size: var(--dn-text-xs); color: var(--dn-color-text-subtle); }
 /* A choice with a line under its label (a skill and what it does). */
 .dn-menu-item-hinted { align-items: flex-start; max-width: calc(var(--dn-space-16) * 5); padding-block: var(--dn-space-1); }

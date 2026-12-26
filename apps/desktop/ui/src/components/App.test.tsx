@@ -219,6 +219,7 @@ function fakeApi() {
     {
       id: "m1",
       origin: "catalog",
+      on_list: true,
       location: null,
       model_ref: "local:m1",
       name: "Tiny Model",
