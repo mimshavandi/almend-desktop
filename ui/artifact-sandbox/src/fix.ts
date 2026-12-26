@@ -27,12 +27,51 @@ export interface FixMeta {
   kind?: string;
   /** This message was sent by the app on its own: the n-th automatic repair of `of`. */
   auto?: { n: number; of: number };
+  /** The artifact's text, by file path (a single page is one entry), so the lines around a reported position can go with the report. */
+  sources?: { path: string; content: string }[];
+}
+
+/** Lines shown on each side of a reported position, and the most characters of the whole excerpt. */
+export const CONTEXT_LINES = 5;
+export const CONTEXT_MAX_CHARS = 1600;
+const CONTEXT_LINE_CHARS = 200;
+
+/**
+ * The numbered lines around a "(line:col)" in an issue's detail, from the file the detail names
+ * (or the only file), or `""`. The text is the artifact's own, so it goes inside the untrusted
+ * block, and it is cut by lines and by characters so a one-line minified page cannot flood the
+ * prompt.
+ */
+export function linesAround(detail: string | undefined, sources: { path: string; content: string }[] | undefined): string {
+  if (!detail || !sources || sources.length === 0) return "";
+  const at = /\((\d+):(\d+)\)/.exec(detail);
+  if (!at) return "";
+  const line = Number(at[1]);
+  const file = sources.find((f) => detail.includes(f.path)) ?? (sources.length === 1 ? sources[0] : undefined);
+  if (!file || !Number.isFinite(line) || line < 1) return "";
+  const all = file.content.split("\n");
+  const from = Math.max(1, line - CONTEXT_LINES);
+  const to = Math.min(all.length, line + CONTEXT_LINES);
+  if (from > all.length) return "";
+  let out = "";
+  for (let n = from; n <= to; n++) {
+    const text = (all[n - 1] ?? "").slice(0, CONTEXT_LINE_CHARS);
+    const row = `${n}| ${text}\n`;
+    if (out.length + row.length > CONTEXT_MAX_CHARS) break;
+    out += row;
+  }
+  return out === "" ? "" : `Lines ${from}-${to} of ${file.path} (the numbers and "| " are not part of the text):\n${out}`;
 }
 
 export function buildFixPrompt(artifactId: string, title: string, version: number, issues: SandboxIssue[], meta: FixMeta = {}): string {
   const what = kindPhrase(meta.kind ?? "");
   const auto = meta.auto ? ` Automatic repair ${meta.auto.n} of ${meta.auto.of}.` : "";
-  const how = `Fix them with artifact_update or artifact_rewrite. Do not say it works unless you changed what the report names.\n`;
+  const around = issues.map((i) => linesAround(i.detail, meta.sources));
+  const shownLines = around.some((a) => a !== "");
+  const how =
+    `Fix them with artifact_update or artifact_rewrite. Do not say it works unless you changed what the report names.` +
+    (shownLines ? ` The lines around the reported position are in the report, so read them before calling artifact_view.` : "") +
+    `\n`;
   const head =
     `Artifact ${artifactId} (version ${version}, ${what}) reported problems while running.${auto} ` +
     how +
@@ -42,8 +81,9 @@ export function buildFixPrompt(artifactId: string, title: string, version: numbe
   // The title is model/artifact-written too, so it goes inside the untrusted block.
   let body = `title: ${defang(oneLine(title))}\n`;
   let shown = 0;
-  for (const i of issues) {
-    const line = `- [${i.kind}] ${defang(i.message)}${i.detail ? `\n  ${defang(i.detail).replace(/\n/g, "\n  ")}` : ""}\n`;
+  for (const [k, i] of issues.entries()) {
+    const ctx = around[k] ? `\n  ${defang(around[k] as string).replace(/\n$/, "").replace(/\n/g, "\n  ")}` : "";
+    const line = `- [${i.kind}] ${defang(i.message)}${i.detail ? `\n  ${defang(i.detail).replace(/\n/g, "\n  ")}` : ""}${ctx}\n`;
     if (body.length + line.length > budget) break;
     body += line;
     shown++;

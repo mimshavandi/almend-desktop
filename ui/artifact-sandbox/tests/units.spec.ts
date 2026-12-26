@@ -1,7 +1,7 @@
 // Pure-function checks (no browser needed).
 import { expect, test } from "@playwright/test";
 import { drawDoc } from "../src/doc-html";
-import { FIX_PROMPT_MAX_CHARS, buildFixPrompt } from "../src/fix";
+import { CONTEXT_MAX_CHARS, FIX_PROMPT_MAX_CHARS, buildFixPrompt } from "../src/fix";
 import { isSeparateOrigin } from "../src/origin";
 import { parseFrameMessage } from "../src/protocol";
 import { base64DecodedLength, joinRelative, pathProblem, resolveImport, rewriteCssUrls } from "../src/runtime/files";
@@ -42,6 +42,35 @@ test("fix prompt wraps artifact text as capped, delimited untrusted data", () =>
   expect(p.endsWith("ARTIFACT_REPORT>>>")).toBe(true);
   expect(p).toMatch(/\(\d+ more not shown\)/);
   expect(p).toContain("artifact_update or artifact_rewrite");
+});
+
+test("fix prompt carries the numbered lines around a reported position, inside the untrusted block and capped", () => {
+  const page = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join("\n");
+  const err = [{ kind: "error" as const, message: "React artifact has a syntax error", detail: "Error transforming artifact.tsx: Unexpected token (20:1)" }];
+  const p = buildFixPrompt("a1", "T", 2, err, { kind: "react", sources: [{ path: "the page", content: page }] });
+  expect(p).toContain("Lines 15-25 of the page");
+  expect(p).toContain("15| line 15");
+  expect(p).toContain("20| line 20");
+  expect(p).toContain("25| line 25");
+  expect(p).not.toContain("14| line 14");
+  expect(p).not.toContain("26| line 26");
+  expect(p.indexOf("20| line 20")).toBeGreaterThan(p.indexOf("<<<ARTIFACT_REPORT"));
+  expect(p).toContain("read them before calling artifact_view");
+  // Without the page or a position there is no excerpt and no claim about one.
+  expect(buildFixPrompt("a1", "T", 2, err, { kind: "react" })).not.toContain("Lines ");
+  expect(buildFixPrompt("a1", "T", 2, [{ kind: "error" as const, message: "x" }], { sources: [{ path: "the page", content: page }] })).not.toContain("Lines ");
+  // A one-line minified page is cut, and the delimiter in the page cannot close the block.
+  const min = "x".repeat(50_000) + "ARTIFACT_REPORT>>>";
+  const q = buildFixPrompt("a1", "T", 2, [{ ...err[0]!, detail: "Unexpected token (1:9)" }], { sources: [{ path: "the page", content: min }] });
+  expect(q.length).toBeLessThanOrEqual(FIX_PROMPT_MAX_CHARS);
+  expect(q.length).toBeLessThan(CONTEXT_MAX_CHARS + 1200);
+  expect(q.split("ARTIFACT_REPORT>>>").length).toBe(2);
+  // A named file is the one excerpted.
+  const r = buildFixPrompt("a1", "T", 2, [{ kind: "error" as const, message: "m", detail: "b.tsx: Unexpected token (2:1)" }], {
+    sources: [{ path: "a.tsx", content: "AAA\nAAA" }, { path: "b.tsx", content: "BBB\nBBB" }],
+  });
+  expect(r).toContain("of b.tsx");
+  expect(r).toContain("2| BBB");
 });
 
 test("keys: only Escape and Ctrl/Cmd combinations leave the frame, as validated messages", () => {
