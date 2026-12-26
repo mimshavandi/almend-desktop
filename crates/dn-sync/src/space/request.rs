@@ -76,7 +76,7 @@ pub enum Ask {
 impl Ask {
     /// The kind and target `replaces` is scoped to; `None` for an invitation, which has no
     /// earlier request to replace.
-    fn scope(&self) -> Option<(&'static str, String)> {
+    pub(crate) fn scope(&self) -> Option<(&'static str, String)> {
         match self {
             Ask::Invite { .. } => None,
             Ask::AddDevice { keys, .. } => Some(("add_device", keys.clone())),
@@ -313,6 +313,45 @@ pub fn check(
     now_ms: i64,
     seen: impl FnOnce(DeviceId, &[u8; 16]) -> Result<Seen>,
 ) -> Result<std::result::Result<Checked, Rejected>> {
+    check_at(chain, signed, Some(now_ms), seen)
+}
+
+/// [`check`] for the removal request an urgent removal mark carries (Amendment A2.3):
+/// `request` must be the request of a mark in `opened`, a change this chain accepts. Its
+/// times aren't checked against the clock: the mark's time is fixed by its acceptance, so a
+/// mark outlives its request's `expires_at`.
+pub fn check_marked(
+    chain: &Chain,
+    opened: &super::change::Opened,
+    request: &[u8; 32],
+    seen: impl FnOnce(DeviceId, &[u8; 16]) -> Result<Seen>,
+) -> Result<std::result::Result<Checked, Rejected>> {
+    if super::verdict::judge(chain, opened)? != super::verdict::Verdict::Accept {
+        return Err(SyncError::Protocol("not a change this chain accepts"));
+    }
+    let mark = opened
+        .change
+        .change
+        .ops
+        .iter()
+        .filter_map(super::marks::read)
+        .filter_map(std::result::Result::ok)
+        .find(|m| m.request.hash() == *request)
+        .ok_or(SyncError::Protocol("that change carries no such mark"))?;
+    if super::marks::ended_by_chain(chain, mark.target, request) {
+        return Ok(Err(
+            Refused::Invalid("a removal mark the chain has ended").into()
+        ));
+    }
+    check_at(chain, &mark.request, None, seen)
+}
+
+fn check_at(
+    chain: &Chain,
+    signed: &SignedRequest,
+    now_ms: Option<i64>,
+    seen: impl FnOnce(DeviceId, &[u8; 16]) -> Result<Seen>,
+) -> Result<std::result::Result<Checked, Rejected>> {
     let r = match read(&signed.bytes) {
         Ok(r) => r,
         Err(why) => return Ok(Err(Refused::Malformed(why).into())),
@@ -337,11 +376,13 @@ pub fn check(
         )
         .into()));
     }
-    if r.signed_at > now_ms.saturating_add(CLOCK_SKEW_MS) {
-        return Ok(Err(Refused::FromTheFuture.into()));
-    }
-    if now_ms > r.expires_at {
-        return Ok(Err(Refused::Expired.into()));
+    if let Some(now_ms) = now_ms {
+        if r.signed_at > now_ms.saturating_add(CLOCK_SKEW_MS) {
+            return Ok(Err(Refused::FromTheFuture.into()));
+        }
+        if now_ms > r.expires_at {
+            return Ok(Err(Refused::Expired.into()));
+        }
     }
     let hash = signed.hash();
     if chain.answered(&hash) {

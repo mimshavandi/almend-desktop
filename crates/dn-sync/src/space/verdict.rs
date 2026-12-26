@@ -114,8 +114,25 @@ pub fn judge(chain: &Chain, opened: &Opened) -> Result<Verdict> {
     let Some(role) = author_role(chain, change.author, c.head_pos, change.seq) else {
         return Ok(Verdict::Refuse(Refused::NotAMember));
     };
+    let marks = change
+        .ops
+        .iter()
+        .filter(|op| super::marks::read(op).is_some())
+        .count();
+    if marks > super::marks::MAX_PER_CHANGE {
+        return Ok(Verdict::Refuse(Refused::BadOp(
+            "a change carries 8 removal marks at most",
+        )));
+    }
     for op in &change.ops {
-        match needs(op, device.member, change.author) {
+        let needed = match super::marks::read(op) {
+            Some(Ok(mark)) => {
+                super::marks::needs(chain, &mark, c.head_pos, change.author, device.member)
+            }
+            Some(Err(why)) => Err(why),
+            None => needs(op, device.member, change.author),
+        };
+        match needed {
             Err(why) => return Ok(Verdict::Refuse(Refused::BadOp(why))),
             Ok(needs) if role < needs => {
                 return Ok(Verdict::Refuse(Refused::NotAllowed { role, needs }));
@@ -171,7 +188,12 @@ pub fn newer_epoch(chain: &Chain, envelope: &[u8]) -> Result<bool> {
 /// The role `author`'s change `seq` is judged under: its member's role at `head_pos`, lowered
 /// by each later cutoff of the device whose `last_seq` is below `seq`. `None` when the device
 /// wasn't in the space at `head_pos` or a cutoff removed it before this change.
-fn author_role(chain: &Chain, author: DeviceId, head_pos: u64, seq: u64) -> Option<Role> {
+pub(crate) fn author_role(
+    chain: &Chain,
+    author: DeviceId,
+    head_pos: u64,
+    seq: u64,
+) -> Option<Role> {
     let device = chain.device(author)?;
     if device.added_at > head_pos {
         return None;
