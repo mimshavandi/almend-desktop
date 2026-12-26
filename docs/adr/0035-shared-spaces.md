@@ -609,3 +609,11 @@ The owner accepted every recommendation below.
 7. **The size cap for a blob fetched without asking.** *Decided, as recommended:* 4 GiB by default; owners can change it per space. Bigger files show "‹file› is ‹size›. Download?".
 8. **A separate ADR for big files?** *Decided, as recommended:* yes. A3 sets its limits; the protocol, the NAT choice and any new dependency go there.
 9. **Organisation spaces.** Should an admin be told of a claim, or be able to name the backup owner? *Decided, as recommended:* admins see each `Takeover`, with the claim inside it, in the audit history (§10.4), as they see every chain entry, and naming stays with the steward's person. An admin countersignature is Open question 4.
+
+### A6. Notes from building it (proposed, for the owner)
+These are details the build settled. They narrow Amendment A and change none of its answers.
+
+- **A standby statement also names the steward's term** (A1.1), so it can't be used in a later term of the same steward.
+- **A statement's expiry is checked at the `SetStandby`'s `signed_at`, which the steward sets.** A steward that back-dates the entry could use a lapsed statement within its own term. This rests on an honest steward, which already holds every power in §8; the standby's agreement still can't be made up.
+- **Only the standby that stands, unmarked, is answered about the chain** (A1.2 step 3). A claim from anyone else, including a standby since cleared, demoted or marked, is refused, and no entries are sent back.
+- **A device keeps one claim per standby and term.** A later claim by the same standby replaces the earlier one, and its 24 hours start when it is seen, so sending new claims only makes the standby wait longer.

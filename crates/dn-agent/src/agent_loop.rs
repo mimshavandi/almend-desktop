@@ -494,6 +494,8 @@ async fn run(
         let mut web_citations = Vec::new();
         let mut search_suggestions = None;
         let mut calls: Vec<ToolCall> = Vec::new();
+        // What the provider needs back on this turn's continuation (in memory only).
+        let mut provider_state = None;
         let mut finish = FinishReason::Stop;
         let mut got_done = false;
         let mut cancelled = false;
@@ -556,6 +558,7 @@ async fn run(
                     on_event(AgentEvent::ToolCallProgress { step, name, bytes });
                 }
                 Some(Ok(StreamEvent::ToolCall { call })) => calls.push(call),
+                Some(Ok(StreamEvent::ProviderState { state })) => provider_state = Some(state),
                 Some(Ok(StreamEvent::WebSearchRan)) => {
                     on_event(AgentEvent::WebSearched { step });
                 }
@@ -679,6 +682,7 @@ async fn run(
             tool_call_id: None,
             web_citations,
             search_suggestions,
+            provider_state,
         });
         if cut_off {
             // The model reads LENGTH_CALL; the person's row says it was cut off (CutOff).
@@ -1214,6 +1218,7 @@ fn tool_message(call: &ToolCall, out: &ToolOutput) -> ChatMessage {
         tool_call_id: Some(call.id.clone()),
         web_citations: vec![],
         search_suggestions: None,
+        provider_state: None,
     }
 }
 

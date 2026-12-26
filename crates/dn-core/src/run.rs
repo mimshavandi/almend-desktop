@@ -206,7 +206,8 @@ impl RunMeter {
             | StreamEvent::ToolCallProgress { .. }
             | StreamEvent::WebCitations { .. }
             | StreamEvent::WebSearchRan
-            | StreamEvent::SearchSuggestions { .. } => {}
+            | StreamEvent::SearchSuggestions { .. }
+            | StreamEvent::ProviderState { .. } => {}
         }
     }
 
@@ -255,6 +256,23 @@ mod tests {
         ModelRef::Local {
             model_id: "m".into(),
         }
+    }
+
+    /// The run result (what runs.rs stores) carries the thinking level of its answer.
+    #[test]
+    fn the_run_result_keeps_the_thinking_level() {
+        use crate::chat::ThinkingLevel::{High, Off};
+        let mut m = RunMeter::start(Id::new(), "chat.reply", local());
+        for l in [High, Off] {
+            m.observe(&StreamEvent::Done {
+                finish_reason: FinishReason::Stop,
+                usage: Usage {
+                    thinking: Some(l),
+                    ..Usage::default()
+                },
+            });
+        }
+        assert_eq!(m.finish(StopReason::Completed).usage.thinking, Some(High));
     }
 
     #[test]

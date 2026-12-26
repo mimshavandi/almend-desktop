@@ -4,6 +4,7 @@ use crate::http::unavailable;
 use crate::policy::{ReasoningPolicy, is_reasoning_model};
 use crate::util::BoxFuture;
 use crate::{anthropic, gemini, openai};
+use dn_core::chat::ThinkingLevel;
 use dn_core::chat::{ChatModel, ChatRequest, ContentPart};
 use dn_core::model::ModelRef;
 use dn_core::{CoreError, RecoveryAction};
@@ -287,6 +288,10 @@ pub struct ModelInfo {
     /// (ADR-0022 §4a: such a model counts as cloud).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runs_remotely: Option<bool>,
+    /// The thinking levels Almend sends for this model, lowest first (`thinking_levels`).
+    /// Empty: no thinking control.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thinking_levels: Vec<ThinkingLevel>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -297,6 +302,9 @@ pub struct ModelCaps {
     pub reasoning: bool,
     pub embedding: bool,
     pub context_window: Option<u32>,
+    /// The thinking levels Almend sends for this model, lowest first. Empty: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thinking_levels: Vec<ThinkingLevel>,
 }
 
 /// A BYOK provider: streams chat (via [`ChatModel`]) and can check itself.
@@ -381,6 +389,11 @@ pub(crate) fn guess_caps(
         reasoning: chat && is_reasoning_model(model_id),
         embedding,
         context_window: info.and_then(|i| i.context_window),
+        thinking_levels: if chat {
+            crate::thinking::thinking_levels(kind, model_id)
+        } else {
+            vec![]
+        },
     }
 }
 

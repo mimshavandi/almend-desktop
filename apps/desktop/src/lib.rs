@@ -672,6 +672,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::set_chat_skill,
             commands::set_chat_model,
             commands::restore_conversation,
+            commands::discard_incognito_chat,
             projects::list_projects,
             projects::create_project,
             projects::update_project,
@@ -861,6 +862,11 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             if let tauri::RunEvent::Exit = event {
                 use tauri::Manager;
                 window_state::persist_at_exit(app);
+                // An incognito chat is deleted when Almend closes (a crash is caught at the
+                // next start).
+                if let Some(state) = app.try_state::<std::sync::Arc<state::AppState>>() {
+                    state.discard_incognito_at_exit();
+                }
                 // Downloads stop; their partial files resume next time.
                 if let Some(local) = app
                     .try_state::<std::sync::Arc<state::AppState>>()
