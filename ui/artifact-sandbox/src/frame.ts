@@ -28,6 +28,14 @@ export interface ArtifactFrameOptions {
   frameUrl: string;
   /** Grow the frame to its content height (reported by the frame), within [minHeight, maxHeight]. */
   autoHeight?: boolean;
+  /**
+   * The frame is as tall as the area it sits in (the host gives that area a height) and the page
+   * scrolls inside it. A page sized to the viewport (`100vh`) then has the area's height, and the
+   * frame never grows with its own content: a frame that grew to fit such a page made it taller,
+   * which made the page taller still, until the frame hit its maximum with the page's content
+   * far down in it and the host's pane scrolling as well. Implies no auto height.
+   */
+  fill?: boolean;
   minHeight?: number;
   maxHeight?: number;
   onIssue?: (issue: SandboxIssue) => void;
@@ -149,7 +157,9 @@ export class ArtifactFrame implements FrameLike {
     iframe.setAttribute("allow", "");
     iframe.setAttribute("title", opts.title ? `Artifact: ${opts.title}` : "Artifact");
     iframe.setAttribute("data-testid", "artifact-frame");
-    iframe.style.cssText = `display:block;width:100%;border:0;height:${this.opts.minHeight ?? 160}px`;
+    iframe.style.cssText = this.opts.fill === true
+      ? "display:block;width:100%;height:100%;border:0"
+      : `display:block;width:100%;border:0;height:${this.opts.minHeight ?? 160}px`;
 
     this.pending?.resolve();
     this.pending?.bridge?.close();
@@ -246,7 +256,7 @@ export class ArtifactFrame implements FrameLike {
         this.opts.onReady?.();
         break;
       case "size": {
-        if (this.opts.autoHeight !== false) {
+        if (this.opts.autoHeight !== false && this.opts.fill !== true) {
           const min = this.opts.minHeight ?? 160;
           const max = this.opts.maxHeight ?? 2000;
           iframe.style.height = `${Math.min(max, Math.max(min, msg.height))}px`;

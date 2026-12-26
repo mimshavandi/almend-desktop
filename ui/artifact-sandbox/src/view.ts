@@ -46,6 +46,8 @@ export interface ArtifactViewOptions {
   /** "Allow network for this artifact" in the blocked-network notice. The view re-renders after. */
   onAllowNetwork?: (artifactId: string) => void;
   maxHeight?: number;
+  /** See `ArtifactFrameOptions.fill`: the host gives the view a height, the page scrolls inside it. */
+  fill?: boolean;
   /**
    * Who made a version (AI disclosure, T-STORE-09): the bar shows an "AI-generated" badge whose
    * tooltip says "AI-generated · Made by <name>"; `null` hides it (for example the user's own restore).
@@ -107,6 +109,9 @@ const CSS = `
 .dn-av-error summary { cursor: pointer; color: var(--dn-color-text-muted); }
 .dn-av-error ul { margin: var(--dn-space-1) 0 0; padding-left: var(--dn-space-5); max-height: 8em; overflow: auto; font-family: var(--dn-font-mono); font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); }
 .dn-av-body { position: relative; background: var(--dn-color-surface); }
+.dn-av-fill { flex: 1 1 auto; min-height: 0; }
+.dn-av-fill .dn-av-body { flex: 1 1 auto; min-height: 240px; }
+.dn-av-fill .dn-artifact-frame { position: absolute; inset: 0; }
 .dn-av-skeleton { position: absolute; inset: 0; padding: var(--dn-space-4); display: grid; gap: var(--dn-space-3); align-content: start; background: var(--dn-color-surface); }
 .dn-av-skeleton span { display: block; height: var(--dn-space-3); border-radius: var(--dn-radius-sm); background: var(--dn-color-surface-sunken); }
 .dn-av-skeleton span:nth-child(2) { width: 80%; } .dn-av-skeleton span:nth-child(3) { width: 60%; }
@@ -198,7 +203,7 @@ export class ArtifactView {
   constructor(container: HTMLElement, opts: ArtifactViewOptions) {
     installStyles();
     this.opts = opts;
-    this.element = el("section", { class: "dn-av", "aria-label": "Artifact" });
+    this.element = el("section", { class: opts.fill === true ? "dn-av dn-av-fill" : "dn-av", "aria-label": "Artifact" });
 
     // One row at every width: the title, the AI-generated badge, then the host's "…" menu.
     const bar = el("div", { class: "dn-av-bar" });
@@ -253,6 +258,7 @@ export class ArtifactView {
     const frameOpts: ArtifactFrameOptions = {
       frameUrl: opts.frameUrl,
       maxHeight: opts.maxHeight ?? 1200,
+      ...(opts.fill === true && { fill: true }),
       onIssue: (i) => this.addIssue(i),
       onReady: () => {
         skeleton.hidden = true;

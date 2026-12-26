@@ -322,6 +322,7 @@ export function ArtifactPane(p: ArtifactPaneProps) {
         if (dead || hostRef.current === null) return;
         view = new m.ArtifactView(hostRef.current, {
           frameUrl: latest.current.frameUrl,
+          fill: true,
           onRestore: (id, n) => latest.current.onRestore(id, n),
           onFix: (req) => {
             // The person asked: fresh chains, and the note of a stop is answered.
@@ -611,7 +612,7 @@ export function ArtifactPane(p: ArtifactPaneProps) {
           {loadError !== null && <InlineMessage tone="error">{loadError}</InlineMessage>}
           <div
             ref={hostRef}
-            className={`artifact-host${usesArtifactWebview ? " artifact-host--webview" : ""}`}
+            className="artifact-host artifact-host--fill"
             hidden={!hasDetail}
             data-testid="artifact-host"
             // The version shown, as the menu's Versions list names it (end-to-end tests read it).
