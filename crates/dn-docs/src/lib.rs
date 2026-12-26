@@ -4,11 +4,16 @@
 //! comes back is the file's own words, so whoever puts it in front of a model renders it as
 //! untrusted content.
 //!
-//! **Limits**, all checked here and named in the error: the file's size ([`MAX_FILE_BYTES`]),
-//! a PDF's pages ([`MAX_PAGES`]), the text that comes out ([`MAX_TEXT_BYTES`]), how much a
-//! file's compressed streams may grow when read ([`pdf`] checks them *before* extracting, since
-//! a small file can unpack to gigabytes and the extractor needs about 100 bytes of memory for
-//! each), and the time ([`MAX_SECONDS`]: between pages, and for the whole read).
+//! **The reading happens in a helper process**, `almend-docs` ([`helper`]): the app never
+//! parses a document itself. The helper gets the file's bytes on its input and answers with
+//! text; the app ([`Client`]) kills it at a wall-clock limit and at a memory limit, so a file
+//! that makes the parser run away costs one process, not the app.
+//!
+//! **Limits**, all checked in the helper and named in the error: the file's size
+//! ([`MAX_FILE_BYTES`]), a PDF's pages ([`MAX_PAGES`]), the text that comes out
+//! ([`MAX_TEXT_BYTES`]), how much a file's compressed streams may grow when read ([`pdf`]
+//! checks them *before* extracting, as defence in depth behind the process limits), and the
+//! time ([`MAX_SECONDS`]).
 //!
 //! **What is not read**: images, so a scanned page gives no text and the file is refused
 //! ([`DocError::NoText`]); password-protected files ([`DocError::Encrypted`]); the old binary
@@ -17,10 +22,14 @@
 //! note says so.
 
 mod docx;
+pub mod helper;
 mod pdf;
 mod raw;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(feature = "client")]
+pub use helper::{Client, Limits, helper_path};
+
+use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
 /// Largest file read.
@@ -35,58 +44,6 @@ pub const MAX_SECONDS: u64 = 30;
 const MIN_TEXT_CHARS: usize = 20;
 
 pub(crate) const DEADLINE: Duration = Duration::from_secs(MAX_SECONDS);
-/// Most reads running at once, abandoned ones included (see [`extract`]).
-const MAX_READS: usize = 2;
-
-/// How long a read waits for a place among the live threads before it is refused as busy.
-const WAIT_FOR_SLOT: Duration = Duration::from_secs(5);
-
-/// Reading threads alive, counted until they end, not until they are given up on.
-struct Slots {
-    live: AtomicUsize,
-    most: usize,
-    wait: Duration,
-}
-
-static SLOTS: Slots = Slots {
-    live: AtomicUsize::new(0),
-    most: MAX_READS,
-    wait: WAIT_FOR_SLOT,
-};
-
-/// A held place among the live reading threads; freed when dropped.
-struct Slot(&'static Slots);
-
-impl Slots {
-    /// A place, waiting up to `wait` for one to free.
-    fn take(&'static self) -> Option<Slot> {
-        let give_up = Instant::now() + self.wait;
-        let mut n = self.live.load(Ordering::Acquire);
-        loop {
-            if n >= self.most {
-                if Instant::now() >= give_up {
-                    return None;
-                }
-                std::thread::sleep(Duration::from_millis(5));
-                n = self.live.load(Ordering::Acquire);
-                continue;
-            }
-            match self
-                .live
-                .compare_exchange(n, n + 1, Ordering::AcqRel, Ordering::Acquire)
-            {
-                Ok(_) => return Some(Slot(self)),
-                Err(now) => n = now,
-            }
-        }
-    }
-}
-
-impl Drop for Slot {
-    fn drop(&mut self) {
-        self.0.live.fetch_sub(1, Ordering::AcqRel);
-    }
-}
 
 /// `Err(TooSlow)` once `deadline` has passed: the loops of a read call it, so a read that is
 /// being given up on stops where it can.
@@ -122,7 +79,7 @@ pub fn is_old_word(name: &str) -> bool {
 }
 
 /// What was left out or may be wrong in the text, for the person to see.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Note {
     /// Pictures, charts and scanned images aren't read.
     ImagesNotRead,
@@ -146,7 +103,7 @@ impl std::fmt::Display for Note {
 }
 
 /// The text of a file.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Extracted {
     /// Plain text. A PDF's pages start with a `[page N]` line.
     pub text: String,
@@ -157,7 +114,7 @@ pub struct Extracted {
 
 /// Why a file wasn't read. The message is a sentence for the person, as the chat shows it
 /// after the file's name.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
 pub enum DocError {
     /// Not a PDF or DOCX by its name.
     #[error("only PDF, Word (DOCX), CSV, TSV, TXT and Excel files can be attached.")]
@@ -183,53 +140,25 @@ pub enum DocError {
     TooMuchData,
     #[error("reading it took longer than {MAX_SECONDS} seconds.")]
     TooSlow,
-    /// Reads of earlier files are still running (they were given up on, but not yet over).
+    /// Other documents are still being read, and no place freed in time.
     #[error("other documents are still being read. Try again in a minute.")]
     Busy,
+    /// The helper that reads documents is missing or couldn't be started.
+    #[error("the document reader that comes with the app couldn't be started.")]
+    NoReader,
     /// Not a readable PDF or DOCX; the reason is plain words.
     #[error("it can't be read ({0}).")]
     Unreadable(String),
 }
 
-/// The text of a PDF or DOCX file, by its name. Blocking: a large PDF takes seconds, and at
-/// most [`MAX_SECONDS`]: the reading runs on its own thread, and a file that takes longer is
-/// given up on ([`DocError::TooSlow`]). The loops of a read stop at the deadline; a step inside
-/// the PDF library can't, so that thread may run on after the file is refused. At most two
-/// threads are alive at once: a third read waits a few seconds for one to end, then is
-/// refused with [`DocError::Busy`].
-pub fn extract(name: &str, bytes: &[u8]) -> Result<Extracted, DocError> {
-    let (name, bytes) = (name.to_owned(), bytes.to_vec());
-    within(DEADLINE, &SLOTS, move || {
-        read(&name, &bytes, Instant::now() + DEADLINE)
-    })
+/// The text of a PDF or DOCX file, by its name, in this process. Only the helper (and the
+/// tests) read a file this way; the app goes through [`Client`].
+#[cfg(test)]
+fn extract(name: &str, bytes: &[u8]) -> Result<Extracted, DocError> {
+    read(name, bytes, Instant::now() + DEADLINE)
 }
 
-/// Runs `work` on its own thread (with room for deep PDF structures) and waits `limit` for it.
-/// The thread holds one of `slots` until it ends, whether or not anyone waits for it.
-fn within<T: Send + 'static>(
-    limit: Duration,
-    slots: &'static Slots,
-    work: impl FnOnce() -> Result<T, DocError> + Send + 'static,
-) -> Result<T, DocError> {
-    let slot = slots.take().ok_or(DocError::Busy)?;
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
-        .name("dn-docs".into())
-        .stack_size(32 * 1024 * 1024)
-        .spawn(move || {
-            let _slot = slot;
-            let _ = tx.send(work());
-        })
-        .map_err(|e| DocError::Unreadable(format!("no thread to read it: {e}")))?;
-    rx.recv_timeout(limit).map_err(|e| match e {
-        std::sync::mpsc::RecvTimeoutError::Timeout => DocError::TooSlow,
-        std::sync::mpsc::RecvTimeoutError::Disconnected => {
-            DocError::Unreadable("it's damaged or isn't a document".into())
-        }
-    })?
-}
-
-fn read(name: &str, bytes: &[u8], deadline: Instant) -> Result<Extracted, DocError> {
+pub(crate) fn read(name: &str, bytes: &[u8], deadline: Instant) -> Result<Extracted, DocError> {
     if is_old_word(name) {
         return Err(DocError::OldWord);
     }

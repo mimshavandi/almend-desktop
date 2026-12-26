@@ -427,7 +427,7 @@ describe("artifacts", () => {
 
   // ADR-0024 §4: an artifact that asks for storage gets window.almend over its render's port,
   // and every call goes through the app's checks in Rust (on Windows, through the artifact
-  // webview's relay). There's no way to allow it yet, so every call is refused.
+  // webview's relay). A call waits for the person's answer in the pane.
   it("window.almend is there, refuses storage until the person allows it in the pane, then works", async () => {
     await (await byTestId("new-chat")).click();
     await send("Make a storage artifact");
@@ -435,16 +435,11 @@ describe("artifacts", () => {
     await setPane(true);
     const issues = await byTestId("artifact-issues");
     const issueText = () => browser.execute((e) => e.textContent ?? "", issues);
-    await browser
-      .waitUntil(async () => (await issueText()).includes("dn-bridge "), { timeout: 60_000 })
-      .catch(async () => {
-        throw new Error(`the storage artifact never reported; the pane's issues: ${JSON.stringify(await issueText())}`);
-      });
-    const text = await issueText();
-    const json = text.slice(text.indexOf("dn-bridge ") + "dn-bridge ".length);
-    const r = JSON.parse(json.slice(0, json.indexOf("}") + 1));
-    console.log("storage artifact:", JSON.stringify(r));
-    expect(r).toEqual({ almend: "object", port: "undefined", set: "not_allowed", keys: "not_allowed" });
+    // Until the person answers, the page's storage calls are held (or told "awaiting_answer"):
+    // nothing is stored and nothing reports "ok".
+    const allow = await byTestId("artifact-permission-allow-storage");
+    await allow.waitForExist({ timeout: 60_000 });
+    expect(await issueText()).not.toContain('"set":"ok"');
 
     // The pane asks (outside the frame); Allow shows the artifact again, and storage works.
     await (await byTestId("artifact-permission-allow-storage")).click();
@@ -481,8 +476,9 @@ describe("artifacts", () => {
         .catch(async () => {
           throw new Error(`${what}: wanted ${JSON.stringify(want)}; the pane's issues: ${JSON.stringify(await issueText())}`);
         });
-    // No consent yet: refused before any model is asked.
-    await reports({ ask: "not_allowed", ping: false }, "before Allow");
+    // No consent yet: the call is held, or told "awaiting_answer"; never answered by a model.
+    await (await byTestId("artifact-permission-allow-model")).waitForExist({ timeout: 60_000 });
+    expect(JSON.stringify(await last())).not.toContain('"ok"');
     // Allowed: the model answers (the dev fake model quotes the question back).
     await (await byTestId("artifact-permission-allow-model")).click();
     await reports({ ask: "ok", ping: true }, "after Allow");
@@ -491,7 +487,7 @@ describe("artifacts", () => {
     await finalAnswer(2, DONE);
     await setPane(true);
     await (await byTestId("artifact-permissions-changed")).waitForExist({ timeout: 30_000 });
-    await reports({ ask: "not_allowed", ping: false }, "on the model-written version");
+    expect(JSON.stringify(await last())).not.toContain('"ping":true');
     await (await byTestId("artifact-permissions-keep")).click();
     await reports({ ask: "ok", ping: true }, "after Keep");
   });

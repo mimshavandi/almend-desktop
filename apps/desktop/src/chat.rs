@@ -133,6 +133,9 @@ pub struct TurnStarted {
     /// "Allow for this chat" answers were dropped because this turn uses another model or
     /// provider than the chat's last one: the UI says so.
     pub grants_reset: bool,
+    /// The chat's thinking level, dropped because this turn's model doesn't have it: the UI says so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking_dropped: Option<dn_core::chat::ThinkingLevel>,
     /// For an edit: what it did, read under the same lock as the write, so the UI shows that
     /// and not what it last read about versions.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -276,7 +279,7 @@ fn model_for_turn(
 
 /// The model this chat holds, if any. A stored ref that no longer parses is an error, never
 /// a silent switch to the slot's model.
-fn chat_model(state: &AppState, conversation_id: Id) -> IpcResult<Option<ModelRef>> {
+pub(crate) fn chat_model(state: &AppState, conversation_id: Id) -> IpcResult<Option<ModelRef>> {
     let conv = store::get_conversation(&*state.db()?, conversation_id)?;
     conv.model
         .map(|m| {
@@ -295,6 +298,9 @@ fn chat_model(state: &AppState, conversation_id: Id) -> IpcResult<Option<ModelRe
 pub struct ModelSwitched {
     /// "Allow for this chat" answers ended: the UI says so.
     pub grants_reset: bool,
+    /// The chat's thinking level, dropped because the new model doesn't have it: the UI says so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking_dropped: Option<dn_core::chat::ThinkingLevel>,
 }
 
 /// Gives this chat another model (#878). Refused while an answer streams, for a model that
@@ -320,7 +326,11 @@ pub fn set_model(
     check_consent(&db, conversation_id, &model)?;
     let grants_reset = reset_grants_on_model_change(state, conversation_id, &model);
     store::set_conversation_model(&db, conversation_id, &model.to_string())?;
-    Ok(ModelSwitched { grants_reset })
+    let thinking_dropped = crate::chat_thinking::drop_unlisted(&db, conversation_id, &model)?;
+    Ok(ModelSwitched {
+        grants_reset,
+        thinking_dropped,
+    })
 }
 
 /// The model picked for a chat that doesn't exist yet, if it can answer: an error otherwise.
@@ -477,6 +487,8 @@ fn send_turn(
     let mode = ArtifactMode::for_model(state, &model);
     // The project search's embedding model runs here, before the database is taken (#1083).
     let search = crate::knowledge::prepare_search(state, conversation_id, Some(&text))?;
+    // Before any write, like the skill: a level that can't be read stops the turn with a message.
+    let (thinking, thinking_dropped) = turn_thinking(state, conversation_id, &model, false)?;
     let (user, assistant, title, history, skill, read, grants_reset, outcome) = {
         let db = state.db()?;
         let conv = store::get_conversation(&db, conversation_id)?;
@@ -563,6 +575,7 @@ fn send_turn(
         history,
         read,
         skill,
+        thinking,
         sink,
     );
     Ok(TurnStarted {
@@ -571,6 +584,7 @@ fn send_turn(
         title,
         skill: label,
         grants_reset,
+        thinking_dropped,
         edit: outcome,
     })
 }
@@ -616,6 +630,13 @@ pub fn regenerate(
     let (model, backend) = model_for_turn(state, conversation_id, only_for_this_turn.clone())?;
     let mode = ArtifactMode::for_model(state, &model);
     let search = crate::knowledge::prepare_search(state, conversation_id, None)?;
+    // With versions on, a retry with another model leaves the chat on its own model.
+    let chat_keeps_its_model = only_for_this_turn.is_some() && {
+        let db = state.db()?;
+        store::versions_on(&db)?
+    };
+    let (thinking, thinking_dropped) =
+        turn_thinking(state, conversation_id, &model, chat_keeps_its_model)?;
     let (assistant, history, skill, read, grants_reset) = {
         let db = state.db()?;
         let msgs = store::list_messages(&db, conversation_id)?;
@@ -699,6 +720,7 @@ pub fn regenerate(
         history,
         read,
         skill,
+        thinking,
         sink,
     );
     Ok(TurnStarted {
@@ -707,6 +729,7 @@ pub fn regenerate(
         title: None,
         skill: label,
         grants_reset,
+        thinking_dropped,
         edit: None,
     })
 }
@@ -750,6 +773,35 @@ fn turn_skill(
                  another skill, or No skill, in the message box."
             ),
         )
+    })
+}
+
+/// The thinking level for the next answer: the chat's own choice, else `None` (Auto: the
+/// reasoning policy decides). A level `model` doesn't have is never sent: it is forgotten and
+/// returned second, so the turn says so. A saved level that can't be read refuses the turn.
+/// `chat_keeps_its_model`: a one-off retry with another model, which changes nothing stored.
+fn turn_thinking(
+    state: &AppState,
+    conversation_id: Id,
+    model: &ModelRef,
+    chat_keeps_its_model: bool,
+) -> IpcResult<(
+    Option<dn_core::chat::ThinkingLevel>,
+    Option<dn_core::chat::ThinkingLevel>,
+)> {
+    let db = state.db()?;
+    let level = crate::chat_thinking::read(&db, conversation_id)?;
+    if chat_keeps_its_model {
+        // A retry with another model, for that answer only: the chat's level stays as it is, and
+        // this answer goes out without it when its model has no such level.
+        let sent = level.filter(|l| crate::models::thinking_levels_of(model).contains(l));
+        return Ok((sent, None));
+    }
+    let dropped = crate::chat_thinking::drop_unlisted(&db, conversation_id, model)?;
+    Ok(if dropped.is_some() {
+        (None, dropped)
+    } else {
+        (level, None)
     })
 }
 
@@ -1151,6 +1203,7 @@ fn start(
     // What the chat's stored content came from (checked for consent by the caller).
     base_origins: dn_core::origin::Origins,
     skill: Option<Arc<Skill>>,
+    thinking: Option<dn_core::chat::ThinkingLevel>,
     sink: impl EventSink,
 ) {
     let conversation_id = reservation.conversation_id;
@@ -1167,6 +1220,8 @@ fn start(
     let profile_labels = history.profile_labels.clone();
     let mut cfg = LoopConfig::from_manifest(&state.agent.manifest, model.clone());
     cfg.conversation_id = Some(conversation_id);
+    // The level the person chose, used as it is over the reasoning policy (#1548).
+    cfg.thinking = thinking;
     // A chat request stops after this long, saying so (#513).
     cfg.time_limit = Some(CHAT_TIME_LIMIT);
     // The most tokens this answer may use (#1252), as the setting is now. Settings that
@@ -1665,7 +1720,7 @@ fn finish_of(stop: StopReason) -> (FinishReason, MessageStatus, &'static str) {
         StopReason::ToolErrors => (FinishReason::Error, MessageStatus::Error, "tool_errors"),
         StopReason::TimeLimit => (FinishReason::Error, MessageStatus::Error, "time_limit"),
         // The answer keeps what it wrote and is complete: reaching the limit is not a failure
-        // (#1252). Its note, stored with it, starts with `TOKEN_LIMIT_PREFIX`.
+        // (#1252). Its note is stored with it as `stop:token_limit?…`.
         StopReason::TokenLimit => (FinishReason::Length, MessageStatus::Complete, "token_limit"),
     }
 }
@@ -1747,7 +1802,7 @@ fn persist(
     let mut outcome = outcome;
     let cited = strip_profile_citations(&mut outcome.messages, &calls.profile_labels);
     let (finish_reason, status, stop) = finish_of(outcome.result.stop);
-    let note = outcome.stop_note.clone();
+    let note = outcome.stop_note.as_ref().map(dn_agent::StopNote::stored);
     // The run's end goes on its last assistant row (a run can end with tool results).
     let last_assistant = outcome
         .messages
@@ -2300,8 +2355,12 @@ mod tests {
     /// Waits until the run is fully over: its row stored (not "streaming") *and* the chat's
     /// busy flag released. The flag is cleared just after the row is written, so waiting on
     /// the row alone let the next send hit "busy" (flaky on CI).
+    /// How many 5 ms polls a wait gets: 20 s, so a busy machine doesn't fail a test that a
+    /// quiet one passes in a few milliseconds.
+    const POLLS: u32 = 4000;
+
     async fn wait_idle(state: &AppState, conv: Id) {
-        for _ in 0..600 {
+        for _ in 0..POLLS {
             let streaming = state.is_generating(conv) || {
                 let db = state.db().unwrap();
                 store::list_messages(&db, conv)
@@ -2375,7 +2434,7 @@ mod tests {
         assert!(answer.text().len() < 7_000, "the quote was cut short");
         assert_eq!(
             answer.error.as_deref(),
-            Some("This answer stopped at its limit of 1,024 tokens.")
+            Some("stop:token_limit?limit=1024|This answer stopped at its limit of 1,024 tokens.")
         );
         let run = crate::runs::for_message(&db, answer.id).unwrap().unwrap();
         assert_eq!(run.stop, StopReason::TokenLimit);
@@ -3438,7 +3497,7 @@ mod tests {
         let (_e, s2) = sink();
         let second = send(&st, conv.id, "two".into(), s2).unwrap();
         // Let the stopped run finish and release; it must not free the new run's slot.
-        for _ in 0..200 {
+        for _ in 0..POLLS {
             let m = store::list_messages(&st.db().unwrap(), conv.id).unwrap();
             if m.iter()
                 .any(|m| m.id == first.assistant_message.id && m.status == MessageStatus::Cancelled)
@@ -3462,7 +3521,14 @@ mod tests {
         let conv = st.create_conversation().unwrap();
         let (events, s1) = sink();
         let started = send(&st, conv.id, "hello".into(), s1).unwrap();
-        tokio::time::sleep(Duration::from_millis(80)).await;
+        // Wait for the first text rather than a fixed time: a busy machine is slow to start.
+        for _ in 0..POLLS {
+            let msgs = st.list_messages(conv.id).unwrap();
+            if msgs.get(1).is_some_and(|m| !m.text().is_empty()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         let msgs = st.list_messages(conv.id).unwrap();
         let live = &msgs[1];
         assert_eq!(live.id, started.assistant_message.id);
@@ -3950,7 +4016,7 @@ mod tests {
         let (events, s1) = sink();
         let started = send(&st, conv.id, "what is 6*7?".into(), s1).unwrap();
         wait_idle(&st, conv.id).await;
-        for _ in 0..100 {
+        for _ in 0..POLLS {
             if events
                 .lock()
                 .unwrap()
@@ -4019,7 +4085,7 @@ mod tests {
         send(&st, conv.id, "what is 6*7?".into(), s1).unwrap();
         wait_idle(&st, conv.id).await;
         let mut tool = None;
-        for _ in 0..100 {
+        for _ in 0..POLLS {
             tool = store::list_messages(&st.db().unwrap(), conv.id)
                 .unwrap()
                 .into_iter()
@@ -4120,7 +4186,7 @@ mod tests {
         let (events, s1) = sink();
         send(&st, conv.id, "what is 6*7?".into(), s1).unwrap();
         wait_idle(&st, conv.id).await;
-        for _ in 0..100 {
+        for _ in 0..POLLS {
             if events
                 .lock()
                 .unwrap()
@@ -4185,7 +4251,7 @@ mod tests {
     async fn turn(st: &Arc<AppState>, conv: Id, text: &str) -> (TurnStarted, Vec<ChatEvent>) {
         let (events, s) = sink();
         let started = send(st, conv, text.into(), s).unwrap();
-        for _ in 0..400 {
+        for _ in 0..POLLS {
             if events
                 .lock()
                 .unwrap()
@@ -4729,6 +4795,230 @@ mod tests {
         assert_eq!(crate::artifacts::list(&st, conv).unwrap().len(), 1);
     }
 
+    const THINKS: &str = "byok:anthropic:claude-sonnet-5-5";
+    const PLAIN: &str = "local:plain";
+
+    /// A chat on a model that lists thinking levels (Low to Max) and another that lists none.
+    fn thinking_state() -> (Arc<AppState>, Id, Arc<Recorder>) {
+        use dn_core::chat::ThinkingLevel;
+        assert_eq!(
+            crate::models::thinking_levels_of(&THINKS.parse().unwrap()),
+            [
+                ThinkingLevel::Low,
+                ThinkingLevel::Medium,
+                ThinkingLevel::High,
+                ThinkingLevel::Max
+            ]
+        );
+        let rec = Arc::new(Recorder::default());
+        let mut models = crate::models::ModelRegistry::default();
+        models.register(THINKS.parse().unwrap(), rec.clone());
+        models.register(PLAIN.parse().unwrap(), rec.clone());
+        models.register(
+            "byok:anthropic:claude-opus-5-5".parse().unwrap(),
+            rec.clone(),
+        );
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        s.agent = crate::agent::Agent::load(crate::agent::skills_dir(None).as_deref());
+        let st = Arc::new(s);
+        let mut settings = crate::settings::Settings::default();
+        settings.slots.insert("chat".into(), THINKS.into());
+        st.save_settings(&settings).unwrap();
+        let conv = st.create_conversation().unwrap();
+        store::set_conversation_model(&st.db().unwrap(), conv.id, THINKS).unwrap();
+        (st, conv.id, rec)
+    }
+
+    fn sent(rec: &Recorder) -> Vec<Option<dn_core::chat::ThinkingLevel>> {
+        rec.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.thinking)
+            .collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_chats_thinking_level_reaches_the_request_of_a_send_an_edit_and_a_regenerate() {
+        use dn_core::chat::ThinkingLevel::{High, Low};
+        let (st, conv, rec) = thinking_state();
+        // Nothing chosen: Auto, the reasoning policy decides.
+        let (first, _) = turn(&st, conv, "one").await;
+        crate::chat_thinking::set_chat_thinking(&st.db().unwrap(), conv, Some(High)).unwrap();
+        turn(&st, conv, "two").await;
+        // An edit and a regenerate read the level as it is now.
+        crate::chat_thinking::set_chat_thinking(&st.db().unwrap(), conv, Some(Low)).unwrap();
+        let (events, s) = sink();
+        edit(
+            &st,
+            conv,
+            first.user_message.unwrap().id,
+            "one, edited".into(),
+            s,
+        )
+        .unwrap();
+        wait_idle(&st, conv).await;
+        drop(events);
+        crate::chat_thinking::set_chat_thinking(&st.db().unwrap(), conv, Some(High)).unwrap();
+        let (events, s) = sink();
+        regenerate(&st, conv, None, s).unwrap();
+        wait_idle(&st, conv).await;
+        drop(events);
+        assert_eq!(sent(&rec), [None, Some(High), Some(Low), Some(High)]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_retry_with_a_model_that_lacks_the_level_sends_none_and_keeps_the_chats_level() {
+        use dn_core::chat::ThinkingLevel::High;
+        let (st, conv, rec) = thinking_state();
+        force_versions(&st, true);
+        crate::chat_thinking::set_chat_thinking(&st.db().unwrap(), conv, Some(High)).unwrap();
+        turn(&st, conv, "hi").await;
+        let (events, s) = sink();
+        let retried = regenerate(&st, conv, Some(PLAIN), s).unwrap();
+        wait_idle(&st, conv).await;
+        drop(events);
+        // That one answer goes out without a level; nothing is said, and the chat is unchanged.
+        assert_eq!(sent(&rec), [Some(High), None]);
+        assert_eq!(retried.thinking_dropped, None);
+        assert_eq!(
+            crate::chat_thinking::chat_thinking(&st.db().unwrap(), conv).unwrap(),
+            Some(High)
+        );
+        // The next answer on the chat's own model is High again.
+        turn(&st, conv, "again").await;
+        assert_eq!(sent(&rec), [Some(High), None, Some(High)]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_model_switch_drops_a_level_the_new_model_lacks_and_says_so() {
+        use dn_core::chat::ThinkingLevel::High;
+        let (st, conv, _rec) = thinking_state();
+        let db = || st.db().unwrap();
+        // A level the model has survives a switch to a model that has it too.
+        crate::chat_thinking::set_chat_thinking(&db(), conv, Some(High)).unwrap();
+        let kept = set_model(&st, conv, "byok:anthropic:claude-opus-5-5").unwrap();
+        assert_eq!(kept.thinking_dropped, None);
+        assert_eq!(
+            crate::chat_thinking::chat_thinking(&db(), conv).unwrap(),
+            Some(High)
+        );
+        // A model without it: the level is forgotten, and returned for the screen to say.
+        let dropped = set_model(&st, conv, PLAIN).unwrap();
+        assert_eq!(dropped.thinking_dropped, Some(High));
+        assert_eq!(
+            crate::chat_thinking::chat_thinking(&db(), conv).unwrap(),
+            None
+        );
+        // Nothing to drop: nothing said.
+        assert_eq!(set_model(&st, conv, THINKS).unwrap().thinking_dropped, None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_level_the_chats_model_lacks_is_never_sent_whatever_changed_the_model() {
+        use dn_core::chat::ThinkingLevel::High;
+        let (st, conv, rec) = thinking_state();
+        crate::chat_thinking::set_chat_thinking(&st.db().unwrap(), conv, Some(High)).unwrap();
+        // The model changed by a route that doesn't go through `set_model` (sync, an add-on).
+        store::set_conversation_model(&st.db().unwrap(), conv, PLAIN).unwrap();
+        let (started, _) = turn(&st, conv, "hi").await;
+        assert_eq!(sent(&rec), [None]);
+        assert_eq!(started.thinking_dropped, Some(High));
+        assert_eq!(
+            crate::chat_thinking::chat_thinking(&st.db().unwrap(), conv).unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_saved_level_that_cant_be_read_stops_the_turn_and_resetting_it_clears_it() {
+        let (st, conv, rec) = thinking_state();
+        st.db()
+            .unwrap()
+            .execute(
+                "INSERT INTO app_conversation_thinking VALUES (?1, 'turbo', 0)",
+                [conv.to_string()],
+            )
+            .unwrap();
+        let (_, s) = sink();
+        let e = send(&st, conv, "hi".into(), s).unwrap_err();
+        assert_eq!(e.code, crate::chat_thinking::UNREADABLE);
+        assert!(e.message.contains("Reset it to Auto"));
+        assert!(sent(&rec).is_empty());
+        // No message was written, the chat isn't left busy, and Auto clears it.
+        assert!(
+            store::list_messages(&st.db().unwrap(), conv)
+                .unwrap()
+                .is_empty()
+        );
+        crate::chat_thinking::set_chat_thinking(&st.db().unwrap(), conv, None).unwrap();
+        turn(&st, conv, "hi").await;
+        assert_eq!(sent(&rec), [None]);
+    }
+
+    #[test]
+    fn choosing_a_level_needs_a_chat_that_exists_and_a_model_that_has_it() {
+        use dn_core::chat::ThinkingLevel::{High, Off};
+        let (st, conv, _rec) = thinking_state();
+        crate::chat_thinking::choose(&st, conv, Some(High)).unwrap();
+        assert_eq!(
+            crate::chat_thinking::chat_thinking(&st.db().unwrap(), conv).unwrap(),
+            Some(High)
+        );
+        // Off isn't one of this model's levels; the saved level stays as it was.
+        assert!(crate::chat_thinking::choose(&st, conv, Some(Off)).is_err());
+        assert_eq!(
+            crate::chat_thinking::chat_thinking(&st.db().unwrap(), conv).unwrap(),
+            Some(High)
+        );
+        // A chat that doesn't exist saves nothing.
+        let ghost = Id::new();
+        assert!(crate::chat_thinking::choose(&st, ghost, Some(High)).is_err());
+        assert_eq!(
+            crate::chat_thinking::chat_thinking(&st.db().unwrap(), ghost).unwrap(),
+            None
+        );
+        // Auto is always allowed.
+        crate::chat_thinking::choose(&st, conv, None).unwrap();
+        assert_eq!(
+            crate::chat_thinking::chat_thinking(&st.db().unwrap(), conv).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn a_level_is_only_saved_for_a_model_that_has_it() {
+        use crate::chat_thinking::check_choice;
+        use dn_core::chat::ThinkingLevel::{High, Off};
+        let thinks: ModelRef = THINKS.parse().unwrap();
+        let plain: ModelRef = PLAIN.parse().unwrap();
+        assert!(check_choice(Some(&thinks), Some(High)).is_ok());
+        // Always-on models have no Off; a model with no list takes none.
+        assert!(check_choice(Some(&thinks), Some(Off)).is_err());
+        assert!(check_choice(Some(&plain), Some(High)).is_err());
+        assert!(check_choice(None, Some(High)).is_err());
+        // Clearing is always allowed.
+        assert!(check_choice(Some(&plain), None).is_ok());
+        assert!(check_choice(None, None).is_ok());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn incognito_chats_keep_a_level_like_any_chat_and_lose_it_with_the_chat() {
+        use dn_core::chat::ThinkingLevel::High;
+        let (st, _conv, rec) = thinking_state();
+        let secret = st.create_conversation_with(None, true).unwrap().id;
+        store::set_conversation_model(&st.db().unwrap(), secret, THINKS).unwrap();
+        crate::chat_thinking::set_chat_thinking(&st.db().unwrap(), secret, Some(High)).unwrap();
+        turn(&st, secret, "psst").await;
+        assert_eq!(sent(&rec), [Some(High)]);
+        crate::chat_thinking::forget_chat(&st.db().unwrap(), secret).unwrap();
+        assert_eq!(
+            crate::chat_thinking::chat_thinking(&st.db().unwrap(), secret).unwrap(),
+            None
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn contrast_check_is_offered_only_to_a_skill_that_names_it() {
         let rec = Arc::new(Recorder::default());
@@ -4753,13 +5043,14 @@ mod tests {
     }
 
     #[test]
-    fn the_ui_and_the_loop_agree_on_how_the_model_failed_note_starts() {
-        let tsx = include_str!("../ui/src/components/ChatView.tsx");
-        let line = format!(
-            "export const MODEL_FAILED_PREFIX = {:?};",
-            dn_agent::MODEL_FAILED_PREFIX
-        );
-        assert!(tsx.contains(&line), "{line}");
+    fn the_ui_and_the_loop_list_the_same_stop_note_codes() {
+        let ts = include_str!("../ui/src/stopNote.ts");
+        let line = ts
+            .lines()
+            .find(|l| l.starts_with("export const STOP_CODES"))
+            .expect("the UI lists its stop note codes on one line");
+        let listed: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
+        assert_eq!(listed, dn_agent::stop_note::CODES, "{line}");
     }
 
     #[test]
@@ -6105,6 +6396,10 @@ mod tests {
                 delay: Duration::ZERO,
             }),
         );
+        models.set_provider_models(&std::collections::BTreeMap::from([(
+            "openai".to_string(),
+            vec!["gpt-5.2".to_string(), "gpt-5-mini".to_string()],
+        )]));
         let mut s = AppState::in_memory().unwrap();
         s.models = models;
         s.keys = crate::secrets::Keys::over(counting.clone(), "counting");
@@ -6386,7 +6681,7 @@ mod tests {
         let (events, s) = sink();
         let r = send_block(st, conv, holder, "b1", &action, s);
         if r.is_ok() {
-            for _ in 0..400 {
+            for _ in 0..POLLS {
                 if events
                     .lock()
                     .unwrap()

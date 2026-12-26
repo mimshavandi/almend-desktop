@@ -3058,8 +3058,12 @@ mod tests {
         lm.rows()[0].state.clone()
     }
 
+    /// How many 5 ms polls a wait gets: 20 s, so a busy machine doesn't fail a test that a
+    /// quiet one passes in a few milliseconds.
+    const POLLS: u32 = 4000;
+
     async fn until(mut f: impl FnMut() -> bool) {
-        for _ in 0..200 {
+        for _ in 0..POLLS {
             if f() {
                 return;
             }
@@ -3657,7 +3661,7 @@ mod tests {
         lm.unload_all().await;
         assert_eq!(*lock(&rec.0), ["load a", "load e", "unload e"]);
         drop(chat);
-        for _ in 0..200 {
+        for _ in 0..POLLS {
             if lock(&rec.0).len() == 4 {
                 break;
             }
@@ -3701,7 +3705,7 @@ mod tests {
         lm.close().await;
         assert_eq!(*lock(&rec.0), ["load e"], "still held by the run");
         drop(running);
-        for _ in 0..200 {
+        for _ in 0..POLLS {
             if lock(&rec.0).len() == 2 {
                 break;
             }

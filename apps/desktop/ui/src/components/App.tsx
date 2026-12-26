@@ -31,18 +31,20 @@ import {
   type AddonConsentRequest,
   type Settings,
   type StartNotice,
+  type ThinkingLevel,
   type UnknownOutcome,
   type UpdateCheck,
 } from "../ipc/types";
 import { markArtifact } from "../artifactMarks";
 import { addTab, closeTab, tabsAfterLoad } from "../artifactTabs";
 import { autoRepairs, liveVersions } from "../autoRepair";
+import { LEVEL_WORDS, alwaysThinks, wordFor, effectiveLevel, levelsFor, startingLevel } from "../thinking";
 import { onHubDownloadFinished } from "../hubDownloads";
 import { chatModel, chatModelReady, describeModel, modelName, providerName } from "../models";
 import { artifactFrameUrl, isMac, mod } from "../platform";
 import { chatReducer, initialChat } from "../state/chat";
 import { AddonConsent } from "./AddonConsent";
-import { ArtifactPane, NO_ARTIFACT_TOOLS } from "./ArtifactPane";
+import { ArtifactPane, NO_ARTIFACT_TOOLS, frameKeyEvents } from "./ArtifactPane";
 import { configureBlocks } from "./InlineBlock";
 import { configureSources } from "./Sources";
 import { CloudConsentDialog } from "./CloudConsentDialog";
@@ -50,6 +52,7 @@ import { AddonView } from "./AddonView";
 import { resetAt, type RateLimit } from "./RateLimited";
 import { ChatView, type ArtifactCardInfo } from "./ChatView";
 import { ChatModelPicker, pickerGroups } from "./ChatModelPicker";
+import { ThinkingPicker } from "./ThinkingPicker";
 import { INCOGNITO_NO_PIN } from "./chatMenu";
 import { SearchDialog } from "./SearchDialog";
 import { ChatTitle } from "./ChatTitle";
@@ -188,6 +191,14 @@ function Shell({
   // choice here until its first message creates the conversation.
   const [skills, setSkills] = useState<SkillInfo[]>([]);
   const [skill, setSkill] = useState<string | null>(null);
+  // The thinking level chosen for the open chat (#1548); null = none chosen (Auto, or the default
+  // for a chat that isn't made yet).
+  const [thinking, setThinking] = useState<ThinkingLevel | null>(null);
+  // A chat that isn't made yet, where the person picked Auto on purpose: the default for new chats
+  // doesn't apply to it.
+  const [autoPicked, setAutoPicked] = useState(false);
+  // Counts the person's picks in the open chat: a slower read of the saved level doesn't undo one.
+  const thinkingPicks = useRef(0);
   // Which answers of the open chat were written with a skill (message id → label).
   const [answerSkills, setAnswerSkills] = useState<Record<Id, string>>({});
   const [listState, setListState] = useState<ListState>({ kind: "loading" });
@@ -266,9 +277,12 @@ function Shell({
   const [pendingRetry, setPendingRetry] = useState<{ model: string; id: Id } | null>(null);
   // The chat's own model can't answer (gone, or no key): the error offers the picker (#878).
   const [modelGone, setModelGone] = useState(false);
+  // The error is a saved thinking level this version can't read: the message offers a reset to Auto.
+  const [thinkingStuck, setThinkingStuck] = useState(false);
   const failed = (e: unknown) => {
     setError(errorMessage(e));
     setModelGone(isIpcError(e) && MODEL_GONE.includes(e.code));
+    setThinkingStuck(isIpcError(e) && e.code === "thinking_unreadable");
     const c = isIpcError(e) ? e.consent : undefined;
     setConsent(c?.server_id != null ? { server_id: c.server_id, name: c.name } : null);
   };
@@ -664,8 +678,22 @@ function Shell({
       setOpenArtifact(null);
       void refreshArtifacts(id);
       setSkill(null);
+      setThinking(null);
+      setAutoPicked(false);
+      setThinkingStuck(false);
+      thinkingPicks.current = 0;
       setAnswerSkills({});
       if (id !== null) {
+        void api
+          .getChatThinking(id)
+          .then((l) => {
+            if (openIdRef.current === id && thinkingPicks.current === 0) setThinking(l);
+          })
+          .catch((e: unknown) => {
+            if (openIdRef.current !== id) return;
+            setError(`Couldn't read this chat's thinking level. ${errorMessage(e)}`);
+            setThinkingStuck(isIpcError(e) && e.code === "thinking_unreadable");
+          });
         void api
           .getChatSkill(id)
           .then((s) => {
@@ -919,6 +947,19 @@ function Shell({
     void open(null);
   }, [open]);
 
+  // A level the chat's model doesn't have was dropped by the engine (#1578): the screen goes to Auto and says so.
+  const sayThinkingDropped = useCallback(
+    (level: ThinkingLevel, conversationId: Id | null, modelRef: string | null) => {
+      if (conversationId === null || openIdRef.current === conversationId) {
+        thinkingPicks.current += 1;
+        setThinking(null);
+      }
+      const name = describeModel(modelRef, catalog)?.text ?? "this model";
+      toast({ tone: "info", title: `${LEVEL_WORDS[level]} thinking isn't available for ${name}. Using Auto.` });
+    },
+    [toast, catalog],
+  );
+
   // The chat that is open and incognito is the one to delete when another is opened. Read from
   // the list too, so a chat opened from the sidebar is known.
   // Keyed on the id and the flag, not the object: a refreshed list must not arm a chat that was
@@ -973,7 +1014,10 @@ function Shell({
     const label = turn.skill;
     if (label !== null) setAnswerSkills((m) => ({ ...m, [turn.assistant_message.id]: label }));
     if (turn.grants_reset) toast({ tone: "info", title: "Allowed tools were reset because the model changed" });
-  }, [toast]);
+    if (turn.thinking_dropped !== undefined) {
+      sayThinkingDropped(turn.thinking_dropped, turn.assistant_message.conversation_id, turn.assistant_message.model);
+    }
+  }, [toast, sayThinkingDropped]);
 
   const send = useCallback(
     async (text: string): Promise<boolean> => {
@@ -990,6 +1034,10 @@ function Shell({
           const c = await api.createConversation(newChatProject, pendingModel);
           id = c.id;
           if (skill !== null) await api.setChatSkill(id, skill);
+          const level = autoPicked ? null : startingLevel(thinking, catalog, pendingModel ?? chatModel(catalog, devFake));
+          if (level !== null) await api.setChatThinking(id, level);
+          setThinking(level);
+          setAutoPicked(false);
           dispatch({ kind: "open", conversationId: id, messages: [] });
           dispatch({ kind: "sending" });
         }
@@ -1005,7 +1053,20 @@ function Shell({
         return false;
       }
     },
-    [api, chat.conversationId, newChatProject, onEvent, refreshConversations, skill, noteAnswerSkill, pendingModel],
+    [
+      api,
+      chat.conversationId,
+      newChatProject,
+      onEvent,
+      refreshConversations,
+      skill,
+      noteAnswerSkill,
+      pendingModel,
+      thinking,
+      autoPicked,
+      catalog,
+      devFake,
+    ],
   );
 
   /** A click on an inline block: the engine sends the message built from the stored block. */
@@ -1216,6 +1277,29 @@ function Shell({
   const stop = useCallback(async () => {
     if (chat.conversationId !== null) await api.stopGeneration(chat.conversationId);
   }, [api, chat.conversationId]);
+
+  // Export chat…: the host asks where, so the page never holds a path. A refusal (an answer
+  // still being written) is thrown to the menu, which says "Couldn't export the chat" with the
+  // reason; closing the folder dialog says nothing.
+  const exportChat = useCallback(
+    async (c: Conversation) => {
+      const r = await api.exportChat(c.id);
+      if (r.status === "cancelled") return;
+      const where = `Saved “${c.title}” in ${r.place ?? "the folder you chose"}`;
+      const safe = r.made_safe ? ". A file name was changed to be safe" : "";
+      // An artifact left out is said, with where to read which: nothing is dropped quietly.
+      if (r.skipped > 0) {
+        toast({
+          tone: "warning",
+          title: `${where}${safe}. ${r.skipped === 1 ? "1 artifact wasn't" : `${r.skipped} artifacts weren't`} exported: a file in them can't be saved or read. chat.md lists ${r.skipped === 1 ? "it" : "them"}.`,
+          duration: 12_000,
+        });
+        return;
+      }
+      toast({ tone: "success", title: `${where}${safe}` });
+    },
+    [api, toast],
+  );
 
   // Delete acts at once (soft delete in the store) and offers Undo for 10 s; the store
   // purges deleted chats on the next start.
@@ -1524,6 +1608,13 @@ function Shell({
     setSearchOpen(true);
   }, []);
 
+  // Closes Search. If what had focus before has left the page meanwhile (the sidebar was
+  // collapsed), focus goes to the message field instead of being lost.
+  const closeSearch = useCallback(() => {
+    if (searchReturn.current?.isConnected === false) searchReturn.current = composerRef.current;
+    setSearchOpen(false);
+  }, []);
+
   // Global shortcuts (design-system §7).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -1539,8 +1630,9 @@ function Shell({
       } else if (k === "k" && !e.shiftKey) {
         e.preventDefault();
         if (e.repeat) return;
-        if (searchOpenRef.current) setSearchOpen(false);
-        else openSearch();
+        if (!searchOpenRef.current) openSearch();
+        // A key reported by an artifact frame only opens Search; it can't close it under the person.
+        else if (!frameKeyEvents.has(e)) closeSearch();
       } else if (k === ",") {
         e.preventDefault();
         setView({ kind: "settings", route: lastSettingsRoute() });
@@ -1557,7 +1649,7 @@ function Shell({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [copyLastAnswer, newChat, openSearch, stop, toggleSidebar]);
+  }, [copyLastAnswer, newChat, openSearch, closeSearch, stop, toggleSidebar]);
 
   // Opens a Settings page; with no route, the one the user had open last (#174).
   const goSettings = (route: SettingsRoute = lastSettingsRoute()) => setView({ kind: "settings", route });
@@ -1578,10 +1670,16 @@ function Shell({
     try {
       if (id === null) {
         setPendingModel(ref);
+        // A chat that isn't made yet holds its pick on screen only: a level the new model lacks goes now.
+        if (thinking !== null && !levelsFor(catalog, ref).includes(thinking)) {
+          sayThinkingDropped(thinking, null, ref);
+        }
       } else {
+        // The engine drops a level the new model doesn't have, in the same step as the switch.
         const r = await api.setChatModel(id, ref);
         await refreshConversations();
         if (r.grants_reset) toast({ tone: "info", title: "Allowed tools were reset because the model changed" });
+        if (r.thinking_dropped !== undefined) sayThinkingDropped(r.thinking_dropped, id, ref);
       }
       setError(null);
       setConsent(null);
@@ -1592,6 +1690,50 @@ function Shell({
         setPendingSwitch({ ref, id });
         setConsentOpen(true);
       }
+    }
+  };
+  // The chat's thinking level (#1548): saved with the chat, used from the next answer on. A chat that
+  // isn't made yet keeps it until it is.
+  const modelLevels = levelsFor(catalog, chatModelRef);
+  const shownLevel = effectiveLevel(
+    thinking,
+    chat.conversationId === null && !autoPicked ? (catalog?.settings.default_thinking ?? null) : null,
+    modelLevels,
+  );
+  const chooseThinking = async (level: ThinkingLevel | null) => {
+    const id = chat.conversationId;
+    const before = thinking;
+    const pick = (thinkingPicks.current += 1);
+    setThinking(level);
+    setAnnounce(
+      `Thinking level: ${level === null ? "Auto" : wordFor(level, modelLevels)}. It applies from the next answer.`,
+    );
+    if (id === null) {
+      setAutoPicked(level === null);
+      return;
+    }
+    try {
+      await api.setChatThinking(id, level);
+    } catch (e) {
+      // Back only if no newer pick or switch has changed it since.
+      if (openIdRef.current === id && thinkingPicks.current === pick) setThinking(before);
+      setError(`Couldn't save the thinking level. ${errorMessage(e)}`);
+    }
+  };
+  // The saved level can't be read: Auto clears it, so the chat can be sent again.
+  const resetThinking = async () => {
+    const id = chat.conversationId;
+    if (id === null) return;
+    try {
+      await api.setChatThinking(id, null);
+      if (openIdRef.current === id) {
+        thinkingPicks.current += 1;
+        setThinking(null);
+        setThinkingStuck(false);
+        setError(null);
+      }
+    } catch (e) {
+      setError(`Couldn't reset the thinking level. ${errorMessage(e)}`);
     }
   };
   // "Use for new chats" in the chat's model picker: the New chats slot gets this model.
@@ -1623,12 +1765,16 @@ function Shell({
   const adoptAttachedChat = useCallback(
     async (id: Id) => {
       if (skill !== null) await api.setChatSkill(id, skill);
+      const level = autoPicked ? null : startingLevel(thinking, catalog, pendingModel ?? chatModel(catalog, devFake));
+      if (level !== null) await api.setChatThinking(id, level);
+      setThinking(level);
+      setAutoPicked(false);
       // Set when add_chat_files created the chat (#944).
       setPendingModel(null);
       dispatch({ kind: "open", conversationId: id, messages: [] });
       void refreshConversations();
     },
-    [api, skill, pendingModel, refreshConversations],
+    [api, skill, thinking, autoPicked, catalog, devFake, pendingModel, refreshConversations],
   );
   const attachments = useChatFiles({
     api,
@@ -1712,6 +1858,7 @@ function Shell({
               onRename={(t) => (activeConversation === undefined ? Promise.resolve() : renameChat(activeConversation, t))}
               onMove={(pid) => moveChat(pid)}
               onNewProject={() => newProjectFor(chat.conversationId)}
+              onExport={() => (activeConversation === undefined ? Promise.resolve() : exportChat(activeConversation))}
               onDelete={() => {
                 if (activeConversation !== undefined) void remove(activeConversation);
               }}
@@ -1746,6 +1893,15 @@ function Shell({
                 onPick={(ref) => void pickModel(ref)}
                 onSetDefault={(ref, label) => void setNewChatsModel(ref, label)}
                 onSetUp={() => goSettings({ section: "models", tab: "providers" })}
+              />
+            )}
+            {view.kind === "chat" && (
+              <ThinkingPicker
+                levels={modelLevels}
+                value={shownLevel}
+                streaming={chat.streamingId !== null || chat.awaiting}
+                alwaysOn={alwaysThinks(catalog, chatModelRef)}
+                onPick={(l) => void chooseThinking(l)}
               />
             )}
             {devFake && model === "local:dev-fake" && <Badge tone="warning">Dev build</Badge>}
@@ -1789,6 +1945,7 @@ function Shell({
           onNewIncognito={newIncognito}
           onOpen={(id) => void open(id)}
           onDelete={(c) => void remove(c)}
+          onExport={exportChat}
           onMove={(c, pid) => moveChat(pid, c.id)}
           onRename={renameChat}
           onNewProject={(c) => newProjectFor(c.id)}
@@ -1798,19 +1955,13 @@ function Shell({
       )}
       <SearchDialog
         open={searchOpen}
-        onOpenChange={setSearchOpen}
+        onOpenChange={(o) => (o ? setSearchOpen(true) : closeSearch())}
         conversations={conversations}
         projects={projects}
         returnFocusTo={searchReturn}
-        // A chosen result moves to a new view, which takes the focus itself.
-        onOpenChat={(id) => {
-          searchReturn.current = null;
-          void open(id);
-        }}
-        onOpenProject={(id) => {
-          searchReturn.current = null;
-          setView({ kind: "project", id });
-        }}
+        // A chosen result moves to a new view, which takes the focus itself (the dialog gives none back).
+        onOpenChat={(id) => void open(id)}
+        onOpenProject={(id) => setView({ kind: "project", id })}
       />
       <main className="main">
         {startNotice?.kind === "not_encrypted" && noticeOpen && (
@@ -1971,6 +2122,8 @@ function Shell({
             error={error}
             consent={consent}
             modelGone={modelGone}
+            thinkingStuck={thinkingStuck}
+            onResetThinking={() => void resetThinking()}
             onAllowConsent={() => setConsentOpen(true)}
             onChooseLocal={() => goSettings({ section: "models", tab: "device" })}
             composerRef={composerRef}

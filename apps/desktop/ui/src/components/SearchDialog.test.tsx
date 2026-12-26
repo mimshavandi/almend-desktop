@@ -160,6 +160,27 @@ describe("SearchDialog", () => {
     expect(screen.getByRole("dialog")).toBeTruthy();
   });
 
+  it("treats the Enter that confirms a candidate as the input method's, though the composition has ended", () => {
+    // WebKit ends the composition first, so isComposing is already false: the key code says 229.
+    const { input, opened } = setup([chat("c1", "Alpha plan"), chat("c2", "Beta plan")]);
+    type(input, "plan");
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229, isComposing: false });
+    expect(opened).toEqual([]);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(opened).toEqual(["chat c1"]);
+  });
+
+  it("says how many results exist, not only how many are shown", () => {
+    const many = Array.from({ length: 8 }, (_, i) => chat(`c${i}`, `Note ${i}`));
+    const { input } = setup(many, [project("p1", "Note book", 0)]);
+    type(input, "note");
+    // Five chats and the project are listed; three more chats are behind Show all.
+    expect(screen.getByRole("status").textContent).toBe("6 of 9 results shown");
+    fireEvent.click(screen.getByRole("option", { name: "Show all 8 chats" }));
+    expect(screen.getByRole("status").textContent).toBe("9 results");
+  });
+
   it("ignores the arrows when there is nothing to choose", () => {
     const { input, opened } = setup([]);
     fireEvent.keyDown(input, { key: "ArrowDown" });

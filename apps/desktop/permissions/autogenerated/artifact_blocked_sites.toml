@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-artifact-blocked-sites"
+description = "Enables the artifact_blocked_sites command without any pre-configured scope."
+commands.allow = ["artifact_blocked_sites"]
+
+[[permission]]
+identifier = "deny-artifact-blocked-sites"
+description = "Denies the artifact_blocked_sites command without any pre-configured scope."
+commands.deny = ["artifact_blocked_sites"]

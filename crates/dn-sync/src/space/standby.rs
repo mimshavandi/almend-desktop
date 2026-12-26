@@ -220,7 +220,57 @@ pub fn check(
     cosign: Option<&SignedCosign>,
     now_ms: i64,
 ) -> Result<std::result::Result<CheckedClaim, Refused>> {
-    let claim = match check_claim(chain, signed, now_ms)? {
+    check_at(chain, signed, cosign, now_ms, false)
+}
+
+/// [`check`], for the claim of a `Takeover` the chain has accepted, on a device whose head
+/// is still the claim's `based_on` (`at_head`): in a space that needs a co-signature, a
+/// claim more than 7 days old is still taken, up to [`MAX_LATE_MS`] after the
+/// co-signature. The chain holds the `Takeover` to within 7 days of the claim and 24 hours
+/// after the co-signature, and the co-signer refused a back-dated claim, so a device that
+/// was offline that whole time catches up, after its own 24 hours. It voids nothing: it
+/// holds no entry after `based_on`. A device that does, or a space with no co-signature,
+/// judges the claim's age by its own clock, and an expired claim stays refused.
+pub fn check_with_takeover(
+    chain: &Chain,
+    signed: &SignedClaim,
+    cosign: Option<&SignedCosign>,
+    now_ms: i64,
+    at_head: bool,
+) -> Result<std::result::Result<CheckedClaim, Refused>> {
+    // A co-signature where none is needed is refused below ([`check_cosign`]). The cap counts
+    // from the co-signature, but no later than 5 minutes after the claim: an honest co-signer
+    // signs no later, so a colluding one can't stretch it.
+    let late_ok = at_head
+        && match cosign {
+            Some(m) => match (read_cosign(&m.bytes), read(&signed.bytes)) {
+                (Ok(co), Ok(claim)) => {
+                    let from = co.signed_at.min(claim.signed_at.saturating_add(AHEAD_MS));
+                    now_ms <= from.saturating_add(MAX_LATE_MS)
+                }
+                (Err(SyncError::Protocol(why)), _) => return Ok(Err(Refused::Cosign(why))),
+                (_, Err(SyncError::Protocol(why))) => return Ok(Err(Refused::Malformed(why))),
+                (Err(e), _) | (_, Err(e)) => return Err(e),
+            },
+            None => false,
+        };
+    check_at(chain, signed, cosign, now_ms, late_ok)
+}
+
+/// How long after its co-signature, or 5 minutes after the claim if that is earlier, a device
+/// still at a claim's `based_on` first sees a co-signed claim and follows its `Takeover`
+/// ([`check_with_takeover`]): 30 days. Past that,
+/// a claim held back that long doesn't take over a device that was dormant for months.
+pub const MAX_LATE_MS: i64 = 30 * 24 * HOUR_MS;
+
+fn check_at(
+    chain: &Chain,
+    signed: &SignedClaim,
+    cosign: Option<&SignedCosign>,
+    now_ms: i64,
+    late_ok: bool,
+) -> Result<std::result::Result<CheckedClaim, Refused>> {
+    let claim = match check_claim(chain, signed, now_ms, late_ok)? {
         Ok(c) => c,
         Err(why) => return Ok(Err(why)),
     };
@@ -240,6 +290,7 @@ fn check_claim(
     chain: &Chain,
     signed: &SignedClaim,
     now_ms: i64,
+    late_ok: bool,
 ) -> Result<std::result::Result<Claim, Refused>> {
     let c = match read(&signed.bytes) {
         Ok(c) => c,
@@ -264,7 +315,7 @@ fn check_claim(
     if c.signed_at > now_ms.saturating_add(AHEAD_MS) {
         return Ok(Err(Refused::FromTheFuture));
     }
-    if now_ms > c.signed_at.saturating_add(MAX_AGE_MS) {
+    if !late_ok && now_ms > c.signed_at.saturating_add(MAX_AGE_MS) {
         return Ok(Err(Refused::Expired));
     }
     if chain.standby() != Some((c.signer, c.standby_entry)) {
@@ -292,7 +343,7 @@ fn check_claim(
 
 /// The waiting request is validly signed by a current device, unexpired at `at`, not
 /// answered in the chain, and of a kind its signer may request.
-fn waiting_ok(
+pub(crate) fn waiting_ok(
     chain: &Chain,
     waiting: &SignedRequest,
     at: i64,
@@ -374,7 +425,7 @@ pub fn claim(
         signature: me.sign(&bytes),
         bytes,
     };
-    Ok(check_claim(chain, &signed, now_ms)?.map(|_| signed))
+    Ok(check_claim(chain, &signed, now_ms, false)?.map(|_| signed))
 }
 
 const COSIGN_PREFIX: &[u8] = b"dn-space-takeover-cosign v1\n";
@@ -492,7 +543,7 @@ pub fn cosign(
     signed: &SignedClaim,
     now_ms: i64,
 ) -> Result<std::result::Result<SignedCosign, Refused>> {
-    let claim = match check_claim(chain, signed, now_ms)? {
+    let claim = match check_claim(chain, signed, now_ms, false)? {
         Ok(c) => c,
         Err(why) => return Ok(Err(why)),
     };
@@ -603,6 +654,56 @@ pub fn copy_to(chain: &Chain, asked_at: i64, now_ms: i64) -> Option<(DeviceId, M
     Some((standby, chain.device(standby)?.mailbox.clone()))
 }
 
+/// `claim` with its fields edited by `edit`, signed again by `by`: for tests of claims no
+/// honest standby makes.
+#[cfg(test)]
+pub(crate) fn resign(
+    by: &DeviceKeys,
+    claim: &SignedClaim,
+    edit: impl FnOnce(&mut serde_json::Value),
+) -> SignedClaim {
+    let json = claim.bytes.strip_prefix(CLAIM_PREFIX).unwrap();
+    let mut v: serde_json::Value = serde_json::from_slice(json).unwrap();
+    edit(&mut v);
+    let mut bytes = CLAIM_PREFIX.to_vec();
+    bytes.extend(canonical_json(&v).unwrap());
+    SignedClaim {
+        signature: by.sign(&bytes),
+        bytes,
+    }
+}
+
+/// `by`'s co-signature of `claim` for `term`, signed at `at`, made with no checks: for tests
+/// of co-signatures no honest device makes, and of the chain's own check.
+#[cfg(test)]
+pub(crate) fn cosign_for_tests(
+    by: &DeviceKeys,
+    claim: &SignedClaim,
+    term: u64,
+    at: i64,
+) -> SignedCosign {
+    let c = read(&claim.bytes).unwrap();
+    let w = CosignWire {
+        space: b64::encode(&c.space.0),
+        signer: by.id().to_hex(),
+        signed_at: at,
+        nonce: "00".repeat(16),
+        term,
+        based_on: BasedOnWire {
+            hash: b64::encode(&c.based_on.0),
+            pos: c.based_on.1,
+        },
+        standby: c.signer.to_hex(),
+        claim: b64::encode(&claim.hash()),
+    };
+    let mut bytes = COSIGN_PREFIX.to_vec();
+    bytes.extend(canonical_json(&serde_json::to_value(&w).unwrap()).unwrap());
+    SignedCosign {
+        signature: by.sign(&bytes),
+        bytes,
+    }
+}
+
 pub(crate) const MIGRATION: &str = "
 -- Takeover claims this device checked (ADR-0035 Amendment A1.2), with when it first saw each
 -- on its own clock: a device follows a takeover only 24 hours after that.
@@ -679,19 +780,31 @@ pub fn first_seen(
         .optional()?)
 }
 
-/// Forgets the claims that expired or that the chain stopped. Returns how many.
+/// Forgets the claims no device can follow any more: 24 hours after the later of its first
+/// sight here and 7 days after its `signed_at`, the last first sight a device accepts
+/// without a co-signature. A claim the chain
+/// stopped is kept until then too: a `Takeover` resting on it can still win a race against
+/// the entry that stopped it (A1.4), and its first sight here must not start again. Returns
+/// how many it forgets.
 pub fn settle(conn: &rusqlite::Connection, chain: &Chain, now_ms: i64) -> Result<usize> {
     let space = chain.space();
-    let mut stmt = conn.prepare("SELECT claim, bytes FROM sync_space_claims WHERE space = ?1")?;
+    let mut stmt =
+        conn.prepare("SELECT claim, bytes, first_seen FROM sync_space_claims WHERE space = ?1")?;
     let rows = stmt
         .query_map([space.0.as_slice()], |r| {
-            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?))
+            Ok((
+                r.get::<_, Vec<u8>>(0)?,
+                r.get::<_, Vec<u8>>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut n = 0;
-    for (hash, bytes) in rows {
+    for (hash, bytes, first) in rows {
         let c = read(&bytes)?;
-        if stopped(chain, &c) || now_ms > c.signed_at.saturating_add(MAX_AGE_MS) {
+        // A co-signed claim first seen late ([`check_with_takeover`]) is kept through its wait.
+        let last = c.signed_at.saturating_add(MAX_AGE_MS).max(first);
+        if now_ms > last.saturating_add(WAIT_MS) {
             n += conn.execute(
                 "DELETE FROM sync_space_claims WHERE space = ?1 AND claim = ?2",
                 rusqlite::params![space.0.as_slice(), hash],

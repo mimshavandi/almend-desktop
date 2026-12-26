@@ -38,6 +38,8 @@ export function SearchDialog({ open, onOpenChange, conversations, projects, onOp
   const listId = useId();
   const listRef = useRef<HTMLUListElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  // Set when a result was chosen: the view it opens takes the focus, so none is given back.
+  const chosen = useRef(false);
 
   // Closed, it forgets what was typed: the next time it opens it starts empty.
   useEffect(() => {
@@ -45,6 +47,8 @@ export function SearchDialog({ open, onOpenChange, conversations, projects, onOp
       setQuery("");
       setSelected(0);
       setExpanded([]);
+    } else {
+      chosen.current = false;
     }
   }, [open]);
 
@@ -93,14 +97,16 @@ export function SearchDialog({ open, onOpenChange, conversations, projects, onOp
       setExpanded((g) => [...g, row.group]);
       return;
     }
+    chosen.current = true;
     onOpenChange(false);
     if (row.kind === "chat") onOpenChat(row.id);
     else onOpenProject(row.id);
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    // Enter and the arrows belong to an input method while it composes.
-    if (e.nativeEvent.isComposing || rows.length === 0) return;
+    // Enter and the arrows belong to an input method while it composes. WebKit ends the
+    // composition before the Enter that confirmed a candidate: that key still reports 229.
+    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 || rows.length === 0) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       setSelected(Math.min(current + 1, last));
@@ -121,6 +127,11 @@ export function SearchDialog({ open, onOpenChange, conversations, projects, onOp
     else sections.push({ group: row.group, rows: [{ row, index }] });
   });
   const found = rows.filter((r) => r.kind !== "more").length;
+  // Every match, also those behind a "Show all" row.
+  const total = sections.reduce((n, sec) => {
+    const more = sec.rows.find((r) => r.row.kind === "more")?.row;
+    return n + (more?.kind === "more" ? more.count : sec.rows.length);
+  }, 0);
   const noResults = ws.length > 0 && rows.length === 0;
   return (
     <Dialog
@@ -130,6 +141,7 @@ export function SearchDialog({ open, onOpenChange, conversations, projects, onOp
       size="medium"
       focusFirst={inputRef}
       returnFocusTo={returnFocusTo}
+      leaveFocus={chosen}
       testId="search-dialog"
     >
       <div className="ss">
@@ -157,7 +169,13 @@ export function SearchDialog({ open, onOpenChange, conversations, projects, onOp
           />
         </div>
         <span className="dn-visually-hidden" role="status">
-          {ws.length === 0 ? "" : noResults ? "No results" : `${found} ${found === 1 ? "result" : "results"}`}
+          {ws.length === 0
+            ? ""
+            : noResults
+              ? "No results"
+              : total > found
+                ? `${found} of ${total} results shown`
+                : `${total} ${total === 1 ? "result" : "results"}`}
         </span>
         {noResults ? (
           <div className="dn-empty">
